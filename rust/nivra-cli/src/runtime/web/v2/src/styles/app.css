@@ -1,0 +1,406 @@
+@import "tailwindcss";
+/* Never scan the built bundle: its old class names would feed the next build. */
+@source not "../../bundle";
+@import "uplot/dist/uPlot.min.css";
+
+/* Design tokens. The values and their contrast ratios are documented in
+   docs/DASHBOARD.md ("Design system"). Components use only the semantic
+   names below; the light theme is a value swap. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")
+    format("woff2-variations");
+}
+
+:root {
+  color-scheme: dark;
+  --c-bg: oklch(0.18 0.006 75);
+  --c-surface: oklch(0.208 0.006 75);
+  --c-raised: oklch(0.236 0.007 75);
+  --c-overlay: oklch(0.262 0.007 75);
+  --c-line-subtle: oklch(0.268 0.007 75);
+  --c-line: oklch(0.312 0.008 75);
+  --c-line-strong: oklch(0.4 0.009 75);
+  --c-text: oklch(0.905 0.008 75);
+  --c-text-2: oklch(0.765 0.01 75);
+  --c-text-3: oklch(0.665 0.01 75);
+  --c-text-4: oklch(0.54 0.01 75);
+  --c-accent: oklch(0.735 0.06 245);
+  --c-accent-soft: oklch(0.29 0.028 245);
+  --c-accent-line: oklch(0.47 0.045 245);
+  --c-gain: oklch(0.745 0.068 148);
+  --c-gain-soft: oklch(0.275 0.026 148);
+  --c-loss: oklch(0.715 0.072 32);
+  --c-loss-soft: oklch(0.28 0.028 32);
+  --c-warn: oklch(0.79 0.072 82);
+  --c-warn-soft: oklch(0.285 0.03 82);
+  --c-live: oklch(0.76 0.08 62);
+  --c-live-band: oklch(0.3 0.04 62);
+  --c-series-1: oklch(0.72 0.062 245);
+  --c-series-2: oklch(0.72 0.062 148);
+  --c-series-3: oklch(0.72 0.062 82);
+  --c-series-4: oklch(0.72 0.062 320);
+  --c-series-5: oklch(0.72 0.062 195);
+  --c-series-6: oklch(0.72 0.062 32);
+  --c-scrim: oklch(0.12 0.006 75 / 0.5);
+  --c-vignette: oklch(0.205 0.008 75);
+  --shadow-pop-c: oklch(0.08 0 0 / 0.35);
+  --shadow-dialog-c: oklch(0.08 0 0 / 0.45);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --c-bg: oklch(0.965 0.005 75);
+  --c-surface: oklch(0.988 0.004 75);
+  --c-raised: oklch(0.945 0.006 75);
+  --c-overlay: oklch(0.995 0.003 75);
+  --c-line-subtle: oklch(0.915 0.007 75);
+  --c-line: oklch(0.87 0.008 75);
+  --c-line-strong: oklch(0.76 0.01 75);
+  --c-text: oklch(0.255 0.01 75);
+  --c-text-2: oklch(0.4 0.01 75);
+  --c-text-3: oklch(0.49 0.01 75);
+  --c-text-4: oklch(0.6 0.01 75);
+  --c-accent: oklch(0.5 0.07 245);
+  --c-accent-soft: oklch(0.92 0.022 245);
+  --c-accent-line: oklch(0.7 0.045 245);
+  --c-gain: oklch(0.495 0.075 148);
+  --c-gain-soft: oklch(0.925 0.025 148);
+  --c-loss: oklch(0.505 0.09 32);
+  --c-loss-soft: oklch(0.925 0.025 32);
+  --c-warn: oklch(0.52 0.08 75);
+  --c-warn-soft: oklch(0.93 0.03 82);
+  --c-live: oklch(0.5 0.09 55);
+  --c-live-band: oklch(0.9 0.04 62);
+  --c-series-1: oklch(0.56 0.07 245);
+  --c-series-2: oklch(0.56 0.07 148);
+  --c-series-3: oklch(0.56 0.07 82);
+  --c-series-4: oklch(0.56 0.07 320);
+  --c-series-5: oklch(0.56 0.07 195);
+  --c-series-6: oklch(0.56 0.07 32);
+  --c-scrim: oklch(0.3 0.01 75 / 0.28);
+  --c-vignette: oklch(0.985 0.004 75);
+  --shadow-pop-c: oklch(0.3 0.01 75 / 0.12);
+  --shadow-dialog-c: oklch(0.3 0.01 75 / 0.18);
+}
+
+@theme inline {
+  /* Only the semantic palette exists: Tailwind's default colours are off. */
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-bg: var(--c-bg);
+  --color-surface: var(--c-surface);
+  --color-raised: var(--c-raised);
+  --color-overlay: var(--c-overlay);
+  --color-line-subtle: var(--c-line-subtle);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-text: var(--c-text);
+  --color-text-2: var(--c-text-2);
+  --color-text-3: var(--c-text-3);
+  --color-text-4: var(--c-text-4);
+  --color-accent: var(--c-accent);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-accent-line: var(--c-accent-line);
+  --color-gain: var(--c-gain);
+  --color-gain-soft: var(--c-gain-soft);
+  --color-loss: var(--c-loss);
+  --color-loss-soft: var(--c-loss-soft);
+  --color-warn: var(--c-warn);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-live: var(--c-live);
+  --color-live-band: var(--c-live-band);
+  --color-scrim: var(--c-scrim);
+
+  --font-sans:
+    "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --text-*: initial;
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-dense: 13px;
+  --text-dense--line-height: 20px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-title: 16px;
+  --text-title--line-height: 24px;
+  --text-page: 20px;
+  --text-page--line-height: 28px;
+  --text-figure: 28px;
+  --text-figure--line-height: 32px;
+  --text-hero: 34px;
+  --text-hero--line-height: 40px;
+
+  --radius-chip: 4px;
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-dialog: 14px;
+
+  --shadow-pop: 0 8px 24px var(--shadow-pop-c);
+  --shadow-dialog: 0 24px 64px var(--shadow-dialog-c);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+}
+
+@layer base {
+  html {
+    background: var(--c-bg);
+    color: var(--c-text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 20px;
+    font-feature-settings:
+      "cv11" 1,
+      "ss01" 1;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background:
+      radial-gradient(
+        120% 60% at 50% -10%,
+        var(--c-vignette) 0%,
+        transparent 60%
+      ),
+      var(--c-bg);
+    background-attachment: fixed;
+  }
+  ::selection {
+    background: var(--c-accent-soft);
+    color: var(--c-text);
+  }
+  :focus-visible {
+    outline: 2px solid var(--c-accent-line);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-line) transparent;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+}
+
+@layer utilities {
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings:
+      "tnum" 1,
+      "cv11" 1;
+  }
+  .eyebrow {
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    color: var(--c-text-3);
+  }
+  .hairline {
+    border: 1px solid var(--c-line);
+  }
+  .sheen {
+    transition: background-color 120ms var(--ease-out);
+  }
+  .sheen:hover {
+    background-color: var(--c-raised);
+  }
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      var(--c-raised) 0%,
+      var(--c-overlay) 50%,
+      var(--c-raised) 100%
+    );
+    background-size: 200% 100%;
+    animation: shimmer 1.6s linear infinite;
+  }
+  .breathe {
+    animation: breathe 2.4s ease-in-out infinite;
+  }
+  .reveal {
+    animation: reveal 320ms var(--ease-out) both;
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -0% 0;
+  }
+}
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes reveal {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* uPlot chrome in the workspace's tokens. */
+.uplot {
+  font-family: var(--font-sans);
+  color: var(--c-text-3);
+}
+.uplot .u-legend {
+  display: none;
+}
+.uplot .u-select {
+  background: var(--c-accent-soft);
+}
+.uplot .u-cursor-x,
+.uplot .u-cursor-y {
+  border-color: var(--c-line-strong) !important;
+}
+
+@layer components {
+  /* Model prose in the lane transcript. */
+  .prose-chat {
+    color: var(--c-text);
+    font-size: 14px;
+    line-height: 22px;
+    max-width: 72ch;
+    overflow-wrap: anywhere;
+  }
+  .prose-chat > * + * {
+    margin-top: 10px;
+  }
+  .prose-chat h1,
+  .prose-chat h2,
+  .prose-chat h3,
+  .prose-chat h4 {
+    font-weight: 600;
+    color: var(--c-text);
+    margin-top: 18px;
+  }
+  .prose-chat h1 {
+    font-size: 18px;
+    line-height: 26px;
+  }
+  .prose-chat h2 {
+    font-size: 16px;
+    line-height: 24px;
+  }
+  .prose-chat h3,
+  .prose-chat h4 {
+    font-size: 14px;
+    line-height: 22px;
+  }
+  .prose-chat strong {
+    font-weight: 600;
+    color: var(--c-text);
+  }
+  .prose-chat ul,
+  .prose-chat ol {
+    padding-left: 20px;
+  }
+  .prose-chat ul {
+    list-style: disc;
+  }
+  .prose-chat ol {
+    list-style: decimal;
+  }
+  .prose-chat li + li {
+    margin-top: 4px;
+  }
+  .prose-chat li::marker {
+    color: var(--c-text-3);
+  }
+  .prose-chat a {
+    color: var(--c-accent);
+    text-decoration: underline;
+    text-decoration-color: var(--c-accent-line);
+    text-underline-offset: 2px;
+  }
+  .prose-chat code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    background: var(--c-raised);
+    border: 1px solid var(--c-line-subtle);
+    border-radius: 4px;
+    padding: 1px 4px;
+  }
+  .prose-chat pre {
+    background: var(--c-surface);
+    border: 1px solid var(--c-line-subtle);
+    border-radius: 8px;
+    padding: 10px 12px;
+    overflow-x: auto;
+    line-height: 19px;
+  }
+  .prose-chat pre code {
+    background: none;
+    border: 0;
+    padding: 0;
+  }
+  .prose-chat blockquote {
+    border-left: 2px solid var(--c-line-strong);
+    padding-left: 12px;
+    color: var(--c-text-2);
+  }
+  .prose-chat table {
+    border-collapse: collapse;
+    font-size: 13px;
+    display: block;
+    overflow-x: auto;
+    font-variant-numeric: tabular-nums;
+  }
+  .prose-chat th,
+  .prose-chat td {
+    border-bottom: 1px solid var(--c-line-subtle);
+    padding: 4px 12px 4px 0;
+    text-align: left;
+  }
+  .prose-chat th {
+    color: var(--c-text-2);
+    font-weight: 500;
+  }
+  .prose-chat hr {
+    border: 0;
+    border-top: 1px solid var(--c-line-subtle);
+  }
+  .prose-dim {
+    color: var(--c-text-2);
+  }
+  .prose-dim strong {
+    color: var(--c-text-2);
+  }
+}

@@ -1,373 +1,299 @@
 import type uPlot from "uplot";
-import React, { useEffect, useRef, useState } from "react";
-import { clock, datetime, shortDate } from "../data";
-import { readTokens, withAlpha } from "./tokens";
+import type { ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { LineChart } from "lucide-react";
+import type { Point } from "../types";
+import { clock, downsamplePoints } from "../data";
+import { CHART_TEXT } from "../labels";
+import { cn } from "../ui/cn";
+import { Empty, Skeleton } from "../ui/primitives";
+import { chartTheme, withAlpha } from "./theme";
+import type { SeriesIndex } from "./theme";
 
-export interface TimeSeries {
-  label: string;
-  /** A CSS custom property such as `--accent`. */
-  color: string;
-  /** One value per x; `null` leaves a gap. */
-  data: (number | null)[];
-  /** 7% area fill under the line. */
-  area?: boolean;
-  dash?: number[];
-  step?: boolean;
-  width?: number;
-  /** Mark observations that stand alone between gaps. */
-  isolatedPoints?: boolean;
-}
-export interface Marker {
-  at: number;
-  value: number;
-  side: "buy" | "sell";
-}
-export interface Pane {
-  height: number;
-  series: TimeSeries[];
-  /** Dashed horizontal reference, drawn under the series. */
-  baseline?: number | null;
-  markers?: Marker[];
-  yRange?: (min: number, max: number) => [number, number];
-  format?: (value: number) => string;
-  /** Short label drawn in the pane's top-left corner. */
-  caption?: string;
-}
-export interface Band {
-  from: number;
-  to: number;
-  label?: string;
-}
-export interface Tip {
-  title: string;
-  rows: [string, string][];
-}
+let loading: Promise<typeof uPlot> | null = null;
+/** uPlot loads on the first chart as the separate `uPlot.esm.js` asset. */
+const loadUPlot = () =>
+  (loading ??= import("uplot").then(
+    (module) => ("default" in module ? module.default : module) as typeof uPlot,
+  ));
+
 export interface TimeChartProps {
-  /** Seconds since epoch, shared by every pane. */
-  x: number[];
-  panes: Pane[];
-  /** Unobserved intervals in epoch milliseconds. */
-  bands?: Band[];
-  tooltip?: (index: number) => Tip | null;
-  ariaLabel: string;
-  /** Daily bar series always label the x-axis with dates instead of clock times. */
-  daily?: boolean;
-  /** Keep the current zoom instead of resetting on new data. */
-  frozen?: boolean;
-  onSelect?: () => void;
-  /** Called when uPlot cannot be loaded. */
-  onError?: () => void;
-}
-const TOKENS: string[] = [
-  "--fg-1",
-  "--fg-2",
-  "--fg-3",
-  "--line",
-  "--line-2",
-  "--pos",
-  "--neg",
-  "--bg-3",
-];
-let instances = 0;
-const FONT = "10px ui-monospace, Menlo, Consolas, monospace";
-
-function tooltipPlugin(read: () => TimeChartProps["tooltip"]): uPlot.Plugin {
-  let tip: HTMLDivElement;
-  return {
-    hooks: {
-      init: (u) => {
-        tip = document.createElement("div");
-        tip.className = "u-tip";
-        u.over.appendChild(tip);
-      },
-      setCursor: (u) => {
-        const idx = u.cursor.idx,
-          left = u.cursor.left ?? -1;
-        const body = idx == null || left < 0 ? null : read()?.(idx);
-        if (!body) {
-          tip.style.display = "none";
-          return;
-        }
-        tip.replaceChildren();
-        const head = document.createElement("div");
-        head.textContent = body.title;
-        tip.appendChild(head);
-        for (const [label, value] of body.rows) {
-          const row = document.createElement("div");
-          const a = document.createElement("span"),
-            b = document.createElement("span");
-          a.textContent = label;
-          b.textContent = value;
-          row.append(a, b);
-          tip.appendChild(row);
-        }
-        tip.style.display = "block";
-        const flip = left > u.over.clientWidth - 190;
-        tip.style.left =
-          (flip ? left - tip.offsetWidth - 12 : left + 12) + "px";
-        tip.style.top = "6px";
-      },
-    },
-  };
+  points: Point[];
+  /** Accessible name, also the chart's figure caption. */
+  label: string;
+  /** One sentence a screen reader hears instead of the plot. */
+  summary: string;
+  format: (value: number | null) => string;
+  height?: number;
+  /** Grow to fill the parent's height (at least `height`), as in a stretched card. */
+  stretch?: boolean;
+  color?: SeriesIndex;
+  /** A dashed reference level, such as the starting capital. */
+  baseline?: number | null;
+  fill?: boolean;
+  loading?: boolean;
+  empty?: ReactNode;
+  className?: string;
 }
 
-export function TimeChart(props: TimeChartProps) {
-  const host = useRef<HTMLDivElement>(null),
-    plots = useRef<uPlot[]>([]),
-    latest = useRef(props);
-  const [ready, setReady] = useState(0),
-    [failed, setFailed] = useState(false);
-  latest.current = props;
-  // Rebuild only when the pane structure changes, not on every data tick.
-  const shape = props.panes
-    .map(
-      (p) =>
-        `${p.height}|${p.caption ?? ""}|` +
-        p.series
-          .map((s) =>
-            [s.label, s.color, s.area, s.step, s.dash?.join()].join(":"),
-          )
-          .join(","),
-    )
-    .join("/");
+const IST = "Asia/Kolkata";
+const AXIS_CLOCK = new Intl.DateTimeFormat("en-IN", {
+  timeZone: IST,
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+const AXIS_DATE = new Intl.DateTimeFormat("en-IN", {
+  timeZone: IST,
+  day: "numeric",
+  month: "short",
+});
+/** IST clock for intraday spans, day and month across several days. */
+const axisTime = (ms: number, days: boolean) =>
+  (days ? AXIS_DATE : AXIS_CLOCK).format(ms);
+
+/**
+ * A time series on uPlot in the workspace's tokens. Unobserved spans break
+ * the line and are shaded; carried no-trade minutes draw as a flat step.
+ */
+export function TimeChart({
+  points,
+  label,
+  summary,
+  format,
+  height = 220,
+  stretch = false,
+  color = 1,
+  baseline = null,
+  fill = true,
+  loading = false,
+  empty,
+  className,
+}: TimeChartProps) {
+  const frame = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const plot = useRef<uPlot | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [readout, setReadout] = useState<{
+    at: number;
+    value: number | null;
+  } | null>(null);
+  const shown = useMemo(() => downsamplePoints(points, 1600), [points]);
+  const gaps = useMemo(
+    () =>
+      shown
+        .filter((p) => p.gap && p.gapTo !== undefined)
+        .map((p) => [p.at / 1000, p.gapTo! / 1000] as const),
+    [shown],
+  );
+  const data = useMemo<uPlot.AlignedData>(
+    () => [shown.map((p) => p.at / 1000), shown.map((p) => p.value)],
+    [shown],
+  );
+  const hasData = shown.some((p) => p.value !== null);
+  const latest = useRef({ data, gaps, baseline, format });
+  latest.current = { data, gaps, baseline, format };
+
+  // Create once per mount and colour; later data only calls setData.
   useEffect(() => {
-    const root = host.current;
-    if (!root) return;
+    const el = host.current;
+    if (!el || !hasData) return;
     let disposed = false;
-    let resize: ResizeObserver | undefined;
-    import("uplot")
-      .then(({ default: UPlot }) => {
-        if (disposed || !root) return;
-        const { panes, x } = latest.current;
-        const c = readTokens([
-          ...TOKENS,
-          ...new Set(panes.flatMap((p) => p.series.map((s) => s.color))),
-        ]);
-        const sync = `nivra-time-${++instances}`;
-        const width = () => Math.max(200, root.clientWidth);
-        const made = panes.map((pane, index) => {
-          const last = index === panes.length - 1;
-          const mount = document.createElement("div");
-          mount.className = "chart-pane";
-          root.appendChild(mount);
-          const opts: uPlot.Options = {
-            width: width(),
-            height: pane.height,
-            padding: [10, 8, 0, 0],
-            legend: { show: false },
-            tzDate: (ts) => UPlot.tzDate(new Date(ts * 1000), "Asia/Kolkata"),
-            cursor: {
-              x: true,
-              y: false,
-              sync: { key: sync },
-              drag: { x: true, y: false },
-              points: { size: 5 },
-            },
-            scales: {
-              x: { time: true },
-              y: {
-                range: (_u, min, max) => {
-                  if (pane.yRange) return pane.yRange(min, max);
-                  const pad = (max - min || Math.abs(max) * 0.002 || 1) * 0.08;
-                  return [min - pad, max + pad];
-                },
+    let observer: ResizeObserver | null = null;
+    // Without a 2D canvas the chart shows its text summary instead.
+    if (!el.ownerDocument.createElement("canvas").getContext?.("2d")) {
+      setFailed(true);
+      return;
+    }
+    void loadUPlot()
+      .then((UPlot) => {
+        if (disposed) return;
+        const doc = el.ownerDocument;
+        const theme = chartTheme(doc);
+        const line = theme.series(color);
+        const width = el.clientWidth || 600;
+        const opts: uPlot.Options = {
+          width,
+          height: Math.max(height, el.clientHeight),
+          tzDate: (ts) => UPlot.tzDate(new Date(ts * 1000), IST),
+          legend: { show: false },
+          cursor: {
+            y: false,
+            points: { size: 6, fill: line, stroke: line },
+            drag: { x: false, y: false },
+          },
+          scales: {
+            x: { time: true },
+            // Fit the data tightly with a small margin; keep the reference
+            // level in view only when it sits near the data.
+            y: {
+              range: (_u: uPlot, min: number, max: number) => {
+                let lo = min,
+                  hi = max;
+                const base = latest.current.baseline;
+                const span = hi - lo;
+                if (base !== null && base >= lo - span && base <= hi + span) {
+                  lo = Math.min(lo, base);
+                  hi = Math.max(hi, base);
+                }
+                const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.002 || 1;
+                return [lo - pad, hi + pad];
               },
             },
-            series: [
-              {},
-              ...pane.series.map((s): uPlot.Series => ({
-                label: s.label,
-                stroke: c[s.color],
-                width: s.width ?? 1.4,
-                dash: s.dash,
-                fill: s.area ? withAlpha(c[s.color], 0.07) : undefined,
-                paths: s.step ? UPlot.paths.stepped!({ align: 1 }) : undefined,
-                spanGaps: false,
-                points: s.isolatedPoints
-                  ? {
-                      show: true,
-                      size: 5,
-                      filter: (u, i) => {
-                        const values = u.data[i];
-                        return Array.from(values).flatMap((value, idx) =>
-                          value != null &&
-                          (idx === 0 || values[idx - 1] == null) &&
-                          (idx === values.length - 1 || values[idx + 1] == null)
-                            ? [idx]
-                            : [],
-                        );
-                      },
-                    }
-                  : { show: false },
-              })),
-            ],
-            axes: [
-              {
-                show: last,
-                stroke: c["--fg-2"],
-                font: FONT,
-                grid: { stroke: c["--line"], width: 0.5 },
-                ticks: { show: false },
-                values: (_, ticks) => {
-                  const currentX = latest.current.x;
-                  const span = (currentX.at(-1) ?? 0) - (currentX[0] ?? 0);
-                  if (latest.current.daily || span > 7 * 86_400)
-                    return ticks.map((t) => shortDate(t * 1000));
-                  if (span > 86_400)
-                    return ticks.map((t) =>
-                      datetime(t * 1000).replace(" IST", ""),
+          },
+          series: [
+            {},
+            {
+              stroke: line,
+              width: 1.5,
+              spanGaps: false,
+              points: { show: false },
+              fill: fill
+                ? (u: uPlot) => {
+                    const g = u.ctx.createLinearGradient(
+                      0,
+                      u.bbox.top,
+                      0,
+                      u.bbox.top + u.bbox.height,
                     );
-                  return ticks.map((t) => clock(t * 1000));
-                },
+                    g.addColorStop(0, withAlpha(line, 0.12));
+                    g.addColorStop(1, withAlpha(line, 0));
+                    return g;
+                  }
+                : undefined,
+            },
+          ],
+          axes: [
+            {
+              stroke: theme.tick,
+              font: theme.font,
+              grid: { show: false },
+              ticks: { stroke: theme.axis, width: 1, size: 4 },
+              border: { show: true, stroke: theme.axis, width: 1 },
+              space: 72,
+              values: (_u: uPlot, splits: number[]) => {
+                const span = (splits.at(-1) ?? 0) - (splits[0] ?? 0);
+                return splits.map((v) => axisTime(v * 1000, span > 2 * 86_400));
               },
-              {
-                side: 1,
-                stroke: c["--fg-2"],
-                font: FONT,
-                size: 72,
-                grid: { stroke: c["--line"], width: 0.5 },
-                ticks: { show: false },
-                values: (_, ticks) =>
-                  ticks.map((v) =>
-                    (latest.current.panes[index]?.format ?? compact)(v),
-                  ),
-              },
-            ],
-            plugins:
-              index === 0 ? [tooltipPlugin(() => latest.current.tooltip)] : [],
-            hooks: {
-              setSelect: [() => latest.current.onSelect?.()],
-              drawClear: [
-                (u) => {
-                  const p = latest.current.panes[index];
-                  const ctx = u.ctx;
-                  ctx.save();
-                  const { left, top, width: w, height: h } = u.bbox;
-                  for (const band of latest.current.bands ?? []) {
-                    const a = u.valToPos(band.from / 1000, "x", true),
-                      b = u.valToPos(band.to / 1000, "x", true);
-                    const x0 = Math.max(left, Math.min(a, b)),
-                      x1 = Math.min(left + w, Math.max(a, b));
-                    if (x1 - x0 < 1) continue;
-                    ctx.globalAlpha = 0.14;
-                    ctx.fillStyle = c["--fg-2"];
-                    ctx.fillRect(x0, top, x1 - x0, h);
-                    if (index === 0 && x1 - x0 > 60 && band.label) {
-                      ctx.globalAlpha = 0.7;
-                      ctx.font = FONT;
-                      ctx.fillText(band.label, x0 + 5, top + 12);
-                    }
-                  }
-                  ctx.globalAlpha = 1;
-                  if (p?.baseline != null) {
-                    const y = u.valToPos(p.baseline, "y", true);
-                    if (y >= top && y <= top + h) {
-                      ctx.setLineDash([
-                        4 * devicePixelRatio,
-                        4 * devicePixelRatio,
-                      ]);
-                      ctx.strokeStyle = c["--fg-3"];
-                      ctx.lineWidth = devicePixelRatio;
-                      ctx.beginPath();
-                      ctx.moveTo(left, y);
-                      ctx.lineTo(left + w, y);
-                      ctx.stroke();
-                    }
-                  }
-                  ctx.restore();
-                },
-              ],
-              draw: [
-                (u) => {
-                  const p = latest.current.panes[index];
-                  const ctx = u.ctx,
-                    r = 4 * devicePixelRatio;
-                  ctx.save();
-                  if (p?.caption) {
-                    ctx.fillStyle = c["--fg-2"];
-                    ctx.font = FONT;
-                    ctx.fillText(
-                      p.caption,
-                      u.bbox.left + 6,
-                      u.bbox.top + 12 * devicePixelRatio,
-                    );
-                  }
-                  for (const m of p?.markers ?? []) {
-                    const px = u.valToPos(m.at / 1000, "x", true),
-                      py = u.valToPos(m.value, "y", true);
-                    if (px < u.bbox.left || px > u.bbox.left + u.bbox.width)
-                      continue;
-                    const dir = m.side === "buy" ? 1 : -1;
-                    ctx.fillStyle = m.side === "buy" ? c["--pos"] : c["--neg"];
-                    ctx.globalAlpha = 0.85;
+            },
+            {
+              stroke: theme.tick,
+              font: theme.font,
+              size: 64,
+              gap: 6,
+              grid: { stroke: theme.grid, width: 1 },
+              ticks: { show: false },
+              values: (_u: uPlot, splits: number[]) =>
+                splits.map((v) => latest.current.format(v)),
+            },
+          ],
+          hooks: {
+            drawClear: [
+              (u: uPlot) => {
+                const { ctx, bbox } = u;
+                ctx.save();
+                ctx.fillStyle = theme.gap;
+                for (const [from, to] of latest.current.gaps) {
+                  const x0 = u.valToPos(from, "x", true);
+                  const x1 = u.valToPos(to, "x", true);
+                  ctx.fillRect(x0, bbox.top, Math.max(2, x1 - x0), bbox.height);
+                }
+                const base = latest.current.baseline;
+                if (base !== null) {
+                  const y = u.valToPos(base, "y", true);
+                  if (y >= bbox.top && y <= bbox.top + bbox.height) {
+                    ctx.strokeStyle = theme.baseline;
+                    ctx.setLineDash([3, 4]);
+                    ctx.lineWidth = 1;
                     ctx.beginPath();
-                    const y0 = py + dir * r * 1.6;
-                    ctx.moveTo(px, y0 - dir * r * 1.2);
-                    ctx.lineTo(px - r, y0 + dir * r * 0.6);
-                    ctx.lineTo(px + r, y0 + dir * r * 0.6);
-                    ctx.closePath();
-                    ctx.fill();
+                    ctx.moveTo(bbox.left, y);
+                    ctx.lineTo(bbox.left + bbox.width, y);
+                    ctx.stroke();
                   }
-                  ctx.restore();
-                },
-              ],
-            },
-          };
-          return new UPlot(
-            opts,
-            [x, ...pane.series.map((s) => s.data)] as uPlot.AlignedData,
-            mount,
-          );
-        });
-        plots.current = made;
+                }
+                ctx.restore();
+              },
+            ],
+            setCursor: [
+              (u: uPlot) => {
+                const i = u.cursor.idx;
+                if (i === null || i === undefined) setReadout(null);
+                else {
+                  const at = u.data[0][i];
+                  const value = u.data[1][i];
+                  setReadout({ at: at * 1000, value: value ?? null });
+                }
+              },
+            ],
+          },
+        };
+        el.replaceChildren();
+        plot.current = new UPlot(opts, latest.current.data, el);
         if (typeof ResizeObserver !== "undefined") {
-          resize = new ResizeObserver(() =>
-            made.forEach((u, i) =>
-              u.setSize({
-                width: width(),
-                height: latest.current.panes[i]?.height ?? u.height,
-              }),
-            ),
-          );
-          resize.observe(root);
+          observer = new ResizeObserver(() => {
+            const w = Math.floor(el.clientWidth);
+            const h = Math.max(height, Math.floor(el.clientHeight));
+            if (w > 0) plot.current?.setSize({ width: w, height: h });
+          });
+          observer.observe(frame.current ?? el);
         }
-        setReady((v) => v + 1);
       })
       .catch(() => {
-        setFailed(true);
-        latest.current.onError?.();
+        if (!disposed) setFailed(true);
       });
     return () => {
       disposed = true;
-      resize?.disconnect();
-      plots.current.forEach((u) => u.destroy());
-      plots.current = [];
-      root.replaceChildren();
+      observer?.disconnect();
+      plot.current?.destroy();
+      plot.current = null;
     };
-  }, [shape]);
+  }, [hasData, color, height, fill]);
+
   useEffect(() => {
-    if (props.frozen) return;
-    plots.current.forEach((u, i) =>
-      u.setData([
-        props.x,
-        ...(props.panes[i]?.series.map((s) => s.data) ?? []),
-      ] as uPlot.AlignedData),
+    plot.current?.setData(data);
+  }, [data, gaps, baseline]);
+
+  if (loading && !hasData)
+    return <Skeleton className={cn("w-full rounded-panel", className)} />;
+  if (!hasData)
+    return (
+      <div className={className}>
+        {empty ?? <Empty icon={LineChart} title={CHART_TEXT.empty} />}
+      </div>
     );
-  }, [props.x, props.panes, props.frozen, props.daily, ready]);
-  useEffect(() => {
-    // Markers and bands are drawn from props; repaint without touching scales.
-    plots.current.forEach((u) => u.redraw(false));
-  }, [props.bands, props.panes, ready]);
-  return failed ? null : (
-    <div
-      ref={host}
-      className="chart-canvas"
-      role="img"
-      aria-label={props.ariaLabel}
-    />
+  return (
+    <figure
+      className={cn(
+        "relative m-0 min-w-0",
+        stretch && "flex min-h-0 flex-1 flex-col",
+        className,
+      )}
+      aria-label={label}
+    >
+      <figcaption className="sr-only">{summary}</figcaption>
+      <div
+        aria-live="off"
+        className="num pointer-events-none absolute top-0 right-0 z-[1] h-4 text-caption text-text-3"
+      >
+        {readout && `${clock(readout.at)} · ${format(readout.value)}`}
+      </div>
+      {failed ? (
+        <p className="py-8 text-center text-dense text-text-3">{summary}</p>
+      ) : (
+        <div
+          ref={frame}
+          className={cn("relative min-w-0", stretch && "flex-1")}
+          style={{
+            minHeight: height + 20,
+            height: stretch ? undefined : height + 20,
+          }}
+        >
+          <div
+            ref={host}
+            className="reveal absolute inset-x-0 top-5 bottom-0"
+          />
+        </div>
+      )}
+    </figure>
   );
 }
-const compact = (v: number) =>
-  v.toLocaleString("en-IN", {
-    maximumFractionDigits: Math.abs(v) >= 1000 ? 0 : 2,
-  });

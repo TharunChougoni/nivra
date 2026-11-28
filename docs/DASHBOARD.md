@@ -53,11 +53,18 @@ The static login page and assets carry no account data. `/SOURCES.md` and
 
 ## What you see
 
-A status bar shows the mode, the data and order brokers, the account alias,
-the session phase, feed age, stream state, alert count and the IST clock.
-**Ctrl+K** or **Cmd+K** opens section navigation.
+The unlock screen asks for the dashboard token. After that, a fixed sidebar
+(a drawer on a phone) lists the nine pages. The top bar shows the controller
+condition, the mode, the last tick age, the stream state, the IST clock, the
+session picker, refresh, the evidence drawer and lock. A strip of streamed
+prices under it sets the watched instrument. **Ctrl+K** or **Cmd+K** opens
+the command palette for pages, sessions, refresh, theme and lock. Typing two
+or more letters also searches the whole instrument catalog; choosing an
+instrument opens it on the Instruments page (`#/instruments/<key>`).
+The evidence drawer shows the identity, clocks, report revisions and any
+report that failed to load.
 
-The mode pill shows **Paper**, **Live** or **Mode unknown**. The dashboard
+The mode chip shows **Paper**, **Live trading** or **Mode unknown**. The dashboard
 shows **Live** only when the meta and summary responses agree on live mode.
 A missing or contradictory report shows **Mode unknown**.
 
@@ -66,7 +73,7 @@ A missing or contradictory report shows **Mode unknown**.
 | Trade | Overview | `#/overview` | Equity, day P&L net of fees, fees, cash, exposure, drawdown, fills and model spend. Equity chart, lane activity, positions and alerts. |
 | Trade | Portfolio & fills | `#/portfolio` | Positions, order lifecycle, fills and plans with their validation verdicts. |
 | Trade | Instruments & F&O | `#/instruments` | The verified cash catalog, captured instrument metadata and option chains. |
-| Agents | pi lanes | `#/lanes` | Each model lane as a chat: the brief, the thinking, the tool calls and the answer. Also lane stats and charts. |
+| Agents | Model lanes | `#/lanes` | Lane cards, a timeline of turns, why lanes woke up and recent turns. Choosing a lane or turn opens `#/lanes/<lane>`: a full-height reader of that lane's conversation (the brief as labelled rows when it is JSON, with the raw JSON one toggle away; reasoning; grouped tool calls; the answer as formatted text; and turn details). Close, Escape or Back return to the overview. |
 | Market | Scanner | `#/scanner` | The current prospects, missing or stale instruments and screen totals for NSE cash equities. |
 | Research | Strategies | `#/strategies` | The strategy run on each scan: its author, accepted result, recent actions, gate refusals and fills. A forward test beside it, with coverage, skipped scans and the two books' outcomes side by side. Also strategy references from the scanner and the registered research library. |
 | Research | Backtest lab | `#/backtest` | Offline replay of a manifest and its quote events. |
@@ -214,6 +221,111 @@ The config still accepts `static_max_age_s`, `history_read_max_bytes`,
 hashes stay the same. The workspace does not use them.
 
 [Operations](OPERATIONS.md) describes archive retention.
+
+## Design system
+
+The workspace is a calm, low-contrast trading desk. It is dark first. Colour
+separates meaning, not decoration. Every token lives in
+`src/styles/app.css` as an OKLCH value on `:root`. The light theme is the
+same token set with other values under `[data-theme="light"]`. Components
+use only the semantic names.
+
+### Palette
+
+Neutrals carry one warm tint (hue 75, chroma 0.006 to 0.010). Nothing is pure
+black or white. Surfaces step up in lightness by about 0.03 and separate with
+hairline borders. Accents keep chroma at or below 0.08. Contrast is the WCAG
+ratio against the token named in the column.
+
+| Token | Dark (OKLCH) | vs `bg` | vs `surface` | Use |
+|---|---|---:|---:|---|
+| `bg` | 0.180 0.006 75 | 1.00 | 1.06 | Page canvas |
+| `surface` | 0.208 0.006 75 | 1.06 | 1.00 | Panels |
+| `raised` | 0.236 0.007 75 | 1.13 | 1.07 | Hover rows, inputs, chips |
+| `overlay` | 0.262 0.007 75 | 1.22 | 1.15 | Palette, drawers, tooltips |
+| `line-subtle` | 0.268 0.007 75 | 1.24 | 1.17 | Row dividers |
+| `line` | 0.312 0.008 75 | 1.44 | 1.36 | Panel borders |
+| `line-strong` | 0.400 0.009 75 | 2.04 | 1.93 | Input borders, chart axes |
+| `text` | 0.905 0.008 75 | 14.17 | 13.41 | Figures, titles, body |
+| `text-2` | 0.765 0.010 75 | 8.91 | 8.43 | Secondary text, labels |
+| `text-3` | 0.665 0.010 75 | 6.16 | 5.83 | Metadata, captions, axis ticks |
+| `text-4` | 0.540 0.010 75 | 3.71 | 3.51 | Placeholders and non-essential marks only (3:1) |
+| `accent` | 0.735 0.060 245 | 8.07 | 7.64 | Focus, selection, links (dusty blue) |
+| `accent-soft` | 0.290 0.028 245 | — | — | Selected row and active nav fill |
+| `gain` | 0.745 0.068 148 | 8.53 | 8.07 | Gains, OK status (sage) |
+| `loss` | 0.715 0.072 32 | 7.24 | 6.85 | Losses, faults (clay) |
+| `warn` | 0.790 0.072 82 | 9.69 | 9.17 | Warnings, stale data (ochre) |
+| `live` | 0.760 0.080 62 | 8.62 | 8.15 | Live mode label only |
+| `live-band` | 0.300 0.040 62 | — | — | Live mode band only |
+
+Each status colour has a `-soft` fill at L 0.28 for chips and row tints, and
+always comes with an icon and a word. Gains and losses always carry a sign.
+Live mode shows one ochre **Live trading** chip in the top bar, with the
+order broker and account on hover, and the brand line reads **Live desk**.
+The owner chose this over a page-wide band and frame. Paper mode shows a quiet
+neutral **Paper** chip.
+
+The light theme is a token swap. Choose it from the command palette, and
+the browser remembers the choice. It uses the same hues: `bg` 0.965, `surface` 0.988, `text`
+0.255 (14.25:1), `text-3` 0.490 (5.66:1), `accent` 0.500 0.070 245 (5.37:1),
+`gain` 0.495 0.075 148 (5.35:1) and `loss` 0.505 0.090 32 (5.53:1).
+
+### Type, space and shape
+
+- **Fonts.** Inter (variable, Latin subset, bundled as `inter.woff2`) for
+  the interface and system monospace for hashes, identifiers and code. All
+  figures use `tabular-nums`, so numeric columns align right.
+- **Type scale** (px, size/line height): 12/16 caption and eyebrow, 13/20
+  table and dense text, 14/20 body, 16/24 panel title, 20/28 page title,
+  28/32 key figure, 34/40 equity figure. Weights are 400, 500 and 600.
+  Eyebrow labels are 12 px, 500, with 0.04em tracking.
+- **Spacing** follows a 4 px grid: 4, 8, 12, 16, 20, 24, 32, 40, 48. Panels
+  pad 16 (20 at 1440 and wider). Page gutters are 16 on a phone, 24 on a
+  laptop and 32 on a desktop. Grid gaps are 12 to 16.
+- **Radii:** 4 chips, 6 controls, 10 panels, 14 dialogs and chat bubbles, full
+  for status dots and pills.
+- **Elevation.** Panels are flat with a hairline border. Popovers add
+  `0 8px 24px` at 35 % neutral black. Dialogs and drawers add `0 24px 64px`
+  at 45 %. Shadows are never coloured.
+- **Layout.** Fixed 232 px navigation from 1024 px, a drawer below it. Content
+  uses a 12-column grid with 16 px gaps and a maximum width of 1600 px.
+  Below 640 px, everything stacks into one column and tables scroll
+  inside their panel.
+
+### Motion and effects
+
+Durations are 120 ms (hover, press), 180 ms (fades, expand and collapse) and
+220 ms (drawers, dialogs). Entrances ease out with
+`cubic-bezier(0.22, 1, 0.36, 1)`. Exits take 120 ms and ease in. Nothing
+bounces. `prefers-reduced-motion` turns every effect off, through
+`MotionConfig reducedMotion="user"` and the CSS media query.
+
+| Effect | Purpose | Where |
+|---|---|---|
+| Soft canvas vignette (L +0.02 radial at the top) | Anchors the chrome | Page background |
+| Scrim with 3 px backdrop blur | Focus on the overlay | Command palette, drawers |
+| Neutral elevation shadow | Separates floating layers | Popovers, tooltips, dialogs |
+| Shared-layout indicator | Shows where you are | Active navigation item, tab underline |
+| Staggered fade and 4 px rise, 30 ms apart | Orients on a route change | Panels on first render of a route |
+| Number tween, 280 ms | Shows a value changed without a flash | Key figures |
+| Chart reveal, 320 ms clip from left | Shows that a series loaded | Line charts, first draw only |
+| Hover sheen (one lightness step) | Shows what is clickable | Rows, nav items, buttons |
+| Live dot, 2.4 s opacity breath | Shows the stream is live | Stream status, in-progress model turn |
+| Skeleton shimmer, 1.6 s | Shows content is coming | Loading panels |
+
+The live dot and the skeleton shimmer are the only looping effects. If an
+effect draws the eye more than the data in a screenshot review, it is
+toned down or removed.
+
+### Charts
+
+Charts use uPlot (loaded on first use as `uPlot.esm.js`) and the same
+tokens. Grid lines use `line-subtle` and axes use `line-strong` with
+`text-3` tick labels at 12 px. Series are 1.5 px lines in `series-1` to
+`series-6` (L 0.72, C 0.062 at hues 245, 148, 82, 320, 195 and 32). Fills
+are a 12 % to 0 % vertical wash of the line colour. Unobserved spans break
+the line and are shaded with `raised`. Every chart has a text summary for
+screen readers and a designed empty state.
 
 ## Change the frontend
 

@@ -46,6 +46,7 @@ const V2: &[(&str, &str, &[u8])] = &[
     v2_file!("app.js", "text/javascript; charset=utf-8"),
     v2_file!("uPlot.esm.js", "text/javascript; charset=utf-8"),
     v2_file!("app.css", "text/css; charset=utf-8"),
+    v2_file!("inter.woff2", "font/woff2"),
     v2_file!("SOURCES.md", "text/markdown; charset=utf-8"),
     v2_file!("LICENSES.txt", "text/plain; charset=utf-8"),
 ];
@@ -56,6 +57,7 @@ fn v2_asset(path: &str) -> Option<(&'static str, &'static Asset)> {
         "/app.js" => "app.js",
         "/app.css" => "app.css",
         "/uPlot.esm.js" => "uPlot.esm.js",
+        "/inter.woff2" => "inter.woff2",
         "/SOURCES.md" => "SOURCES.md",
         "/LICENSES.txt" => "LICENSES.txt",
         _ => return None,

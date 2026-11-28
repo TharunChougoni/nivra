@@ -45,14 +45,20 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
     turnOutcome({
       turn_id: "g",
       lane: "gate",
-      verdict: { escalate: true, reason: "ATM call jumped", prospects: [prospect] },
+      verdict: {
+        escalate: true,
+        reason: "ATM call jumped",
+        prospects: [prospect],
+      },
     }),
     "Escalated · 1 prospect · ATM call jumped",
   );
   assert.equal(
     prospectTitle(
       prospect,
-      new Map([["NSE_FO|58743", { key: "NSE_FO|58743", symbol: "NIFTY 26000 CE" }]]),
+      new Map([
+        ["NSE_FO|58743", { key: "NSE_FO|58743", symbol: "NIFTY 26000 CE" }],
+      ]),
     ),
     "NIFTY 26000 CE · Buy call · strike 26000 · expiry 2026-10-20 · lot 65",
   );

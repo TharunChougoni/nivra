@@ -723,12 +723,39 @@ export const ROUTES = [
   "health",
 ] as const;
 export type RouteName = (typeof ROUTES)[number];
+export interface Route {
+  name: RouteName | "missing";
+  /** `#/lanes/<lane>[/<turn>]`: one lane's conversation in the reader. */
+  lane?: string;
+  turn?: string;
+  /** `#/instruments/<key>[/<symbol>]`: one catalog row, found by its symbol. */
+  instrument?: string;
+  symbol?: string;
+}
 /** `#/models` and `#/runs/...` are retired pages; they land on the pi lanes. */
-export function route(hash: string): { name: RouteName | "missing" } {
+export function route(hash: string): Route {
   const raw = String(hash || "").replace(/^#\/?/, "");
   if (!raw) return { name: "overview" };
   if (raw === "models" || raw === "runs" || raw.startsWith("runs/"))
     return { name: "lanes" };
+  const reader = /^lanes\/([a-z][a-z0-9_]{0,31})(?:\/([^/]+))?$/.exec(raw);
+  if (reader)
+    return {
+      name: "lanes",
+      lane: reader[1],
+      ...(reader[2] ? { turn: decodeURIComponent(reader[2]) } : {}),
+    };
+  const focus = /^instruments\/([^/]+)(?:\/([^/]+))?$/.exec(raw);
+  if (focus)
+    try {
+      return {
+        name: "instruments",
+        instrument: decodeURIComponent(focus[1]),
+        ...(focus[2] ? { symbol: decodeURIComponent(focus[2]) } : {}),
+      };
+    } catch {
+      return { name: "missing" };
+    }
   const name = ROUTES.find((v) => v === raw);
   return { name: name || "missing" };
 }

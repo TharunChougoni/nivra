@@ -1,0 +1,329 @@
+import { win } from "./testing/setup";
+import { afterEach, test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { LazyMotion, domAnimation } from "motion/react";
+import type { ReactNode } from "react";
+import type { TranscriptExchange, TranscriptItem } from "./types";
+import { Markdown } from "./ui/Markdown";
+import { Exchange } from "./pages/lanes/Transcript";
+import { blocksOf, briefMarkdown, splitWork } from "./pages/lanes/blocks";
+import { OperationalPanel } from "./pages/Health";
+import { TimeChart } from "./charts/TimeChart";
+import { BarList, LaneTimeline, Sparkline } from "./charts/small";
+import { rankCommands } from "./shell/rank";
+
+afterEach(cleanup);
+const wrap = (node: ReactNode) =>
+  render(<LazyMotion features={domAnimation}>{node}</LazyMotion>);
+
+test("model markdown renders as elements and never runs or links unsafely", () => {
+  const { container } = wrap(
+    <Markdown
+      text={[
+        "**bold** and `code`",
+        "",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+        "",
+        '<script>window.__x=1</script> <img src=x onerror="window.__x=1">',
+        "",
+        "[bad](javascript:alert(1)) [good](https://example.com) ![pic](https://example.com/a.png)",
+      ].join("\n")}
+    />,
+  );
+  assert.equal(container.querySelector("strong")?.textContent, "bold");
+  assert.equal(container.querySelector("code")?.textContent, "code");
+  assert.equal(container.querySelectorAll("table td").length, 2);
+  assert.equal(!!container.querySelector("script, img"), false);
+  assert.match(container.textContent ?? "", /<script>window.__x=1<\/script>/);
+  assert.equal((win as unknown as { __x?: number }).__x, undefined);
+  const links = [...container.querySelectorAll("a")];
+  assert.deepEqual(
+    links.map((a) => a.textContent),
+    ["good"],
+  );
+  assert.equal(links[0].getAttribute("rel"), "noopener noreferrer");
+  assert.ok(screen.getByText("bad"));
+});
+
+const tool = (name: string, ok: boolean): TranscriptItem => ({
+  kind: "tool",
+  id: name,
+  name,
+  args: { text: '{"x":1}', truncated: false },
+  result: { text: "{}", truncated: !ok },
+  is_error: !ok,
+  duration_ms: 12,
+});
+const exchange = (
+  complete: boolean,
+  items: TranscriptItem[],
+): TranscriptExchange => ({
+  session: "s",
+  at_ms: 1_000_000,
+  ended_ms: complete ? 1_072_000 : null,
+  complete,
+  brief: {
+    text: 'Brief:\n{\n  "lane": "decision"\n}',
+    bytes: 40,
+    truncated: false,
+  },
+  items,
+  turn: null,
+});
+
+test("transcript blocks group tools and fold finished work under its answer", () => {
+  const items: TranscriptItem[] = [
+    { kind: "thinking", text: "look first" },
+    tool("snapshot", true),
+    tool("portfolio", false),
+    { kind: "text", text: "middle" },
+    tool("plan", true),
+    { kind: "text", text: "final answer" },
+  ];
+  const blocks = blocksOf(items);
+  assert.deepEqual(
+    blocks.map((b) => b.kind),
+    ["thinking", "tools", "text", "tools", "text"],
+  );
+  const split = splitWork(exchange(true, items));
+  assert.equal(split.answer.length, 1);
+  assert.equal(split.work.length, 4);
+  assert.equal(splitWork(exchange(false, items)).answer.length, 0);
+  assert.equal(
+    briefMarkdown('Brief:\n{\n "a": 1\n}'),
+    '```json\n{\n "a": 1\n}\n```',
+  );
+});
+
+test("an exchange reads like a chat: brief bubble, worked-for fold, tool rows", async () => {
+  wrap(
+    <Exchange
+      id="t"
+      exchange={exchange(true, [
+        { kind: "thinking", text: "check **book**" },
+        tool("snapshot", true),
+        tool("portfolio", false),
+        { kind: "error", text: "quote feed timed out" },
+        { kind: "note", text: "session resumed" },
+        { kind: "text", text: "Hold. **No trade.**" },
+      ])}
+    />,
+  );
+  assert.ok(screen.getByText("Brief from Nivra"));
+  assert.equal(screen.getByText("No trade.").tagName, "STRONG");
+  const fold = screen.getByRole("button", { name: /Worked for 1 min 12 s/ });
+  assert.equal(fold.getAttribute("aria-expanded"), "false");
+  assert.equal(screen.queryByText(/Ran 2 tools/), null);
+  await act(async () => fireEvent.click(fold));
+  const tools = screen.getByRole("button", {
+    name: /Ran 2 tools.*Quotes, Portfolio.*1 failed/,
+  });
+  await act(async () => fireEvent.click(tools));
+  const failed = screen.getByRole("button", { name: /^Failed:\s*Portfolio/ });
+  await act(async () => fireEvent.click(failed));
+  assert.ok(screen.getByText("Shortened by the server", { exact: false }));
+  assert.ok(screen.getByText("quote feed timed out"));
+  assert.ok(screen.getByRole("note"));
+  assert.ok(screen.getByRole("button", { name: "Reasoning" }));
+});
+
+test("an unfinished exchange shows its work as it streams", () => {
+  wrap(
+    <Exchange id="w" exchange={exchange(false, [tool("snapshot", true)])} />,
+  );
+  assert.ok(screen.getByText("Working…"));
+  assert.ok(screen.getByRole("button", { name: /Ran 1 tool/ }));
+  assert.equal(screen.queryByRole("button", { name: /Worked for/ }), null);
+});
+
+test("operational health explains missing, unsupported, stale and outside-calendar states", () => {
+  const now = Date.UTC(2027, 0, 5);
+  const show = (op: unknown) => {
+    cleanup();
+    return (
+      wrap(
+        <OperationalPanel
+          summary={{ operational_health: op }}
+          health={null}
+          now={now}
+        />,
+      ).container.textContent ?? ""
+    );
+  };
+  assert.match(show(undefined), /does not report operational health/);
+  assert.match(show({ version: 1 }), /format this workspace does not read/);
+  const old = show({
+    version: 2,
+    captured_at_ms: now - 600_000,
+    calendar: {
+      source: "someone",
+      covered: false,
+      current_operational_date: "2027-01-05",
+      expired: true,
+      days_remaining: -5,
+    },
+    alert_transport: { status: "unreadable", counts: null },
+  });
+  assert.match(old, /Old capture/);
+  assert.match(old, /No 2027 data/);
+  assert.match(old, /5 days past coverage/);
+  assert.match(old, /The calendar has run out/);
+  assert.match(old, /Not verified/);
+  assert.match(old, /Unreadable/);
+  assert.match(
+    show({ version: 2, captured_at_ms: now + 60_000 }),
+    /Clock anomaly/,
+  );
+});
+
+test("chart wrappers show designed empty states, summaries and marks", () => {
+  wrap(<TimeChart points={[]} label="Equity" summary="none" format={String} />);
+  assert.ok(screen.getByText("No points recorded yet."));
+  cleanup();
+  const points = [1, 2, 3].map((v, i) => ({
+    at: 1_000 + i * 60_000,
+    value: v,
+  }));
+  const { container } = wrap(
+    <TimeChart
+      points={points}
+      label="Equity"
+      summary="3 checkpoints."
+      format={String}
+    />,
+  );
+  assert.equal(
+    container.querySelector("figure")?.getAttribute("aria-label"),
+    "Equity",
+  );
+  assert.equal(
+    container.querySelector("figcaption")?.textContent,
+    "3 checkpoints.",
+  );
+  cleanup();
+  const spark = wrap(
+    <Sparkline values={[1, null, 2, 3]} label="trend" />,
+  ).container;
+  assert.match(
+    spark.querySelector("path")?.getAttribute("d") ?? "",
+    /^M0\.00,.*M66/,
+  );
+  cleanup();
+  wrap(
+    <BarList
+      label="Reasons"
+      rows={[
+        { key: "a", label: "Fresh", value: 9 },
+        { key: "b", label: "Stale", value: 3 },
+      ]}
+    />,
+  );
+  assert.equal(
+    screen.getByRole("list", { name: "Reasons" }).children.length,
+    2,
+  );
+  cleanup();
+  const timeline = wrap(
+    <LaneTimeline
+      label="Turns"
+      laneLabel={(l) => l}
+      turns={[
+        { turn_id: "1", lane: "gate", at_ms: 1 },
+        { turn_id: "2", lane: "decision", at_ms: 2, error: "turn_timeout" },
+      ]}
+    />,
+  ).container;
+  assert.equal(timeline.querySelectorAll("[title]").length, 2);
+  assert.equal(timeline.querySelectorAll(".bg-loss").length, 1);
+});
+
+test("a JSON brief reads as labelled rows, with the raw JSON one toggle away", async () => {
+  const brief = JSON.stringify(
+    {
+      session: "2026-11-23",
+      lane: "decision",
+      trigger: { kind: "scheduled", instruments: ["NSE_EQ|A", "NSE_EQ|B"] },
+      book: { cash: 5000, positions: 0, stopped: false },
+    },
+    null,
+    2,
+  );
+  const x = exchange(true, [{ kind: "text", text: "ok" }]);
+  x.brief = { text: `Brief:\n${brief}`, bytes: brief.length, truncated: false };
+  const { container } = wrap(<Exchange id="j" exchange={x} />);
+  const terms = [...container.querySelectorAll("dt")].map((d) => d.textContent);
+  assert.ok(
+    terms.includes("Session") &&
+      terms.includes("Cash") &&
+      terms.includes("Instruments"),
+  );
+  assert.ok(screen.getByText("Trigger"));
+  assert.ok(screen.getByText("No"));
+  assert.match(container.textContent ?? "", /NSE_EQ\|A, NSE_EQ\|B/);
+  assert.equal(!!container.querySelector("pre"), false);
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "Raw JSON" })),
+  );
+  assert.match(
+    container.querySelector("pre")?.textContent ?? "",
+    /"lane": "decision"/,
+  );
+  assert.ok(screen.getByRole("button", { name: "Readable view" }));
+
+  cleanup();
+  const prose = exchange(true, [{ kind: "text", text: "ok" }]);
+  prose.brief = {
+    text: "Review the **open book** now.",
+    bytes: 30,
+    truncated: false,
+  };
+  wrap(<Exchange id="p" exchange={prose} />);
+  assert.equal(screen.getByText("open book").tagName, "STRONG");
+  assert.equal(screen.queryByRole("button", { name: "Raw JSON" }), null);
+
+  cleanup();
+  const cut = exchange(true, [{ kind: "text", text: "ok" }]);
+  cut.brief = {
+    text: 'Brief:\n{\n  "lane": "dec',
+    bytes: 900,
+    truncated: true,
+  };
+  const shortened = wrap(<Exchange id="c" exchange={cut} />).container;
+  assert.match(
+    shortened.querySelector("pre")?.textContent ?? "",
+    /"lane": "dec/,
+  );
+});
+
+test("palette ranking prefers exact and prefix matches and caps each group", () => {
+  const items = [
+    { label: "Scanner", group: "Pages" },
+    { label: "Instruments", group: "Pages" },
+    ...Array.from({ length: 20 }, (_, i) => ({
+      label: `SCANX ${i}`,
+      group: "Instruments",
+    })),
+    { label: "Lock", hint: "Lock the workspace", group: "Actions" },
+    { label: "RELIANCE", group: "Instruments", terms: "NSE_EQ|INE002A01018" },
+  ];
+  const ranked = rankCommands(
+    items,
+    "scan",
+    ["Pages", "Actions", "Instruments"],
+    { limit: 10, perGroup: 4 },
+  );
+  assert.equal(ranked[0].label, "Scanner");
+  assert.equal(ranked.filter((c) => c.group === "Instruments").length, 4);
+  assert.deepEqual(
+    rankCommands(items, "ine002", ["Instruments"]).map((c) => c.label),
+    ["RELIANCE"],
+  );
+  assert.equal(rankCommands(items, "zzz", ["Pages"]).length, 0);
+});

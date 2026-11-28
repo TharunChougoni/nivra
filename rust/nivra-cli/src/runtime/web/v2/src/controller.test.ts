@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createController, WATCHDOG_MS } from "./controller";
 import { conditionOf } from "./model";
-import { StateBanner } from "./StateBanner";
+import { StateBanner } from "./shell/StateBanner";
 import { JSDOM } from "jsdom";
 const json = (v: unknown) =>
   new Response(JSON.stringify(v), {

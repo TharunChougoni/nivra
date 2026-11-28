@@ -1,7 +1,7 @@
 import type { Api } from "./api";
 import type { Availability, LoadState, RevisionName } from "./types";
 import { useEffect, useState } from "react";
-import { useWorkspace } from "./ui";
+import { useWorkspace } from "./app/workspace";
 
 /**
  * Reload key for a page-local read. With a revision-aware backend this changes

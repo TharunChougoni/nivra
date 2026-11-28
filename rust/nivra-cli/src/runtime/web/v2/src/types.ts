@@ -289,7 +289,13 @@ export interface ShadowOutcome {
 }
 
 export interface ForwardShadow {
-  state: "idle" | "running" | "between_sessions" | "completed" | "inconclusive" | "unavailable";
+  state:
+    | "idle"
+    | "running"
+    | "between_sessions"
+    | "completed"
+    | "inconclusive"
+    | "unavailable";
   strategy_id?: string;
   comparator_id?: string | null;
   scheduled_end_ms?: number;

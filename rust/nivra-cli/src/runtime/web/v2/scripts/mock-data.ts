@@ -1505,11 +1505,15 @@ export function createMockData(
 }
 
 // ---------------------------------------------------------------- projection
+/** `NIVRA_MOCK_MODE=live` makes the fixture report live mode so the live chrome can be checked. Display only. */
+const MOCK_LIVE = process.env.NIVRA_MOCK_MODE === "live";
+const modeFields = () =>
+  MOCK_LIVE
+    ? { mode: "live", paper_only: false, live_enabled: true }
+    : { mode: "paper", paper_only: true, live_enabled: false };
 const envelopeFor = (data: MockData, now: number) => ({
   v: 1,
-  mode: "paper",
-  paper_only: true,
-  live_enabled: false,
+  ...modeFields(),
   account: MOCK_ACCOUNT,
   broker: { data: MOCK_BROKER, orders: "paper" },
   session: data.session,
@@ -1604,10 +1608,9 @@ export function metaFor(data: MockData): MetaResponse {
   return {
     v: 1,
     version: "0.0.0-mock",
-    mode: "paper",
-    paper_only: true,
-    live_enabled: false,
-    broker: { data: MOCK_BROKER, orders: "paper" },
+    ...modeFields(),
+    archive_configured: true,
+    broker: { data: MOCK_BROKER, orders: MOCK_LIVE ? "upstox" : "paper" },
     account: MOCK_ACCOUNT,
     capabilities: [
       "summary",
@@ -2393,6 +2396,194 @@ function summaryAt(data: MockData, now: number, wall: number): SummaryResponse {
     operational_health: operationalAt(data, wall),
     alert_count: data.alerts.length,
     alerts: data.alerts,
+    sleeves: portfolioAt(data, now).sleeves,
+    strategy_execution: strategyAt(data, now),
+    research_loop: researchLoopAt(data, now),
+  };
+}
+
+/** The paper strategy executor with a forward test beside it. */
+function strategyAt(
+  data: MockData,
+  now: number,
+): NonNullable<SummaryResponse["strategy_execution"]> {
+  const fills = fillRows(data, now).slice(0, 4);
+  const minutes = Math.max(0, Math.floor((now - data.openMs) / 60_000));
+  const at = (back: number) => now - back * 60_000;
+  return {
+    enabled: true,
+    state: "ready",
+    reason: null,
+    fallback: ["opening_range_breakout", "vwap_reversion"],
+    strategy: {
+      strategy_id: "strat-orb-v3-2faedb3a",
+      basis: "accepted",
+      name: "Opening range breakout with depth",
+      author: { lane: "research", model: "claude-sonnet-5" },
+      summary: {
+        trades: 42,
+        net_pnl: "18420.50",
+        win_rate: "0.57",
+        worst_drawdown: "-6210.00",
+      },
+      tape_dates: ["2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20"],
+      registered_at_ms: data.openMs - 86_400_000,
+    },
+    calls: minutes,
+    failures: 2,
+    skipped: 3,
+    last_call_at_ms: at(0.4),
+    last_failure: "strategy_wall_timeout",
+    actions: [
+      {
+        at_ms: at(3),
+        strategy_id: "strat-orb-v3-2faedb3a",
+        index: 0,
+        instrument_key: "NSE_EQ|INE397D01024",
+        side: "buy",
+        units: 300,
+        outcome: "filled",
+      },
+      {
+        at_ms: at(9),
+        strategy_id: "strat-orb-v3-2faedb3a",
+        index: 1,
+        instrument_key: "NSE_EQ|INE585B01010",
+        side: "buy",
+        units: 20,
+        outcome: "quote_unavailable",
+      },
+      {
+        at_ms: at(21),
+        strategy_id: "strat-orb-v3-2faedb3a",
+        index: 0,
+        instrument_key: "NSE_EQ|INE018A01030",
+        side: "sell",
+        units: 50,
+        outcome: "filled",
+      },
+      {
+        at_ms: at(34),
+        strategy_id: "strat-orb-v3-2faedb3a",
+        index: 2,
+        instrument_key: "NSE_EQ|INE002A01018",
+        side: "buy",
+        units: 300,
+        outcome: "exit_revised",
+      },
+      {
+        at_ms: at(52),
+        strategy_id: "strat-orb-v3-2faedb3a",
+        index: 0,
+        instrument_key: "NSE_EQ|INE467B01029",
+        side: "buy",
+        units: 900,
+        outcome: "action_cash",
+      },
+    ],
+    refusals: [
+      {
+        at_ms: at(9),
+        action: {
+          side: "buy",
+          instrument_key: "NSE_EQ|INE585B01010",
+          units: 20,
+          max_price: "15900.05",
+        },
+        reason: "quote_unavailable",
+        reason_text: "No fresh quote within 2 s",
+      },
+      {
+        at_ms: at(52),
+        action: {
+          side: "buy",
+          instrument_key: "NSE_EQ|INE467B01029",
+          units: 900,
+          max_price: "3150.00",
+        },
+        reason: "action_cash",
+        reason_text: "Cash below the order value",
+      },
+    ],
+    fills,
+    forward_shadow: {
+      state: "running",
+      strategy_id: "strat-vwap-v1-ea2cc5b8",
+      comparator_id: "strat-orb-v3-2faedb3a",
+      scheduled_end_ms: data.closeMs,
+      reason: null,
+      summary: {
+        eligible_scans: minutes,
+        evaluated_scans: Math.max(0, minutes - 4),
+        skipped_scans: 4,
+        coverage_bps: minutes
+          ? Math.round(((minutes - 4) / minutes) * 10_000)
+          : 0,
+        failures: { strategy_wall_timeout: 3, strategy_output_schema: 1 },
+        comparable: true,
+        live: {
+          fills: fills.length,
+          marked_pnl: "-1546.92",
+          fees: "1369.42",
+          open_positions: 7,
+          outcomes: { filled: 2, quote_unavailable: 1, action_cash: 1 },
+        },
+        shadow: {
+          fills: 6,
+          marked_pnl: "2210.40",
+          fees: "612.10",
+          open_positions: 3,
+          outcomes: { filled: 6, price_above_max: 2 },
+        },
+      },
+    },
+  };
+}
+
+/** The autonomous research loop between experiments. */
+function researchLoopAt(
+  data: MockData,
+  now: number,
+): NonNullable<SummaryResponse["research_loop"]> {
+  return {
+    enabled: true,
+    state: "waiting",
+    reason: "waiting_for_seal",
+    tape_state: "using_previous_tape",
+    tape_session: "2026-11-20",
+    next_step_ms: data.closeMs + 1_800_000,
+    last_step_ms: now - 2_400_000,
+    budget: {
+      variants_left: 3,
+      turns_left: 7,
+      calls_left: 22,
+      usd_left: 1.4,
+      variants: 8,
+      turns: 12,
+      usd: 3,
+    },
+    campaign: {
+      name: "cash-momentum-nov",
+      trials_used: 17,
+      trial_cap: 40,
+      development_from: "2026-10-01",
+      development_to: "2026-11-14",
+    },
+    latest: {
+      experiment_id: 311,
+      ordinal: 17,
+      status: "scored",
+      verdict: "reject",
+      reason:
+        "Net profit after costs fell below the incumbent in two of three folds",
+      net_pnl: "-2140.00",
+      idea: {
+        family: "vwap_reversion",
+        hypothesis:
+          "VWAP reclaim on rising volume mean-reverts within 15 minutes",
+      },
+    },
+    incumbents: 2,
   };
 }
 

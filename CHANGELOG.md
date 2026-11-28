@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- Redesigned the dashboard from scratch on a calm, low-contrast OKLCH
+  palette with a bundled Inter font, Tailwind CSS tokens, Radix primitives
+  and quiet motion. Every page is new. The model lanes open a full-height
+  conversation reader at `#/lanes/<lane>`, with model text rendered as
+  formatted markdown. A light theme is in the command palette. Live mode now
+  shows one top-bar chip instead of a band. See the design section in
+  `docs/DASHBOARD.md`.
+- The binary serves one more static asset, `/inter.woff2`. Upgrade: install
+  the new release as usual; no config change is needed.
+
 ### Added
 
 - Strategy health triggers wake the decision lane when a running paper

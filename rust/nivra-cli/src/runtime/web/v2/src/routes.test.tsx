@@ -1,0 +1,151 @@
+import { win } from "./testing/setup";
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { go, mountWorkspace, unmountWorkspace } from "./testing/mount";
+
+after(unmountWorkspace);
+
+const text = () => win.document.body.textContent ?? "";
+async function page(hash: string, heading: string) {
+  await go(hash);
+  await screen.findByRole("heading", { level: 1, name: heading });
+}
+
+test("every route shows its recorded data from the fixture day", async () => {
+  await mountWorkspace();
+  await screen.findByRole("heading", { level: 1, name: "Overview" });
+  await waitFor(() => assert.match(text(), /₹24,9\d,\d{3}\.\d{2}/));
+  assert.match(text(), /Stock strategies/);
+  assert.match(text(), /Opening range breakout with depth/);
+  assert.match(text(), /The last market read failed/);
+
+  await page("#/portfolio", "Portfolio");
+  await waitFor(() => assert.match(text(), /RELIANCE/));
+  assert.match(text(), /Order lifecycle/);
+  assert.match(text(), /Quote older than the freshness gate/);
+  assert.match(text(), /Set by the paper config/);
+
+  await page("#/scanner", "Scanner");
+  await waitFor(() => assert.match(text(), /Fresh, thin liquidity/));
+  assert.match(text(), /TCS/);
+
+  await page("#/sessions", "Sessions");
+  await waitFor(() => assert.match(text(), /2026-11-20/));
+  assert.match(text(), /Archived/);
+
+  await page("#/instruments", "Instruments");
+  await waitFor(() => assert.match(text(), /RELIANCE/));
+  assert.match(text(), /NSE security file/);
+
+  await page("#/health", "Health");
+  await waitFor(() => assert.match(text(), /Controller ready/));
+  assert.match(text(), /NSE\/CMTR\/71775/);
+  assert.match(text(), /Today's result, explained/);
+  assert.match(text(), /3 h 24 min/);
+
+  await page("#/lanes", "Model lanes");
+  await waitFor(() => assert.match(text(), /Why lanes woke up/));
+  assert.ok(screen.getByRole("link", { name: "Read the conversation: Gate" }));
+});
+
+test("strategies show the run with its forward test beside it", async () => {
+  await mountWorkspace({ hash: "#/strategies" });
+  await screen.findByRole("heading", { level: 1, name: "Strategies" });
+  const forward = await screen.findByRole("region", { name: "Forward test" });
+  const body = forward.textContent ?? "";
+  assert.match(body, /Collecting evidence/);
+  assert.match(body, /strat-vwap-v1-ea2cc5b8/);
+  assert.match(body, /Active paper strategy/);
+  assert.match(body, /Shadow strategy/);
+  assert.match(body, /\+₹2,210\.40/);
+  assert.match(body, /Both books covered the same scans\./);
+  assert.match(body, /The strategy ran past its time limit/);
+  assert.match(text(), /Refused: no fresh quote/);
+  assert.match(text(), /Waiting for the session to close/);
+  assert.match(text(), /17 \/ 40/);
+
+  await mountWorkspace({
+    hash: "#/strategies",
+    patch: {
+      summary: (b) => ({
+        ...b,
+        strategy_execution: {
+          ...(b.strategy_execution as object),
+          forward_shadow: {
+            state: "inconclusive",
+            reason: "strategy_shadow_receipt_gap",
+          },
+        },
+      }),
+    },
+  });
+  const inconclusive = await screen.findByRole("region", {
+    name: "Forward test",
+  });
+  await waitFor(() =>
+    assert.match(inconclusive.textContent ?? "", /Inconclusive/),
+  );
+  assert.match(
+    inconclusive.textContent ?? "",
+    /The shadow missed market data\./,
+  );
+});
+
+test("backtest loads the example, replays it and keeps the hashes", async () => {
+  await mountWorkspace({ hash: "#/backtest" });
+  await screen.findByRole("heading", { level: 1, name: "Backtest" });
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "Load the example" })),
+  );
+  await waitFor(() =>
+    assert.match(
+      (screen.getByLabelText("Quote events") as HTMLTextAreaElement).value,
+      /SYNTHETIC\|A/,
+    ),
+  );
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "Run replay" })),
+  );
+  const hashes = await screen.findByRole("region", { name: "Reproducibility" });
+  assert.equal(
+    within(hashes).getAllByRole("button", { name: /^Copy / }).length,
+    3,
+  );
+  assert.match(text(), /\+₹480\.00/);
+  assert.ok(screen.getByRole("button", { name: "Download report" }));
+});
+
+test("a lane opens in the full reader and closes back to the lanes", async () => {
+  await mountWorkspace({ hash: "#/lanes/decision" });
+  const reader = await screen.findByRole("region", { name: "Decision lane" });
+  await waitFor(() =>
+    assert.ok(within(reader).getAllByText("Brief from Nivra").length > 0),
+  );
+  assert.equal(
+    win.document
+      .querySelector("#content")
+      ?.textContent?.includes("Why lanes woke up"),
+    false,
+  );
+  await act(async () =>
+    fireEvent.click(
+      within(reader).getByRole("button", { name: "Close the conversation" }),
+    ),
+  );
+  await waitFor(() => assert.equal(win.location.hash, "#/lanes"));
+  await screen.findByText("Why lanes woke up");
+
+  await go("#/lanes/gate");
+  await screen.findByRole("region", { name: "Gate lane" });
+  await act(async () => {
+    win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape" }));
+  });
+  await waitFor(() => assert.equal(win.location.hash, "#/lanes"));
+});
