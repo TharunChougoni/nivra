@@ -6,6 +6,9 @@ use crate::runtime::controller_events::{Event as ControllerEvent, Events};
 use crate::runtime::subscription_plan::{RestChunk, RestPosition, next_rest_chunk};
 
 const QUOTE_POLL_MS: i64 = 2000;
+/// The Nifty chain read. Every REST read shares 1,800 reads per 30 minutes;
+/// at 5 s the chain, scanner, depth and one held option stay under it.
+const OPTION_CHAIN_POLL_MS: i64 = 5000;
 
 impl Controller {
     pub(super) fn feed_settings(&self) -> Option<&market_feed::Settings> {
@@ -77,7 +80,7 @@ impl Controller {
             include(
                 !self.option_instruments.is_empty() && !self.quote_reads.pending(ReadKind::Options),
                 self.last_option_depth,
-                QUOTE_POLL_MS,
+                OPTION_CHAIN_POLL_MS,
             );
             include(true, self.last_rank, self.rank_interval());
             if let Some(promotion_at) = self.strategy_promotion_at(now) {
@@ -368,13 +371,28 @@ impl Controller {
             && !self.p.positions.is_empty()
             && !self.quote_reads.pending(ReadKind::Held)
         {
-            let held = self
+            // A cash holding with a fresh pushed full-depth quote is already
+            // protected by `commit_pushed_depth`; a REST read would only spend
+            // the shared read quota. Options keep the read: it carries expiry.
+            let held: Vec<_> = self
                 .p
                 .positions
                 .values()
+                .filter(|p| {
+                    nivra_core::market::Segment::from_key(&p.instrument.key)
+                        == Some(nivra_core::market::Segment::NseFo)
+                        || crate::runtime::strategy::selection::executable(
+                            &self.scan,
+                            &p.instrument.key,
+                            now,
+                        )
+                        .is_none()
+                })
                 .map(|p| p.instrument.clone())
                 .collect();
-            self.quote_reads.request(ReadKind::Held, held)?;
+            if !held.is_empty() {
+                self.quote_reads.request(ReadKind::Held, held)?;
+            }
             self.last_protection_read = now;
         }
         if now - self.last_shadow_read >= QUOTE_POLL_MS
@@ -519,7 +537,7 @@ impl Controller {
 
     fn option_depth_read(&mut self, now: i64) -> Result<()> {
         if !self.option_instruments.is_empty()
-            && now - self.last_option_depth >= QUOTE_POLL_MS
+            && now - self.last_option_depth >= OPTION_CHAIN_POLL_MS
             && !self.quote_reads.pending(ReadKind::Options)
         {
             self.quote_reads

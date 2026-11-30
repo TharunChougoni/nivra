@@ -1,5 +1,18 @@
 # Source snapshot
 
+## 0.22.1 — 2026-11-30
+
+### Fixed
+
+- With Nifty options loaded and one cash position open, REST reads ran at
+  about 75 a minute, above the 1,800-per-30-minute read cap. The held-position
+  protection read now skips cash holdings that already have a fresh pushed
+  full-depth quote (that quote already protects them), and the Nifty chain
+  read runs every 5 seconds instead of every 2. Option holdings keep the
+  2-second held read, which also handles expiry.
+
+Upgrade: install the release; no config change is needed.
+
 ## 0.22.0 — 2026-11-30
 
 ### Changed
