@@ -15,10 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const CONTRACT_URL: &str = "https://api.upstox.com/v2/option/contract";
 const BOD_URL: &str = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz";
 const MAX_CONTRACT_BYTES: u64 = 2_000_000;
-const MAX_BOD_BYTES: u64 = 10_000_000;
-const MAX_BOD_DECODED: u64 = 100_000_000;
+pub(crate) const MAX_BOD_BYTES: u64 = 10_000_000;
+pub(crate) const MAX_BOD_DECODED: u64 = 100_000_000;
 const MAX_CONTRACT_ROWS: usize = 5_000;
-const MAX_BOD_ROWS: usize = 300_000;
+pub(crate) const MAX_BOD_ROWS: usize = 300_000;
 /// Fresh spot observation read from the existing quote map. Screening price
 /// only; it selects the strike window and never authorizes a fill.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,14 +148,14 @@ impl OptionUniverse {
     }
 }
 
-fn number(value: &serde_json::Value) -> Option<Amount> {
+pub(crate) fn number(value: &serde_json::Value) -> Option<Amount> {
     value
         .is_number()
         .then(|| Amount::parse(&value.to_string()).ok())
         .flatten()
 }
 
-fn text(value: &serde_json::Value) -> Option<&str> {
+pub(crate) fn text(value: &serde_json::Value) -> Option<&str> {
     value
         .as_str()
         .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
@@ -169,7 +169,7 @@ fn instrument_kind(value: &str) -> Option<nivra_core::market::InstrumentKind> {
     }
 }
 
-fn bod_expiry_date(value: &serde_json::Value) -> Option<ExchangeDate> {
+pub(crate) fn bod_expiry_date(value: &serde_json::Value) -> Option<ExchangeDate> {
     let millis = value.as_i64().filter(|millis| *millis > 0)?;
     ExchangeDate::parse(&local(millis).date_naive().to_string()).ok()
 }

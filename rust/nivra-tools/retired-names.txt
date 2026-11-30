@@ -18,6 +18,7 @@
 2	fact_digest	rust/nivra-store/src/research_jobs.rs
 12	fact_digest	rust/nivra-store/src/strategy_results.rs
 9	fact_digest	rust/nivra-tools/src/retired.rs
+6	feed_mixed_pool	rust/nivra-tools/src/retired.rs
 1	harness_run	rust/nivra-cli/src/runtime/web_tools/mod.rs
 4	harness_run	rust/nivra-tools/src/retired.rs
 2	initial_allocation	rust/nivra-tools/src/retired.rs

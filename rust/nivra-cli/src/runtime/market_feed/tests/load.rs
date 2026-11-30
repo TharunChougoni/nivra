@@ -56,6 +56,7 @@ fn sample(loaded: bool) {
     let settings = Settings {
         mode: Mode::Ltpc,
         depth_mode: "full".into(),
+        max_connections: 2,
         ..Settings::default()
     };
     let inbox = Inbox::new();
@@ -68,53 +69,56 @@ fn sample(loaded: bool) {
         prior_close: None,
         depth: None,
     };
-    let cache = Arc::new(Mutex::new(Cache {
-        points: keys
-            .iter()
-            .map(|key| {
-                let price = if selected.contains(key) {
-                    Price::parse("90").unwrap()
-                } else {
-                    point.price
-                };
-                (
-                    key.clone(),
-                    Point {
-                        price,
-                        ..point.clone()
-                    },
-                )
-            })
-            .collect(),
-        screening_keys: keys.clone(),
-        strategy_keys: selected.clone(),
-        controller_notify: Some(inbox.notify()),
+    let live = Socket {
         connected: true,
         connected_since: Some(now),
         last_activity: Some(now),
         last_tick: Some(now),
+        ..Socket::default()
+    };
+    let cache = Arc::new(Mutex::new(Cache {
+        ltpc: Socket {
+            points: keys
+                .iter()
+                .map(|key| {
+                    let price = if selected.contains(key) {
+                        Price::parse("90").unwrap()
+                    } else {
+                        point.price
+                    };
+                    (
+                        key.clone(),
+                        Point {
+                            price,
+                            ..point.clone()
+                        },
+                    )
+                })
+                .collect(),
+            ..live
+        },
+        full: Socket {
+            connected: true,
+            last_activity: Some(now),
+            ..Socket::default()
+        },
+        screening_keys: keys.clone(),
+        strategy_keys: selected.clone(),
+        controller_notify: Some(inbox.notify()),
         ..Cache::default()
     }));
-    let mut controller = Controller {
-        keys: keys.iter().cloned().collect(),
-        allowed: keys.clone(),
-        mixed: Some(Mixed {
-            core: keys.clone(),
-            requested: Default::default(),
-            current: Plan::mixed(&keys, selected),
-        }),
-        revision: None,
-        token_checked: now,
-        retry_ms: 1_000,
-        settings: settings.clone(),
-        cache: cache.clone(),
-    };
+    let all: Vec<String> = keys.iter().cloned().collect();
+    let mut ltpc_link = super::ltpc_link(&all, &settings, &cache);
+    ltpc_link.token_checked = now;
+    let (mut full_link, _) = super::full_link(&settings, &cache);
+    full_link.allowed = selected.clone();
+    full_link.token_checked = now;
     let worker = Worker {
         cache,
-        promoted: Default::default(),
+        wanted: None,
         universe: keys,
         cancelled: Default::default(),
-        handle: None,
+        handles: Vec::new(),
         settings: settings.clone(),
     };
     let bytes = full_fixture();
@@ -153,7 +157,7 @@ fn sample(loaded: bool) {
                 } else {
                     FULL + n % (NAMES - FULL)
                 };
-                let key = &controller.keys[index];
+                let key = &ltpc_link.keys[index];
                 let payload = Response {
                     kind: 1,
                     current_ts: receipt - 1,
@@ -166,23 +170,28 @@ fn sample(loaded: bool) {
                         },
                     )]),
                 };
-                controller.ingest(&mut transport, &payload.encode_to_vec(), receipt);
+                let link = if full_message {
+                    &mut full_link
+                } else {
+                    &mut ltpc_link
+                };
+                link.ingest(&mut transport, &payload.encode_to_vec(), receipt);
                 poll_returns += 1;
             }
         } else {
             while Instant::now() < end {
                 thread::sleep(Duration::from_millis(
-                    controller.settings.read_poll_timeout_ms
-                        + controller.settings.worker_idle_sleep_ms,
+                    ltpc_link.settings.read_poll_timeout_ms
+                        + ltpc_link.settings.worker_idle_sleep_ms,
                 ));
                 poll_returns += 1;
             }
         }
-        let cache = controller.cache.lock().unwrap();
+        let cache = ltpc_link.cache.lock().unwrap();
         (
             cpu_ns() - reader_cpu,
-            cache.ticks_total,
-            cache.invalid_ltpc,
+            cache.ltpc.ticks_total + cache.full.ticks_total,
+            cache.ltpc.invalid + cache.full.invalid,
             poll_returns,
         )
     });
@@ -205,14 +214,15 @@ fn sample(loaded: bool) {
     let controller_cpu = cpu_ns();
     while Instant::now() < end {
         if Instant::now() >= refresh_at {
-            let (points, _, _, at, activity) = worker.snapshot().unwrap();
+            let snapshot = worker.snapshot().unwrap();
+            let at = snapshot.now;
             observe_cache(
                 &mut scan,
                 &instruments,
-                &points,
+                &snapshot.points,
                 &settings,
                 at,
-                activity,
+                snapshot.activity,
                 None,
             )
             .unwrap();

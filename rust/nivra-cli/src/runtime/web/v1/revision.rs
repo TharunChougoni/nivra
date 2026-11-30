@@ -42,6 +42,10 @@ const CLOCKS: &[(Option<&str>, &str)] = &[
     (Some("market_feed"), "ticks_total"),
     (Some("market_feed"), "tick_rate_per_s"),
     (Some("market_feed"), "oldest_last_trade_ms"),
+    (Some("ltpc"), "ticks_total"),
+    (Some("ltpc"), "tick_rate_per_s"),
+    (Some("full"), "ticks_total"),
+    (Some("full"), "tick_rate_per_s"),
 ];
 
 fn is_clock(parent: Option<&str>, key: &str) -> bool {

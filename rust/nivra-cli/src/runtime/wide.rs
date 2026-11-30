@@ -999,12 +999,7 @@ pub(super) use history::{
 };
 
 /// Returns each name's mean daily traded value for ranking the live stream.
-fn load_daily_volumes(
-    c: &Config,
-    instruments: &[Instrument],
-    now: i64,
-    scan: &mut Scanner,
-) -> BTreeMap<String, f64> {
+fn load_daily_volumes(c: &Config, instruments: &[Instrument], now: i64, scan: &mut Scanner) {
     // Persisted scanner values may belong to an older session; always clear them.
     for sample in scan.samples.values_mut() {
         sample.avg_daily_volume = None;
@@ -1013,7 +1008,7 @@ fn load_daily_volumes(
     let Ok(request) =
         preparation_request(c, instruments, now, preparation::PreparationWindow::PreOpen)
     else {
-        return BTreeMap::new();
+        return;
     };
     let report = preparation::coverage_report(
         &request.config,
@@ -1029,7 +1024,6 @@ fn load_daily_volumes(
             sample.avg_daily_volume_sessions = Some(sessions);
         }
     }
-    report.daily_traded_values
 }
 
 fn recovered_history_status(c: &Config, instruments: &[Instrument], now: i64) -> serde_json::Value {

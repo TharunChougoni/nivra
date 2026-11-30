@@ -3,7 +3,6 @@ use super::*;
 
 use super::quotes::ReadKind;
 use crate::runtime::controller_events::{Event as ControllerEvent, Events};
-use crate::runtime::subscription_plan::{RestChunk, RestPosition, next_rest_chunk};
 
 const QUOTE_POLL_MS: i64 = 2000;
 /// The Nifty chain read. Every REST read shares 1,800 reads per 30 minutes;
@@ -23,8 +22,15 @@ impl Controller {
 
     fn scan_interval(&self) -> i64 {
         if let Some(settings) = self.feed_settings() {
-            settings
-                .rest_interval_ms(self.feed_fallback_seen || self.feed_health["fallback"] == true)
+            if self.feed_fallback_seen || self.feed_health["fallback"] == true {
+                settings.fallback_poll_ms
+            } else {
+                // Every name streams; REST walks the universe for metadata only.
+                settings.metadata_walk_ms(
+                    self.universe.as_ref().map_or(0, |u| u.instruments.len()),
+                    settings.rest_batch_size,
+                )
+            }
         } else {
             self.event_config
                 .as_ref()
@@ -72,13 +78,14 @@ impl Controller {
             include(
                 !self.quote_reads.pending(ReadKind::Scanner {
                     metadata_only: false,
-                    chunk: RestChunk::Universe { start: 0, end: 0 },
                 }),
                 self.last_scan,
                 self.scan_interval(),
             );
             include(
-                !self.option_instruments.is_empty() && !self.quote_reads.pending(ReadKind::Options),
+                !self.option_instruments.is_empty()
+                    && !self.feed_full_live
+                    && !self.quote_reads.pending(ReadKind::Options),
                 self.last_option_depth,
                 OPTION_CHAIN_POLL_MS,
             );
@@ -196,7 +203,7 @@ impl Controller {
                 now,
                 scan_batch,
                 ranking_window,
-                feed_settings.as_ref().filter(|_| !feed_fallback),
+                feed_settings.is_some() && !feed_fallback,
             )?;
         }
         self.option_depth_read(now)?;
@@ -228,33 +235,34 @@ impl Controller {
         &mut self,
         u: &Universe,
         now: i64,
-        feed_settings: Option<&super::super::super::market_feed::Settings>,
+        feed_settings: Option<&market_feed::Settings>,
     ) -> Result<(bool, bool)> {
         let c = &self.config;
         let mut feed_fallback = true;
         let mut feed_fresh = false;
         if let Some(settings) = feed_settings {
-            // Wait for the traded values so the stream pool takes the liquid names.
-            if self.feed_worker.is_none() && !self.p.halted && self.volume_history_loaded {
-                let ordered = super::super::super::market_feed::stream_order(
-                    &u.instruments,
-                    &self.traded_values,
-                );
-                match super::super::super::market_feed::Worker::start(
+            if self.feed_worker.is_none() && !self.p.halted {
+                match market_feed::Worker::start(
                     c,
-                    &ordered,
+                    &u.instruments,
                     settings.clone(),
                     self.events.notify(),
                 ) {
                     Ok(worker) => {
-                        // Full-feed promotion hook. Pin positions from the opening book.
+                        // Pin positions from the opening book on socket B.
                         let held: Vec<_> = self
                             .p
                             .positions
                             .values()
                             .map(|position| position.instrument.clone())
                             .collect();
-                        worker.set_promoted_keys(&held, 0, [], false)?;
+                        worker.set_full_demand(market_feed::Demand {
+                            held: &held,
+                            extra_shadow_slots: 0,
+                            chain: &self.option_instruments,
+                            ranked: Vec::new(),
+                            notify_strategy: false,
+                        })?;
                         self.feed_worker = Some(worker);
                     }
                     Err(_) => {
@@ -264,10 +272,11 @@ impl Controller {
                 }
             }
             if let Some(worker) = &self.feed_worker {
-                let (points, health, fallback, feed_now, activity) = worker.snapshot()?;
-                note_feed_health(&self.feature_store, feed_now, !fallback);
-                self.feed_health = health;
-                feed_fallback = fallback;
+                let mut snapshot = worker.snapshot()?;
+                note_feed_health(&self.feature_store, snapshot.now, !snapshot.fallback);
+                self.feed_health = snapshot.health;
+                self.feed_full_live = snapshot.full_live;
+                feed_fallback = snapshot.fallback;
                 if now - self.last_rank >= settings.tick_ms
                     || self.strategy_promotion_at(now).is_some_and(|at| now >= at)
                 {
@@ -275,16 +284,26 @@ impl Controller {
                         .feature_store
                         .lock()
                         .map_err(|_| Fail::new("feature_store_lock"))?;
-                    super::super::super::market_feed::observe_cache(
+                    market_feed::observe_cache(
                         &mut self.scan,
                         &u.instruments,
-                        &points,
+                        &snapshot.points,
                         settings,
-                        feed_now,
-                        activity,
+                        snapshot.now,
+                        snapshot.activity,
                         Some(&mut store),
                     )?;
-                    feed_fresh = !fallback;
+                    drop(store);
+                    feed_fresh = !snapshot.fallback;
+                    // The pushed chain replaces the REST chain read while it streams.
+                    for instrument in &self.option_instruments {
+                        if let Some(point) = snapshot.full.get(&instrument.key) {
+                            let sample =
+                                self.scan.samples.entry(instrument.key.clone()).or_default();
+                            market_feed::observe_depth(sample, instrument, point)?;
+                        }
+                    }
+                    self.derivatives_context = snapshot.derivatives.take();
                     if c.index_feeds.enabled {
                         // Non-tradeable index context: separate store so
                         // cash market medians and screens stay unchanged.
@@ -293,7 +312,7 @@ impl Controller {
                             .lock()
                             .map_err(|_| Fail::new("feature_store_lock"))?;
                         for key in &c.index_feeds.keys {
-                            if let Some(point) = points.get(key) {
+                            if let Some(point) = snapshot.points.get(key) {
                                 super::super::observe_feature(
                                     &mut index_store,
                                     key,
@@ -304,12 +323,15 @@ impl Controller {
                         }
                         self.index_context = super::super::IndexContext::capture(
                             c,
-                            &points,
+                            &snapshot.points,
                             &index_store,
                             settings,
-                            feed_now,
-                            activity,
+                            snapshot.now,
+                            snapshot.activity,
                         );
+                    }
+                    if snapshot.full_live {
+                        self.record_pushed_chain(&snapshot.full, now);
                     }
                 }
             }
@@ -319,6 +341,7 @@ impl Controller {
                 store.record_feed_health(now, false);
             }
             self.feed_worker = None;
+            self.feed_full_live = false;
             self.feed_health = serde_json::json!({"mode":"rest","fallback":false});
         }
         Ok((feed_fallback, feed_fresh))
@@ -371,16 +394,23 @@ impl Controller {
             && !self.p.positions.is_empty()
             && !self.quote_reads.pending(ReadKind::Held)
         {
-            // A cash holding with a fresh pushed full-depth quote is already
-            // protected by `commit_pushed_depth`; a REST read would only spend
-            // the shared read quota. Options keep the read: it carries expiry.
+            // A holding with a fresh pushed quote is already protected by
+            // `commit_pushed_depth`; a REST read would only spend the shared
+            // read quota. An option expiring today keeps the read: only the
+            // held read may flatten it.
+            let expiring = |key: &str| {
+                self.p.options.as_ref().is_some_and(|catalog| {
+                    catalog
+                        .contract(key)
+                        .is_some_and(|contract| contract.expiry <= catalog.session)
+                })
+            };
             let held: Vec<_> = self
                 .p
                 .positions
                 .values()
                 .filter(|p| {
-                    nivra_core::market::Segment::from_key(&p.instrument.key)
-                        == Some(nivra_core::market::Segment::NseFo)
+                    expiring(&p.instrument.key)
                         || crate::runtime::strategy::selection::executable(
                             &self.scan,
                             &p.instrument.key,
@@ -473,70 +503,43 @@ impl Controller {
         Ok(())
     }
 
-    /// Request the next scanner read. With a mixed stream, names outside the
-    /// stream get a REST price between the metadata walks of the universe.
+    /// Request the next scanner read: the next chunk of the universe walk.
+    /// While the stream is live it reads metadata only.
     pub(super) fn scan_batch(
         &mut self,
         u: &Universe,
         now: i64,
         scan_batch: usize,
         ranking_window: i64,
-        live_feed: Option<&super::super::super::market_feed::Settings>,
+        live_feed: bool,
     ) -> Result<()> {
         let probe = ReadKind::Scanner {
             metadata_only: true,
-            chunk: RestChunk::Universe { start: 0, end: 0 },
         };
         if self.quote_reads.pending(probe) {
             return Ok(());
         }
-        if self.scan.cursor >= u.instruments.len() {
+        let start = self.scan.cursor;
+        if start >= u.instruments.len() {
             return Err(Fail::new("scanner_cursor_identity").into());
         }
-        let overflow: Vec<Instrument> = match live_feed {
-            Some(settings) if settings.full_depth() => u
-                .instruments
-                .iter()
-                .filter(|i| {
-                    self.scan
-                        .samples
-                        .get(&i.key)
-                        .is_none_or(|sample| sample.scan_activity.is_none())
-                })
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        };
-        let chunk = next_rest_chunk(
-            &RestPosition {
-                universe_cursor: self.scan.cursor,
-                overflow_cursor: self.overflow_cursor,
-                last_walk_ms: self.last_metadata_scan,
-            },
-            u.instruments.len(),
-            overflow.len(),
-            scan_batch,
-            now,
-            live_feed.map_or(0, |settings| settings.metadata_stale_ms),
-        );
-        let instruments = match chunk {
-            RestChunk::Universe { start, end } => u.instruments[start..end].to_vec(),
-            RestChunk::Overflow { start, end } => overflow[start..end].to_vec(),
-        };
+        let instruments =
+            u.instruments[start..(start + scan_batch).min(u.instruments.len())].to_vec();
         self.scan
             .ranking
             .retain(|(_, _, at)| now - *at <= ranking_window);
         self.quote_reads.request(
             ReadKind::Scanner {
-                metadata_only: live_feed.is_some(),
-                chunk,
+                metadata_only: live_feed,
             },
             instruments,
         )
     }
 
+    /// The REST chain read, while socket B does not stream the chain.
     fn option_depth_read(&mut self, now: i64) -> Result<()> {
         if !self.option_instruments.is_empty()
+            && !self.feed_full_live
             && now - self.last_option_depth >= OPTION_CHAIN_POLL_MS
             && !self.quote_reads.pending(ReadKind::Options)
         {
@@ -545,6 +548,50 @@ impl Controller {
             self.last_option_depth = now;
         }
         Ok(())
+    }
+
+    /// Archive the pushed chain on the REST poll's cadence, one row per
+    /// contract with its original receipt, so option replays stay continuous.
+    fn record_pushed_chain(&mut self, pushed: &BTreeMap<String, market_feed::Point>, now: i64) {
+        if self.option_instruments.is_empty() || now - self.last_option_depth < OPTION_CHAIN_POLL_MS
+        {
+            return;
+        }
+        self.last_option_depth = now;
+        let Some(writer) = &self.archive else {
+            return;
+        };
+        use crate::runtime::market_archive::options as evidence;
+        let rows = self
+            .option_instruments
+            .iter()
+            .map(|instrument| {
+                let point = pushed.get(&instrument.key);
+                let quote = self
+                    .scan
+                    .samples
+                    .get(&instrument.key)
+                    .and_then(|sample| sample.executable.as_ref())
+                    .filter(|quote| point.is_some_and(|point| quote.receipt == point.receipt));
+                evidence::pushed_observation(
+                    &instrument.key,
+                    point.map(|point| (point.price, point.source)),
+                    quote,
+                )
+            })
+            .collect();
+        let spot = crate::runtime::options::spot_quote(&self.index_context, &self.config, now);
+        writer.options.offer(
+            self.config.session,
+            now,
+            nivra_store::market_archive::options::OptionEvidence::Poll(
+                nivra_store::market_archive::options::OptionPoll {
+                    requested_ms: now,
+                    spot: spot.as_ref().map(evidence::spot),
+                    rows,
+                },
+            ),
+        );
     }
 
     /// Rank the entire dated universe before truncating prospects.

@@ -123,10 +123,9 @@ impl Controller {
         Some(self.strategy_inputs.next_refresh(now))
     }
 
+    /// Socket B streams the shortlist's depth.
     pub(super) fn full_strategy_depth(&self) -> bool {
-        self.feed_settings()
-            .is_some_and(market_feed::Settings::full_depth)
-            && self.feed_health["fallback"] == false
+        self.feed_full_live
     }
 
     pub(super) fn reconcile_strategy_inputs(&mut self, now: i64, rank_due: bool) -> Result<()> {
@@ -184,11 +183,7 @@ impl Controller {
                 || inputs.shadow_held.contains_key(key)
                 || selected.contains(key)
         });
-        let streaming = self
-            .feed_worker
-            .as_ref()
-            .is_some_and(|worker| worker.settings.full_depth())
-            && self.feed_health["fallback"] == false;
+        let streaming = self.feed_full_live;
         if let Some(worker) = &self.feed_worker {
             let held: Vec<_> = self
                 .p
@@ -201,18 +196,21 @@ impl Controller {
                         .values()
                         .filter(|i| !inputs.pinned.contains(&i.key))
                         .take(
-                            crate::runtime::subscription_plan::MIXED_FULL
+                            crate::runtime::subscription_plan::SocketMode::Full
+                                .limit()
                                 .saturating_sub(inputs.pinned.len()),
                         )
                         .cloned(),
                 )
                 .collect();
-            worker.set_promoted_keys(
-                &held,
-                held.len().saturating_sub(inputs.pinned.len()),
-                selected.iter().cloned(),
-                id.is_some() || run.as_ref().is_some_and(|run| run.shadow_slot().is_some()),
-            )?;
+            worker.set_full_demand(market_feed::Demand {
+                held: &held,
+                extra_shadow_slots: held.len().saturating_sub(inputs.pinned.len()),
+                chain: &self.option_instruments,
+                ranked: selected.to_vec(),
+                notify_strategy: id.is_some()
+                    || run.as_ref().is_some_and(|run| run.shadow_slot().is_some()),
+            })?;
         }
         if let Some(run) = run
             && (switched

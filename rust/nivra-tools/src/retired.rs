@@ -23,7 +23,19 @@ struct Rule {
     bounded: bool,
 }
 
-const RULES: [Rule; 11] = [
+const RULES: [Rule; 12] = [
+    Rule {
+        name: "feed_mixed_pool",
+        needles: &[
+            "mixed_ltpc",
+            "mixed_full",
+            "stream_order",
+            "next_rest_chunk",
+            "restchunk",
+            "overflow_cursor",
+        ],
+        bounded: false,
+    },
     Rule {
         name: "luna",
         needles: &["luna"],

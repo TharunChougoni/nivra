@@ -239,9 +239,10 @@ impl Controller {
             self.loop_generation,
         );
         v_json["operational_health"] = self.operational_health(day, completed_at_ms)?;
-        if c.index_feeds.enabled {
+        if c.index_feeds.enabled || self.derivatives_context.is_some() {
             // Additive, non-tradeable index context; cash fields stay unchanged.
-            v_json["index_feeds"] = self.index_context.json();
+            v_json["index_feeds"] =
+                super::market_context(&self.index_context, self.derivatives_context.as_ref());
         }
         *self.view.lock().map_err(|_| Fail::new("dashboard_lock"))? = v_json.clone();
         super::super::super::web::publish_summary(&v_json, Some(&c.directory));
