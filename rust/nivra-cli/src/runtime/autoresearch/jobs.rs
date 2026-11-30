@@ -191,7 +191,7 @@ pub(super) fn submit(
         .ok_or("research_campaign_unavailable")?;
     let idea = store
         .idea(args.idea_id)?
-        .filter(|idea| idea.campaign_id == campaign.id)
+        .filter(|idea| idea.campaign_id.is_none_or(|id| id == campaign.id))
         .ok_or("research_idea_unknown")?;
     let (_, candidate) = loop_settings(c, cfg)?;
     let source = read_script(c, cfg, &args.source_path)?;
@@ -449,6 +449,7 @@ pub(super) fn submit(
     }
     .key();
     let reserved = store.reserve(&Submission {
+        campaign_id: campaign.id,
         idea_id: idea.id,
         stage,
         quote_window: exposure,

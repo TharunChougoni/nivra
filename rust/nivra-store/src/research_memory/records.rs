@@ -58,7 +58,7 @@ pub struct NewCampaign<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Idea {
     pub id: i64,
-    pub campaign_id: i64,
+    pub campaign_id: Option<i64>,
     pub family: String,
     pub regime: Regime,
     pub mechanism_key: String,
@@ -72,7 +72,7 @@ pub struct Idea {
 }
 
 pub struct NewIdea<'a> {
-    pub campaign_id: i64,
+    pub campaign_id: Option<i64>,
     pub origin_request_key: Option<&'a str>,
     pub family: &'a str,
     pub regime: Regime,
@@ -124,6 +124,7 @@ pub struct Attempt {
 
 /// One submission. The blobs are written by `put_object` first.
 pub struct Submission<'a> {
+    pub campaign_id: i64,
     pub idea_id: i64,
     pub stage: Stage,
     pub quote_window: Option<(NaiveDate, NaiveDate)>,
@@ -180,7 +181,8 @@ pub struct Finding {
 }
 
 pub struct NewFinding<'a> {
-    pub experiment_id: i64,
+    pub idea_id: Option<i64>,
+    pub experiment_id: Option<i64>,
     pub kind: &'a str,
     pub claim: &'a str,
     pub scope: &'a str,

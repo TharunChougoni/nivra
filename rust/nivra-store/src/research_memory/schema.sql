@@ -19,7 +19,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS campaign_holdout ON campaign(segment, holdout_
   WHERE holdout_from IS NOT NULL;
 CREATE TABLE IF NOT EXISTS idea(
   id INTEGER PRIMARY KEY,
-  campaign_id INTEGER NOT NULL REFERENCES campaign(id),
+  campaign_id INTEGER REFERENCES campaign(id),
   origin_request_key TEXT UNIQUE,
   family TEXT NOT NULL,
   regime TEXT NOT NULL CHECK(regime IN ('trend','range','unknown')),
