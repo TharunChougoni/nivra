@@ -44,18 +44,24 @@ accepted version in the library.
    - `dataset_id`: `recent_archive`.
    - `selection_from_ms` and `selection_to_ms`: from `task.recent_archive`.
    - `training_from_ms` and `training_to_ms`: both `selection_from_ms - 1`.
+   - `strategy`: the reference name, so the report lands in
+     `strategies/<name>/replays/`.
    - `hypothesis`: one sentence on why it should work in these sessions.
 4. Read the report's `acceptance`. A `verdict` of `accepted` means the
    version is registered. Its `strategy_id` is in the result. A `rejected`
    verdict names each bar it missed: trades, net P&L, drawdown, tape dates,
    failures or open positions.
-5. When no reference passes, write a variant under `scripts/`. Change one idea
+5. When no reference passes, write a variant at `strategies/<new-name>/draft.py`
+   with its params in `draft.json`, and pass `strategy: <new-name>`. Change one idea
    at a time, for example the entry threshold, the hold time or the cost
    margin. Replay it the same way. Read the `strategy-abi` skill first. Never
    loosen a cost margin below the round-trip cost.
-6. Write a note under `notes/` for each strategy you replay: the name, the
-   source sha256, the params, the sessions, the trades, the net P&L and the
-   verdict.
+6. Update `strategies/<name>/STRATEGY.md` for each strategy you replay: the
+   idea, the regime fit, the params, the status (`draft`, `replayed`,
+   `accepted`, `retired` or `fallback`) and a line per replay with its
+   sessions, trades, net P&L, verdict and the report path the result's
+   `workspace.path` names. The configured fallbacks already have a
+   `STRATEGY.md` seeded by the host.
 
 ## Rules
 

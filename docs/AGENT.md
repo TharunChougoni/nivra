@@ -208,7 +208,7 @@ config enables. A call to a tool outside the lane fails with
 | `strategy_select` | Research | Pick an eligible action strategy from the library, a configured fallback as `fallback:<name>`, or `null` to stand down, with a reason; only with `strategy_execution.enabled`. Owner pins and disables always win, and a runnable accepted version wins over a fallback |
 | `research` | Decision | Queue a research request with up to eight `refs` |
 | `verdict` | Gate | Escalate the F&O batch with up to five ranked prospects, or drop it |
-| `write`, `install`, `run` | Research | Write workspace files, install an allowlisted, hash-matched file into `tools/`, run a `scripts/<name>.py` ranker in the no-network sandbox |
+| `write`, `install`, `run` | Research | Write workspace files, install an allowlisted, hash-matched file into `tools/`, run a `scratch/<name>.py` ranker in the no-network sandbox |
 | `backtest`, `backtest_status`, `backtest_result`, `backtest_cancel` | Research | Strategy backtests: a quote-tape replay answers inside the call, an `archive_bars` run is a queued job |
 | `research_history`, `idea_record`, `finding_record` | Research | Read the persistent research record, record an idea, record a finding; only with `planner.autoresearch.enabled` |
 | `quotes`, `research_cancel` | Research | Archived quote receipts, cancel a request |

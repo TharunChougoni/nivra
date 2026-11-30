@@ -35,7 +35,7 @@ const CONTEXT_RETRY_MS: i64 = 5_000;
 
 /// What the after-close research turn is for. The review, when it left text,
 /// rides along in the same task.
-const AFTER_CLOSE_TASK: &str = "The session is closed and speed does not matter. Read today's review when present. Use archive_window over at least three recent NSE sessions to check intraday fills and strategy acceptance. Use archive_bars over a longer training and test period to study performance across regimes. Queue bar jobs with backtest and read the verified reports when they finish. Keep a short note per strategy under notes/ with its source hash, costs, and net result.";
+const AFTER_CLOSE_TASK: &str = "The session is closed and speed does not matter. Read today's review when present. Use archive_window over at least three recent NSE sessions to check intraday fills and strategy acceptance. Use archive_bars over a longer training and test period to study performance across regimes. Queue bar jobs with backtest and read the verified reports when they finish. Keep each strategy's STRATEGY.md under strategies/<name>/ current with its source hash, costs, net result and status; the host writes your closing report to journal/<date>/after-close.md.";
 
 /// What the pre-open decision turn is for.
 const PRE_OPEN_TASK: &str = "The market opens soon. Choose today's action strategy before the first scan. Read strategies in the brief: select an eligible accepted version that suits the regime and the last sessions, else the best configured fallback (fallback:<name>), with strategy_select. Use comparable completed forward_shadow evidence when present. If nothing eligible or configured suits the expected session, search for one now (strategy_search below, when present) and say which regime you expect.";

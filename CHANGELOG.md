@@ -1,5 +1,38 @@
 # Source snapshot
 
+## Unreleased
+
+### Changed
+
+- The research workspace (`<sessions_root>/research/workspace/`) is one
+  session-independent tree: `strategies/<name>/` (`STRATEGY.md`, `draft.py`,
+  `draft.json`, host-written `versions/` and `replays/`), `experiments/`,
+  `ideas/`, `findings/`, `notes/`, `journal/<date>/`, `skills/`,
+  `skills-proposed/` and `scratch/`. The host rewrites `README.md`, a map of
+  the tree, each time it opens the workspace. See
+  [Workspace](docs/RESEARCH.md#workspace).
+- Each configured `strategy_execution.fallback` gets a seeded
+  `strategies/<name>/STRATEGY.md` (status `fallback`) and its shipped source
+  and params under `versions/`.
+- `backtest` (`candidate_submit`) takes a nullable `strategy` name. The host
+  keeps each backtested version and its report under that strategy's folder
+  (or under `task_key`) and returns the path as `workspace.path`.
+- The overnight loop writes each experiment's source, params and state to
+  `experiments/<campaign>/<n>/`. Review and after-close text also lands in
+  `journal/<date>/review.md` and `after-close.md`.
+- Breaking: the flat `scripts/` and `params/` directories are gone. Rankers
+  live at `scratch/<name>.py` (`workspace_run`, `register-ranker --script`),
+  strategy drafts at `strategies/<name>/draft.py`, and the autonomous
+  `backtest` `source_path` must be one of those two. Research can no longer
+  write `params/`, `versions/`, `replays/`, `journal/` or `experiments/`.
+
+Upgrade: install the release and copy `agent/prompts/research.md` and
+`agent/skills/` into the agent runtime. The first time the host opens the
+research workspace it moves `scripts/` and `params/` into the tree and lists
+every move in `notes/workspace-migration.md`; nothing is deleted. Pass
+`--script scratch/<name>.py` to `nivra planner register-ranker` from now on.
+No config change is needed.
+
 ## 0.22.2 — 2026-11-30
 
 ### Changed
