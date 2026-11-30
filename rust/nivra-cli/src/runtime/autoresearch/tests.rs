@@ -353,7 +353,7 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
             json!({"family":null,"mechanism":null,
             "parent_experiment_id":null,"before_id":null,"limit":null}),
         );
-        let script = peer.call(&id, "read", json!({"path":"scripts/old_ranker.py"}));
+        let script = peer.call(&id, "read", json!({"path":"scratch/old_ranker.py"}));
         peer.finish(&id, "ok", "done", 1, 0.01);
         (turn, history, script)
     });
@@ -373,7 +373,7 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
         );
         assert_eq!(reviewed.state, "skills_reviewed", "{reviewed:?}");
     }
-    let research = WorkspaceRoot::research(&day1).unwrap();
+    let research = WorkspaceRoot::research(&day1, &cfg).unwrap();
     let skills_dir = research.path().join("skills");
     assert!(skills_dir.join("fold-check/SKILL.md").is_file());
     // A new draft is staged for review and stays out of discovery.
@@ -430,7 +430,7 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
             idea_id: idea.id,
             stage: Stage::Bars,
             quote_window: None,
-            source_path: "scripts/gap_fade.py",
+            source_path: "strategies/gap_fade/draft.py",
             source_blob: &blob,
             params_blob: &blob,
             manifest_blob: &campaign.manifest_digest,
@@ -478,7 +478,7 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
 
     // Day 2: a new dated book resolves the same workspace, skill and loser.
     let day2 = book(&c, "2026-11-27");
-    assert_eq!(WorkspaceRoot::research(&day2).unwrap(), research);
+    assert_eq!(WorkspaceRoot::research(&day2, &cfg).unwrap(), research);
     let history = execute(
         &day2,
         &cfg,
@@ -629,9 +629,9 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
         peer.call(
             &id,
             "write",
-            json!({"path":"scripts/breakout.py","text":source}),
+            json!({"path":"strategies/breakout/draft.py","text":source}),
         );
-        let submit = json!({"idea_id":idea_id,"source_path":"scripts/breakout.py",
+        let submit = json!({"idea_id":idea_id,"source_path":"strategies/breakout/draft.py",
             "params":"{\"lookback\":20}","stage":"bars"});
         let first = peer.call(&id, "backtest", submit.clone());
         // A duplicate submission spends nothing.
@@ -716,6 +716,19 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
         (attempt.attempt_no, attempt.state.as_str()),
         (2, "succeeded")
     );
+    // The host mirrors the experiment and its scored state into the workspace.
+    let mirrored = WorkspaceRoot::research(&c, &cfg)
+        .unwrap()
+        .path()
+        .join(format!("experiments/bars-v2/{:04}", experiment.ordinal));
+    assert_eq!(
+        std::fs::read_to_string(mirrored.join("source.py")).unwrap(),
+        source
+    );
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(mirrored.join("experiment.json")).unwrap()).unwrap();
+    assert_eq!(record["verdict"], "keep", "{record}");
+    assert_eq!(record["source_path"], "strategies/breakout/draft.py");
     // The restarted attempt bound the job already queued: no second job.
     let (research, _) = super::jobs::loop_settings(&c, &cfg).unwrap();
     let mut queue = crate::runtime::harness::research::open_queue(
@@ -921,7 +934,7 @@ fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
         idea_id: idea.id,
         stage: Stage::Bars,
         quote_window: None,
-        source_path: "scripts/finalist.py",
+        source_path: "strategies/finalist/draft.py",
         source_blob: &source_blob,
         params_blob: &params_blob,
         manifest_blob: &campaign.manifest_digest,

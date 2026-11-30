@@ -224,12 +224,7 @@ pub(super) fn import_books(
         let source = book.join(book_root);
         for (name, path) in entries(&source.join("scripts")) {
             if name.ends_with(".py") || name.ends_with(".json") {
-                let dir = if name.ends_with(".py") {
-                    "scripts"
-                } else {
-                    "params"
-                };
-                copy(store, &path, workspace.join(dir).join(&name))?;
+                copy(store, &path, workspace.join("scratch").join(&name))?;
             }
         }
         let notes = source.join("notes");

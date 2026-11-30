@@ -9,7 +9,7 @@ description: "Backtest discipline for Nivra research: quote tape vs bar backtest
 
 - **Action strategies (`strategy_actions_v1`)**: Use `backtest` over an `archive_window` dataset. This replays real recorded depth quotes (`quotes`), enforces the 2 s freshness gate, whole shares, ticks, depth consumption, and `paper_costs`, and returns net P&L and acceptance verdicts. Use `quotes` when you need to inspect raw archived receipt coverage for specific keys.
 - **Bar strategies (`archive_bars_v1`)**: Submit an `archive_bars` job with `backtest`. Poll with `backtest_status` and fetch the verified report with `backtest_result`.
-- **Ranker scripts (`scripts/<name>.py`)**: Use `run` on small inline feature JSON to verify finite scores.
+- **Ranker scripts (`scratch/<name>.py`)**: Use `run` on small inline feature JSON to verify finite scores.
 - If a strategy replay hits `strategy_replay_wall_budget` or tape caps, narrow `archive_daily_window` (IST minutes, e.g., `{"from_minute": 570, "to_minute": 630}`). Pin `tape.archive_window.as_of_receipt_id` when reproducing comparisons.
 
 ## Splits, Walk-Forward, and Tape Dates
@@ -27,4 +27,4 @@ description: "Backtest discipline for Nivra research: quote tape vs bar backtest
 
 - **No lookahead**: Use only `observation` data at `at_ms`. Never assume future closes, session highs/lows, or unscored future quotes.
 - **No survivorship bias**: Test across the full scanner/prospect stream rather than hand-picking post-hoc winners.
-- **Deflated Sharpe / trial budget**: Searching dozens of parameter combinations inflates apparent Sharpe and net P&L from noise alone. Keep strategies simple (<= 2-3 parameters), record every trial count and `source_sha256` under `notes/`, and require wider net P&L margin and consistent win/payoff structure as trial count grows. Discard brittle parameter spikes.
+- **Deflated Sharpe / trial budget**: Searching dozens of parameter combinations inflates apparent Sharpe and net P&L from noise alone. Keep strategies simple (<= 2-3 parameters), record every trial count and `source_sha256` in the strategy's `STRATEGY.md`, and require wider net P&L margin and consistent win/payoff structure as trial count grows. Discard brittle parameter spikes.

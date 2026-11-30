@@ -3,6 +3,8 @@
 //! Output is advisory evidence, never an order or execution authority. The
 //! trading book and host journal are outside this tree and cannot be written.
 use super::*;
+pub(crate) mod research;
+
 use nivra_sandbox::ScorerSandboxConfig;
 use serde_json::{Map, Value, json};
 use std::{
@@ -28,34 +30,14 @@ Layout:
 - `skills/` standing procedures the owner writes for itself
 - `tools/` files installed only when name and sha256 match the reviewed allowlist
 - `reference/strategies/` shipped strategy sources, parameters and benchmark notes
-- `scripts/` Python rankers written and run by the pi research lane
 - `data/` bounded input JSON the owner prepares for a script
 - `reports/` advisory output the owner chooses to keep
 - `journal/` workspace notes, not the trading book journal
 
 The decision owner can write under `notes/`, `skills/`, `reports/`, `data/` and
-`journal/` and run reviewed scripts. The pi research lane can write notes,
-skills and `scripts/<name>.py` and run its rankers with explicit inline features.
+`journal/` and run reviewed scripts. The pi research lane keeps its own
+persistent workspace under the sessions root.
 Its sandbox always disables network access. All scores are advisory.
-"#;
-
-const RESEARCH_README: &str = r#"# Research workspace
-
-This directory belongs to the pi research lane and persists across paper
-sessions. Files here are drafts and notes. They are untrusted evidence,
-never prices, quotes, fills or execution authority.
-
-Layout:
-
-- `scripts/` Python strategies and rankers the research lane writes and runs
-- `params/` JSON parameter files for those scripts
-- `notes/` short notes that link experiment and finding ids
-- `skills-proposed/<name>/SKILL.md` learned procedures waiting for review
-- `skills/` reviewed procedures, written only by the host from approved revisions
-- `reference/strategies/` shipped strategy sources, parameters and benchmark notes
-
-Experiments, verdicts and findings live in `../research.sqlite`; edits to a
-draft never change a recorded result.
 "#;
 
 fn default_root() -> PathBuf {
@@ -131,7 +113,7 @@ pub(crate) struct WorkspaceSettings {
     /// trigger never enables it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub network: bool,
-    /// Optional memory cap (MiB) for `scripts/` rankers. When absent, stdlib-only
+    /// Optional memory cap (MiB) for `scratch/` rankers. When absent, stdlib-only
     /// rankers stay capped at 256 MiB and env-backed rankers use `memory_mb` (512 MiB default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranker_memory_mb: Option<u64>,
@@ -300,7 +282,7 @@ pub(crate) fn research_tool_definitions() -> Vec<Value> {
         ),
         function(
             "workspace_write",
-            "Write one UTF-8 file under notes/ or skills/ during a research turn. This does not change the trading book or host journal and authorizes no trade.",
+            "Write one UTF-8 file during a research turn: notes/<topic>.md, strategies/<name>/STRATEGY.md or draft.json, scratch/<name>.md|json|txt, or skills-proposed/<name>/SKILL.md. This does not change the trading book or host journal and authorizes no trade.",
             json!({"path":{"type":"string","minLength":1,"maxLength":256},"text":{"type":"string","maxLength":65536}}),
             json!(["path", "text"]),
         ),
@@ -366,6 +348,8 @@ pub(crate) struct WorkspaceRoot {
     base: PathBuf,
     root: PathBuf,
     research: bool,
+    /// The configured fallbacks; research seeds one strategy folder each.
+    fallback: Vec<String>,
 }
 
 impl WorkspaceRoot {
@@ -376,28 +360,31 @@ impl WorkspaceRoot {
             base: book.to_path_buf(),
             root: book.join(rel),
             research: false,
+            fallback: Vec::new(),
         })
     }
 
     /// `<sessions_root>/research/workspace`.
-    pub(crate) fn research(c: &Config) -> Result<Self> {
+    pub(crate) fn research(c: &Config, cfg: &super::planner::PlannerConfig) -> Result<Self> {
         let base = super::autoresearch::research_root(c)?;
         Ok(Self {
             root: base.join("workspace"),
             base,
             research: true,
+            fallback: cfg.strategy_fallback().to_vec(),
         })
     }
 
     /// The root a lane scope resolves to.
     pub(crate) fn for_scope(
         c: &Config,
+        cfg: &super::planner::PlannerConfig,
         settings: &WorkspaceSettings,
         scope: WorkspaceScope,
     ) -> Result<Self> {
         match scope {
             WorkspaceScope::Decision => Self::book(&c.directory, settings),
-            WorkspaceScope::Research | WorkspaceScope::ResearchSandbox => Self::research(c),
+            WorkspaceScope::Research | WorkspaceScope::ResearchSandbox => Self::research(c, cfg),
         }
     }
 
@@ -421,14 +408,19 @@ pub(crate) fn test_root(
 ) -> WorkspaceRoot {
     match scope {
         WorkspaceScope::Decision => WorkspaceRoot::book(book, settings).unwrap(),
-        WorkspaceScope::Research | WorkspaceScope::ResearchSandbox => {
-            let base = book.join("sessions").join("research");
-            WorkspaceRoot {
-                root: base.join("workspace"),
-                base,
-                research: true,
-            }
-        }
+        WorkspaceScope::Research | WorkspaceScope::ResearchSandbox => test_research_root(book, &[]),
+    }
+}
+
+/// The research root of the test config with these fallbacks configured.
+#[cfg(test)]
+pub(crate) fn test_research_root(book: &Path, fallback: &[&str]) -> WorkspaceRoot {
+    let base = book.join("sessions").join("research");
+    WorkspaceRoot {
+        root: base.join("workspace"),
+        base,
+        research: true,
+        fallback: fallback.iter().map(|name| (*name).to_owned()).collect(),
     }
 }
 
@@ -480,37 +472,32 @@ pub(crate) fn execute_scoped_with_env(
     }
 }
 
-/// The book layout, and the persistent research layout with its review
-/// staging area for learned skills.
+/// The book layout. The research layout lives in `research::DIRS`.
 const BOOK_DIRS: &[&str] = &["notes", "skills", "tools", "data", "reports", "journal"];
-const RESEARCH_DIRS: &[&str] = &[
-    "scripts",
-    "params",
-    "notes",
-    "skills-proposed",
-    "skills",
-    "tools",
-];
 
 pub(crate) fn ensure(root: &WorkspaceRoot, settings: &WorkspaceSettings) -> Result<PathBuf> {
     settings.validate()?;
+    ensure_tree(root)?;
+    Ok(root.root.clone())
+}
+
+/// Create the root's layout and seed the shipped references; research also
+/// gets its fallback strategy folders and the one-time migration.
+fn ensure_tree(root: &WorkspaceRoot) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&root.base)
         .map_err(|_| "workspace_create_failed")?;
     ensure_private_root(&root.base, &root.root)?;
-    let (dirs, readme) = if root.research {
-        (RESEARCH_DIRS, RESEARCH_README)
-    } else {
-        (BOOK_DIRS, README)
-    };
-    for name in dirs {
+    seed_references(&root.root)?;
+    if root.research {
+        return research::ensure(&root.root, &root.fallback);
+    }
+    for name in BOOK_DIRS {
         ensure_private_dir(&root.root, &root.root.join(name))?;
     }
-    write_if_missing(&root.root, &root.root.join("README.md"), readme.as_bytes())?;
-    seed_references(&root.root)?;
-    Ok(root.root.clone())
+    write_if_missing(&root.root, &root.root.join("README.md"), README.as_bytes())
 }
 
 fn seed_references(root: &Path) -> Result<()> {
@@ -617,8 +604,8 @@ fn write_file(
 ) -> Result<Value> {
     put_file(root, settings, path, text, |rel| match scope {
         WorkspaceScope::Decision => write_allowed(rel),
-        WorkspaceScope::Research => research_write_allowed(rel),
-        WorkspaceScope::ResearchSandbox => research_write_allowed(rel) || ranker_script(rel),
+        WorkspaceScope::Research => research_write_allowed(rel, false),
+        WorkspaceScope::ResearchSandbox => research_write_allowed(rel, true),
     })
 }
 
@@ -766,7 +753,7 @@ fn run_ranker(
 
 fn read_ranker(root: &Path, settings: &WorkspaceSettings, rel: &Path) -> Result<Vec<u8>> {
     let path = resolve(root, rel, true)?;
-    ensure_private_dir(root, &root.join("scripts"))?;
+    ensure_private_dir(root, &root.join("scratch"))?;
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -919,24 +906,35 @@ fn write_allowed(rel: &Path) -> bool {
     ) && components.next().is_some()
 }
 
-/// Research drafts: notes, parameter files and learned skill drafts for
-/// review. `skills/` is written only by Rust from approved revisions.
-fn research_write_allowed(rel: &Path) -> bool {
-    let parts: Vec<_> = rel.components().collect();
-    let Some(Component::Normal(first)) = parts.first() else {
-        return false;
-    };
-    let markdown = rel.extension().is_some_and(|ext| ext == "md");
-    match first.to_str() {
-        Some("notes") => parts.len() > 1,
-        Some("params") => parts.len() == 2 && rel.extension().is_some_and(|ext| ext == "json"),
-        Some("skills-proposed") => parts.len() == 3 && markdown,
+/// What research may write. `reference/`, `versions/`, `replays/`,
+/// `live.md`, `experiments/`, `ideas/`, `findings/`, `journal/`, `skills/`
+/// and the README stay host-written. Python sources need the sandbox scope.
+fn research_write_allowed(rel: &Path, python: bool) -> bool {
+    let parts: Vec<_> = rel
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect();
+    let ext = rel.extension().and_then(|ext| ext.to_str());
+    match parts.as_slice() {
+        ["notes", _, ..] => true,
+        ["scratch", _] => {
+            matches!(ext, Some("md" | "json" | "txt")) || (python && ext == Some("py"))
+        }
+        ["skills-proposed", _, "SKILL.md"] => true,
+        ["strategies", name, file] if research::strategy_name_ok(name) => match *file {
+            "STRATEGY.md" | "draft.json" => true,
+            "draft.py" => python,
+            _ => false,
+        },
         _ => false,
     }
 }
 
 fn ranker_script(rel: &Path) -> bool {
-    rel.parent() == Some(Path::new("scripts")) && rel.extension().is_some_and(|ext| ext == "py")
+    rel.parent() == Some(Path::new("scratch")) && rel.extension().is_some_and(|ext| ext == "py")
 }
 
 pub(crate) fn normalize_rel(path: &str) -> Result<PathBuf> {

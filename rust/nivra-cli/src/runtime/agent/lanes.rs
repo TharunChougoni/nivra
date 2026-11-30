@@ -340,7 +340,7 @@ impl<'a> LaneRunner<'a> {
             return Ok(None);
         };
         let root = match lane {
-            Lane::Research => WorkspaceRoot::research(self.c)?,
+            Lane::Research => WorkspaceRoot::research(self.c, self.cfg)?,
             Lane::Decision | Lane::Review | Lane::Gate => {
                 WorkspaceRoot::book(&self.c.directory, settings)?
             }

@@ -108,6 +108,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
     };
     let args = BacktestArgs {
         task_key: task_key(experiment),
+        strategy: None,
         hypothesis: idea.hypothesis.chars().take(1000).collect(),
         source,
         params,

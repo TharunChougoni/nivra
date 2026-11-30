@@ -32,7 +32,8 @@ only the idea id, the workspace script path, its params and the stage.
    falsify it, the family (`trend`, `reversal`, `breakout` or a new slug) and
    the regime you expect (`trend`, `range` or `unknown`, decided only from
    information available at decision time).
-4. Write the strategy at `scripts/<name>.py` and its params under `params/`.
+4. Write the strategy at `strategies/<name>/draft.py`, its params in
+   `strategies/<name>/draft.json` and its idea in `strategies/<name>/STRATEGY.md`.
    For stage `bars` implement `on_bars(at_ms, split, bars, params, state)`
    from the `archive_bars_v1` contract. For stage `quote_replay` follow
    `strategy-abi`.
@@ -74,7 +75,9 @@ The verdict in the brief is final. Record what it teaches with
 next test. Negative and inconclusive findings are as useful as positive ones.
 When the status is `invalid` and `repair_allowed` is true, fix the cause in a
 new script version and call `backtest` once more with the same idea id. Keep
-a short note under `notes/` that cites the experiment and finding ids.
+a line in `strategies/<name>/STRATEGY.md` that cites the experiment and
+finding ids. The host keeps each experiment's source, params and verdict in
+`experiments/<campaign>/<n>/`.
 
 ## Learned procedures
 

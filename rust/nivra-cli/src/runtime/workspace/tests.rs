@@ -26,7 +26,7 @@ fn workspace_seeds_layout_without_touching_the_book() {
         assert!(
             parse_tool(
                 "workspace_run",
-                json!({"script":"scripts/rank.py","input":input,"input_path":null})
+                json!({"script":"scratch/rank.py","input":input,"input_path":null})
             )
             .is_ok()
         );
@@ -35,7 +35,7 @@ fn workspace_seeds_layout_without_touching_the_book() {
         assert!(
             parse_tool(
                 "workspace_run",
-                json!({"script":"scripts/rank.py","input":input,"input_path":null})
+                json!({"script":"scratch/rank.py","input":input,"input_path":null})
             )
             .is_err()
         );
@@ -276,7 +276,7 @@ fn workspace_ranker_with_research_env_and_report_hashes() {
         return;
     }
 
-    let script = "scripts/env_ranker.py";
+    let script = "scratch/env_ranker.py";
     let source = r#"import json, os, resource, sys
 import numpy
 assert resource.getrlimit(resource.RLIMIT_AS)[0] >= 512 * 1024 * 1024
@@ -347,7 +347,7 @@ print(json.dumps({k: numpy.score(v["move_bps"]) for k, v in rows.items()}))
     assert_eq!(scored["env_sha256"], json!(env_sha256));
 
     // Network call is refused inside ResearchSandbox even with research_env configured.
-    let net_script = "scripts/net_probe.py";
+    let net_script = "scratch/net_probe.py";
     execute_scoped(
         book,
         &settings,
@@ -400,3 +400,5 @@ print(json.dumps({k: numpy.score(v["move_bps"]) for k, v in rows.items()}))
     .unwrap();
     assert_eq!(strategy_report["worker"]["env_sha256"], json!(env_sha256));
 }
+
+mod research;

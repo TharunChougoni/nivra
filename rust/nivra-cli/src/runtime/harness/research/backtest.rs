@@ -37,6 +37,10 @@ where
 #[serde(deny_unknown_fields)]
 pub(crate) struct BacktestArgs {
     pub task_key: String,
+    /// The `strategies/<name>/` folder this backtest belongs to; null uses
+    /// the task key.
+    #[serde(default)]
+    pub strategy: Option<String>,
     pub hypothesis: String,
     pub source: String,
     #[serde(deserialize_with = "deserialize_params")]

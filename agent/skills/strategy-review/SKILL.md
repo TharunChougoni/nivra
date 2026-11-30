@@ -9,7 +9,7 @@ Run this checklist when reviewing a session with a newly accepted or active `str
 
 ## 1. Verify Replay Provenance and Acceptance
 
-- Check `list` and `read` on workspace `notes/` for the strategy's recorded `source_sha256`, `report_sha256`, `params`, assumed `paper_costs`, and trial count.
+- Check `list` and `read` on `strategies/<name>/` (`STRATEGY.md`, `replays/`, `versions/`) for the strategy's recorded `source_sha256`, `report_sha256`, `params`, assumed `paper_costs`, and trial count.
 - Verify the accepted replay met the acceptance bars: >= 10 closed trades, `net_pnl > 0` after costs, `worst_drawdown` <= 300 bps of capital, >= 3 distinct `tape_dates`, strategy failure rate <= 100 bps, and 0 `open_positions` at tape end.
 
 ## 2. Compare Live Paper Execution Against Replay

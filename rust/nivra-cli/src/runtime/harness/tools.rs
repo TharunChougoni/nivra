@@ -95,6 +95,7 @@ pub(super) fn backtest_tool_definitions(
     ));
     let mut properties = json!({
         "task_key":{"type":"string","minLength":1,"maxLength":48,"pattern":"^[a-zA-Z0-9_-]+$"},
+        "strategy":{"type":["string","null"],"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$","description":"The strategy folder, strategies/<name>/, that keeps this version and report. Null uses task_key."},
         "hypothesis":{"type":"string","minLength":1,"maxLength":1024},
         "source":{"type":"string","minLength":1,"maxLength":262144},
         "params":{"type":"string","minLength":2,"maxLength":65536},

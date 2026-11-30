@@ -177,7 +177,12 @@ impl<'a> Bridge<'a> {
             },
             Tool::CandidateSubmit(args) => {
                 let preempt = self.grant.preempt;
-                candidate(research::backtest_submit(
+                let strategy = args
+                    .strategy
+                    .clone()
+                    .unwrap_or_else(|| args.task_key.clone());
+                let (source, params) = (args.source.clone(), args.params.clone());
+                let mut result = candidate(research::backtest_submit(
                     c,
                     cfg,
                     model,
@@ -185,13 +190,33 @@ impl<'a> Bridge<'a> {
                     args,
                     now,
                     &|| preempt.load(std::sync::atomic::Ordering::Acquire),
-                ))?
+                ))?;
+                let replay = super::workspace::research::Replay {
+                    strategy: &strategy,
+                    source: source.as_bytes(),
+                    params: &params,
+                    result: &result,
+                };
+                let written = super::workspace::WorkspaceRoot::research(c, cfg)
+                    .and_then(|root| super::workspace::research::record_replay(&root, &replay));
+                result["workspace"] = mirror(written);
+                result
             }
             Tool::CandidateStatus(task_id, revision) => {
                 candidate(research::backtest_status(c, cfg, &task_id, revision))?
             }
             Tool::CandidateResult(task_id, revision) => {
-                candidate(research::backtest_result(c, cfg, &task_id, revision))?
+                let mut result = candidate(research::backtest_result(c, cfg, &task_id, revision))?;
+                if result["result_status"] == "verified" {
+                    let written =
+                        super::workspace::WorkspaceRoot::research(c, cfg).and_then(|root| {
+                            super::workspace::research::record_bar_result(
+                                &root, &task_id, revision, &result,
+                            )
+                        });
+                    result["workspace"] = mirror(written);
+                }
+                result
             }
             Tool::CandidateCancel(task_id, revision) => {
                 candidate(research::backtest_cancel(c, cfg, &task_id, revision, now))?
@@ -202,7 +227,12 @@ impl<'a> Bridge<'a> {
             Tool::Workspace(op) => {
                 let settings = cfg.workspace.as_ref().ok_or("harness_workspace_disabled")?;
                 super::workspace::execute_scoped_with_env(
-                    &super::workspace::WorkspaceRoot::for_scope(c, settings, self.grant.workspace)?,
+                    &super::workspace::WorkspaceRoot::for_scope(
+                        c,
+                        cfg,
+                        settings,
+                        self.grant.workspace,
+                    )?,
                     settings,
                     self.grant.workspace,
                     cfg.research_env.as_ref(),
@@ -238,5 +268,14 @@ impl<'a> Bridge<'a> {
             }
             other => return Ok(Err(other)),
         }))
+    }
+}
+
+/// Where the host mirrored a result in the research workspace, or why it
+/// could not. The mirror never changes the result itself.
+fn mirror(written: Result<Option<String>>) -> Value {
+    match written {
+        Ok(path) => json!({"path":path}),
+        Err(error) => json!({"error":crate::runtime::failure_code(error.as_ref())}),
     }
 }

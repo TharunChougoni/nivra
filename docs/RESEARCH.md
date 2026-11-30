@@ -15,7 +15,7 @@ A strategy is one of two kinds of Python script:
 
 | Stage | What runs today | Where |
 | --- | --- | --- |
-| Write | The research lane writes `scripts/<name>.py` in the workspace | [Workspace](#workspace) |
+| Write | The research lane writes `strategies/<name>/draft.py` or a `scratch/<name>.py` ranker in the workspace | [Workspace](#workspace) |
 | Test | The sandbox runs the ranker on inline feature rows | [Rankers](#rankers) |
 | Backtest | An action strategy trades a recorded quote tape, or archived bars, after costs | [Action strategies](#action-strategies) |
 | Accept | An accepted replay registers the action strategy with no operator step | [Acceptance and the library](#acceptance-and-the-library) |
@@ -30,17 +30,51 @@ in them are untrusted evidence. They are never prices, quotes, fills or trade
 authority. The trading book and its journal are outside both.
 
 The research lane works in one persistent workspace under the sessions root,
-`<sessions_root>/research/workspace/`, so its scripts, notes and learned skills
-survive the daily book:
+`<sessions_root>/research/workspace/`. Everything the models write lands in
+this one tree, and each strategy is documented in its own folder independent
+of any market session. Only `journal/<date>/` has a date in its path. The host
+rewrites `README.md`, a map of the tree, each time it opens the workspace.
 
-| Directory | Contents |
-| --- | --- |
-| `scripts/` | Python strategies and rankers the research lane writes and runs |
-| `params/` | JSON parameter files |
-| `notes/` | Short notes that cite experiment and finding ids; `notes/imported/<date>/` holds notes copied from old books |
-| `skills-proposed/<name>/SKILL.md` | Learned procedures waiting for review |
-| `skills/` | Reviewed procedures, written only by Rust |
-| `reference/strategies/` | Shipped strategies, read-only, refreshed on upgrade |
+| Path | Contents | Written by |
+| --- | --- | --- |
+| `reference/strategies/` | Shipped strategies, costs and benchmark notes, refreshed on upgrade | host, read-only |
+| `strategies/<name>/STRATEGY.md` | Idea, regime fit, params and status: `draft`, `replayed`, `accepted`, `retired` or `fallback` | research |
+| `strategies/<name>/draft.py`, `draft.json` | The working source and params | research (`draft.py` in the sandbox scope only) |
+| `strategies/<name>/versions/<sha8>.py`, `<sha8>.json` | Each source and params file the host backtested, named by the first 8 hex digits of its SHA-256 | host |
+| `strategies/<name>/replays/<id>.json` | Replay reports, and archive bar jobs with their verified result | host |
+| `strategies/<name>/live.md` | Live paper outcomes per session | host (not yet written; see below) |
+| `experiments/<campaign>/<n>/` | Each overnight loop experiment: `source.py`, `params.json`, `experiment.json` with its state and verdict | host |
+| `ideas/`, `findings/` | Exports of research memory | host (not yet written) |
+| `notes/<topic>.md` | Working notes, with the date inside; `notes/imported/<date>/` holds notes copied from old books | research |
+| `journal/<date>/` | `review.md` and `after-close.md` for that session | host |
+| `skills-proposed/<name>/SKILL.md` | Learned procedures waiting for review | research |
+| `skills/` | Reviewed procedures | host |
+| `scratch/` | Probes and rankers (`scratch/<name>.py`) | research |
+
+The strategy library stays the hash-pinned authority for what may run;
+`strategies/<name>/` is its readable mirror and the drafting area. When
+`strategy_execution.fallback` names a strategy, the host seeds its folder with
+status `fallback`, the shipped source and params under `versions/`, and the
+idea and benchmark lines from the shipped `README.md` and `BENCHMARK.md`. It
+never overwrites a `STRATEGY.md` that exists.
+
+A `backtest` call takes an optional `strategy` name; the host keeps the
+version and the report under `strategies/<strategy>/`, or under the
+`task_key` when `strategy` is null. The result's `workspace.path` names the
+report file, and `workspace.error` names a failed write; the backtest result
+itself is unchanged. The overnight loop writes each experiment when it
+reserves the trial and again after each step. The review and after-close
+turns' text also lands in `journal/<date>/`; the book keeps its own copy.
+`live.md` and the `ideas/` and `findings/` exports are reserved and not yet
+written.
+
+The workspace used to keep flat `scripts/` and `params/` directories. The
+first time the host opens the workspace it moves them into the tree: a
+strategy source (one that defines `on_observation` or `on_bars`) becomes
+`strategies/<stem>/draft.py` with a hashed copy in `versions/`, its params
+become `draft.json`, and everything else goes to `scratch/`. It lists each
+move in `notes/workspace-migration.md` and deletes nothing. Old per-session
+workspaces under `<sessions_root>/<date>/workspace/` stay as they are.
 
 The decision, review and gate lanes keep the book's own workspace
 (`<book>/<root>`, default `workspace`) with `notes/`, `skills/`, `data/`,
@@ -48,8 +82,8 @@ The decision, review and gate lanes keep the book's own workspace
 match `install_allowlist`).
 
 On its first step the research loop copies every dated book's
-`workspace/scripts/`, `workspace/notes/` and `workspace/skills/` once into the
-research workspace, deduplicated by SHA-256. Book skills become proposed
+`workspace/scripts/` (into `scratch/`), `workspace/notes/` and
+`workspace/skills/` once into the research workspace, deduplicated by SHA-256. Book skills become proposed
 drafts. Old books are never changed.
 
 The pi lanes use these workspace tools:
@@ -57,16 +91,16 @@ The pi lanes use these workspace tools:
 | Tool | Lanes | Effect |
 | --- | --- | --- |
 | `list`, `read` | decision, research, review | Read the lane's workspace |
-| `write` | research | Write under `notes/`, `params/<name>.json`, `skills-proposed/<name>/SKILL.md` or `scripts/<name>.py` |
+| `write` | research | Write `notes/<topic>.md`, `strategies/<name>/STRATEGY.md`, `draft.json` or `draft.py`, `scratch/<name>.py` or `.md`, `.json`, `.txt`, or `skills-proposed/<name>/SKILL.md` |
 | `run` | research | Run a ranker in the sandbox |
 | `install` | research | Install an allowlisted file into `tools/` |
 
-The research lane can run its own rankers under `scripts/`. To run other
+The research lane can run its own rankers under `scratch/`. To run other
 workspace scripts, list their paths in `workspace.run_allowlist`. The list
 starts empty.
 
 Defaults: `max_write_bytes` 65,536, `max_file_bytes` 1 MiB, `cpu_seconds` 30,
-`memory_mb` 512 (256 for `scripts/` rankers without `research_env`, 512 when
+`memory_mb` 512 (256 for `scratch/` rankers without `research_env`, 512 when
 `research_env` or `ranker_memory_mb` is configured) and `wall_ms` 30,000.
 
 ## The autonomous research loop
@@ -288,7 +322,7 @@ also moves up-front to a **two-stage review gate**:
 
 Without `research_env` (or `env_dir`), the sandbox runs standard library only
 with the historical defaults (`memory_mb` 128, `cpu_seconds` 1, `wall_ms` 2,000
-in `SandboxConfig`, and 256 MiB for workspace `scripts/` rankers).
+in `SandboxConfig`, and 256 MiB for workspace `scratch/` rankers).
 
 #### Research Python environment
 
@@ -356,7 +390,7 @@ and workspace `run` responses (`env_sha256`) record this hash on every run.
 
 ### Test a ranker
 
-The research lane calls `run` with `scripts/<name>.py` and inline feature rows
+The research lane calls `run` with `scratch/<name>.py` and inline feature rows
 of at most 64 KiB. The result has the scores and the `source_sha256` of the
 exact bytes that ran. Use that hash when you register the ranker.
 
@@ -368,7 +402,7 @@ To ask for a ranker by hand, stop the controller and run one research turn:
 
 ```sh
 nivra agent-turn --config PAPER_CONFIG --lane research \
-  --research-question 'Write and sandbox-test a Python prospect ranker in scripts/. Report its source hash and any replay evidence.'
+  --research-question 'Write and sandbox-test a Python prospect ranker in scratch/. Report its source hash and any replay evidence.'
 ```
 
 The turn uses the research lane's budget.
@@ -896,7 +930,7 @@ script version by SHA-256.
 
    ```sh
    nivra planner register-ranker --planner PLANNER_CONFIG --session YYYY-MM-DD \
-     --sessions-root SESSIONS_ROOT --script scripts/ranker.py \
+     --sessions-root SESSIONS_ROOT --script scratch/ranker.py \
      --expected-sha256 REVIEWED_SHA256 --author-model PROVIDER/MODEL
    ```
 
@@ -905,7 +939,7 @@ The command reads the script from the research workspace under
 planner config. It needs an
 enabled `discovery.strategy_selection` block, and it writes to that block's
 `library_path`, which should be a private path. It refuses a script outside
-`scripts/` or bytes whose hash differs from `--expected-sha256`. Success prints
+`scratch/` or bytes whose hash differs from `--expected-sha256`. Success prints
 `ranker_registered` with the name, hash and version.
 
 Registration does not change what the scanner uses. Selection does.

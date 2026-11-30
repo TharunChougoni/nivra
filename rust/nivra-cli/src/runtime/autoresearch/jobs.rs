@@ -81,16 +81,24 @@ pub(super) fn task_id(store: &Store, experiment: &Experiment) -> Result<String> 
 
 fn read_script(c: &Config, cfg: &PlannerConfig, path: &str) -> Result<String> {
     let rel = workspace::normalize_rel(path)?;
-    let mut parts = rel.components();
-    let script = matches!(parts.next(), Some(Component::Normal(dir)) if dir == "scripts")
-        && rel.extension().is_some_and(|ext| ext == "py")
-        && parts.count() == 1;
+    let parts: Vec<_> = rel
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect();
+    let script = match parts.as_slice() {
+        ["strategies", name, "draft.py"] => workspace::research::strategy_name_ok(name),
+        ["scratch", file] => file.ends_with(".py"),
+        _ => false,
+    };
     if !script {
         return Err("research_source_path_invalid".into());
     }
     let settings = cfg.workspace.as_ref().ok_or("harness_workspace_disabled")?;
     let read = workspace::execute_scoped_with_env(
-        &WorkspaceRoot::research(c)?,
+        &WorkspaceRoot::research(c, cfg)?,
         settings,
         WorkspaceScope::ResearchSandbox,
         None,
@@ -115,6 +123,44 @@ fn rule(cfg: &PlannerConfig, settings: &AutoresearchSettings, stage: Stage) -> R
         }),
         require_flat: matches!(stage, Stage::QuoteReplay),
     }
+}
+
+/// Mirror one experiment into the workspace's `experiments/<campaign>/<n>/`:
+/// its source, params and current state. Research memory stays the record.
+pub(super) fn mirror_experiment(
+    c: &Config,
+    cfg: &PlannerConfig,
+    store: &Store,
+    experiment_id: i64,
+) -> Result<()> {
+    let experiment = store
+        .experiment(experiment_id)?
+        .ok_or("research_experiment_unknown")?;
+    let campaign = store
+        .campaign_by_id(experiment.campaign_id)?
+        .ok_or("research_campaign_unavailable")?;
+    let hypothesis = store.idea(experiment.idea_id)?.map(|idea| idea.hypothesis);
+    let root = WorkspaceRoot::research(c, cfg)?;
+    let write = |file: &str, bytes: &[u8]| {
+        workspace::research::record_experiment(
+            &root,
+            &campaign.name,
+            experiment.ordinal,
+            file,
+            bytes,
+        )
+    };
+    write("source.py", &store.object(&experiment.source_blob)?)?;
+    write("params.json", &store.object(&experiment.params_blob)?)?;
+    let mut record = view(&experiment);
+    record["campaign"] = json!(campaign.name);
+    record["idea_id"] = json!(experiment.idea_id);
+    record["hypothesis"] = json!(hypothesis);
+    record["source_path"] = json!(experiment.source_path);
+    let mut bytes = serde_json::to_vec_pretty(&record)?;
+    bytes.push(b'\n');
+    write("experiment.json", &bytes)?;
+    Ok(())
 }
 
 fn view(experiment: &Experiment) -> Value {
@@ -428,6 +474,7 @@ pub(super) fn submit(
         }
         Reserved::New(experiment, attempt) => (experiment, attempt),
     };
+    mirror_experiment(c, cfg, store, experiment.id)?;
     match stage {
         Stage::OptionReplay => unreachable!("option rankings use option_compare"),
         Stage::Bars => match admit_bar(c, cfg, store, &experiment, &idea.hypothesis, now)? {
@@ -442,6 +489,7 @@ pub(super) fn submit(
         Stage::QuoteReplay => {
             let (outcome, replay) = run_quote(c, cfg, store, &experiment, now, preempted)?;
             store.finish(attempt.id, grant.generation, &outcome, now)?;
+            mirror_experiment(c, cfg, store, experiment.id)?;
             let done = store
                 .experiment(experiment.id)?
                 .ok_or("research_experiment_unknown")?;
