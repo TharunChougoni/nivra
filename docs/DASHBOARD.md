@@ -85,6 +85,9 @@ The old routes `#/models` and `#/runs/*` open `#/lanes`. The pi lanes are
 equity, fno, gate, research and review; research has its own page. See [agent lanes](AGENT.md) and
 [direction](DIRECTION.md).
 
+The Research loop and record mark failed, invalid, and abandoned experiments
+as faults. The trigger journal displays a matching trigger name and reason once.
+
 How the dashboard treats evidence:
 
 - It shows a value only when a report recorded it. A missing value reads

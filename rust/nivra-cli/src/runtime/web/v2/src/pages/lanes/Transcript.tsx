@@ -20,9 +20,9 @@ import type { InstrumentRecord } from "../../model";
 import {
   LANES,
   TOOL_LABELS,
-  TRIGGER_LABELS,
   plain,
   prospectTitle,
+  triggerSummary,
   turnOutcome,
 } from "../../labels";
 import { cn } from "../../ui/cn";
@@ -395,14 +395,8 @@ function Meta({
 }
 
 export function triggerText(turn: AgentTurn | null | undefined): string {
-  const kind = turn?.trigger?.kind,
-    reason = turn?.trigger?.reason;
-  const title = kind ? plain(kind, TRIGGER_LABELS) : null;
-  const why = reason ? plain(reason, TRIGGER_LABELS).toLowerCase() : null;
   return (
-    [title, why && why !== title?.toLowerCase() ? why : null]
-      .filter(Boolean)
-      .join(" · ") || plain(null)
+    triggerSummary(turn?.trigger?.kind, turn?.trigger?.reason) ?? plain(null)
   );
 }
 

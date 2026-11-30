@@ -1,11 +1,14 @@
 # Source snapshot
 
-## Unreleased
+## 0.24.0 — 2026-11-30
 
 ### Fixed
 
+- Release recovery validates the immutable asset set and reports missing downloads.
 - The Full socket ignores frames for keys outside its current subscriptions,
   including after a reconnect with no demand.
+- The Research dashboard marks failed, invalid, and abandoned experiments as
+  faults and uses the same trigger labels across the journal and model lanes.
 
 ### Changed
 

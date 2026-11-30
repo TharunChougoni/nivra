@@ -9,8 +9,10 @@ import {
   prospectTitle,
   shortId,
   spoken,
+  triggerSummary,
   turnOutcome,
 } from "./labels";
+import { triggerWhy } from "./pages/research/Research";
 
 test("labels humanize codes, shorten ids and drop instrument segment prefixes", () => {
   assert.equal(plain("paper_only"), "Paper only");
@@ -75,4 +77,27 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
   ]);
   assert.equal(instrumentName("NSE_EQ|INE002A01018", index), "RELIANCE");
   assert.equal(instrumentName(null), "Unknown instrument");
+
+  assert.equal(triggerSummary("scheduled", "scheduled"), "Scheduled");
+  assert.equal(
+    triggerSummary("entry_candidate", "entered_top_k"),
+    "New pick · entered the top picks",
+  );
+  assert.equal(triggerSummary(null, null), null);
+  assert.equal(
+    triggerWhy({
+      event: "fired",
+      triggers: [{ kind: "scheduled", reason: "scheduled" }],
+      count: 3,
+    }),
+    "Scheduled, +2",
+  );
+  assert.equal(
+    triggerWhy({
+      event: "fired",
+      triggers: [{ kind: null, reason: null }],
+      reason: "lane_request",
+    }),
+    "a lane asked research",
+  );
 });

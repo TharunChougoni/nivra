@@ -129,6 +129,19 @@ export const TRIGGER_LABELS: Record<string, string> = {
   agenda: "Agenda",
 };
 
+/** One trigger's kind and reason in plain words, without repeating a matching reason. */
+export function triggerSummary(
+  kind?: string | null,
+  reason?: string | null,
+): string | null {
+  const title = kind ? plain(kind, TRIGGER_LABELS) : null;
+  const why = reason ? plain(reason, TRIGGER_LABELS).toLowerCase() : null;
+  const text = [title, why && why !== title?.toLowerCase() ? why : null]
+    .filter(Boolean)
+    .join(" · ");
+  return text || null;
+}
+
 /** What the research loop is doing, and why it waits. */
 export const RESEARCH_LOOP_LABELS: Record<string, string> = {
   disabled: "Off",

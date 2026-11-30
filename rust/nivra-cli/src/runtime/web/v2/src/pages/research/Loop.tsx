@@ -1,5 +1,5 @@
 import { FlaskConical } from "lucide-react";
-import type { ResearchLoopStatus } from "../../types";
+import type { ResearchExperiment, ResearchLoopStatus } from "../../types";
 import { count, datetime, numeric, usd } from "../../data";
 import {
   REFERENCE_STRATEGY_LABELS,
@@ -7,8 +7,27 @@ import {
   STRATEGIES,
   plain,
 } from "../../labels";
-import { Empty, Facts, Meter, StatusMark } from "../../ui/primitives";
+import { Empty, Facts, Meter, StatusMark, type Status } from "../../ui/primitives";
 import { Signed } from "../shared";
+
+export function experimentOutcome(
+  exp: Pick<ResearchExperiment, "status" | "verdict">,
+): { status: Status; label: string } {
+  const outcome = exp.verdict ?? exp.status;
+  const status: Status =
+    outcome === "keep"
+      ? "ok"
+      : outcome === "reject" ||
+          outcome === "failed" ||
+          outcome === "invalid" ||
+          outcome === "abandoned"
+        ? "fault"
+        : "pending";
+  return {
+    status,
+    label: plain(outcome, RESEARCH_LOOP_LABELS),
+  };
+}
 
 function Budget({
   label,
@@ -53,7 +72,8 @@ export function ResearchLoop({
     return <Empty icon={FlaskConical} title={STRATEGIES.loopOff} />;
   const b = loop.budget,
     c = loop.campaign,
-    latest = loop.latest;
+    latest = loop.latest,
+    latestOutcome = latest ? experimentOutcome(latest) : null;
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <div className="space-y-3">
@@ -121,22 +141,14 @@ export function ResearchLoop({
       </div>
       <div className="space-y-2">
         <div className="eyebrow">{STRATEGIES.latest}</div>
-        {latest ? (
+        {latest && latestOutcome ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
               <span className="num text-dense text-text-3">
                 #{latest.ordinal ?? latest.experiment_id}
               </span>
-              <StatusMark
-                status={
-                  latest.verdict === "keep"
-                    ? "ok"
-                    : latest.verdict === "reject"
-                      ? "fault"
-                      : "pending"
-                }
-              >
-                {plain(latest.verdict ?? latest.status, RESEARCH_LOOP_LABELS)}
+              <StatusMark status={latestOutcome.status}>
+                {latestOutcome.label}
               </StatusMark>
               <Signed
                 value={numeric(latest.net_pnl)}

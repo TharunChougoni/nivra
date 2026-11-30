@@ -5,12 +5,14 @@ import { useWorkspace } from "../../app/workspace";
 import { clock, datetime } from "../../data";
 import {
   LABELS,
+  REFERENCE_STRATEGY_LABELS,
   RESEARCH,
   RESEARCH_LOOP_LABELS,
   STRATEGIES,
   TRIGGER_LABELS,
   laneLabel,
   plain,
+  triggerSummary,
 } from "../../labels";
 import { useRead, useRevision } from "../../reads";
 import type {
@@ -27,19 +29,15 @@ import { Rise, Stagger } from "../../ui/motion";
 import { Empty, Loadable, Panel, StatusMark } from "../../ui/primitives";
 import { Table } from "../../ui/Table";
 import { TurnRow } from "../lanes/parts";
-import { ResearchLoop } from "./Loop";
+import { ResearchLoop, experimentOutcome } from "./Loop";
 
 /** What a trigger row says in words: its kinds and reasons, or the row's own reason. */
 export function triggerWhy(row: TriggerRow): string {
-  const parts = (row.triggers ?? []).map((t) =>
-    [
-      t.kind && plain(t.kind, TRIGGER_LABELS),
-      t.reason && plain(t.reason, TRIGGER_LABELS).toLowerCase(),
-    ]
-      .filter(Boolean)
-      .join(" · "),
-  );
-  const more = (row.count ?? parts.length) - parts.length;
+  const triggers = row.triggers ?? [];
+  const parts = triggers
+    .map((t) => triggerSummary(t.kind, t.reason))
+    .filter((part): part is string => part !== null);
+  const more = (row.count ?? triggers.length) - triggers.length;
   if (more > 0) parts.push(`+${more}`);
   if (parts.length) return parts.join(", ");
   return row.reason ? plain(row.reason, TRIGGER_LABELS) : plain(null);
@@ -68,7 +66,9 @@ function Record({ research }: { research: ResearchResponse | null }) {
           <li key={idea.id} className="space-y-1.5 px-4 py-3">
             <div className="flex flex-wrap items-baseline gap-2 text-caption text-text-3">
               <span className="num">#{idea.id}</span>
-              {idea.family && <span>{plain(idea.family)}</span>}
+              {idea.family && (
+                <span>{plain(idea.family, REFERENCE_STRATEGY_LABELS)}</span>
+              )}
               <span className="ml-auto">
                 {plain(idea.status, RESEARCH_LOOP_LABELS)}
               </span>
@@ -84,22 +84,18 @@ function Record({ research }: { research: ResearchResponse | null }) {
             {experiments.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 text-dense">
                 <span className="text-text-3">{RESEARCH.experiments}</span>
-                {experiments.map((e) => (
-                  <StatusMark
-                    key={e.id}
-                    status={
-                      e.verdict === "keep"
-                        ? "ok"
-                        : e.verdict === "reject"
-                          ? "fault"
-                          : "pending"
-                    }
-                    title={e.reason ?? undefined}
-                  >
-                    #{e.ordinal ?? e.id}{" "}
-                    {plain(e.verdict ?? e.status, RESEARCH_LOOP_LABELS)}
-                  </StatusMark>
-                ))}
+                {experiments.map((e) => {
+                  const outcome = experimentOutcome(e);
+                  return (
+                    <StatusMark
+                      key={e.id}
+                      status={outcome.status}
+                      title={e.reason ?? undefined}
+                    >
+                      #{e.ordinal ?? e.id} {outcome.label}
+                    </StatusMark>
+                  );
+                })}
               </div>
             )}
             {findings.map((f) => (

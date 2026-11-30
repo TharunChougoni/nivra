@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { AgentTurn } from "../types";
 import { clock, count } from "../data";
 import { LANE_ORDER, turnFailed } from "../model";
-import { plain, turnOutcome } from "../labels";
+import { TRIGGER_LABELS, plain, turnOutcome } from "../labels";
 import { cn } from "../ui/cn";
 import type { Tone } from "../ui/primitives";
 
@@ -162,7 +162,7 @@ export function LaneTimeline({
                 .map((t) => (
                   <span
                     key={t.turn_id}
-                    title={`${clock(t.at_ms)} · ${plain(t.trigger?.kind)} · ${turnOutcome(t)}`}
+                    title={`${clock(t.at_ms)} · ${plain(t.trigger?.kind, TRIGGER_LABELS)} · ${turnOutcome(t)}`}
                     className={cn(
                       "absolute top-1/2 size-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-85",
                       turnTone(t),

@@ -9,7 +9,7 @@ These guides describe the code on `main`. The design and its rationale are in
 | [Direction](DIRECTION.md) | Understand where Nivra is going and why |
 | [Architecture](ARCHITECTURE.md) | Learn the crates, the runtime loop and the durable state |
 | [Strategy](STRATEGY.md) | See the paper mandate, the execution gate, fees and the option scope |
-| [Agent lanes](AGENT.md) | Configure the decision, gate, research and review lanes, with their triggers, tools and budgets |
+| [Agent lanes](AGENT.md) | Configure the equity, fno, research, review and gate lanes and their triggers, tools and budgets |
 | [Research](RESEARCH.md) | Write, sandbox, replay and register strategies |
 | [Operations](OPERATIONS.md) | Set up, run, stop, resume, roll over, update and recover a paper book |
 | [Configuration](../packaging/rust/CONFIGURATION.md) | Fill in the paper config templates |

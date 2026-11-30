@@ -72,6 +72,11 @@ test("research shows the loop, its turns, record, workspace and trigger journal"
     assert.match(text(), /Depth filter halves false breakouts/),
   );
   assert.match(text(), /Wrong if: Fewer than half of breakouts hold/);
+  const record = await screen.findByRole("region", {
+    name: "Ideas and experiments",
+  });
+  assert.match(record.textContent ?? "", /VWAP reversion/);
+  assert.doesNotMatch(record.textContent ?? "", /Vwap reversion/);
   assert.ok(
     screen
       .getAllByRole("link")

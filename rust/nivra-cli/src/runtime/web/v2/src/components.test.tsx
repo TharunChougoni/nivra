@@ -15,6 +15,7 @@ import { Markdown } from "./ui/Markdown";
 import { Exchange } from "./pages/lanes/Transcript";
 import { blocksOf, briefMarkdown, splitWork } from "./pages/lanes/blocks";
 import { OperationalPanel } from "./pages/Health";
+import { experimentOutcome } from "./pages/research/Loop";
 import { TimeChart } from "./charts/TimeChart";
 import { BarList, LaneTimeline, Sparkline } from "./charts/small";
 import { rankCommands } from "./shell/rank";
@@ -235,13 +236,47 @@ test("chart wrappers show designed empty states, summaries and marks", () => {
       label="Turns"
       laneLabel={(l) => l}
       turns={[
-        { turn_id: "1", lane: "gate", at_ms: 1 },
+        {
+          turn_id: "1",
+          lane: "gate",
+          at_ms: 1,
+          trigger: { kind: "entry_candidate" },
+        },
         { turn_id: "2", lane: "fno", at_ms: 2, error: "turn_timeout" },
       ]}
     />,
   ).container;
-  assert.equal(timeline.querySelectorAll("[title]").length, 2);
+  const dots = [...timeline.querySelectorAll("[title]")];
+  assert.equal(dots.length, 2);
+  assert.ok(dots.some((dot) => dot.getAttribute("title")?.includes("New pick")));
   assert.equal(timeline.querySelectorAll(".bg-loss").length, 1);
+});
+
+test("experiment outcomes mark failed, invalid and abandoned runs as faults", () => {
+  assert.deepEqual(experimentOutcome({ status: "scored", verdict: "keep" }), {
+    status: "ok",
+    label: "Kept",
+  });
+  assert.deepEqual(experimentOutcome({ status: "scored", verdict: "reject" }), {
+    status: "fault",
+    label: "Rejected",
+  });
+  assert.deepEqual(experimentOutcome({ status: "failed", verdict: null }), {
+    status: "fault",
+    label: "Backtest failed",
+  });
+  assert.deepEqual(experimentOutcome({ status: "invalid", verdict: null }), {
+    status: "fault",
+    label: "Strategy did not run",
+  });
+  assert.deepEqual(experimentOutcome({ status: "abandoned", verdict: null }), {
+    status: "fault",
+    label: "Gave up on a backtest",
+  });
+  assert.deepEqual(experimentOutcome({ status: "queued", verdict: null }), {
+    status: "pending",
+    label: "Backtest queued",
+  });
 });
 
 test("a JSON brief reads as labelled rows, with the raw JSON one toggle away", async () => {
