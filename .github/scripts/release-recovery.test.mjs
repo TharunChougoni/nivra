@@ -47,6 +47,9 @@ test('rejects wrong source identity, incomplete trees and checksum mismatch', ()
   const files = makeFiles();
   assert.throws(() => verifyAssetFiles({ tag, sourceCommit: 'b'.repeat(40), files }), /source_commit_mismatch/);
   assert.throws(() => verifyAssetFiles({ tag, sourceCommit, files: new Map([...files].slice(1)) }), /file_set_invalid/);
+  const missingManifest = makeFiles();
+  missingManifest.delete('release.json');
+  assert.throws(() => verifyAssetFiles({ tag, sourceCommit, files: missingManifest }), /file_set_invalid/);
   const changed = makeFiles();
   changed.set(RELEASE_ASSETS[6], Buffer.from('0'.repeat(64) + `  ${RELEASE_ASSETS[5]}\n`));
   assert.throws(() => verifyAssetFiles({ tag, sourceCommit, files: changed }), /analysis_checksum_invalid/);
@@ -100,6 +103,43 @@ test('complete release plans no uploads and prints nothing', () => {
     ], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, '');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('plan CLI reports unexpected release asset and missing download cleanly', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'nivra-release-recovery-cli-'));
+  const assetsDir = join(directory, 'assets');
+  const existingDir = join(directory, 'existing');
+  mkdirSync(assetsDir);
+  mkdirSync(existingDir);
+  const files = makeFiles();
+  files.delete('default-prompts.json');
+  files.delete('default-prompts.sha256');
+  for (const [name, bytes] of files) writeFileSync(join(assetsDir, name), bytes);
+  const script = fileURLToPath(new URL('./release-recovery.mjs', import.meta.url));
+  const releaseJson = join(directory, 'release.json');
+  try {
+    writeFileSync(releaseJson, JSON.stringify({
+      tagName: tag, isDraft: false, isPrerelease: false, assets: ['default-prompts.json'],
+    }));
+    const unexpected = spawnSync(process.execPath, [
+      script, 'plan', '--tag', tag, '--source-commit', sourceCommit,
+      '--directory', assetsDir, '--release-json', releaseJson, '--existing-directory', existingDir,
+    ], { encoding: 'utf8' });
+    assert.equal(unexpected.status, 1);
+    assert.match(unexpected.stderr, /github_release_unexpected_asset/);
+
+    writeFileSync(releaseJson, JSON.stringify({
+      tagName: tag, isDraft: false, isPrerelease: false, assets: [RELEASE_ASSETS[0]],
+    }));
+    const missing = spawnSync(process.execPath, [
+      script, 'plan', '--tag', tag, '--source-commit', sourceCommit,
+      '--directory', assetsDir, '--release-json', releaseJson, '--existing-directory', existingDir,
+    ], { encoding: 'utf8' });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /github_release_asset_download_missing/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

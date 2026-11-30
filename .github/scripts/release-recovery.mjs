@@ -14,8 +14,8 @@ export const RELEASE_ASSETS = [
 ];
 const LEGACY_RELEASE_ASSETS = RELEASE_ASSETS.filter(name => !name.startsWith('default-prompts.'));
 
-const MAIN_BINARY = RELEASE_ASSETS[0];
-const ANALYSIS_BINARY = RELEASE_ASSETS[5];
+const MAIN_BINARY = 'nivra-x86_64-unknown-linux-musl';
+const ANALYSIS_BINARY = 'nivra-analysis-x86_64-unknown-linux-musl';
 
 function sha256(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
@@ -29,18 +29,31 @@ function checksum(bytes, name) {
   return `${sha256(bytes)}  ${name}\n`;
 }
 
+function assertChecksum(files, assetName, checksumName, errorCode) {
+  const asset = files.get(assetName);
+  const actual = files.get(checksumName);
+  assert(Buffer.isBuffer(asset) && Buffer.isBuffer(actual), errorCode);
+  assert(actual.toString('utf8') === checksum(asset, assetName), errorCode);
+}
+
 function assertExactNames(actual, expected, message) {
   assert(Array.isArray(actual), message);
   assert(actual.length === expected.length, message);
   assert(new Set(actual).size === actual.length, message);
-  assert([...actual].sort().every((name, i) => name === [...expected].sort()[i]), message);
+  const sortedExpected = [...expected].sort();
+  assert([...actual].sort().every((name, i) => name === sortedExpected[i]), message);
 }
 
 export function verifyAssetFiles({ tag, sourceCommit, files }) {
   assert(/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag), 'release_tag_invalid');
   assert(/^[0-9a-f]{40}$/.test(sourceCommit), 'release_source_commit_invalid');
   assert(files instanceof Map, 'release_asset_files_invalid');
+  const hasPrompts = files.has('default-prompts.json') || files.has('default-prompts.sha256');
+  const expectedAssets = hasPrompts ? RELEASE_ASSETS : LEGACY_RELEASE_ASSETS;
+  assertExactNames([...files.keys()], expectedAssets, 'release_asset_file_set_invalid');
+
   const manifestBytes = files.get('release.json');
+  assert(Buffer.isBuffer(manifestBytes), 'release_manifest_invalid');
   let manifest;
   try {
     manifest = JSON.parse(manifestBytes.toString('utf8'));
@@ -48,18 +61,13 @@ export function verifyAssetFiles({ tag, sourceCommit, files }) {
     throw new Error('release_manifest_invalid');
   }
   assert(manifest && typeof manifest === 'object' && !Array.isArray(manifest), 'release_manifest_invalid');
-  const hasPrompts = files.has('default-prompts.json') || files.has('default-prompts.sha256');
-  const expectedAssets = hasPrompts ? RELEASE_ASSETS : LEGACY_RELEASE_ASSETS;
-  assertExactNames([...files.keys()], expectedAssets, 'release_asset_file_set_invalid');
   assertExactNames(Object.keys(manifest), ['tag', 'source_commit', 'target', 'sha256'], 'release_manifest_fields_invalid');
   assert(manifest.tag === tag, 'release_tag_mismatch');
   assert(manifest.source_commit === sourceCommit, 'release_source_commit_mismatch');
   assert(manifest.target === 'x86_64-unknown-linux-musl', 'release_target_mismatch');
   assert(/^[0-9a-f]{64}$/.test(manifest.sha256), 'release_binary_sha_invalid');
   if (hasPrompts) {
-    const promptHash = sha256(files.get('default-prompts.json'));
-    assert(files.get('default-prompts.sha256').toString('utf8') === checksum(files.get('default-prompts.json'), 'default-prompts.json'), 'release_prompts_checksum_invalid');
-    assert(/^[0-9a-f]{64}$/.test(promptHash), 'release_prompts_sha_invalid');
+    assertChecksum(files, 'default-prompts.json', 'default-prompts.sha256', 'release_prompts_checksum_invalid');
   }
 
   const mainBinary = files.get(MAIN_BINARY);
@@ -67,8 +75,8 @@ export function verifyAssetFiles({ tag, sourceCommit, files }) {
   assert(Buffer.isBuffer(mainBinary) && mainBinary.length > 0, 'release_binary_missing');
   assert(Buffer.isBuffer(analysisBinary) && analysisBinary.length > 0, 'release_analysis_missing');
   assert(sha256(mainBinary) === manifest.sha256, 'release_binary_hash_mismatch');
-  assert(files.get(`${MAIN_BINARY}.sha256`).toString('utf8') === checksum(mainBinary, MAIN_BINARY), 'release_binary_checksum_invalid');
-  assert(files.get(`${ANALYSIS_BINARY}.sha256`).toString('utf8') === checksum(analysisBinary, ANALYSIS_BINARY), 'release_analysis_checksum_invalid');
+  assertChecksum(files, MAIN_BINARY, `${MAIN_BINARY}.sha256`, 'release_binary_checksum_invalid');
+  assertChecksum(files, ANALYSIS_BINARY, `${ANALYSIS_BINARY}.sha256`, 'release_analysis_checksum_invalid');
   return manifest;
 }
 
@@ -130,15 +138,14 @@ function runCli() {
   }
   if (command !== 'plan') throw new Error('release_recovery_command_invalid');
   const release = JSON.parse(fs.readFileSync(args.get('release-json'), 'utf8'));
+  assert(release && Array.isArray(release.assets), 'github_release_assets_invalid');
   const existingDirectory = args.get('existing-directory');
   const existingFiles = new Map();
-  if (release.assets.length > 0) {
-    for (const name of release.assets) {
-      assert(RELEASE_ASSETS.includes(name), 'github_release_unexpected_asset');
-      const filePath = path.join(existingDirectory, name);
-      assert(fs.lstatSync(filePath).isFile(), 'github_release_asset_download_missing');
-      existingFiles.set(name, fs.readFileSync(filePath));
-    }
+  for (const name of release.assets) {
+    assert(files.has(name), 'github_release_unexpected_asset');
+    const filePath = path.join(existingDirectory, name);
+    assert(fs.lstatSync(filePath, { throwIfNoEntry: false })?.isFile(), 'github_release_asset_download_missing');
+    existingFiles.set(name, fs.readFileSync(filePath));
   }
   const missing = planMissingAttachments({ tag, sourceCommit, files, release, existingFiles });
   // Keep an empty plan empty: a blank line would become a bogus upload entry.
