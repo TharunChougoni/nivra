@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::controller_events::{Event, Notify};
+use crate::runtime::subscription_plan::RestChunk;
 use crate::runtime::wide::reads::{
     FetchedQuoteRows, QuoteReadError, QuoteReadTarget, apply_executable_quotes,
     apply_scanner_metadata, fetch_quote_rows, record_read_failure,
@@ -11,7 +12,10 @@ pub(super) enum ReadKind {
     Held,
     ShadowHeld,
     Plan,
-    Scanner { metadata_only: bool, end: usize },
+    Scanner {
+        metadata_only: bool,
+        chunk: crate::runtime::subscription_plan::RestChunk,
+    },
     Options,
     Depth,
 }
@@ -248,18 +252,24 @@ impl Controller {
                 }
             },
         };
-        if let ReadKind::Scanner { end, .. } = kind {
+        if let ReadKind::Scanner { chunk, .. } = kind {
             if self.read_failure.is_none()
                 && let Some(universe) = &self.universe
             {
                 self.scan
                     .ranking
                     .sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
-                self.scan.cursor = if end >= universe.instruments.len() {
-                    0
-                } else {
-                    end
-                };
+                match chunk {
+                    RestChunk::Universe { end, .. } => {
+                        self.scan.cursor = if end >= universe.instruments.len() {
+                            0
+                        } else {
+                            end
+                        };
+                        self.last_metadata_scan = millis();
+                    }
+                    RestChunk::Overflow { end, .. } => self.overflow_cursor = end,
+                }
                 checkpoint_scanner(&self.db, &self.scan)?;
             }
             self.last_scan = millis();

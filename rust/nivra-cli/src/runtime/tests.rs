@@ -127,11 +127,11 @@ fn execution_preparation_defaults_and_validation() {
     // serialized config until an operator configures it.
     assert_eq!(c.quote_keys, QuoteKeySettings::default());
     assert_eq!(c.quote_keys.prefixes, vec!["NSE_EQ|".to_string()]);
-    assert_eq!(c.quote_keys.max_keys, 200);
+    assert_eq!(c.quote_keys.max_keys, 500);
     assert!(original.get("quote_keys").is_none());
     for (prefixes, max_keys) in [
         (vec!["NSE_EQ|".to_string()], 0),
-        (vec!["NSE_EQ|".to_string()], 201),
+        (vec!["NSE_EQ|".to_string()], 501),
         (Vec::new(), 200),
         (vec!["BSE_EQ|".to_string()], 200),
         (vec!["NSE_EQ".to_string()], 200),

@@ -87,7 +87,8 @@ weekends and exchange holidays, one step after another while there is work.
 The paper controller steps it on its lane worker after lane turns, and yields
 to decision work and memory pressure. When no controller runs,
 `nivra-research-loop.timer` starts `nivra research-loop tick` every 30 minutes;
-it exits with `controller_running` while the controller is up. Both entry
+while the controller is up it reports
+`{"status":"skipped","reason":"controller_running"}` and exits 0. Both entry
 points take the same SQLite lease, and only the lease's current generation may
 publish a result.
 

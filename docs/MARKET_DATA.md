@@ -52,8 +52,9 @@ still apply. This is Nivra's starting pace. Upstox can throttle below its
 published limits.
 
 One REST quote request carries at most `quote_keys.max_keys` keys (default and
-maximum 200). `market_feed.rest_batch_size` (default and maximum 200) sets the
-keys in one metadata or fallback batch. `quote_keys.prefixes` lists the key
+maximum 500, the Upstox limit for one full-quote call).
+`market_feed.rest_batch_size` and `discovery.scan_batch_size` (default and
+maximum 500) set the keys in one scanner batch. `quote_keys.prefixes` lists the key
 prefixes that Nivra may request, by default `NSE_EQ|`.
 
 ## Two-second freshness gate
@@ -84,10 +85,12 @@ Nivra opens one socket and uses the following modes:
   validated cash universe and the configured index keys. REST provides
   executable depth.
 - With `mode: "ltpc"` and `depth_mode: "full"`, the socket keeps a stable
-  LTPC pool with priority for configured index keys. Every held key receives
-  full mode. The ranker's leading candidates fill the remaining
-  `shortlist_size` slots. A promoted key moves out of LTPC. REST rotation
-  supplies prices for the rest of the universe.
+  LTPC pool with priority for configured index keys, then the names with the
+  highest mean daily traded value in the archive's history window. Names
+  without history go last. Every held key receives full mode. The ranker's
+  leading candidates fill the remaining `shortlist_size` slots. A promoted
+  key moves out of LTPC. REST supplies prices for the names outside the
+  stream (see below).
 
 The [wire format](../rust/nivra-cli/src/runtime/market_feed/MarketDataFeed.proto)
 defines `ltpc`, `fullFeed.marketFF`, and `firstLevelWithGreeks`. Nivra
@@ -96,7 +99,14 @@ average traded price, cumulative traded volume, and total buy and sell
 quantities. Nivra uses frame `currentTs` as the depth source time and records
 the local receipt time separately. `ltt` describes the last trade.
 
-REST refreshes circuit bands and other metadata every `metadata_poll_ms`.
+The scanner makes one REST read every `metadata_poll_ms`. With a full-depth
+stream, most reads price the names outside the stream, a batch at a time.
+The rest walk the whole universe for circuit bands and other metadata, paced
+so one pass finishes within half of `metadata_stale_ms`. With 2,779 names,
+about 780 outside the stream and 500 keys a read, each unstreamed name gets a
+new price every 16 to 32 seconds and the walk takes about 3 minutes, at the
+same request rate as before. Without a full-depth stream every read walks the
+universe.
 The shortlist depth read skips names with a fresh executable quote in full
 mode. REST still serves tape watches, held-position protection, and model
 actions. The paper archive stores those REST receipts for replay. The socket

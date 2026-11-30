@@ -3,6 +3,7 @@ use super::*;
 
 use super::quotes::ReadKind;
 use crate::runtime::controller_events::{Event as ControllerEvent, Events};
+use crate::runtime::subscription_plan::{RestChunk, RestPosition, next_rest_chunk};
 
 const QUOTE_POLL_MS: i64 = 2000;
 
@@ -68,7 +69,7 @@ impl Controller {
             include(
                 !self.quote_reads.pending(ReadKind::Scanner {
                     metadata_only: false,
-                    end: 0,
+                    chunk: RestChunk::Universe { start: 0, end: 0 },
                 }),
                 self.last_scan,
                 self.scan_interval(),
@@ -192,7 +193,7 @@ impl Controller {
                 now,
                 scan_batch,
                 ranking_window,
-                feed_settings.is_some() && !feed_fallback,
+                feed_settings.as_ref().filter(|_| !feed_fallback),
             )?;
         }
         self.option_depth_read(now)?;
@@ -230,10 +231,15 @@ impl Controller {
         let mut feed_fallback = true;
         let mut feed_fresh = false;
         if let Some(settings) = feed_settings {
-            if self.feed_worker.is_none() && !self.p.halted {
+            // Wait for the traded values so the stream pool takes the liquid names.
+            if self.feed_worker.is_none() && !self.p.halted && self.volume_history_loaded {
+                let ordered = super::super::super::market_feed::stream_order(
+                    &u.instruments,
+                    &self.traded_values,
+                );
                 match super::super::super::market_feed::Worker::start(
                     c,
-                    &u.instruments,
+                    &ordered,
                     settings.clone(),
                     self.events.notify(),
                 ) {
@@ -449,34 +455,66 @@ impl Controller {
         Ok(())
     }
 
+    /// Request the next scanner read. With a mixed stream, names outside the
+    /// stream get a REST price between the metadata walks of the universe.
     pub(super) fn scan_batch(
         &mut self,
         u: &Universe,
         now: i64,
         scan_batch: usize,
         ranking_window: i64,
-        feed_live: bool,
+        live_feed: Option<&super::super::super::market_feed::Settings>,
     ) -> Result<()> {
-        let end = self
-            .scan
-            .cursor
-            .saturating_add(scan_batch)
-            .min(u.instruments.len());
-        let kind = ReadKind::Scanner {
-            metadata_only: feed_live,
-            end,
+        let probe = ReadKind::Scanner {
+            metadata_only: true,
+            chunk: RestChunk::Universe { start: 0, end: 0 },
         };
-        if self.quote_reads.pending(kind) {
+        if self.quote_reads.pending(probe) {
             return Ok(());
         }
         if self.scan.cursor >= u.instruments.len() {
             return Err(Fail::new("scanner_cursor_identity").into());
         }
+        let overflow: Vec<Instrument> = match live_feed {
+            Some(settings) if settings.full_depth() => u
+                .instruments
+                .iter()
+                .filter(|i| {
+                    self.scan
+                        .samples
+                        .get(&i.key)
+                        .is_none_or(|sample| sample.scan_activity.is_none())
+                })
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        let chunk = next_rest_chunk(
+            &RestPosition {
+                universe_cursor: self.scan.cursor,
+                overflow_cursor: self.overflow_cursor,
+                last_walk_ms: self.last_metadata_scan,
+            },
+            u.instruments.len(),
+            overflow.len(),
+            scan_batch,
+            now,
+            live_feed.map_or(0, |settings| settings.metadata_stale_ms),
+        );
+        let instruments = match chunk {
+            RestChunk::Universe { start, end } => u.instruments[start..end].to_vec(),
+            RestChunk::Overflow { start, end } => overflow[start..end].to_vec(),
+        };
         self.scan
             .ranking
             .retain(|(_, _, at)| now - *at <= ranking_window);
-        self.quote_reads
-            .request(kind, u.instruments[self.scan.cursor..end].to_vec())
+        self.quote_reads.request(
+            ReadKind::Scanner {
+                metadata_only: live_feed.is_some(),
+                chunk,
+            },
+            instruments,
+        )
     }
 
     fn option_depth_read(&mut self, now: i64) -> Result<()> {

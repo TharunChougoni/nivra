@@ -92,6 +92,9 @@ pub struct CoverageReport {
     /// Derived from genuine daily bars in the reviewed sessions.
     #[serde(skip)]
     pub daily_volumes: BTreeMap<String, (f64, u32)>,
+    /// Mean daily traded value in rupees, for ranking the live stream.
+    #[serde(skip)]
+    pub daily_traded_values: BTreeMap<String, f64>,
     pub target_session: NaiveDate,
     pub previous_session: NaiveDate,
     pub status: CoverageStatus,
@@ -128,6 +131,7 @@ pub(super) fn base_report(
 ) -> CoverageReport {
     CoverageReport {
         daily_volumes: BTreeMap::new(),
+        daily_traded_values: BTreeMap::new(),
         target_session,
         previous_session,
         status: CoverageStatus::Unknown,
@@ -203,6 +207,9 @@ pub(super) fn apply_coverage(
             report
                 .daily_volumes
                 .insert(row.key.clone(), (average, row.observed));
+        }
+        if let Some(value) = row.average_traded_value {
+            report.daily_traded_values.insert(row.key.clone(), value);
         }
         if row.missing.is_empty() {
             report.ready_instruments += 1;

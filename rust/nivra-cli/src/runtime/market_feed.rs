@@ -114,7 +114,7 @@ impl Default for Settings {
             metadata_preload_max_age_ms: 900000,
             depth_poll_ms: 8000,
             fallback_poll_ms: 8000,
-            rest_batch_size: 200,
+            rest_batch_size: crate::runtime::config::UPSTOX_MAX_QUOTE_KEYS,
             reconnect_initial_ms: 1000,
             reconnect_max_ms: 60000,
             heartbeat_timeout_ms: 30000,
@@ -152,7 +152,7 @@ impl Settings {
             || self.shortlist_size == 0
             || self.shortlist_size > 200
             || self.rest_batch_size == 0
-            || self.rest_batch_size > 200
+            || self.rest_batch_size > crate::runtime::config::UPSTOX_MAX_QUOTE_KEYS
             || [
                 self.tick_ms,
                 self.stale_age_ms,
@@ -700,6 +700,28 @@ impl Drop for ConnectionPermit {
 }
 
 pub(super) type WorkerSnapshot = (BTreeMap<String, Point>, Value, bool, i64, Option<i64>);
+
+/// Most-traded names first, so the bounded LTPC pool streams the liquid
+/// names and REST covers the thin tail. Names without history go last, by key.
+pub(super) fn stream_order(
+    instruments: &[Instrument],
+    traded_values: &BTreeMap<String, f64>,
+) -> Vec<Instrument> {
+    let value = |i: &Instrument| {
+        traded_values
+            .get(&i.key)
+            .copied()
+            .filter(|v| v.is_finite())
+            .unwrap_or(f64::NEG_INFINITY)
+    };
+    let mut ordered = instruments.to_vec();
+    ordered.sort_by(|a, b| {
+        value(b)
+            .total_cmp(&value(a))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    ordered
+}
 
 /// The validated cash universe plus configured non-tradeable index keys.
 pub(super) fn subscription_keys(c: &Config, instruments: &[Instrument]) -> Result<Vec<String>> {

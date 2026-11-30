@@ -140,11 +140,6 @@ fn load(args: &Args) -> Result<(Config, PlannerConfig)> {
 }
 
 fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepReport>> {
-    // The controller runs the loop itself while it is up.
-    match rollover::controller_lock(c) {
-        Ok(lock) => drop(lock),
-        Err(_) => return Err("controller_running".into()),
-    }
     let settings = cfg.agent.clone().ok_or("agent_settings_missing")?;
     settings.lane(Lane::Research)?;
     let book_path = c.directory.join("paper.sqlite");
@@ -212,6 +207,9 @@ pub(crate) fn run(args: Args) -> ExitCode {
             Action::Tick { max_minutes } => {
                 if enabled(&cfg).is_none() {
                     json!({"status":"disabled"})
+                } else if rollover::controller_lock(&c).is_err() {
+                    // The controller runs the loop itself while it is up.
+                    json!({"status":"skipped","reason":"controller_running"})
                 } else {
                     json!({"steps":tick(&c, &cfg, *max_minutes)?})
                 }

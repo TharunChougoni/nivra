@@ -85,6 +85,11 @@ struct Controller {
     strategy_inputs: strategy_inputs::Inputs,
     depth_candidates: Vec<(String, Option<f64>)>,
     volume_history_loaded: bool,
+    /// Mean daily traded value per name; orders the live stream's key pool.
+    traded_values: BTreeMap<String, f64>,
+    /// Scanner REST position: next overflow chunk and the last universe walk.
+    overflow_cursor: usize,
+    last_metadata_scan: i64,
     last_history_check: i64,
     last_readiness: i64,
     readiness_status: serde_json::Value,
@@ -572,6 +577,9 @@ impl Controller {
             strategy_inputs: strategy_inputs::Inputs::default(),
             depth_candidates: Vec::new(),
             volume_history_loaded: false,
+            traded_values: BTreeMap::new(),
+            overflow_cursor: 0,
+            last_metadata_scan: 0,
             last_history_check: 0,
             last_readiness: 0,
             readiness_status: serde_json::json!({"status":"unknown","reason":"readiness_not_checked"}),

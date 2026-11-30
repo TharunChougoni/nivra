@@ -835,10 +835,10 @@ mod tests {
         ] {
             assert!(!valid_quote_keys(&[rejected], &configured), "{rejected}");
         }
-        // The 200-key request cap is enforced by the policy.
-        let at_cap = vec!["NSE_EQ|A"; 200];
+        // The 500-key request cap is enforced by the policy.
+        let at_cap = vec!["NSE_EQ|A"; 500];
         assert!(valid_quote_keys(&at_cap, &default));
-        let over_cap = vec!["NSE_EQ|A"; 201];
+        let over_cap = vec!["NSE_EQ|A"; 501];
         assert!(!valid_quote_keys(&over_cap, &default));
     }
     #[test]

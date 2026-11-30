@@ -920,3 +920,30 @@ fn broad_prices_stay_in_the_cache_and_full_receipts_notify_the_book() {
         .collect();
     assert_eq!(held, [1_004, 1_005]);
 }
+
+#[test]
+fn stream_pool_takes_the_most_traded_names_first() {
+    let name = |key: &str| Instrument {
+        key: key.into(),
+        symbol: key.into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    // Universe order is by key; the stream order is by traded value, with
+    // names lacking history last and ties broken by key.
+    let universe = ["NSE_EQ|A", "NSE_EQ|B", "NSE_EQ|C", "NSE_EQ|D", "NSE_EQ|E"].map(name);
+    let traded = BTreeMap::from([
+        ("NSE_EQ|A".to_owned(), 1_000.0),
+        ("NSE_EQ|C".to_owned(), 9_000_000.0),
+        ("NSE_EQ|D".to_owned(), 1_000.0),
+        ("NSE_EQ|E".to_owned(), f64::NAN),
+    ]);
+    let keys: Vec<_> = stream_order(&universe, &traded)
+        .into_iter()
+        .map(|i| i.key)
+        .collect();
+    assert_eq!(
+        keys,
+        ["NSE_EQ|C", "NSE_EQ|A", "NSE_EQ|D", "NSE_EQ|B", "NSE_EQ|E"]
+    );
+}

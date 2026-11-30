@@ -235,7 +235,9 @@ impl Settings {
             .is_some_and(|n| !(1..=365).contains(&n))
             || self.max_scan_age_ms <= 0
             || self.max_prospects == 0
-            || self.scan_batch_size.is_some_and(|n| n == 0 || n > 200)
+            || self
+                .scan_batch_size
+                .is_some_and(|n| n == 0 || n > crate::runtime::config::UPSTOX_MAX_QUOTE_KEYS)
             || self.scan_interval_ms.is_some_and(|n| n <= 0)
             || self
                 .trigger_move_bps
@@ -256,7 +258,7 @@ impl Settings {
         Ok(())
     }
 }
-pub(crate) const DEFAULT_SCAN_BATCH_SIZE: usize = 200;
+pub(crate) const DEFAULT_SCAN_BATCH_SIZE: usize = crate::runtime::config::UPSTOX_MAX_QUOTE_KEYS;
 pub(crate) const DEFAULT_RANKING_WINDOW_MS: i64 = 60_000;
 /// AGENTS.md: the two-second financial freshness gate is a hard upper bound.
 pub(crate) const MAX_QUOTE_FRESHNESS_MS: i64 = nivra_core::market::MAX_FINANCIAL_AGE_MS;

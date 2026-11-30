@@ -409,19 +409,23 @@ pub(crate) fn default_preparation_cutoff() -> u32 {
 
 /// Config-driven quote-key allowlist. The default admits only the NSE cash
 /// equity prefix, so behaviour is unchanged until an operator configures more.
+/// Keys one Upstox `market-quote/quotes` call accepts.
+/// https://upstox.com/developer/api-documentation/get-full-market-quote
+pub(crate) const UPSTOX_MAX_QUOTE_KEYS: usize = 500;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuoteKeySettings {
     /// Instrument-key prefixes including the trailing `|`, e.g. `NSE_EQ|`.
     pub prefixes: Vec<String>,
-    /// Request cap for one quote call; the provider ceiling stays 200.
+    /// Request cap for one quote call, at most the provider's ceiling.
     pub max_keys: usize,
 }
 impl Default for QuoteKeySettings {
     fn default() -> Self {
         Self {
             prefixes: vec!["NSE_EQ|".into()],
-            max_keys: 200,
+            max_keys: UPSTOX_MAX_QUOTE_KEYS,
         }
     }
 }
@@ -431,7 +435,7 @@ impl QuoteKeySettings {
     }
     pub(crate) fn validate(&self) -> Result<()> {
         if self.max_keys == 0
-            || self.max_keys > 200
+            || self.max_keys > UPSTOX_MAX_QUOTE_KEYS
             || self.prefixes.is_empty()
             || self
                 .prefixes

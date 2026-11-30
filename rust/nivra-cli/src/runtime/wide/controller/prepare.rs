@@ -253,7 +253,7 @@ impl Controller {
         if !self.volume_history_loaded
             && let Some(u) = &self.universe
         {
-            load_daily_volumes(c, &u.instruments, now, &mut self.scan);
+            self.traded_values = load_daily_volumes(c, &u.instruments, now, &mut self.scan);
             self.volume_history_loaded = true;
         }
         self.history_status["last_attempt"] = self.history_attempt.last_report();

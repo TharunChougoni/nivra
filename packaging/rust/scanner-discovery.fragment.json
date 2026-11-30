@@ -38,7 +38,7 @@
     "metadata_preload_max_age_ms": 900000,
     "depth_poll_ms": 8000,
     "fallback_poll_ms": 8000,
-    "rest_batch_size": 200,
+    "rest_batch_size": 500,
     "reconnect_initial_ms": 1000,
     "reconnect_max_ms": 60000,
     "heartbeat_timeout_ms": 30000,

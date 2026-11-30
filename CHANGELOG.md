@@ -1,6 +1,29 @@
 # Source snapshot
 
-## Unreleased
+## 0.21.1 — 2026-11-30
+
+### Changed
+
+- The full-depth stream's 2,000-key LTPC pool now takes the names with the
+  highest mean daily traded value in the archive history window, not the
+  first 2,000 by instrument key. Names without history go last. The feed
+  starts once the controller has loaded that history.
+- Scanner REST reads now spend most of their requests on the names outside
+  the stream, with the universe metadata walk paced to finish within half of
+  `market_feed.metadata_stale_ms`. With about 780 unstreamed names each one
+  gets a new price every 16 to 32 seconds instead of about every 2 minutes, at
+  the same request rate.
+- One REST quote read now carries up to 500 keys, the Upstox limit:
+  `quote_keys.max_keys`, `market_feed.rest_batch_size` and
+  `discovery.scan_batch_size` default to and allow 500 (was 200).
+- `nivra research-loop tick` reports
+  `{"status":"skipped","reason":"controller_running"}` and exits 0 while the
+  controller runs, so `nivra-research-loop.service` no longer shows failed
+  every 30 minutes.
+
+Upgrade: install the release. A config that sets any of the three batch keys
+to 200 keeps 200; remove the key or set 500 to use the larger batch. No other
+config change is needed.
 
 ### Fixed
 
@@ -8,8 +31,7 @@
   float (`1755.0`) in the option contract API and the BOD master, and every
   contract was refused, so the options sleeve and the gate lane stayed idle
   with `option_contracts_empty`. A whole float is now read as the same count;
-  a fractional one is still refused. Upgrade: install the release; no config
-  change is needed.
+  a fractional one is still refused.
 
 ## 0.21.0 — 2026-11-28
 
