@@ -17,6 +17,7 @@ import { LanesPage } from "../pages/lanes/Lanes";
 import { LaneReader } from "../pages/lanes/Reader";
 import { OverviewPage } from "../pages/Overview";
 import { PortfolioPage } from "../pages/Portfolio";
+import { ResearchPage } from "../pages/research/Research";
 import { ScannerPage } from "../pages/Scanner";
 import { SessionsPage } from "../pages/Sessions";
 import { StrategiesPage } from "../pages/Strategies";
@@ -28,6 +29,7 @@ const PAGES: Record<RouteName, ComponentType> = {
   portfolio: PortfolioPage,
   instruments: InstrumentsPage,
   lanes: LanesPage,
+  research: ResearchPage,
   scanner: ScannerPage,
   strategies: StrategiesPage,
   backtest: BacktestPage,

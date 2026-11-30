@@ -160,7 +160,7 @@ pub(crate) struct LaneRunner<'a> {
     pub c: &'a Config,
     pub cfg: &'a PlannerConfig,
     pub clock: &'a (dyn Fn() -> i64 + Send + Sync),
-    /// Set while a decision turn waits; a running research or review turn yields.
+    /// Set while an fno or equity turn waits; a running research or review turn yields.
     pub preempt: Arc<AtomicBool>,
     /// Overrides every lane's model, for offline checks against the fake provider.
     pub model_override: Option<ModelSpec>,
@@ -333,15 +333,15 @@ impl<'a> LaneRunner<'a> {
         root(self.c)
     }
 
-    /// The workspace `skills/` pi discovers for a lane: research reads the
-    /// persistent research workspace, every other lane its book's.
+    /// The workspace `skills/` pi discovers for a lane: research and equity
+    /// read the persistent research workspace, every other lane its book's.
     fn skills_dir(&self, lane: Lane) -> Result<Option<String>> {
         let Some(settings) = self.cfg.workspace.as_ref().filter(|w| w.enabled) else {
             return Ok(None);
         };
         let root = match lane {
-            Lane::Research => WorkspaceRoot::research(self.c, self.cfg)?,
-            Lane::Decision | Lane::Review | Lane::Gate => {
+            Lane::Research | Lane::Equity => WorkspaceRoot::research(self.c, self.cfg)?,
+            Lane::Fno | Lane::Review | Lane::Gate => {
                 WorkspaceRoot::book(&self.c.directory, settings)?
             }
         };
@@ -461,7 +461,7 @@ impl<'a> LaneRunner<'a> {
         let checkpoints = Ledger::new(self.c);
         let (turn_id, model_id) = (id.clone(), model_id(&model));
         let requests_served =
-            lane == Lane::Decision && self.settings.lanes.contains_key(&Lane::Research);
+            lane == Lane::Fno && self.settings.lanes.contains_key(&Lane::Research);
         let mut host = LaneHost {
             lane,
             clock: self.clock,
@@ -476,7 +476,9 @@ impl<'a> LaneRunner<'a> {
                 LaneGrant {
                     workspace: match lane {
                         Lane::Research => WorkspaceScope::ResearchSandbox,
-                        Lane::Decision | Lane::Review | Lane::Gate => WorkspaceScope::Decision,
+                        // Equity reads the reference strategies and notes.
+                        Lane::Equity => WorkspaceScope::Research,
+                        Lane::Fno | Lane::Review | Lane::Gate => WorkspaceScope::Decision,
                     },
                     model_id: &model_id,
                     requests: &self.requests,
@@ -485,7 +487,7 @@ impl<'a> LaneRunner<'a> {
                 },
                 context.web.as_mut(),
             )?,
-            plan_inputs: (lane == Lane::Decision)
+            plan_inputs: (lane == Lane::Fno)
                 .then_some((&context.portfolio, context.instruments.as_slice())),
             plan: None,
             verdict: None,
@@ -622,19 +624,19 @@ impl<'a> LaneRunner<'a> {
         })
     }
 
-    /// A decision turn. Its brief carries undelivered research answers; they
+    /// An fno turn. Its brief carries undelivered research answers; they
     /// are marked delivered once the turn completed.
-    pub(crate) fn decision(
+    pub(crate) fn fno(
         &mut self,
         trigger: Value,
         brief: Brief,
         context: &mut TurnContext,
     ) -> Result<LaneTurn> {
-        let id = self.next_id(Lane::Decision);
-        self.decision_as(id, trigger, brief, context)
+        let id = self.next_id(Lane::Fno);
+        self.fno_as(id, trigger, brief, context)
     }
 
-    pub(super) fn decision_as(
+    pub(super) fn fno_as(
         &mut self,
         id: String,
         trigger: Value,
@@ -653,7 +655,7 @@ impl<'a> LaneRunner<'a> {
             .collect();
         let turn = self.turn_as(
             id,
-            Lane::Decision,
+            Lane::Fno,
             trigger,
             json!(brief.render()?),
             context,
@@ -669,7 +671,7 @@ impl<'a> LaneRunner<'a> {
     }
 
     /// Answer queued research requests, one research turn each. A finished
-    /// turn posts its answer for the next decision brief; any other ending
+    /// turn posts its answer for the next fno brief; any other ending
     /// fails the request, which is never run again. Requests a crashed pass
     /// left running are failed first.
     pub(crate) fn research_requests(
@@ -748,7 +750,7 @@ impl<'a> LaneRunner<'a> {
     }
 
     /// A review turn after the seal. Its text becomes the memory the next
-    /// decision brief carries.
+    /// session's briefs carry.
     pub(crate) fn review(
         &mut self,
         trigger: Value,

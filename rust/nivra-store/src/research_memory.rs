@@ -110,6 +110,31 @@ impl Store {
         })
     }
 
+    /// Open an existing record for reading only: no create, no migration,
+    /// no writes. The dashboard reads it this way.
+    pub fn open_read_only(root: &Path) -> Result<Self> {
+        let path = root.join("research.sqlite");
+        if !root.is_absolute() || !fs::symlink_metadata(&path)?.is_file() {
+            return Err(Error("research_store_path_invalid"));
+        }
+        let db = Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(Duration::from_millis(500))?;
+        db.pragma_update(None, "query_only", true)?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(Error("research_store_schema_mismatch"));
+        }
+        Ok(Self {
+            root: root.to_path_buf(),
+            db,
+        })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

@@ -12,7 +12,8 @@ use nivra_core::market::{InstrumentKind, OptionCatalog};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-const D: Lane = Lane::Decision;
+const F: Lane = Lane::Fno;
+const E: Lane = Lane::Equity;
 const R: Lane = Lane::Research;
 const V: Lane = Lane::Review;
 const G: Lane = Lane::Gate;
@@ -37,52 +38,53 @@ const fn tool(name: &'static str, rust: &'static str, lanes: &'static [Lane]) ->
 /// One table maps every pi name to its Rust executor and the lanes that may
 /// call it, so renaming the Rust internals later is mechanical. `research`
 /// stays out of the research lane: a research turn may not queue research for
-/// itself. Writes, runs, installs and backtests belong to the research lane.
+/// itself. Writes, runs and installs belong to the research lane; equity may
+/// replay strategies with `backtest` before it switches.
 pub(crate) const TOOLS: &[BridgeTool] = &[
-    tool("evidence", "read_evidence", &[D, R, V, G]),
-    tool("snapshot", "get_market_snapshot", &[D, R, V, G]),
-    tool("prospects", "get_scanner_prospects", &[D, R, V, G]),
-    tool("rank", "rank_universe", &[D, R, V, G]),
-    tool("features", "get_instrument_features", &[D, R, V, G]),
-    tool("intraday", "get_intraday_context", &[D, R, V, G]),
-    tool("portfolio", "get_portfolio", &[D, R, V, G]),
-    tool("decisions", "get_recent_decisions", &[D, R, V]),
-    tool("session", "get_session_status", &[D, R, V, G]),
-    tool("analysis", "research_task_enqueue", &[D, R, V]),
+    tool("evidence", "read_evidence", &[F, E, R, V, G]),
+    tool("snapshot", "get_market_snapshot", &[F, E, R, V, G]),
+    tool("prospects", "get_scanner_prospects", &[F, E, R, V, G]),
+    tool("rank", "rank_universe", &[F, E, R, V, G]),
+    tool("features", "get_instrument_features", &[F, E, R, V, G]),
+    tool("intraday", "get_intraday_context", &[F, E, R, V, G]),
+    tool("portfolio", "get_portfolio", &[F, E, R, V, G]),
+    tool("decisions", "get_recent_decisions", &[F, E, R, V]),
+    tool("session", "get_session_status", &[F, E, R, V, G]),
+    tool("analysis", "research_task_enqueue", &[F, E, R, V]),
     BridgeTool {
         name: "plan",
         rust: None,
-        lanes: &[D],
+        lanes: &[F],
     },
     BridgeTool {
         name: "strategy_select",
         rust: None,
-        lanes: &[R],
+        lanes: &[E],
     },
     BridgeTool {
         name: "verdict",
         rust: None,
         lanes: &[G],
     },
-    tool("research", "request_research", &[D]),
-    tool("research_status", "research_task_status", &[D, R, V]),
-    tool("research_result", "research_task_result", &[D, R, V]),
+    tool("research", "request_research", &[F]),
+    tool("research_status", "research_task_status", &[F, E, R, V]),
+    tool("research_result", "research_task_result", &[F, E, R, V]),
     tool("research_cancel", "research_task_cancel", &[R]),
     tool("quotes", "research_quote_capture", &[R]),
     tool("run", "workspace_run", &[R]),
-    tool("backtest", "candidate_submit", &[R]),
-    tool("backtest_status", "candidate_status", &[R]),
-    tool("backtest_result", "candidate_result", &[R]),
+    tool("backtest", "candidate_submit", &[E, R]),
+    tool("backtest_status", "candidate_status", &[E, R]),
+    tool("backtest_result", "candidate_result", &[E, R]),
     tool("backtest_cancel", "candidate_cancel", &[R]),
-    tool("list", "workspace_list", &[D, R, V]),
-    tool("read", "workspace_read", &[D, R, V]),
+    tool("list", "workspace_list", &[F, E, R, V]),
+    tool("read", "workspace_read", &[F, E, R, V]),
     tool("write", "workspace_write", &[R]),
     tool("install", "workspace_install", &[R]),
-    tool("search", "web_search", &[D, R]),
-    tool("fetch", "web_fetch", &[D, R]),
-    tool("news", "news_lookup", &[D, R]),
-    tool("research_history", "research_history", &[R]),
-    tool("shadow_status", "shadow_status", &[D, R]),
+    tool("search", "web_search", &[F, E, R]),
+    tool("fetch", "web_fetch", &[F, E, R]),
+    tool("news", "news_lookup", &[F, E, R]),
+    tool("research_history", "research_history", &[E, R]),
+    tool("shadow_status", "shadow_status", &[F, E, R]),
     tool("idea_record", "idea_record", &[R]),
     tool("option_compare", "option_compare", &[R]),
     tool("finding_record", "finding_record", &[R]),
@@ -115,14 +117,14 @@ pub(crate) fn autonomous_definitions(cfg: &PlannerConfig, kind: TurnKind) -> Res
 fn strategy_select_definition() -> Value {
     json!({
         "name":"strategy_select",
-        "description":"Select the action strategy the executor runs: an accepted id from strategies.eligible, a configured fallback as fallback:<name> from strategies.fallback, or strategy_id: null to run no strategy. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
+        "description":"Select the action strategy the executor runs: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback. strategy_id: null runs no strategy and is refused while fallbacks are configured. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
         "parameters":{
             "type":"object",
             "properties":{
                 "strategy_id":{
                     "type":["string","null"],
                     "maxLength":64,
-                    "description":"Strategy ID (or unique 8+ char prefix) from strategies.eligible, fallback:<name> from strategies.fallback, or null to stand down."
+                    "description":"Strategy ID (or unique 8+ char prefix) from strategies.eligible, or fallback:<name> from strategies.fallback. null stands down only when no fallback is configured."
                 },
                 "reason":{
                     "type":"string",
@@ -140,19 +142,19 @@ fn strategy_select_definition() -> Value {
 fn verdict_definition() -> Value {
     json!({
         "name":"verdict",
-        "description":"Finish the screen. escalate=true runs the decision lane now with your prospects, best first; escalate=false lets the triggers pass without a decision turn. The host keeps only prospects whose key is in the current option universe and whose idea matches the contract. It never sizes, plans or trades.",
+        "description":"Finish the screen. escalate=true runs the fno lane now with your prospects, best first; escalate=false lets the triggers pass without an fno turn. The host keeps only prospects whose key is in the current option universe and whose idea matches the contract. It never sizes, plans or trades.",
         "parameters":{
             "type":"object",
             "properties":{
                 "escalate":{"type":"boolean"},
                 "reason":{"type":"string","minLength":1,"maxLength":400},
-                "prospects":{"type":"array","maxItems":MAX_PROSPECTS,"description":"Ranked F&O prospects for the decision lane, best first. Use [] when you do not escalate.","items":{
+                "prospects":{"type":"array","maxItems":MAX_PROSPECTS,"description":"Ranked F&O prospects for the fno lane, best first. Use [] when you do not escalate.","items":{
                     "type":"object",
                     "properties":{
                         "instrument_key":{"type":"string","maxLength":256,"description":"An NSE_FO key from the brief's fo.rows."},
                         "idea":{"type":"string","enum":["buy_call","buy_put"]},
                         "evidence":{"type":"string","minLength":1,"maxLength":MAX_PROSPECT_TEXT,"description":"The numbers: spot or premium move, OI shift, spread in ticks, depth in lots, days to expiry, lot cash against book cash."},
-                        "why":{"type":"string","minLength":1,"maxLength":MAX_PROSPECT_TEXT,"description":"Why it deserves a decision turn now."}
+                        "why":{"type":"string","minLength":1,"maxLength":MAX_PROSPECT_TEXT,"description":"Why it deserves an fno turn now."}
                     },
                     "required":["instrument_key","idea","evidence","why"],
                     "additionalProperties":false
@@ -293,7 +295,7 @@ pub(crate) enum Idea {
     BuyPut,
 }
 
-/// One F&O prospect the gate hands the decision lane. The contract terms come
+/// One F&O prospect the gate hands the fno lane. The contract terms come
 /// from the option universe, never from the model.
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub(crate) struct Prospect {
@@ -512,7 +514,7 @@ impl LaneHost<'_> {
         ) {
             Ok(verdicts) => {
                 if planner::buys_cash(&verdicts) {
-                    let error = "agent_paper_decision_options_only".to_owned();
+                    let error = "agent_fno_options_only".to_owned();
                     self.plan = Some(PlanAttempt::Refused {
                         plan: args.clone(),
                         error: error.clone(),

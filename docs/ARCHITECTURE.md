@@ -27,9 +27,10 @@ The paper controller and offline replay share one financial engine,
    lower-priority scanning.
 3. It rotates quote batches and projects scanner prospects and historical
    features. A scanner observation is not a fill.
-4. A deterministic trigger engine starts a pi decision lane turn from eligible
-   evidence. Triggers include a fill, position risk, an entry candidate, a
-   schedule and the pre-close turn. An optional gate lane screens entry
+4. A deterministic trigger engine starts a pi lane turn from eligible
+   evidence: fno for option fills, option risk and F&O signals; equity for
+   the pre-open choice, schedules, strategy health and quiet sessions;
+   research and review after the close. An optional gate lane screens entry
    candidates first. Rust builds the brief and publishes the lane's tools. Pi
    owns the provider call, conversation, tool loop and usage report.
 5. Only a completed turn with a validated proposal reaches the paper plan head.

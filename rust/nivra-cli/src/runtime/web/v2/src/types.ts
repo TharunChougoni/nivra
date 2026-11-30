@@ -937,7 +937,7 @@ export interface AgentUsage {
 }
 export interface AgentTurn {
   turn_id: string;
-  lane: "decision" | "research" | "review" | "gate" | string;
+  lane: "equity" | "fno" | "research" | "review" | "gate" | string;
   at_ms?: number;
   status?: string;
   error?: string | null;
@@ -964,7 +964,7 @@ export interface AgentTurn {
     prospects?: GateProspect[];
   } | null;
 }
-/** One F&O contract the gate ranked for the decision lane; terms come from the option universe. */
+/** One F&O contract the gate ranked for the fno lane; terms come from the option universe. */
 export interface GateProspect {
   rank: number;
   instrument_key: string;
@@ -986,6 +986,76 @@ export interface AgentResponse extends Availability {
   rows_not_loaded?: { turns?: number; triggers?: number } | null;
   usage?: { date?: string; lanes?: Record<string, AgentUsage> } | null;
   execution_authorized?: false;
+}
+/** One trigger journal row: what happened, on which lane and why. */
+export interface TriggerRow {
+  event: string;
+  lane?: string | null;
+  at_ms?: number | null;
+  reason?: string | null;
+  triggers?: {
+    kind?: string | null;
+    reason?: string | null;
+    instrument_key?: string | null;
+  }[];
+  count?: number;
+}
+export interface ResearchIdea {
+  id: number;
+  family?: string;
+  regime?: unknown;
+  hypothesis?: string;
+  falsifier?: string;
+  status?: string;
+  created_at_ms?: number;
+}
+export interface ResearchExperiment {
+  id: number;
+  idea_id: number;
+  ordinal?: number;
+  stage?: string;
+  status?: string;
+  verdict?: string | null;
+  reason?: string | null;
+  created_at_ms?: number;
+}
+export interface ResearchFinding {
+  id: number;
+  idea_id?: number | null;
+  experiment_id?: number | null;
+  kind?: string;
+  claim?: string;
+  next_test?: string;
+  created_at_ms?: number;
+}
+/** `/api/v1/research`: research turns, the trigger journal and the record. */
+export interface ResearchResponse extends Availability {
+  v?: number;
+  turns?: AgentTurn[];
+  triggers?: TriggerRow[];
+  memory?:
+    | (Availability & {
+        ideas?: ResearchIdea[];
+        experiments?: ResearchExperiment[];
+        findings?: ResearchFinding[];
+      })
+    | null;
+  workspace?: { available?: boolean } | null;
+}
+/** `/api/v1/research/files`: one folder listing or one text file. */
+export interface ResearchFile extends Availability {
+  v?: number;
+  path: string;
+  kind: "dir" | "file";
+  entries?: {
+    name: string;
+    kind: "dir" | "file";
+    bytes?: number | null;
+    modified_ms?: number | null;
+  }[];
+  truncated?: boolean;
+  bytes?: number;
+  text?: string | null;
 }
 /** Text the API may have cut at its byte cap; `truncated` says it did. */
 export interface TranscriptText {

@@ -23,6 +23,8 @@ import {
   sessionsAt,
   toolsAt,
   transcriptAt,
+  researchAt,
+  researchFilesAt,
   type MockData,
 } from "./mock-data";
 
@@ -270,6 +272,14 @@ export function mockApi(options: { seed?: number } = {}): Plugin {
         if (!Number.isInteger(cursor) || cursor < 0 || cursor > 100_000)
           return fail(res, 400, "transcript_cursor_invalid");
         return send(res, 200, transcriptAt(data, now, { lane, cursor, limit }));
+      }
+      case "research":
+        return send(res, 200, researchAt(data, now));
+      case "research/files": {
+        const file = researchFilesAt(q.get("path") ?? "");
+        return file
+          ? send(res, 200, file)
+          : fail(res, 404, "research_path_not_found");
       }
       case "series":
         return send(

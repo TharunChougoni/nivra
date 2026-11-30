@@ -9,6 +9,7 @@ mod book;
 mod journal;
 mod market;
 mod ops;
+mod research;
 mod revision;
 mod series;
 mod stream;
@@ -63,6 +64,8 @@ pub(crate) fn dispatch(
         Ok(Route::AgentTranscript(query)) => {
             transcript::agent_transcript(head, query, session_root, settings)
         }
+        Ok(Route::Research) => research::research(head, session_root),
+        Ok(Route::ResearchFiles(query)) => research::research_files(head, query, session_root),
         Ok(Route::Series(query)) => series(head, query, view, settings, features, equity, archive),
         Ok(Route::Events(query)) => poll_source(head, query, EventSource::Global, settings),
         Ok(_) => error("404 Not Found", "route_not_found"),
@@ -163,3 +166,6 @@ mod tests;
 
 #[cfg(test)]
 mod event_tests;
+
+#[cfg(test)]
+mod research_tests;

@@ -169,7 +169,7 @@ fn decisions(
     let mut pre_close = Coverage::default();
     let mut dispatches = Vec::new();
     let (mut skipped, mut no_evidence, mut budget, mut worker, mut deferred) = (0, 0, 0, 0, 0);
-    for row in triggers.iter().filter(|row| row.lane == Lane::Decision) {
+    for row in triggers.iter().filter(|row| row.lane == Lane::Fno) {
         match &row.event {
             TriggerEvent::Fired { trigger } if in_session(trigger.observed_ms, session) => {
                 open.fired +=
@@ -207,7 +207,7 @@ fn decisions(
     let mut actions = Actions::default();
     for turn in turns
         .iter()
-        .filter(|row| row.lane == Lane::Decision && in_session(row.at_ms, session))
+        .filter(|row| row.lane == Lane::Fno && in_session(row.at_ms, session))
     {
         if turn.trigger.reason == "agent_turn" {
             manual += 1;
@@ -321,8 +321,8 @@ fn ledger(path: &Path, session: NaiveDate) -> Option<Value> {
     (ledger.date == session).then(|| {
         json!({
             "scope": "controller_and_manual",
-            "settled": ledger.lanes.get(&Lane::Decision),
-            "in_flight": ledger.in_flight.values().filter(|row| row.lane == Lane::Decision)
+            "settled": ledger.lanes.get(&Lane::Fno),
+            "in_flight": ledger.in_flight.values().filter(|row| row.lane == Lane::Fno)
                 .map(|row| &row.usage).collect::<Vec<_>>(),
         })
     })
@@ -361,9 +361,9 @@ fn report(c: &Config) -> Value {
         "continuous_session_proven": false,
         "sources": {"triggers_readable": triggers.is_some(), "turns_readable": turns.is_some(),
             "plans_readable": plans.is_some(), "matching_close_seal": sealed.is_some()},
-        "decision": triggers.as_deref().zip(turns.as_deref())
+        "fno": triggers.as_deref().zip(turns.as_deref())
             .map(|(triggers, turns)| decisions(c.session, triggers, turns, plans.as_deref())),
-        "decision_usage_ledger": ledger(&root.join("usage.json"), c.session),
+        "fno_usage_ledger": ledger(&root.join("usage.json"), c.session),
         "paper_close": close,
     })
 }
@@ -417,10 +417,10 @@ mod tests {
         let pre_close = Trigger::new(TriggerKind::Schedule, "pre_close", at_pre_close);
         let breached = Trigger::new(TriggerKind::PositionRisk, "near_stop", at_pre_close);
         let trigger_rows = [
-            json!({"event":"fired","lane":"decision","trigger":open}),
-            json!({"event":"dispatched","lane":"decision","at_ms":at_open,"triggers":[open]}),
-            json!({"event":"fired","lane":"decision","trigger":pre_close}),
-            json!({"event":"dispatched","lane":"decision","at_ms":at_pre_close,"triggers":[breached, pre_close]}),
+            json!({"event":"fired","lane":"fno","trigger":open}),
+            json!({"event":"dispatched","lane":"fno","at_ms":at_open,"triggers":[open]}),
+            json!({"event":"fired","lane":"fno","trigger":pre_close}),
+            json!({"event":"dispatched","lane":"fno","at_ms":at_pre_close,"triggers":[breached, pre_close]}),
         ];
         write_journal(&root, "triggers.ndjson", &trigger_rows);
 
@@ -430,7 +430,7 @@ mod tests {
             json!({"calls":2,"cost_usd":0.125,"input":2,"output":1,"cache_read":0,"cache_write":0});
         let turn = |id, reason, at_ms, triggers| {
             json!({
-                "turn_id":id,"lane":"decision","status":"ok","trigger":{
+                "turn_id":id,"lane":"fno","status":"ok","trigger":{
                     "reason":reason,"triggers":triggers
                 },
                 "at_ms":at_ms,"usage":usage,"plan":attempt
@@ -460,9 +460,9 @@ mod tests {
         write_journal(&root, "turns.ndjson", &[manual.clone(), open_turn.clone()]);
         write_journal(&root, "plans.ndjson", std::slice::from_ref(&open_receipt));
         let partial = report(&c);
-        assert_eq!(partial["decision"]["unmatched_dispatches"], 1);
-        assert_eq!(partial["decision"]["pre_close"]["validated_turns"], 0);
-        assert_eq!(partial["decision"]["manual_turns_excluded"], 1);
+        assert_eq!(partial["fno"]["unmatched_dispatches"], 1);
+        assert_eq!(partial["fno"]["pre_close"]["validated_turns"], 0);
+        assert_eq!(partial["fno"]["manual_turns_excluded"], 1);
         assert!(partial["paper_close"].is_null());
 
         let portfolio = json!({"closed":true,"halted":false,"stopped":false});
@@ -484,18 +484,18 @@ mod tests {
             "plans.ndjson",
             &[open_receipt.clone(), close_receipt.clone()],
         );
-        let shared = json!({"date":c.session,"lanes":{"decision":{
+        let shared = json!({"date":c.session,"lanes":{"fno":{
             "calls":6,"cost_usd":0.375,"input":6,"output":3,"cache_read":0,"cache_write":0
         }}});
         fs::write(root.join("usage.json"), shared.to_string()).unwrap();
 
         let complete = report(&c);
         assert_eq!(complete["paper_close"]["closed"], true);
-        assert_eq!(complete["decision"]["open"]["validated_turns"], 1);
-        assert_eq!(complete["decision"]["pre_close"]["validated_turns"], 1);
-        assert_eq!(complete["decision"]["plans"]["actions"]["waits"], 2);
-        assert_eq!(complete["decision"]["journaled_usage"]["calls"], 4);
-        assert_eq!(complete["decision_usage_ledger"]["settled"]["calls"], 6);
+        assert_eq!(complete["fno"]["open"]["validated_turns"], 1);
+        assert_eq!(complete["fno"]["pre_close"]["validated_turns"], 1);
+        assert_eq!(complete["fno"]["plans"]["actions"]["waits"], 2);
+        assert_eq!(complete["fno"]["journaled_usage"]["calls"], 4);
+        assert_eq!(complete["fno_usage_ledger"]["settled"]["calls"], 6);
         assert_eq!(complete["continuous_session_proven"], false);
 
         let mut turn = near_close;
@@ -506,8 +506,8 @@ mod tests {
         write_journal(&root, "turns.ndjson", &[open_turn, turn]);
         write_journal(&root, "plans.ndjson", &[open_receipt, receipt]);
         let report = report(&c);
-        assert_eq!(report["decision"]["pre_close"]["validated_turns"], 0);
-        assert_eq!(report["decision"]["plans"]["actions"]["rejected"], 1);
-        assert_eq!(report["decision"]["unmatched_dispatches"], 0);
+        assert_eq!(report["fno"]["pre_close"]["validated_turns"], 0);
+        assert_eq!(report["fno"]["plans"]["actions"]["rejected"], 1);
+        assert_eq!(report["fno"]["unmatched_dispatches"], 0);
     }
 }

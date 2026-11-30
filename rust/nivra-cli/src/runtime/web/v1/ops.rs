@@ -241,14 +241,30 @@ pub(super) fn agent_turn_row(turn: serde_json::Value) -> serde_json::Value {
     })
 }
 
-/// The gate-count bucket of one trigger journal line, or null.
-fn trigger_event(line: serde_json::Value) -> serde_json::Value {
-    match (line["event"].as_str(), line["escalate"].as_bool()) {
-        (Some("gated"), Some(true)) => "gate_escalated".into(),
-        (Some("gated"), _) => "gate_declined".into(),
-        (Some(event), _) => event.into(),
-        _ => serde_json::Value::Null,
-    }
+/// One trigger journal line as the dashboard shows it: the event (a gate
+/// verdict split into escalated and declined), lane, time, reason and the
+/// trigger kinds and reasons it covered. Null when the line has no event.
+pub(super) fn trigger_row(line: serde_json::Value) -> serde_json::Value {
+    let event = match (line["event"].as_str(), line["escalate"].as_bool()) {
+        (Some("gated"), Some(true)) => "gate_escalated",
+        (Some("gated"), _) => "gate_declined",
+        (Some(event), _) => event,
+        _ => return serde_json::Value::Null,
+    };
+    let batch: Vec<&serde_json::Value> = match line["triggers"].as_array() {
+        Some(batch) => batch.iter().collect(),
+        None => line.get("trigger").into_iter().collect(),
+    };
+    let at_ms = line["at_ms"]
+        .as_i64()
+        .or_else(|| batch.first().and_then(|t| t["observed_ms"].as_i64()));
+    let triggers: Vec<serde_json::Value> = batch
+        .iter()
+        .take(8)
+        .map(|t| serde_json::json!({"kind":t["kind"],"reason":t["reason"],"instrument_key":t["instrument_key"]}))
+        .collect();
+    serde_json::json!({"event":event,"lane":line["lane"],"at_ms":at_ms,"reason":line["reason"],
+        "triggers":triggers,"count":batch.len()})
 }
 
 pub(crate) fn agent_turns(head: &str, query: router::Query, root: Option<&Path>) -> Response {
@@ -282,7 +298,7 @@ pub(super) fn agent_turns_within(
     let read = journal::with_journals(
         [
             (dir.join(AGENT_FILES[0]), agent_turn_row as journal::Project),
-            (dir.join(AGENT_FILES[1]), trigger_event),
+            (dir.join(AGENT_FILES[1]), trigger_row),
         ],
         max_bytes,
         |[turns, triggers]| {
@@ -295,7 +311,7 @@ pub(super) fn agent_turns_within(
                 .cloned()
                 .collect();
             let mut events = std::collections::BTreeMap::<&str, u64>::new();
-            for event in triggers.rows().filter_map(serde_json::Value::as_str) {
+            for event in triggers.rows().filter_map(|row| row["event"].as_str()) {
                 *events.entry(event).or_default() += 1;
             }
             let next = (offset + page.len() < total).then(|| (offset + page.len()).to_string());

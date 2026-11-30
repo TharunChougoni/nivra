@@ -43,7 +43,7 @@ pub(crate) struct GrantedTools {
     pub web_search: bool,
     #[serde(default, skip_serializing_if = "skip_false")]
     pub web_news: bool,
-    /// Trading decision turns may post a typed request to the research lane
+    /// Trading lane turns may post a typed request to the research lane
     /// (#239). Omitted unless the research lane is enabled.
     #[serde(default, skip_serializing_if = "skip_false")]
     pub research_request: bool,

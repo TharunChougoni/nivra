@@ -60,11 +60,11 @@ impl TriggerEngine {
     ) {
         let Some(health) = observation
             .strategy_health
-            .filter(|_| observation.decision_spent < 1.0)
+            .filter(|_| observation.equity_budget_left)
         else {
             return;
         };
-        let thresholds = &self.settings.decision.strategy_health;
+        let thresholds = &self.settings.equity.strategy_health;
         let pct_at_least = |count, total, pct| count * 100 >= total * u64::from(pct);
         let conditions = [
             (

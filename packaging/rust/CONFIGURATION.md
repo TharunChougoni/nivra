@@ -7,12 +7,41 @@ never in a template.
 | File | Contents |
 | --- | --- |
 | `paper-current.example.json` | Runtime paper config: account, session, paths, quota journal, capital, `sleeves`, `paper_costs` and the `NSE_FO` costs from [F&O paper costs](../../docs/reference/NSE_FO_PAPER_COSTS.md) |
-| `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane |
+| `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane (`fno`, `equity`, `research`, `review`, `gate`) |
 | `updater.example.json` | Updater remote and paper config path |
 | `*.fragment.json` | Optional blocks to merge into a reviewed config |
 
 See [agent](../../docs/AGENT.md) for the lane keys and
 [operations](../../docs/OPERATIONS.md) for how to apply a config change.
+
+## Agent lanes and triggers
+
+`agent.lanes` takes one block per lane: `fno` (Nifty options, required for the
+paper controller), `equity` (cash strategy supervision; needed whenever
+`strategy_execution.enabled` is true), `research`, `review` and `gate` (needs
+`fno`). Each lane has its own `model`, optional `fallback`, `daily_calls`,
+`daily_cost_usd`, `turn_timeout_ms`, `max_tool_calls` and
+`compact_at_tokens`. Adding or renaming a lane changes the policy hash; the
+change binds at the next session rollover.
+
+Trigger thresholds are optional and live under `agent.triggers`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `fno.proximity_bps` | 50 | A held option this close to its stop or target, in bps of the mark |
+| `fno.adverse_move_bps` | 150 | A held option's fall since the last fno turn, in bps |
+| `fno.exit_score` | absent (off) | A held option ranked below this score |
+| `equity.top_k` | 5 | Leading ranks the full-depth research tape watches (1 to 20) |
+| `equity.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice, after history preparation |
+| `equity.pre_close_minute` | 900 (15:00 IST) | Minute of the pre-close review |
+| `equity.regime_cooldown_ms` | 300000 | Minimum time between `regime_changed` turns |
+| `equity.quiet_ms` | 1800000 | No fill for this long starts a `quiet` turn (60000 to 86400000) |
+| `equity.strategy_health` | defaults below | Strategy health thresholds |
+| `research.request_ttl_ms` | 7200000 | A research request expires after this long |
+| `research.max_open_requests` | 4 | Open research requests at most (1 to 32) |
+| `research.drift_threshold`, `research.drift_min_samples` | 0.15, 20 | Ranker hit-rate drift that starts a `drift` turn |
+| `review.seal` | true | Run the review after the seal |
+| `fo.*` | see below | F&O gate triggers |
 
 ## Capital sleeves and sizing
 
@@ -45,7 +74,7 @@ The runtime sizes every buy from these numbers and the live book. A buy must
 carry a stop below its `max_price`. Its units are the most whole lots that
 the risk budget, the position cap, the sleeve's cash and the displayed depth
 allow. A Nifty option uses the contract lot; cash equity uses one share. A
-strategy buy never names units. A decision-lane plan may name units; the
+strategy buy never names units. An fno-lane plan may name units; the
 runtime refuses units above the policy with `sizing_policy_exceeded`. Other
 refusals are `sleeve_positions_full`, `size_below_lot`,
 `sleeve_cash_insufficient` and `size_stop_not_below_price`.
@@ -117,18 +146,18 @@ fire.
 | `max_cost_bps` | 300 | > 0 | Highest round-trip fees, slippage and spread, in bps of the premium |
 | `cooldown_ms` | 600000 | 0 to 86400000 | Quiet time per contract and reason after a trigger |
 | `expiry_day_last_minute` | 810 | 0 to 1439 | Exchange-local minute (13:30) after which expiry day raises no trigger |
-| `threshold_rise` | 1 | > 0 | Thresholds scale by `1 + threshold_rise × spent` of the decision budget |
+| `threshold_rise` | 1 | > 0 | Thresholds scale by `1 + threshold_rise × spent` of the fno budget |
 
 F&O triggers need `nifty_options.enabled` in the paper config and a `gate`
-lane; without a gate lane they go to the decision lane directly.
+lane; without a gate lane they go to the fno lane directly.
 
 ## Install a fresh paper account
 
 A fresh account needs an explicit decision by the repository owner and a
 starting capital. Keep the original account and its evidence as an archive.
 
-1. Prepare the pi settings JSON with `mode` set to `paper` and a decision
-   lane. Confirm that each lane's provider account can use its model.
+1. Prepare the pi settings JSON with `mode` set to `paper`, an `fno` lane
+   and, with strategy execution on, an `equity` lane. Confirm that each lane's provider account can use its model.
 2. Prepare a private paper base config with an exchange-verified session and
    previous session, the account, fee, market and dashboard credential paths,
    the market archive for pre-open preparation, and the read quota journal
@@ -183,7 +212,7 @@ the open.
 | `strategy_review.model` | absent (falls back to `agent.lanes.gate.model`) | Model spec (`provider`, `id`, optional `thinking`) used for the security review gate before a candidate `strategy_actions_v1` script is registered |
 | `strategy_review.fallback` | absent (falls back to `agent.lanes.gate.fallback`) | Optional fallback model for strategy review on pre-output quota/auth/rejected errors |
 | `strategy_review.timeout_ms` | `30000` (or `gate.turn_timeout_ms.min(60000)`) | Per-review timeout in milliseconds (`1000..=120000`) |
-| `agent.triggers.decision.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice, after history preparation |
+| `agent.triggers.equity.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the equity lane, after history preparation |
 | `research_tools.candidate_compute.strategy.recent_archive_sessions` | 3 | Closed sessions in the rolling `recent_archive` replay dataset (3 to 20) |
 
 ```json
@@ -192,7 +221,7 @@ the open.
 }
 ```
 
-The keys below go under `agent.triggers.decision.strategy_health`. Existing
+The keys below go under `agent.triggers.equity.strategy_health`. Existing
 planner files use the defaults with their current policy hash.
 
 | Key | Default | Meaning |

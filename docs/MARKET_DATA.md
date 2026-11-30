@@ -459,7 +459,7 @@ Each gate turn records the exact option chain and triggers, the screen
 thresholds, the original quotes for the displayed candidates, the ranked
 verdict, and the keys and reason codes for dropped prospects. A failed gate
 turn has no verdict. A completed gate turn's time identifies its input here.
-The decision lane's choices continue to appear in the paper decision journal.
+The fno lane's choices continue to appear in the paper decision journal.
 
 The controller puts structured evidence on a bounded queue. The existing
 archive worker encodes it and writes one row per poll, with one observation

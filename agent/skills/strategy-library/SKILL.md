@@ -70,7 +70,7 @@ accepted version in the library.
 - Each replay counts as a trial. Report how many you ran, so that a pass
   after many trials is read with care.
 - End with the strategies that passed, the one you would run today and why,
-  and what is still uncertain. The decision lane selects the strategy. You
+  and what is still uncertain. The equity lane selects the strategy. You
   do not.
 
 
@@ -86,6 +86,6 @@ fees. A one-session result describes that session.
 
 A position stays attributed to the strategy that opened it. The replacement
 strategy cannot trade it or revise its exit while it remains open. Existing
-protection keeps running. The decision lane can repair the exit or close the
+protection keeps running. The fno lane can repair the exit or close the
 position through its regular plan tools, including when the old strategy left
 an exit that needs review.

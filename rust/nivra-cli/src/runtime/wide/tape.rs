@@ -1,6 +1,6 @@
 //! The research quote tape. Every name that reaches the live top K rides the
 //! shortlist depth read from that scan until `LINGER_MS` after it last ranked
-//! there, so after-close replays have depth for every name the decision lane
+//! there, so after-close replays have depth for every name the strategy
 //! could have traded. It adds keys to an existing read, never a read.
 use super::super::agent::Ranked;
 use std::collections::{BTreeMap, BTreeSet};

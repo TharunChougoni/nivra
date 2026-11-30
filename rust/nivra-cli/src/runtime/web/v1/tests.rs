@@ -904,7 +904,7 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
         agent.join("turns.ndjson"),
         [
             turn("gate-1", "gate", serde_json::json!({"verdict":{"escalate":true,"reason":"depth"}})),
-            turn("decision-1", "decision", serde_json::json!({"plan":{"status":"validated","plan":{"stance":"flat","actions":[]}}})),
+            turn("fno-1", "fno", serde_json::json!({"plan":{"status":"validated","plan":{"stance":"flat","actions":[]}}})),
         ]
         .join("\n"),
     )
@@ -925,7 +925,7 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
     let first = get("/api/v1/agent?limit=1");
     assert_eq!(first["total"], 2);
     assert_eq!(first["next"], "1");
-    assert_eq!(first["turns"][0]["turn_id"], "decision-1");
+    assert_eq!(first["turns"][0]["turn_id"], "fno-1");
     assert_eq!(first["turns"][0]["plan"]["stance"], "flat");
     assert_eq!(first["turns"][0]["trigger"]["instruments"][0], "NSE_EQ|A");
     assert!(first["turns"][0].get("brief").is_none());
@@ -971,14 +971,14 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
     write!(
         journal,
         "\n{}\n{{\"turn_id\":\"torn",
-        turn("decision-2", "decision", serde_json::json!({}))
+        turn("fno-2", "fno", serde_json::json!({}))
     )
     .unwrap();
     assert_ne!(revision().0, before.0);
     assert_ne!(revision().1, before.1);
     let grown = get("/api/v1/agent");
     assert_eq!(grown["total"], 3);
-    assert_eq!(grown["turns"][0]["turn_id"], "decision-2");
+    assert_eq!(grown["turns"][0]["turn_id"], "fno-2");
 
     // A journal past the held window serves its newest rows and says how
     // many older rows it did not load, instead of failing.
@@ -992,14 +992,14 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
         large.path().join("model/agent/turns.ndjson"),
     )
     .unwrap();
-    let window = turn("decision-2", "decision", serde_json::json!({})).len() as u64 + 20;
+    let window = turn("fno-2", "fno", serde_json::json!({})).len() as u64 + 20;
     let tail: serde_json::Value =
         serde_json::from_slice(&agent_turns_within("", query, Some(large.path()), window).body)
             .unwrap();
     assert_eq!(tail["truncated"], true);
     assert_eq!(tail["rows_not_loaded"]["turns"], 2);
     assert_eq!(tail["total"], 1);
-    assert_eq!(tail["turns"][0]["turn_id"], "decision-2");
+    assert_eq!(tail["turns"][0]["turn_id"], "fno-2");
 }
 
 fn transcript_get(
@@ -1117,13 +1117,7 @@ fn transcript_route_groups_exchanges_across_a_restart_and_joins_turns() {
             turn("gate-old", "gate", 900_000, "ok", serde_json::Value::Null),
             turn("gate-1", "gate", 999_980, "ok", serde_json::Value::Null),
             turn("gate-2", "gate", 1_999_990, "error", "agent_exited".into()),
-            turn(
-                "decision-3",
-                "decision",
-                2_999_990,
-                "ok",
-                serde_json::Value::Null,
-            ),
+            turn("fno-3", "fno", 2_999_990, "ok", serde_json::Value::Null),
         ]
         .join("\n"),
     )

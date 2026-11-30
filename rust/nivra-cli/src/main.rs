@@ -156,8 +156,8 @@ enum Command {
         keys: Vec<String>,
     },
     Update(update::Args),
-    /// Offline pi agent check: one decision turn, its research request and the
-    /// next decision turn against the scripted fake provider; never trades.
+    /// Offline pi agent check: one fno turn, its research request and the
+    /// next fno turn against the scripted fake provider; never trades.
     AgentCheck(runtime::agent::check::Args),
     /// Inspect the brief or run one shadow pi turn against the current book.
     AgentTurn(runtime::agent::turn_cli::Args),

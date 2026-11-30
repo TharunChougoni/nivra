@@ -68,7 +68,7 @@ pub(crate) struct Step<'a> {
     pub clock: &'a dyn Fn() -> i64,
     pub turns: &'a mut dyn Turns,
     pub jobs: &'a mut dyn Jobs,
-    /// Set when a decision turn or host pressure needs the machine.
+    /// Set when a trading lane turn or host pressure needs the machine.
     pub stop: &'a dyn Fn() -> bool,
     /// Whether the archive covers a closed session's bars.
     pub tape: &'a mut dyn FnMut(NaiveDate) -> Result<bool>,
@@ -423,7 +423,7 @@ fn advance(
     if s.c.nifty_options.enabled {
         brief["options"] = super::options::status(s.c, store)?;
         brief["options_instructions"] = json!(
-            "For a prospect-ranking hypothesis, call option_compare with the hypothesis and gate, tightest_spread, lowest_cost or deepest_touch. The result compares hypothetical selection with the frozen gate. A result is research evidence for the gate and decision lanes."
+            "For a prospect-ranking hypothesis, call option_compare with the hypothesis and gate, tightest_spread, lowest_cost or deepest_touch. The result compares hypothetical selection with the frozen gate. A result is research evidence for the gate and fno lanes."
         );
     }
     let plan = plan(

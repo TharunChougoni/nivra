@@ -511,7 +511,7 @@ pub(crate) enum JobEnd {
     Invalid(String),
     /// The worker or queue failed; the frozen job may run again.
     Failed(String),
-    /// Stopped for a decision turn or host pressure.
+    /// Stopped for a trading lane turn or host pressure.
     Stopped,
 }
 

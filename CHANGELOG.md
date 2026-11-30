@@ -46,6 +46,30 @@
   under `market_feed.sockets.full.families`. Only Nifty options remain tradeable. Pushed family
   receipts are not archived yet (#55). The block is off and not serialized at its
   default, so existing policy digests and book bindings do not change.
+- Breaking: the agent lanes split by kind of work, each with its own pi
+  session, prompt, model and budget. A new `equity` lane chooses and
+  supervises the cash strategy (`pre_open`, the open and pre-close reviews,
+  `regime_changed`, `strategy_health`, `quiet`) and ends every turn with
+  `strategy_select`, never `null` while fallbacks are configured. The
+  `decision` lane is renamed `fno`: gated `fo_signal`, option fills and
+  option risk, ending with `plan`; a cash buy is refused with
+  `agent_fno_options_only` (was `agent_paper_decision_options_only`).
+  `research` keeps requests, `strategy_search`, after-close, agenda, drift
+  and the loop; a `strategy_search` that fires with `pre_open` now runs on
+  research after equity's choice, and equity gets a `strategy_search_done`
+  turn when it finishes. Fno and equity both preempt research and review.
+  See [Model lanes](docs/AGENT.md).
+- Per-trigger playbooks: `agent/prompts/tasks/<kind>.md`, registered in
+  `rust/nivra-cli/src/runtime/agent/playbooks.rs`, give each trigger kind its
+  lane, goal, checks, tools and terminal call. The brief carries them as
+  `playbooks`; the lane prompts shrink to identity and rules. Equity briefs
+  carry the strategy facts; research briefs carry the loop state as
+  `research`.
+- Dashboard: Model lanes shows equity, fno, gate and review. A new Research
+  tab shows the research loop (moved from Strategies), research turns, ideas
+  with experiments and findings, a read-only workspace browser and the
+  trigger journal, from the new read-only `GET /api/v1/research` and
+  `GET /api/v1/research/files?path=` routes.
 
 ### Removed
 
@@ -95,6 +119,25 @@ Upgrade:
 
 The policy digest changes with these keys, so apply them only between
 sessions.
+
+Upgrade for the lane split (the planner config changes; the new lane key
+changes the policy hash, which binds at the next rollover):
+
+1. Copy `agent/prompts/` (now `fno.md`, `equity.md`, `research.md`,
+   `review.md`, `gate.md` and `tasks/`) into the agent runtime's `prompts/`
+   and remove the old `decision.md`.
+2. In the planner's `agent.lanes`, rename `decision` to `fno` and add an
+   `equity` lane with its own `model`, `daily_calls` and `daily_cost_usd`
+   (see `packaging/rust/agent-settings.example.json`).
+3. In `agent.triggers`, if present, move `decision.proximity_bps`,
+   `decision.adverse_move_bps` and `decision.exit_score` to `fno.*`; move
+   `decision.top_k`, `decision.pre_open_minute`, `decision.pre_close_minute`,
+   `decision.regime_cooldown_ms` and `decision.strategy_health` to
+   `equity.*`; and move `research.quiet_ms` to `equity.quiet_ms`.
+4. Write the new file, run `nivra planner config-check`, apply it with
+   `config-apply` and keep a `*.pre-lane-split` backup. The old pi session
+   at `model/agent/pi/decision/` is no longer read; the next session starts
+   fresh `fno/` and `equity/` sessions.
 
 ## 0.23.0 — 2026-11-30
 

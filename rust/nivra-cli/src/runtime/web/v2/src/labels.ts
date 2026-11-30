@@ -29,6 +29,12 @@ export const LABELS: Record<string, string> = {
   gate_declined: "Declined",
   pending_fresh_book: "Pending fresh book",
   fired: "Triggers fired",
+  dispatched: "Turns started",
+  skipped: "Skipped",
+  deferred: "Deferred",
+  gate_bypassed: "Gate bypassed",
+  fo_chain_unavailable: "Option chain unavailable",
+  journal_write_failed: "Journal write failed",
 };
 
 /** Capital sleeves, in the owner's words. */
@@ -113,13 +119,13 @@ export const TRIGGER_LABELS: Record<string, string> = {
   score_below_exit: "score below exit",
   adverse_move: "adverse move",
   quiet: "Quiet",
-  no_decision_turn: "no decision yet",
+  strategy_search_done: "research finished a strategy search",
   drift: "Drift",
   hit_rate_drift: "hit rate drifting",
   seal: "Close",
   session_sealed: "session sealed",
   request: "Request",
-  decision_request: "decision request",
+  lane_request: "a lane asked research",
   agenda: "Agenda",
 };
 
@@ -156,7 +162,7 @@ export const RESEARCH_LOOP_LABELS: Record<string, string> = {
   reject: "Rejected",
 };
 
-/** What the gate suggests the decision lane consider. */
+/** What the gate suggests the F&O lane consider. */
 export const IDEA_LABELS: Record<string, string> = {
   buy_call: "Buy call",
   buy_put: "Buy put",
@@ -233,7 +239,7 @@ export const STRATEGY_LABELS: Record<string, string> = {
   calling: "Running a call",
   blocked: "Not running",
   no_active_strategy: "No accepted strategy yet",
-  strategy_lane_stood_down: "Research chose to run no strategy",
+  strategy_lane_stood_down: "The equity lane chose to run no strategy",
   accepted: "Accepted by research",
   fallback: "Fallback: a shipped strategy that has not passed acceptance",
   strategy_engine_changed: "Accepted on a different engine build",
@@ -267,8 +273,7 @@ export const STRATEGY_LABELS: Record<string, string> = {
   action_zero_units: "Refused: the size came to zero units",
   action_time_exit_expired: "Refused: the exit time had passed",
   action_revise_unheld: "Refused: nothing held to update",
-  agent_paper_decision_options_only:
-    "Refused: the decision model trades Nifty options only",
+  agent_fno_options_only: "Refused: the F&O model trades Nifty options only",
 };
 
 /** An action outcome in plain words; other gate refusals read "Refused: …". */
@@ -428,7 +433,12 @@ export const NAV = {
   lanes: {
     label: "Model lanes",
     group: "Agents",
-    hint: "What each model lane did and said",
+    hint: "What the equity, F&O, gate and review lanes did and said",
+  },
+  research: {
+    label: "Research",
+    group: "Agents",
+    hint: "The research loop, its turns, record, notes and strategy documents",
   },
   scanner: {
     label: "Scanner",
@@ -638,7 +648,8 @@ export const CHART_TEXT = {
 };
 
 export const LANE_LABELS: Record<string, string> = {
-  decision: "Decision",
+  equity: "Equity",
+  fno: "F&O",
   gate: "Gate",
   research: "Research",
   review: "Review",
@@ -1182,7 +1193,7 @@ export const LANES = {
   tokensOut: "out",
   cached: "cached",
   fallbackTo: "Fell back to",
-  prospects: "Prospects for the decision lane",
+  prospects: "Prospects for the F&O lane",
   journalTruncated: "Older turns are not loaded.",
   executionNote:
     "Lane output is evidence only. Orders come from the deterministic paper desk.",
@@ -1203,3 +1214,35 @@ export const reported = (value: unknown) =>
   value === null || value === undefined || value === ""
     ? STATE_TEXT.notReported
     : String(value);
+
+/** The Research page. */
+export const RESEARCH = {
+  turns: "Research turns",
+  turnsHint: "Choose a turn to read it in the research conversation.",
+  noTurns: "No research turns yet.",
+  record: "Ideas and experiments",
+  recordHint: "What the research lane tried, what it found and what it kept.",
+  recordUnavailable: "The research record is not available yet.",
+  noIdeas: "No ideas recorded yet.",
+  falsifier: "Wrong if",
+  experiments: "Experiments",
+  findings: "Findings",
+  nextTest: "Next test",
+  workspace: "Workspace",
+  workspaceHint:
+    "Notes, strategy documents and records the research lane keeps. Read only.",
+  workspaceUnavailable: "The research workspace does not exist yet.",
+  top: "Workspace",
+  emptyFolder: "This folder is empty.",
+  chooseFile: "Choose a file to read it.",
+  notText: "This file is not text, so it is not shown.",
+  cutShort: "Only the first part of this file is shown.",
+  folderCut: "Only the first 500 entries are listed.",
+  journal: "Trigger journal",
+  journalHint: "Why each lane woke up, newest first.",
+  noTriggers: "No triggers recorded.",
+  event: "Event",
+  lane: "Lane",
+  why: "Why",
+  time: "Time",
+};

@@ -60,10 +60,15 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
     };
     service.tick(&cycle, &mut db).unwrap();
     let work = inbox.try_recv().unwrap().work;
-    assert_eq!(work.lane, Lane::Research);
+    assert_eq!(work.lane, Lane::Equity);
     let render =
         |work: &Work| serde_json::from_str::<Value>(&work.brief.render().unwrap()).unwrap();
     let brief = render(&work);
+    // The equity brief carries the strategy facts and the health playbook.
+    assert_eq!(brief["playbooks"][0]["name"], "strategy_health");
+    assert_eq!(brief["playbooks"][0]["terminal"], "strategy_select");
+    assert!(brief["strategies"].is_object());
+    assert!(brief.get("research").is_none());
     let reasons = |work: &Work| {
         work.triggers
             .iter()

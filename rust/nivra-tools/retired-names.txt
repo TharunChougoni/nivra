@@ -9,6 +9,8 @@
 4	decide	rust/nivra-cli/src/strategy_lab.rs
 15	decide	rust/nivra-store/src/strategy_results.rs
 3	decide	rust/nivra-tools/src/retired.rs
+2	decision_lane	docs/DIRECTION.md
+6	decision_lane	rust/nivra-tools/src/retired.rs
 1	fact_digest	rust/nivra-cli/src/runtime/discovery/strategy_tests.rs
 2	fact_digest	rust/nivra-cli/src/runtime/planner.rs
 1	fact_digest	rust/nivra-cli/src/runtime/planner/turn.rs

@@ -1,28 +1,49 @@
 # Model lanes
 
-Nivra runs models through pi in four lanes. Pi owns providers, conversation
-sessions, tool calls, compaction and usage reports. Rust owns everything else:
-it chooses when a turn runs, builds the brief, publishes and executes the
-tools, enforces budgets and validates plans. Paper only. No lane can place an
-order or read a broker credential.
+Nivra runs models through pi in five lanes. Each lane has its own pi session
+directory (`model/agent/pi/<lane>/`), its own prompt (`agent/prompts/<lane>.md`)
+and its own model and budget under `agent.lanes.<lane>`. Pi owns providers,
+conversation sessions, tool calls, compaction and usage reports. Rust owns
+everything else: it chooses when a turn runs, builds the brief, publishes and
+executes the tools, enforces budgets and validates plans. Paper only. No lane
+can place an order or read a broker credential.
 
-With `strategy_execution` enabled and an active strategy, code executes cash
-entries while the decision lane supervises strategy selection, exceptions and
-options. Without an active strategy, the decision lane chooses each paper trade
-([DIRECTION](DIRECTION.md)). The gate lane screens Nifty options only and
-hands the decision lane ranked F&O prospects.
+With `strategy_execution` enabled, code executes cash entries from the running
+strategy and the equity lane chooses and supervises that strategy. The fno
+lane trades Nifty options. The gate screens F&O signals for the fno lane
+([DIRECTION](DIRECTION.md)).
 
-| Lane | Runs when | Output |
+| Lane | Owns | Ends each turn with |
 | --- | --- | --- |
-| Decision | A decision trigger fires during the session | A `plan` of paper actions |
-| Gate | Optional. A decision batch holds only F&O signals | A `verdict`: escalate with ranked F&O prospects, or drop |
-| Research | Once after the close, and when the decision lane asks, the session is quiet or the review leaves an agenda | A text answer and workspace files |
-| Review | Once, after the session seal | A review carried into the next session |
+| `equity` | Cash strategy supervision: the pre-open choice, the open and pre-close reviews, `regime_changed`, `strategy_health`, `quiet` | `strategy_select` (never null while fallbacks are configured) |
+| `fno` | Gated `fo_signal`, option fills, option position risk | `plan` (Nifty options only) |
+| `gate` | Optional. Screens `fo_signal` batches for `fno` | `verdict`: escalate with ranked F&O prospects, or drop |
+| `research` | Requests, `strategy_search`, after-close, agenda, drift and the research loop | A short report and workspace files |
+| `review` | Once, after the session seal | Memory carried into the next session |
+
+### Playbooks
+
+Every trigger kind has a playbook: the lane that answers it, the goal, what to
+check, which tools to use and the call that ends the turn with its allowed
+values. The registry is
+[playbooks.rs](../rust/nivra-cli/src/runtime/agent/playbooks.rs) and the text
+is `agent/prompts/tasks/<kind>.md` (the gate screens under `tasks/gate.md`).
+The brief's `playbooks` list carries the playbook of each trigger kind in the
+turn, once each. The brief carries the trigger facts and ids; the model reads
+the rest with its tools. The lane prompts hold identity and rules only.
+
+Each lane's brief carries its own facts. Equity briefs carry `strategies`,
+`strategy_health` and `execution_refusals`. Fno and gate briefs carry `fo`,
+the near-the-money option chain, and fno briefs the gate's
+`gate_prospects` and undelivered `research_updates`. Research briefs carry
+`research`, the research loop's state and budget.
 
 ## Configure the lanes
 
 The lanes live in the planner's `agent` block. The paper controller needs
-`"mode": "paper"` and a `decision` lane. A `gate` lane needs a `decision` lane.
+`"mode": "paper"` and an `fno` lane. A `gate` lane needs an `fno` lane. Without
+an `equity` lane, strategy supervision turns are skipped with
+`agent_lane_not_configured` and the executor runs the library's choice alone.
 Start from [agent-settings.example.json](../packaging/rust/agent-settings.example.json)
 and the [configuration guide](../packaging/rust/CONFIGURATION.md).
 
@@ -57,29 +78,30 @@ Rust's trigger engine
 ([triggers.rs](../rust/nivra-cli/src/runtime/agent/triggers.rs)) reads one
 observation per scan cycle. Each trigger fires once. Triggers that arrive while
 a turn runs merge into the next batch for their lane. The worker runs one turn
-at a time, decision first, then research, then review. A waiting decision
-trigger aborts a running research or review turn with `agent_preempted`.
+at a time: fno first, then equity, research and review. A waiting fno or
+equity trigger aborts a running research or review turn with
+`agent_preempted`.
 
 | Trigger | Lane | Fires when |
 | --- | --- | --- |
-| `position_risk` | Decision | A held Nifty option comes within `proximity_bps` (50) of its stop or target, falls `adverse_move_bps` (150) since the last decision turn, or ranks below `exit_score` (off by default) |
-| `fill` | Decision | New Nifty option fills appear |
-| `pre_open` | Research | Once per session at `pre_open_minute` (09:00 IST) before the open, with `strategy_execution` enabled, once history, universe and book are ready. The research turn chooses today's strategy (`strategy_select`) and, when no accepted strategy runs, carries the `strategy_search` task too |
-| `fo_signal` | Decision, screened by the gate | The Nifty option chain moves: `spot_move`, `premium_move` or `oi_shift` past its threshold while a near-money contract is tradable. See [F&O triggers](#fo-triggers) |
-| `strategy_health` | Research | A running strategy is idle with fresh prospects, losing, behind replay, or often failing or refused. Also fires when the executor is blocked or on fallback with an eligible version available |
-| `schedule` | Research | Within 30 minutes of the open, at `pre_close_minute` (15:00), and on `regime_changed` when `strategy_execution` is enabled (`regime_cooldown_ms`, 5 min) |
-| `request` | Research | The decision lane queued a research request |
+| `position_risk` | Fno | A held Nifty option comes within `fno.proximity_bps` (50) of its stop or target, falls `fno.adverse_move_bps` (150) since the last fno turn, or ranks below `fno.exit_score` (off by default) |
+| `fill` | Fno | New Nifty option fills appear |
+| `fo_signal` | Fno, screened by the gate | The Nifty option chain moves: `spot_move`, `premium_move` or `oi_shift` past its threshold while a near-money contract is tradable. See [F&O triggers](#fo-triggers) |
+| `pre_open` | Equity | Once per session at `equity.pre_open_minute` (09:00 IST) before the open, with `strategy_execution` enabled, once history, universe and book are ready. Equity chooses today's strategy with `strategy_select` |
+| `strategy_health` | Equity | A running strategy is idle with fresh prospects, losing, behind replay, or often failing or refused. Also fires when the executor is blocked or on fallback with an eligible version available |
+| `schedule` | Equity | With `strategy_execution` enabled: within 30 minutes of the open, at `equity.pre_close_minute` (15:00), on `regime_changed` (`equity.regime_cooldown_ms`, 5 min), and `strategy_search_done` after research finishes a strategy search |
+| `quiet` | Equity | No fill for `equity.quiet_ms` (30 min) during the session, with strategy execution on and equity budget left |
+| `request` | Research | A lane queued a research request |
 | `after_close` | Research | Once per session, after the seal, when the review turn has finished, failed or been skipped |
-| `quiet` | Research | No fill for `quiet_ms` (30 min) during the session, with research budget left |
-| `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. The task carries the `recent_archive` window; research replays the shipped references and registers what passes (skill `strategy-library`) |
+| `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. It runs on research after equity's choice; the task carries the `recent_archive` window and research replays the shipped references and registers what passes (skill `strategy-library`). When it finishes, equity gets a `strategy_search_done` turn |
 | `agenda` | Research | The review finished and left text |
 | `seal` | Review | The session is reported and sealed |
 
 ### Strategy health
 
 Health triggers run during the session when strategy execution is enabled and
-the decision lane has budget. Each reason has its own cooldown. Reasons in
-one scan share a decision turn.
+the equity lane has budget. Each reason has its own cooldown. Reasons in
+one scan share an equity turn.
 
 - `idle` means no fill or exit revision for 15 minutes of fresh prospects.
   The clock starts with the first fresh prospect and resets after a fill, an
@@ -99,7 +121,7 @@ one scan share a decision turn.
   requirements while the executor is on fallback or blocked. A deliberate
   lane stand-down does not trigger this reason.
 
-The decision brief's `strategy_health` block reports the active basis,
+The equity brief's `strategy_health` block reports the active basis,
 applied actions since activation, refusal counts by code, idle minutes, and
 cash sleeve drawdown. It names one eligible strategy when available. Session P&L includes fees and marks for cash lots the
 strategy opened today. Sell proceeds follow the opening lot, including when
@@ -121,7 +143,7 @@ A contract is tradable when its spread is at most `max_spread_ticks`, its
 depth at least `min_depth_lots`, one lot is affordable and the round-trip
 cost is at most `max_cost_bps`. Each move is measured from a reference: the
 first value seen, the value the last trigger fired on, or the value at the
-last decision turn.
+last fno turn.
 
 | Reason | Fires when |
 | --- | --- |
@@ -133,7 +155,7 @@ Each instrument and reason then waits `cooldown_ms` (10 min). F&O triggers
 fire only in the open phase, and on expiry day not from
 `expiry_day_last_minute` (13:30). The thresholds scale by
 `1 + threshold_rise × spent` (`threshold_rise` 1), so they double once the
-decision lane's budget is spent. Index futures are not in the runtime
+fno lane's budget is spent. Index futures are not in the runtime
 universe, so the gate screens options only.
 
 The `after_close` turn (reason `post_close`) does not depend on review text.
@@ -144,15 +166,16 @@ the day's quote tape and backtest them after costs. Rust creates
 never runs it twice. A spent research budget skips it with
 `agent_budget_exhausted`, like any other turn.
 
-A due decision or gate turn is skipped, never invented, when the book is not
-trading, or when there is no ranking, no held position and no fill. Any turn
+A due fno or gate turn is skipped, never invented, when the book is not
+trading, or when there is no ranking, no held position and no fill. A due
+equity turn is skipped outside the pre-open and trading phases. Any turn
 is skipped when its lane is not configured or its budget is spent. Each
 outcome goes to `triggers.ndjson` as `fired`, `dispatched`, `skipped`,
 `deferred`, `gated` or `gate_bypassed`.
 
 ### Gate routing
 
-With a gate lane, a decision batch made only of `fo_signal` triggers runs on
+With a gate lane, an fno batch made only of `fo_signal` triggers runs on
 the gate first. The gate brief carries the chain as `fo` and the thresholds in
 force as `budget.fo_bar`. The gate calls `verdict` with `escalate`, a reason
 and up to five `prospects`, best first. Each prospect names an `NSE_FO` key,
@@ -165,31 +188,30 @@ lists each dropped key with its reason (`prospect_not_in_option_universe`,
 `prospect_idea_mismatch`, `prospect_duplicate`, `prospect_limit` or
 `prospect_invalid`).
 
-On `true`, the same batch runs next on the decision lane, and its brief lists
+On `true`, the same batch runs next on the fno lane, and its brief lists
 the kept prospects as `gate_prospects` next to the same `fo` chain. The
-decision lane alone decides whether to buy, how many lots and with which
+fno lane alone decides whether to buy, how many lots and with which
 exits, through the normal `plan` and execution gate. On `false`, the batch
 ends. A gate turn that fails or gives no verdict escalates without prospects.
 The `gated` line in `triggers.ndjson` records the verdict and its prospects.
 
 Any batch with an option fill or option position risk goes straight to the
-decision lane. When the gate budget is
-spent, F&O batches bypass the gate. When the decision budget is spent, the
-gate does not run.
+fno lane. When the gate budget is spent, F&O batches bypass the gate. When
+the fno budget is spent, the gate does not run.
 
-The decision lane and the gate work on Nifty options only. Cash entries
+The fno lane and the gate work on Nifty options only. Cash entries
 belong to the strategies: an accepted `entry_version: 2` library version that
 has passed the AST + `strategy_review` gate and runs in the persistent hardened
 Python worker without bubblewrap (an owner override documented in
 [research](RESEARCH.md#sandbox-and-action-worker)), or a configured fallback.
-The research lane chooses and supervises them: `pre_open`, `open`,
-`regime_changed`, `pre_close`, `strategy_health` and `quiet` run on research,
-which calls `strategy_select`. While `strategy_execution.fallback` lists a
-fallback, some strategy always runs: `strategy_select` with `null` is refused
-with `agent_strategy_select_fallback_required`, and an earlier stand-down keeps
-the first fallback running. A cash `buy` in a decision plan is refused with
-`agent_paper_decision_options_only`; sells and `revise_exit` on cash holdings
-still pass.
+The equity lane chooses and supervises them: `pre_open`, `open`,
+`regime_changed`, `pre_close`, `strategy_search_done`, `strategy_health` and
+`quiet` run on equity, which ends each turn with `strategy_select`. While
+`strategy_execution.fallback` lists a fallback, some strategy always runs:
+`strategy_select` with `null` is refused with
+`agent_strategy_select_fallback_required`, and an earlier stand-down keeps the
+first fallback running. A cash `buy` in an fno plan is refused with
+`agent_fno_options_only`; sells and `revise_exit` on cash holdings still pass.
 
 ## Tools
 
@@ -201,18 +223,20 @@ config enables. A call to a tool outside the lane fails with
 | --- | --- | --- |
 | `evidence`, `snapshot`, `prospects`, `rank`, `features`, `portfolio`, `session` | All | Frozen evidence, fresh quotes, scanner rows, ranking, features, cash and holdings, clock and trigger |
 | `intraday` | All | Minute bars from the scanner store; only with `planner.decision_evidence` |
-| `decisions` | Decision, research, review | Recent decisions |
-| `analysis`, `research_status`, `research_result` | Decision, research, review | Queue and read registered analysis tasks and research answers |
-| `list`, `read` | Decision, research, review | Read the workspace |
-| `plan` | Decision | Submit the paper plan (cash buys refused with `agent_paper_decision_options_only`) |
-| `strategy_select` | Research | Pick an eligible action strategy from the library, a configured fallback as `fallback:<name>`, or `null` to stand down, with a reason; only with `strategy_execution.enabled`. Owner pins and disables always win, and a runnable accepted version wins over a fallback |
-| `research` | Decision | Queue a research request with up to eight `refs` |
+| `decisions` | Fno, equity, research, review | Recent decisions |
+| `analysis`, `research_status`, `research_result` | Fno, equity, research, review | Queue and read registered analysis tasks and research answers |
+| `list`, `read` | Fno, equity, research, review | Read the workspace. Equity reads the research workspace (strategy documents, references and notes) |
+| `plan` | Fno | Submit the paper plan (cash buys refused with `agent_fno_options_only`) |
+| `strategy_select` | Equity | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. Only with `strategy_execution.enabled`. Owner pins and disables always win, and a runnable accepted version wins over a fallback |
+| `research` | Fno | Queue a research request with up to eight `refs` |
 | `verdict` | Gate | Escalate the F&O batch with up to five ranked prospects, or drop it |
 | `write`, `install`, `run` | Research | Write workspace files, install an allowlisted, hash-matched file into `tools/`, run a `scratch/<name>.py` ranker in the no-network sandbox |
-| `backtest`, `backtest_status`, `backtest_result`, `backtest_cancel` | Research | Strategy backtests: a quote-tape replay answers inside the call, an `archive_bars` run is a queued job |
-| `research_history`, `idea_record`, `finding_record` | Research | Read the persistent research record, record an idea, record a finding; only with `planner.autoresearch.enabled` |
+| `backtest`, `backtest_status`, `backtest_result` | Equity, research | Strategy backtests: a quote-tape replay answers inside the call, an `archive_bars` run is a queued job |
+| `backtest_cancel` | Research | Cancel a queued backtest |
+| `research_history` | Equity, research | Read the persistent research record; only with `planner.autoresearch.enabled` |
+| `idea_record`, `finding_record` | Research | Record an idea or a finding; only with `planner.autoresearch.enabled` |
 | `quotes`, `research_cancel` | Research | Archived quote receipts, cancel a request |
-| `search`, `fetch`, `news` | Decision, research | Opt-in web tools under `planner.web_tools`; each call is logged in `model/web-tools.ndjson` |
+| `search`, `fetch`, `news` | Fno, equity, research | Opt-in web tools under `planner.web_tools`; each call is logged in `model/web-tools.ndjson` |
 
 An autonomous research-loop turn publishes only the tools of its step (see
 [the research loop](RESEARCH.md#the-autonomous-research-loop)). Its `backtest`
@@ -233,7 +257,7 @@ book's workspace (`<book>/workspace/skills/`). Shipped skills win a name
 collision. Each skill uses YAML frontmatter with a lowercase-hyphen `name` and
 a non-empty `description`.
 
-- Lanes that have the `read` tool (`decision`, `research`, `review`) receive
+- Lanes that have the `read` tool (`fno`, `equity`, `research`, `review`) receive
   `<available_skills>` in their system prompt and load matching skills with
   `read` when needed. Default skills cover `autoresearch`, `strategy-abi`,
   `backtest-methodology`, `regime-check`, `strategy-library` and
@@ -251,7 +275,7 @@ a non-empty `description`.
 Requests sit in `model/agent/requests.sqlite`. At most `max_open_requests` (4)
 are open, and each expires after `request_ttl_ms` (2 hours). One research pass
 answers up to four requests, one turn each. A finished answer goes into the
-next decision brief. A failed or preempted turn fails its request, which never
+next fno brief. A failed or preempted turn fails its request, which never
 runs again. The queue event records the turn ID, and the session's
 `diagnostics.ndjson` gets a `research_request_failed` line with the turn ID,
 request ID, turn error (`agent_preempted` for a preemption) and the queue
@@ -259,8 +283,8 @@ outcome. If publishing an answer fails, the turn reports
 `agent_research_answer_failed` and the artifact stays for audit.
 
 The review lane runs once per session, after the seal. Rust saves its redacted
-text to `model/agent/memory.json`. The next session's decision brief carries
-it after Rust checks the previous session's closed paper report.
+text to `model/agent/memory.json`. The next session's briefs carry it after
+Rust checks the previous session's closed paper report.
 
 ## Budgets
 
@@ -277,9 +301,9 @@ Each lane has a daily allowance per session date in `model/agent/usage.json`.
 
 A lane budget limits model spend only, never positions, losses or exposure.
 
-Under active strategy supervision, cash entry turns stop and the decision
-budget goes to supervision: the open selection, `regime_changed` reviews,
-position-risk exceptions, Nifty options and the pre-close turn.
+The equity budget pays for strategy supervision: the pre-open choice, the open
+and pre-close reviews, `regime_changed`, `strategy_health` and `quiet`. The fno
+budget pays for Nifty options: gated signals, option fills and option risk.
 
 ## Compaction
 
@@ -340,7 +364,7 @@ numbers the check used. The source is `decision` with the decision ID, or
 [strategy executor](RESEARCH.md#in-the-paper-controller). A turn's
 `execution.json` carries the same numbers as `facts`.
 
-The next decision brief lists the five latest refusals in
+The next equity brief lists the five latest refusals in
 `execution_refusals`, newest first:
 
 ```json
@@ -392,9 +416,9 @@ Build and test the agent with the [pi agent gate](../AGENTS.md). Then:
 | Command | What it does |
 | --- | --- |
 | `nivra preflight --config PAPER_CONFIG` | Checks node, entry, modules, prompts and the agent directory, and that pi knows every lane model and fallback and has a credential for each. It does not read credentials. |
-| `nivra agent-check --config AGENT_SETTINGS --fixture fixtures/agent-check.json` | Runs a decision turn, its research request and the next decision turn through the real agent against pi's scripted fake provider. The fixture's sleeves fund a scratch book and its optional `options` catalog lets the plan buy a Nifty option; the report shows the units the host sized for each buy. No network, no stored book. |
-| `nivra agent-turn --config PAPER_CONFIG --lane decision --dry` | Prints the brief and published tools. Starts no agent. |
-| `nivra agent-turn --config PAPER_CONFIG --lane research --research-question 'QUESTION'` | Runs one real research turn on that question against the current book. Needs the controller stopped. Uses the lane budget. Without `--dry`, a decision turn prints its plan and never executes it. |
+| `nivra agent-check --config AGENT_SETTINGS --fixture fixtures/agent-check.json` | Runs an fno turn, its research request and the next fno turn through the real agent against pi's scripted fake provider. The fixture's sleeves fund a scratch book and its optional `options` catalog lets the plan buy a Nifty option; the report shows the units the host sized for each buy. No network, no stored book. |
+| `nivra agent-turn --config PAPER_CONFIG --lane fno --dry` | Prints the brief and published tools. Starts no agent. |
+| `nivra agent-turn --config PAPER_CONFIG --lane research --research-question 'QUESTION'` | Runs one real research turn on that question against the current book. Needs the controller stopped. Uses the lane budget. Without `--dry`, an fno turn prints its plan and never executes it. |
 | `nivra agent-shadow-report --config PAPER_CONFIG` | Reports trigger coverage and gaps from the journals. |
 | `nivra probe --config PAPER_CONFIG` | Checks the broker read path. |
 

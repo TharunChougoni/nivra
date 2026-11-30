@@ -4,7 +4,7 @@
   "entry": "/opt/nivra/agent/dist/src/main.js",
   "agent_dir": "/var/lib/nivra/pi",
   "lanes": {
-    "decision": {
+    "fno": {
       "model": {
         "provider": "openai-codex",
         "id": "gpt-6.1-sol",
@@ -13,6 +13,18 @@
       "daily_calls": 300,
       "daily_cost_usd": 10.0,
       "turn_timeout_ms": 180000,
+      "max_tool_calls": 40,
+      "compact_at_tokens": 200000
+    },
+    "equity": {
+      "model": {
+        "provider": "openai-codex",
+        "id": "gpt-6.2-sol",
+        "thinking": "medium"
+      },
+      "daily_calls": 100,
+      "daily_cost_usd": 3.0,
+      "turn_timeout_ms": 300000,
       "max_tool_calls": 40,
       "compact_at_tokens": 200000
     },

@@ -1,7 +1,8 @@
 //! Deterministic triggers: Rust decides when a lane turn runs, the model
 //! decides what to do. The controller feeds one observation per scan cycle;
 //! the engine fires each trigger once, merges what arrives while a turn runs
-//! and hands the runner one lane at a time, decision first.
+//! and hands the runner one lane at a time: fno, then equity, research and
+//! review.
 use super::Lane;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +17,9 @@ use health::HealthTriggers;
 #[serde(deny_unknown_fields)]
 pub(crate) struct TriggerSettings {
     #[serde(default)]
-    pub decision: DecisionTriggers,
+    pub fno: FnoTriggers,
+    #[serde(default)]
+    pub equity: EquityTriggers,
     #[serde(default)]
     pub research: ResearchTriggers,
     #[serde(default)]
@@ -27,18 +30,35 @@ pub(crate) struct TriggerSettings {
     pub fo: FoTriggers,
 }
 
+/// When a held Nifty option starts an fno turn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct DecisionTriggers {
-    /// Leading ranks the full-depth tape watches.
-    pub top_k: usize,
+pub(crate) struct FnoTriggers {
     /// A held option this close to its stop or target, in bps of the mark.
     pub proximity_bps: f64,
-    /// A held option's fall since the last decision turn, in bps.
+    /// A held option's fall since the last fno turn, in bps.
     pub adverse_move_bps: f64,
     /// A held option ranked below this score; absent turns the check off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_score: Option<f64>,
+}
+
+impl Default for FnoTriggers {
+    fn default() -> Self {
+        Self {
+            proximity_bps: 50.0,
+            adverse_move_bps: 150.0,
+            exit_score: None,
+        }
+    }
+}
+
+/// When the equity lane runs to supervise the cash strategy.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct EquityTriggers {
+    /// Leading ranks the full-depth tape watches.
+    pub top_k: usize,
     /// Exchange-local minute of the pre-close turn.
     pub pre_close_minute: u32,
     /// Exchange-local minute of the pre-open strategy choice, once history
@@ -54,6 +74,8 @@ pub(crate) struct DecisionTriggers {
         skip_serializing_if = "is_default_regime_cooldown_ms"
     )]
     pub regime_cooldown_ms: i64,
+    /// No fill for this long, in session and with budget left.
+    pub quiet_ms: i64,
     #[serde(default, skip_serializing_if = "HealthTriggers::is_default")]
     pub strategy_health: HealthTriggers,
 }
@@ -71,16 +93,14 @@ fn is_default_regime_cooldown_ms(v: &i64) -> bool {
     *v == default_regime_cooldown_ms()
 }
 
-impl Default for DecisionTriggers {
+impl Default for EquityTriggers {
     fn default() -> Self {
         Self {
             top_k: 5,
-            proximity_bps: 50.0,
-            adverse_move_bps: 150.0,
-            exit_score: None,
             pre_close_minute: 15 * 60,
             pre_open_minute: default_pre_open_minute(),
             regime_cooldown_ms: default_regime_cooldown_ms(),
+            quiet_ms: 30 * 60_000,
             strategy_health: HealthTriggers::default(),
         }
     }
@@ -89,8 +109,6 @@ impl Default for DecisionTriggers {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ResearchTriggers {
-    /// No fill for this long, in session and with budget left.
-    pub quiet_ms: i64,
     pub request_ttl_ms: i64,
     pub max_open_requests: usize,
     /// Absolute gap between a ranker's live and backtest hit rate.
@@ -101,7 +119,6 @@ pub(crate) struct ResearchTriggers {
 impl Default for ResearchTriggers {
     fn default() -> Self {
         Self {
-            quiet_ms: 30 * 60_000,
             request_ttl_ms: 2 * 3_600_000,
             max_open_requests: 4,
             drift_threshold: 0.15,
@@ -124,31 +141,33 @@ impl Default for ReviewTriggers {
 
 impl TriggerSettings {
     pub(crate) fn validate(&self) -> bool {
-        let d = &self.decision;
+        let f = &self.fno;
+        let e = &self.equity;
         let r = &self.research;
-        (1..=20).contains(&d.top_k)
-            && [d.proximity_bps, d.adverse_move_bps]
-                .iter()
-                .chain(d.exit_score.iter())
-                .all(|value| value.is_finite())
-            && d.proximity_bps >= 0.0
-            && d.adverse_move_bps > 0.0
-            && d.pre_close_minute < 24 * 60
-            && d.pre_open_minute < 24 * 60
-            && (0..=86_400_000).contains(&d.regime_cooldown_ms)
-            && (60_000..=86_400_000).contains(&r.quiet_ms)
+        [f.proximity_bps, f.adverse_move_bps]
+            .iter()
+            .chain(f.exit_score.iter())
+            .all(|value| value.is_finite())
+            && f.proximity_bps >= 0.0
+            && f.adverse_move_bps > 0.0
+            && (1..=20).contains(&e.top_k)
+            && e.pre_close_minute < 24 * 60
+            && e.pre_open_minute < 24 * 60
+            && (0..=86_400_000).contains(&e.regime_cooldown_ms)
+            && (60_000..=86_400_000).contains(&e.quiet_ms)
             && (60_000..=86_400_000).contains(&r.request_ttl_ms)
             && (1..=32).contains(&r.max_open_requests)
             && r.drift_threshold.is_finite()
             && (0.0..=1.0).contains(&r.drift_threshold)
             && r.drift_min_samples > 0
             && self.fo.validate()
-            && d.strategy_health.validate()
+            && e.strategy_health.validate()
     }
 }
 
-/// Every trigger, decision kinds first in priority order. The derived order is
-/// the priority: a merged batch runs under its smallest kind.
+/// Every trigger, fno kinds first in priority order. The derived order is the
+/// priority: a merged batch runs under its smallest kind. Each kind's lane,
+/// goal and terminal call live in its [playbook](super::playbooks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TriggerKind {
@@ -173,22 +192,25 @@ pub(crate) enum TriggerKind {
 }
 
 impl TriggerKind {
+    #[cfg(test)]
+    pub(crate) const ALL: [TriggerKind; 13] = [
+        Self::PositionRisk,
+        Self::Fill,
+        Self::FoSignal,
+        Self::Schedule,
+        Self::PreOpen,
+        Self::StrategyHealth,
+        Self::Request,
+        Self::AfterClose,
+        Self::Quiet,
+        Self::Agenda,
+        Self::Drift,
+        Self::StrategySearch,
+        Self::Seal,
+    ];
+
     pub(crate) const fn lane(self) -> Lane {
-        match self {
-            // The decision lane trades Nifty options only.
-            Self::PositionRisk | Self::Fill | Self::FoSignal => Lane::Decision,
-            // Research owns the cash strategy: its choice, health and reviews.
-            Self::Schedule
-            | Self::PreOpen
-            | Self::StrategyHealth
-            | Self::Request
-            | Self::AfterClose
-            | Self::Quiet
-            | Self::Agenda
-            | Self::Drift
-            | Self::StrategySearch => Lane::Research,
-            Self::Seal => Lane::Review,
-        }
+        super::playbooks::playbook(self).lane
     }
 }
 
@@ -299,11 +321,11 @@ pub(crate) struct Observation<'a> {
     pub held: &'a [Held],
     /// Every fill in the book; a change is trade activity for `quiet`.
     pub fills: usize,
-    /// Nifty option fills: the only fills the decision lane answers.
+    /// Nifty option fills: the only fills the fno lane answers.
     pub option_fills: usize,
     pub ranking: &'a [Ranked],
-    /// Share of the decision lane's daily calls or cost already spent, 0..=1.
-    pub decision_spent: f64,
+    /// An equity lane is configured with budget left.
+    pub equity_budget_left: bool,
     pub research_budget_left: bool,
     pub requests_queued: usize,
     pub rankers: &'a [RankerStats],
@@ -312,8 +334,9 @@ pub(crate) struct Observation<'a> {
     pub after_close_due: bool,
     /// A review turn is running; the after-close turn waits for it.
     pub review_running: bool,
-    /// Strategy execution is enabled: the research lane chooses the strategy
-    /// before the open and re-evaluates it on `regime_changed`.
+    /// Strategy execution is enabled: the equity lane chooses the strategy
+    /// before the open and re-evaluates it at the open, on `regime_changed`,
+    /// before the close and when the session goes quiet.
     pub strategy_supervision: bool,
     /// An accepted library version, not a fallback, is what runs.
     pub strategy_accepted: bool,
@@ -331,7 +354,7 @@ pub(crate) struct TriggerEngine {
     /// Risk conditions now true, by instrument and reason. A condition fires
     /// when it becomes true and again only after it has cleared.
     risk: BTreeSet<(String, &'static str)>,
-    /// Marks the last decision turn saw; adverse moves are measured from here.
+    /// Marks the last fno turn saw; adverse moves are measured from here.
     reference: BTreeMap<String, f64>,
     schedule: BTreeSet<&'static str>,
     open_seen_ms: Option<i64>,
@@ -348,7 +371,7 @@ pub(crate) struct TriggerEngine {
     pending: BTreeMap<Lane, Vec<Trigger>>,
 }
 
-/// A Nifty option key, the only instruments the decision lane trades.
+/// A Nifty option key, the only instruments the fno lane trades.
 pub(crate) fn is_option(key: &str) -> bool {
     nivra_core::market::Segment::from_key(key) == Some(nivra_core::market::Segment::NseFo)
 }
@@ -388,11 +411,7 @@ impl TriggerEngine {
         }
         self.strategy_search(o, &mut fired);
         if o.requests_queued > 0 && !self.queued(TriggerKind::Request) {
-            fired.push(Trigger::new(
-                TriggerKind::Request,
-                "decision_request",
-                o.now,
-            ));
+            fired.push(Trigger::new(TriggerKind::Request, "lane_request", o.now));
         }
         self.drift(o, &mut fired);
         if o.phase == Phase::Sealed && self.settings.review.seal && !self.sealed {
@@ -435,17 +454,17 @@ impl TriggerEngine {
             .is_some_and(|queue| queue.iter().any(|trigger| trigger.kind == kind))
     }
 
-    /// A decision trigger is waiting: a running research or review turn yields.
-    pub(crate) fn decision_waiting(&self) -> bool {
+    /// A trigger is waiting for this lane.
+    pub(crate) fn waiting(&self, lane: Lane) -> bool {
         self.pending
-            .get(&Lane::Decision)
+            .get(&lane)
             .is_some_and(|queue| !queue.is_empty())
     }
 
-    /// The next lane to run and every trigger merged into its turn: decision
-    /// first, then research, then review.
+    /// The next lane to run and every trigger merged into its turn: fno
+    /// first, then equity, research and review.
     pub(crate) fn next(&mut self) -> Option<(Lane, Vec<Trigger>)> {
-        for lane in [Lane::Decision, Lane::Research, Lane::Review] {
+        for lane in [Lane::Fno, Lane::Equity, Lane::Research, Lane::Review] {
             if let Some(mut batch) = self.pending.remove(&lane).filter(|queue| !queue.is_empty()) {
                 batch.sort_by_key(|trigger| trigger.kind);
                 return Some((lane, batch));
@@ -461,9 +480,9 @@ impl TriggerEngine {
         *queue = batch;
     }
 
-    /// A decision turn started on these facts: adverse moves and the hourly
-    /// comparison restart from here.
-    pub(crate) fn decision_started(&mut self, held: &[Held]) {
+    /// An fno turn started on these facts: adverse moves and the F&O
+    /// references restart from here.
+    pub(crate) fn fno_started(&mut self, held: &[Held]) {
         self.reference = held
             .iter()
             .map(|h| (h.instrument_key.clone(), h.mark))
@@ -473,7 +492,7 @@ impl TriggerEngine {
     }
 
     fn position_risk(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        let d = &self.settings.decision;
+        let d = &self.settings.fno;
         let mut now_true = BTreeSet::new();
         // Cash positions belong to the running strategy and its protection.
         for h in o.held.iter().filter(|h| is_option(&h.instrument_key)) {
@@ -548,11 +567,12 @@ impl TriggerEngine {
         // A controller restarted late in the session does not replay the open.
         if !self.schedule.contains("open") {
             self.schedule.insert("open");
-            if o.phase == Phase::Open && o.minute < o.open_minute + 30 {
+            if o.strategy_supervision && o.phase == Phase::Open && o.minute < o.open_minute + 30 {
                 fired.push(Trigger::new(TriggerKind::Schedule, "open", o.now));
             }
         }
-        if o.phase == Phase::PreClose && self.schedule.insert("pre_close") {
+        if o.strategy_supervision && o.phase == Phase::PreClose && self.schedule.insert("pre_close")
+        {
             fired.push(Trigger::new(TriggerKind::Schedule, "pre_close", o.now));
         }
     }
@@ -584,7 +604,7 @@ impl TriggerEngine {
         {
             fired.push(Trigger::new(TriggerKind::Schedule, "regime_changed", o.now));
             self.regime_seen = Some(label.to_owned());
-            self.regime_cooldown_until = Some(o.now + self.settings.decision.regime_cooldown_ms);
+            self.regime_cooldown_until = Some(o.now + self.settings.equity.regime_cooldown_ms);
         }
     }
 
@@ -593,7 +613,7 @@ impl TriggerEngine {
     fn pre_open(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
         if o.phase == Phase::PreOpen
             && o.strategy_supervision
-            && o.minute >= self.settings.decision.pre_open_minute
+            && o.minute >= self.settings.equity.pre_open_minute
             && !self.pre_open
         {
             self.pre_open = true;
@@ -602,7 +622,8 @@ impl TriggerEngine {
     }
 
     /// Once a session, from the pre-open turn or the open, when no accepted
-    /// version runs: research replays references over recent sessions.
+    /// version runs: research replays references over recent sessions while
+    /// equity makes the day's choice from what exists.
     fn strategy_search(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
         let due = fired.iter().any(|t| {
             t.kind == TriggerKind::PreOpen
@@ -631,7 +652,10 @@ impl TriggerEngine {
             .flatten()
             .max()
             .unwrap_or(o.now);
-        if o.research_budget_left && o.now - since >= self.settings.research.quiet_ms {
+        if o.strategy_supervision
+            && o.equity_budget_left
+            && o.now - since >= self.settings.equity.quiet_ms
+        {
             self.quiet_at = Some(o.now);
             fired.push(Trigger::new(TriggerKind::Quiet, "no_trade_activity", o.now));
         }

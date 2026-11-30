@@ -6,9 +6,8 @@ profit. Futures, stock options, short options and live orders are out of scope.
 
 With `strategy_execution` enabled and an accepted active strategy (passing the
 AST + model review gate and executing on the persistent hardened Python worker),
-the paper controller executes cash strategies on every scan while the pi decision lane
-supervises strategy selection, exceptions and Nifty options. Otherwise, the
-decision lane chooses each paper action, size and holding period. Only a
+the paper controller executes cash strategies on every scan while the pi equity lane
+chooses and supervises the strategy and the fno lane trades Nifty options. Only a
 completed turn with a validated `TradePlan` reaches the paper plan.
 [pi agent lanes](AGENT.md) describes triggers, budgets and evidence. Change the
 policy through the reviewed config-apply flow in [operations](OPERATIONS.md).

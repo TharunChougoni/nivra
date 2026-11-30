@@ -9,6 +9,8 @@ import {
   metaFor,
   projections,
   replayExampleResult,
+  researchAt,
+  researchFilesAt,
   seriesAt,
   sessionsAt,
   transcriptAt,
@@ -103,6 +105,17 @@ export function fixtureFetch(options: FixtureOptions = {}): Fetch {
         break;
       case "backtest/example":
         body = data.example;
+        break;
+      case "research":
+        body = researchAt(data, now);
+        break;
+      case "research/files":
+        body = researchFilesAt(q.get("path") ?? "");
+        if (!body)
+          return new Response(
+            JSON.stringify({ v: 1, error: "research_path_not_found" }),
+            { status: 404 },
+          );
         break;
       case "backtest":
         body = init?.method === "POST" ? replayExampleResult(data) : null;

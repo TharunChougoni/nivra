@@ -17,6 +17,10 @@ pub(super) enum Route {
     Agent(Query),
     /// One pi lane as a chat: its session files grouped into exchanges.
     AgentTranscript(Query),
+    /// Research turns, the trigger journal and the research record.
+    Research,
+    /// One directory listing or text file of the research workspace.
+    ResearchFiles(Query),
     Series(Query),
     Events(Query),
     Backtest,
@@ -149,6 +153,11 @@ pub(super) fn parse(line: &str) -> Result<Route, &'static str> {
                 raw,
                 &["lane", "cursor", "limit"],
             )?)),
+            "/api/v1/research" => {
+                Query::parse(raw, &[])?;
+                Ok(Route::Research)
+            }
+            "/api/v1/research/files" => Ok(Route::ResearchFiles(Query::parse(raw, &["path"])?)),
             "/api/v1/series" => Ok(Route::Series(Query::parse(
                 raw,
                 &["instrument", "kind", "from", "to", "limit"],
