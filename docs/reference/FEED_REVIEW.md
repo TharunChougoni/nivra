@@ -3,7 +3,10 @@
 Dated measurements taken on the paper host, plus the vocabulary correction they
 needed. This is a review, not current policy. Current runtime behaviour is in
 [market data](../MARKET_DATA.md), and the rethink is tracked in
-[issue 53](https://github.com/TharunChougoni/nivra/issues/53).
+[issue 53](https://github.com/TharunChougoni/nivra/issues/53). The two-socket
+feed that followed it streams every cash name in LTPC on one socket and Full
+depth on the other; a probe on 2026-11-30 showed Upstox applies its key
+limits per socket.
 
 ## The vocabulary was wrong
 

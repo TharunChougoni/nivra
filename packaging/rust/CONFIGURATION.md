@@ -58,16 +58,45 @@ Reconciliation refuses a buy that overdrew its sleeve
 
 ## Stream executable depth
 
-Set `discovery.market_feed.mode` to `"ltpc"` and
-`discovery.market_feed.depth_mode` to `"full"` in the planner file.
-The [discovery fragment](scanner-discovery.fragment.json) uses one socket
-for both modes. `shortlist_size` defaults to 40 and accepts 1 to 200.
-Holdings take priority, followed by the ranker's candidates.
+Nivra streams on two Upstox sockets, one mode each, because Upstox applies
+its key limits per socket. Socket A carries the whole cash universe and the
+index keys in LTPC mode. Socket B carries Full depth for holdings, the Nifty
+chain, the shortlist and the derivative families. See
+[market data](../../docs/MARKET_DATA.md#the-v3-feed).
 
-Apply the planner file through the reviewed procedure. During the next open
-session, verify that `market_feed.depth_mode` is `full` and
-`market_feed.full_fresh_keys` reports keys with fresh depth in
-`/api/v1/summary`. [Planner policy changes](../../docs/OPERATIONS.md#change-the-planner-policy)
+Set these keys under `discovery.market_feed` in the planner file:
+
+| Key | Value | Meaning |
+| --- | --- | --- |
+| `mode` | `"ltpc"` | Open socket A |
+| `depth_mode` | `"full"` | Stream depth on socket B |
+| `max_connections` | `2` | Allow the second socket. With `1`, socket B stays closed and depth comes from REST |
+| `shortlist_size` | 1 to 200, default 40 | Socket B slots for holdings and the ranker's shortlist |
+| `derivatives` | see below | Index options and futures streamed as context |
+
+`derivatives` is off until `underlyings` names an index. It is not
+serialized at its default, so a planner without it keeps its policy digest.
+
+| Key | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `underlyings` | `[]` | up to 8 `NSE_INDEX\|` keys | Index families, highest priority first |
+| `strikes_each_side` | 10 | 1 to 50 | Strikes kept on each side of the strike nearest the spot |
+| `option_expiries` | 2 | 0 to 4 | Option expiries per index, nearest first |
+| `future_expiries` | 2 | 0 to 3 | Futures expiries per index, nearest first |
+
+The largest family set plus `shortlist_size` must fit the 2,000-key Full
+limit, and the block needs `depth_mode: "full"` with `max_connections: 2`
+(`market_feed_derivatives_need_full_socket`). The
+[discovery fragment](scanner-discovery.fragment.json) streams Nifty 50,
+Bank Nifty, Fin Nifty and Midcap Nifty: at most 344 keys.
+
+Apply the planner file through the reviewed procedure, between sessions or
+with `effective_from`. During the next open session, check `/api/v1/summary`:
+`market_feed.sockets.ltpc.state` and `market_feed.sockets.full.state` are
+`streaming`, `market_feed.connections` is 2, `market_feed.full_fresh_keys`
+is above 0, and each family under `market_feed.sockets.full.families`
+reports futures and, once its spot arrives, options.
+[Planner policy changes](../../docs/OPERATIONS.md#change-the-planner-policy)
 
 ## F&O gate triggers
 
