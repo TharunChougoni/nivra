@@ -233,7 +233,7 @@ export const STRATEGY_LABELS: Record<string, string> = {
   calling: "Running a call",
   blocked: "Not running",
   no_active_strategy: "No accepted strategy yet",
-  strategy_lane_stood_down: "The decision lane chose to run no strategy",
+  strategy_lane_stood_down: "Research chose to run no strategy",
   accepted: "Accepted by research",
   fallback: "Fallback: a shipped strategy that has not passed acceptance",
   strategy_engine_changed: "Accepted on a different engine build",
