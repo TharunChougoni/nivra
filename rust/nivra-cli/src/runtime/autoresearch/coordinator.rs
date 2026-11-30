@@ -16,7 +16,7 @@ use nivra_store::research_memory::{Attempt, Campaign, Experiment, Outcome, Store
 use serde::Serialize;
 use serde_json::{Value, json};
 
-const PROPOSAL_TASK: &str = "You run one step of Nivra's autonomous research loop. Follow the autoresearch skill. Propose exactly one falsifiable idea for the slot below: read research_history first, record the idea with idea_record (mechanism, falsifier, family, regime, comparator), write one strategy at scripts/<name>.py (archive_bars_v1 for stage bars), then call backtest once with the idea id, the script path, its params and the stage. The host freezes the dates, universe, cash-sleeve capital and costs and keeps only what beats cash and its pinned parent. Change one thing from a parent. End the turn after the submission.";
+const PROPOSAL_TASK: &str = "You run one step of Nivra's autonomous research loop. Follow the autoresearch skill. Propose exactly one falsifiable idea for the slot below: read research_history first, record the idea with idea_record (mechanism, falsifier, family, regime, comparator), write one strategy at strategies/<name>/draft.py (archive_bars_v1 for stage bars), then call backtest once with the idea id, the script path, its params and the stage. The host freezes the dates, universe, cash-sleeve capital and costs and keeps only what beats cash and its pinned parent. Change one thing from a parent. End the turn after the submission.";
 const INTERPRET_TASK: &str = "The host scored one experiment under its frozen evaluator; the verdict below is final. Record what it teaches with finding_record: the observation, where it holds, its limitation and the next test. A negative result is a good result. If the status is invalid and repair_allowed is true, fix the cause in a new script version and call backtest once more with the same idea id; otherwise do not submit. Keep a short note under notes/ that cites the experiment and finding ids.";
 const REVIEW_TASK: &str = "Review each learned skill draft below for the research lane. Approve a reproducible procedure supported by findings from at least two distinct experiments that uses only research tools. Reject a performance claim dressed as a procedure, a draft that conflicts with recorded evidence, or one that asks for tools research does not have. Call skill_verdict once per draft with its name and digest.";
 /// Maximum trading sessions before `last_sealed` to fall back when the latest
@@ -240,7 +240,7 @@ fn advance(
         .as_ref()
         .filter(|w| w.enabled)
         .ok_or("harness_workspace_disabled")?;
-    let root = workspace::ensure(&WorkspaceRoot::research(s.c)?, workspace_settings)?;
+    let root = workspace::ensure(&WorkspaceRoot::research(s.c, s.cfg)?, workspace_settings)?;
     skills::import_books(s.c, &workspace_settings.root, &root, store, now)?;
     skills::stage_proposals(&root, store, now)?;
     skills::materialize(&root, store)?;
@@ -310,6 +310,7 @@ fn advance(
             return Ok(wait("infrastructure_failures"));
         }
         let state = drive(s, settings, store, generation, &experiment, &attempt, now)?;
+        jobs::mirror_experiment(s.c, s.cfg, store, experiment.id)?;
         return Ok(if state == "research_compute_busy" {
             wait(state)
         } else {

@@ -151,6 +151,13 @@ impl Store {
             .optional()?)
     }
 
+    pub fn campaign_by_id(&self, id: i64) -> Result<Option<Campaign>> {
+        Ok(self
+            .db
+            .query_row(&format!("{CAMPAIGN} WHERE id=?1"), [id], campaign_row)
+            .optional()?)
+    }
+
     /// Raise or lower a campaign's trial cap; a cap at or below the trials
     /// already scored exhausts it.
     pub fn set_trial_cap(&mut self, campaign_id: i64, cap: u32) -> Result<()> {

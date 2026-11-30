@@ -157,6 +157,7 @@ fn candidate_config(
 fn candidate_submit_args(task_key: &str, source: &str) -> BacktestArgs {
     BacktestArgs {
         task_key: task_key.into(),
+        strategy: None,
         hypothesis: "AAA should trade after costs on the frozen session tape".into(),
         source: source.into(),
         params: json!({}),

@@ -153,6 +153,8 @@ struct Done {
     plan: Option<(String, PlanAttempt)>,
     paper_input: Option<Value>,
     review: Option<String>,
+    /// The after-close research turn's closing text.
+    after_close: Option<String>,
     /// The gate's answer; `None` when the gate turn ended without one.
     verdict: Option<Verdict>,
     option_gate: Option<(i64, GateObservation)>,
@@ -266,6 +268,7 @@ fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
         plan: None,
         paper_input: None,
         review: None,
+        after_close: None,
         verdict: None,
         option_gate: job.option_gate.take(),
         error: None,
@@ -310,6 +313,15 @@ fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
                         &mut job.context,
                     )?;
                     done.turns.push(turn_summary(&turn));
+                    if turn.outcome.status == TurnStatus::Ok
+                        && job
+                            .triggers
+                            .iter()
+                            .any(|t| t.kind == TriggerKind::AfterClose)
+                    {
+                        let text = crate::runtime::transcript::redact(&json!(turn.outcome.text));
+                        done.after_close = text.as_str().map(str::to_owned);
+                    }
                 }
             }
             Lane::Gate => {
@@ -1126,6 +1138,26 @@ impl LaneService {
             let pre_open = done.triggers.iter().all(|t| t.kind == TriggerKind::PreOpen);
             (paper_decision && !pre_open).then(|| "agent_paper_claim_unavailable".to_owned())
         };
+        for (file, text) in [
+            ("review.md", &done.review),
+            ("after-close.md", &done.after_close),
+        ] {
+            let Some(text) = text else { continue };
+            let written = crate::runtime::workspace::WorkspaceRoot::research(c, cycle.cfg)
+                .and_then(|root| {
+                    crate::runtime::workspace::research::record_journal(
+                        &root, c.session, file, text,
+                    )
+                });
+            if let Err(error) = written {
+                append(
+                    c,
+                    "triggers.ndjson",
+                    &json!({"event":"journal_write_failed","at_ms":cycle.now,"file":file,
+                        "reason":crate::runtime::failure_code(error.as_ref())}),
+                )?;
+            }
+        }
         if let Some(text) = &done.review {
             self.agenda = Some(text.chars().take(4_000).collect());
             self.engine.push(Trigger::new(
@@ -1478,6 +1510,7 @@ mod tests {
             plan: None,
             paper_input: None,
             review: None,
+            after_close: None,
             verdict,
             option_gate: None,
             error: error.map(str::to_owned),
@@ -1582,6 +1615,7 @@ mod tests {
                 plan: None,
                 paper_input: None,
                 review: None,
+                after_close: None,
                 verdict,
                 option_gate: None,
                 error: None,

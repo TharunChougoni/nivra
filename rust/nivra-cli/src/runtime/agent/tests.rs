@@ -483,7 +483,7 @@ fn research_lane_writes_and_runs_a_scores_only_ranker() {
     )
     .unwrap();
     let workspace = cfg.workspace.as_ref().unwrap();
-    let script = "scripts/net_edge.py";
+    let script = "scratch/net_edge.py";
     let root = workspace::ensure(
         &workspace::test_root(&c.directory, workspace, WorkspaceScope::ResearchSandbox),
         workspace,
@@ -530,7 +530,7 @@ print(json.dumps({{key: row["market_relative_bps"] - row["spread_bps"]
         input: Some(features.clone()),
         input_path: None,
     };
-    let script_dir = root.join("scripts");
+    let script_dir = root.join("scratch");
     let (client, peer) = connect(move |peer| {
         let (id, turn) = peer.turn();
         assert_eq!(turn["lane"], "research");
@@ -562,14 +562,14 @@ print(json.dumps({{key: row["market_relative_bps"] - row["spread_bps"]
         assert_eq!(scored["output"]["execution_authorized"], false);
         assert_eq!(scored["output"]["evidence_only"], true);
 
-        for path in ["scripts/sub/rank.py", "scripts/rank.txt"] {
+        for path in ["scratch/sub/rank.py", "scratch/rank.sh"] {
             assert_eq!(
                 write(peer, path, &source)["error"],
                 "workspace_write_refused"
             );
         }
         assert_eq!(
-            write(peer, "scripts/../tools/rank.py", &source)["error"],
+            write(peer, "scratch/../tools/rank.py", &source)["error"],
             "workspace_path_escape"
         );
         assert_eq!(
@@ -588,14 +588,14 @@ print(json.dumps({{key: row["market_relative_bps"] - row["spread_bps"]
         }
         std::os::unix::fs::symlink(&canary, script_dir.join("linked.py")).unwrap();
         assert_eq!(
-            run(peer, "scripts/linked.py", input.clone(), Value::Null)["error"],
+            run(peer, "scratch/linked.py", input.clone(), Value::Null)["error"],
             "workspace_symlink"
         );
         assert_eq!(
-            write(peer, "scripts/linked.py", &source)["error"],
+            write(peer, "scratch/linked.py", &source)["error"],
             "workspace_symlink"
         );
-        let foreign = "scripts/foreign.py";
+        let foreign = "scratch/foreign.py";
         assert_eq!(write(peer, foreign, "print('{\"outside\":1}')")["ok"], true);
         assert_eq!(
             run(peer, foreign, input, Value::Null)["error"],
