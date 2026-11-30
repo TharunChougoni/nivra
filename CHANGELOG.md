@@ -29,10 +29,10 @@
   and index futures as context: `underlyings`, `strikes_each_side`
   (default 10), `option_expiries` (default 2) and `future_expiries`
   (default 2). Keys, lots, ticks and expiries come from the session's BOD
-  instrument master. Models see the families in `index_context.derivatives`
-  and the dashboard summary in `index_feeds.derivatives`, marked
-  `tradeable: false`. Only Nifty options remain tradeable. Pushed family
-  receipts are not archived yet. The block is off and not serialized at its
+  instrument master. Models see the families in `index_context.derivatives`,
+  marked `tradeable: false`; the dashboard summary shows per-family counts
+  under `market_feed.sockets.full.families`. Only Nifty options remain tradeable. Pushed family
+  receipts are not archived yet (#55). The block is off and not serialized at its
   default, so existing policy digests and book bindings do not change.
 
 ### Removed

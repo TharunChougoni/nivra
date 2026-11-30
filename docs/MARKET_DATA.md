@@ -131,8 +131,9 @@ REST still covers what the sockets do not:
   not priced takes its price from the same read.
 - **Plan execution.** A pending planner action reads its instruments every
   2 s, and the book settles it against that REST receipt.
-- **The research tape.** Pushed receipts are not archived, so watched names
-  keep their REST depth read.
+- **The research tape.** Pushed receipts are not archived yet
+  ([#55](https://github.com/TharunChougoni/nivra/issues/55)), so watched
+  names keep their REST depth read.
 - **Option contract masters.**
 
 The paper archive stores the REST receipts for replay. The socket caches
@@ -172,15 +173,16 @@ family streams its futures only. The four indices above need at most 344
 keys.
 
 The families are context, marked `tradeable: false`. Models see them in the
-decision brief's `index_context.derivatives`, and the dashboard summary shows
-them under `index_feeds.derivatives`. Futures appear one per contract.
+decision brief's `index_context.derivatives`. The dashboard summary shows each
+family's key and freshness counts under `market_feed.sockets.full.families`
+(see [feed health](#feed-health)). Futures appear one per contract.
 Options appear as one row per strike for each expiry, with the columns named
 in `option_columns`: the call's and the put's last price, bid, ask and open
 interest. A bid or ask appears only while its touch is at most 2 s old. The
 four indices at 10 strikes each side come to about 14 KB of brief (an
 estimate from the row size). Only Nifty options, which the paper book already
 supports through `nifty_options`, can be traded. Pushed family receipts are
-not archived yet.
+not archived yet ([#55](https://github.com/TharunChougoni/nivra/issues/55)).
 
 The setting is off until `underlyings` names an index. It is validated with
 the planner: at most 8 underlyings, each an `NSE_INDEX|` key, 1 to 50
