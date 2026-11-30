@@ -374,7 +374,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         market_archive,
         paper_replay::{ArchiveWindow, DailyWindow, TapeLimits, archive_window_tape},
     };
-    use nivra_store::market_archive::{init, write_quotes};
+    use nivra_store::market_archive::{init, write_quotes, write_session_universe};
     use std::time::{Duration, Instant};
 
     let tmp = tempfile::tempdir()?;
@@ -437,18 +437,8 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
     c.session = days[3].parse()?;
     c.paper_costs = Some(serde_json::from_value(manifest["paper_costs"].clone())?);
     c.market_archive = Some(archive);
-    for day in days {
-        let directory = if day.parse::<chrono::NaiveDate>()? == c.session {
-            c.directory.clone()
-        } else {
-            c.sessions_root.as_ref().unwrap().join(day)
-        };
-        fs::create_dir_all(&directory)?;
-        fs::write(
-            directory.join("wide-universe.json"),
-            serde_json::to_vec(&json!({"session":day,"instruments":manifest["universe"]}))?,
-        )?;
-    }
+    let universe: Vec<nivra_core::execution::Instrument> =
+        serde_json::from_value(manifest["universe"].clone())?;
     let write = |writer: &mut _, event: &Value, at: i64| -> Result<()> {
         let data: serde_json::Map<String, Value> = event["observations"]
             .as_array()
@@ -492,6 +482,26 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
     }
     let start = candidate_at_on(days[0], 9, 20);
     let end = candidate_at_on(days[3], 9, 21);
+    let check_window = ArchiveWindow {
+        max_days: default_archive_window_days(),
+        from_session: days[0].parse()?,
+        to_session: days[2].parse()?,
+        from_ms: start,
+        to_ms: end,
+        daily: None,
+        receipt_id: None,
+    };
+    assert_eq!(
+        archive_window_tape(&c, &check_window, c.allocation()?, limits, &|| None)
+            .err()
+            .as_deref(),
+        Some("candidate_archive_universe_unavailable")
+    );
+    // Replays must not require dated book directories or wide-universe.json on disk.
+    for day in &days[..4] {
+        assert!(!c.sessions_root.as_ref().unwrap().join(day).exists());
+        write_session_universe(&mut writer, day.parse()?, &universe)?;
+    }
     let submit = |receipt_id| {
         let mut args = candidate_submit_args("archive-strategy", SOURCE);
         args.params = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"].clone();
@@ -581,6 +591,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
     );
 
     if std::env::var_os("NIVRA_ARCHIVE_WINDOW_PERF").is_some() {
+        write_session_universe(&mut writer, days[4].parse()?, &universe)?;
         for day in days {
             let open = candidate_at_on(day, 9, 30);
             for batch in 0..4_400 {
@@ -613,6 +624,28 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
             "archive_window_tape_ms={:.1} max_wall_ms={max_wall_ms} stored_batches=22000 tape_bytes={}",
             elapsed.as_secs_f64() * 1_000.0,
             tape.events.len()
+        );
+    } else {
+        // Changing an instrument's metadata across sessions still refuses the tape.
+        let next_day: chrono::NaiveDate = days[4].parse()?;
+        let mut altered = universe;
+        altered[0].tick = nivra_core::finance::Price::parse("0.01")?;
+        write_session_universe(&mut writer, next_day, &altered)?;
+        write(&mut writer, &events[0], candidate_at_on(days[4], 9, 20))?;
+        let changed_window = ArchiveWindow {
+            max_days: default_archive_window_days(),
+            from_session: days[0].parse()?,
+            to_session: next_day,
+            from_ms: start,
+            to_ms: candidate_at_on(days[4], 10, 0),
+            daily: None,
+            receipt_id: None,
+        };
+        assert_eq!(
+            archive_window_tape(&c, &changed_window, c.allocation()?, limits, &|| None)
+                .err()
+                .as_deref(),
+            Some("candidate_archive_instrument_changed")
         );
     }
     Ok(())

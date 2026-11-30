@@ -11,7 +11,7 @@
 //! holds the command and the results.
 use super::*;
 use crate::runtime::MarketArchiveSettings;
-use crate::runtime::paper_replay::{ArchiveWindow, TapeLimits, archive_window_tape};
+use crate::runtime::paper_replay::{ArchiveWindow, TapeLimits, archive_window_tape_with_universe};
 use crate::runtime::strategy::replay;
 use crate::runtime::strategy_library::acceptance::{self, Thresholds};
 use chrono::NaiveDate;
@@ -153,7 +153,7 @@ fn universe(
     from_ms: i64,
     to_ms: i64,
     only: Option<&BTreeSet<String>>,
-) -> Res<Vec<Value>> {
+) -> Res<Vec<nivra_core::execution::Instrument>> {
     let watermark = market_archive::quote_watermark(db)?;
     let ids = quote_receipt_ids(db, from_ms, to_ms, watermark, 1_000_000)?;
     let mut seen = BTreeMap::<String, (String, i64)>::new();
@@ -183,13 +183,21 @@ fn universe(
             }
         }
     }
-    Ok(seen
-        .into_iter()
+    seen.into_iter()
         .filter(|(_, (_, paise))| *paise > 0)
         .map(|(key, (symbol, paise))| {
-            json!({"key":key,"symbol":symbol,"series":"EQ","tick":format!("{}.{:02}", paise / 100, paise % 100)})
+            Ok(nivra_core::execution::Instrument {
+                key,
+                symbol,
+                series: "EQ".into(),
+                tick: nivra_core::finance::Price::parse(&format!(
+                    "{}.{:02}",
+                    paise / 100,
+                    paise % 100
+                ))?,
+            })
         })
-        .collect())
+        .collect()
 }
 
 fn ist_ms(day: NaiveDate, end: bool) -> i64 {
@@ -307,23 +315,6 @@ pub(super) fn run_plan(
         ist_ms(last, true),
         keep.as_ref(),
     )?;
-    let mut day = first;
-    while day <= last {
-        let directory = if day == c.session {
-            c.directory.clone()
-        } else {
-            c.sessions_root
-                .as_ref()
-                .ok_or("root")?
-                .join(day.to_string())
-        };
-        std::fs::create_dir_all(&directory)?;
-        std::fs::write(
-            directory.join("wide-universe.json"),
-            serde_json::to_vec(&json!({"session":day,"instruments":instruments}))?,
-        )?;
-        day = day.succ_opt().ok_or("date")?;
-    }
     let limits = TapeLimits {
         max_quote_events: 10_000,
         max_observations: 100_000,
@@ -342,7 +333,14 @@ pub(super) fn run_plan(
             daily: None,
             receipt_id: None,
         };
-        let (tape, coverage) = archive_window_tape(&c, &window, plan.capital, limits, &no_stop)?;
+        let (tape, coverage) = archive_window_tape_with_universe(
+            &c,
+            &window,
+            plan.capital,
+            limits,
+            &instruments,
+            &no_stop,
+        )?;
         let tape = tape.ok_or_else(|| format!("tape {} has no quotes", plan_tape.name))?;
         let text = String::from_utf8_lossy(&tape.events);
         infos.push(TapeInfo {

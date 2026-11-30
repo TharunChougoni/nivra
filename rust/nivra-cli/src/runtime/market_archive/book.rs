@@ -37,6 +37,19 @@ pub(in crate::runtime) fn import(
     if !portfolio.closed {
         return Err("archive_import_requires_closed_book".into());
     }
+    let universe_path = directory.join("wide-universe.json");
+    let universe_status = match std::fs::symlink_metadata(&universe_path) {
+        Ok(_) => {
+            let (_, inserted_universe) = super::universes::import_manifest(db, &universe_path)?;
+            if inserted_universe {
+                "inserted"
+            } else {
+                "verified"
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
+        Err(_) => return Err("archive_session_universe_unreadable".into()),
+    };
     let mut inserted = 0;
     let mut verified = 0;
     let mut compacted = 0;
@@ -104,7 +117,7 @@ pub(in crate::runtime) fn import(
     }
     Ok(
         json!({"inserted": inserted, "verified": verified, "compacted": compacted,
-              "rewritten": updates.len()}),
+              "rewritten": updates.len(), "universe": universe_status}),
     )
 }
 
@@ -329,10 +342,16 @@ mod tests {
 
         let imported = import(&mut archive_db, &old_dir, false)?;
         assert_eq!(imported["inserted"], total_quote_ticks);
+        assert_eq!(imported["universe"], "inserted");
+        let stored_universe =
+            nivra_store::market_archive::session_universe(&mut archive_db, old_cfg.session)?
+                .expect("imported session universe");
+        assert_eq!(stored_universe.len(), 40);
 
         assert_eq!(fs::metadata(&db_path)?.len(), before_len);
         let applied = import(&mut archive_db, &old_dir, true)?;
         assert_eq!(applied["rewritten"], total_quote_ticks);
+        assert_eq!(applied["universe"], "verified");
         let after_len = fs::metadata(&db_path)?.len();
         assert!(after_len < before_len);
         println!(
@@ -396,6 +415,41 @@ mod tests {
         let reimported = import(&mut archive_db, &old_dir, false)?;
         assert_eq!(reimported["inserted"], 0);
         assert_eq!(reimported["verified"], total_quote_ticks);
+        assert_eq!(reimported["universe"], "verified");
+
+        let legacy_layout = tmp.path().join("legacy-2026-10-19");
+        fs::create_dir_all(&legacy_layout)?;
+        let legacy_session: chrono::NaiveDate = "2026-10-19".parse()?;
+        fs::write(
+            legacy_layout.join("wide-universe.json"),
+            json!({"session": legacy_session, "instruments": instruments}).to_string(),
+        )?;
+        let backfilled = super::super::universes::import_from_paths(
+            &mut archive_db,
+            &old_cfg,
+            &[sessions_root.clone(), legacy_layout.clone()],
+        )?;
+        assert_eq!(backfilled["inserted"], 1);
+        assert_eq!(backfilled["verified"], 1);
+        assert_eq!(backfilled["sessions"], json!(["2026-10-19", "2026-10-20"]));
+        assert_eq!(
+            nivra_store::market_archive::session_universe(&mut archive_db, legacy_session)?
+                .unwrap()
+                .len(),
+            40
+        );
+        let mut changed_instruments = instruments.clone();
+        changed_instruments[0]["tick"] = json!("0.10");
+        fs::write(
+            legacy_layout.join("wide-universe.json"),
+            json!({"session": legacy_session, "instruments": changed_instruments}).to_string(),
+        )?;
+        assert_eq!(
+            super::super::universes::import_from_paths(&mut archive_db, &old_cfg, &[legacy_layout])
+                .unwrap_err()
+                .to_string(),
+            "archive_session_universe_conflict"
+        );
 
         let lost_at = last + 100;
         let lost_hash = "a".repeat(64);

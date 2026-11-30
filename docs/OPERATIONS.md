@@ -620,6 +620,7 @@ references and reclaim space in `paper.sqlite`.
 ```sh
 nivra archive import-book --config PAPER_CONFIG BOOK_DIR
 nivra archive import-book --config PAPER_CONFIG BOOK_DIR --rewrite
+nivra archive import-universes --config PAPER_CONFIG [PATH ...]
 ```
 
 The `compacted` count identifies old rows whose original bodies were

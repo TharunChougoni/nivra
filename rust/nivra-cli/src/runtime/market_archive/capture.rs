@@ -19,12 +19,15 @@ const PAGE_BYTES: u32 = 4096;
 const SPOOL_PAGES: u32 = 64 * 1024 * 1024 / PAGE_BYTES;
 const RETRY_MS: i64 = 5_000;
 
+type PendingUniverse = Arc<Mutex<Option<(NaiveDate, Vec<nivra_core::execution::Instrument>)>>>;
+
 pub(in crate::runtime) struct Writer {
     notify: Option<SyncSender<()>>,
     spool: Arc<Mutex<Spool>>,
     worker: Option<JoinHandle<()>>,
     dropped: Arc<AtomicU64>,
     prior_gaps: Receiver<NaiveDate>,
+    pending_universe: PendingUniverse,
     pub(in crate::runtime) options: OptionWriter,
 }
 
@@ -45,12 +48,15 @@ impl Writer {
         let (report_prior, prior_gaps) = mpsc::channel();
         let dropped = Arc::new(AtomicU64::new(0));
         let worker_dropped = dropped.clone();
+        let pending_universe = Arc::new(Mutex::new(None));
+        let worker_universe = pending_universe.clone();
         let worker = thread::Builder::new()
             .name("market-archive".into())
             .spawn(move || {
                 let mut sink = ArchiveSink { settings, db: None };
                 let start = Instant::now();
                 let mut retry_at = 0;
+                let mut universe_retry_at = 0;
                 let mut capture = Capture {
                     spool: worker_spool,
                     prior: None,
@@ -59,6 +65,8 @@ impl Writer {
                 };
                 loop {
                     let now = start.elapsed().as_millis() as i64;
+                    let universe_progress =
+                        flush_universe(&worker_universe, &mut sink, now, &mut universe_retry_at);
                     let option_progress = option_queue.flush(&mut sink, now);
                     if now >= retry_at {
                         match capture.replay(&mut sink, &worker_dropped) {
@@ -67,7 +75,7 @@ impl Writer {
                             Ok(Replay::Unavailable) | Err(_) => retry_at = now + RETRY_MS,
                         }
                     }
-                    if option_progress {
+                    if universe_progress || option_progress {
                         continue;
                     }
                     if let Err(mpsc::RecvTimeoutError::Disconnected) =
@@ -83,8 +91,22 @@ impl Writer {
             worker: Some(worker),
             dropped,
             prior_gaps,
+            pending_universe,
             options,
         })
+    }
+
+    pub(in crate::runtime) fn offer_universe(
+        &self,
+        session: NaiveDate,
+        instruments: Vec<nivra_core::execution::Instrument>,
+    ) {
+        if let Ok(mut slot) = self.pending_universe.lock() {
+            *slot = Some((session, instruments));
+        }
+        if let Some(notify) = &self.notify {
+            let _ = notify.try_send(());
+        }
     }
 
     /// Commit the original bytes before the ledger can publish a reference.
@@ -227,6 +249,48 @@ impl ArchiveSink {
 
     pub(super) fn disconnect(&mut self) {
         self.db = None;
+    }
+}
+
+fn flush_universe(
+    pending: &Mutex<Option<(NaiveDate, Vec<nivra_core::execution::Instrument>)>>,
+    sink: &mut ArchiveSink,
+    now: i64,
+    retry_at: &mut i64,
+) -> bool {
+    if now < *retry_at {
+        return false;
+    }
+    let item = pending.lock().ok().and_then(|mut slot| slot.take());
+    let Some((session, instruments)) = item else {
+        return false;
+    };
+    let result = sink.connection().and_then(|db| {
+        nivra_store::market_archive::write_session_universe(db, session, &instruments)
+    });
+    match result {
+        Ok(_) => true,
+        Err(error) => {
+            let code = crate::runtime::failure_code(error.as_ref());
+            eprintln!("universe_archive_write_failed reason={code}");
+            if nivra_store::market_archive::is_connection_error(error.as_ref()) {
+                sink.disconnect();
+            }
+            let permanent = nivra_store::market_archive::invalid_quote_write(error.as_ref())
+                || matches!(
+                    code.as_str(),
+                    "archive_session_universe_conflict" | "archive_session_universe_invalid"
+                );
+            if !permanent {
+                if let Ok(mut slot) = pending.lock()
+                    && slot.is_none()
+                {
+                    *slot = Some((session, instruments));
+                }
+                *retry_at = now + RETRY_MS;
+            }
+            false
+        }
     }
 }
 

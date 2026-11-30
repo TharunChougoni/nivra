@@ -8,6 +8,7 @@ pub use backtest::{
 };
 pub mod options;
 mod reader;
+mod universes;
 mod writer;
 
 pub use history::{
@@ -20,6 +21,7 @@ pub use reader::{
     MAX_QUOTE_BODY_BYTES, QuoteBodies, quote_receipt_bodies, quote_receipt_ids, quote_reference,
     quote_watermark,
 };
+pub use universes::{MAX_SESSION_UNIVERSE_INSTRUMENTS, session_universe, write_session_universe};
 pub use writer::{
     CandleBar, CandleBatch, CandleUnit, FailedAttempt, QuoteBatch, QuoteObservation, QuotePurpose,
     Receipt, import_candles, import_quotes, import_unavailable, write_candles,
@@ -33,7 +35,7 @@ use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 /// Advisory lock keys. Each guards one thing, so a long holder of one never
 /// blocks another: schema init, a history download pass, quote id ordering.
@@ -111,12 +113,18 @@ pub fn init(db: &mut Client) -> Result<()> {
         Some(SCHEMA_VERSION) => {}
         Some(1) => {
             tx.batch_execute(include_str!("options.sql"))?;
+            tx.batch_execute(include_str!("universes.sql"))?;
+            tx.execute("UPDATE schema_version SET version = $1", &[&SCHEMA_VERSION])?;
+        }
+        Some(2) => {
+            tx.batch_execute(include_str!("universes.sql"))?;
             tx.execute("UPDATE schema_version SET version = $1", &[&SCHEMA_VERSION])?;
         }
         Some(_) => return Err("archive_schema_version_unsupported".into()),
         None => {
             tx.batch_execute(include_str!("schema.sql"))?;
             tx.batch_execute(include_str!("options.sql"))?;
+            tx.batch_execute(include_str!("universes.sql"))?;
             tx.execute(
                 "INSERT INTO schema_version (version) VALUES ($1)",
                 &[&SCHEMA_VERSION],
@@ -136,6 +144,7 @@ pub struct Check {
     pub daily_bars: i64,
     pub minute_bars: i64,
     pub coverage: i64,
+    pub session_universes: i64,
 }
 
 pub fn check(db: &mut Client) -> Result<Check> {
@@ -155,7 +164,8 @@ pub fn check(db: &mut Client) -> Result<Check> {
     let row = tx.query_one(
         "SELECT (SELECT count(*) FROM instruments), (SELECT count(*) FROM receipts),
                 (SELECT count(*) FROM quote_obs), (SELECT count(*) FROM daily_bars),
-                (SELECT count(*) FROM minute_bars), (SELECT count(*) FROM coverage)",
+                (SELECT count(*) FROM minute_bars), (SELECT count(*) FROM coverage),
+                (SELECT count(*) FROM session_universes)",
         &[],
     )?;
     tx.commit()?;
@@ -167,5 +177,6 @@ pub fn check(db: &mut Client) -> Result<Check> {
         daily_bars: row.get(3),
         minute_bars: row.get(4),
         coverage: row.get(5),
+        session_universes: row.get(6),
     })
 }

@@ -1,5 +1,32 @@
 # Source snapshot
 
+## Unreleased
+
+### Changed
+
+- The market archive (schema version 3) now owns each session's frozen cash
+  instrument universe in `session_universes`. The controller stores the universe
+  when preparing a session (and on startup when `wide-universe.json` is already
+  present), `nivra archive import-book` imports `wide-universe.json` alongside
+  the book's quote receipts, and `archive_window` paper replays read each
+  session's universe from the archive rather than `<sessions_root>/<day>/wide-universe.json`
+  while preserving `candidate_archive_instrument_changed` checks across
+  sessions.
+- Added `nivra archive import-universes --config PAPER_CONFIG [PATH ...]` to
+  backfill `session_universes` from existing `wide-universe.json` manifests
+  (scanning `sessions_root` and the configured session directory by default, or
+  explicit book directories / files for pre-`sessions_root` layouts).
+
+Upgrade: run `nivra archive init --config PAPER_CONFIG` to migrate the archive
+schema to version 3, then backfill existing sessions with:
+
+```sh
+nivra archive import-universes --config PAPER_CONFIG
+```
+
+If older sessions live outside `sessions_root`, pass their directories or
+`wide-universe.json` paths as extra arguments to `nivra archive import-universes`.
+
 ## 0.22.2 — 2026-11-30
 
 ### Changed

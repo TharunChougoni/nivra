@@ -139,9 +139,13 @@ The fragment lists the other keys with their defaults.
 
 Set `market_archive.url` to a PostgreSQL URL without a password and
 `market_archive.password_file` to an absolute path to a private mode-0600 file.
-Run `nivra archive init --config PAPER_CONFIG` before starting the controller.
+Run `nivra archive init --config PAPER_CONFIG` before starting the controller or
+after an archive schema upgrade.
 
-The paper controller requires the archive. It stages each REST quote receipt
+The paper controller requires the archive. When it prepares a session's cash
+universe it writes `wide-universe.json` and stores the validated instrument list
+in `session_universes` so archive-window replays never depend on dated book
+directories existing on disk. It also stages each REST quote receipt
 in the session's `archive-spool.sqlite` before writing its SHA-256 reference
 to the paper book. The book records the original event and receipt times.
 A background writer stores the exact envelope compressed with Zstandard and
@@ -160,13 +164,27 @@ read error. Use the same archive configuration when opening the book. Pass
 the paper configuration to `strategy-lab source` and `strategy-lab tools`
 with `--archive-config`.
 
-To copy original quotes from a closed, checkpointed book, run
-`nivra archive import-book --config PAPER_CONFIG BOOK_DIR`. The command
-verifies identical receipts on repeat runs and refuses a changed receipt
-for an already imported tick. Add `--rewrite` to replace verified inline
-receipts with archive references and reclaim SQLite space.
-The summary counts compacted legacy rows whose original body is unavailable.
-With `--rewrite`, those rows become explicit gaps at their original times.
+To copy original quotes (and `wide-universe.json`, when present) from a closed,
+checkpointed book, run `nivra archive import-book --config PAPER_CONFIG BOOK_DIR`.
+The command verifies identical receipts and universes on repeat runs and refuses
+a changed receipt or universe for an already imported tick or session. Add
+`--rewrite` to replace verified inline receipts with archive references and
+reclaim SQLite space. The summary counts compacted legacy rows whose original
+body is unavailable. With `--rewrite`, those rows become explicit gaps at their
+original times.
+
+To backfill `session_universes` from existing `wide-universe.json` manifests
+without requiring closed books (for example, after upgrading to schema version 3
+or for books in an older directory layout), run:
+
+```sh
+nivra archive import-universes --config PAPER_CONFIG [PATH ...]
+```
+
+Without `PATH` arguments, `import-universes` scans `sessions_root` and the
+configured session directory; with `PATH` arguments, each path may be a
+`wide-universe.json` file, a book directory, or a parent directory of dated
+books. Repeat runs verify matching rows and refuse conflicting universes.
 
 ### Research quote tape
 

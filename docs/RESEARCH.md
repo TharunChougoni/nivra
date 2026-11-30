@@ -510,9 +510,13 @@ across five one-hour slices with 720 receipts per session, or 0.24 s per
 session. A 60-calendar-day cap leaves room for sparse selections across more
 sessions. Receipt, observation, byte, and wall limits still apply.
 
-The paper config must set `market_archive`. Keep each dated book's `wide-universe.json` for its
-frozen cash instrument metadata. The replay uses original receipt times and
-refuses a key whose instrument metadata changes within the tape.
+The paper config must set `market_archive`. The market archive stores each
+session's frozen cash instrument universe (`session_universes`), written when
+the controller prepares the session or when `nivra archive import-book` or
+`nivra archive import-universes` imports a book, so archive-window replays do
+not require dated book directories on disk. The replay uses original receipt
+times and refuses a key whose instrument metadata changes within the tape
+(`candidate_archive_instrument_changed`).
 
 Call `backtest` with the archive dataset ID. Set
 `selection_from_ms` and `selection_to_ms` to cover at least three trading
@@ -529,7 +533,7 @@ or protection quotes, and the tape's `events_sha256`. The
 archive reader pins the latest committed quote receipt ID before it reads the
 window. Pass `tape.archive_window.as_of_receipt_id` back as `as_of_receipt_id`
 on the same request to reproduce the tape after new batches arrive. Keep the
-same dated instrument metadata when reproducing a tape.
+archived `session_universes` unchanged when reproducing a tape.
 
 The result includes the after-cost summary and acceptance verdict. The report
 is kept as `model/strategy-replays/<sha256>.json` in the book.
