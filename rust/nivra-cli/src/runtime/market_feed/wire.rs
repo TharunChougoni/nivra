@@ -52,6 +52,8 @@ struct MarketFullFeed {
     atp: f64,
     #[prost(int64, tag = "6")]
     vtt: i64,
+    #[prost(double, tag = "7")]
+    oi: f64,
     #[prost(double, tag = "9")]
     tbq: f64,
     #[prost(double, tag = "10")]
@@ -72,6 +74,8 @@ pub(super) struct FirstLevel {
     depth: Option<BookLevel>,
     #[prost(int64, tag = "4")]
     vtt: i64,
+    #[prost(double, tag = "5")]
+    oi: f64,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -131,6 +135,8 @@ pub(in crate::runtime) struct Point {
     pub last_trade: i64,
     pub prior_close: Option<Price>,
     pub depth: Option<Features>,
+    /// Open interest from the same Full frame as `depth`.
+    pub open_interest: Option<u64>,
 }
 /// Decoded frame: accepted points plus instruments skipped for an invalid LTPC.
 /// One bad instrument (e.g. no trade yet at the open) never rejects the frame.
@@ -171,8 +177,8 @@ pub(super) fn decode(
             source: response.current_ts,
             receipt,
         };
-        let (ltpc, depth) = match feed.kind {
-            Some(FeedKind::Ltpc(ltpc)) => (Some(ltpc), None),
+        let (ltpc, depth, oi) = match feed.kind {
+            Some(FeedKind::Ltpc(ltpc)) => (Some(ltpc), None, None),
             Some(FeedKind::Full(FullFeed {
                 market: Some(market),
             })) => {
@@ -188,6 +194,7 @@ pub(super) fn decode(
                         touch: level.and_then(|level| level.quote(clock)),
                         levels: level.map(BookLevel::levels).unwrap_or_default(),
                     }),
+                    Some(market.oi),
                 )
             }
             Some(FeedKind::FirstLevel(level)) => (
@@ -205,6 +212,7 @@ pub(super) fn decode(
                         .map(BookLevel::levels)
                         .unwrap_or_default(),
                 }),
+                Some(level.oi),
             ),
             _ => continue,
         };
@@ -242,8 +250,71 @@ pub(super) fn decode(
                 depth: depth
                     .filter(|_| clock.source <= clock.receipt)
                     .map(Features::reduce),
+                open_interest: oi
+                    .filter(|oi| oi.is_finite() && *oi >= 0.0 && oi.fract() == 0.0)
+                    .map(|oi| oi as u64),
             },
         );
     }
     Ok(Decoded { points, invalid })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pushed_option_frame_carries_its_open_interest_to_the_sample() {
+        let key = "NSE_FO|26000CE";
+        let frame = Response {
+            kind: 1,
+            current_ts: 1_000,
+            feeds: BTreeMap::from([(
+                key.to_owned(),
+                Feed {
+                    kind: Some(FeedKind::Full(FullFeed {
+                        market: Some(MarketFullFeed {
+                            ltpc: Some(Ltpc {
+                                ltp: 120.0,
+                                ltt: 990,
+                                ltq: 65,
+                                cp: 110.0,
+                            }),
+                            levels: Some(MarketLevel {
+                                levels: vec![BookLevel {
+                                    bid_units: 650,
+                                    bid: 119.95,
+                                    ask_units: 325,
+                                    ask: 120.05,
+                                }],
+                            }),
+                            atp: 118.0,
+                            vtt: 1_000_000,
+                            oi: 4_250_000.0,
+                            tbq: 10_000.0,
+                            tsq: 8_000.0,
+                        }),
+                    })),
+                },
+            )]),
+        }
+        .encode_to_vec();
+        let mut points = decode(&frame, 1_001, 0, &BTreeSet::from([key.to_owned()]))
+            .unwrap()
+            .points;
+        let point = points.remove(key).unwrap();
+        assert_eq!(point.open_interest, Some(4_250_000));
+        let instrument = nivra_core::execution::Instrument {
+            key: key.into(),
+            symbol: "NIFTY 26000 CE".into(),
+            series: "CE".into(),
+            tick: Price::parse("0.05").unwrap(),
+        };
+        let mut sample = nivra_core::execution::Sample::default();
+        assert!(super::super::observe_depth(&mut sample, &instrument, &point).unwrap());
+        assert_eq!(sample.open_interest, Some(4_250_000));
+        let quote = sample.executable.unwrap();
+        assert_eq!((quote.bid_units, quote.ask_units), (650, 325));
+        assert_eq!((quote.source, quote.receipt), (1_000, 1_001));
+    }
 }

@@ -576,6 +576,7 @@ impl Controller {
                 evidence::pushed_observation(
                     &instrument.key,
                     point.map(|point| (point.price, point.source)),
+                    point.and_then(|point| point.open_interest),
                     quote,
                 )
             })

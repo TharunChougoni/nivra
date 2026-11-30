@@ -68,6 +68,7 @@ fn sample(loaded: bool) {
         last_trade: now - 10,
         prior_close: None,
         depth: None,
+        open_interest: None,
     };
     let live = Socket {
         connected: true,

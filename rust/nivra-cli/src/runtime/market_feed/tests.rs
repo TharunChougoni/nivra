@@ -368,6 +368,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
             last_trade: 1000,
             prior_close: None,
             depth: None,
+            open_interest: None,
         },
     );
     assert!(index_only.fallback(1001, &settings));
@@ -380,6 +381,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
             last_trade: 1000,
             prior_close: None,
             depth: None,
+            open_interest: None,
         },
     );
     assert!(!index_only.fallback(1001, &settings));

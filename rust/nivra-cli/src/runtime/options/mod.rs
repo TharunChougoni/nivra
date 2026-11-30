@@ -213,6 +213,7 @@ mod tests {
                 last_trade: source,
                 prior_close: None,
                 depth: None,
+                open_interest: None,
             };
             let points = [(c.nifty_options.underlying_key.clone(), point)].into();
             super::super::wide::IndexContext::capture(

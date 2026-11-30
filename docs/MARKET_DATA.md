@@ -424,8 +424,9 @@ Each chain poll records its original request and receipt times, the latest
 fresh Nifty spot with its own clock, and the bid, ask, depth, LTP, and open
 interest returned for each requested contract. While socket B streams the
 chain, the poll is built every 5 s from the pushed touches instead: each row
-keeps the push's own source and receipt times, carries no open interest, and
-marks a contract with no push as `no_push_received`. Empty or invalid depth remains
+keeps the push's own source and receipt times and the open interest from the
+same Full frame, and marks a contract with no push as `no_push_received`.
+Empty or invalid depth remains
 visible as a missing touch. The archive also records option reads for held
 positions when they supply the scanner.
 

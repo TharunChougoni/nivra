@@ -319,6 +319,7 @@ impl Worker {
                         }
                         Some(pushed) => Point {
                             depth: pushed.depth.clone(),
+                            open_interest: pushed.open_interest,
                             ..point.clone()
                         },
                         None => point.clone(),
@@ -469,8 +470,8 @@ pub(super) fn observe_depth(
         .as_ref()
         .is_some_and(|depth| depth.clock == clock)
     {
-        // Pushed touch carries no REST open-interest receipt.
-        sample.open_interest = None;
+        // Open interest follows the Full frame that carried this touch.
+        sample.open_interest = point.open_interest;
         return Ok(true);
     }
     Ok(false)

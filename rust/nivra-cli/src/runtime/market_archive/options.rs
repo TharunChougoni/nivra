@@ -187,6 +187,7 @@ pub(in crate::runtime) fn observation(
 pub(in crate::runtime) fn pushed_observation(
     key: &str,
     ltp: Option<(Price, i64)>,
+    oi: Option<u64>,
     quote: Option<&nivra_core::execution::Quote>,
 ) -> OptionObservation {
     OptionObservation {
@@ -195,7 +196,7 @@ pub(in crate::runtime) fn pushed_observation(
         bid: quote.map(|q| (q.bid, q.bid_units)),
         ask: quote.map(|q| (q.ask, q.ask_units)),
         ltp: ltp.map(|(price, _)| price),
-        oi: None,
+        oi,
         quote: quote.cloned(),
         gap: match (ltp, quote) {
             (None, _) => Some("no_push_received".into()),
