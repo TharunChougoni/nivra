@@ -151,12 +151,17 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
                 Some(reason) => reason,
             }
         }
+        // Owner rule: while fallbacks are configured some strategy always
+        // runs, so a lane stand-down keeps the first fallback running.
         None if resolved.pinned.is_none() && lane_choice == Some(None) => {
-            return Ok(Choice {
-                resolved,
-                running: None,
-                reason: Some("strategy_lane_stood_down"),
-            });
+            if fallback.is_empty() {
+                return Ok(Choice {
+                    resolved,
+                    running: None,
+                    reason: Some("strategy_lane_stood_down"),
+                });
+            }
+            "strategy_lane_stood_down"
         }
         None => "no_active_strategy",
     };

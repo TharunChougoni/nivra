@@ -184,7 +184,10 @@ Python worker without bubblewrap (an owner override documented in
 [research](RESEARCH.md#sandbox-and-action-worker)), or a configured fallback.
 The research lane chooses and supervises them: `pre_open`, `open`,
 `regime_changed`, `pre_close`, `strategy_health` and `quiet` run on research,
-which calls `strategy_select`. A cash `buy` in a decision plan is refused with
+which calls `strategy_select`. While `strategy_execution.fallback` lists a
+fallback, some strategy always runs: `strategy_select` with `null` is refused
+with `agent_strategy_select_fallback_required`, and an earlier stand-down keeps
+the first fallback running. A cash `buy` in a decision plan is refused with
 `agent_paper_decision_options_only`; sells and `revise_exit` on cash holdings
 still pass.
 

@@ -486,7 +486,7 @@ fn failed_strategy_calls_trade_nothing_and_protection_continues() {
 }
 
 #[test]
-fn a_fallback_runs_labelled_until_a_strategy_is_accepted_and_honours_stand_down() {
+fn a_fallback_runs_labelled_until_a_strategy_is_accepted_and_survives_stand_down() {
     let Some(worker) = worker_config() else {
         return;
     };
@@ -529,27 +529,26 @@ fn a_fallback_runs_labelled_until_a_strategy_is_accepted_and_honours_stand_down(
     assert_eq!(status["reason"], Value::Null);
     let gen2 = status["activation_generation"].as_u64().unwrap();
     assert!(gen2 > gen1, "hot swap must bump activation_generation");
-    // Stand-down revokes the live worker and bumps activation_generation immediately.
+    // A stand-down revokes the accepted worker at once, but with fallbacks
+    // configured some strategy always runs: the first fallback takes over.
     let revoked = tape.protect(3);
     tape.library()
         .select_by_lane(None, &policy, "stand down", None, revoked)
         .unwrap();
     run.refresh_choice(&tape.db, &tape.c, revoked, true)
         .unwrap();
-    assert_eq!(
-        run.settle_startup(&tape.db, &tape.c, revoked).unwrap(),
-        None
+    assert!(
+        run.settle_startup(&tape.db, &tape.c, revoked)
+            .unwrap()
+            .is_some()
     );
     let status = run.status(&tape.db, &tape.p);
-    assert!(
-        run.host().live_key().is_none(),
-        "stand-down revokes live worker"
-    );
+    assert_eq!(status["strategy"]["basis"], "fallback", "{status}");
     assert_eq!(status["reason"], "strategy_lane_stood_down");
     assert!(status["activation_generation"].as_u64().unwrap() > gen2);
     let session = first..first + 60_000;
     let health = run.health(&tape.p, revoked, session.clone());
-    assert_eq!(health.active_basis, HealthBasis::StoodDown);
+    assert_eq!(health.active_basis, HealthBasis::Fallback);
     assert_eq!(health.eligible_strategy_id.as_deref(), Some(id.as_str()));
 
     let stale = register(&tape.library(), SOURCE, json!({"version": 2}), |report| {

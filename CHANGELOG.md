@@ -1,5 +1,19 @@
 # Source snapshot
 
+## 0.22.2 — 2026-11-30
+
+### Changed
+
+- While `strategy_execution.fallback` lists a fallback, some strategy always
+  runs. A lane stand-down (`lane_select` with no strategy) keeps the first
+  fallback running and reports `strategy_lane_stood_down` as the reason, and
+  `strategy_select` with `null` is refused with
+  `agent_strategy_select_fallback_required`. Health reports the basis as
+  `fallback`. Without fallbacks a stand-down still runs nothing.
+
+Upgrade: install the release and copy `agent/prompts/research.md` into the
+agent runtime's `prompts/`. No config change is needed.
+
 ## 0.22.1 — 2026-11-30
 
 ### Fixed

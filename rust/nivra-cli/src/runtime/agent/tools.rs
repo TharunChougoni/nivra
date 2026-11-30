@@ -468,16 +468,21 @@ impl LaneHost<'_> {
             Some(s) if s.eq_ignore_ascii_case("none") => None,
             other => other,
         };
+        let policy = self
+            .bridge
+            .cfg
+            .strategy_policy()
+            .map_err(|e| failure_reason(e.as_ref()))?;
+        // Some strategy always runs while fallbacks are configured.
+        if target.is_none() && !policy.fallback.is_empty() {
+            return Err("agent_strategy_select_fallback_required".into());
+        }
         let root = crate::runtime::strategy_library::root(self.bridge.c)
             .map_err(|_| "strategy_library_unavailable".to_owned())?;
         let resolved = crate::runtime::strategy_library::Library::at(root)
             .select_by_lane(
                 target,
-                &self
-                    .bridge
-                    .cfg
-                    .strategy_policy()
-                    .map_err(|e| failure_reason(e.as_ref()))?,
+                &policy,
                 reason,
                 Some(self.bridge.run_id),
                 (self.clock)(),

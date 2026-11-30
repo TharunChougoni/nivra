@@ -483,11 +483,15 @@ fn a_configured_fallback_runs_only_until_an_accepted_version_can() {
     // A runnable accepted version wins over the lane's fallback choice.
     let current = register(2, nivra_core::replay::engine_fingerprint(), 6);
     assert_eq!(running(&library, &fallback), (Some(current.clone()), None));
-    // A lane stand-down runs nothing, fallback included.
+    // With fallbacks configured a strategy always runs: a lane stand-down
+    // keeps the first fallback running.
     lane(None, 7).unwrap();
     assert_eq!(
         running(&library, &fallback),
-        (None, Some("strategy_lane_stood_down"))
+        (
+            Some("fallback:vwap_trend".into()),
+            Some("strategy_lane_stood_down")
+        )
     );
     // An owner pin still wins.
     library
