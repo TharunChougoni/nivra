@@ -188,6 +188,16 @@ struct ContractRow {
     weekly: bool,
 }
 
+/// A count the provider may send as `1755` or `1755.0`; a fraction is refused.
+fn whole(value: &serde_json::Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= u32::MAX as f64)
+            .map(|n| n as u64)
+    })
+}
+
 fn parse_contract_row(
     row: &serde_json::Value,
     settings: &NiftyOptionSettings,
@@ -233,7 +243,7 @@ fn parse_contract_row(
     let Some(tick_paise) = number(&row["tick_size"]).filter(|tick| *tick > Amount::ZERO) else {
         return refuse(exclusions, "invalid_tick");
     };
-    let Some(freeze_quantity) = row["freeze_quantity"].as_u64().filter(|freeze| *freeze > 0) else {
+    let Some(freeze_quantity) = whole(&row["freeze_quantity"]).filter(|freeze| *freeze > 0) else {
         return refuse(exclusions, "missing_freeze_quantity");
     };
     let minimum_lot = row["minimum_lot"].as_u64();
@@ -362,7 +372,7 @@ fn join_contract(
             != Some(row.strike)
         || bod["lot_size"].as_u64() != Some(row.lot_size)
         || number(&bod["tick_size"]) != Some(row.tick_paise)
-        || bod["freeze_quantity"].as_u64() != Some(row.freeze_quantity)
+        || whole(&bod["freeze_quantity"]) != Some(row.freeze_quantity)
         || bod["weekly"] != true
         || bod["minimum_lot"].as_u64() != row.minimum_lot
     {
@@ -728,5 +738,36 @@ mod tests {
                 .to_string(),
             "option_spot_stale"
         );
+    }
+
+    #[test]
+    fn provider_float_freeze_quantity_is_accepted() {
+        // Upstox sends freeze_quantity as 1755.0 in both the contract API and
+        // the BOD master; a whole float is the same quantity.
+        let now = 1_792_122_300_000_i64;
+        let mut rows = Vec::new();
+        let mut bod = Vec::new();
+        for kind in ["CE", "PE"] {
+            let mut row = contract_row(26_000, kind, 65, 5, true);
+            row["freeze_quantity"] = serde_json::json!(1755.0);
+            rows.push(row);
+            let mut master = bod_row(26_000, kind, 65, 5);
+            master["freeze_quantity"] = serde_json::json!(1755.0);
+            bod.push(master);
+        }
+        let body = serde_json::json!({"status":"success","data":rows}).to_string();
+        let bod_gz = zip(&serde_json::Value::Array(bod).to_string());
+        let universe = build(&config(), spot(now), &body, &bod_gz, now).unwrap();
+        assert_eq!(universe.contracts.len(), 2);
+        assert_eq!(
+            universe.contract("NSE_FO|26000CE").unwrap().freeze_quantity,
+            Some(1755)
+        );
+
+        // A fractional freeze quantity is not a quantity.
+        let mut fractional = serde_json::from_str::<serde_json::Value>(&body).unwrap();
+        fractional["data"][0]["freeze_quantity"] = serde_json::json!(1755.5);
+        let universe = build(&config(), spot(now), &fractional.to_string(), &bod_gz, now).unwrap();
+        assert_eq!(universe.exclusions["missing_freeze_quantity"], 1);
     }
 }

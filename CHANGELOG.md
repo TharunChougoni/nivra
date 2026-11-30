@@ -1,5 +1,16 @@
 # Source snapshot
 
+## Unreleased
+
+### Fixed
+
+- Nifty options never prepared: Upstox sends `freeze_quantity` as a whole
+  float (`1755.0`) in the option contract API and the BOD master, and every
+  contract was refused, so the options sleeve and the gate lane stayed idle
+  with `option_contracts_empty`. A whole float is now read as the same count;
+  a fractional one is still refused. Upgrade: install the release; no config
+  change is needed.
+
 ## 0.21.0 — 2026-11-28
 
 ### Changed
