@@ -28,7 +28,7 @@ pub use shadow::{ShadowPlan, ShadowState, ShadowWindow};
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// A bounded snake_case failure code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +100,9 @@ impl Store {
             return Err(Error("research_store_schema_newer"));
         }
         db.execute_batch(SCHEMA)?;
+        if (1..3).contains(&version) {
+            migrate_v2_to_v3(&db)?;
+        }
         db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             root: root.to_path_buf(),
@@ -161,8 +164,9 @@ impl Store {
         Ok(())
     }
 
-    /// Record an idea. A repeat of an open or testing idea's mechanism and
-    /// parent in the same campaign returns the earlier idea instead.
+    /// Record an idea. A repeat of an idea's mechanism and parent in the same
+    /// campaign (or unassigned) returns the earlier idea instead, adopting an
+    /// unassigned idea when recorded into an active campaign.
     pub fn record_idea(&mut self, new: &NewIdea<'_>) -> Result<(Idea, bool)> {
         let key = mechanism_key(new.mechanism);
         if key.is_empty() {
@@ -171,27 +175,50 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing = tx
-            .query_row(
-                &format!(
-                    "{IDEA} WHERE campaign_id=?1 AND mechanism_key=?2 AND parent_experiment_id IS ?3 ORDER BY id DESC LIMIT 1"
-                ),
-                params![new.campaign_id, key, new.parent_experiment_id],
-                idea_row,
-            )
-            .optional()?;
-        if let Some(idea) = existing {
-            return Ok((idea, true));
-        }
-        if let Some(request) = new.origin_request_key
-            && let Some(idea) = tx
+        let existing = match new.campaign_id {
+            Some(campaign_id) => tx
                 .query_row(
-                    &format!("{IDEA} WHERE origin_request_key=?1"),
-                    [request],
+                    &format!(
+                        "{IDEA} WHERE (campaign_id=?1 OR campaign_id IS NULL) AND mechanism_key=?2 AND parent_experiment_id IS ?3 ORDER BY campaign_id IS NULL ASC, id DESC LIMIT 1"
+                    ),
+                    params![campaign_id, key, new.parent_experiment_id],
                     idea_row,
                 )
-                .optional()?
-        {
+                .optional()?,
+            None => tx
+                .query_row(
+                    &format!(
+                        "{IDEA} WHERE campaign_id IS NULL AND mechanism_key=?1 AND parent_experiment_id IS ?2 ORDER BY id DESC LIMIT 1"
+                    ),
+                    params![key, new.parent_experiment_id],
+                    idea_row,
+                )
+                .optional()?,
+        };
+        let matched = match existing {
+            Some(idea) => Some(idea),
+            None => match new.origin_request_key {
+                Some(request) => tx
+                    .query_row(
+                        &format!("{IDEA} WHERE origin_request_key=?1"),
+                        [request],
+                        idea_row,
+                    )
+                    .optional()?,
+                None => None,
+            },
+        };
+        if let Some(mut idea) = matched {
+            if let Some(campaign_id) = new.campaign_id
+                && idea.campaign_id.is_none()
+            {
+                tx.execute(
+                    "UPDATE idea SET campaign_id=?2 WHERE id=?1 AND campaign_id IS NULL",
+                    params![idea.id, campaign_id],
+                )?;
+                idea = tx.query_row(&format!("{IDEA} WHERE id=?1"), [idea.id], idea_row)?;
+                tx.commit()?;
+            }
             return Ok((idea, true));
         }
         tx.execute(
@@ -221,6 +248,26 @@ impl Store {
             .db
             .query_row(&format!("{IDEA} WHERE id=?1"), [id], idea_row)
             .optional()?)
+    }
+
+    /// Ideas recorded without an active campaign, newest first.
+    pub fn unassigned_ideas(&self, limit: usize) -> Result<Vec<Idea>> {
+        let mut statement = self.db.prepare(&format!(
+            "{IDEA} WHERE campaign_id IS NULL ORDER BY id DESC LIMIT ?1"
+        ))?;
+        Ok(statement
+            .query_map([limit.clamp(1, 50) as i64], idea_row)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Findings recorded without an attached idea, newest first.
+    pub fn unattached_findings(&self, limit: usize) -> Result<Vec<Finding>> {
+        let mut statement = self.db.prepare(&format!(
+            "{FINDING} WHERE idea_id IS NULL ORDER BY id DESC LIMIT ?1"
+        ))?;
+        Ok(statement
+            .query_map([limit.clamp(1, 50) as i64], finding_row)?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn experiment(&self, id: i64) -> Result<Option<Experiment>> {
@@ -285,6 +332,9 @@ impl Store {
         else {
             return Ok(Reserved::Refused("research_idea_unknown"));
         };
+        if idea.campaign_id.is_some_and(|id| id != s.campaign_id) {
+            return Ok(Reserved::Refused("research_idea_unknown"));
+        }
         let repair = match idea.status {
             IdeaStatus::Open => false,
             IdeaStatus::Invalid if idea.repairs == 0 => true,
@@ -293,12 +343,12 @@ impl Store {
         };
         let (status, cap): (String, u32) = tx.query_row(
             "SELECT status,trial_cap FROM campaign WHERE id=?1",
-            [idea.campaign_id],
+            [s.campaign_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let trials: u32 = tx.query_row(
             "SELECT count(*) FROM experiment WHERE campaign_id=?1",
-            [idea.campaign_id],
+            [s.campaign_id],
             |row| row.get(0),
         )?;
         if status != "active" || trials >= cap {
@@ -325,7 +375,7 @@ impl Store {
             "INSERT INTO experiment(campaign_id,idea_id,parent_id,stage,source_path,source_blob,params_blob,manifest_blob,evaluator_digest,experiment_key,ordinal,status,created_at_ms,updated_at_ms)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'reserved',?12,?12)",
             params![
-                idea.campaign_id,
+                s.campaign_id,
                 idea.id,
                 idea.parent_experiment_id,
                 s.stage.as_str(),
@@ -356,8 +406,8 @@ impl Store {
             params![format!("variant:{}", s.experiment_key), s.day.to_string(), s.now],
         )?;
         tx.execute(
-            "UPDATE idea SET status='testing', repairs=repairs+?2 WHERE id=?1",
-            params![idea.id, i64::from(repair)],
+            "UPDATE idea SET campaign_id=?2, status='testing', repairs=repairs+?3 WHERE id=?1",
+            params![idea.id, s.campaign_id, i64::from(repair)],
         )?;
         let experiment = tx.query_row(
             &format!("{EXPERIMENT} WHERE id=?1"),
@@ -614,17 +664,38 @@ impl Store {
         Ok(count)
     }
 
-    /// An immutable finding about one experiment. It never sets a score.
+    /// An immutable finding about an experiment, an idea, or an unattached
+    /// research observation. It never sets a score.
     pub fn record_finding(&mut self, new: &NewFinding<'_>) -> Result<Finding> {
         let tx = self.db.transaction()?;
-        let (idea_id, evidence): (i64, Option<String>) = tx
-            .query_row(
-                "SELECT idea_id, coalesce(report_blob, source_blob) FROM experiment WHERE id=?1",
-                [new.experiment_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?
-            .ok_or(Error("research_experiment_unknown"))?;
+        let (idea_id, evidence): (Option<i64>, Option<String>) = if let Some(experiment_id) =
+            new.experiment_id
+        {
+            let (exp_idea_id, evidence): (i64, Option<String>) = tx
+                    .query_row(
+                        "SELECT idea_id, coalesce(report_blob, source_blob) FROM experiment WHERE id=?1",
+                        [experiment_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?
+                    .ok_or(Error("research_experiment_unknown"))?;
+            if new.idea_id.is_some_and(|id| id != exp_idea_id) {
+                return Err(Error("research_store_record_invalid"));
+            }
+            (Some(exp_idea_id), evidence)
+        } else if let Some(idea_id) = new.idea_id {
+            let exists: Option<i64> = tx
+                .query_row("SELECT id FROM idea WHERE id=?1", [idea_id], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if exists.is_none() {
+                return Err(Error("research_idea_unknown"));
+            }
+            (Some(idea_id), None)
+        } else {
+            (None, None)
+        };
         tx.execute(
             "INSERT INTO finding(idea_id,experiment_id,kind,claim,scope,counterevidence,next_test,evidence_digest,created_at_ms)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
@@ -675,7 +746,8 @@ impl Store {
         let before = query.before_id.unwrap_or(i64::MAX);
         let mechanism = query.mechanism.map(mechanism_key);
         let mut statement = self.db.prepare(&format!(
-            "{IDEA} WHERE (?1 IS NULL OR campaign_id=?1) AND (?2 IS NULL OR family=?2)
+            "{IDEA} WHERE (?1 IS NULL OR campaign_id=?1 OR campaign_id IS NULL)
+             AND (?2 IS NULL OR family=?2)
              AND (?3 IS NULL OR mechanism_key=?3) AND (?4 IS NULL OR parent_experiment_id=?4)
              AND id < ?5 ORDER BY id DESC LIMIT ?6"
         ))?;
@@ -716,6 +788,15 @@ impl Store {
                     .collect::<rusqlite::Result<Vec<_>>>()?,
             );
         }
+        if query.family.is_none()
+            && query.mechanism.is_none()
+            && query.parent_experiment_id.is_none()
+            && query.before_id.is_none()
+        {
+            history
+                .findings
+                .extend(self.unattached_findings(limit as usize)?);
+        }
         history.ideas = ideas;
         if let Some(campaign) = query.campaign_id {
             history.incumbents = self.cells(campaign)?;
@@ -733,4 +814,46 @@ impl Store {
             .query_map(params![campaign_id, limit as i64], experiment_row)?
             .collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// Upgrade v1/v2 `idea` table in place so `campaign_id` can be NULL.
+fn migrate_v2_to_v3(db: &Connection) -> Result<()> {
+    // SQLite requires foreign_keys=OFF outside the transaction before swapping
+    // a parent table referenced by experiment, finding, and quote_draft.
+    db.pragma_update(None, "foreign_keys", "OFF")?;
+    let result = db.execute_batch(
+        "BEGIN IMMEDIATE;
+         CREATE TABLE idea_v3(
+           id INTEGER PRIMARY KEY,
+           campaign_id INTEGER REFERENCES campaign(id),
+           origin_request_key TEXT UNIQUE,
+           family TEXT NOT NULL,
+           regime TEXT NOT NULL CHECK(regime IN ('trend','range','unknown')),
+           mechanism_key TEXT NOT NULL,
+           hypothesis TEXT NOT NULL,
+           falsifier TEXT NOT NULL,
+           comparator TEXT NOT NULL,
+           parent_experiment_id INTEGER REFERENCES experiment(id),
+           status TEXT NOT NULL CHECK(status IN ('open','testing','kept','rejected','invalid','exhausted')),
+           repairs INTEGER NOT NULL DEFAULT 0,
+           created_at_ms INTEGER NOT NULL
+         );
+         INSERT INTO idea_v3(id,campaign_id,origin_request_key,family,regime,mechanism_key,hypothesis,falsifier,comparator,parent_experiment_id,status,repairs,created_at_ms)
+           SELECT id,campaign_id,origin_request_key,family,regime,mechanism_key,hypothesis,falsifier,comparator,parent_experiment_id,status,repairs,created_at_ms FROM idea;
+         DROP TABLE idea;
+         ALTER TABLE idea_v3 RENAME TO idea;
+         CREATE INDEX IF NOT EXISTS idea_family ON idea(campaign_id, family, regime);
+         COMMIT;",
+    );
+    let fk_on = db.pragma_update(None, "foreign_keys", "ON");
+    result?;
+    fk_on?;
+    if db
+        .query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
+        .optional()?
+        .is_some()
+    {
+        return Err(Error("research_store_record_invalid"));
+    }
+    Ok(())
 }

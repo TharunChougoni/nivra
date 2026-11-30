@@ -82,6 +82,14 @@ incumbents, leases and IST-day budget reservations. Promotion and shadow
 tables exist for the forward stage and stay empty for now. Bar jobs run in the
 loop's own queue, `research/jobs.sqlite`.
 
+Ideas and findings recorded during the trading day via `idea_record` and
+`finding_record` before a campaign exists are kept unattached (`campaign_id`
+null for ideas; `experiment_id` and `idea_id` optional for findings) and
+returned by `research_history` across sessions and campaigns. When the loop
+creates or resumes a campaign, proposal turns include unassigned ideas and
+unattached findings in their brief; submitting an unassigned idea or recording
+a matching mechanism adopts it into the active campaign.
+
 **When it runs.** From the seal until 08:30 IST (`stop_minute`), and all day on
 weekends and exchange holidays, one step after another while there is work.
 The paper controller steps it on its lane worker after lane turns, and yields

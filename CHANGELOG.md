@@ -1,5 +1,21 @@
 # Source snapshot
 
+## Unreleased
+
+### Fixed
+
+- `idea_record` and `finding_record` now persist day-session research ideas
+  and findings in `research.sqlite` even before the overnight loop has created
+  a campaign (previously `idea_record` failed with
+  `research_campaign_unavailable` and `finding_record` required an experiment
+  id). Unattached ideas are stored with `campaign_id = NULL`, `research_history`
+  continues to return them both before and after a campaign exists, and
+  overnight proposal briefs surface them under `unassigned_ideas` (alongside
+  `unassigned_findings`) so the loop can adopt them into the active campaign.
+
+Upgrade: `research.sqlite` upgrades in place from schema v2 to v3 on open; no
+manual migration step is needed.
+
 ## 0.22.2 — 2026-11-30
 
 ### Changed

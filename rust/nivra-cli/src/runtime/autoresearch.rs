@@ -130,7 +130,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         function(
             "idea_record",
-            "Record one falsifiable idea in the active campaign before you write code: the mechanism, what would falsify it, the family, the regime it expects and an optional parent experiment to mutate. Returns the idea id, similar earlier attempts and the remaining trial allowance. A repeat of an open idea returns the earlier one.",
+            "Record one falsifiable idea in the persistent research record (attached to the active campaign when one exists, or unassigned until the next campaign starts) before you write code: the mechanism, what would falsify it, the family, the regime it expects and an optional parent experiment to mutate. Returns the idea id, similar earlier attempts and the remaining trial allowance. A repeat of an open idea returns the earlier one.",
             json!({"family":{"type":"string","minLength":1,"maxLength":32,"description":"Lowercase slug, for example trend, reversal or breakout."},
                 "regime":{"type":"string","enum":["trend","range","unknown"]},
                 "mechanism":text(300),"hypothesis":text(1000),"falsifier":text(500),
@@ -148,12 +148,14 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         function(
             "finding_record",
-            "Record one immutable finding about a scored or invalid experiment: what you observed, where it holds, its limitation and the next test. Negative and inconclusive findings are as useful as positive ones. It never sets a score or approves a skill.",
-            json!({"experiment_id":{"type":"integer","minimum":1},
+            "Record one immutable finding about a scored or invalid experiment, an idea, or a day-session observation: what you observed, where it holds, its limitation and the next test. Pass experiment_id and/or idea_id when known, or null when unattached. Negative and inconclusive findings are as useful as positive ones. It never sets a score or approves a skill.",
+            json!({"experiment_id":id(),
+                "idea_id":id(),
                 "kind":{"type":"string","enum":["positive","negative","inconclusive","procedure"]},
                 "observation":text(600),"scope":text(300),"limitation":text(300),"next_test":text(300)}),
             json!([
                 "experiment_id",
+                "idea_id",
                 "kind",
                 "observation",
                 "scope",
@@ -237,7 +239,9 @@ pub(crate) struct IdeaArgs {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FindingArgs {
-    experiment_id: i64,
+    experiment_id: Option<i64>,
+    #[serde(default)]
+    idea_id: Option<i64>,
     kind: String,
     observation: String,
     scope: String,
@@ -300,17 +304,20 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
         }
         "finding_record" => {
             let a: FindingArgs = serde_json::from_value(args).map_err(|_| invalid())?;
-            if !matches!(
-                a.kind.as_str(),
-                "positive" | "negative" | "inconclusive" | "procedure"
-            ) || ![
-                (&a.observation, 600),
-                (&a.scope, 300),
-                (&a.limitation, 300),
-                (&a.next_test, 300),
-            ]
-            .iter()
-            .all(|(text, max)| text_ok(text, *max))
+            if a.experiment_id.is_some_and(|id| id < 1)
+                || a.idea_id.is_some_and(|id| id < 1)
+                || !matches!(
+                    a.kind.as_str(),
+                    "positive" | "negative" | "inconclusive" | "procedure"
+                )
+                || ![
+                    (&a.observation, 600),
+                    (&a.scope, 300),
+                    (&a.limitation, 300),
+                    (&a.next_test, 300),
+                ]
+                .iter()
+                .all(|(text, max)| text_ok(text, *max))
             {
                 return Err(invalid());
             }
@@ -386,21 +393,26 @@ pub(crate) fn execute(
             )
         }
         MemoryOp::Idea(a) => {
-            let campaign = campaign
-                .filter(|c| c.status == "active")
-                .ok_or("research_campaign_unavailable")?;
-            if store.family_stall(campaign.id, &a.family)? >= settings.family_stall {
+            let active = campaign.as_ref().filter(|c| c.status == "active");
+            if let Some(campaign) = active
+                && store.family_stall(campaign.id, &a.family)? >= settings.family_stall
+            {
                 return Err("research_family_closed".into());
             }
-            if let Some(parent) = a.parent_experiment_id
-                && store
+            if let Some(parent) = a.parent_experiment_id {
+                let Some(campaign) = active else {
+                    return Err("research_parent_unavailable".into());
+                };
+                if store
                     .experiment(parent)?
                     .is_none_or(|e| e.campaign_id != campaign.id || e.status != "scored")
-            {
-                return Err("research_parent_unavailable".into());
+                {
+                    return Err("research_parent_unavailable".into());
+                }
             }
+            let campaign_id = active.map(|c| c.id);
             let (idea, existing) = store.record_idea(&NewIdea {
-                campaign_id: campaign.id,
+                campaign_id,
                 origin_request_key: None,
                 family: &a.family,
                 regime: Regime::parse(&a.regime).ok_or("research_memory_args_invalid")?,
@@ -412,7 +424,7 @@ pub(crate) fn execute(
                 now,
             })?;
             let similar = store.history(&HistoryQuery {
-                campaign_id: Some(campaign.id),
+                campaign_id,
                 family: Some(&a.family),
                 mechanism: None,
                 parent_experiment_id: None,
@@ -420,19 +432,29 @@ pub(crate) fn execute(
                 limit: 5,
             })?;
             Ok(
-                json!({"idea_id":idea.id,"existing":existing,"status":idea.status,
-                "similar":{"ideas":similar.ideas,"experiments":similar.experiments},
+                json!({"idea_id":idea.id,"campaign_id":idea.campaign_id,"existing":existing,
+                "status":idea.status,"similar":{"ideas":similar.ideas,"experiments":similar.experiments},
                 "allowance":allowance(cfg, &store, now)?}),
             )
         }
         MemoryOp::Finding(a) => {
-            let experiment = store
-                .experiment(a.experiment_id)?
-                .ok_or("research_experiment_unknown")?;
-            if !matches!(experiment.status.as_str(), "scored" | "invalid" | "failed") {
-                return Err("research_experiment_not_finished".into());
+            if let Some(experiment_id) = a.experiment_id {
+                let experiment = store
+                    .experiment(experiment_id)?
+                    .ok_or("research_experiment_unknown")?;
+                if !matches!(experiment.status.as_str(), "scored" | "invalid" | "failed") {
+                    return Err("research_experiment_not_finished".into());
+                }
+                if a.idea_id.is_some_and(|id| id != experiment.idea_id) {
+                    return Err("research_memory_args_invalid".into());
+                }
+            } else if let Some(idea_id) = a.idea_id
+                && store.idea(idea_id)?.is_none()
+            {
+                return Err("research_idea_unknown".into());
             }
             let finding = store.record_finding(&NewFinding {
+                idea_id: a.idea_id,
                 experiment_id: a.experiment_id,
                 kind: &a.kind,
                 claim: &a.observation,

@@ -412,7 +412,7 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
     let campaign = store.campaign("bars-v2").unwrap().unwrap();
     let (idea, _) = store
         .record_idea(&NewIdea {
-            campaign_id: campaign.id,
+            campaign_id: Some(campaign.id),
             origin_request_key: None,
             family: "reversal",
             regime: Regime::Range,
@@ -427,6 +427,7 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
     let blob = store.put_object(b"source").unwrap();
     let Reserved::New(_, attempt) = store
         .reserve(&Submission {
+            campaign_id: campaign.id,
             idea_id: idea.id,
             stage: Stage::Bars,
             quote_window: None,
@@ -899,7 +900,7 @@ fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
         now: 1,
     })?;
     let (idea, _) = store.record_idea(&NewIdea {
-        campaign_id: campaign.id,
+        campaign_id: Some(campaign.id),
         origin_request_key: None,
         family: "trend",
         regime: Regime::Trend,
@@ -918,6 +919,7 @@ fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
         .unwrap()
         .generation;
     let Reserved::New(finalist, attempt) = store.reserve(&Submission {
+        campaign_id: campaign.id,
         idea_id: idea.id,
         stage: Stage::Bars,
         quote_window: None,
@@ -984,4 +986,212 @@ fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
     assert_eq!(store.holdout(campaign.id)?, Some(sealed));
     assert!(!crate::runtime::strategy_library::root(&c)?.exists());
     Ok(())
+}
+
+#[test]
+fn day_ideas_and_findings_without_campaign_reach_history_and_proposal_brief() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = loop_config(dir.path(), |_| {});
+    let day_now = ist("2026-11-26", 11, 30);
+
+    // During the trading day, no campaign exists yet.
+    assert!(
+        open(&c)
+            .unwrap()
+            .campaign(&cfg.autoresearch.as_ref().unwrap().campaign.name)
+            .unwrap()
+            .is_none()
+    );
+    let recorded_idea = execute(
+        &c,
+        &cfg,
+        None,
+        super::parse_tool(
+            "idea_record",
+            json!({
+                "family":"breakout",
+                "regime":"trend",
+                "mechanism":"opening range breakout above first 15m high",
+                "hypothesis":"Sustained morning breakouts carry through the session",
+                "falsifier":"Net P&L after costs is below cash",
+                "comparator":"cash",
+                "parent_experiment_id":null
+            }),
+        )
+        .unwrap(),
+        day_now,
+        &|| false,
+    )
+    .unwrap();
+    let idea_id = recorded_idea["idea_id"].as_i64().unwrap();
+    assert_eq!(recorded_idea["campaign_id"], Value::Null);
+    assert_eq!(recorded_idea["existing"], false);
+
+    // Day-session findings work without an experiment_id (both attached to an idea and unattached).
+    let attached_finding = execute(
+        &c,
+        &cfg,
+        None,
+        super::parse_tool(
+            "finding_record",
+            json!({
+                "experiment_id":null,
+                "idea_id":idea_id,
+                "kind":"inconclusive",
+                "observation":"Intraday breakouts need volume confirmation",
+                "scope":"NSE cash morning session",
+                "limitation":"Observed on one day's tape only",
+                "next_test":"Evaluate on 3-month archive bars"
+            }),
+        )
+        .unwrap(),
+        day_now + 1_000,
+        &|| false,
+    )
+    .unwrap();
+    let standalone_finding = execute(
+        &c,
+        &cfg,
+        None,
+        super::parse_tool(
+            "finding_record",
+            json!({
+                "experiment_id":null,
+                "idea_id":null,
+                "kind":"negative",
+                "observation":"Illiquid names fail the spread gate at the open",
+                "scope":"NSE cash outer universe",
+                "limitation":"Observed in live scanner snapshots",
+                "next_test":"Filter out names with spread above 30 bps"
+            }),
+        )
+        .unwrap(),
+        day_now + 2_000,
+        &|| false,
+    )
+    .unwrap();
+
+    // research_history returns the unassigned idea and both findings before any campaign exists.
+    let history = execute(
+        &c,
+        &cfg,
+        None,
+        super::parse_tool(
+            "research_history",
+            json!({"family":null,"mechanism":null,"parent_experiment_id":null,"before_id":null,"limit":null}),
+        )
+        .unwrap(),
+        day_now + 3_000,
+        &|| false,
+    )
+    .unwrap();
+    assert!(
+        history["history"]["ideas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == idea_id && i["campaign_id"].is_null())
+    );
+    let finding_ids: Vec<i64> = history["history"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_i64().unwrap())
+        .collect();
+    assert!(finding_ids.contains(&attached_finding["finding_id"].as_i64().unwrap()));
+    assert!(finding_ids.contains(&standalone_finding["finding_id"].as_i64().unwrap()));
+
+    // When the overnight loop creates/resumes a campaign, research_history keeps returning
+    // unassigned ideas and the proposal brief includes them.
+    let loop_settings = cfg.autoresearch.as_ref().unwrap();
+    let manifest =
+        super::jobs::campaign_manifest(&c, &cfg, loop_settings, "2026-11-26".parse().unwrap())
+            .unwrap();
+    let campaign = open(&c)
+        .unwrap()
+        .ensure_campaign(&nivra_store::research_memory::NewCampaign {
+            name: &loop_settings.campaign.name,
+            segment: super::SEGMENT,
+            manifest: &serde_json::to_vec(&manifest).unwrap(),
+            development_from: manifest.window.from,
+            development_to: manifest.window.to,
+            selection_from: "2026-08-01".parse().unwrap(),
+            trial_cap: loop_settings.campaign.trial_cap,
+            now: ist("2026-11-26", 16, 0),
+        })
+        .unwrap();
+
+    let history_with_campaign = execute(
+        &c,
+        &cfg,
+        None,
+        super::parse_tool(
+            "research_history",
+            json!({"family":null,"mechanism":null,"parent_experiment_id":null,"before_id":null,"limit":null}),
+        )
+        .unwrap(),
+        ist("2026-11-26", 16, 1),
+        &|| false,
+    )
+    .unwrap();
+    assert!(
+        history_with_campaign["history"]["ideas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == idea_id)
+    );
+
+    let night_clock = || ist("2026-11-26", 21, 0);
+    let agent_settings = settings(100, 10.0);
+    let (client, peer) = connect(move |peer| {
+        let (id, turn) = peer.turn();
+        let turn_brief = brief(&turn);
+        let unassigned = turn_brief["unassigned_ideas"].as_array().unwrap();
+        assert_eq!(unassigned.len(), 1);
+        assert_eq!(unassigned[0]["idea_id"], idea_id);
+        assert_eq!(unassigned[0]["family"], "breakout");
+        assert_eq!(
+            turn_brief["unassigned_findings"].as_array().unwrap().len(),
+            1
+        );
+        // Calling idea_record with the same mechanism adopts the unassigned idea.
+        let adopted = peer.call(
+            &id,
+            "idea_record",
+            json!({
+                "family":"breakout",
+                "regime":"trend",
+                "mechanism":"opening range breakout above first 15m high",
+                "hypothesis":"Sustained morning breakouts carry through the session",
+                "falsifier":"Net P&L after costs is below cash",
+                "comparator":"cash",
+                "parent_experiment_id":null
+            }),
+        );
+        assert_eq!(adopted["ok"], true, "{adopted}");
+        assert_eq!(adopted["output"]["idea_id"], idea_id);
+        assert_eq!(adopted["output"]["campaign_id"], campaign.id);
+        assert_eq!(adopted["output"]["existing"], true);
+        peer.finish(&id, "ok", "adopted", 1, 0.01);
+        turn_brief
+    });
+    let mut agent = fixture_agent(client);
+    let mut jobs = ScriptedJobs(Vec::new());
+    {
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &night_clock);
+        let report = run_step(
+            &mut runner,
+            &mut Run {
+                c: &c,
+                cfg: &cfg,
+                now: &night_clock,
+                jobs: &mut jobs,
+                tape: true,
+            },
+        );
+        assert_eq!(report.state, "proposed");
+    }
+    peer.join().unwrap();
+    assert!(open(&c).unwrap().unassigned_ideas(10).unwrap().is_empty());
 }

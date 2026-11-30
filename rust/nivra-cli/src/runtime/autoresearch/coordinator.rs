@@ -16,7 +16,7 @@ use nivra_store::research_memory::{Attempt, Campaign, Experiment, Outcome, Store
 use serde::Serialize;
 use serde_json::{Value, json};
 
-const PROPOSAL_TASK: &str = "You run one step of Nivra's autonomous research loop. Follow the autoresearch skill. Propose exactly one falsifiable idea for the slot below: read research_history first, record the idea with idea_record (mechanism, falsifier, family, regime, comparator), write one strategy at scripts/<name>.py (archive_bars_v1 for stage bars), then call backtest once with the idea id, the script path, its params and the stage. The host freezes the dates, universe, cash-sleeve capital and costs and keeps only what beats cash and its pinned parent. Change one thing from a parent. End the turn after the submission.";
+const PROPOSAL_TASK: &str = "You run one step of Nivra's autonomous research loop. Follow the autoresearch skill. Propose exactly one falsifiable idea for the slot below: read research_history first (and check unassigned_ideas in this brief if non-empty), record the idea with idea_record (or reuse an unassigned idea_id) with mechanism, falsifier, family, regime and comparator, write one strategy at scripts/<name>.py (archive_bars_v1 for stage bars), then call backtest once with the idea id, the script path, its params and the stage. The host freezes the dates, universe, cash-sleeve capital and costs and keeps only what beats cash and its pinned parent. Change one thing from a parent. End the turn after the submission.";
 const INTERPRET_TASK: &str = "The host scored one experiment under its frozen evaluator; the verdict below is final. Record what it teaches with finding_record: the observation, where it holds, its limitation and the next test. A negative result is a good result. If the status is invalid and repair_allowed is true, fix the cause in a new script version and call backtest once more with the same idea id; otherwise do not submit. Keep a short note under notes/ that cites the experiment and finding ids.";
 const REVIEW_TASK: &str = "Review each learned skill draft below for the research lane. Approve a reproducible procedure supported by findings from at least two distinct experiments that uses only research tools. Reject a performance claim dressed as a procedure, a draft that conflicts with recorded evidence, or one that asks for tools research does not have. Call skill_verdict once per draft with its name and digest.";
 /// Maximum trading sessions before `last_sealed` to fall back when the latest
@@ -634,6 +634,8 @@ fn proposal_brief(
     let trials = store.trials(campaign.id)?;
     let recent = store.recent_experiments(campaign.id, 8)?;
     let cells = store.cells(campaign.id)?;
+    let unassigned_ideas = store.unassigned_ideas(20)?;
+    let unassigned_findings = store.unattached_findings(20)?;
     let failure = recent
         .iter()
         .any(|e| e.verdict.as_deref() == Some("reject") || e.status == "invalid");
@@ -667,6 +669,13 @@ fn proposal_brief(
         },
         "incumbents":incumbents,
         "recent":recent.iter().map(|e| experiment_fact(store, e)).collect::<Result<Vec<_>>>()?,
+        "unassigned_ideas":unassigned_ideas.iter().map(|idea| json!({
+            "idea_id":idea.id,"family":idea.family,"regime":idea.regime,
+            "mechanism_key":idea.mechanism_key,"hypothesis":idea.hypothesis,
+            "falsifier":idea.falsifier,"comparator":idea.comparator,
+            "parent_experiment_id":idea.parent_experiment_id,"created_at_ms":idea.created_at_ms
+        })).collect::<Vec<_>>(),
+        "unassigned_findings":unassigned_findings,
         "closed_families":stalled,
         "allowance":{"day_variants_left":limits.variants.saturating_sub(spent.variants),
             "day_turns_left":limits.turns.saturating_sub(spent.turns),

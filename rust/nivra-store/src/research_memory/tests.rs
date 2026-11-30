@@ -33,7 +33,7 @@ fn campaign(store: &mut Store, cap: u32) -> Campaign {
         .unwrap()
 }
 
-fn idea(store: &mut Store, campaign: i64, mechanism: &str) -> Idea {
+fn idea(store: &mut Store, campaign: Option<i64>, mechanism: &str) -> Idea {
     store
         .record_idea(&NewIdea {
             campaign_id: campaign,
@@ -51,8 +51,15 @@ fn idea(store: &mut Store, campaign: i64, mechanism: &str) -> Idea {
         .0
 }
 
-fn submit<'a>(idea: i64, key: &'a str, blob: &'a str, generation: i64) -> Submission<'a> {
+fn submit<'a>(
+    campaign: i64,
+    idea: i64,
+    key: &'a str,
+    blob: &'a str,
+    generation: i64,
+) -> Submission<'a> {
     Submission {
+        campaign_id: campaign,
         idea_id: idea,
         stage: Stage::Bars,
         quote_window: None,
@@ -101,9 +108,15 @@ fn a_trial_is_reserved_once_per_key_and_counted_against_the_campaign() {
         .acquire_lease("coordinator", "test", 1, 0, 1_000, &|_| true)
         .unwrap()
         .unwrap();
-    let first = idea(&mut store, campaign.id, "volume breakout");
+    let first = idea(&mut store, Some(campaign.id), "volume breakout");
     let Reserved::New(experiment, attempt) = store
-        .reserve(&submit(first.id, &"a".repeat(64), &blob, lease.generation))
+        .reserve(&submit(
+            campaign.id,
+            first.id,
+            &"a".repeat(64),
+            &blob,
+            lease.generation,
+        ))
         .unwrap()
     else {
         panic!("first submission reserves a trial");
@@ -111,7 +124,15 @@ fn a_trial_is_reserved_once_per_key_and_counted_against_the_campaign() {
     assert_eq!(experiment.ordinal, 1);
     // A duplicate submission returns the same record and spends nothing.
     assert!(matches!(
-        store.reserve(&submit(first.id, &"a".repeat(64), &blob, lease.generation)).unwrap(),
+        store
+            .reserve(&submit(
+                campaign.id,
+                first.id,
+                &"a".repeat(64),
+                &blob,
+                lease.generation
+            ))
+            .unwrap(),
         Reserved::Existing(ref same) if same.id == experiment.id
     ));
     // A restart after enqueue binds the job once; a stale generation cannot.
@@ -157,17 +178,29 @@ fn a_trial_is_reserved_once_per_key_and_counted_against_the_campaign() {
     );
     assert_eq!(store.day_spend(day()).unwrap().variants, 1);
 
-    let second = idea(&mut store, campaign.id, "gap reversal");
+    let second = idea(&mut store, Some(campaign.id), "gap reversal");
     assert!(matches!(
         store
-            .reserve(&submit(second.id, &"b".repeat(64), &blob, lease.generation))
+            .reserve(&submit(
+                campaign.id,
+                second.id,
+                &"b".repeat(64),
+                &blob,
+                lease.generation
+            ))
             .unwrap(),
         Reserved::New(..)
     ));
-    let third = idea(&mut store, campaign.id, "range fade");
+    let third = idea(&mut store, Some(campaign.id), "range fade");
     assert_eq!(
         store
-            .reserve(&submit(third.id, &"c".repeat(64), &blob, lease.generation))
+            .reserve(&submit(
+                campaign.id,
+                third.id,
+                &"c".repeat(64),
+                &blob,
+                lease.generation
+            ))
             .unwrap(),
         Reserved::Refused("trial_allowance_spent")
     );
@@ -185,9 +218,13 @@ fn trial_sixty_one_is_refused_and_confirmation_opens_once_across_restarts() {
         .unwrap();
     let mut finalist = None;
     for trial in 1..=61 {
-        let proposal = idea(&mut store, campaign.id, &format!("hypothesis {trial}"));
+        let proposal = idea(
+            &mut store,
+            Some(campaign.id),
+            &format!("hypothesis {trial}"),
+        );
         let key = format!("{trial:064x}");
-        let mut submission = submit(proposal.id, &key, &blob, lease.generation);
+        let mut submission = submit(campaign.id, proposal.id, &key, &blob, lease.generation);
         submission.day = day()
             .checked_add_days(chrono::Days::new(u64::from((trial - 1) / 30)))
             .unwrap();
@@ -263,9 +300,13 @@ fn a_revised_archive_removes_old_authority_but_keeps_the_trial_and_report() {
     let report = store.put_object(b"old report").unwrap();
     let mut kept = Vec::new();
     for (index, manifest) in [&old_manifest, &old_manifest].into_iter().enumerate() {
-        let proposal = idea(&mut store, campaign.id, &format!("hypothesis {index}"));
+        let proposal = idea(
+            &mut store,
+            Some(campaign.id),
+            &format!("hypothesis {index}"),
+        );
         let key = format!("{:064x}", index + 1);
-        let mut submission = submit(proposal.id, &key, &report, lease.generation);
+        let mut submission = submit(campaign.id, proposal.id, &key, &report, lease.generation);
         submission.manifest_blob = manifest;
         let Reserved::New(experiment, attempt) = store.reserve(&submission).unwrap() else {
             panic!("reserve")
@@ -344,9 +385,9 @@ fn one_skill_revision_stays_active_and_a_backup_restores_every_referenced_object
     let mut store = Store::open(dir.path()).unwrap();
     let campaign = campaign(&mut store, 10);
     let blob = store.put_object(b"report bytes").unwrap();
-    let idea = idea(&mut store, campaign.id, "volume breakout");
+    let idea = idea(&mut store, Some(campaign.id), "volume breakout");
     let Reserved::New(experiment, attempt) = store
-        .reserve(&submit(idea.id, &"d".repeat(64), &blob, 1))
+        .reserve(&submit(campaign.id, idea.id, &"d".repeat(64), &blob, 1))
         .unwrap()
     else {
         panic!("reserved");
@@ -355,7 +396,8 @@ fn one_skill_revision_stays_active_and_a_backup_restores_every_referenced_object
     assert_eq!(store.cells(campaign.id).unwrap().len(), 1);
     let finding = store
         .record_finding(&NewFinding {
-            experiment_id: experiment.id,
+            idea_id: None,
+            experiment_id: Some(experiment.id),
             kind: "positive",
             claim: "Volume breakouts beat cash after costs",
             scope: "NSE cash, daily bars",
@@ -428,4 +470,178 @@ fn one_skill_revision_stays_active_and_a_backup_restores_every_referenced_object
         Error("research_object_digest_mismatch")
     );
     assert_eq!(Verdict::Keep.as_str(), "keep");
+}
+
+#[test]
+fn v2_migrates_in_place_and_unassigned_ideas_and_findings_are_retained() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("research.sqlite");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        // Recreate the v2 schema where idea.campaign_id was NOT NULL.
+        let v2_schema = SCHEMA.replacen(
+            "campaign_id INTEGER REFERENCES campaign(id),",
+            "campaign_id INTEGER NOT NULL REFERENCES campaign(id),",
+            1,
+        );
+        conn.execute_batch(&v2_schema).unwrap();
+        conn.execute(
+            "INSERT INTO campaign(id,name,segment,protocol_version,manifest_digest,development_from,development_to,selection_from,trial_cap,status,created_at_ms)
+             VALUES(1,'bars-v2','nse_eq',2,'m','2025-11-01','2026-11-26','2026-08-26',10,'active',1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO idea(id,campaign_id,family,regime,mechanism_key,hypothesis,falsifier,comparator,status,created_at_ms)
+             VALUES(1,1,'breakout','trend','breakout-old','old','none','cash','kept',2)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO experiment(id,campaign_id,idea_id,stage,source_path,source_blob,params_blob,manifest_blob,evaluator_digest,experiment_key,ordinal,status,created_at_ms,updated_at_ms)
+             VALUES(1,1,1,'bars','scripts/old.py','s','p','m','e','k',1,'scored',3,3)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO finding(id,idea_id,experiment_id,kind,claim,scope,counterevidence,next_test,created_at_ms)
+             VALUES(1,1,1,'positive','old worked','bars','none','next',4)",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 2_i64).unwrap();
+    }
+
+    let mut store = Store::open(dir.path()).unwrap();
+    let version: i64 = store
+        .db
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(store.idea(1).unwrap().unwrap().campaign_id, Some(1));
+    assert_eq!(store.finding(1).unwrap().unwrap().experiment_id, Some(1));
+
+    // Unassigned ideas and findings can be stored with campaign_id = NULL.
+    let day_idea = idea(&mut store, None, "opening gap fade");
+    assert_eq!(day_idea.campaign_id, None);
+    let (dup, existing) = store
+        .record_idea(&NewIdea {
+            campaign_id: None,
+            origin_request_key: None,
+            family: "breakout",
+            regime: Regime::Trend,
+            mechanism: "opening gap fade",
+            hypothesis: "Gap fades",
+            falsifier: "Does not fade",
+            comparator: "cash",
+            parent_experiment_id: None,
+            now: 10,
+        })
+        .unwrap();
+    assert!(existing);
+    assert_eq!(dup.id, day_idea.id);
+
+    let idea_finding = store
+        .record_finding(&NewFinding {
+            idea_id: Some(day_idea.id),
+            experiment_id: None,
+            kind: "inconclusive",
+            claim: "Opening gap fades only on low VIX days",
+            scope: "intraday tape",
+            counterevidence: "Trend days run away",
+            next_test: "Test in bars campaign",
+            now: 11,
+        })
+        .unwrap();
+    let standalone_finding = store
+        .record_finding(&NewFinding {
+            idea_id: None,
+            experiment_id: None,
+            kind: "negative",
+            claim: "Wide spread names fail slippage gate",
+            scope: "cash equities",
+            counterevidence: "Liquid top-50 ok",
+            next_test: "Restrict to top-50",
+            now: 12,
+        })
+        .unwrap();
+
+    // History returns unassigned ideas and unattached findings even with an active campaign filter.
+    let history = store
+        .history(&HistoryQuery {
+            campaign_id: Some(1),
+            family: None,
+            mechanism: None,
+            parent_experiment_id: None,
+            before_id: None,
+            limit: 20,
+        })
+        .unwrap();
+    assert!(history.ideas.iter().any(|i| i.id == day_idea.id));
+    assert!(history.findings.iter().any(|f| f.id == idea_finding.id));
+    assert!(
+        history
+            .findings
+            .iter()
+            .any(|f| f.id == standalone_finding.id)
+    );
+    assert_eq!(store.unassigned_ideas(10).unwrap().len(), 1);
+    assert_eq!(store.unattached_findings(10).unwrap().len(), 1);
+
+    // Adopting by mechanism binds the unassigned idea to the active campaign without duplicating it.
+    let (adopted, existing) = store
+        .record_idea(&NewIdea {
+            campaign_id: Some(1),
+            origin_request_key: None,
+            family: "breakout",
+            regime: Regime::Trend,
+            mechanism: "opening gap fade",
+            hypothesis: "Gap fades",
+            falsifier: "Does not fade",
+            comparator: "cash",
+            parent_experiment_id: None,
+            now: 13,
+        })
+        .unwrap();
+    assert!(existing);
+    assert_eq!(adopted.id, day_idea.id);
+    assert_eq!(adopted.campaign_id, Some(1));
+    assert!(store.unassigned_ideas(10).unwrap().is_empty());
+
+    // Direct reserve of a still-unassigned idea binds it atomically when admitted,
+    // and leaves it unassigned if refused.
+    let second_unassigned = idea(&mut store, None, "vwap mean reversion");
+    let blob = store.put_object(b"def on_bars(): pass").unwrap();
+    let refused = store
+        .reserve(&Submission {
+            limits: limits(0),
+            ..submit(1, second_unassigned.id, &"f".repeat(64), &blob, 1)
+        })
+        .unwrap();
+    assert_eq!(refused, Reserved::Refused("day_variants_exhausted"));
+    assert_eq!(
+        store
+            .idea(second_unassigned.id)
+            .unwrap()
+            .unwrap()
+            .campaign_id,
+        None
+    );
+
+    let Reserved::New(exp, _) = store
+        .reserve(&submit(1, second_unassigned.id, &"f".repeat(64), &blob, 1))
+        .unwrap()
+    else {
+        panic!("expected reservation to adopt unassigned idea");
+    };
+    assert_eq!(exp.campaign_id, 1);
+    assert_eq!(
+        store
+            .idea(second_unassigned.id)
+            .unwrap()
+            .unwrap()
+            .campaign_id,
+        Some(1)
+    );
 }

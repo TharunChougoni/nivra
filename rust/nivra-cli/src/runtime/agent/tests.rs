@@ -381,8 +381,6 @@ fn every_lane_tool_round_trips_through_the_bridge() {
             | "backtest_result" | "backtest_cancel" => Err("research_queue_unavailable"),
             "run" => Err("workspace_run_not_allowlisted"),
             "quotes" => Err("scorer_snapshots_unavailable"),
-            // No campaign exists before the loop's first step.
-            "idea_record" => Err("research_campaign_unavailable"),
             "finding_record" => Err("research_experiment_unknown"),
             _ => Ok(()),
         }
