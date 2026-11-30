@@ -133,7 +133,6 @@ impl Worker {
         let cancelled = Arc::new(AtomicBool::new(false));
         let link = |mode, keys: Vec<String>, dynamic| Link {
             mode,
-            allowed: keys.iter().cloned().collect(),
             keys,
             dynamic,
             current: BTreeSet::new(),

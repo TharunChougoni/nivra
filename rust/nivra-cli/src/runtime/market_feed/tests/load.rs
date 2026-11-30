@@ -110,9 +110,10 @@ fn sample(loaded: bool) {
     }));
     let all: Vec<String> = keys.iter().cloned().collect();
     let mut ltpc_link = super::ltpc_link(&all, &settings, &cache);
+    ltpc_link.current = keys.clone();
     ltpc_link.token_checked = now;
     let (mut full_link, _) = super::full_link(&settings, &cache);
-    full_link.allowed = selected.clone();
+    full_link.current = selected.clone();
     full_link.token_checked = now;
     let worker = Worker {
         cache,

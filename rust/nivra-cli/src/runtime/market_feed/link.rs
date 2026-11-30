@@ -29,7 +29,6 @@ pub(super) struct Link {
     pub dynamic: Option<Dynamic>,
     /// Keys subscribed on the open socket.
     pub current: BTreeSet<String>,
-    pub allowed: BTreeSet<String>,
     pub revision: Option<String>,
     pub token_checked: i64,
     pub retry_ms: i64,
@@ -196,10 +195,7 @@ impl Link {
             transport.subscription(method, self.mode.wire(), &keys)?;
         }
         dynamic.generation = Some(generation);
-        if plan.keys != self.current {
-            self.current = plan.keys;
-            self.allowed = self.current.clone();
-        }
+        self.current = plan.keys;
         let mut cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
         let current = &self.current;
         cache.full.subscribed = current.len();
@@ -218,7 +214,7 @@ impl Link {
             bytes,
             receipt,
             self.settings.source_clock_skew_ms,
-            &self.allowed,
+            &self.current,
         ) {
             Ok(Decoded { points, invalid }) => {
                 if let Ok(mut c) = self.cache.lock() {

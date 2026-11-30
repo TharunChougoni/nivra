@@ -65,7 +65,6 @@ mod load;
 fn ltpc_link(keys: &[String], settings: &Settings, cache: &Arc<Mutex<Cache>>) -> Link {
     Link {
         mode: SocketMode::Ltpc,
-        allowed: keys.iter().cloned().collect(),
         keys: keys.to_vec(),
         dynamic: None,
         current: BTreeSet::new(),
@@ -81,7 +80,6 @@ fn full_link(settings: &Settings, cache: &Arc<Mutex<Cache>>) -> (Link, Arc<Mutex
     let wanted = Arc::new(Mutex::new(Wanted::default()));
     let link = Link {
         mode: SocketMode::Full,
-        allowed: BTreeSet::new(),
         keys: Vec::new(),
         dynamic: Some(Dynamic {
             wanted: wanted.clone(),
@@ -208,6 +206,50 @@ fn full_socket_replays_the_current_demand_after_reconnect_and_leaves_ltpc_alone(
     assert_eq!(transport.subscriptions.len(), 2);
     assert_eq!(transport.changes, [command("sub", &keys[1])]);
 }
+
+#[test]
+fn full_socket_ignores_previous_keys_after_reconnecting_without_demand() {
+    let key = "NSE_EQ|A";
+    let settings = Settings {
+        reconnect_initial_ms: 100,
+        ..Settings::default()
+    };
+    let cache = Arc::new(Mutex::new(Cache::default()));
+    let (mut link, wanted) = full_link(&settings, &cache);
+    *wanted.lock().unwrap() = Wanted {
+        demand: FullDemand {
+            held: BTreeSet::from([key.to_owned()]),
+            ..FullDemand::default()
+        },
+        generation: 1,
+    };
+    let mut transport = Mock {
+        revision: "fixture".into(),
+        polls: VecDeque::new(),
+        subscriptions: vec![],
+        changes: vec![],
+        active: false,
+    };
+    link.step(&mut transport, 1000);
+    assert_eq!(cache.lock().unwrap().full.subscribed, 1);
+
+    transport.polls.push_back(Err("feed_closed"));
+    link.step(&mut transport, 1100);
+    *wanted.lock().unwrap() = Wanted {
+        demand: FullDemand::default(),
+        generation: 2,
+    };
+
+    transport
+        .polls
+        .push_back(Ok(Poll::Data(frame(1200, 100.0), 1200)));
+    link.step(&mut transport, 1200);
+    let cache = cache.lock().unwrap();
+    assert!(cache.full.connected);
+    assert_eq!(cache.full.subscribed, 0);
+    assert!(!cache.full.points.contains_key(key));
+}
+
 #[test]
 fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
     let first = ConnectionPermit::acquire(2).unwrap();
@@ -319,7 +361,6 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
     assert_eq!(walk.metadata_walk_ms(2_779, 500), 25_000);
     assert_eq!(walk.metadata_walk_ms(100_000, 500), walk.metadata_poll_ms);
     let cache = Arc::new(Mutex::new(Cache::default()));
-    let _: &BTreeSet<String> = &allowed;
     let mut controller = ltpc_link(&keys, &settings, &cache);
     let mut mock = Mock {
         revision: "day-one".into(),
@@ -924,7 +965,7 @@ fn broad_prices_stay_in_the_cache_and_full_receipts_notify_the_book() {
     }));
     let settings = Settings::default();
     let (mut controller, _) = full_link(&settings, &cache);
-    controller.allowed = BTreeSet::from([key.clone()]);
+    controller.current = BTreeSet::from([key.clone()]);
     cache.lock().unwrap().full.last_tick = Some(999);
     let mut mock = Mock {
         revision: "fixture".into(),

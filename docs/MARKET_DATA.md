@@ -315,7 +315,8 @@ Each socket falls back on its own, and only for its own keys.
 A reconnect or a token change clears that socket's cache, so each key needs
 a new valid price from it. Reconnects use exponential backoff per socket.
 Socket A subscribes the whole universe again; socket B subscribes its
-current demand again.
+current demand again. The decoder accepts only keys in the current socket's
+subscription set, including when socket B reconnects with an empty demand.
 
 `scanner_fresh_drop` fires when the fresh-price count falls by more than
 `fresh_drop_alert_fraction` between two streaming scans. Fallback resets its

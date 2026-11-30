@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- The Full socket ignores frames for keys outside its current subscriptions,
+  including after a reconnect with no demand.
+
 ### Changed
 
 - The Upstox feed runs on two sockets, one mode each, because Upstox applies
