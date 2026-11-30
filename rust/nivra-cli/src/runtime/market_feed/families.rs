@@ -349,58 +349,105 @@ impl Families {
     }
 }
 
-/// Context rows for models and the dashboard: the streamed touch of each
-/// selected contract. `tradeable: false` unless the paper book supports it.
+/// The call and put key at each strike of one expiry.
+type Strikes<'a> = BTreeMap<Price, [Option<&'a String>; 2]>;
+
+/// Context for models and the dashboard, kept small for the decision brief:
+/// futures by contract, options as one row per strike for each expiry. A bid
+/// or ask appears only while its touch is at most 2 s old; the last price and
+/// open interest always do. `tradeable: false` throughout.
 pub(crate) fn context(
     contracts: &BTreeMap<String, Contract>,
     selected: &[Selected],
     points: &BTreeMap<String, Point>,
     now: i64,
 ) -> Value {
-    let row = |key: &String| {
-        let contract = contracts.get(key)?;
-        let point = points.get(key);
-        let touch = point
+    let ltp = |key: &str| points.get(key).map(|point| point.price);
+    let oi = |key: &str| points.get(key).and_then(|point| point.open_interest);
+    let touch = |key: &str| {
+        points
+            .get(key)
             .and_then(|point| point.depth.as_ref())
-            .and_then(|depth| depth.touch.as_ref());
-        Some(json!({
-            "instrument_key": key,
-            "symbol": contract.symbol,
-            "kind": match contract.kind {
-                Kind::Future => "future",
-                Kind::Call => "call",
-                Kind::Put => "put",
-            },
-            "expiry": contract.expiry,
-            "strike": contract.strike,
-            "lot_size": contract.lot_size,
-            "ltp": point.map(|point| point.price),
-            "bid": touch.map(|quote| quote.bid),
-            "ask": touch.map(|quote| quote.ask),
-            "bid_units": touch.map(|quote| quote.bid_units),
-            "ask_units": touch.map(|quote| quote.ask_units),
-            "receipt_age_ms": point.and_then(|point| now.checked_sub(point.receipt)),
-            "fresh": touch.is_some_and(|quote| quote.fresh(now, MAX_FINANCIAL_AGE_MS)),
-        }))
+            .and_then(|depth| depth.touch.as_ref())
+            .filter(|quote| quote.fresh(now, MAX_FINANCIAL_AGE_MS))
+    };
+    let side = |key: Option<&String>| {
+        let key = key.map(String::as_str).unwrap_or_default();
+        [
+            json!(ltp(key)),
+            json!(touch(key).map(|quote| quote.bid)),
+            json!(touch(key).map(|quote| quote.ask)),
+            json!(oi(key)),
+        ]
     };
     let families = selected
         .iter()
         .map(|family| {
+            let futures = family
+                .futures
+                .iter()
+                .filter_map(|key| {
+                    let contract = contracts.get(key)?;
+                    Some(json!({
+                        "symbol": contract.symbol,
+                        "expiry": contract.expiry,
+                        "lot_size": contract.lot_size,
+                        "ltp": ltp(key),
+                        "bid": touch(key).map(|quote| quote.bid),
+                        "ask": touch(key).map(|quote| quote.ask),
+                        "open_interest": oi(key),
+                    }))
+                })
+                .collect::<Vec<_>>();
+            let mut chains: BTreeMap<ExchangeDate, (u64, Strikes<'_>)> = BTreeMap::new();
+            for key in &family.options {
+                let Some(contract) = contracts.get(key) else {
+                    continue;
+                };
+                let (Some(strike), side) =
+                    (contract.strike, usize::from(contract.kind == Kind::Put))
+                else {
+                    continue;
+                };
+                let chain = chains
+                    .entry(contract.expiry)
+                    .or_insert((contract.lot_size, BTreeMap::new()));
+                chain.1.entry(strike).or_default()[side] = Some(key);
+            }
+            let options = chains
+                .into_iter()
+                .map(|(expiry, (lot_size, strikes))| {
+                    let rows = strikes
+                        .into_iter()
+                        .map(|(strike, [call, put])| {
+                            std::iter::once(json!(strike))
+                                .chain(side(call))
+                                .chain(side(put))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>();
+                    json!({"expiry": expiry, "lot_size": lot_size, "rows": rows})
+                })
+                .collect::<Vec<_>>();
             json!({
                 "underlying_key": family.underlying,
                 "spot": family.spot,
-                "futures": family.futures.iter().filter_map(row).collect::<Vec<_>>(),
-                "options": family.options.iter().filter_map(row).collect::<Vec<_>>(),
+                "futures": futures,
+                "options": options,
             })
         })
         .collect::<Vec<_>>();
     json!({
         "paper_only": true,
         "tradeable": false,
+        "option_columns": [
+            "strike", "call_ltp", "call_bid", "call_ask", "call_oi",
+            "put_ltp", "put_bid", "put_ask", "put_oi"
+        ],
         "families": families,
         "limitations": [
             "Derivative families are context; only contracts the paper book already supports can be traded",
-            "A touch is executable only while its receipt is at most 2 seconds old"
+            "A bid or ask is shown only while its touch is at most 2 seconds old"
         ]
     })
 }

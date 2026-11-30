@@ -164,14 +164,40 @@ fn families_take_bod_keys_near_the_money_for_the_nearest_expiries() {
     assert!(waiting.iter().all(|family| family.options.is_empty()));
     assert_eq!(waiting[0].futures.len(), 2);
 
-    // Context rows carry contract terms from the BOD and only pushed prices.
-    let context = context(&families.contracts(), &selected, &BTreeMap::new(), 0);
+    // Context carries contract terms from the BOD and only pushed prices: a
+    // fresh touch shows its bid and ask, a stale one only its last price.
+    let receipt = millis();
+    let pushed = |receipt| {
+        let mut point = crate::runtime::market_feed::wire::tests::option_point(receipt);
+        point.open_interest = Some(4_250_000);
+        point
+    };
+    let points = BTreeMap::from([
+        ("NSE_FO|NFUT1".to_owned(), pushed(receipt)),
+        ("NSE_FO|26000PE".to_owned(), pushed(receipt - 10_000)),
+    ]);
+    let context = context(&families.contracts(), &selected, &points, receipt);
     assert_eq!(context["tradeable"], false);
     let future = &context["families"][0]["futures"][0];
-    assert_eq!(future["instrument_key"], "NSE_FO|NFUT1");
-    assert_eq!(future["kind"], "future");
-    assert_eq!(future["ltp"], Value::Null);
-    assert_eq!(future["fresh"], false);
+    assert_eq!(future["symbol"], "NSE_FO|NFUT1 FUT");
+    assert_eq!(future["ltp"], "120");
+    assert_eq!(future["bid"], "119.95");
+    assert_eq!(future["open_interest"], 4_250_000);
+    assert_eq!(context["families"][0]["futures"][1]["ltp"], Value::Null);
+    let chains = &context["families"][0]["options"];
+    assert_eq!(chains.as_array().unwrap().len(), 2);
+    assert_eq!(chains[0]["expiry"], "2026-10-20");
+    assert_eq!(chains[0]["lot_size"], 65);
+    let rows = chains[0]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    // [strike, call ltp/bid/ask/oi, put ltp/bid/ask/oi]; the stale put keeps
+    // its last price and open interest but shows no touch.
+    assert_eq!(
+        rows[1],
+        json!([
+            "26000", null, null, null, null, "120", null, null, 4_250_000
+        ])
+    );
 }
 
 #[test]

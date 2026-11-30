@@ -260,15 +260,29 @@ pub(super) fn decode(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::runtime) mod tests {
     use super::*;
 
-    #[test]
-    fn a_pushed_option_frame_carries_its_open_interest_to_the_sample() {
+    /// A decoded Full frame for one option: 119.95 x 120.05, 650 x 325 units,
+    /// open interest 4,250,000, source one millisecond before `receipt`.
+    pub(in crate::runtime) fn option_point(receipt: i64) -> Point {
         let key = "NSE_FO|26000CE";
-        let frame = Response {
+        decode(
+            &option_frame(key, receipt - 1),
+            receipt,
+            0,
+            &BTreeSet::from([key.to_owned()]),
+        )
+        .unwrap()
+        .points
+        .remove(key)
+        .unwrap()
+    }
+
+    fn option_frame(key: &str, source: i64) -> Vec<u8> {
+        Response {
             kind: 1,
-            current_ts: 1_000,
+            current_ts: source,
             feeds: BTreeMap::from([(
                 key.to_owned(),
                 Feed {
@@ -276,7 +290,7 @@ mod tests {
                         market: Some(MarketFullFeed {
                             ltpc: Some(Ltpc {
                                 ltp: 120.0,
-                                ltt: 990,
+                                ltt: source - 10,
                                 ltq: 65,
                                 cp: 110.0,
                             }),
@@ -298,11 +312,13 @@ mod tests {
                 },
             )]),
         }
-        .encode_to_vec();
-        let mut points = decode(&frame, 1_001, 0, &BTreeSet::from([key.to_owned()]))
-            .unwrap()
-            .points;
-        let point = points.remove(key).unwrap();
+        .encode_to_vec()
+    }
+
+    #[test]
+    fn a_pushed_option_frame_carries_its_open_interest_to_the_sample() {
+        let key = "NSE_FO|26000CE";
+        let point = option_point(1_001);
         assert_eq!(point.open_interest, Some(4_250_000));
         let instrument = nivra_core::execution::Instrument {
             key: key.into(),

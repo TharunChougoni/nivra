@@ -171,11 +171,16 @@ only when the spot is two strikes past its centre. Until a spot arrives, a
 family streams its futures only. The four indices above need at most 344
 keys.
 
-The families are context. Models see them in the decision brief's
-`index_context.derivatives`, and the dashboard summary shows them under
-`index_feeds.derivatives`, each row marked `tradeable: false`. Only Nifty
-options, which the paper book already supports through `nifty_options`, can
-be traded. Pushed family receipts are not archived yet.
+The families are context, marked `tradeable: false`. Models see them in the
+decision brief's `index_context.derivatives`, and the dashboard summary shows
+them under `index_feeds.derivatives`. Futures appear one per contract.
+Options appear as one row per strike for each expiry, with the columns named
+in `option_columns`: the call's and the put's last price, bid, ask and open
+interest. A bid or ask appears only while its touch is at most 2 s old. The
+four indices at 10 strikes each side come to about 14 KB of brief (an
+estimate from the row size). Only Nifty options, which the paper book already
+supports through `nifty_options`, can be traded. Pushed family receipts are
+not archived yet.
 
 The setting is off until `underlyings` names an index. It is validated with
 the planner: at most 8 underlyings, each an `NSE_INDEX|` key, 1 to 50
