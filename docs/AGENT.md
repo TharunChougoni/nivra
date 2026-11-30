@@ -62,23 +62,18 @@ trigger aborts a running research or review turn with `agent_preempted`.
 
 | Trigger | Lane | Fires when |
 | --- | --- | --- |
-| `position_risk` | Decision | A held position comes within `proximity_bps` (50) of its stop or target, falls `adverse_move_bps` (150) since the last decision turn, or ranks below `exit_score` (off by default) |
-| `fill` | Decision | New fills appear |
-| `entry_candidate` | Decision | An unheld instrument stays in the top `top_k` (5) with score at least `entry_score` (10) for `persist_cycles` (2) scans; then `cooldown_ms` (15 min) per instrument (suppressed while an active strategy owns cash entries) |
-| `pre_open` | Decision | Once per session at `pre_open_minute` (09:00 IST) before the open, with `strategy_execution` enabled, once history, universe and book are ready. The turn chooses today's strategy (`strategy_select`) or asks research for one; it holds no paper claim and cannot trade |
+| `position_risk` | Decision | A held Nifty option comes within `proximity_bps` (50) of its stop or target, falls `adverse_move_bps` (150) since the last decision turn, or ranks below `exit_score` (off by default) |
+| `fill` | Decision | New Nifty option fills appear |
+| `pre_open` | Research | Once per session at `pre_open_minute` (09:00 IST) before the open, with `strategy_execution` enabled, once history, universe and book are ready. The research turn chooses today's strategy (`strategy_select`) and, when no accepted strategy runs, carries the `strategy_search` task too |
 | `fo_signal` | Decision, screened by the gate | The Nifty option chain moves: `spot_move`, `premium_move` or `oi_shift` past its threshold while a near-money contract is tradable. See [F&O triggers](#fo-triggers) |
-| `strategy_health` | Decision | A running strategy is idle with fresh prospects, losing, behind replay, or often failing or refused. Also fires when the executor is blocked or on fallback with an eligible version available |
-| `schedule` | Decision | Within 30 minutes of the open, at `pre_close_minute` (15:00), on `regime_changed` when `strategy_execution` is enabled (`regime_cooldown_ms`, 5 min), and on the hour when `material_change` (2) new names entered the top K (skipped while a strategy is active) |
+| `strategy_health` | Research | A running strategy is idle with fresh prospects, losing, behind replay, or often failing or refused. Also fires when the executor is blocked or on fallback with an eligible version available |
+| `schedule` | Research | Within 30 minutes of the open, at `pre_close_minute` (15:00), and on `regime_changed` when `strategy_execution` is enabled (`regime_cooldown_ms`, 5 min) |
 | `request` | Research | The decision lane queued a research request |
 | `after_close` | Research | Once per session, after the seal, when the review turn has finished, failed or been skipped |
-| `quiet` | Research | No decision turn for `quiet_ms` (30 min) during the session, with research budget left |
+| `quiet` | Research | No fill for `quiet_ms` (30 min) during the session, with research budget left |
 | `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. The task carries the `recent_archive` window; research replays the shipped references and registers what passes (skill `strategy-library`) |
 | `agenda` | Research | The review finished and left text |
 | `seal` | Review | The session is reported and sealed |
-
-As the decision lane spends its budget, the entry bar rises by
-`entry_score_rise` (40) times the spent share, and the top K shrinks in
-proportion.
 
 ### Strategy health
 
@@ -177,21 +172,21 @@ exits, through the normal `plan` and execution gate. On `false`, the batch
 ends. A gate turn that fails or gives no verdict escalates without prospects.
 The `gated` line in `triggers.ndjson` records the verdict and its prospects.
 
-Cash `entry_candidate` triggers, and any batch with a fill, position risk or
-schedule trigger, go straight to the decision lane. When the gate budget is
+Any batch with an option fill or option position risk goes straight to the
+decision lane. When the gate budget is
 spent, F&O batches bypass the gate. When the decision budget is spent, the
 gate does not run.
 
-While `strategy_execution` is enabled and a strategy runs (an accepted
-`entry_version: 2` library version that has passed the AST + `strategy_review`
-gate and runs in the persistent hardened Python worker without bubblewrap — an
-owner override documented in [research](RESEARCH.md#sandbox-and-action-worker)
-— or a configured fallback), the strategy owns cash entries: cash
-`entry_candidate` and `hourly_top_k_changed` triggers do not fire, and strategy
-fills do not trigger `fill` decision turns. The decision lane keeps `open`,
-`regime_changed`, `position_risk`, gated `fo_signal` batches, non-strategy
-fills and `pre_close`. Without an active strategy, cash entry candidates go to
-the decision lane directly.
+The decision lane and the gate work on Nifty options only. Cash entries
+belong to the strategies: an accepted `entry_version: 2` library version that
+has passed the AST + `strategy_review` gate and runs in the persistent hardened
+Python worker without bubblewrap (an owner override documented in
+[research](RESEARCH.md#sandbox-and-action-worker)), or a configured fallback.
+The research lane chooses and supervises them: `pre_open`, `open`,
+`regime_changed`, `pre_close`, `strategy_health` and `quiet` run on research,
+which calls `strategy_select`. A cash `buy` in a decision plan is refused with
+`agent_paper_decision_options_only`; sells and `revise_exit` on cash holdings
+still pass.
 
 ## Tools
 
@@ -206,8 +201,8 @@ config enables. A call to a tool outside the lane fails with
 | `decisions` | Decision, research, review | Recent decisions |
 | `analysis`, `research_status`, `research_result` | Decision, research, review | Queue and read registered analysis tasks and research answers |
 | `list`, `read` | Decision, research, review | Read the workspace |
-| `plan` | Decision | Submit the paper plan (cash buys refused with `agent_paper_strategy_owns_cash_entries` while an active strategy runs) |
-| `strategy_select` | Decision | Pick an eligible action strategy from the library, a configured fallback as `fallback:<name>`, or `null` to stand down, with a reason; only with `strategy_execution.enabled`. Owner pins and disables always win, and a runnable accepted version wins over a fallback |
+| `plan` | Decision | Submit the paper plan (cash buys refused with `agent_paper_decision_options_only`) |
+| `strategy_select` | Research | Pick an eligible action strategy from the library, a configured fallback as `fallback:<name>`, or `null` to stand down, with a reason; only with `strategy_execution.enabled`. Owner pins and disables always win, and a runnable accepted version wins over a fallback |
 | `research` | Decision | Queue a research request with up to eight `refs` |
 | `verdict` | Gate | Escalate the F&O batch with up to five ranked prospects, or drop it |
 | `write`, `install`, `run` | Research | Write workspace files, install an allowlisted, hash-matched file into `tools/`, run a `scripts/<name>.py` ranker in the no-network sandbox |

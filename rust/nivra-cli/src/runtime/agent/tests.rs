@@ -286,7 +286,7 @@ fn fixture_brief(context: &TurnContext, now_ms: i64) -> Brief {
             execution: "shadow_never_executed",
             regime: None,
         },
-        brief::budget(Lane::Decision, &Default::default(), 100, 10.0, (0.0, 5)),
+        brief::budget(Lane::Decision, &Default::default(), 100, 10.0),
         Value::Null,
         &[],
     )
@@ -648,7 +648,14 @@ fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
         let queued = peer.call(&decision, "research", args("research"));
         let refused = peer.call(&decision, "plan", json!({"actions":[],"stance":"x"}));
         let unlisted = peer.call(&decision, "plan", json!({"actions":[{"instrument_key":"NSE_EQ|Z","side":"buy","units":null,"max_price":"10","rationale":"x","exit_intent":{"target":null,"stop":null,"time":null}}],"stance":"x","notes":"y"}));
-        let plan = peer.call(&decision, "plan", json!({"actions":[{"instrument_key":"NSE_EQ|A","side":"buy","units":9,"max_price":"100.10","rationale":"momentum","exit_intent":{"target":null,"stop":"95","time":null}}],"stance":"selective","notes":"asked research"}));
+        // Cash entries belong to strategies; the decision lane holds instead.
+        let cash = peer.call(&decision, "plan", json!({"actions":[{"instrument_key":"NSE_EQ|A","side":"buy","units":9,"max_price":"100.10","rationale":"momentum","exit_intent":{"target":null,"stop":"95","time":null}}],"stance":"selective","notes":"asked research"}));
+        assert_eq!(cash["error"], "agent_paper_decision_options_only");
+        let plan = peer.call(
+            &decision,
+            "plan",
+            json!({"actions":[],"stance":"selective","notes":"asked research"}),
+        );
         peer.finish(&decision, "ok", "asked research", 4, 0.03);
         let (research, brief) = peer.turn();
         assert_eq!(brief["lane"], "research");
@@ -703,11 +710,11 @@ fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
         unlisted["output"]["verdicts"][0]["reason"],
         "action_allowlist"
     );
-    assert_eq!(plan["output"]["verdicts"][0]["reason"], "accepted");
-    let tools::PlanAttempt::Validated { verdicts, .. } = first.plan.unwrap() else {
-        panic!("the final plan should validate");
-    };
-    assert_eq!(verdicts[0]["units"], 9);
+    assert_eq!(plan["ok"], true, "{plan}");
+    assert!(matches!(
+        first.plan,
+        Some(tools::PlanAttempt::Validated { .. })
+    ));
     assert_eq!(research.len(), 1);
     assert_eq!(updates.as_array().unwrap().len(), 1);
     assert_eq!(updates[0]["kind"], "research_result");
@@ -1223,7 +1230,7 @@ fn pi_paper_config_refuses_retired_model_keys() {
 }
 
 #[test]
-fn decision_lane_supervises_strategies_and_refuses_cash_buys_while_active() {
+fn decision_lane_trades_options_only_and_cannot_choose_the_strategy() {
     use crate::runtime::strategy_library::{Author, Library, acceptance};
     use nivra_cli::canonical_json::bytes as artifact_bytes;
     use nivra_core::execution::{ExitIntent, Instrument, Position};
@@ -1367,16 +1374,26 @@ fn decision_lane_supervises_strategies_and_refuses_cash_buys_while_active() {
     assert_eq!(facts.active_live_outcomes.get("filled"), Some(&1));
     assert_eq!(facts.active_live_outcomes.get("price_above_max"), Some(&1));
 
+    // Research owns the strategy choice; the decision lane cannot call it.
+    let names = |lane| {
+        tools::lane_definitions(&cfg, lane, false)
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(names(Lane::Research).contains(&"strategy_select".to_owned()));
+    assert!(!names(Lane::Decision).contains(&"strategy_select".to_owned()));
+
     let s1_turn = s1.clone();
     let (client, peer) = connect(move |peer| {
         let (id, _) = peer.turn();
-        // Pick s1 for the current regime.
         let selected = peer.call(
             &id,
             "strategy_select",
             json!({"strategy_id": s1_turn, "reason": "up_trend fits s1"}),
         );
-        // Cash equity buy must be refused while a strategy is active.
+        // The decision lane trades Nifty options only: a cash buy is refused.
         let cash_buy = peer.call(
             &id,
             "plan",
@@ -1393,53 +1410,33 @@ fn decision_lane_supervises_strategies_and_refuses_cash_buys_while_active() {
             ],"stance":"supervise","notes":"risk and option"}),
         );
         peer.finish(&id, "ok", "supervised", 3, 0.01);
-
-        // Stand down (`null`) in a second turn -> cash equity buy is allowed again.
-        let (id2, _) = peer.turn();
-        let stood_down = peer.call(
-            &id2,
-            "strategy_select",
-            json!({"strategy_id": null, "reason": "no strategy fits"}),
-        );
-        let cash_after = peer.call(
-            &id2,
-            "plan",
-            json!({"actions":[{"instrument_key":"NSE_EQ|B","side":"buy","units":9,"max_price":"100","rationale":"manual entry","exit_intent":{"target":"105","stop":"95","time":null}}],"stance":"selective","notes":"no active strategy"}),
-        );
-        peer.finish(&id2, "ok", "manual", 2, 0.01);
-        (selected, cash_buy, allowed, stood_down, cash_after)
+        (selected, cash_buy, allowed)
     });
     let settings = settings(100, 10.0);
     let clock = || 1_760_600_000_000_i64;
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
-    let turn1 = runner
+    let turn = runner
         .decision(
-            json!({"kind":"schedule","reason":"open"}),
-            brief.clone(),
-            &mut context,
-        )
-        .unwrap();
-    let turn2 = runner
-        .decision(
-            json!({"kind":"schedule","reason":"regime_changed"}),
+            json!({"kind":"fo_signal","reason":"premium_move"}),
             brief,
             &mut context,
         )
         .unwrap();
-    let (selected, cash_buy, allowed, stood_down, cash_after) = peer.join().unwrap();
+    let (selected, cash_buy, allowed) = peer.join().unwrap();
 
-    assert_eq!(selected["output"]["active"], s1);
+    assert_eq!(selected["ok"], false);
+    assert_eq!(selected["error"], "agent_tool_not_in_lane");
     assert_eq!(cash_buy["ok"], false);
-    assert_eq!(cash_buy["error"], "agent_paper_strategy_owns_cash_entries");
+    assert_eq!(cash_buy["error"], "agent_paper_decision_options_only");
     assert_eq!(allowed["ok"], true, "{allowed}");
-    assert_eq!(turn1.outcome.status, TurnStatus::Ok);
+    assert_eq!(turn.outcome.status, TurnStatus::Ok);
     assert!(matches!(
-        turn1.plan,
+        turn.plan,
         Some(tools::PlanAttempt::Validated { .. })
     ));
-    assert_eq!(stood_down["output"]["active"], Value::Null);
-    assert_eq!(cash_after["ok"], true, "{cash_after}");
-    assert_eq!(turn2.outcome.status, TurnStatus::Ok);
-    assert_eq!(library.resolve().unwrap().active, None);
+    assert_eq!(
+        library.resolve().unwrap().active.as_deref(),
+        Some(s2.as_str())
+    );
 }

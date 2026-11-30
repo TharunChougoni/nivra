@@ -1,4 +1,4 @@
-use super::{Lane, Observation, Trigger, TriggerEngine, TriggerKind};
+use super::{Observation, Trigger, TriggerEngine, TriggerKind};
 use crate::runtime::wide::strategy_run::{HealthBasis, StrategyHealth};
 use serde::{Deserialize, Serialize};
 
@@ -122,11 +122,14 @@ impl TriggerEngine {
                     .health_cooldown_until
                     .get(reason)
                     .is_none_or(|until| observation.now >= *until)
-                && !self.pending.get(&Lane::Decision).is_some_and(|pending| {
-                    pending.iter().any(|trigger| {
-                        trigger.kind == TriggerKind::StrategyHealth && trigger.reason == reason
+                && !self
+                    .pending
+                    .get(&TriggerKind::StrategyHealth.lane())
+                    .is_some_and(|pending| {
+                        pending.iter().any(|trigger| {
+                            trigger.kind == TriggerKind::StrategyHealth && trigger.reason == reason
+                        })
                     })
-                })
             {
                 self.health_cooldown_until.insert(
                     reason,

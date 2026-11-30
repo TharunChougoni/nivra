@@ -130,7 +130,7 @@ pub(crate) fn fixture_brief(
     };
     Brief::build(
         &facts,
-        brief::budget(lane, &Default::default(), 0, 0.0, (0.0, 0)),
+        brief::budget(lane, &Default::default(), 0, 0.0),
         task,
         triggers,
     )

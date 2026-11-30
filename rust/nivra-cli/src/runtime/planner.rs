@@ -9,7 +9,7 @@ pub(super) use turn::call_time_input;
 mod plan;
 #[cfg(test)]
 pub(crate) use plan::validate;
-pub(crate) use plan::{PlanSide, Verdict, validate_actions, validate_for_decision};
+pub(crate) use plan::{PlanSide, Verdict, buys_cash, validate_actions, validate_for_decision};
 mod guard;
 pub(crate) use guard::CallGuard;
 /// How much evidence the model sees in its user message. `ToolsOnly` is the

@@ -5,19 +5,28 @@ fn kinds(triggers: &[Trigger]) -> Vec<TriggerKind> {
 }
 
 #[test]
-fn triggers_count_distinct_scans_and_prioritize_decision_over_research() {
+fn decision_answers_options_only_and_quiet_research_follows_trade_activity() {
     let mut engine = TriggerEngine::new(TriggerSettings::default());
     let ranking = [Ranked {
-        instrument_key: "candidate".into(),
+        instrument_key: "NSE_EQ|CANDIDATE".into(),
         score: 25.0,
     }];
-    let held = [Held {
-        instrument_key: "holding".into(),
-        entry: 100.0,
-        mark: 95.0,
-        stop: Some(95.0),
-        target: None,
-    }];
+    let held = [
+        Held {
+            instrument_key: "NSE_EQ|CASH".into(),
+            entry: 100.0,
+            mark: 95.0,
+            stop: Some(95.0),
+            target: None,
+        },
+        Held {
+            instrument_key: "NSE_FO|NIFTY".into(),
+            entry: 100.0,
+            mark: 95.0,
+            stop: Some(95.0),
+            target: None,
+        },
+    ];
     let mut observation = Observation {
         now: 1_000,
         minute: 555,
@@ -25,31 +34,31 @@ fn triggers_count_distinct_scans_and_prioritize_decision_over_research() {
         phase: Phase::Open,
         held: &[],
         fills: 0,
+        option_fills: 0,
         ranking: &ranking,
-        ranked_at: 1_000,
         decision_spent: 0.0,
         research_budget_left: true,
         requests_queued: 0,
         rankers: &[],
         after_close_due: false,
         review_running: false,
-        strategy_active: false,
         strategy_supervision: false,
         strategy_accepted: false,
         strategy_health: None,
-        strategy_fills: 0,
         regime: None,
     };
-    assert_eq!(
-        kinds(&engine.observe(&observation)),
-        [TriggerKind::Schedule]
-    );
+    // The open review goes to research; a top-ranked cash name fires nothing.
+    let fired = engine.observe(&observation);
+    assert_eq!(kinds(&fired), [TriggerKind::Schedule]);
+    assert_eq!(fired[0].kind.lane(), Lane::Research);
+    observation.now += 1_000;
     assert!(engine.observe(&observation).is_empty());
 
+    // Cash fills and a cash holding near its stop stay with the strategy;
+    // the option holding and the option fill start a decision turn.
     observation.now += 1_000;
-    observation.ranked_at = observation.now;
-    observation.requests_queued = 1;
-    observation.fills = 1;
+    observation.fills = 2;
+    observation.option_fills = 1;
     observation.held = &held;
     let fired = engine.observe(&observation);
     assert_eq!(
@@ -58,83 +67,42 @@ fn triggers_count_distinct_scans_and_prioritize_decision_over_research() {
             TriggerKind::PositionRisk,
             TriggerKind::PositionRisk,
             TriggerKind::Fill,
-            TriggerKind::EntryCandidate,
-            TriggerKind::Request,
         ]
     );
-    assert_eq!(fired[3].rank, Some(1));
-    assert_eq!(fired[3].score, Some(25.0));
+    assert!(
+        fired[..2]
+            .iter()
+            .all(|t| t.instrument_key.as_deref() == Some("NSE_FO|NIFTY"))
+    );
     let (lane, batch) = engine.next().unwrap();
     assert_eq!(lane, Lane::Decision);
-    assert_eq!(batch.last().unwrap().kind, TriggerKind::Schedule);
-    assert_eq!(engine.next().unwrap().0, Lane::Research);
-    observation.requests_queued = 0;
-
-    observation.phase = Phase::PreClose;
-    observation.now += engine.settings().research.quiet_ms;
     assert_eq!(
-        kinds(&engine.observe(&observation)),
-        [TriggerKind::Schedule, TriggerKind::Quiet]
+        kinds(&batch),
+        [
+            TriggerKind::PositionRisk,
+            TriggerKind::PositionRisk,
+            TriggerKind::Fill
+        ]
     );
-    assert!(engine.observe(&observation).is_empty());
-    assert_eq!(engine.entry_bar(1.0), (50.0, 1));
-}
+    assert_eq!(engine.next().unwrap().0, Lane::Research);
 
-#[test]
-fn returning_candidate_waits_out_cooldown_without_repeating() {
-    let settings = TriggerSettings {
-        decision: DecisionTriggers {
-            cooldown_ms: 5_000,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut engine = TriggerEngine::new(settings);
-    let ranking = [Ranked {
-        instrument_key: "candidate".into(),
-        score: 25.0,
-    }];
-    let mut observation = Observation {
-        now: 1_000,
-        minute: 590,
-        open_minute: 555,
-        phase: Phase::Open,
-        held: &[],
-        fills: 0,
-        ranking: &ranking,
-        ranked_at: 1_000,
-        decision_spent: 0.0,
-        research_budget_left: false,
-        requests_queued: 0,
-        rankers: &[],
-        after_close_due: false,
-        review_running: false,
-        strategy_active: false,
-        strategy_supervision: false,
-        strategy_accepted: false,
-        strategy_health: None,
-        strategy_fills: 0,
-        regime: None,
-    };
-    for (step, rows, expected) in [
-        (1_000, ranking.as_slice(), false),
-        (2_000, ranking.as_slice(), true),
-        (3_000, &[], false),
-        (4_000, ranking.as_slice(), false),
-        (5_000, ranking.as_slice(), false),
-        (7_000, ranking.as_slice(), true),
-        (12_000, ranking.as_slice(), false),
-    ] {
-        observation.now = step;
-        observation.ranked_at = step;
-        observation.ranking = rows;
-        let fired = engine.observe(&observation);
-        assert_eq!(
-            kinds(&fired).contains(&TriggerKind::EntryCandidate),
-            expected,
-            "scan at {step}"
-        );
-    }
+    // Quiet counts from the last fill, not from the last decision turn.
+    observation.held = &[];
+    let quiet = engine.settings().research.quiet_ms;
+    observation.now += quiet - 1;
+    assert!(engine.observe(&observation).is_empty());
+    observation.now += 1;
+    let fired = engine.observe(&observation);
+    assert_eq!(kinds(&fired), [TriggerKind::Quiet]);
+    assert_eq!(fired[0].reason, "no_trade_activity");
+    // A cash fill restarts the quiet clock.
+    observation.now += quiet - 1;
+    observation.fills = 3;
+    assert!(engine.observe(&observation).is_empty());
+    observation.now += quiet - 1;
+    assert!(engine.observe(&observation).is_empty());
+    observation.now += 1;
+    assert_eq!(kinds(&engine.observe(&observation)), [TriggerKind::Quiet]);
 }
 
 #[test]
@@ -153,19 +121,17 @@ fn drift_seal_and_after_close_research_fire_once_after_the_review() {
         phase: Phase::Sealed,
         held: &[],
         fills: 0,
+        option_fills: 0,
         ranking: &[],
-        ranked_at: 0,
         decision_spent: 0.0,
         research_budget_left: true,
         requests_queued: 0,
         rankers: &rankers,
         after_close_due: true,
         review_running: false,
-        strategy_active: false,
         strategy_supervision: false,
         strategy_accepted: false,
         strategy_health: None,
-        strategy_fills: 0,
         regime: None,
     };
     // The after-close research turn waits while the review is queued or runs.
@@ -237,22 +203,20 @@ fn active_strategy_suppresses_cash_entries_and_triggers_only_for_supervision() {
         phase: Phase::Open,
         held: &[],
         fills: 0,
+        option_fills: 0,
         ranking: &ranking,
-        ranked_at: 1_000,
         decision_spent: 0.0,
         research_budget_left: false,
         requests_queued: 0,
         rankers: &[],
         after_close_due: false,
         review_running: false,
-        strategy_active: true,
         strategy_supervision: true,
         strategy_accepted: true,
         strategy_health: None,
-        strategy_fills: 0,
         regime: Some("unknown"),
     };
-    // Open fires once; top-K cash candidates and strategy fills do not trigger decision/gate.
+    // Open fires once; top-K cash candidates and cash fills trigger nothing.
     assert_eq!(
         engine
             .observe(&o)
@@ -263,12 +227,10 @@ fn active_strategy_suppresses_cash_entries_and_triggers_only_for_supervision() {
     );
     for step in 1..=3 {
         o.now += 5_000;
-        o.ranked_at = o.now;
         o.fills = step;
-        o.strategy_fills = step;
         assert!(engine.observe(&o).is_empty(), "step {step} stays quiet");
     }
-    // Crossing the hour with new top-K names does not trigger while strategy is active.
+    // Crossing the hour with new top-K names triggers nothing.
     let new_ranking = [
         Ranked {
             instrument_key: "NSE_EQ|D".into(),
@@ -281,7 +243,6 @@ fn active_strategy_suppresses_cash_entries_and_triggers_only_for_supervision() {
     ];
     o.minute = 600;
     o.now += 5_000;
-    o.ranked_at = o.now;
     o.ranking = &new_ranking;
     assert!(engine.observe(&o).is_empty());
 
@@ -316,9 +277,9 @@ fn active_strategy_suppresses_cash_entries_and_triggers_only_for_supervision() {
         [(TriggerKind::Schedule, "regime_changed")]
     );
 
-    // Position risk, non-strategy fills (e.g. options) and pre-close still fire.
+    // Option position risk, option fills and pre-close still fire.
     let held = [Held {
-        instrument_key: "NSE_EQ|A".into(),
+        instrument_key: "NSE_FO|A".into(),
         entry: 100.0,
         mark: 95.0,
         stop: Some(95.0),
@@ -326,6 +287,7 @@ fn active_strategy_suppresses_cash_entries_and_triggers_only_for_supervision() {
     }];
     o.held = &held;
     o.fills += 1;
+    o.option_fills += 1;
     o.phase = Phase::PreClose;
     o.now += 5_000;
     assert_eq!(
@@ -337,30 +299,6 @@ fn active_strategy_suppresses_cash_entries_and_triggers_only_for_supervision() {
             TriggerKind::Schedule,
         ]
     );
-
-    // Without an active strategy, the existing entry-candidate and hourly flow is unchanged.
-    let mut baseline = TriggerEngine::new(TriggerSettings::default());
-    o.strategy_active = false;
-    o.strategy_supervision = false;
-    o.phase = Phase::Open;
-    o.minute = 555;
-    o.held = &[];
-    o.fills = 0;
-    o.strategy_fills = 0;
-    o.now = 1_000;
-    o.ranked_at = 1_000;
-    assert_eq!(kinds(&baseline.observe(&o)), [TriggerKind::Schedule]);
-    o.now = 2_000;
-    o.ranked_at = 2_000;
-    assert_eq!(
-        kinds(&baseline.observe(&o)),
-        [TriggerKind::EntryCandidate, TriggerKind::EntryCandidate]
-    );
-    o.minute = 600;
-    o.now = 3_000;
-    o.ranked_at = 3_000;
-    o.ranking = &ranking;
-    assert_eq!(kinds(&baseline.observe(&o)), [TriggerKind::Schedule]);
 }
 
 #[test]
@@ -374,19 +312,17 @@ fn the_strategy_is_chosen_before_the_open_and_research_searches_when_none_is_acc
                 phase,
                 held: &[],
                 fills: 0,
+                option_fills: 0,
                 ranking: &[],
-                ranked_at: 0,
                 decision_spent: 0.0,
                 research_budget_left: true,
                 requests_queued: 0,
                 rankers: &[],
                 after_close_due: false,
                 review_running: false,
-                strategy_active: accepted,
                 strategy_supervision: true,
                 strategy_accepted: accepted,
                 strategy_health: None,
-                strategy_fills: 0,
                 regime: None,
             })
             .iter()
@@ -407,9 +343,9 @@ fn the_strategy_is_chosen_before_the_open_and_research_searches_when_none_is_acc
         ]
     );
     assert!(observe(&mut engine, Phase::PreOpen, 541, false, 3).is_empty());
+    // Research owns the choice: both land in one research batch.
     let (lane, batch) = engine.next().unwrap();
-    assert_eq!((lane, batch.len()), (Lane::Decision, 1));
-    assert_eq!(engine.next().unwrap().0, Lane::Research);
+    assert_eq!((lane, batch.len()), (Lane::Research, 2));
     // The open still re-evaluates; the search does not repeat.
     assert_eq!(
         observe(&mut engine, Phase::Open, 555, false, 4),
@@ -597,7 +533,7 @@ fn option_triggers_respect_phase_expiry_day_budget_and_decision_turns() {
     assert_eq!(observe(&mut fresh(), Phase::Open, 600, 0.0, &illiquid), 0);
     // A decision turn saw the chain: moves count from the next chain after it.
     let mut engine = fresh();
-    engine.decision_started(2_000, &[], &[]);
+    engine.decision_started(&[]);
     assert_eq!(observe(&mut engine, Phase::Open, 600, 0.0, &moved), 0);
     let back = chain(26_000.0, true, vec![row(ce, 100.0, 1_000_000, true)]);
     assert_eq!(observe(&mut engine, Phase::Open, 600, 0.0, &back), 1);
@@ -628,9 +564,9 @@ fn option_trigger_settings_validate_and_stay_out_of_the_policy_at_their_defaults
 }
 
 #[test]
-fn strategy_health_has_a_decision_trigger_and_an_optional_policy_block() {
+fn strategy_health_has_a_research_trigger_and_an_optional_policy_block() {
     let kind: TriggerKind = serde_json::from_str(r#""strategy_health""#).unwrap();
-    assert_eq!(kind.lane(), Lane::Decision);
+    assert_eq!(kind.lane(), Lane::Research);
     let example: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../../packaging/rust/strategy-health.fragment.json"
     ))
@@ -680,19 +616,17 @@ fn strategy_health_reasons_have_independent_cooldowns_and_require_session_budget
             phase,
             held: &[],
             fills: 0,
+            option_fills: 0,
             ranking: &[],
-            ranked_at: 0,
             decision_spent,
             research_budget_left: false,
             requests_queued: 0,
             rankers: &[],
             after_close_due: false,
             review_running: false,
-            strategy_active: true,
             strategy_supervision: true,
             strategy_accepted: true,
             strategy_health: Some(health),
-            strategy_fills: 0,
             regime: None,
         });
         while engine.next().is_some() {}

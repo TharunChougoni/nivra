@@ -722,7 +722,6 @@ impl Controller {
             portfolio: &self.p,
             instruments: &self.tradable,
             ranking,
-            ranked_at: self.last_rank,
             decision_ready,
             prepared,
             scanner: &self.scan,

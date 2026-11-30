@@ -112,17 +112,14 @@ pub(crate) fn validate(
     instruments: &[Instrument],
     now: i64,
 ) -> Result<Vec<Verdict>> {
-    validate_for_decision(raw, p, instruments, now, false)
+    validate_for_decision(raw, p, instruments, now)
 }
-/// Validate a decision-lane plan, optionally refusing cash-equity buys when an
-/// active strategy owns cash entries. Risk-reducing sells, exit revisions and
-/// Nifty options remain allowed.
+/// Validate a decision-lane plan's schema, sizing, cash and holdings.
 pub(crate) fn validate_for_decision(
     raw: &str,
     p: &Portfolio,
     instruments: &[Instrument],
     now: i64,
-    strategy_owns_cash_entries: bool,
 ) -> Result<Vec<Verdict>> {
     let decoded = plan_document(raw)?;
     let plan: TradePlan = serde_json::from_value(decoded).map_err(|_| "planner_schema_invalid")?;
@@ -144,18 +141,24 @@ pub(crate) fn validate_for_decision(
         p,
         instruments,
         now,
-        Proposer::Decision {
-            strategy_owns_cash_entries,
-        },
+        Proposer::Decision,
         &|_| None,
     )
+}
+/// The decision lane trades Nifty options; strategies own cash entries. True
+/// when the plan would buy a cash name. Sells and exit revisions stay allowed.
+pub(crate) fn buys_cash(verdicts: &[Verdict]) -> bool {
+    verdicts.iter().filter_map(|v| v.action.as_ref()).any(|a| {
+        matches!(a.side, PlanSide::Buy)
+            && Segment::from_key(&a.instrument_key) != Some(Segment::NseFo)
+    })
 }
 /// Who proposed the actions. A strategy never sizes its buys; the decision
 /// lane may name units, which the sleeve policy caps.
 #[derive(Clone, Copy)]
 pub(crate) enum Proposer {
     Strategy,
-    Decision { strategy_owns_cash_entries: bool },
+    Decision,
 }
 /// The per-action half of [`validate`] for a strategy's actions: the same
 /// schema, allowlist, sizing, cash and held-unit checks as a model plan. A buy
@@ -233,7 +236,6 @@ fn validate_actions_by(
                         | "action_sell_unheld"
                         | "action_sell_units"
                         | "action_index_untradeable"
-                        | "action_strategy_owns_cash_entries"
                         | "action_fee_schedule"
                         | "action_option_scope"
                         | "action_option_underlying"
@@ -296,14 +298,6 @@ fn check_action(
         return Err("action_index_untradeable".into());
     }
     let is_fo = segment == Some(Segment::NseFo);
-    if let Proposer::Decision {
-        strategy_owns_cash_entries: true,
-    } = proposer
-        && !is_fo
-        && buy
-    {
-        return Err("action_strategy_owns_cash_entries".into());
-    }
     let fees = p.fee_policy(&i.key).map_err(|_| "action_fee_schedule")?;
     let option = p.option_contract(&i.key);
     if is_fo && option.is_none() {

@@ -267,11 +267,8 @@ export const STRATEGY_LABELS: Record<string, string> = {
   action_zero_units: "Refused: the size came to zero units",
   action_time_exit_expired: "Refused: the exit time had passed",
   action_revise_unheld: "Refused: nothing held to update",
-  action_strategy_owns_cash_entries:
-    "Refused: active strategy owns cash entries",
-  agent_paper_strategy_owns_cash_entries:
-    "Refused: active strategy owns cash entries",
-  strategy_owns_cash_entries: "Skipped: active strategy owns cash entries",
+  agent_paper_decision_options_only:
+    "Refused: the decision model trades Nifty options only",
 };
 
 /** An action outcome in plain words; other gate refusals read "Refused: …". */

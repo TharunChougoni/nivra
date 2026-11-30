@@ -1,5 +1,32 @@
 # Source snapshot
 
+## 0.22.0 — 2026-11-30
+
+### Changed
+
+- The decision lane and the gate work on Nifty options only. The decision
+  lane wakes on gated `fo_signal` batches, option fills and option position
+  risk. A cash `buy` in a decision plan is refused with
+  `agent_paper_decision_options_only` (was
+  `agent_paper_strategy_owns_cash_entries`, only while a strategy ran);
+  sells and `revise_exit` on cash holdings still pass.
+- The `entry_candidate` trigger and the hourly `hourly_top_k_changed`
+  schedule turn are gone, with the `entry_score`, `entry_score_rise`,
+  `persist_cycles`, `cooldown_ms` and `material_change` decision trigger
+  settings and the brief's `entry_score_bar` and `entry_top_k`.
+- The research lane owns the cash strategy: `pre_open`, the `open` and
+  `pre_close` reviews, `regime_changed` and `strategy_health` run on research,
+  and `strategy_select` moved to the research lane. A `strategy_search` that
+  fires with the pre-open choice shares its turn.
+- `quiet` now fires after `quiet_ms` with no fill (reason
+  `no_trade_activity`), not after `quiet_ms` without a decision turn.
+
+Upgrade: install the release and copy `agent/prompts/decision.md` and
+`agent/prompts/research.md` into the agent runtime's `prompts/`. Remove
+`agent.triggers.decision.{entry_score,entry_score_rise,persist_cycles,cooldown_ms,material_change}`
+from any planner that sets them, or it fails to load. The policy digest of a
+planner without them does not change.
+
 ## 0.21.2 — 2026-11-30
 
 ### Fixed

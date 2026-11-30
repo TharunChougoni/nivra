@@ -118,7 +118,6 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         &spent,
         lane_settings.daily_calls,
         lane_settings.daily_cost_usd,
-        (0.0, settings.triggers().decision.top_k),
     );
     let task = match lane {
         Lane::Decision => Value::Null,

@@ -152,8 +152,6 @@ pub(crate) struct BudgetFacts {
     pub calls_allowed: u64,
     pub cost_used_usd: f64,
     pub cost_allowed_usd: f64,
-    pub entry_score_bar: f64,
-    pub entry_top_k: usize,
     /// The F&O trigger thresholds at the decision lane's spend. Gate turns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fo_bar: Option<FoBar>,
@@ -445,21 +443,13 @@ pub(crate) fn strategy_facts(
     })
 }
 
-pub(crate) fn budget(
-    lane: Lane,
-    spent: &Usage,
-    calls: u64,
-    cost_usd: f64,
-    bar: (f64, usize),
-) -> BudgetFacts {
+pub(crate) fn budget(lane: Lane, spent: &Usage, calls: u64, cost_usd: f64) -> BudgetFacts {
     BudgetFacts {
         lane,
         calls_used: spent.calls,
         calls_allowed: calls,
         cost_used_usd: (spent.cost_usd * 1e4).round() / 1e4,
         cost_allowed_usd: cost_usd,
-        entry_score_bar: round(bar.0),
-        entry_top_k: bar.1,
         fo_bar: None,
     }
 }

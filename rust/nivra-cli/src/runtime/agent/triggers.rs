@@ -30,26 +30,15 @@ pub(crate) struct TriggerSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DecisionTriggers {
-    /// Ranks of the live ranking an unheld instrument must reach.
+    /// Leading ranks the full-depth tape watches.
     pub top_k: usize,
-    /// Scan cycles a candidate must stay in the top K before it fires.
-    pub persist_cycles: u32,
-    /// Per-instrument quiet time after an entry candidate fired.
-    pub cooldown_ms: i64,
-    /// Minimum live-ranking score of an entry candidate at an unspent budget.
-    pub entry_score: f64,
-    /// Added to `entry_score` as the lane's daily budget runs out; the top K
-    /// shrinks in proportion too.
-    pub entry_score_rise: f64,
-    /// A held instrument this close to its stop or target, in bps of the mark.
+    /// A held option this close to its stop or target, in bps of the mark.
     pub proximity_bps: f64,
-    /// A held instrument's fall since the last decision turn, in bps.
+    /// A held option's fall since the last decision turn, in bps.
     pub adverse_move_bps: f64,
-    /// A held instrument ranked below this score; absent turns the check off.
+    /// A held option ranked below this score; absent turns the check off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_score: Option<f64>,
-    /// New top-K members that make the hourly schedule turn worth running.
-    pub material_change: usize,
     /// Exchange-local minute of the pre-close turn.
     pub pre_close_minute: u32,
     /// Exchange-local minute of the pre-open strategy choice, once history
@@ -86,14 +75,9 @@ impl Default for DecisionTriggers {
     fn default() -> Self {
         Self {
             top_k: 5,
-            persist_cycles: 2,
-            cooldown_ms: 15 * 60_000,
-            entry_score: 10.0,
-            entry_score_rise: 40.0,
             proximity_bps: 50.0,
             adverse_move_bps: 150.0,
             exit_score: None,
-            material_change: 2,
             pre_close_minute: 15 * 60,
             pre_open_minute: default_pre_open_minute(),
             regime_cooldown_ms: default_regime_cooldown_ms(),
@@ -105,7 +89,7 @@ impl Default for DecisionTriggers {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ResearchTriggers {
-    /// No decision turn for this long, in session and with budget left.
+    /// No fill for this long, in session and with budget left.
     pub quiet_ms: i64,
     pub request_ttl_ms: i64,
     pub max_open_requests: usize,
@@ -143,21 +127,12 @@ impl TriggerSettings {
         let d = &self.decision;
         let r = &self.research;
         (1..=20).contains(&d.top_k)
-            && (1..=60).contains(&d.persist_cycles)
-            && (0..=86_400_000).contains(&d.cooldown_ms)
-            && [
-                d.entry_score,
-                d.entry_score_rise,
-                d.proximity_bps,
-                d.adverse_move_bps,
-            ]
-            .iter()
-            .chain(d.exit_score.iter())
-            .all(|value| value.is_finite())
-            && d.entry_score_rise >= 0.0
+            && [d.proximity_bps, d.adverse_move_bps]
+                .iter()
+                .chain(d.exit_score.iter())
+                .all(|value| value.is_finite())
             && d.proximity_bps >= 0.0
             && d.adverse_move_bps > 0.0
-            && (1..=20).contains(&d.material_change)
             && d.pre_close_minute < 24 * 60
             && d.pre_open_minute < 24 * 60
             && (0..=86_400_000).contains(&d.regime_cooldown_ms)
@@ -179,7 +154,6 @@ impl TriggerSettings {
 pub(crate) enum TriggerKind {
     PositionRisk,
     Fill,
-    EntryCandidate,
     /// A Nifty option chain move; the gate screens these batches.
     FoSignal,
     Schedule,
@@ -201,14 +175,13 @@ pub(crate) enum TriggerKind {
 impl TriggerKind {
     pub(crate) const fn lane(self) -> Lane {
         match self {
-            Self::PositionRisk
-            | Self::Fill
-            | Self::EntryCandidate
-            | Self::FoSignal
-            | Self::Schedule
+            // The decision lane trades Nifty options only.
+            Self::PositionRisk | Self::Fill | Self::FoSignal => Lane::Decision,
+            // Research owns the cash strategy: its choice, health and reviews.
+            Self::Schedule
             | Self::PreOpen
-            | Self::StrategyHealth => Lane::Decision,
-            Self::Request
+            | Self::StrategyHealth
+            | Self::Request
             | Self::AfterClose
             | Self::Quiet
             | Self::Agenda
@@ -324,9 +297,11 @@ pub(crate) struct Observation<'a> {
     pub open_minute: u32,
     pub phase: Phase,
     pub held: &'a [Held],
+    /// Every fill in the book; a change is trade activity for `quiet`.
     pub fills: usize,
+    /// Nifty option fills: the only fills the decision lane answers.
+    pub option_fills: usize,
     pub ranking: &'a [Ranked],
-    pub ranked_at: i64,
     /// Share of the decision lane's daily calls or cost already spent, 0..=1.
     pub decision_spent: f64,
     pub research_budget_left: bool,
@@ -337,46 +312,28 @@ pub(crate) struct Observation<'a> {
     pub after_close_due: bool,
     /// A review turn is running; the after-close turn waits for it.
     pub review_running: bool,
-    /// An active runnable strategy owns cash entries: suppress cash
-    /// `entry_candidate`, `hourly_top_k_changed` and strategy-fill triggers.
-    pub strategy_active: bool,
-    /// Strategy execution is enabled: the decision lane chooses the strategy
+    /// Strategy execution is enabled: the research lane chooses the strategy
     /// before the open and re-evaluates it on `regime_changed`.
     pub strategy_supervision: bool,
     /// An accepted library version, not a fallback, is what runs.
     pub strategy_accepted: bool,
     pub strategy_health: Option<&'a StrategyHealth>,
-    /// Fills belonging to an active strategy (excluded from `Fill` triggers
-    /// while `strategy_active` is true).
-    pub strategy_fills: usize,
     /// Current deterministic intraday regime label, when available.
     pub regime: Option<&'a str>,
-}
-
-#[derive(Clone, Copy, Default)]
-struct EntryStreak {
-    scans: u32,
-    fired: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct TriggerEngine {
     settings: TriggerSettings,
+    option_fills_seen: Option<usize>,
     fills_seen: Option<usize>,
-    non_strategy_fills_seen: Option<usize>,
+    last_fill_ms: Option<i64>,
     /// Risk conditions now true, by instrument and reason. A condition fires
     /// when it becomes true and again only after it has cleared.
     risk: BTreeSet<(String, &'static str)>,
     /// Marks the last decision turn saw; adverse moves are measured from here.
     reference: BTreeMap<String, f64>,
-    streak: BTreeMap<String, EntryStreak>,
-    last_entry_scan: Option<i64>,
-    cooldown_until: BTreeMap<String, i64>,
     schedule: BTreeSet<&'static str>,
-    hour: Option<u32>,
-    /// Top K at the last decision turn, for the hourly material-change test.
-    top_k_seen: BTreeSet<String>,
-    last_decision_ms: Option<i64>,
     open_seen_ms: Option<i64>,
     quiet_at: Option<i64>,
     regime_seen: Option<String>,
@@ -389,6 +346,11 @@ pub(crate) struct TriggerEngine {
     after_close: bool,
     fo: fo::FoState,
     pending: BTreeMap<Lane, Vec<Trigger>>,
+}
+
+/// A Nifty option key, the only instruments the decision lane trades.
+pub(crate) fn is_option(key: &str) -> bool {
+    nivra_core::market::Segment::from_key(key) == Some(nivra_core::market::Segment::NseFo)
 }
 
 fn bps(from: f64, to: f64) -> f64 {
@@ -407,15 +369,6 @@ impl TriggerEngine {
         &self.settings
     }
 
-    /// The entry score and rank an entry candidate must reach once `spent` of
-    /// the decision budget is used.
-    pub(crate) fn entry_bar(&self, spent: f64) -> (f64, usize) {
-        let d = &self.settings.decision;
-        let spent = spent.clamp(0.0, 1.0);
-        let k = ((d.top_k as f64) * (1.0 - spent)).ceil() as usize;
-        (d.entry_score + d.entry_score_rise * spent, k.max(1))
-    }
-
     /// Evaluate one scan cycle. Returns the triggers that fired, in priority
     /// order; they are also queued for their lane.
     pub(crate) fn observe(&mut self, o: &Observation<'_>) -> Vec<Trigger> {
@@ -424,19 +377,13 @@ impl TriggerEngine {
             self.open_seen_ms.get_or_insert(o.now);
             self.position_risk(o, &mut fired);
             self.fills(o, &mut fired);
-            if o.phase == Phase::Open && o.strategy_active {
-                self.streak.clear();
-            } else if o.phase == Phase::Open && self.last_entry_scan != Some(o.ranked_at) {
-                self.last_entry_scan = Some(o.ranked_at);
-                self.entry_candidates(o, &mut fired);
-            }
             self.schedule(o, &mut fired);
             self.regime_change(o, &mut fired);
             self.strategy_health(o, &mut fired);
             self.quiet(o, &mut fired);
         } else {
+            self.option_fills_seen = Some(o.option_fills);
             self.fills_seen = Some(o.fills);
-            self.non_strategy_fills_seen = Some(o.fills.saturating_sub(o.strategy_fills));
             self.pre_open(o, &mut fired);
         }
         self.strategy_search(o, &mut fired);
@@ -516,26 +463,20 @@ impl TriggerEngine {
 
     /// A decision turn started on these facts: adverse moves and the hourly
     /// comparison restart from here.
-    pub(crate) fn decision_started(&mut self, now: i64, held: &[Held], ranking: &[Ranked]) {
-        self.last_decision_ms = Some(now);
-        self.quiet_at = None;
+    pub(crate) fn decision_started(&mut self, held: &[Held]) {
         self.reference = held
             .iter()
             .map(|h| (h.instrument_key.clone(), h.mark))
             .collect();
         self.risk.retain(|(_, reason)| *reason != "adverse_move");
         self.fo.rebase();
-        self.top_k_seen = ranking
-            .iter()
-            .take(self.settings.decision.top_k)
-            .map(|r| r.instrument_key.clone())
-            .collect();
     }
 
     fn position_risk(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
         let d = &self.settings.decision;
         let mut now_true = BTreeSet::new();
-        for h in o.held {
+        // Cash positions belong to the running strategy and its protection.
+        for h in o.held.iter().filter(|h| is_option(&h.instrument_key)) {
             if !(h.mark.is_finite() && h.mark > 0.0 && h.entry > 0.0) {
                 continue;
             }
@@ -589,58 +530,21 @@ impl TriggerEngine {
     }
 
     fn fills(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        let seen = *self.fills_seen.get_or_insert(o.fills);
-        let non_strategy = o.fills.saturating_sub(o.strategy_fills);
-        let seen_non_strategy = *self.non_strategy_fills_seen.get_or_insert(non_strategy);
-        let delta = if o.strategy_active {
-            non_strategy.saturating_sub(seen_non_strategy)
-        } else {
-            o.fills.saturating_sub(seen)
-        };
+        if self.fills_seen.is_some_and(|seen| seen != o.fills) {
+            self.last_fill_ms = Some(o.now);
+        }
+        self.fills_seen = Some(o.fills);
+        let seen = *self.option_fills_seen.get_or_insert(o.option_fills);
+        let delta = o.option_fills.saturating_sub(seen);
         if delta > 0 {
             let mut trigger = Trigger::new(TriggerKind::Fill, "fill_batch", o.now);
             trigger.score = Some(delta as f64);
             fired.push(trigger);
         }
-        self.fills_seen = Some(o.fills);
-        self.non_strategy_fills_seen = Some(non_strategy);
-    }
-
-    fn entry_candidates(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        let (bar, k) = self.entry_bar(o.decision_spent);
-        let d = &self.settings.decision;
-        let held: BTreeSet<&str> = o.held.iter().map(|h| h.instrument_key.as_str()).collect();
-        let mut streak = BTreeMap::new();
-        for row in o.ranking.iter().take(k) {
-            if held.contains(row.instrument_key.as_str()) || row.score < bar {
-                continue;
-            }
-            let mut entry = self
-                .streak
-                .get(&row.instrument_key)
-                .copied()
-                .unwrap_or_default();
-            entry.scans = entry.scans.saturating_add(1);
-            let cooled = self
-                .cooldown_until
-                .get(&row.instrument_key)
-                .is_none_or(|until| o.now >= *until);
-            if entry.scans >= d.persist_cycles && !entry.fired && cooled {
-                entry.fired = true;
-                self.cooldown_until
-                    .insert(row.instrument_key.clone(), o.now + d.cooldown_ms);
-                fired.push(
-                    Trigger::new(TriggerKind::EntryCandidate, "entered_top_k", o.now)
-                        .on(&row.instrument_key, o.ranking),
-                );
-            }
-            streak.insert(row.instrument_key.clone(), entry);
-        }
-        self.streak = streak;
+        self.option_fills_seen = Some(o.option_fills);
     }
 
     fn schedule(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        let d = &self.settings.decision;
         // A controller restarted late in the session does not replay the open.
         if !self.schedule.contains("open") {
             self.schedule.insert("open");
@@ -651,25 +555,6 @@ impl TriggerEngine {
         if o.phase == Phase::PreClose && self.schedule.insert("pre_close") {
             fired.push(Trigger::new(TriggerKind::Schedule, "pre_close", o.now));
         }
-        let hour = o.minute / 60;
-        if o.phase == Phase::Open
-            && !o.strategy_active
-            && self.hour.is_some_and(|last| last != hour)
-        {
-            let changed = o
-                .ranking
-                .iter()
-                .take(d.top_k)
-                .filter(|r| !self.top_k_seen.contains(&r.instrument_key))
-                .count();
-            if changed >= d.material_change {
-                let mut trigger =
-                    Trigger::new(TriggerKind::Schedule, "hourly_top_k_changed", o.now);
-                trigger.score = Some(changed as f64);
-                fired.push(trigger);
-            }
-        }
-        self.hour = Some(hour);
     }
 
     fn regime_change(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
@@ -739,16 +624,16 @@ impl TriggerEngine {
     }
 
     fn quiet(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        // Quiet since the open, the last decision turn or the last quiet
+        // No trade activity since the open, the last fill or the last quiet
         // trigger, whichever came last.
-        let since = [self.open_seen_ms, self.last_decision_ms, self.quiet_at]
+        let since = [self.open_seen_ms, self.last_fill_ms, self.quiet_at]
             .into_iter()
             .flatten()
             .max()
             .unwrap_or(o.now);
         if o.research_budget_left && o.now - since >= self.settings.research.quiet_ms {
             self.quiet_at = Some(o.now);
-            fired.push(Trigger::new(TriggerKind::Quiet, "no_decision_turn", o.now));
+            fired.push(Trigger::new(TriggerKind::Quiet, "no_trade_activity", o.now));
         }
     }
 

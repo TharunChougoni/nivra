@@ -560,9 +560,6 @@ fn commit_quotes_screened(
                     .as_deref()
                     != Some(expected)
             });
-            let strategy_owns_cash = current_cfg
-                .as_ref()
-                .is_some_and(|cfg| strategy_run::supervision_state(c, cfg).strategy_active());
             let binding_refusal = if stale_portfolio {
                 Some("portfolio_changed")
             } else if policy_changed {
@@ -638,15 +635,6 @@ fn commit_quotes_screened(
                     continue;
                 }
                 let buy = matches!(action.side, planner::PlanSide::Buy);
-                let is_fo = nivra_core::market::Segment::from_key(&instrument.key)
-                    == Some(nivra_core::market::Segment::NseFo);
-                if buy && !is_fo && strategy_owns_cash {
-                    tx.execute(
-                        "INSERT INTO planner_action VALUES(?,?,'strategy_owns_cash_entries')",
-                        rusqlite::params![decision, verdict.index as i64],
-                    )?;
-                    continue;
-                }
                 let max_price = action.max_price.ok_or("planner_action_max_price_missing")?;
                 let outcome = next.execute_plan(
                     now,

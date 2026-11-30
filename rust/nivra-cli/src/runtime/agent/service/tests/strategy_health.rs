@@ -48,7 +48,6 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
         portfolio: &portfolio,
         instruments: &[],
         ranking: &[],
-        ranked_at: 0,
         decision_ready: true,
         prepared: true,
         scanner: &scanner,
@@ -61,7 +60,7 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
     };
     service.tick(&cycle, &mut db).unwrap();
     let work = inbox.try_recv().unwrap().work;
-    assert_eq!(work.lane, Lane::Decision);
+    assert_eq!(work.lane, Lane::Research);
     let render =
         |work: &Work| serde_json::from_str::<Value>(&work.brief.render().unwrap()).unwrap();
     let brief = render(&work);

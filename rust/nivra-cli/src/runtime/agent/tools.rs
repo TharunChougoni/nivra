@@ -57,7 +57,7 @@ pub(crate) const TOOLS: &[BridgeTool] = &[
     BridgeTool {
         name: "strategy_select",
         rust: None,
-        lanes: &[D],
+        lanes: &[R],
     },
     BridgeTool {
         name: "verdict",
@@ -499,22 +499,15 @@ impl LaneHost<'_> {
 
     fn plan(&mut self, args: &Value) -> std::result::Result<Value, String> {
         let (portfolio, instruments) = self.plan_inputs.ok_or("agent_plan_unavailable")?;
-        let strategy_owns_cash =
-            crate::runtime::wide::strategy_run::supervision_state(self.bridge.c, self.bridge.cfg)
-                .strategy_active();
         match planner::validate_for_decision(
             &args.to_string(),
             portfolio,
             instruments,
             (self.clock)(),
-            strategy_owns_cash,
         ) {
             Ok(verdicts) => {
-                if verdicts
-                    .iter()
-                    .any(|v| v.reason == "action_strategy_owns_cash_entries")
-                {
-                    let error = "agent_paper_strategy_owns_cash_entries".to_owned();
+                if planner::buys_cash(&verdicts) {
+                    let error = "agent_paper_decision_options_only".to_owned();
                     self.plan = Some(PlanAttempt::Refused {
                         plan: args.clone(),
                         error: error.clone(),
