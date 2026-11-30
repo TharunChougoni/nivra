@@ -1,0 +1,6 @@
+{
+  "sha256": "2e7ea074dd2c6822bcef6c3fd55955702e543f15fcf706971f368898a3373f54",
+  "source_commit": "82309bff09371cfd948676f75b3123fca5cc4f9b",
+  "tag": "v0.21.2",
+  "target": "x86_64-unknown-linux-musl"
+}
