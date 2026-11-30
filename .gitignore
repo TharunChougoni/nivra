@@ -41,3 +41,6 @@ token*.txt
 .DS_Store
 .cache/
 .tools/
+
+# Local agent skills and configuration
+/.agents/
