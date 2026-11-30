@@ -69,7 +69,7 @@ pub(super) fn reserve(
         .agent
         .as_ref()
         .ok_or("agent_settings_missing")?
-        .lane(Lane::Decision)?;
+        .lane(Lane::Fno)?;
     let deadline = now
         .checked_add(i64::try_from(lane.turn_timeout_ms)?)
         .ok_or("agent_paper_deadline_invalid")?;
@@ -220,7 +220,7 @@ mod tests {
         let mut c = crate::runtime::tests::config(dir.path());
         let mut settings = super::super::tests::settings(10, 10.0);
         settings.mode = super::super::AgentMode::Paper;
-        settings.lanes.get_mut(&Lane::Decision).unwrap().fallback = Some(super::super::ModelSpec {
+        settings.lanes.get_mut(&Lane::Fno).unwrap().fallback = Some(super::super::ModelSpec {
             provider: "mistral".into(),
             id: "deepseek-v4-1-flash-1017".into(),
             thinking: Some("high".into()),
@@ -261,7 +261,7 @@ mod tests {
             "stance":"long",
             "notes":""
         });
-        let lane = cfg.agent.as_ref().unwrap().lane(Lane::Decision).unwrap();
+        let lane = cfg.agent.as_ref().unwrap().lane(Lane::Fno).unwrap();
         let (primary, fallback) = (&lane.model, lane.fallback.as_ref().unwrap());
         initialize(&mut db, &c, &cfg, &p, at).unwrap();
         assert!(redecision::has_pi_authority(&db, &c).unwrap());

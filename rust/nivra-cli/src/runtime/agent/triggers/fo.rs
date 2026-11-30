@@ -1,6 +1,6 @@
 //! F&O triggers: the Nifty option chain, not the cash scanner, starts gate turns.
 //! A trigger fires when spot, a near-money premium or its open interest moves
-//! past a threshold since the last trigger or decision turn, and only while a
+//! past a threshold since the last trigger or fno turn, and only while a
 //! contract near the money is liquid and affordable enough to act on.
 use super::{Phase, Trigger, TriggerEngine, TriggerKind, bps};
 use crate::runtime::options::chain::{Chain, ChainRow};
@@ -28,7 +28,7 @@ pub(crate) struct FoTriggers {
     pub cooldown_ms: i64,
     /// Exchange-local minute after which expiry day raises no trigger.
     pub expiry_day_last_minute: u32,
-    /// Thresholds scale by `1 + threshold_rise × spent` as the decision lane
+    /// Thresholds scale by `1 + threshold_rise × spent` as the fno lane
     /// spends its daily budget.
     pub threshold_rise: f64,
 }
@@ -50,7 +50,7 @@ impl Default for FoTriggers {
     }
 }
 
-/// The thresholds in force once the decision lane spent part of its budget.
+/// The thresholds in force once the fno lane spent part of its budget.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct FoBar {
     pub spot_move_bps: f64,
@@ -90,7 +90,7 @@ impl FoTriggers {
         }
     }
 
-    /// A contract the decision lane could enter now: a tight spread, depth
+    /// A contract the fno lane could enter now: a tight spread, depth
     /// for the minimum lots, at least one affordable lot and room after costs.
     pub(crate) fn tradable(&self, row: &ChainRow) -> bool {
         row.spread_ticks <= self.max_spread_ticks
@@ -101,7 +101,7 @@ impl FoTriggers {
 }
 
 /// References each move is measured from. A trigger moves its reference to
-/// the value it fired on; a decision turn moves every reference.
+/// the value it fired on; an fno turn moves every reference.
 #[derive(Default)]
 pub(super) struct FoState {
     spot: Option<f64>,
@@ -143,14 +143,14 @@ pub(crate) struct FoObservation<'a> {
     pub now: i64,
     pub minute: u32,
     pub phase: Phase,
-    /// Share of the decision lane's daily calls or cost already spent, 0..=1.
-    pub decision_spent: f64,
+    /// Share of the fno lane's daily calls or cost already spent, 0..=1.
+    pub fno_spent: f64,
     pub chain: &'a Chain,
 }
 
 impl TriggerEngine {
     /// Evaluate one cycle's chain. Returns the F&O triggers that fired; they
-    /// are also queued for the decision lane, which the gate screens first.
+    /// are also queued for the fno lane, which the gate screens first.
     pub(crate) fn observe_fo(&mut self, o: &FoObservation<'_>) -> Vec<Trigger> {
         let s = &self.settings.fo;
         let state = &mut self.fo;
@@ -166,7 +166,7 @@ impl TriggerEngine {
         }
         let live =
             o.phase == Phase::Open && !(chain.expiry_day && o.minute >= s.expiry_day_last_minute);
-        let bar = s.bar(o.decision_spent);
+        let bar = s.bar(o.fno_spent);
         let mut fired = Vec::new();
         let reference = *state.spot.get_or_insert(chain.spot_value);
         let spot_move = bps(reference, chain.spot_value);

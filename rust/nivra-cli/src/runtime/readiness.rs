@@ -105,7 +105,7 @@ fn pi_report(c: &Config, settings: &AgentSettings, session: NaiveDate) -> Value 
             (None, _, Some(turn)) => turn_status(turn),
             (None, _, None) => ("unknown", "agent_provider_not_checked".to_owned()),
         };
-        if *lane == Lane::Decision {
+        if *lane == Lane::Fno {
             decision = (status, reason.clone());
         }
         roles.push(json!({
@@ -309,7 +309,7 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
         planner,
         json!({"enabled":true,"agent":{
             "mode":"paper","node":node,"entry":entry,"agent_dir":agent_dir,
-            "lanes":{"decision":lane,"gate":lane}
+            "lanes":{"fno":lane,"gate":lane}
         }})
         .to_string(),
     )
@@ -321,16 +321,16 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
     };
     let now = at("10:00:00");
     let turn = |id: &str, status: &str, error: Value, fallback: Value| {
-        json!({"turn_id":id,"lane":"decision","at_ms":at("09:30:00"),"status":status,
+        json!({"turn_id":id,"lane":"fno","at_ms":at("09:30:00"),"status":status,
             "error":error,"fallback":fallback,"model":"primary","usage":{}})
     };
     let fell_back = json!({"from":{"provider":"fixture","id":"primary"},
         "to":{"provider":"fixture","id":"spare"},"reason":"quota","error":"provider said no"});
-    let yesterday = json!({"turn_id":"decision-old","lane":"decision",
+    let yesterday = json!({"turn_id":"decision-old","lane":"fno",
         "at_ms":at("09:00:00") - 86_400_000,"status":"ok"});
     let ok = turn("decision-ok", "ok", Value::Null, Value::Null);
     let spent = |calls: u64| {
-        json!({"date":c.session,"lanes":{"decision":{
+        json!({"date":c.session,"lanes":{"fno":{
             "input":0,"output":0,"cache_read":0,"cache_write":0,"cost_usd":0,"calls":calls
         }}})
     };
@@ -427,7 +427,7 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
         // Readiness only reads: it never creates the usage ledger.
         assert_eq!(usage.exists(), ledger_written, "{case}");
         let decision = &report["roles"][0];
-        assert_eq!(decision["role"], "decision", "{case}");
+        assert_eq!(decision["role"], "fno", "{case}");
         assert_eq!(
             (decision["status"].as_str(), decision["reason"].as_str()),
             (Some(status), Some(reason)),

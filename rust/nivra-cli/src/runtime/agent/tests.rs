@@ -286,7 +286,7 @@ fn fixture_brief(context: &TurnContext, now_ms: i64) -> Brief {
             execution: "shadow_never_executed",
             regime: None,
         },
-        brief::budget(Lane::Decision, &Default::default(), 100, 10.0),
+        brief::budget(Lane::Fno, &Default::default(), 100, 10.0),
         Value::Null,
         &[],
     )
@@ -421,7 +421,7 @@ fn every_lane_tool_round_trips_through_the_bridge() {
             }
             // A tool from outside the lane is refused before any executor.
             let foreign = match turn["lane"].as_str().unwrap() {
-                "decision" => "write",
+                "fno" => "write",
                 "review" => "run",
                 _ => "plan",
             };
@@ -449,7 +449,7 @@ fn every_lane_tool_round_trips_through_the_bridge() {
                 mismatches.push(format!("{lane:?} {name}: {observed:?}"));
             }
         }
-        assert_eq!(turn.plan.is_some(), lane == Lane::Decision);
+        assert_eq!(turn.plan.is_some(), lane == Lane::Fno);
         assert_eq!(turn.verdict.is_some(), lane == Lane::Gate);
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
@@ -646,9 +646,9 @@ fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
         let queued = peer.call(&decision, "research", args("research"));
         let refused = peer.call(&decision, "plan", json!({"actions":[],"stance":"x"}));
         let unlisted = peer.call(&decision, "plan", json!({"actions":[{"instrument_key":"NSE_EQ|Z","side":"buy","units":null,"max_price":"10","rationale":"x","exit_intent":{"target":null,"stop":null,"time":null}}],"stance":"x","notes":"y"}));
-        // Cash entries belong to strategies; the decision lane holds instead.
+        // Cash entries belong to strategies; the fno lane holds instead.
         let cash = peer.call(&decision, "plan", json!({"actions":[{"instrument_key":"NSE_EQ|A","side":"buy","units":9,"max_price":"100.10","rationale":"momentum","exit_intent":{"target":null,"stop":"95","time":null}}],"stance":"selective","notes":"asked research"}));
-        assert_eq!(cash["error"], "agent_paper_decision_options_only");
+        assert_eq!(cash["error"], "agent_fno_options_only");
         let plan = peer.call(
             &decision,
             "plan",
@@ -692,13 +692,13 @@ fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
         serde_json::to_value(&costs).unwrap()
     );
     let first = runner
-        .decision(json!({"kind":"schedule"}), brief.clone(), &mut context)
+        .fno(json!({"kind":"schedule"}), brief.clone(), &mut context)
         .unwrap();
     let research = runner
         .research_requests(&json!({"kind":"request"}), &brief, &mut context)
         .unwrap();
     let next = runner
-        .decision(json!({"kind":"fill"}), brief.clone(), &mut context)
+        .fno(json!({"kind":"fill"}), brief.clone(), &mut context)
         .unwrap();
     let (queued, refused, unlisted, plan, updates) = peer.join().unwrap();
 
@@ -744,7 +744,7 @@ fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
     let spent: Value =
         serde_json::from_slice(&std::fs::read(c.directory.join("model/agent/usage.json")).unwrap())
             .unwrap();
-    assert_eq!(spent["lanes"]["decision"]["calls"], 5);
+    assert_eq!(spent["lanes"]["fno"]["calls"], 5);
     assert_eq!(spent["lanes"]["research"]["calls"], 2);
 }
 
@@ -902,11 +902,11 @@ fn budgets_preemption_and_agent_exit_stop_turns() {
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let spent = runner
-        .turn(Lane::Decision, json!({}), json!({}), &mut context)
+        .turn(Lane::Fno, json!({}), json!({}), &mut context)
         .unwrap();
     assert_eq!(spent.outcome.status, TurnStatus::Aborted);
     let refused = runner
-        .turn(Lane::Decision, json!({}), json!({}), &mut context)
+        .turn(Lane::Fno, json!({}), json!({}), &mut context)
         .err()
         .unwrap();
     assert_eq!(refused.to_string(), "agent_budget_exhausted");
@@ -1074,7 +1074,7 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
         id: "deepseek-v4-1-flash-1017".into(),
         thinking: Some("high".into()),
     };
-    let decision = settings.lanes.get_mut(&Lane::Decision).unwrap();
+    let decision = settings.lanes.get_mut(&Lane::Fno).unwrap();
     decision.fallback = Some(decision.model.clone());
     assert!(
         settings.validate().is_err(),
@@ -1082,12 +1082,12 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
     );
     let mut unknown_level = fallback.clone();
     unknown_level.thinking = Some("max".into());
-    settings.lanes.get_mut(&Lane::Decision).unwrap().fallback = Some(unknown_level);
+    settings.lanes.get_mut(&Lane::Fno).unwrap().fallback = Some(unknown_level);
     assert!(
         settings.validate().is_err(),
         "pi's agent accepts no other level"
     );
-    settings.lanes.get_mut(&Lane::Decision).unwrap().fallback = Some(fallback.clone());
+    settings.lanes.get_mut(&Lane::Fno).unwrap().fallback = Some(fallback.clone());
     settings.validate().unwrap();
     let switch = json!({"kind":"fallback","from":{"provider":"openai-codex","id":"gpt-6.1-sol"},
         "to":{"provider":"mistral","id":"deepseek-v4-1-flash-1017"},"reason":"quota","error":"usage limit"});
@@ -1115,13 +1115,13 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let switched = runner
-        .turn(Lane::Decision, json!({}), json!({}), &mut context)
+        .turn(Lane::Fno, json!({}), json!({}), &mut context)
         .unwrap();
     let after_tool = runner
-        .turn(Lane::Decision, json!({}), json!({}), &mut context)
+        .turn(Lane::Fno, json!({}), json!({}), &mut context)
         .unwrap();
     let unannounced = runner
-        .turn(Lane::Decision, json!({}), json!({}), &mut context)
+        .turn(Lane::Fno, json!({}), json!({}), &mut context)
         .unwrap();
     let (request, refused) = peer.join().unwrap();
     assert_eq!(request["fallback"], json!(fallback));
@@ -1134,7 +1134,7 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
     let spent: Value =
         serde_json::from_slice(&std::fs::read(c.directory.join("model/agent/usage.json")).unwrap())
             .unwrap();
-    assert_eq!(spent["lanes"]["decision"]["cost_usd"], 0.3);
+    assert_eq!(spent["lanes"]["fno"]["cost_usd"], 0.3);
     assert_eq!(refused["type"], "abort");
     assert_eq!(refused["reason"], "agent_fallback_refused");
     assert_eq!(after_tool.outcome.status, TurnStatus::Aborted);
@@ -1179,7 +1179,7 @@ fn next_decision_receives_only_the_sealed_predecessor_review() {
         .unwrap();
     peer.join().unwrap();
 
-    assert!(lanes::memory(&successor, Lane::Decision).is_none());
+    assert!(lanes::memory(&successor, Lane::Fno).is_none());
     let mut report = json!({"session":prior.session,"account":prior.account,"broker":"upstox",
         "paper_only":true,"live_enabled":false,"portfolio":{"closed":true}});
     let path = original.join("report.json");
@@ -1189,27 +1189,27 @@ fn next_decision_receives_only_the_sealed_predecessor_review() {
     let expected = json!({"session":prior.session,"turn_id":turn_id,"text":memory_text});
     let (client, peer) = connect(move |peer| {
         let (id, request) = peer.turn();
-        assert_eq!(request["lane"], "decision");
+        assert_eq!(request["lane"], "fno");
         assert_eq!(read_brief(&request)["memory"], expected);
         peer.finish(&id, "ok", "Using the prior review", 1, 0.01);
     });
     let mut agent = fixture_agent(client);
     let mut first_brief = brief;
     first_brief.session.date = successor.session.to_string();
-    first_brief.memory = lanes::memory(&successor, Lane::Decision);
+    first_brief.memory = lanes::memory(&successor, Lane::Fno);
     LaneRunner::new(&mut agent, &settings, &successor, &cfg, &clock)
-        .decision(json!({"kind":"schedule"}), first_brief, &mut context)
+        .fno(json!({"kind":"schedule"}), first_brief, &mut context)
         .unwrap();
     peer.join().unwrap();
 
     report["account"] = json!("different-paper-book");
     std::fs::write(&path, report.to_string()).unwrap();
-    assert!(lanes::memory(&successor, Lane::Decision).is_none());
+    assert!(lanes::memory(&successor, Lane::Fno).is_none());
 
     report["account"] = json!(prior.account);
     std::fs::write(&path, report.to_string()).unwrap();
     successor.previous_session = "2026-10-15".parse().unwrap();
-    assert!(lanes::memory(&successor, Lane::Decision).is_none());
+    assert!(lanes::memory(&successor, Lane::Fno).is_none());
 }
 
 #[test]
@@ -1228,7 +1228,7 @@ fn pi_paper_config_refuses_retired_model_keys() {
 }
 
 #[test]
-fn decision_lane_trades_options_only_and_cannot_choose_the_strategy() {
+fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
     use crate::runtime::strategy_library::{Author, Library, acceptance};
     use nivra_cli::canonical_json::bytes as artifact_bytes;
     use nivra_core::execution::{ExitIntent, Instrument, Position};
@@ -1372,7 +1372,7 @@ fn decision_lane_trades_options_only_and_cannot_choose_the_strategy() {
     assert_eq!(facts.active_live_outcomes.get("filled"), Some(&1));
     assert_eq!(facts.active_live_outcomes.get("price_above_max"), Some(&1));
 
-    // Research owns the strategy choice; the decision lane cannot call it.
+    // Equity owns the strategy choice; neither fno nor research can call it.
     let names = |lane| {
         tools::lane_definitions(&cfg, lane, false)
             .unwrap()
@@ -1380,8 +1380,14 @@ fn decision_lane_trades_options_only_and_cannot_choose_the_strategy() {
             .map(|d| d["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert!(names(Lane::Research).contains(&"strategy_select".to_owned()));
-    assert!(!names(Lane::Decision).contains(&"strategy_select".to_owned()));
+    assert!(names(Lane::Equity).contains(&"strategy_select".to_owned()));
+    assert!(!names(Lane::Equity).contains(&"plan".to_owned()));
+    for lane in [Lane::Fno, Lane::Research, Lane::Review, Lane::Gate] {
+        assert!(
+            !names(lane).contains(&"strategy_select".to_owned()),
+            "{lane:?}"
+        );
+    }
 
     let s1_turn = s1.clone();
     let (client, peer) = connect(move |peer| {
@@ -1391,7 +1397,7 @@ fn decision_lane_trades_options_only_and_cannot_choose_the_strategy() {
             "strategy_select",
             json!({"strategy_id": s1_turn, "reason": "up_trend fits s1"}),
         );
-        // The decision lane trades Nifty options only: a cash buy is refused.
+        // The fno lane trades Nifty options only: a cash buy is refused.
         let cash_buy = peer.call(
             &id,
             "plan",
@@ -1415,7 +1421,7 @@ fn decision_lane_trades_options_only_and_cannot_choose_the_strategy() {
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let turn = runner
-        .decision(
+        .fno(
             json!({"kind":"fo_signal","reason":"premium_move"}),
             brief,
             &mut context,
@@ -1426,7 +1432,7 @@ fn decision_lane_trades_options_only_and_cannot_choose_the_strategy() {
     assert_eq!(selected["ok"], false);
     assert_eq!(selected["error"], "agent_tool_not_in_lane");
     assert_eq!(cash_buy["ok"], false);
-    assert_eq!(cash_buy["error"], "agent_paper_decision_options_only");
+    assert_eq!(cash_buy["error"], "agent_fno_options_only");
     assert_eq!(allowed["ok"], true, "{allowed}");
     assert_eq!(turn.outcome.status, TurnStatus::Ok);
     assert!(matches!(
@@ -1437,4 +1443,66 @@ fn decision_lane_trades_options_only_and_cannot_choose_the_strategy() {
         library.resolve().unwrap().active.as_deref(),
         Some(s2.as_str())
     );
+}
+
+#[test]
+fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, mut cfg) = all_tools(dir.path());
+    cfg.strategy_execution = Some(planner::StrategyExecution {
+        enabled: true,
+        fallback: vec!["vwap_trend".into()],
+        ..Default::default()
+    });
+    std::fs::write(
+        c.planner_config.as_ref().unwrap(),
+        serde_json::to_vec(&cfg).unwrap(),
+    )
+    .unwrap();
+    let mut context = context("100000");
+    let brief = fixture_brief(&context, 1_760_600_000_000);
+    let (client, peer) = connect(move |peer| {
+        let (id, turn) = peer.turn();
+        let stand_down = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id": null, "reason": "flat session"}),
+        );
+        let none = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id": "none", "reason": "flat session"}),
+        );
+        // Equity names a strategy; it never submits a trade plan.
+        let plan = peer.call(
+            &id,
+            "plan",
+            json!({"actions":[],"stance":"flat","notes":"none"}),
+        );
+        peer.finish(&id, "ok", "kept", 1, 0.0);
+        (turn, stand_down, none, plan)
+    });
+    let settings = settings(100, 10.0);
+    let clock = || 1_760_600_000_000_i64;
+    let mut agent = fixture_agent(client);
+    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
+    let turn = runner
+        .turn(
+            Lane::Equity,
+            json!({"kind":"quiet","reason":"no_trade_activity"}),
+            json!(brief.render().unwrap()),
+            &mut context,
+        )
+        .unwrap();
+    let (request, stand_down, none, plan) = peer.join().unwrap();
+
+    assert_eq!(request["lane"], "equity");
+    assert_eq!(
+        stand_down["error"],
+        "agent_strategy_select_fallback_required"
+    );
+    assert_eq!(none["error"], "agent_strategy_select_fallback_required");
+    assert_eq!(plan["error"], "agent_tool_not_in_lane");
+    assert_eq!(turn.outcome.status, TurnStatus::Ok);
+    assert!(turn.plan.is_none());
 }

@@ -145,7 +145,7 @@ pub(crate) fn validate_for_decision(
         &|_| None,
     )
 }
-/// The decision lane trades Nifty options; strategies own cash entries. True
+/// The fno lane trades Nifty options; strategies own cash entries. True
 /// when the plan would buy a cash name. Sells and exit revisions stay allowed.
 pub(crate) fn buys_cash(verdicts: &[Verdict]) -> bool {
     verdicts.iter().filter_map(|v| v.action.as_ref()).any(|a| {

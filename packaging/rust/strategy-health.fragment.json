@@ -1,7 +1,7 @@
 {
   "agent": {
     "triggers": {
-      "decision": {
+      "equity": {
         "strategy_health": {
           "idle_minutes": 15,
           "loss_bps": 100,

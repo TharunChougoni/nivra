@@ -108,7 +108,7 @@ pub(crate) fn build_mismatch(report: &Value) -> Option<&'static str> {
 }
 
 /// A control record. `rollback` disables `from` and pins `to`; `lane_select`
-/// is the decision lane's strategy choice (`strategy_id: None` stands down)
+/// is the equity lane's strategy choice (`strategy_id: None` stands down)
 /// and is always overridden by an owner pin, rollback or disable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -577,7 +577,7 @@ impl Library {
         self.resolve()
     }
 
-    /// Record the decision lane's strategy choice (`None` to run no strategy).
+    /// Record the equity lane's strategy choice (`None` to run no strategy).
     /// An accepted id, or `fallback:<name>` for a configured fallback.
     /// Disabled or unknown ids are refused; owner pins and disables still win,
     /// and any runnable accepted version wins over a fallback.

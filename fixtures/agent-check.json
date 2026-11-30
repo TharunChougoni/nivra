@@ -54,7 +54,7 @@
       "entry": "/opt/nivra/agent/dist/src/main.js",
       "agent_dir": "/var/lib/nivra/pi",
       "lanes": {
-        "decision": {
+        "fno": {
           "model": {
             "provider": "openai-codex",
             "id": "gpt-6.1-sol",
@@ -189,7 +189,7 @@
   "script": {
     "turns": [
       {
-        "lane": "decision",
+        "lane": "fno",
         "steps": [
           {
             "tool_calls": [
@@ -245,19 +245,6 @@
                 "args": {
                   "actions": [
                     {
-                      "instrument_key": "NSE_EQ|INE002A01018",
-                      "side": "buy",
-                      "units": null,
-                      "conviction": null,
-                      "max_price": "2481.00",
-                      "rationale": "Opening strength with liquidity; small paper size while research checks persistence.",
-                      "exit_intent": {
-                        "target": "2550.00",
-                        "stop": "2440.00",
-                        "time": null
-                      }
-                    },
-                    {
                       "instrument_key": "NSE_FO|26000CE",
                       "side": "buy",
                       "units": null,
@@ -309,7 +296,7 @@
         ]
       },
       {
-        "lane": "decision",
+        "lane": "fno",
         "steps": [
           {
             "tool_calls": [

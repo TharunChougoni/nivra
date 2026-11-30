@@ -17,7 +17,8 @@ use std::process::ExitCode;
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum LaneArg {
-    Decision,
+    Fno,
+    Equity,
     Research,
     Review,
     Gate,
@@ -40,7 +41,8 @@ pub(crate) struct Args {
 
 fn turn(args: &Args) -> Result<(bool, Value)> {
     let lane = match args.lane {
-        LaneArg::Decision => Lane::Decision,
+        LaneArg::Fno => Lane::Fno,
+        LaneArg::Equity => Lane::Equity,
         LaneArg::Research => Lane::Research,
         LaneArg::Review => Lane::Review,
         LaneArg::Gate => Lane::Gate,
@@ -98,7 +100,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
             phase: Phase::at(
                 minute(now),
                 c.execution.session_start_minute,
-                settings.triggers().decision.pre_close_minute,
+                settings.triggers().equity.pre_close_minute,
                 c.execution.session_end_minute,
                 false,
             ),
@@ -120,7 +122,8 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         lane_settings.daily_cost_usd,
     );
     let task = match lane {
-        Lane::Decision => Value::Null,
+        Lane::Fno => Value::Null,
+        Lane::Equity => json!({"kind":"schedule","reason":"agent_turn"}),
         Lane::Research => match question {
             Some(question) => json!({"kind":"manual","question":question}),
             None => json!({"kind":"manual"}),
@@ -129,7 +132,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         Lane::Gate => json!({"kind":"gate"}),
     };
     let mut brief = Brief::build(&facts, budget, task, &triggers);
-    if lane == Lane::Decision {
+    if lane == Lane::Equity {
         brief.strategies = brief::strategy_facts(&db, &c, &cfg);
         brief.execution_refusals = wide::recent_refusals(&db, brief::MAX_REFUSALS)?;
     }
@@ -137,7 +140,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         let tools: Vec<Value> = lane_definitions(
             &cfg,
             lane,
-            lane == Lane::Decision && settings.lanes.contains_key(&Lane::Research),
+            lane == Lane::Fno && settings.lanes.contains_key(&Lane::Research),
         )?
         .into_iter()
         .map(|tool| tool["name"].clone())
@@ -148,7 +151,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
             "brief":serde_json::from_str::<Value>(&brief.render()?)?}),
         ));
     }
-    if matches!(lane, Lane::Decision | Lane::Gate)
+    if matches!(lane, Lane::Fno | Lane::Gate)
         && (crate::runtime::local(now).date_naive() != c.session
             || !brief.session.phase.trading()
             || portfolio.halted
@@ -182,11 +185,11 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let trigger = json!({"kind":"schedule","reason":"agent_turn","triggers":triggers});
     let turns = match lane {
-        Lane::Decision => vec![runner.decision(trigger, brief, &mut context)?],
+        Lane::Fno => vec![runner.fno(trigger, brief, &mut context)?],
         Lane::Research if question.is_none() && !runner.requests.queued(now, 1)?.is_empty() => {
             runner.research_requests(&trigger, &brief, &mut context)?
         }
-        Lane::Research | Lane::Gate => {
+        Lane::Research | Lane::Equity | Lane::Gate => {
             vec![runner.turn(lane, trigger, json!(brief.render()?), &mut context)?]
         }
         Lane::Review => {

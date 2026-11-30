@@ -401,7 +401,7 @@ mod tests {
         fs::write(modules.join("package.json"), "{}").unwrap();
         let prompts = package.join("prompts");
         fs::create_dir(&prompts).unwrap();
-        fs::write(prompts.join("decision.md"), "plan").unwrap();
+        fs::write(prompts.join("fno.md"), "plan").unwrap();
         fs::write(prompts.join("review.md"), "review").unwrap();
         // `sh` stands in for node; the entry records its query and replies.
         let entry = package.join("main.js");
@@ -420,7 +420,7 @@ mod tests {
             fs::write(
                 &planner,
                 serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":node,"entry":entry,
-                    "agent_dir":agent_dir,"lanes":{"decision":lane,"review":lane}}})
+                    "agent_dir":agent_dir,"lanes":{"fno":lane,"review":lane}}})
                 .to_string(),
             )
             .unwrap();

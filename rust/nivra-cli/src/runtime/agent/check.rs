@@ -1,5 +1,5 @@
-//! `nivra agent-check`: one offline decision turn, its research request and
-//! the next decision turn, end to end through the real agent process against
+//! `nivra agent-check`: one offline fno turn, its research request and
+//! the next fno turn, end to end through the real agent process against
 //! pi's scripted fake provider. No model network, no book, no trading.
 use super::brief::{self, Brief, Facts, SessionFacts};
 use super::lanes::{LaneRunner, TurnContext};
@@ -39,7 +39,7 @@ struct Fixture {
     snapshot: Option<Value>,
     #[serde(default)]
     intraday: Option<Value>,
-    /// A bounded Nifty option catalog, so the decision lane can plan options.
+    /// A bounded Nifty option catalog, so the fno lane can plan options.
     #[serde(default)]
     options: Option<OptionsFixture>,
 }
@@ -207,19 +207,15 @@ fn check(args: &Args) -> Result<(bool, Value)> {
     let open = [Trigger::new(TriggerKind::Schedule, "agent_check", millis())];
     let trigger = json!({"kind":"schedule","reason":"agent-check","triggers":open});
     let brief = |lane| fixture_brief(&c, &portfolio, lane, fixture.facts.clone(), &open);
-    let first = runner.decision(trigger.clone(), brief(Lane::Decision), &mut context)?;
-    let request = [Trigger::new(
-        TriggerKind::Request,
-        "decision_request",
-        millis(),
-    )];
+    let first = runner.fno(trigger.clone(), brief(Lane::Fno), &mut context)?;
+    let request = [Trigger::new(TriggerKind::Request, "lane_request", millis())];
     let research = runner.research_requests(
         &json!({"kind":"request","triggers":request}),
         &fixture_brief(&c, &portfolio, Lane::Research, Value::Null, &request),
         &mut context,
     )?;
     let delivered_before = runner.requests.updates(millis())?.len();
-    let second = runner.decision(trigger, brief(Lane::Decision), &mut context)?;
+    let second = runner.fno(trigger, brief(Lane::Fno), &mut context)?;
     let delivered_after = runner.requests.updates(millis())?.len();
     let busy = memory_kb(pid);
     drop(runner);
@@ -259,10 +255,10 @@ fn check(args: &Args) -> Result<(bool, Value)> {
             "scratch":scratch,
             "agent":{"pi_version":ready.pi_version,"node":ready.node,"startup_ms":ready.startup_ms,
                 "memory_idle":idle,"memory_after_turns":busy},
-            "decision":summary(&first),
+            "fno":summary(&first),
             "research":research.iter().map(summary).collect::<Vec<_>>(),
             "research_updates_delivered":delivered_before,
-            "next_decision":summary(&second),
+            "next_fno":summary(&second),
         }),
     ))
 }

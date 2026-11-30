@@ -33,16 +33,6 @@ use std::thread::JoinHandle;
 
 const CONTEXT_RETRY_MS: i64 = 5_000;
 
-/// What the after-close research turn is for. The review, when it left text,
-/// rides along in the same task.
-const AFTER_CLOSE_TASK: &str = "The session is closed and speed does not matter. Read today's review when present. Use archive_window over at least three recent NSE sessions to check intraday fills and strategy acceptance. Use archive_bars over a longer training and test period to study performance across regimes. Queue bar jobs with backtest and read the verified reports when they finish. Keep each strategy's STRATEGY.md under strategies/<name>/ current with its source hash, costs, net result and status; the host writes your closing report to journal/<date>/after-close.md.";
-
-/// What the pre-open decision turn is for.
-const PRE_OPEN_TASK: &str = "The market opens soon. Choose today's action strategy before the first scan. Read strategies in the brief: select an eligible accepted version that suits the regime and the last sessions, else the best configured fallback (fallback:<name>), with strategy_select. Use comparable completed forward_shadow evidence when present. If nothing eligible or configured suits the expected session, search for one now (strategy_search below, when present) and say which regime you expect.";
-
-/// What research does when no accepted strategy can run today.
-const STRATEGY_SEARCH_TASK: &str = "No accepted action strategy can run on this build today. Follow the strategy-library skill: replay the reference action strategies under reference/strategies/ with backtest on the recent_archive dataset, with each one's shipped params and the selection window below, then your own variants of the best. Every replay that passes acceptance registers itself in the library. Keep a note per strategy under notes/ with its source hash, params and net result, and say which passed and which you would run today.";
-
 fn strategy_search_task(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
     let window = cfg
         .research_tools
@@ -56,8 +46,7 @@ fn strategy_search_task(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
                     |window| json!(window),
                 )
         });
-    json!({"kind":"strategy_search","session":c.session.to_string(),
-        "instructions":STRATEGY_SEARCH_TASK,"recent_archive":window})
+    json!({"kind":"strategy_search","session":c.session.to_string(),"recent_archive":window})
 }
 
 /// Serves intraday context from the controller's frozen evidence snapshot.
@@ -114,7 +103,7 @@ pub(crate) struct Cycle<'a> {
 }
 
 /// F&O triggers the gate escalated, with its validated prospects; the next
-/// dispatch runs them on the decision lane without screening them again.
+/// dispatch runs them on the fno lane without screening them again.
 #[derive(Clone, Debug, PartialEq)]
 struct Escalation {
     triggers: Vec<Trigger>,
@@ -223,14 +212,10 @@ pub(crate) struct LaneService {
     status: Value,
 }
 
-/// The trigger queue a lane's batch returns to: gate batches are decision
+/// The trigger queue a lane's batch returns to: gate batches are fno
 /// triggers that have not been screened yet.
 fn queue(lane: Lane) -> Lane {
-    if lane == Lane::Gate {
-        Lane::Decision
-    } else {
-        lane
-    }
+    if lane == Lane::Gate { Lane::Fno } else { lane }
 }
 
 fn append(c: &Config, file: &str, line: &Value) -> Result<()> {
@@ -281,16 +266,16 @@ fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
             return Ok(());
         }
         match job.lane {
-            Lane::Decision => {
+            Lane::Fno => {
                 let brief = job.brief.clone();
                 let turn = if let Some(id) = job.paper_turn_id.take() {
-                    let turn = runner.decision_as(id, trigger, brief, &mut job.context)?;
+                    let turn = runner.fno_as(id, trigger, brief, &mut job.context)?;
                     if turn.outcome.status == TurnStatus::Ok && turn.outcome.error.is_none() {
                         done.paper_input = Some(std::mem::take(&mut job.context.bundle));
                     }
                     turn
                 } else {
-                    runner.decision(trigger, brief, &mut job.context)?
+                    runner.fno(trigger, brief, &mut job.context)?
                 };
                 done.turns.push(turn_summary(&turn));
                 if let Some(plan) = turn.plan {
@@ -323,6 +308,15 @@ fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
                         done.after_close = text.as_str().map(str::to_owned);
                     }
                 }
+            }
+            Lane::Equity => {
+                let turn = runner.turn(
+                    Lane::Equity,
+                    trigger,
+                    json!(job.brief.render()?),
+                    &mut job.context,
+                )?;
+                done.turns.push(turn_summary(&turn));
             }
             Lane::Gate => {
                 let turn = runner.turn(
@@ -428,14 +422,14 @@ impl LaneService {
 
     /// Ranks of the live ranking that count as the top K.
     pub(crate) fn top_k(&self) -> usize {
-        self.engine.settings().decision.top_k
+        self.engine.settings().equity.top_k
     }
 
     pub(crate) fn pending_claim(&self) -> Option<&redecision::Claim> {
         self.pending_claim.as_ref()
     }
 
-    pub(crate) fn cancel_decision(&mut self, db: &mut Connection, c: &Config) -> Result<()> {
+    pub(crate) fn cancel_fno(&mut self, db: &mut Connection, c: &Config) -> Result<()> {
         if let Some(claim) = self.pending_claim.as_ref() {
             paper::refuse(db, c, claim, "session_closed_no_replay")?;
             self.pending_claim = None;
@@ -498,7 +492,7 @@ impl LaneService {
             Phase::at(
                 cycle.minute,
                 c.execution.session_start_minute,
-                self.engine.settings().decision.pre_close_minute,
+                self.engine.settings().equity.pre_close_minute,
                 c.execution.session_end_minute,
                 cycle.sealed,
             )
@@ -536,7 +530,8 @@ impl LaneService {
             fills: cycle.portfolio.fills.len(),
             option_fills,
             ranking: cycle.ranking,
-            decision_spent: self.fraction(Lane::Decision, &spent),
+            equity_budget_left: self.settings.lanes.contains_key(&Lane::Equity)
+                && self.fraction(Lane::Equity, &spent) < 1.0,
             research_budget_left: research && self.fraction(Lane::Research, &spent) < 1.0,
             requests_queued: requests,
             rankers: &rankers,
@@ -561,7 +556,7 @@ impl LaneService {
                 now: cycle.now,
                 minute: cycle.minute,
                 phase,
-                decision_spent: self.fraction(Lane::Decision, &spent),
+                fno_spent: self.fraction(Lane::Fno, &spent),
                 chain,
             }));
         }
@@ -572,17 +567,23 @@ impl LaneService {
                 &json!({"event":"fired","lane":trigger.kind.lane(),"trigger":trigger}),
             )?;
         }
-        if self
-            .busy
-            .is_some_and(|lane| !matches!(lane, Lane::Decision | Lane::Gate))
-            && (phase.trading() || phase == Phase::PreOpen)
-            && self.fraction(Lane::Decision, &spent) < 1.0
-            && self.engine.decision_waiting()
+        // Trading lanes come first: a running research or review turn yields
+        // to a waiting fno or equity turn that can run.
+        let fno_due = self.fraction(Lane::Fno, &spent) < 1.0
+            && self.engine.waiting(Lane::Fno)
             && (!cycle.ranking.is_empty()
                 || !held.is_empty()
                 || fired
                     .iter()
-                    .any(|t| matches!(t.kind, TriggerKind::Fill | TriggerKind::FoSignal)))
+                    .any(|t| matches!(t.kind, TriggerKind::Fill | TriggerKind::FoSignal)));
+        let equity_due = self.settings.lanes.contains_key(&Lane::Equity)
+            && self.fraction(Lane::Equity, &spent) < 1.0
+            && self.engine.waiting(Lane::Equity);
+        if self
+            .busy
+            .is_some_and(|lane| matches!(lane, Lane::Research | Lane::Review))
+            && (phase.trading() || phase == Phase::PreOpen)
+            && (fno_due || equity_due)
         {
             self.preempt.store(true, Ordering::Release);
         }
@@ -744,8 +745,8 @@ impl LaneService {
         if consumes_agenda {
             self.agenda = None;
         }
-        if lane == Lane::Decision {
-            self.engine.decision_started(held);
+        if lane == Lane::Fno {
+            self.engine.fno_started(held);
         }
         self.busy = Some(lane);
         self.status = json!({"status":"running","lane":lane,"since_ms":cycle.now,"triggers":triggers.len(),"mode":self.mode});
@@ -768,13 +769,13 @@ impl LaneService {
     ) -> Result<Option<Prepared>> {
         let c = cycle.c;
         let (lane, mut triggers, prospects) = match self.escalated.take() {
-            Some(escalation) => (Lane::Decision, escalation.triggers, escalation.prospects),
+            Some(escalation) => (Lane::Fno, escalation.triggers, escalation.prospects),
             None => {
                 let Some((lane, triggers)) = self.engine.next() else {
                     return Ok(None);
                 };
                 let screened = self.screen(c, lane, &triggers, spent)?;
-                if screened == Lane::Decision
+                if screened == Lane::Fno
                     && triggers
                         .iter()
                         .all(|trigger| trigger.kind == TriggerKind::FoSignal)
@@ -795,10 +796,14 @@ impl LaneService {
                 .map(|()| None);
         };
         let p = cycle.portfolio;
-        let pre_open = lane == Lane::Research
-            && phase == Phase::PreOpen
-            && triggers.iter().any(|t| t.kind == TriggerKind::PreOpen);
-        if matches!(lane, Lane::Decision | Lane::Gate) {
+        if lane == Lane::Equity
+            && (!(phase.trading() || phase == Phase::PreOpen) || p.halted || p.stopped || p.closed)
+        {
+            return self
+                .skip(c, lane, &triggers, "agent_book_not_trading")
+                .map(|()| None);
+        }
+        if matches!(lane, Lane::Fno | Lane::Gate) {
             if !phase.trading() || p.halted || p.stopped || p.closed {
                 return self
                     .skip(c, lane, &triggers, "agent_book_not_trading")
@@ -815,7 +820,7 @@ impl LaneService {
             }
         }
         if self.fraction(lane, spent) >= 1.0
-            || (lane == Lane::Gate && self.fraction(Lane::Decision, spent) >= 1.0)
+            || (lane == Lane::Gate && self.fraction(Lane::Fno, spent) >= 1.0)
         {
             return self
                 .skip(c, lane, &triggers, "agent_budget_exhausted")
@@ -874,10 +879,10 @@ impl LaneService {
             regime: cycle.regime.as_ref(),
         };
         let used = spent.get(&lane).cloned().unwrap_or_default();
-        let decision_spent = self.fraction(Lane::Decision, spent);
+        let fno_spent = self.fraction(Lane::Fno, spent);
         let mut budget = brief::budget(lane, &used, settings.daily_calls, settings.daily_cost_usd);
         if lane == Lane::Gate {
-            budget.fo_bar = Some(self.engine.settings().fo.bar(decision_spent));
+            budget.fo_bar = Some(self.engine.settings().fo.bar(fno_spent));
         }
         let consumes_agenda = lane == Lane::Research
             && triggers
@@ -885,18 +890,8 @@ impl LaneService {
                 .any(|trigger| trigger.kind == TriggerKind::Agenda);
         let agenda = consumes_agenda.then_some(self.agenda.as_deref()).flatten();
         let task = match lane {
-            Lane::Research if pre_open => {
-                // The search for a strategy fires with the choice and shares its turn.
-                let search = triggers
-                    .iter()
-                    .any(|t| t.kind == TriggerKind::StrategySearch)
-                    .then(|| strategy_search_task(c, cycle.cfg, cycle.now));
-                json!({"kind":"pre_open","session":c.session.to_string(),
-                    "instructions":PRE_OPEN_TASK,"strategy_search":search})
-            }
             Lane::Research if triggers.iter().any(after_close) => {
-                json!({"kind":"after_close","session":c.session.to_string(),
-                    "instructions":AFTER_CLOSE_TASK,"review":agenda})
+                json!({"kind":"after_close","session":c.session.to_string(),"review":agenda})
             }
             Lane::Research if consumes_agenda => {
                 json!({"kind":"agenda","review":self.agenda})
@@ -909,24 +904,29 @@ impl LaneService {
                 strategy_search_task(c, cycle.cfg, cycle.now)
             }
             Lane::Research => json!({"kind":triggers[0].kind}),
+            Lane::Equity => json!({"kind":triggers[0].kind,"reason":triggers[0].reason}),
             Lane::Review => json!({"kind":"review","session":c.session.to_string()}),
             Lane::Gate => json!({"kind":"gate"}),
-            Lane::Decision => Value::Null,
+            Lane::Fno => Value::Null,
         };
         let mut brief = Brief::build(&facts, budget, task, &triggers);
-        if matches!(lane, Lane::Decision | Lane::Gate) {
+        if matches!(lane, Lane::Fno | Lane::Gate) {
             brief.fo = self.chain.clone();
         }
-        if lane == Lane::Decision {
+        if lane == Lane::Fno {
             brief.gate_prospects = prospects;
         }
-        if lane == Lane::Research {
-            brief.strategies = brief::strategy_facts(db, c, cycle.cfg);
-            brief.strategy_health = cycle.strategy_health.cloned();
-            brief.execution_refusals =
-                crate::runtime::wide::recent_refusals(db, brief::MAX_REFUSALS)?;
+        match lane {
+            Lane::Equity => {
+                brief.strategies = brief::strategy_facts(db, c, cycle.cfg);
+                brief.strategy_health = cycle.strategy_health.cloned();
+                brief.execution_refusals =
+                    crate::runtime::wide::recent_refusals(db, brief::MAX_REFUSALS)?;
+            }
+            Lane::Research => brief.research = Some(self.loop_status.1.clone()),
+            Lane::Fno | Lane::Gate | Lane::Review => {}
         }
-        let claim = if lane == Lane::Decision && self.mode == AgentMode::Paper {
+        let claim = if lane == Lane::Fno && self.mode == AgentMode::Paper {
             let claim = paper::reserve(
                 db,
                 c,
@@ -969,7 +969,7 @@ impl LaneService {
                     })
                 })
                 .collect();
-            let decision_spent = self.fraction(Lane::Decision, spent);
+            let fno_spent = self.fraction(Lane::Fno, spent);
             (
                 cycle.now,
                 GateObservation {
@@ -977,7 +977,7 @@ impl LaneService {
                     candidates,
                     input: json!({
                         "chain":brief.fo,"triggers":triggers,"settings":settings,
-                        "decision_spent":decision_spent,"thresholds":settings.bar(decision_spent),
+                        "fno_spent":fno_spent,"thresholds":settings.bar(fno_spent),
                     }),
                     verdict: None,
                 },
@@ -1002,10 +1002,10 @@ impl LaneService {
         }))
     }
 
-    /// The lane a decision batch runs on first: the gate when one is
-    /// configured with budget left and every trigger is an F&O signal. Cash
-    /// entry candidates, fills, position risk and scheduled turns reach the
-    /// decision lane directly. An exhausted gate passes its batches through.
+    /// The lane an fno batch runs on first: the gate when one is configured
+    /// with budget left and every trigger is an F&O signal. Fills and
+    /// position risk reach the fno lane directly. An exhausted gate passes its
+    /// batches through.
     fn screen(
         &self,
         c: &Config,
@@ -1013,7 +1013,7 @@ impl LaneService {
         triggers: &[Trigger],
         spent: &BTreeMap<Lane, Usage>,
     ) -> Result<Lane> {
-        if lane != Lane::Decision
+        if lane != Lane::Fno
             || !self.settings.lanes.contains_key(&Lane::Gate)
             || !triggers
                 .iter()
@@ -1027,7 +1027,7 @@ impl LaneService {
                 "triggers.ndjson",
                 &json!({"event":"gate_bypassed","reason":"agent_budget_exhausted","triggers":triggers}),
             )?;
-            return Ok(Lane::Decision);
+            return Ok(Lane::Fno);
         }
         Ok(Lane::Gate)
     }
@@ -1087,10 +1087,10 @@ impl LaneService {
                 "error":done.error,"settled_ms":cycle.now},"mode":self.mode});
             return Ok(());
         }
-        let paper_decision = done.lane == Lane::Decision && self.mode == AgentMode::Paper;
+        let paper_fno = done.lane == Lane::Fno && self.mode == AgentMode::Paper;
         if let Some(retry_at) = done.retry_at_ms {
             self.hold_until_ms = retry_at;
-            if !paper_decision {
+            if !paper_fno {
                 self.engine.requeue(queue(done.lane), done.triggers.clone());
             }
         } else if done.lane == Lane::Gate {
@@ -1135,8 +1135,7 @@ impl LaneService {
             self.pending_claim = None;
             Some(status)
         } else {
-            let pre_open = done.triggers.iter().all(|t| t.kind == TriggerKind::PreOpen);
-            (paper_decision && !pre_open).then(|| "agent_paper_claim_unavailable".to_owned())
+            paper_fno.then(|| "agent_paper_claim_unavailable".to_owned())
         };
         for (file, text) in [
             ("review.md", &done.review),
@@ -1157,6 +1156,21 @@ impl LaneService {
                         "reason":crate::runtime::failure_code(error.as_ref())}),
                 )?;
             }
+        }
+        // Equity chooses again once research finished a strategy search.
+        if done.lane == Lane::Research
+            && done.error.is_none()
+            && done.retry_at_ms.is_none()
+            && done
+                .triggers
+                .iter()
+                .any(|t| t.kind == TriggerKind::StrategySearch)
+        {
+            self.engine.push(Trigger::new(
+                TriggerKind::Schedule,
+                "strategy_search_done",
+                cycle.now,
+            ));
         }
         if let Some(text) = &done.review {
             self.agenda = Some(text.chars().take(4_000).collect());
@@ -1199,7 +1213,7 @@ fn commit_done(
     claim: &redecision::Claim,
     done: &Done,
 ) -> Result<Value> {
-    if done.lane != Lane::Decision || !cycle.decision_ready || cycle.sealed {
+    if done.lane != Lane::Fno || !cycle.decision_ready || cycle.sealed {
         return Err("agent_paper_book_not_ready".into());
     }
     let (Some(input), Some((turn_id, PlanAttempt::Validated { plan, .. })), [turn]) =
@@ -1327,7 +1341,7 @@ mod tests {
             .unwrap();
         assert!(service.busy.is_none());
         service.tick(&cycle(nine, 540, true), &mut db).unwrap();
-        assert_eq!(service.busy, Some(Lane::Research));
+        assert_eq!(service.busy, Some(Lane::Equity));
         assert!(service.pending_claim.is_none());
         let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
         let events: Vec<Value> = journal
@@ -1351,22 +1365,24 @@ mod tests {
             [
                 ("fired", "pre_open"),
                 ("fired", "strategy_search"),
-                ("dispatched", "research"),
+                ("dispatched", "equity"),
             ]
         );
-        // The search shares the research turn that makes the choice.
-        assert!(service.engine.next().is_none());
+        // The search waits for research's own turn after the choice.
+        let (lane, batch) = service.engine.next().unwrap();
+        assert_eq!(lane, Lane::Research);
+        assert_eq!(batch[0].kind, TriggerKind::StrategySearch);
         service.stop();
     }
 
     #[test]
-    fn the_gate_screens_fo_signals_and_its_valid_prospects_reach_the_decision_brief() {
+    fn the_gate_screens_fo_signals_and_its_valid_prospects_reach_the_fno_brief() {
         use crate::runtime::options::chain::tests::{catalog, depth, spot};
         let dir = tempfile::tempdir().unwrap();
         let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
         let agent = cfg.agent.as_mut().unwrap();
         agent.mode = AgentMode::Shadow;
-        let mut gate = agent.lanes[&Lane::Decision].clone();
+        let mut gate = agent.lanes[&Lane::Fno].clone();
         gate.daily_calls = 2;
         agent.lanes.insert(Lane::Gate, gate);
         let settings = agent.clone();
@@ -1374,15 +1390,15 @@ mod tests {
         let signal = || vec![Trigger::new(TriggerKind::FoSignal, "premium_move", 1)];
         let mut spent = BTreeMap::new();
         let route = |service: &LaneService, triggers: &[Trigger], spent: &BTreeMap<_, _>| {
-            service.screen(&c, Lane::Decision, triggers, spent).unwrap()
+            service.screen(&c, Lane::Fno, triggers, spent).unwrap()
         };
 
         // Only F&O batches meet the gate; a batch with a fill goes straight
-        // to the decision lane.
+        // to the fno lane.
         assert_eq!(route(&service, &signal(), &spent), Lane::Gate);
         let mut mixed = signal();
         mixed.push(Trigger::new(TriggerKind::Fill, "fill_batch", 1));
-        assert_eq!(route(&service, &mixed, &spent), Lane::Decision);
+        assert_eq!(route(&service, &mixed, &spent), Lane::Fno);
         spent.insert(
             Lane::Gate,
             Usage {
@@ -1390,7 +1406,7 @@ mod tests {
                 ..Usage::default()
             },
         );
-        assert_eq!(route(&service, &signal(), &spent), Lane::Decision);
+        assert_eq!(route(&service, &signal(), &spent), Lane::Fno);
         spent.clear();
 
         let now = c
@@ -1484,10 +1500,10 @@ mod tests {
         );
         service.settle(&cycle, &mut db, done).unwrap();
 
-        // The next decision turn runs the escalated batch with the prospect,
+        // The next fno turn runs the escalated batch with the prospect,
         // its terms taken from the option universe.
         let work = prepare(&mut service, &mut db);
-        assert_eq!(work.lane, Lane::Decision);
+        assert_eq!(work.lane, Lane::Fno);
         assert_eq!(work.triggers[0].kind, TriggerKind::FoSignal);
         let prospects = &work.brief.gate_prospects;
         assert_eq!(prospects.len(), 1);
@@ -1560,7 +1576,7 @@ mod tests {
         });
         let agent = cfg.agent.as_mut().unwrap();
         agent.mode = AgentMode::Shadow;
-        let mut gate = agent.lanes[&Lane::Decision].clone();
+        let mut gate = agent.lanes[&Lane::Fno].clone();
         gate.daily_calls = 2;
         agent.lanes.insert(Lane::Gate, gate);
         let mut service = LaneService::start(&cfg).unwrap();
@@ -1628,18 +1644,22 @@ mod tests {
         // 09:00: the pre-open turn chooses the strategy. The chain is visible
         // but raises nothing before the open.
         let pre_open = tick(&mut service, at(9, 0), 540, "100", "26040").unwrap();
-        assert_eq!(pre_open.lane, Lane::Research);
-        assert!(
-            pre_open
-                .triggers
-                .iter()
-                .any(|t| t.kind == TriggerKind::PreOpen)
+        assert_eq!(pre_open.lane, Lane::Equity);
+        assert_eq!(
+            pre_open.triggers.iter().map(|t| t.kind).collect::<Vec<_>>(),
+            [TriggerKind::PreOpen]
         );
         assert_eq!(pre_open.brief.task["kind"], "pre_open");
-        assert_eq!(
-            pre_open.brief.task["strategy_search"]["kind"],
-            "strategy_search"
-        );
+        let names = |work: &Work| {
+            work.brief
+                .playbooks
+                .iter()
+                .map(|b| b.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&pre_open), ["pre_open"]);
+        assert!(pre_open.brief.strategies.is_some());
+        assert!(pre_open.brief.fo.is_none());
         assert!(pre_open.brief.gate_prospects.is_empty());
         finish(&pre_open, None);
 
@@ -1654,6 +1674,7 @@ mod tests {
                 .all(|t| t.kind == TriggerKind::FoSignal)
         );
         assert_eq!(screen.brief.budget.fo_bar.unwrap().spot_move_bps, 30.0);
+        assert_eq!(names(&screen), ["gate"]);
         let (prospects, dropped) = super::super::tools::validate_prospects(
             &[json!({"instrument_key":"NSE_FO|26000CE","idea":"buy_call",
                 "evidence":"premium +20%","why":"momentum at the money"})],
@@ -1670,16 +1691,30 @@ mod tests {
             }),
         );
 
-        // 10:02: the escalated batch reaches the decision lane as an ordinary
-        // turn with the gate's prospect, not as a pre-open choice.
-        let decision = tick(&mut service, at(10, 2), 602, "120", "26144").unwrap();
-        assert_eq!(decision.lane, Lane::Decision);
-        assert_eq!(decision.triggers, screen.triggers);
-        assert!(decision.brief.task.is_null());
-        assert_eq!(
-            decision.brief.gate_prospects[0].instrument_key,
-            "NSE_FO|26000CE"
-        );
+        // 10:02: the escalated batch reaches the fno lane ahead of the queued
+        // strategy search, with the gate's prospect and the option chain but
+        // no strategy facts.
+        let fno = tick(&mut service, at(10, 2), 602, "120", "26144").unwrap();
+        assert_eq!(fno.lane, Lane::Fno);
+        assert_eq!(fno.triggers, screen.triggers);
+        assert!(fno.brief.task.is_null());
+        assert_eq!(names(&fno), ["fo_signal"]);
+        assert!(fno.brief.fo.is_some() && fno.brief.strategies.is_none());
+        assert_eq!(fno.brief.gate_prospects[0].instrument_key, "NSE_FO|26000CE");
+        finish(&fno, None);
+
+        // 10:03: research runs the search with its loop facts; when it
+        // finishes, equity gets a turn to choose from the new library.
+        let search = tick(&mut service, at(10, 3), 603, "120", "26144").unwrap();
+        assert_eq!(search.lane, Lane::Research);
+        assert_eq!(names(&search), ["strategy_search"]);
+        assert_eq!(search.brief.task["kind"], "strategy_search");
+        assert!(search.brief.research.is_some() && search.brief.strategies.is_none());
+        finish(&search, None);
+        let after = tick(&mut service, at(10, 4), 604, "120", "26144").unwrap();
+        assert_eq!(after.lane, Lane::Equity);
+        assert_eq!(after.brief.task["reason"], "strategy_search_done");
+        assert_eq!(names(&after), ["schedule"]);
         let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
         let events: Vec<String> = journal
             .lines()
@@ -1694,12 +1729,14 @@ mod tests {
             [
                 "fired pre_open",
                 "fired strategy_search",
-                "dispatched research",
+                "dispatched equity",
                 "fired fo_signal",
                 "fired fo_signal",
                 "dispatched gate",
                 "gated ",
-                "dispatched decision",
+                "dispatched fno",
+                "dispatched research",
+                "dispatched equity",
             ]
         );
         service.stop();

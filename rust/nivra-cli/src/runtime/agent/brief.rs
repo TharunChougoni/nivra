@@ -3,6 +3,7 @@
 //! that changes least first, and every list is bounded.
 use super::Lane;
 use super::lanes::ReviewMemory;
+use super::playbooks::{self, Playbook};
 use super::protocol::Usage;
 use super::tools::Prospect;
 use super::triggers::{FoBar, Held, Phase, Ranked, Trigger};
@@ -19,7 +20,7 @@ const MAX_POSITIONS: usize = 20;
 const MAX_RANKING: usize = 20;
 const MAX_STRATEGIES: usize = 20;
 const MAX_TRIGGERS: usize = 32;
-/// Gate refusals a decision brief restates.
+/// Gate refusals an equity brief restates.
 pub(crate) const MAX_REFUSALS: usize = 5;
 /// A brief over this size is refused rather than cut silently.
 pub(crate) const MAX_BRIEF_BYTES: usize = 96_000;
@@ -76,6 +77,9 @@ pub(crate) struct StrategyLibraryFacts {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Brief {
+    /// What each trigger kind in this turn asks: goal, checks, tools and the
+    /// call that ends the turn.
+    pub playbooks: Vec<&'static Playbook>,
     /// The last review's memory text, carried into the next session.
     pub memory: Option<ReviewMemory>,
     pub session: SessionFacts,
@@ -89,21 +93,24 @@ pub(crate) struct Brief {
     pub regime: Option<RegimeFacts>,
     /// The near-the-money Nifty option chain: spot, expiry and, per contract,
     /// spread in ticks, depth in lots, open interest and the cash one lot
-    /// needs. Gate and decision turns, when the option universe is ready.
+    /// needs. Gate and fno turns, when the option universe is ready.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fo: Option<Chain>,
     /// Eligible action strategies and active strategy live outcomes, for
-    /// decision turns when `strategy_execution` is enabled.
+    /// equity turns when `strategy_execution` is enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strategies: Option<StrategyLibraryFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strategy_health: Option<crate::runtime::wide::strategy_run::StrategyHealth>,
     /// The latest actions the execution gate refused, newest first: who
     /// proposed each, the action, the reason in plain words and the numbers
-    /// the check used. Decision turns only.
+    /// the check used. Equity turns only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub execution_refusals: Vec<Value>,
-    /// Research answers not yet delivered to a decision turn.
+    /// The research loop's state and budget. Research turns only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub research: Option<Value>,
+    /// Research answers not yet delivered to an fno turn.
     pub research_updates: Vec<Value>,
     /// F&O prospects the gate escalated for this turn, best first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -152,7 +159,7 @@ pub(crate) struct BudgetFacts {
     pub calls_allowed: u64,
     pub cost_used_usd: f64,
     pub cost_allowed_usd: f64,
-    /// The F&O trigger thresholds at the decision lane's spend. Gate turns.
+    /// The F&O trigger thresholds at the fno lane's spend. Gate turns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fo_bar: Option<FoBar>,
 }
@@ -313,6 +320,7 @@ impl Brief {
             })
             .collect();
         Self {
+            playbooks: playbooks::for_turn(budget.lane, triggers),
             memory: facts.memory.cloned(),
             session: facts.session.clone(),
             book: BookFacts {
@@ -347,6 +355,7 @@ impl Brief {
             strategies: None,
             strategy_health: None,
             execution_refusals: Vec::new(),
+            research: None,
             research_updates: Vec::new(),
             gate_prospects: Vec::new(),
             task,
@@ -364,7 +373,7 @@ impl Brief {
     }
 }
 
-/// Factual library summary and today's live outcome counts for decision turns.
+/// Factual library summary and today's live outcome counts for equity turns.
 pub(crate) fn strategy_facts(
     db: &crate::runtime::Connection,
     c: &crate::runtime::Config,

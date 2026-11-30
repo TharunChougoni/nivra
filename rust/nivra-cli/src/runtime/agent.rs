@@ -11,6 +11,7 @@ pub(crate) mod check;
 mod client;
 pub(crate) mod lanes;
 pub(crate) mod paper;
+pub(crate) mod playbooks;
 pub(crate) mod protocol;
 mod requests;
 pub(crate) mod service;
@@ -27,20 +28,33 @@ pub(crate) use triggers::{Ranked, TriggerSettings};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Lane {
-    Decision,
+    /// Nifty options: gated F&O signals, option fills and option risk. Ends
+    /// each turn with a `plan`.
+    Fno,
+    /// Cash strategy supervision: the pre-open choice, the open and pre-close
+    /// reviews, regime changes, strategy health and quiet sessions. Ends each
+    /// turn with a `strategy_select`.
+    Equity,
     Research,
     Review,
-    /// A cheap screen in front of the decision lane for entry candidates. It
-    /// only answers escalate or not; it never plans or trades.
+    /// A cheap screen in front of the fno lane for F&O signals. It only
+    /// answers escalate or not; it never plans or trades.
     Gate,
 }
 
 impl Lane {
     #[cfg(test)]
-    pub(crate) const ALL: [Lane; 4] = [Lane::Decision, Lane::Research, Lane::Review, Lane::Gate];
+    pub(crate) const ALL: [Lane; 5] = [
+        Lane::Fno,
+        Lane::Equity,
+        Lane::Research,
+        Lane::Review,
+        Lane::Gate,
+    ];
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Lane::Decision => "decision",
+            Lane::Fno => "fno",
+            Lane::Equity => "equity",
             Lane::Research => "research",
             Lane::Review => "review",
             Lane::Gate => "gate",
@@ -105,7 +119,7 @@ fn default_max_tool_calls() -> usize {
     40
 }
 
-/// What a validated decision plan may do.
+/// What a validated fno plan may do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AgentMode {
@@ -113,7 +127,7 @@ pub(crate) enum AgentMode {
     /// trading unchanged.
     #[default]
     Shadow,
-    /// The sealed pi decision lane owns the paper plan head.
+    /// The sealed pi fno lane owns the paper plan head.
     Paper,
 }
 
@@ -153,8 +167,8 @@ impl AgentSettings {
             && self.agent_dir.is_absolute()
             && self.prompts.as_ref().is_none_or(|p| p.is_absolute())
             && !self.lanes.is_empty()
-            // The gate only screens decision turns.
-            && (!self.lanes.contains_key(&Lane::Gate) || self.lanes.contains_key(&Lane::Decision))
+            // The gate only screens fno turns.
+            && (!self.lanes.contains_key(&Lane::Gate) || self.lanes.contains_key(&Lane::Fno))
             && self.lanes.values().all(|lane| {
                 lane.model.valid()
                     && lane.fallback.as_ref().is_none_or(|fallback| {

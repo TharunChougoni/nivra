@@ -346,7 +346,7 @@ impl PlannerConfig {
         }
         Ok(())
     }
-    /// Prerequisites for the pi paper decision lane. A disabled planner or an
+    /// Prerequisites for the pi paper fno lane. A disabled planner or an
     /// explicit `model_led: false` policy makes no model call and needs none.
     pub(crate) fn decision_lane_requirements(&self) -> Vec<&'static str> {
         if !self.enabled || self.model_led == Some(false) {
@@ -359,9 +359,9 @@ impl PlannerConfig {
         if !self
             .agent
             .as_ref()
-            .is_some_and(|agent| agent.lanes.contains_key(&super::agent::Lane::Decision))
+            .is_some_and(|agent| agent.lanes.contains_key(&super::agent::Lane::Fno))
         {
-            missing.push("pi_paper_decision_lane_required");
+            missing.push("pi_paper_fno_lane_required");
         }
         missing
     }

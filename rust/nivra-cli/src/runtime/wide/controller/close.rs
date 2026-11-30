@@ -15,7 +15,7 @@ impl Controller {
             run.retire_call(&self.db, now)?;
         }
         if let Some(agent) = &mut self.agent
-            && let Err(error) = agent.cancel_decision(&mut self.db, c)
+            && let Err(error) = agent.cancel_fno(&mut self.db, c)
         {
             planner_incident_cause(
                 &mut self.db,

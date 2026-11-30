@@ -11,7 +11,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// Research answers delivered per decision turn; the rest wait for the next.
+/// Research answers delivered per fno turn; the rest wait for the next.
 const MAX_UPDATES: i64 = 4;
 const MAX_ANSWER_CHARS: usize = 16_000;
 
@@ -61,7 +61,7 @@ impl Requests {
         )
     }
 
-    /// Answers not yet shown to a decision turn.
+    /// Answers not yet shown to an fno turn.
     pub(crate) fn updates(&self, now: i64) -> Result<Vec<LaneMessage>> {
         lane_queue::completed_research_updates(&self.open()?, &self.session, now, MAX_UPDATES)
     }
@@ -97,7 +97,7 @@ impl Requests {
     }
 
     /// Fail a running request. Its turn ended without an answer; the request
-    /// is never run again, and the decision lane may ask once more.
+    /// is never run again, and the asking lane may ask once more.
     pub(crate) fn fail(
         &self,
         id: &str,
