@@ -16,6 +16,7 @@ pub(super) use history::{ImportSummary, import};
 
 pub(super) mod normalize;
 pub(super) mod options;
+mod universes;
 
 #[derive(Args)]
 pub(crate) struct Options {
@@ -61,6 +62,14 @@ pub(crate) enum Command {
         /// Replace verified legacy quote bodies with archive references.
         #[arg(long)]
         rewrite: bool,
+    },
+    /// Backfill dated session universes from wide-universe.json manifests.
+    ImportUniverses {
+        #[command(flatten)]
+        options: Options,
+        /// Book directories, sessions roots, or wide-universe.json files.
+        /// Defaults to the configured sessions_root and current session.
+        paths: Vec<PathBuf>,
     },
 }
 
@@ -129,6 +138,14 @@ fn run(command: Command) -> Result<()> {
         } => {
             let mut db = connect_from_config(&options.config)?;
             println!("{}", book::import(&mut db, &book_dir, rewrite)?);
+        }
+        Command::ImportUniverses { options, paths } => {
+            let config = read_config(&options.config)?;
+            let mut db = open(&config)?;
+            println!(
+                "{}",
+                universes::import_from_paths(&mut db, &config, &paths)?
+            );
         }
     }
     Ok(())

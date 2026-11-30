@@ -141,6 +141,38 @@ pub(crate) fn archive_window_tape(
     limits: TapeLimits,
     stop: &dyn Fn() -> Option<&'static str>,
 ) -> std::result::Result<(Option<ExecutionTape>, ArchiveWindowReport), String> {
+    archive_window_tape_with(c, window, capital, limits, stop, |db, day| {
+        nivra_store::market_archive::session_universe(db, day)
+            .map_err(|_| "archive_quote_read_failed".to_string())?
+            .ok_or_else(|| "candidate_archive_universe_unavailable".to_string())
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn archive_window_tape_with_universe(
+    c: &Config,
+    window: &ArchiveWindow,
+    capital: Amount,
+    limits: TapeLimits,
+    instruments: &[Instrument],
+    stop: &dyn Fn() -> Option<&'static str>,
+) -> std::result::Result<(Option<ExecutionTape>, ArchiveWindowReport), String> {
+    archive_window_tape_with(c, window, capital, limits, stop, |_, _| {
+        Ok(instruments.to_vec())
+    })
+}
+
+fn archive_window_tape_with(
+    c: &Config,
+    window: &ArchiveWindow,
+    capital: Amount,
+    limits: TapeLimits,
+    stop: &dyn Fn() -> Option<&'static str>,
+    mut resolve_universe: impl FnMut(
+        &mut nivra_store::market_archive::ArchiveClient,
+        NaiveDate,
+    ) -> std::result::Result<Vec<Instrument>, String>,
+) -> std::result::Result<(Option<ExecutionTape>, ArchiveWindowReport), String> {
     check_tape_stop(stop)?;
     let settings = c.market_archive.as_ref().ok_or("archive_config_missing")?;
     let mut db =
@@ -157,8 +189,6 @@ pub(crate) fn archive_window_tape(
         sessions: sessions.iter().map(|&(day, _, _)| day).collect(),
         missing_sessions: Vec::new(),
     };
-    let root =
-        super::super::rollover::root(c).map_err(|_| "candidate_archive_universe_unavailable")?;
     let mut universe = BTreeMap::<String, Instrument>::new();
     let mut builder = ExecutionTapeBuilder::new(capital, limits)?;
     let mut remaining = limits.max_quote_events;
@@ -177,13 +207,10 @@ pub(crate) fn archive_window_tape(
             report.missing_sessions.push(day);
             continue;
         }
-        let directory = if day == c.session {
-            c.directory.clone()
-        } else {
-            root.join(day.to_string())
-        };
-        let instruments = session_universe(&directory, day)
-            .map_err(|_| "candidate_archive_universe_unavailable")?;
+        let instruments = resolve_universe(&mut db, day)?;
+        if instruments.is_empty() {
+            return Err("candidate_archive_universe_unavailable".into());
+        }
         let index = instruments.iter().map(|i| (i.key.as_str(), i)).collect();
         for page in ids.chunks(8) {
             check_tape_stop(stop)?;

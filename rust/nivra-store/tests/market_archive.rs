@@ -1,7 +1,9 @@
 use chrono::NaiveDate;
+use nivra_core::{execution::Instrument, finance::Price};
 use nivra_store::market_archive::{
     CandleBar, CandleBatch, CandleUnit, FailedAttempt, QuoteBatch, QuoteObservation, QuotePurpose,
-    Receipt, check, init, write_candles, write_failed_attempt, write_quotes,
+    Receipt, check, init, session_universe, write_candles, write_failed_attempt, write_quotes,
+    write_session_universe,
 };
 use postgres::{Client, NoTls, error::SqlState};
 use serde_json::{Value, json};
@@ -14,6 +16,9 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let mut db = Client::connect(&url, NoTls)?;
     init(&mut db)?;
     let before = check(&mut db)?;
+    init(&mut db)?;
+    assert_eq!(check(&mut db)?, before);
+    db.batch_execute("DROP TABLE session_universes; UPDATE schema_version SET version = 2")?;
     init(&mut db)?;
     assert_eq!(check(&mut db)?, before);
 
@@ -83,7 +88,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     assert!(write_quotes(&mut db, &batch)?);
     let elapsed = start.elapsed();
     let after = check(&mut db)?;
-    assert_eq!(after.schema_version, 2);
+    assert_eq!(after.schema_version, 3);
     assert_eq!(after.receipts - before.receipts, 2);
     assert_eq!(after.instruments - before.instruments, 200);
     assert_eq!(after.quote_obs - before.quote_obs, 201);
@@ -172,16 +177,41 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         ]
     );
 
+    let universe_day = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();
+    let universe = vec![Instrument {
+        key: instrument.clone(),
+        symbol: "SYNTH0".into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05")?,
+    }];
+    assert_eq!(session_universe(&mut db, universe_day)?, None);
+    assert!(write_session_universe(&mut db, universe_day, &universe)?);
+    assert!(!write_session_universe(&mut db, universe_day, &universe)?);
+    assert_eq!(
+        session_universe(&mut db, universe_day)?,
+        Some(universe.clone())
+    );
+    let mut conflicting = universe;
+    conflicting[0].tick = Price::parse("0.10")?;
+    assert_eq!(
+        write_session_universe(&mut db, universe_day, &conflicting)
+            .unwrap_err()
+            .to_string(),
+        "archive_session_universe_conflict"
+    );
+
     let final_counts = check(&mut db)?;
     assert_eq!(final_counts.receipts - after.receipts, 3);
     assert_eq!(final_counts.daily_bars - before.daily_bars, 1);
     assert_eq!(final_counts.minute_bars - before.minute_bars, 1);
     assert_eq!(final_counts.coverage - before.coverage, 4);
+    assert_eq!(final_counts.session_universes - before.session_universes, 1);
     for (table, field) in [
         ("receipts", "requested_ms"),
         ("quote_obs", "ltp"),
         ("daily_bars", "o"),
         ("minute_bars", "o"),
+        ("session_universes", "instruments"),
     ] {
         for sql in [
             format!("UPDATE {table} SET {field} = {field}"),

@@ -244,8 +244,18 @@ pub(super) fn cached(c: &Config) -> Result<Universe> {
 fn download(client: &data::Client, url: &str, max: u64) -> Result<Vec<u8>> {
     client.bytes(url, max)
 }
+pub(super) fn store_in_archive(c: &Config, u: &Universe) -> Result<()> {
+    if c.market_archive.is_none() {
+        return Ok(());
+    }
+    let mut db = super::super::market_archive::open(c)?;
+    nivra_store::market_archive::write_session_universe(&mut db, u.session, &u.instruments)?;
+    Ok(())
+}
+
 pub(super) fn prepare(client: &data::Client, c: &Config) -> Result<Universe> {
     if let Ok(u) = cached(c) {
+        store_in_archive(c, &u)?;
         return Ok(u);
     }
     // Preserve any existing manifest; never silently replace a frozen universe.
@@ -273,6 +283,7 @@ pub(super) fn prepare(client: &data::Client, c: &Config) -> Result<Universe> {
     fs::File::open(&tmp)?.sync_all()?;
     fs::rename(tmp, c.directory.join("wide-universe.json"))?;
     fs::File::open(&c.directory)?.sync_all()?;
+    store_in_archive(c, &u)?;
     Ok(u)
 }
 #[cfg(test)]
@@ -332,5 +343,60 @@ mod tests {
             "{h}AAA,EQ,INE000000001,1,1\nAAA,EQ,INE000000001,1,1\n"
         ));
         assert!(build(&c, &duplicate, &broker, &zip("[]")).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
+    fn store_in_archive_and_capture_writer_persist_prepared_session_universe() -> Result<()> {
+        use std::time::{Duration, Instant};
+
+        let tmp = tempfile::tempdir()?;
+        let settings = super::super::super::market_archive::test_settings(tmp.path())?;
+        let mut db = super::super::super::market_archive::connect(&settings)?;
+        nivra_store::market_archive::init(&mut db)?;
+
+        let mut c = super::super::super::tests::config(tmp.path());
+        c.market_archive = Some(settings.clone());
+        let first_day: NaiveDate = "2026-11-26".parse()?;
+        let second_day: NaiveDate = "2026-11-27".parse()?;
+        let instruments = vec![Instrument {
+            key: "NSE_EQ|INE000000001".into(),
+            symbol: "AAA".into(),
+            series: "EQ".into(),
+            tick: Price::parse("0.05")?,
+        }];
+        let u = Universe {
+            instruments: instruments.clone(),
+            exclusions: BTreeMap::new(),
+            file_date: c.previous_session,
+            session: first_day,
+            security_sha256: "a".repeat(64),
+            broker_sha256: "b".repeat(64),
+            suspended_sha256: "c".repeat(64),
+            received_ms: 1,
+        };
+        store_in_archive(&c, &u)?;
+        assert_eq!(
+            nivra_store::market_archive::session_universe(&mut db, first_day)?,
+            Some(instruments.clone())
+        );
+
+        fs::create_dir_all(&c.directory)?;
+        let mut writer = super::super::super::market_archive::capture::Writer::start(
+            &c.directory,
+            tmp.path(),
+            settings,
+        )?;
+        writer.offer_universe(second_day, instruments.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while nivra_store::market_archive::session_universe(&mut db, second_day)?.is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "writer did not persist offered session universe"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        writer.stop();
+        Ok(())
     }
 }

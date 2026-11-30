@@ -566,6 +566,9 @@ impl Controller {
         let reported = p.closed && c.directory.join("report.json").is_file();
         let history_attempt = HistoryAttempts::load(&config)?;
         let archive = Some(start_archive(c)?);
+        if let (Some(writer), Some(u)) = (&archive, &universe) {
+            writer.offer_universe(u.session, u.instruments.clone());
+        }
         Ok(Self {
             pending_universe: None,
             pending_options: None,
