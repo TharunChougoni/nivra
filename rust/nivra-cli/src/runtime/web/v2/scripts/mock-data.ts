@@ -2365,6 +2365,10 @@ function summaryAt(data: MockData, now: number, wall: number): SummaryResponse {
       reconnects: 1,
       fallback: false,
       reason: null,
+      sockets: {
+        ltpc: { state: "streaming", keys: 20, fresh_keys: 18, reconnects: 1 },
+        full: { state: "streaming", keys: 6, fresh_keys: 4, reconnects: 0 },
+      },
     },
     instrument_display: {
       status: "ready",

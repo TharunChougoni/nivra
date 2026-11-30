@@ -1048,6 +1048,8 @@ export const HEALTH = {
   feedMode: "Connection",
   lastTick: "Last tick",
   cachedKeys: "Instruments cached",
+  depthStream: "Depth stream",
+  depthQuotes: "Fresh depth quotes",
   reconnects: "Reconnects",
   fallback: "Fallback",
   oldestScan: "Oldest scan",

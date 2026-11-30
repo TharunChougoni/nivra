@@ -156,6 +156,13 @@ export interface Readiness {
   checked_at_ms?: number;
   models?: { roles?: LaneBudget[] };
 }
+export interface FeedSocket {
+  state?: string;
+  keys?: number;
+  fresh_keys?: number;
+  reconnects?: number;
+  reason?: string | null;
+}
 export interface MarketFeed {
   state?: string;
   mode?: string;
@@ -164,6 +171,7 @@ export interface MarketFeed {
   reconnects?: number;
   fallback?: boolean | string;
   reason?: string | null;
+  sockets?: { ltpc?: FeedSocket; full?: FeedSocket };
 }
 export interface ModelAction {
   instrument_key?: string;
