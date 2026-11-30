@@ -78,7 +78,7 @@ A missing or contradictory report shows **Mode unknown**.
 | Research | Strategies | `#/strategies` | The strategy run on each scan: its author, accepted result, recent actions, gate refusals and fills. A forward test beside it, with coverage, skipped scans and the two books' outcomes side by side. Also strategy references from the scanner and the registered research library. |
 | Research | Backtest lab | `#/backtest` | Offline replay of a manifest and its quote events. |
 | System | Sessions | `#/sessions` | Current and archived paper sessions. |
-| System | Health | `#/health` | Feed, history, controller, research, calendar and alert status. |
+| System | Health | `#/health` | Feed (both sockets: the price stream and the depth stream with its fresh quotes), history, controller, research, calendar and alert status. |
 
 The old routes `#/models` and `#/runs/*` open `#/lanes`. The pi lanes are
 decision, gate, research and review. See [agent lanes](AGENT.md) and

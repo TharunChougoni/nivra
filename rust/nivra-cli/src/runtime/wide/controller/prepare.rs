@@ -253,7 +253,7 @@ impl Controller {
         if !self.volume_history_loaded
             && let Some(u) = &self.universe
         {
-            self.traded_values = load_daily_volumes(c, &u.instruments, now, &mut self.scan);
+            load_daily_volumes(c, &u.instruments, now, &mut self.scan);
             self.volume_history_loaded = true;
         }
         self.history_status["last_attempt"] = self.history_attempt.last_report();
@@ -302,6 +302,8 @@ impl Controller {
             note_feed_health(&self.feature_store, now, false);
             self.feed_worker = None;
             self.feed_fallback_seen = false;
+            self.feed_full_live = false;
+            self.derivatives_context = None;
             self.feed_health =
                 serde_json::json!({"mode":"rest","state":"inactive","fallback":false});
         }

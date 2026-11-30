@@ -85,11 +85,6 @@ struct Controller {
     strategy_inputs: strategy_inputs::Inputs,
     depth_candidates: Vec<(String, Option<f64>)>,
     volume_history_loaded: bool,
-    /// Mean daily traded value per name; orders the live stream's key pool.
-    traded_values: BTreeMap<String, f64>,
-    /// Scanner REST position: next overflow chunk and the last universe walk.
-    overflow_cursor: usize,
-    last_metadata_scan: i64,
     last_history_check: i64,
     last_readiness: i64,
     readiness_status: serde_json::Value,
@@ -113,6 +108,10 @@ struct Controller {
     checked_feed_retry: i64,
     index_context: super::IndexContext,
     feed_health: serde_json::Value,
+    /// Socket B streams depth; while it does not, its keys use REST.
+    feed_full_live: bool,
+    /// Derivative families streamed as context, for models and the dashboard.
+    derivatives_context: Option<serde_json::Value>,
     scan_telemetry: serde_json::Value,
     previous_fresh_count: Option<u64>,
     feed_worker: Option<super::super::market_feed::Worker>,
@@ -580,9 +579,6 @@ impl Controller {
             strategy_inputs: strategy_inputs::Inputs::default(),
             depth_candidates: Vec::new(),
             volume_history_loaded: false,
-            traded_values: BTreeMap::new(),
-            overflow_cursor: 0,
-            last_metadata_scan: 0,
             last_history_check: 0,
             last_readiness: 0,
             readiness_status: serde_json::json!({"status":"unknown","reason":"readiness_not_checked"}),
@@ -606,6 +602,8 @@ impl Controller {
             checked_feed_retry: 0,
             index_context: super::IndexContext::default(),
             feed_health: serde_json::json!({"mode":"rest","fallback":false}),
+            feed_full_live: false,
+            derivatives_context: None,
             scan_telemetry: serde_json::json!({}),
             previous_fresh_count: None,
             feed_worker: None,
@@ -729,11 +727,8 @@ impl Controller {
             prepared,
             scanner: &self.scan,
             store: &store,
-            index: self
-                .config
-                .index_feeds
-                .enabled
-                .then(|| self.index_context.json()),
+            index: (self.config.index_feeds.enabled || self.derivatives_context.is_some())
+                .then(|| market_context(&self.index_context, self.derivatives_context.as_ref())),
             regime,
             strategy_health: strategy_health.as_ref(),
             option_archive: self.archive.as_ref().map(|writer| &writer.options),
@@ -873,4 +868,17 @@ impl Controller {
         self.alerts.finish();
         Ok(())
     }
+}
+
+/// Index levels plus the streamed derivative families: non-tradeable context
+/// for models and the dashboard.
+fn market_context(
+    index: &super::IndexContext,
+    derivatives: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let mut context = index.json();
+    if let Some(derivatives) = derivatives {
+        context["derivatives"] = derivatives.clone();
+    }
+    context
 }

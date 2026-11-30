@@ -90,8 +90,6 @@ pub struct DailyCoverage {
     pub key: String,
     pub observed: u32,
     pub average_volume: Option<f64>,
-    /// Mean daily close x volume in rupees over the observed bars.
-    pub average_traded_value: Option<f64>,
     pub covered_empty: usize,
     pub excluded: usize,
     pub missing: Vec<NaiveDate>,
@@ -106,7 +104,7 @@ pub fn daily_coverage(
 ) -> Result<Vec<DailyCoverage>> {
     let rows = db.query(
         &format!("WITH evidence AS (
-           SELECT requested.key, dates.day, b.volume, b.c AS close_paise, c.status,
+           SELECT requested.key, dates.day, b.volume, c.status,
                   ({EXCLUDED_DAY}) AS excluded,
                   max(b.day) OVER (PARTITION BY requested.key) AS last_bar
            FROM unnest($1::text[]) AS requested(key)
@@ -116,7 +114,6 @@ pub fn daily_coverage(
            LEFT JOIN coverage c ON c.instrument_id = i.id AND c.unit = 2 AND c.day = dates.day AND c.day = ANY($2)
          )
          SELECT key, count(volume)::int, avg(volume::double precision),
-                avg(volume::double precision * close_paise::double precision / 100.0),
                 count(*) FILTER (WHERE volume IS NULL AND ({ANSWERED_EMPTY_DAY}))::int,
                 count(*) FILTER (WHERE $3 AND volume IS NULL AND excluded
                                  AND NOT ({ANSWERED_EMPTY_DAY}))::int,
@@ -130,10 +127,9 @@ pub fn daily_coverage(
             key: row.get(0),
             observed: row.get::<_, i32>(1) as u32,
             average_volume: row.get(2),
-            average_traded_value: row.get(3),
-            covered_empty: row.get::<_, i32>(4) as usize,
-            excluded: row.get::<_, i32>(5) as usize,
-            missing: row.get(6),
+            covered_empty: row.get::<_, i32>(3) as usize,
+            excluded: row.get::<_, i32>(4) as usize,
+            missing: row.get(5),
         })
         .collect())
 }

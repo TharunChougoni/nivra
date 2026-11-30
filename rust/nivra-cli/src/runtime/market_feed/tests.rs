@@ -1,4 +1,5 @@
 use super::*;
+use cache::Socket;
 use nivra_core::finance::Price;
 use prost::Message;
 use std::collections::VecDeque;
@@ -14,7 +15,7 @@ impl Transport for Mock {
     fn revision(&self) -> std::result::Result<String, &'static str> {
         Ok(self.revision.clone())
     }
-    fn connect(&mut self, keys: &[String]) -> std::result::Result<(), &'static str> {
+    fn connect(&mut self, _mode: &str, keys: &[String]) -> std::result::Result<(), &'static str> {
         assert!(
             !self.active,
             "never open a second connection before closing the first"
@@ -61,6 +62,43 @@ fn frame(source: i64, price: f64) -> Vec<u8> {
 }
 mod load;
 
+fn ltpc_link(keys: &[String], settings: &Settings, cache: &Arc<Mutex<Cache>>) -> Link {
+    Link {
+        mode: SocketMode::Ltpc,
+        allowed: keys.iter().cloned().collect(),
+        keys: keys.to_vec(),
+        dynamic: None,
+        current: BTreeSet::new(),
+        revision: None,
+        token_checked: 0,
+        retry_ms: settings.reconnect_initial_ms,
+        settings: settings.clone(),
+        cache: cache.clone(),
+    }
+}
+
+fn full_link(settings: &Settings, cache: &Arc<Mutex<Cache>>) -> (Link, Arc<Mutex<Wanted>>) {
+    let wanted = Arc::new(Mutex::new(Wanted::default()));
+    let link = Link {
+        mode: SocketMode::Full,
+        allowed: BTreeSet::new(),
+        keys: Vec::new(),
+        dynamic: Some(Dynamic {
+            wanted: wanted.clone(),
+            families: None,
+            generation: None,
+            selected_at: 0,
+        }),
+        current: BTreeSet::new(),
+        revision: None,
+        token_checked: 0,
+        retry_ms: settings.reconnect_initial_ms,
+        settings: settings.clone(),
+        cache: cache.clone(),
+    };
+    (link, wanted)
+}
+
 fn full_fixture() -> Vec<u8> {
     let hex = "080112610a084e53455f45517c41125512530a510a1709000000000000594010e307180521000000000080584012180a16080b11cdccccccccfc58401807213333333333035940290000000000e05840309875490000000000c0724051000000000000594018e807";
     (0..hex.len())
@@ -99,29 +137,32 @@ fn provider_depth_frame_decodes_touch_and_features() {
         }
 }
 #[test]
-fn mixed_mode_replays_the_current_promotions_after_reconnect() {
-    let keys = vec!["NSE_EQ|A".to_owned(), "NSE_EQ|B".to_owned()];
-    let requested = Arc::new(Mutex::new(BTreeSet::from([keys[0].clone()])));
+fn full_socket_replays_the_current_demand_after_reconnect_and_leaves_ltpc_alone() {
+    let keys = ["NSE_EQ|A".to_owned(), "NSE_EQ|B".to_owned()];
     let settings = Settings {
         mode: Mode::Ltpc,
         depth_mode: "full".into(),
+        max_connections: 2,
         reconnect_initial_ms: 100,
         ..Settings::default()
     };
     settings.validate().unwrap();
-    let mut controller = Controller {
-        mixed: Some(Mixed {
-            core: keys.iter().cloned().collect(),
-            requested: requested.clone(),
-            current: Plan::default(),
-        }),
-        keys: keys.clone(),
-        allowed: BTreeSet::new(),
-        retry_ms: settings.reconnect_initial_ms,
-        settings,
-        revision: None,
-        token_checked: 0,
-        cache: Arc::new(Mutex::new(Cache::default())),
+    let cache = Arc::new(Mutex::new(Cache {
+        ltpc: Socket {
+            connected: true,
+            last_activity: Some(1000),
+            ..Socket::default()
+        },
+        ..Cache::default()
+    }));
+    let (mut controller, wanted) = full_link(&settings, &cache);
+    let demand = |key: &str| FullDemand {
+        held: BTreeSet::from([key.to_owned()]),
+        ..FullDemand::default()
+    };
+    *wanted.lock().unwrap() = Wanted {
+        demand: demand(&keys[0]),
+        generation: 1,
     };
     let mut transport = Mock {
         revision: "fixture".into(),
@@ -131,43 +172,41 @@ fn mixed_mode_replays_the_current_promotions_after_reconnect() {
         active: false,
     };
     controller.step(&mut transport, 1000);
-    let command = |method: &str, mode: &str, key: &str| {
-        (method.to_owned(), mode.to_owned(), vec![key.to_owned()])
-    };
-    assert_eq!(
-        transport.changes,
-        [
-            command("sub", "ltpc", &keys[1]),
-            command("sub", "full", &keys[0]),
-        ]
-    );
-
-    *requested.lock().unwrap() = BTreeSet::from([keys[1].clone()]);
+    let command =
+        |method: &str, key: &str| (method.to_owned(), "full".to_owned(), vec![key.to_owned()]);
+    assert_eq!(transport.subscriptions, [Vec::<String>::new()]);
+    assert_eq!(transport.changes, [command("sub", &keys[0])]);
+    assert_eq!(cache.lock().unwrap().full.subscribed, 1);
+    // An unchanged demand sends nothing.
     transport.changes.clear();
+    controller.step(&mut transport, 1001);
+    assert!(transport.changes.is_empty());
+
+    *wanted.lock().unwrap() = Wanted {
+        demand: demand(&keys[1]),
+        generation: 2,
+    };
     transport.polls.push_back(Err("feed_closed"));
     controller.step(&mut transport, 1100);
     assert!(!transport.active);
-    assert_eq!(controller.cache.lock().unwrap().full_keys, 0);
     assert_eq!(
         transport.changes,
-        [
-            command("unsub", "ltpc", &keys[1]),
-            command("unsub", "full", &keys[0]),
-            command("sub", "ltpc", &keys[0]),
-            command("sub", "full", &keys[1]),
-        ]
+        [command("unsub", &keys[0]), command("sub", &keys[1])]
     );
+    {
+        let c = cache.lock().unwrap();
+        assert_eq!(c.full.subscribed, 0);
+        assert_eq!(c.full.reconnects, 1);
+        assert!(c.depth_updates.reconnected);
+        // A Full socket failure leaves the LTPC socket's state alone.
+        assert!(c.ltpc.connected);
+        assert_eq!(c.ltpc.reconnects, 0);
+    }
 
     transport.changes.clear();
     controller.step(&mut transport, 1200);
     assert_eq!(transport.subscriptions.len(), 2);
-    assert_eq!(
-        transport.changes,
-        [
-            command("sub", "ltpc", &keys[0]),
-            command("sub", "full", &keys[1]),
-        ]
-    );
+    assert_eq!(transport.changes, [command("sub", &keys[1])]);
 }
 #[test]
 fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
@@ -208,17 +247,21 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
         tick: Price::parse("0.05").unwrap(),
     }];
     let mut c = super::super::tests::config(Path::new("fixture"));
-    assert_eq!(subscription_keys(&c, &universe).unwrap(), keys);
+    let settings_for_keys = Settings::default();
+    assert_eq!(
+        subscription_keys(&c, &universe, &settings_for_keys).unwrap(),
+        keys
+    );
     c.index_feeds.enabled = true;
     c.quote_keys.prefixes.push("NSE_INDEX|".into());
     c.validate().unwrap();
-    let subscribed = subscription_keys(&c, &universe).unwrap();
+    let subscribed = subscription_keys(&c, &universe, &settings_for_keys).unwrap();
     assert_eq!(subscribed.len(), keys.len() + 3);
     assert_eq!(&subscribed[keys.len()..], c.index_feeds.keys.as_slice());
-    assert!(subscription_keys(&c, &[]).is_err());
+    assert!(subscription_keys(&c, &[], &settings_for_keys).is_err());
     let mut duplicate = c.clone();
     duplicate.index_feeds.keys = vec![keys[0].clone()];
-    assert!(subscription_keys(&duplicate, &universe).is_err());
+    assert!(subscription_keys(&duplicate, &universe, &settings_for_keys).is_err());
     // Index prices decode only for the configured allowlist; the LTPC point
     // keeps its prior close for read-only context.
     let index_frame = Response {
@@ -270,19 +313,14 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
         ..Settings::default()
     };
     settings.validate().unwrap();
-    assert_eq!(settings.rest_interval_ms(true), settings.fallback_poll_ms);
-    assert_eq!(settings.rest_interval_ms(false), settings.metadata_poll_ms);
+    // One walk of a 2,779-name universe in 500-key reads ends within half of
+    // the metadata staleness, never faster than one read per poll interval.
+    let walk = Settings::default();
+    assert_eq!(walk.metadata_walk_ms(2_779, 500), 25_000);
+    assert_eq!(walk.metadata_walk_ms(100_000, 500), walk.metadata_poll_ms);
     let cache = Arc::new(Mutex::new(Cache::default()));
-    let mut controller = Controller {
-        keys: keys.clone(),
-        allowed,
-        mixed: None,
-        revision: None,
-        token_checked: 0,
-        retry_ms: 100,
-        settings: settings.clone(),
-        cache: cache.clone(),
-    };
+    let _: &BTreeSet<String> = &allowed;
+    let mut controller = ltpc_link(&keys, &settings, &cache);
     let mut mock = Mock {
         revision: "day-one".into(),
         polls: VecDeque::from([Ok(Poll::Data(bytes, 1001))]),
@@ -314,11 +352,14 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
     // Index-only points never mask a missing cash screening price.
     let mut index_only = Cache {
         screening_keys: BTreeSet::from([keys[0].clone()]),
-        connected: true,
-        last_activity: Some(1001),
+        ltpc: Socket {
+            connected: true,
+            last_activity: Some(1001),
+            ..Socket::default()
+        },
         ..Cache::default()
     };
-    index_only.points.insert(
+    index_only.ltpc.points.insert(
         index_key.clone(),
         Point {
             price: Price::parse("24500").unwrap(),
@@ -327,10 +368,11 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
             last_trade: 1000,
             prior_close: None,
             depth: None,
+            open_interest: None,
         },
     );
     assert!(index_only.fallback(1001, &settings));
-    index_only.points.insert(
+    index_only.ltpc.points.insert(
         keys[0].clone(),
         Point {
             price: Price::parse("100").unwrap(),
@@ -339,6 +381,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
             last_trade: 1000,
             prior_close: None,
             depth: None,
+            open_interest: None,
         },
     );
     assert!(!index_only.fallback(1001, &settings));
@@ -355,7 +398,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
     controller.step(&mut mock, 1201);
     assert_eq!(mock.subscriptions.len(), 2);
     assert!(
-        cache.lock().unwrap().points.is_empty(),
+        cache.lock().unwrap().ltpc.points.is_empty(),
         "reconnect waits for a new snapshot"
     );
     mock.polls
@@ -395,7 +438,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
         volume: 20000,
     });
     sample.market_fields_receipt = Some(1000);
-    let points = cache.lock().unwrap().points.clone();
+    let points = cache.lock().unwrap().ltpc.points.clone();
     observe_cache(
         &mut scan,
         std::slice::from_ref(&instrument),
@@ -429,7 +472,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
     observe_cache(
         &mut scan,
         std::slice::from_ref(&instrument),
-        &cache.lock().unwrap().points,
+        &cache.lock().unwrap().ltpc.points,
         &settings,
         1952,
         Some(1951),
@@ -451,10 +494,10 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
     assert!(!cache.lock().unwrap().fallback(2452, &settings));
     controller.step(&mut mock, 3453);
     assert_eq!(
-        cache.lock().unwrap().last_error,
+        cache.lock().unwrap().ltpc.last_error,
         Some("feed_heartbeat_timeout")
     );
-    let retry = cache.lock().unwrap().next_retry;
+    let retry = cache.lock().unwrap().ltpc.next_retry;
     mock.polls.push_back(Err("feed_read_failed"));
     controller.step(&mut mock, retry);
     assert_eq!(
@@ -564,16 +607,7 @@ fn quiet_prices_follow_connection_liveness_without_renewing_financial_receipts()
         tick: Price::parse("0.05").unwrap(),
     };
     let cache = Arc::new(Mutex::new(Cache::default()));
-    let mut controller = Controller {
-        keys: vec![key.clone()],
-        allowed: BTreeSet::from([key.clone()]),
-        mixed: None,
-        revision: None,
-        token_checked: 0,
-        retry_ms: settings.reconnect_initial_ms,
-        settings: settings.clone(),
-        cache: cache.clone(),
-    };
+    let mut controller = ltpc_link(std::slice::from_ref(&key), &settings, &cache);
     let mut mock = Mock {
         revision: "fixture".into(),
         polls: VecDeque::from([Ok(Poll::Heartbeat)]),
@@ -612,10 +646,10 @@ fn quiet_prices_follow_connection_liveness_without_renewing_financial_receipts()
     observe_cache(
         &mut scan,
         std::slice::from_ref(&instrument),
-        &c.points,
+        &c.ltpc.points,
         &settings,
         25_000,
-        c.last_activity,
+        c.ltpc.last_activity,
         None,
     )
     .unwrap();
@@ -651,24 +685,35 @@ fn quiet_prices_follow_connection_liveness_without_renewing_financial_receipts()
     assert_eq!(projection["fresh_count"], 0);
     drop(c);
     controller.step(&mut mock, 55_001);
-    assert!(!cache.lock().unwrap().connected);
-    let retry = cache.lock().unwrap().next_retry;
+    assert!(!cache.lock().unwrap().ltpc.connected);
+    let retry = cache.lock().unwrap().ltpc.next_retry;
     mock.polls.push_back(Ok(Poll::Heartbeat));
     controller.step(&mut mock, retry);
     let c = cache.lock().unwrap();
-    assert!(c.points.is_empty(), "new connection requires its own price");
+    assert!(
+        c.ltpc.points.is_empty(),
+        "new connection requires its own price"
+    );
     assert!(c.fallback(retry, &settings));
     observe_cache(
         &mut scan,
-        &[instrument],
-        &c.points,
+        std::slice::from_ref(&instrument),
+        &c.ltpc.points,
         &settings,
         retry,
-        c.last_activity,
+        c.ltpc.last_activity,
         None,
     )
     .unwrap();
-    assert_eq!(scan.samples[&key].reason, "no_quote_returned");
+    // The old stream price no longer counts; the metadata walk prices the name.
+    assert!(scan.samples[&key].scan_activity.is_none());
+    let projection = super::super::discovery::project(
+        &scan,
+        std::slice::from_ref(&instrument),
+        &discovery,
+        retry,
+    );
+    assert_eq!(projection["fresh_count"], 0);
 }
 
 fn two(source: i64, good: Ltpc, bad: Ltpc) -> Vec<u8> {
@@ -739,16 +784,7 @@ fn invalid_opening_ticks_preserve_connection_but_cannot_hide_staleness() {
     settings.validate().unwrap();
     let keys = vec!["NSE_EQ|A".into(), "NSE_EQ|B".into()];
     let cache = Arc::new(Mutex::new(Cache::default()));
-    let mut controller = Controller {
-        allowed: keys.iter().cloned().collect(),
-        keys: keys.clone(),
-        mixed: None,
-        revision: None,
-        token_checked: 0,
-        retry_ms: settings.reconnect_initial_ms,
-        settings: settings.clone(),
-        cache: cache.clone(),
-    };
+    let mut controller = ltpc_link(&keys, &settings, &cache);
     let mut mock = Mock {
         revision: "fixture".into(),
         polls: VecDeque::new(),
@@ -765,9 +801,12 @@ fn invalid_opening_ticks_preserve_connection_but_cannot_hide_staleness() {
     {
         let c = cache.lock().unwrap();
         assert!(!c.fallback(1000, &settings));
-        assert_eq!(c.invalid_ltpc, 1);
+        assert_eq!(c.ltpc.invalid, 1);
         assert_eq!(
-            (c.points[&keys[0]].source, c.points[&keys[0]].receipt),
+            (
+                c.ltpc.points[&keys[0]].source,
+                c.ltpc.points[&keys[0]].receipt
+            ),
             (1000, 1000)
         );
     }
@@ -781,11 +820,11 @@ fn invalid_opening_ticks_preserve_connection_but_cannot_hide_staleness() {
         let c = cache.lock().unwrap();
         assert!(!c.fallback(1500, &settings));
         assert!(!c.fallback(1501, &settings));
-        assert_eq!(c.invalid_ltpc, 3);
-        assert_eq!(c.last_activity, Some(1500));
-        assert_eq!(c.last_tick, Some(1000));
-        assert_eq!(c.points[&keys[0]].receipt, 1000);
-        assert_eq!(c.reconnects, 0);
+        assert_eq!(c.ltpc.invalid, 3);
+        assert_eq!(c.ltpc.last_activity, Some(1500));
+        assert_eq!(c.ltpc.last_tick, Some(1000));
+        assert_eq!(c.ltpc.points[&keys[0]].receipt, 1000);
+        assert_eq!(c.ltpc.reconnects, 0);
     }
     assert!(mock.active);
     assert_eq!(mock.subscriptions.len(), 1);
@@ -793,7 +832,7 @@ fn invalid_opening_ticks_preserve_connection_but_cannot_hide_staleness() {
     mock.polls.push_back(Ok(Poll::Data(frame(999, 99.0), 1600)));
     controller.step(&mut mock, 1600);
     assert!(!cache.lock().unwrap().fallback(1600, &settings));
-    assert_eq!(cache.lock().unwrap().points[&keys[0]].receipt, 1000);
+    assert_eq!(cache.lock().unwrap().ltpc.points[&keys[0]].receipt, 1000);
     mock.polls
         .push_back(Ok(Poll::Data(frame(1700, 102.0), 1700)));
     controller.step(&mut mock, 1700);
@@ -805,10 +844,10 @@ fn invalid_opening_ticks_preserve_connection_but_cannot_hide_staleness() {
     controller.step(&mut mock, 1800);
     {
         let c = cache.lock().unwrap();
-        assert_eq!(c.last_error, Some("feed_source_time_invalid"));
+        assert_eq!(c.ltpc.last_error, Some("feed_source_time_invalid"));
         assert!(c.fallback(1800, &settings));
-        assert_eq!(c.next_retry, 1900);
-        assert_eq!(c.points[&keys[0]].receipt, 1700);
+        assert_eq!(c.ltpc.next_retry, 1900);
+        assert_eq!(c.ltpc.points[&keys[0]].receipt, 1700);
     }
     assert!(!mock.active);
     controller.step(&mut mock, 1899);
@@ -818,72 +857,75 @@ fn invalid_opening_ticks_preserve_connection_but_cannot_hide_staleness() {
     controller.step(&mut mock, 1900);
     assert_eq!(mock.subscriptions, vec![keys.clone(), keys]);
     assert!(!cache.lock().unwrap().fallback(1900, &settings));
-    assert_eq!(cache.lock().unwrap().last_error, None);
+    assert_eq!(cache.lock().unwrap().ltpc.last_error, None);
+}
+
+fn worker(cache: Cache, settings: Settings) -> Worker {
+    Worker {
+        cache: Arc::new(Mutex::new(cache)),
+        cancelled: Arc::new(AtomicBool::new(false)),
+        handles: Vec::new(),
+        wanted: None,
+        universe: BTreeSet::new(),
+        settings,
+    }
 }
 
 #[test]
 fn ticks_newer_than_a_stale_loop_clock_are_not_reported_as_fallback() {
     let settings = Settings::default();
     let cache = Cache {
-        connected: true,
-        connected_since: Some(0),
-        last_tick: Some(100_000),
-        last_activity: Some(100_000),
-        points: decode(
-            &frame(100_000, 100.0),
-            100_000,
-            0,
-            &BTreeSet::from(["NSE_EQ|A".into()]),
-        )
-        .unwrap()
-        .points,
+        ltpc: Socket {
+            connected: true,
+            connected_since: Some(0),
+            last_tick: Some(100_000),
+            last_activity: Some(100_000),
+            points: decode(
+                &frame(100_000, 100.0),
+                100_000,
+                0,
+                &BTreeSet::from(["NSE_EQ|A".into()]),
+            )
+            .unwrap()
+            .points,
+            ..Socket::default()
+        },
         ..Cache::default()
     };
     // A loop-start clock sampled before the tick sees a negative age (the #34 flap).
     assert!(cache.fallback(99_000, &settings));
     // The worker snapshot reads its own clock, which is never behind its receipts.
-    let worker = Worker {
-        cache: Arc::new(Mutex::new(Cache {
-            last_tick: Some(millis()),
-            last_activity: Some(millis()),
-            ..cache
-        })),
-        cancelled: Arc::new(AtomicBool::new(false)),
-        handle: None,
-        promoted: Arc::new(Mutex::new(BTreeSet::new())),
-        universe: BTreeSet::new(),
+    let Cache { ltpc, .. } = cache;
+    let worker = worker(
+        Cache {
+            ltpc: Socket {
+                last_tick: Some(millis()),
+                last_activity: Some(millis()),
+                ..ltpc
+            },
+            ..Cache::default()
+        },
         settings,
-    };
-    let (_, health, fallback, now, _) = worker.snapshot().unwrap();
-    assert!(!fallback);
-    assert_eq!(health["state"], "streaming");
-    assert!(now >= millis() - 1000);
+    );
+    let snapshot = worker.snapshot().unwrap();
+    assert!(!snapshot.fallback);
+    assert_eq!(snapshot.health["state"], "streaming");
+    assert!(snapshot.now >= millis() - 1000);
 }
 
 #[test]
 fn broad_prices_stay_in_the_cache_and_full_receipts_notify_the_book() {
     let inbox = super::super::controller_events::Inbox::new();
     let key = "NSE_EQ|A".to_string();
-    let cache = Cache {
+    let cache = Arc::new(Mutex::new(Cache {
         controller_notify: Some(inbox.notify()),
-        last_tick: Some(999),
         strategy_keys: BTreeSet::from([key.clone()]),
         ..Cache::default()
-    };
-    let mut controller = Controller {
-        keys: vec![key.clone()],
-        allowed: BTreeSet::from([key.clone()]),
-        mixed: Some(Mixed {
-            core: BTreeSet::from([key.clone()]),
-            requested: Default::default(),
-            current: Plan::mixed(&BTreeSet::new(), BTreeSet::from([key.clone()])),
-        }),
-        revision: None,
-        token_checked: 0,
-        retry_ms: 1000,
-        settings: Settings::default(),
-        cache: Arc::new(Mutex::new(cache)),
-    };
+    }));
+    let settings = Settings::default();
+    let (mut controller, _) = full_link(&settings, &cache);
+    controller.allowed = BTreeSet::from([key.clone()]);
+    cache.lock().unwrap().full.last_tick = Some(999);
     let mut mock = Mock {
         revision: "fixture".into(),
         polls: VecDeque::new(),
@@ -922,30 +964,77 @@ fn broad_prices_stay_in_the_cache_and_full_receipts_notify_the_book() {
 }
 
 #[test]
-fn stream_pool_takes_the_most_traded_names_first() {
-    let name = |key: &str| Instrument {
-        key: key.into(),
-        symbol: key.into(),
+fn ltpc_socket_streams_every_cash_name_the_index_keys_and_family_spots() {
+    let name = |n: usize| Instrument {
+        key: format!("NSE_EQ|N{n:04}"),
+        symbol: format!("N{n:04}"),
         series: "EQ".into(),
         tick: Price::parse("0.05").unwrap(),
     };
-    // Universe order is by key; the stream order is by traded value, with
-    // names lacking history last and ties broken by key.
-    let universe = ["NSE_EQ|A", "NSE_EQ|B", "NSE_EQ|C", "NSE_EQ|D", "NSE_EQ|E"].map(name);
-    let traded = BTreeMap::from([
-        ("NSE_EQ|A".to_owned(), 1_000.0),
-        ("NSE_EQ|C".to_owned(), 9_000_000.0),
-        ("NSE_EQ|D".to_owned(), 1_000.0),
-        ("NSE_EQ|E".to_owned(), f64::NAN),
-    ]);
-    let keys: Vec<_> = stream_order(&universe, &traded)
-        .into_iter()
-        .map(|i| i.key)
-        .collect();
-    assert_eq!(
-        keys,
-        ["NSE_EQ|C", "NSE_EQ|A", "NSE_EQ|D", "NSE_EQ|B", "NSE_EQ|E"]
-    );
+    let universe: Vec<_> = (0..2_779).map(name).collect();
+    let mut c = super::super::tests::config(Path::new("fixture"));
+    c.index_feeds.enabled = true;
+    c.quote_keys.prefixes.push("NSE_INDEX|".into());
+    let settings = Settings {
+        mode: Mode::Ltpc,
+        depth_mode: "full".into(),
+        max_connections: 2,
+        derivatives: families::Derivatives {
+            underlyings: vec![
+                "NSE_INDEX|Nifty 50".into(),
+                "NSE_INDEX|Nifty Fin Service".into(),
+            ],
+            ..families::Derivatives::default()
+        },
+        ..Settings::default()
+    };
+    settings.validate().unwrap();
+    let keys = subscription_keys(&c, &universe, &settings).unwrap();
+    // Every name streams; a family spot already in the index list is not repeated.
+    assert_eq!(keys.len(), 2_779 + c.index_feeds.keys.len() + 1);
+    assert!(keys.contains(&"NSE_INDEX|Nifty Fin Service".to_owned()));
+    assert!(keys.len() <= SocketMode::Ltpc.limit());
+    let too_many: Vec<_> = (0..SocketMode::Ltpc.limit()).map(name).collect();
+    assert!(subscription_keys(&c, &too_many, &settings).is_err());
+}
+
+#[test]
+fn derivative_families_need_the_full_socket_and_fit_its_limit() {
+    let full = Settings {
+        mode: Mode::Ltpc,
+        depth_mode: "full".into(),
+        max_connections: 2,
+        derivatives: families::Derivatives {
+            underlyings: vec!["NSE_INDEX|Nifty 50".into(), "NSE_INDEX|Nifty Bank".into()],
+            ..families::Derivatives::default()
+        },
+        ..Settings::default()
+    };
+    full.validate().unwrap();
+    // 2 underlyings x (2 expiries x 21 strikes x 2 sides + 2 futures).
+    assert_eq!(full.derivatives.max_keys(), 172);
+    for broken in [
+        Settings {
+            max_connections: 1,
+            ..full.clone()
+        },
+        Settings {
+            depth_mode: "rest".into(),
+            ..full.clone()
+        },
+    ] {
+        assert!(broken.validate().is_err());
+    }
+    let mut oversized = full.clone();
+    oversized.derivatives.underlyings = (0..8).map(|n| format!("NSE_INDEX|I{n}")).collect();
+    oversized.derivatives.strikes_each_side = 50;
+    assert!(oversized.validate().is_err());
+    let mut invented = full.clone();
+    invented.derivatives.underlyings = vec!["NSE_EQ|A".into()];
+    assert!(invented.validate().is_err());
+    let mut repeated = full;
+    repeated.derivatives.underlyings = vec!["NSE_INDEX|Nifty 50".into(); 2];
+    assert!(repeated.validate().is_err());
 }
 
 #[test]
@@ -958,8 +1047,145 @@ fn serialized_defaults_keep_open_books_and_policies_bound() {
         serde_json::to_value(crate::runtime::config::QuoteKeySettings::default()).unwrap()["max_keys"],
         200
     );
+    let defaults = serde_json::to_value(Settings::default()).unwrap();
+    assert_eq!(defaults["rest_batch_size"], 200);
+    // Settings added later stay out of the digest until a host sets them.
+    assert!(defaults.get("derivatives").is_none());
+    let configured: Settings = serde_json::from_value(json!({
+        "mode": "ltpc", "depth_mode": "full", "max_connections": 2,
+        "derivatives": {"underlyings": ["NSE_INDEX|Nifty 50"]}
+    }))
+    .unwrap();
     assert_eq!(
-        serde_json::to_value(Settings::default()).unwrap()["rest_batch_size"],
-        200
+        serde_json::to_value(&configured).unwrap()["derivatives"]["strikes_each_side"],
+        10
+    );
+}
+
+#[test]
+fn a_pushed_touch_is_executable_for_two_seconds_on_its_original_receipt() {
+    use crate::runtime::strategy::selection::executable;
+    let key = "NSE_EQ|A";
+    let allowed = BTreeSet::from([key.to_owned()]);
+    let pushed = |receipt| {
+        decode(&full_fixture(), receipt, 0, &allowed)
+            .unwrap()
+            .points
+            .remove(key)
+            .unwrap()
+    };
+    let instrument = Instrument {
+        key: key.into(),
+        symbol: "A".into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    let mut scan = Scanner::default();
+    let sample = scan.samples.entry(key.into()).or_default();
+    assert!(observe_depth(sample, &instrument, &pushed(1_001)).unwrap());
+    let quote = executable(&scan, key, 1_001).unwrap();
+    assert_eq!((quote.source, quote.receipt), (1_000, 1_001));
+    assert_eq!((quote.bid_units, quote.ask_units), (11, 7));
+    // The gate counts from the push's own clocks, never the reading clock.
+    assert!(executable(&scan, key, 3_000).is_some());
+    assert!(executable(&scan, key, 3_001).is_none());
+    // A replayed receipt cannot renew the quote.
+    let sample = scan.samples.get_mut(key).unwrap();
+    assert!(!observe_depth(sample, &instrument, &pushed(1_001)).unwrap());
+    assert_eq!(
+        scan.samples[key].executable.as_ref().unwrap().receipt,
+        1_001
+    );
+    // A touch off the instrument's tick grid is never executable.
+    let coarse = Instrument {
+        tick: Price::parse("1").unwrap(),
+        ..instrument
+    };
+    let mut scan = Scanner::default();
+    let sample = scan.samples.entry(key.into()).or_default();
+    observe_depth(sample, &coarse, &pushed(1_001)).unwrap();
+    assert!(executable(&scan, key, 1_001).is_none());
+}
+
+#[test]
+fn a_dropped_socket_falls_back_to_rest_for_its_own_keys_only() {
+    let settings = Settings {
+        mode: Mode::Ltpc,
+        depth_mode: "full".into(),
+        max_connections: 2,
+        ..Settings::default()
+    };
+    let now = millis();
+    let cash = "NSE_EQ|A".to_owned();
+    let option = "NSE_FO|26000CE".to_owned();
+    let ltpc_points = decode(
+        &frame(now - 5, 100.0),
+        now,
+        0,
+        &BTreeSet::from([cash.clone()]),
+    )
+    .unwrap()
+    .points;
+    let mut full_points = decode(&full_fixture(), now, 0, &BTreeSet::from([cash.clone()]))
+        .unwrap()
+        .points;
+    let pushed = full_points.remove(&cash).unwrap();
+    full_points.insert(option.clone(), pushed);
+    let live = |points| Socket {
+        connected: true,
+        connected_since: Some(now),
+        last_activity: Some(now),
+        last_tick: Some(now),
+        subscribed: 1,
+        points,
+        ..Socket::default()
+    };
+    let both = || Cache {
+        ltpc: live(ltpc_points.clone()),
+        full: live(full_points.clone()),
+        screening_keys: BTreeSet::from([cash.clone()]),
+        ..Cache::default()
+    };
+    let snapshot = worker(both(), settings.clone()).snapshot().unwrap();
+    assert!(!snapshot.fallback && snapshot.full_live);
+    assert!(snapshot.points.contains_key(&cash));
+    assert!(snapshot.full[&option].depth.is_some());
+    assert_eq!(snapshot.health["sockets"]["full"]["state"], "streaming");
+    assert_eq!(snapshot.health["sockets"]["ltpc"]["state"], "streaming");
+    assert_eq!(snapshot.health["connections"], 2);
+
+    // Socket B down: depth goes to REST, screening keeps streaming.
+    let mut cache = both();
+    cache.full.connected = false;
+    cache.full.last_error = Some("feed_closed");
+    let snapshot = worker(cache, settings.clone()).snapshot().unwrap();
+    assert!(!snapshot.fallback);
+    assert!(!snapshot.full_live);
+    assert!(snapshot.full.is_empty());
+    assert!(snapshot.points.contains_key(&cash));
+    assert_eq!(snapshot.health["state"], "streaming");
+    assert_eq!(snapshot.health["screening_only"], true);
+    assert_eq!(snapshot.health["sockets"]["full"]["state"], "rest_fallback");
+    assert_eq!(snapshot.health["sockets"]["full"]["reason"], "feed_closed");
+
+    // Socket A down: screening goes to REST, the chain keeps streaming.
+    let mut cache = both();
+    cache.ltpc.connected = false;
+    let snapshot = worker(cache, settings.clone()).snapshot().unwrap();
+    assert!(snapshot.fallback);
+    assert!(snapshot.full_live);
+    assert!(snapshot.points.is_empty());
+    assert!(snapshot.full[&option].depth.is_some());
+    assert_eq!(snapshot.health["state"], "rest_fallback");
+
+    // One connection allowed: socket B never opens and says why.
+    let mut cache = both();
+    cache.full_off = Some("feed_full_needs_two_connections");
+    let snapshot = worker(cache, settings).snapshot().unwrap();
+    assert!(!snapshot.full_live);
+    assert_eq!(snapshot.health["sockets"]["full"]["enabled"], false);
+    assert_eq!(
+        snapshot.health["sockets"]["full"]["reason"],
+        "feed_full_needs_two_connections"
     );
 }

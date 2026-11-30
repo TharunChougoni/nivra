@@ -4,6 +4,24 @@
 
 ### Changed
 
+- The Upstox feed runs on two sockets, one mode each, because Upstox applies
+  its V3 key limits per socket (#53, #52). Socket A streams the whole cash
+  universe, the index keys and the derivative families' spots in LTPC mode
+  (5,000-key limit), so every cash name streams. Socket B streams Full depth
+  for held names, the tradeable Nifty chain, the shortlist and the
+  derivative families (2,000-key limit). Each socket reconnects with its own
+  backoff, and a socket that drops sends only its own keys back to REST.
+- While socket B streams, the pushed Nifty chain replaces the 5 s REST chain
+  read and is archived as an option poll every 5 s with each touch's
+  original receipt. A held option with a fresh pushed quote skips the 2 s
+  REST read, except on its expiry day.
+- The scanner's REST read walks the universe for metadata only, paced so a
+  walk ends within half of `metadata_stale_ms` (one read every 25 s for
+  2,779 names at 500 keys a read). A name the socket has not priced takes
+  its price from that read.
+- `market_feed` health keeps its top-level socket A fields and adds
+  `sockets.ltpc` and `sockets.full`, with keys, fresh keys, reconnects, tick
+  rate, state and reason per socket, and per-family counts on socket B.
 - The market archive (schema version 3) now owns each session's frozen cash
   instrument universe in `session_universes`. The controller stores the universe
   when preparing a session (and on startup when `wide-universe.json` is already
@@ -17,15 +35,66 @@
   (scanning `sessions_root` and the configured session directory by default, or
   explicit book directories / files for pre-`sessions_root` layouts).
 
-Upgrade: run `nivra archive init --config PAPER_CONFIG` to migrate the archive
-schema to version 3, then backfill existing sessions with:
+### Added
 
-```sh
-nivra archive import-universes --config PAPER_CONFIG
-```
+- `discovery.market_feed.derivatives` streams near-the-money index options
+  and index futures as context: `underlyings`, `strikes_each_side`
+  (default 10), `option_expiries` (default 2) and `future_expiries`
+  (default 2). Keys, lots, ticks and expiries come from the session's BOD
+  instrument master. Models see the families in `index_context.derivatives`,
+  marked `tradeable: false`; the dashboard summary shows per-family counts
+  under `market_feed.sockets.full.families`. Only Nifty options remain tradeable. Pushed family
+  receipts are not archived yet (#55). The block is off and not serialized at its
+  default, so existing policy digests and book bindings do not change.
 
-If older sessions live outside `sessions_root`, pass their directories or
-`wide-universe.json` paths as extra arguments to `nivra archive import-universes`.
+### Removed
+
+- The mixed-mode socket, its 2,000-key LTPC pool ranked by traded value, and
+  the overflow REST price reads for names outside that pool.
+
+Upgrade:
+
+1. Stop the controller (between sessions) and run `nivra archive init --config PAPER_CONFIG`
+   to migrate the market archive schema to version 3, then backfill existing sessions with:
+
+   ```sh
+   nivra archive import-universes --config PAPER_CONFIG
+   ```
+
+   If older sessions live outside `sessions_root`, pass their directories or
+   `wide-universe.json` paths as extra arguments to `nivra archive import-universes`.
+
+2. Update the planner for the two-socket feed (`max_connections: 1` with
+   `depth_mode: "full"` still starts, keeping socket B closed with
+   `feed_full_needs_two_connections` and depth on REST). Write a new planner file
+   with these keys under `discovery.market_feed`:
+
+   ```json
+   "max_connections": 2,
+   "derivatives": {
+     "underlyings": [
+       "NSE_INDEX|Nifty 50",
+       "NSE_INDEX|Nifty Bank",
+       "NSE_INDEX|Nifty Fin Service",
+       "NSE_INDEX|NIFTY MID SELECT"
+     ],
+     "strikes_each_side": 10,
+     "option_expiries": 2,
+     "future_expiries": 2
+   }
+   ```
+
+   Keep `mode: "ltpc"` and `depth_mode: "full"`, run
+   `nivra planner config-check --planner NEW_PLANNER --session SESSION`, and apply
+   it through the documented procedure (stop, `config-apply`, `resume`), or
+   schedule it with `effective_from` and `previous_config`.
+3. After the open, check `/api/v1/summary`: `market_feed.connections` is 2,
+   `market_feed.sockets.full.state` is `streaming`, `full_fresh_keys` is
+   above 0, and each family under `market_feed.sockets.full.families`
+   reports futures and options.
+
+The policy digest changes with these keys, so apply them only between
+sessions.
 
 ## 0.23.0 — 2026-11-30
 

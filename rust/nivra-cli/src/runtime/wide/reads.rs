@@ -233,33 +233,16 @@ pub(super) fn apply_scanner_metadata(
         raw,
         rows,
     } = fetched;
-    let mixed = event_config
-        .and_then(|cfg| cfg.discovery.as_ref())
-        .and_then(|discovery| discovery.market_feed.as_ref())
-        .is_some_and(market_feed::Settings::full_depth);
-    let result = if mixed {
-        // A rotating REST read supplies the price for names outside the LTPC
-        // pool. Names with a streaming price only need the REST metadata.
-        let (streamed, overflow): (Vec<_>, Vec<_>) = instruments.iter().cloned().partition(|i| {
-            scan.samples
-                .get(&i.key)
-                .is_some_and(|sample| sample.scan_activity.is_some())
-        });
-        let now = millis();
-        scan_rest_rows(scan, &streamed, &rows, receipt, now, 2000, true, None)
-            .and_then(|()| scan_rest_rows(scan, &overflow, &rows, receipt, now, 2000, false, None))
-    } else {
-        scan_rest_rows(
-            scan,
-            instruments,
-            &rows,
-            receipt,
-            millis(),
-            2000,
-            true,
-            None,
-        )
-    };
+    // Names with a streaming price only need the REST metadata; a name the
+    // socket has not priced takes its price from the walk.
+    let (streamed, unpriced): (Vec<_>, Vec<_>) = instruments.iter().cloned().partition(|i| {
+        scan.samples
+            .get(&i.key)
+            .is_some_and(|sample| sample.scan_activity.is_some())
+    });
+    let now = millis();
+    let result = scan_rest_rows(scan, &streamed, &rows, receipt, now, 2000, true, None)
+        .and_then(|()| scan_rest_rows(scan, &unpriced, &rows, receipt, now, 2000, false, None));
     if result.is_err() {
         persist(
             db,

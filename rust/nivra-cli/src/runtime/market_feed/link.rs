@@ -1,0 +1,301 @@
+//! One socket's loop: connect, subscribe its mode, read frames, reconnect
+//! with backoff. A failure touches only this socket's state.
+use super::families::Families;
+use super::*;
+
+/// How often the Full socket re-centres the option windows on the spot.
+const FAMILY_SELECT_MS: i64 = 1_000;
+
+/// What the book asks socket B to carry. `generation` moves on every change.
+#[derive(Default)]
+pub(super) struct Wanted {
+    pub demand: FullDemand,
+    pub generation: u64,
+}
+
+/// Socket B's moving key set.
+pub(super) struct Dynamic {
+    pub wanted: Arc<Mutex<Wanted>>,
+    pub families: Option<Families>,
+    pub generation: Option<u64>,
+    pub selected_at: i64,
+}
+
+pub(super) struct Link {
+    pub mode: SocketMode,
+    /// Socket A: the fixed keys subscribed on every connect.
+    pub keys: Vec<String>,
+    /// Socket B: reconciled toward the book's demand on every step.
+    pub dynamic: Option<Dynamic>,
+    /// Keys subscribed on the open socket.
+    pub current: BTreeSet<String>,
+    pub allowed: BTreeSet<String>,
+    pub revision: Option<String>,
+    pub token_checked: i64,
+    pub retry_ms: i64,
+    pub settings: Settings,
+    pub cache: Arc<Mutex<Cache>>,
+}
+
+impl Link {
+    pub fn failure(&mut self, transport: &mut impl Transport, now: i64, reason: &'static str) {
+        transport.close();
+        if let Ok(mut cache) = self.cache.lock() {
+            let socket = cache.socket(self.mode);
+            socket.connected = false;
+            socket.subscribed = 0;
+            socket.last_error = Some(reason);
+            socket.next_retry = now.saturating_add(self.retry_ms);
+            socket.reconnects = socket.reconnects.saturating_add(1);
+            if self.mode == SocketMode::Full {
+                cache.depth_updates.prospects.clear();
+                cache.depth_updates.reconnected = true;
+            }
+            if let Some(notify) = &cache.controller_notify {
+                notify.signal(super::super::controller_events::Event::FeedState);
+            }
+        }
+        self.retry_ms = self
+            .retry_ms
+            .saturating_mul(2)
+            .min(self.settings.reconnect_max_ms);
+    }
+
+    pub fn step(&mut self, transport: &mut impl Transport, now: i64) -> bool {
+        if self.cache.lock().ok().is_some_and(|mut c| {
+            let socket = c.socket(self.mode);
+            !socket.connected && now < socket.next_retry
+        }) {
+            return false;
+        }
+        if now - self.token_checked >= self.settings.token_check_ms || self.revision.is_none() {
+            self.token_checked = now;
+            match transport.revision() {
+                Ok(revision) => {
+                    if self.revision.as_ref().is_some_and(|old| old != &revision) {
+                        self.failure(transport, now, "feed_token_refreshed_resubscribe");
+                        if let Ok(mut cache) = self.cache.lock() {
+                            cache.socket(self.mode).next_retry = now;
+                        }
+                    }
+                    self.revision = Some(revision);
+                }
+                Err(reason) => {
+                    self.failure(transport, now, reason);
+                    return false;
+                }
+            }
+        }
+        let (connected, next_retry) = match self.cache.lock() {
+            Ok(mut c) => {
+                let socket = c.socket(self.mode);
+                (socket.connected, socket.next_retry)
+            }
+            Err(_) => return false,
+        };
+        if !connected {
+            if now < next_retry {
+                return false;
+            }
+            match transport.connect(self.mode.wire(), &self.keys) {
+                Ok(()) => {
+                    self.current = self.keys.iter().cloned().collect();
+                    if let Some(dynamic) = &mut self.dynamic {
+                        dynamic.generation = None;
+                    }
+                    if let Ok(mut c) = self.cache.lock() {
+                        let socket = c.socket(self.mode);
+                        socket.connected = true;
+                        socket.subscribed = self.current.len();
+                        socket.connected_since = Some(now);
+                        socket.last_activity = Some(now);
+                        socket.last_tick = None;
+                        socket.points.clear();
+                    }
+                }
+                Err(reason) => {
+                    self.failure(transport, now, reason);
+                    return false;
+                }
+            }
+        }
+        if let Err(reason) = self.reconcile(transport, now) {
+            self.failure(transport, now, reason);
+            return false;
+        }
+        // Receipt is sampled once by the worker immediately after the full frame.
+        let received = match transport.poll() {
+            Ok(Poll::Data(bytes, receipt)) => {
+                self.ingest(transport, &bytes, receipt);
+                true
+            }
+            Ok(Poll::Heartbeat) => {
+                if let Ok(mut c) = self.cache.lock() {
+                    c.socket(self.mode).last_activity = Some(now);
+                }
+                true
+            }
+            Ok(Poll::Idle) => false,
+            Err(reason) => {
+                self.failure(transport, now, reason);
+                return false;
+            }
+        };
+        let expired = self.cache.lock().ok().is_some_and(|mut c| {
+            c.socket(self.mode)
+                .last_activity
+                .is_some_and(|at| now - at > self.settings.heartbeat_timeout_ms)
+        });
+        if expired {
+            self.failure(transport, now, "feed_heartbeat_timeout");
+        }
+        received
+    }
+
+    /// Move socket B toward the book's demand plus the family windows.
+    fn reconcile(
+        &mut self,
+        transport: &mut impl Transport,
+        now: i64,
+    ) -> std::result::Result<(), &'static str> {
+        let Some(dynamic) = &mut self.dynamic else {
+            return Ok(());
+        };
+        let families_due = dynamic.families.is_some()
+            && now.saturating_sub(dynamic.selected_at) >= FAMILY_SELECT_MS;
+        let (mut demand, generation) = {
+            let wanted = dynamic
+                .wanted
+                .lock()
+                .map_err(|_| "feed_promotions_unavailable")?;
+            if dynamic.generation == Some(wanted.generation) && !families_due {
+                return Ok(());
+            }
+            (wanted.demand.clone(), wanted.generation)
+        };
+        let mut selected = Vec::new();
+        if let Some(families) = &mut dynamic.families {
+            let spots = {
+                let cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
+                cache
+                    .ltpc
+                    .points
+                    .iter()
+                    .map(|(key, point)| (key.clone(), point.price))
+                    .collect()
+            };
+            selected = families.select(&spots);
+            dynamic.selected_at = now;
+            demand.families = selected
+                .iter()
+                .flat_map(|family| family.futures.iter().chain(&family.options).cloned())
+                .collect();
+        }
+        let plan = full_plan(&demand)?;
+        for (method, keys) in changes(&self.current, &plan.keys) {
+            transport.subscription(method, self.mode.wire(), &keys)?;
+        }
+        dynamic.generation = Some(generation);
+        if plan.keys != self.current {
+            self.current = plan.keys;
+            self.allowed = self.current.clone();
+        }
+        let mut cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
+        let current = &self.current;
+        cache.full.subscribed = current.len();
+        cache.full.points.retain(|key, _| current.contains(key));
+        cache.mix.held = demand.held.len();
+        cache.mix.chain = demand.chain.len();
+        cache.mix.shortlist = plan.shortlist.len();
+        if dynamic.families.is_some() {
+            cache.mix.families = selected;
+        }
+        Ok(())
+    }
+
+    pub fn ingest(&mut self, transport: &mut impl Transport, bytes: &[u8], receipt: i64) {
+        match decode(
+            bytes,
+            receipt,
+            self.settings.source_clock_skew_ms,
+            &self.allowed,
+        ) {
+            Ok(Decoded { points, invalid }) => {
+                if let Ok(mut c) = self.cache.lock() {
+                    let socket = c.socket(self.mode);
+                    socket.last_activity = Some(receipt);
+                    socket.invalid = socket.invalid.saturating_add(invalid);
+                    if points.is_empty() {
+                        return;
+                    }
+                    let mut accepted = 0;
+                    let mut depth_changed = false;
+                    for (key, mut point) in points {
+                        if self.mode == SocketMode::Ltpc {
+                            point.depth = None;
+                        }
+                        let socket = c.socket(self.mode);
+                        // Delayed messages never replace a newer source/receipt.
+                        if receipt - point.source > self.settings.stale_age_ms
+                            || socket.points.get(&key).is_some_and(|old| {
+                                point.source < old.source || point.receipt < old.receipt
+                            })
+                        {
+                            continue;
+                        }
+                        accepted += 1;
+                        if point.depth.is_some() {
+                            depth_changed |= c.queue_depth(&key, &point);
+                        } else {
+                            point.depth = c
+                                .socket(self.mode)
+                                .points
+                                .get_mut(&key)
+                                .and_then(|prior| prior.depth.take());
+                        }
+                        c.socket(self.mode).points.insert(key, point);
+                    }
+                    if accepted > 0 {
+                        let window = self.settings.telemetry_window_ms;
+                        let socket = c.socket(self.mode);
+                        socket.record_ticks(receipt, accepted, window);
+                        let first = socket.last_tick.is_none();
+                        socket.last_tick = Some(receipt);
+                        socket.last_error = None;
+                        self.retry_ms = self.settings.reconnect_initial_ms;
+                        if let Some(notify) = &c.controller_notify {
+                            use super::super::controller_events::Event;
+                            if first {
+                                notify.signal(Event::FeedState);
+                            }
+                            if depth_changed {
+                                notify.signal(Event::Feed);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(reason) => self.failure(transport, receipt, reason),
+        }
+    }
+}
+
+// Count sockets through asynchronous teardown, including an in-flight authorize
+// or TLS handshake. A replacement can never exceed the configured 1–2 slots.
+static FEED_SLOTS: AtomicUsize = AtomicUsize::new(0);
+pub(super) struct ConnectionPermit;
+impl ConnectionPermit {
+    pub fn acquire(limit: usize) -> Result<Self> {
+        FEED_SLOTS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < limit.min(2)).then_some(n + 1)
+            })
+            .map_err(|_| "feed_connection_budget_busy")?;
+        Ok(Self)
+    }
+}
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        FEED_SLOTS.fetch_sub(1, Ordering::AcqRel);
+    }
+}

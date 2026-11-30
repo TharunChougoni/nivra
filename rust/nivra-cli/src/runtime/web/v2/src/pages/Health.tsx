@@ -362,6 +362,14 @@ export function HealthPage() {
                 },
                 { label: HEALTH.feedMode, value: plain(feed?.mode) },
                 { label: HEALTH.cachedKeys, value: count(feed?.cached_keys) },
+                {
+                  label: HEALTH.depthStream,
+                  value: plain(feed?.sockets?.full?.state),
+                },
+                {
+                  label: HEALTH.depthQuotes,
+                  value: `${count(feed?.sockets?.full?.fresh_keys)} / ${count(feed?.sockets?.full?.keys)}`,
+                },
                 { label: HEALTH.reconnects, value: count(feed?.reconnects) },
                 {
                   label: HEALTH.fallback,

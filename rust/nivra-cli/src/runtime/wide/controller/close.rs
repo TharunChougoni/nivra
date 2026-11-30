@@ -255,6 +255,8 @@ impl Controller {
         self.option_retry = 0;
         self.last_option_depth = 0;
         self.index_context = super::super::IndexContext::default();
+        self.derivatives_context = None;
+        self.feed_full_live = false;
         self.note_session("session_adopted");
         Ok(())
     }

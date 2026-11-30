@@ -21,7 +21,7 @@
   "market_feed": {
     "mode": "ltpc",
     "depth_mode": "full",
-    "max_connections": 1,
+    "max_connections": 2,
     "max_connect_addresses": 2,
     "connect_timeout_ms": 3000,
     "handshake_io_timeout_ms": 3000,
@@ -42,7 +42,18 @@
     "reconnect_initial_ms": 1000,
     "reconnect_max_ms": 60000,
     "heartbeat_timeout_ms": 30000,
-    "token_check_ms": 1000
+    "token_check_ms": 1000,
+    "derivatives": {
+      "underlyings": [
+        "NSE_INDEX|Nifty 50",
+        "NSE_INDEX|Nifty Bank",
+        "NSE_INDEX|Nifty Fin Service",
+        "NSE_INDEX|NIFTY MID SELECT"
+      ],
+      "strikes_each_side": 10,
+      "option_expiries": 2,
+      "future_expiries": 2
+    }
   },
   "strategy_selection": {
     "enabled": false,

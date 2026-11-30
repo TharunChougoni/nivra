@@ -182,3 +182,26 @@ pub(in crate::runtime) fn observation(
         },
     }
 }
+
+/// One pushed chain row: the socket's touch with its original receipt.
+pub(in crate::runtime) fn pushed_observation(
+    key: &str,
+    ltp: Option<(Price, i64)>,
+    oi: Option<u64>,
+    quote: Option<&nivra_core::execution::Quote>,
+) -> OptionObservation {
+    OptionObservation {
+        instrument_key: key.into(),
+        source_ms: quote.map(|q| q.source).or(ltp.map(|(_, source)| source)),
+        bid: quote.map(|q| (q.bid, q.bid_units)),
+        ask: quote.map(|q| (q.ask, q.ask_units)),
+        ltp: ltp.map(|(price, _)| price),
+        oi,
+        quote: quote.cloned(),
+        gap: match (ltp, quote) {
+            (None, _) => Some("no_push_received".into()),
+            (Some(_), None) => Some("option_depth_unavailable".into()),
+            _ => None,
+        },
+    }
+}

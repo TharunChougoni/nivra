@@ -9,7 +9,7 @@ use nivra_core::market::{OptionCatalog, Segment};
 
 pub(crate) mod chain;
 pub(crate) mod expiry;
-mod universe;
+pub(crate) mod universe;
 pub(crate) use universe::{OptionUniverse, SpotQuote, prepare};
 
 /// NSE_FO keys are the only derivative identities this runtime may read.
@@ -213,6 +213,7 @@ mod tests {
                 last_trade: source,
                 prior_close: None,
                 depth: None,
+                open_interest: None,
             };
             let points = [(c.nifty_options.underlying_key.clone(), point)].into();
             super::super::wide::IndexContext::capture(
