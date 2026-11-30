@@ -25,7 +25,7 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
   assert.equal(
     turnOutcome({
       turn_id: "t",
-      lane: "decision",
+      lane: "fno",
       plan: { status: "validated", actions: 0 },
     }),
     "No trade",

@@ -12,6 +12,8 @@ import type {
   SessionsResponse,
   HealthResponse,
   AlertsResponse,
+  ResearchFile,
+  ResearchResponse,
   SeriesResponse,
   ReplayExample,
   ReplayInput,
@@ -126,6 +128,9 @@ export function createApi({ fetchImpl, getToken, onUnauthorized }: ApiOptions) {
       get<AgentResponse>("/api/v1/agent" + query(parameters)),
     agentTranscript: (parameters: Query) =>
       get<AgentTranscript>("/api/v1/agent/transcript" + query(parameters)),
+    research: () => get<ResearchResponse>("/api/v1/research"),
+    researchFiles: (path: string) =>
+      get<ResearchFile>("/api/v1/research/files" + query({ path })),
     series: (parameters?: Query) =>
       get<SeriesResponse>("/api/v1/series" + query(parameters)),
     example: () => get<ReplayExample>("/api/v1/backtest/example"),

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useWorkspace } from "../../app/workspace";
 import { laneHref } from "../../app/router";
-import { journalCoverage, laneStats } from "../../model";
+import { MODEL_LANES, journalCoverage, laneStats } from "../../model";
 import { LABELS, LANES, laneLabel, plain } from "../../labels";
 import { BarList, LaneTimeline } from "../../charts/small";
 import { PageHeader } from "../../ui/PageHeader";
@@ -13,9 +13,20 @@ import { LaneCard, LiveNow, TurnRow } from "./parts";
 export function LanesPage() {
   const [state] = useWorkspace();
   const agent = state.agent;
-  const stats = useMemo(() => laneStats(agent?.turns, agent?.usage), [agent]);
+  // Research has its own page; this one shows the trading and review lanes.
+  const turns = useMemo(
+    () => (agent?.turns ?? []).filter((t) => t.lane !== "research"),
+    [agent],
+  );
+  const stats = useMemo(
+    () =>
+      laneStats(turns, agent?.usage).filter(
+        (s) => MODEL_LANES.includes(s.lane) || s.turns > 0,
+      ),
+    [turns, agent],
+  );
   const coverage = journalCoverage(agent);
-  const recent = (agent?.turns ?? []).slice(0, 39);
+  const recent = turns.slice(0, 39);
   const triggers = Object.entries(agent?.triggers ?? {})
     .sort((a, b) => b[1] - a[1])
     .map(([key, value]) => ({
@@ -52,9 +63,9 @@ export function LanesPage() {
       <div className="grid gap-4 xl:grid-cols-12">
         <Rise className="xl:col-span-8">
           <Panel fill title={LANES.timeline}>
-            {agent?.turns?.length ? (
+            {turns.length ? (
               <LaneTimeline
-                turns={agent.turns}
+                turns={turns}
                 label={LANES.timeline}
                 laneLabel={laneLabel}
               />

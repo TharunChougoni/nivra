@@ -716,6 +716,7 @@ export const ROUTES = [
   "portfolio",
   "instruments",
   "lanes",
+  "research",
   "scanner",
   "strategies",
   "backtest",

@@ -258,19 +258,19 @@ test("laneStats orders lanes, counts failures and fallbacks, and takes totals fr
   const stats = laneStats(
     [
       turn("review", { at_ms: 9 }),
-      turn("decision", { at_ms: 1, elapsed_ms: 100 }),
-      turn("decision", { at_ms: 2, elapsed_ms: 300, status: "failed" }),
-      turn("decision", {
+      turn("fno", { at_ms: 1, elapsed_ms: 100 }),
+      turn("fno", { at_ms: 2, elapsed_ms: 300, status: "failed" }),
+      turn("fno", {
         at_ms: 3,
         elapsed_ms: 200,
         fallback: { reason: "timeout" },
       }),
-      turn("decision", { at_ms: 4, elapsed_ms: 900, error: "boom" }),
+      turn("fno", { at_ms: 4, elapsed_ms: 900, error: "boom" }),
       turn("custom", { at_ms: 5 }),
     ],
     {
       lanes: {
-        decision: {
+        fno: {
           input: 1000,
           output: 500,
           cache_read: 7,
@@ -282,31 +282,31 @@ test("laneStats orders lanes, counts failures and fallbacks, and takes totals fr
   );
   assert.deepEqual(
     stats.map((s) => s.lane),
-    ["decision", "gate", "research", "review", "custom"],
+    ["equity", "fno", "gate", "review", "research", "custom"],
   );
-  const decision = stats[0];
-  assert.equal(decision.turns, 4);
-  assert.equal(decision.failed, 2);
-  assert.equal(decision.fallbacks, 1);
-  assert.equal(decision.p50_ms, 200);
-  assert.equal(decision.p95_ms, 900);
+  const fno = stats[1];
+  assert.equal(fno.turns, 4);
+  assert.equal(fno.failed, 2);
+  assert.equal(fno.fallbacks, 1);
+  assert.equal(fno.p50_ms, 200);
+  assert.equal(fno.p95_ms, 900);
   // API totals win over the loaded page
-  assert.equal(decision.cost_usd, 2.25);
-  assert.equal(decision.input, 1000);
-  assert.equal(decision.usage_basis, "api");
-  assert.equal(decision.last?.at_ms, 4);
+  assert.equal(fno.cost_usd, 2.25);
+  assert.equal(fno.input, 1000);
+  assert.equal(fno.usage_basis, "api");
+  assert.equal(fno.last?.at_ms, 4);
   // no API row: sum what was loaded and say so
   assert.equal(stats[3].cost_usd, 0.5);
   assert.equal(stats[3].usage_basis, "loaded");
 });
 test("laneStats keeps unknown usage unknown instead of zero", () => {
-  const [decision, gate] = laneStats(
-    [turn("decision", { usage: null, elapsed_ms: undefined })],
+  const [, fno, gate] = laneStats(
+    [turn("fno", { usage: null, elapsed_ms: undefined })],
     null,
   );
-  assert.equal(decision.cost_usd, null);
-  assert.equal(decision.p50_ms, null);
-  assert.equal(decision.usage_basis, null);
+  assert.equal(fno.cost_usd, null);
+  assert.equal(fno.p50_ms, null);
+  assert.equal(fno.usage_basis, null);
   assert.equal(gate.turns, 0);
   assert.equal(gate.last, undefined);
 });

@@ -53,6 +53,49 @@ test("every route shows its recorded data from the fixture day", async () => {
   await page("#/lanes", "Model lanes");
   await waitFor(() => assert.match(text(), /Why lanes woke up/));
   assert.ok(screen.getByRole("link", { name: "Read the conversation: Gate" }));
+  assert.ok(
+    screen.getByRole("link", { name: "Read the conversation: Equity" }),
+  );
+  // Research has its own page, not a card among the model lanes.
+  assert.equal(
+    screen.queryByRole("link", { name: "Read the conversation: Research" }),
+    null,
+  );
+});
+
+test("research shows the loop, its turns, record, workspace and trigger journal", async () => {
+  await mountWorkspace({ hash: "#/research" });
+  await screen.findByRole("heading", { level: 1, name: "Research" });
+  await waitFor(() => assert.match(text(), /Waiting for the session to close/));
+  assert.match(text(), /17 \/ 40/);
+  await waitFor(() =>
+    assert.match(text(), /Depth filter halves false breakouts/),
+  );
+  assert.match(text(), /Wrong if: Fewer than half of breakouts hold/);
+  assert.ok(
+    screen
+      .getAllByRole("link")
+      .some((l) =>
+        (l.getAttribute("href") ?? "").startsWith("#/lanes/research/"),
+      ),
+  );
+  const [journal] = await screen.findAllByRole("region", {
+    name: "Trigger journal",
+  });
+  assert.match(journal.textContent ?? "", /Triggers fired/);
+
+  // The workspace opens folders and renders a strategy document.
+  await act(async () =>
+    fireEvent.click(await screen.findByRole("button", { name: "strategies" })),
+  );
+  await act(async () =>
+    fireEvent.click(await screen.findByRole("button", { name: "vwap_trend" })),
+  );
+  await act(async () =>
+    fireEvent.click(await screen.findByRole("button", { name: "STRATEGY.md" })),
+  );
+  await screen.findByRole("heading", { name: "VWAP trend" });
+  assert.match(text(), /Status: fallback/);
 });
 
 test("strategies show the run with its forward test beside it", async () => {
@@ -68,8 +111,6 @@ test("strategies show the run with its forward test beside it", async () => {
   assert.match(body, /Both books covered the same scans\./);
   assert.match(body, /The strategy ran past its time limit/);
   assert.match(text(), /Refused: no fresh quote/);
-  assert.match(text(), /Waiting for the session to close/);
-  assert.match(text(), /17 \/ 40/);
 
   await mountWorkspace({
     hash: "#/strategies",
@@ -123,8 +164,8 @@ test("backtest loads the example, replays it and keeps the hashes", async () => 
 });
 
 test("a lane opens in the full reader and closes back to the lanes", async () => {
-  await mountWorkspace({ hash: "#/lanes/decision" });
-  const reader = await screen.findByRole("region", { name: "Decision lane" });
+  await mountWorkspace({ hash: "#/lanes/fno" });
+  const reader = await screen.findByRole("region", { name: "F&O lane" });
   await waitFor(() =>
     assert.ok(within(reader).getAllByText("Brief from Nivra").length > 0),
   );

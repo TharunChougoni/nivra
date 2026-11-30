@@ -336,7 +336,9 @@ export function orderTracks(
 }
 
 // ---------------------------------------------------------- lane stats
-export const LANE_ORDER = ["decision", "gate", "research", "review"];
+export const LANE_ORDER = ["equity", "fno", "gate", "review", "research"];
+/** Lanes the Model lanes page shows; research has its own page. */
+export const MODEL_LANES = ["equity", "fno", "gate", "review"];
 export interface LaneStats {
   lane: string;
   /** Turns in the loaded page. Failed, fallbacks and latency come from these. */

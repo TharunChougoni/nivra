@@ -1,0 +1,165 @@
+import { FlaskConical } from "lucide-react";
+import type { ResearchLoopStatus } from "../../types";
+import { count, datetime, numeric, usd } from "../../data";
+import {
+  REFERENCE_STRATEGY_LABELS,
+  RESEARCH_LOOP_LABELS,
+  STRATEGIES,
+  plain,
+} from "../../labels";
+import { Empty, Facts, Meter, StatusMark } from "../../ui/primitives";
+import { Signed } from "../shared";
+
+function Budget({
+  label,
+  left,
+  of,
+  format = count,
+}: {
+  label: string;
+  left?: number | null;
+  of?: number | null;
+  format?: (v: unknown) => string;
+}) {
+  const l = numeric(left),
+    o = numeric(of);
+  return (
+    <div className="space-y-1.5">
+      <div className="flex justify-between text-dense">
+        <span className="text-text-3">{label}</span>
+        <span className="num text-text">
+          {l === null ? plain(null) : format(l)}
+          {o !== null && <span className="text-text-3"> / {format(o)}</span>}
+        </span>
+      </div>
+      <Meter
+        value={l}
+        max={o}
+        tone={l !== null && o !== null && l / o < 0.2 ? "warn" : "accent"}
+        label={label}
+      />
+    </div>
+  );
+}
+
+/** The research loop: its step, today's budget, campaign and latest experiment. */
+export function ResearchLoop({
+  loop,
+}: {
+  loop: ResearchLoopStatus | null | undefined;
+}) {
+  if (!loop) return <Empty icon={FlaskConical} title={STRATEGIES.loopNone} />;
+  if (loop.enabled === false)
+    return <Empty icon={FlaskConical} title={STRATEGIES.loopOff} />;
+  const b = loop.budget,
+    c = loop.campaign,
+    latest = loop.latest;
+  return (
+    <div className="grid gap-6 lg:grid-cols-3">
+      <div className="space-y-3">
+        <StatusMark
+          status={
+            loop.state === "failed" ? "fault" : loop.reason ? "pending" : "info"
+          }
+        >
+          {plain(loop.state, RESEARCH_LOOP_LABELS)}
+        </StatusMark>
+        {loop.reason && (
+          <p className="text-body text-text-2">
+            {plain(loop.reason, RESEARCH_LOOP_LABELS)}
+          </p>
+        )}
+        <Facts
+          items={[
+            {
+              label: STRATEGIES.tape,
+              value: `${plain(loop.tape_state, RESEARCH_LOOP_LABELS)}${loop.tape_session ? ` · ${loop.tape_session}` : ""}`,
+            },
+            { label: STRATEGIES.lastStep, value: datetime(loop.last_step_ms) },
+            { label: STRATEGIES.nextStep, value: datetime(loop.next_step_ms) },
+            { label: STRATEGIES.incumbents, value: count(loop.incumbents) },
+          ]}
+        />
+      </div>
+      <div className="space-y-3">
+        <div className="eyebrow">{STRATEGIES.budget}</div>
+        <Budget
+          label={STRATEGIES.ideas}
+          left={b?.variants_left}
+          of={b?.variants}
+        />
+        <Budget label={STRATEGIES.turns} left={b?.turns_left} of={b?.turns} />
+        <Budget
+          label={STRATEGIES.spend}
+          left={b?.usd_left}
+          of={b?.usd}
+          format={usd}
+        />
+        <div className="flex justify-between text-dense">
+          <span className="text-text-3">{STRATEGIES.modelCalls}</span>
+          <span className="num text-text">{count(b?.calls_left)}</span>
+        </div>
+        {c && (
+          <>
+            <div className="eyebrow pt-2">
+              {STRATEGIES.campaign} ·{" "}
+              <span className="normal-case">{c.name ?? plain(null)}</span>
+            </div>
+            <Budget
+              label={STRATEGIES.trials}
+              left={c.trials_used}
+              of={c.trial_cap}
+            />
+            <div className="flex justify-between text-dense">
+              <span className="text-text-3">{STRATEGIES.window}</span>
+              <span className="num text-text">
+                {c.development_from ?? "—"} – {c.development_to ?? "—"}
+              </span>
+            </div>
+          </>
+        )}
+      </div>
+      <div className="space-y-2">
+        <div className="eyebrow">{STRATEGIES.latest}</div>
+        {latest ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="num text-dense text-text-3">
+                #{latest.ordinal ?? latest.experiment_id}
+              </span>
+              <StatusMark
+                status={
+                  latest.verdict === "keep"
+                    ? "ok"
+                    : latest.verdict === "reject"
+                      ? "fault"
+                      : "pending"
+                }
+              >
+                {plain(latest.verdict ?? latest.status, RESEARCH_LOOP_LABELS)}
+              </StatusMark>
+              <Signed
+                value={numeric(latest.net_pnl)}
+                className="ml-auto text-dense"
+              />
+            </div>
+            {latest.idea?.hypothesis && (
+              <p className="text-body text-text">{latest.idea.hypothesis}</p>
+            )}
+            {latest.idea?.family && (
+              <p className="text-caption text-text-3">
+                {STRATEGIES.family}:{" "}
+                {plain(latest.idea.family, REFERENCE_STRATEGY_LABELS)}
+              </p>
+            )}
+            {latest.reason && (
+              <p className="text-dense text-text-2">{latest.reason}</p>
+            )}
+          </>
+        ) : (
+          <p className="text-dense text-text-3">{plain(null)}</p>
+        )}
+      </div>
+    </div>
+  );
+}

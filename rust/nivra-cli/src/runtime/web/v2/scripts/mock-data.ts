@@ -9,6 +9,8 @@ import type {
   LaneBudget,
   ActivityAttribution,
   AgentResponse,
+  ResearchFile,
+  ResearchResponse,
   AgentTranscript,
   AgentTurn,
   TranscriptExchange,
@@ -346,7 +348,14 @@ export interface MockData {
   fills: FillRec[];
   decisions: DecisionRec[];
   turns: AgentTurn[];
-  triggerEvents: { at_ms: number; event: string; escalate?: boolean }[];
+  triggerEvents: {
+    at_ms: number;
+    event: string;
+    escalate?: boolean;
+    lane?: string;
+    kind?: string;
+    reason?: string;
+  }[];
   toolCalls: ToolCallRecord[];
   archive: SessionRecord[];
   candidates: ResearchCandidate[];
@@ -952,9 +961,14 @@ export function createMockData(
   const triggerEvents: MockData["triggerEvents"] = [];
   const tr = rng(seed + 4242);
   const MODEL = {
-    decision: {
+    fno: {
       provider: "openai-codex",
       id: "gpt-6.1-sol",
+      fallback: "gpt-6.1-terra",
+    },
+    equity: {
+      provider: "openai-codex",
+      id: "gpt-6.2-sol",
       fallback: "gpt-6.1-terra",
     },
     gate: {
@@ -974,7 +988,8 @@ export function createMockData(
     },
   } as const;
   const price = {
-    decision: [1.25e-6, 7e-6],
+    fno: [1.25e-6, 7e-6],
+    equity: [1.25e-6, 7e-6],
     gate: [0.1e-6, 0.4e-6],
     research: [3e-6, 15e-6],
     review: [5e-6, 25e-6],
@@ -1009,19 +1024,22 @@ export function createMockData(
   ): AgentTurn => {
     const m = MODEL[lane];
     const range = {
-      decision: [8_000, 40_000],
+      fno: [8_000, 40_000],
+      equity: [8_000, 30_000],
       gate: [1_300, 5_200],
       research: [20_000, 90_000],
       review: [9_000, 30_000],
     }[lane];
     const input = {
-      decision: tr.int(18_000, 45_000),
+      fno: tr.int(18_000, 45_000),
+      equity: tr.int(15_000, 35_000),
       gate: tr.int(3_000, 6_500),
       research: tr.int(30_000, 80_000),
       review: tr.int(12_000, 25_000),
     }[lane];
     const output = {
-      decision: tr.int(1_000, 3_500),
+      fno: tr.int(1_000, 3_500),
+      equity: tr.int(600, 2_000),
       gate: tr.int(120, 320),
       research: tr.int(1_500, 5_000),
       review: tr.int(600, 2_000),
@@ -1099,7 +1117,7 @@ export function createMockData(
       triggerEvents.push({ at_ms: t, event: "gated", escalate: true });
     }
     turns.push(
-      mkTurn("decision", d.at - 18_000, trig, {
+      mkTurn("fno", d.at - 18_000, trig, {
         tool_calls: toolsFor(
           ["snapshot", "quotes", "bars", "positions", "propose_plan"],
           i === 6
@@ -1148,22 +1166,14 @@ export function createMockData(
     const held = book(t).pos.size;
     turns.push(
       mkTurn(
-        "decision",
+        "equity",
         t,
         {
-          kind: "scheduled",
-          reason: "scheduled position review",
+          kind: "schedule",
+          reason: held ? "regime_changed" : "open",
           instruments: [],
         },
-        {
-          tool_calls: toolsFor(["snapshot", "positions", "propose_plan"]),
-          plan: {
-            status: "validated",
-            stance: held ? "hold" : "flat",
-            actions: 0,
-            error: null,
-          },
-        },
+        { tool_calls: toolsFor(["snapshot", "positions"]) },
       ),
     );
   }
@@ -1236,18 +1246,18 @@ export function createMockData(
     const t = turns.filter((x) => x.lane === lane)[nth];
     if (t) patch(t);
   };
-  mark("decision", 3, (t) => {
+  mark("fno", 3, (t) => {
     t.fallback = {
-      to: { id: MODEL.decision.fallback },
+      to: { id: MODEL.fno.fallback },
       reason: "provider_overloaded",
     };
-    t.model = MODEL.decision.fallback;
+    t.model = MODEL.fno.fallback;
   });
   mark("gate", 9, (t) => {
     t.fallback = { to: { id: MODEL.gate.fallback }, reason: "rate_limited" };
     t.model = MODEL.gate.fallback;
   });
-  mark("decision", 8, (t) => {
+  mark("fno", 8, (t) => {
     t.status = "error";
     t.error = "turn_timeout";
     t.plan = null;
@@ -1260,6 +1270,9 @@ export function createMockData(
   const triggerFired = turns.map((t) => ({
     at_ms: t.at_ms ?? 0,
     event: "fired",
+    lane: t.lane,
+    kind: t.trigger?.kind ?? undefined,
+    reason: t.trigger?.reason ?? undefined,
   }));
   triggerEvents.push(...triggerFired);
   triggerEvents.sort((a, b) => a.at_ms - b.at_ms);
@@ -2906,3 +2919,122 @@ export const projections = {
   plans: planAt,
   scanner: scannerAt,
 };
+
+/** The Research page's read: research turns, the trigger journal and the record. */
+export function researchAt(data: MockData, now: number): ResearchResponse {
+  const turns = data.turns
+    .filter((t) => t.lane === "research" && (t.at_ms ?? 0) <= now)
+    .reverse()
+    .slice(0, 50);
+  const triggers = data.triggerEvents
+    .filter((e) => e.at_ms <= now)
+    .slice(-100)
+    .reverse()
+    .map((e) => ({
+      event:
+        e.event === "gated"
+          ? e.escalate
+            ? "gate_escalated"
+            : "gate_declined"
+          : e.event,
+      lane: e.lane ?? (e.event === "gated" ? "gate" : null),
+      at_ms: e.at_ms,
+      reason: null,
+      triggers: e.kind ? [{ kind: e.kind, reason: e.reason ?? null }] : [],
+      count: e.kind ? 1 : 0,
+    }));
+  return {
+    v: 1,
+    turns,
+    triggers,
+    memory: {
+      ideas: [
+        {
+          id: 2,
+          family: "vwap_reversion",
+          hypothesis:
+            "VWAP reclaim on rising volume mean-reverts within 15 minutes",
+          falsifier: "Net result after costs is below zero on three sessions",
+          status: "tested",
+        },
+        {
+          id: 1,
+          family: "opening_range_breakout",
+          hypothesis:
+            "Opening-range breakouts with bid depth continue for 20 minutes",
+          falsifier: "Fewer than half of breakouts hold for 20 minutes",
+          status: "tested",
+        },
+      ],
+      experiments: [
+        {
+          id: 5,
+          idea_id: 2,
+          ordinal: 4,
+          status: "scored",
+          verdict: "reject",
+          reason: "costs ate the edge",
+        },
+        {
+          id: 3,
+          idea_id: 1,
+          ordinal: 2,
+          status: "scored",
+          verdict: "keep",
+          reason: "net positive on 4 of 5 sessions",
+        },
+      ],
+      findings: [
+        {
+          id: 1,
+          idea_id: 1,
+          experiment_id: 3,
+          kind: "result",
+          claim: "Depth filter halves false breakouts",
+          next_test: "Repeat on high-volatility days",
+        },
+      ],
+    },
+    workspace: { available: true },
+  };
+}
+
+const RESEARCH_FILES: Record<string, string> = {
+  "README.md":
+    "# Research workspace\n\nThis tree belongs to the research lane.\n",
+  "strategies/vwap_trend/STRATEGY.md":
+    "# VWAP trend\n\nStatus: fallback\n\nRides the session trend while price holds above VWAP.\n",
+  "notes/costs.md":
+    "# Costs\n\n2026-11-23: round trip is about 12 bps on liquid names.\n",
+};
+/** One folder listing or file of the mock research workspace. */
+export function researchFilesAt(path: string): ResearchFile | null {
+  const clean = path.replace(/^\/+|\/+$/g, "");
+  if (clean in RESEARCH_FILES)
+    return {
+      v: 1,
+      path: clean,
+      kind: "file",
+      bytes: RESEARCH_FILES[clean].length,
+      text: RESEARCH_FILES[clean],
+      truncated: false,
+    };
+  const prefix = clean ? `${clean}/` : "";
+  const names = new Map<string, "dir" | "file">();
+  for (const file of Object.keys(RESEARCH_FILES)) {
+    if (!file.startsWith(prefix)) continue;
+    const [head, ...rest] = file.slice(prefix.length).split("/");
+    names.set(head, rest.length ? "dir" : "file");
+  }
+  if (!names.size && clean) return null;
+  const entries = [...names]
+    .map(([name, kind]) => ({ name, kind, bytes: null, modified_ms: null }))
+    .sort((a, b) =>
+      a.kind === b.kind
+        ? a.name.localeCompare(b.name)
+        : a.kind === "dir"
+          ? -1
+          : 1,
+    );
+  return { v: 1, path: clean, kind: "dir", entries, truncated: false };
+}
