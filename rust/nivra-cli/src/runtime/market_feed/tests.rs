@@ -947,3 +947,19 @@ fn stream_pool_takes_the_most_traded_names_first() {
         ["NSE_EQ|C", "NSE_EQ|A", "NSE_EQ|D", "NSE_EQ|B", "NSE_EQ|E"]
     );
 }
+
+#[test]
+fn serialized_defaults_keep_open_books_and_policies_bound() {
+    // The book binding hashes the serialized paper config and the policy
+    // digest hashes the planner, defaults included. Changing one of these
+    // defaults refuses every open book (`original_paper_book_changed`) or
+    // changes the policy mid-session. Ship a new value as host config.
+    assert_eq!(
+        serde_json::to_value(crate::runtime::config::QuoteKeySettings::default()).unwrap()["max_keys"],
+        200
+    );
+    assert_eq!(
+        serde_json::to_value(Settings::default()).unwrap()["rest_batch_size"],
+        200
+    );
+}

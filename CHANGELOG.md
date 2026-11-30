@@ -1,5 +1,21 @@
 # Source snapshot
 
+## 0.21.2 — 2026-11-30
+
+### Fixed
+
+- v0.21.1 raised the defaults of `quote_keys.max_keys` and
+  `market_feed.rest_batch_size` to 500. Both are serialized into the book
+  binding and the planner policy digest, so v0.21.1 refused an open book with
+  `original_paper_book_changed` and rolled back. The defaults are 200 again;
+  500 remains the allowed maximum. A test now pins these defaults.
+
+Upgrade: install the release. To read 500 keys per scanner request, set
+`quote_keys.max_keys: 500` in the paper config and
+`discovery.market_feed.rest_batch_size: 500` (or `discovery.scan_batch_size`
+without a feed) in the planner, and let them bind at the next session's
+rollover. Do not install v0.21.1.
+
 ## 0.21.1 — 2026-11-30
 
 ### Changed
@@ -13,17 +29,15 @@
   `market_feed.metadata_stale_ms`. With about 780 unstreamed names each one
   gets a new price every 16 to 32 seconds instead of about every 2 minutes, at
   the same request rate.
-- One REST quote read now carries up to 500 keys, the Upstox limit:
+- One REST quote read may carry up to 500 keys, the Upstox limit:
   `quote_keys.max_keys`, `market_feed.rest_batch_size` and
-  `discovery.scan_batch_size` default to and allow 500 (was 200).
+  `discovery.scan_batch_size` allow 500 (was 200).
 - `nivra research-loop tick` reports
   `{"status":"skipped","reason":"controller_running"}` and exits 0 while the
   controller runs, so `nivra-research-loop.service` no longer shows failed
   every 30 minutes.
 
-Upgrade: install the release. A config that sets any of the three batch keys
-to 200 keeps 200; remove the key or set 500 to use the larger batch. No other
-config change is needed.
+Upgrade: do not install; use 0.21.2.
 
 ### Fixed
 

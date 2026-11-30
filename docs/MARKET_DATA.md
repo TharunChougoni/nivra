@@ -51,10 +51,11 @@ per 30 minutes from pacing alone. The shared read cap and configured headroom
 still apply. This is Nivra's starting pace. Upstox can throttle below its
 published limits.
 
-One REST quote request carries at most `quote_keys.max_keys` keys (default and
-maximum 500, the Upstox limit for one full-quote call).
-`market_feed.rest_batch_size` and `discovery.scan_batch_size` (default and
-maximum 500) set the keys in one scanner batch. `quote_keys.prefixes` lists the key
+One REST quote request carries at most `quote_keys.max_keys` keys (default
+200, maximum 500, the Upstox limit for one full-quote call).
+`market_feed.rest_batch_size` and `discovery.scan_batch_size` (default 200,
+maximum 500) set the keys in one scanner batch. Raising them changes the book
+binding and the planner policy, so set them before a session's rollover. `quote_keys.prefixes` lists the key
 prefixes that Nivra may request, by default `NSE_EQ|`.
 
 ## Two-second freshness gate

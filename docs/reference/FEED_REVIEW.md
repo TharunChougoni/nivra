@@ -103,8 +103,8 @@ API limits of 50 per second, 500 per minute and 2,000 per 30 minutes:
 | Per minute | 450 | 500 |
 | Per 30 minutes | 1,800 | 2,000 |
 
-Keys per request: Nivra caps at 500 (`quote_keys.max_keys`), the provider's
-limit for the full quote endpoint (200 before v0.21.1).
+Keys per request: `quote_keys.max_keys` defaults to 200 and allows up to 500,
+the provider's limit for the full quote endpoint.
 
 Push capacity, from the documented matrix encoded in `subscription_plan.rs`:
 

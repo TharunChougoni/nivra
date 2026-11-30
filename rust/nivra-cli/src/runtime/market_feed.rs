@@ -114,7 +114,8 @@ impl Default for Settings {
             metadata_preload_max_age_ms: 900000,
             depth_poll_ms: 8000,
             fallback_poll_ms: 8000,
-            rest_batch_size: crate::runtime::config::UPSTOX_MAX_QUOTE_KEYS,
+            // Part of the planner policy digest; raise it in config, not here.
+            rest_batch_size: 200,
             reconnect_initial_ms: 1000,
             reconnect_max_ms: 60000,
             heartbeat_timeout_ms: 30000,

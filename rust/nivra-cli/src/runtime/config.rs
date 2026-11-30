@@ -425,7 +425,9 @@ impl Default for QuoteKeySettings {
     fn default() -> Self {
         Self {
             prefixes: vec!["NSE_EQ|".into()],
-            max_keys: UPSTOX_MAX_QUOTE_KEYS,
+            // Serialized into the book binding: changing it re-identifies
+            // every open book. Raise it per host in config instead.
+            max_keys: 200,
         }
     }
 }
