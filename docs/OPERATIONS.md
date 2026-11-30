@@ -4,9 +4,8 @@ This guide covers the procedures you run on a paper host. Nivra trades on
 paper only, and nothing here enables live orders.
 
 With `strategy_execution` enabled and an active strategy, Rust runs the active
-strategy on eligible quote updates while the pi decision lane supervises strategy choice,
-exceptions and Nifty options. Without an active strategy, the decision lane
-chooses paper actions on each trigger and Rust validates and fills them. See
+strategy on eligible quote updates while the pi equity lane chooses and supervises it.
+The fno lane trades Nifty options; Rust validates and fills every action. See
 [direction](DIRECTION.md).
 
 Commands use placeholders: `PAPER_CONFIG` is the runtime paper config,
@@ -113,7 +112,7 @@ evidence only:
 `credential_check` stays `not_checked` because readiness does not check model
 credentials. `preflight` checks credential presence when the service starts.
 
-The decision lane sets `models.status` (`model_roles_ready`,
+The fno lane sets `models.status` (`model_roles_ready`,
 `model_roles_degraded`, `model_roles_unknown` or `model_roles_blocked`). The
 command exits zero only for `model_roles_ready`. Before the session's first
 decision turn, and after the close when the target is the next session, a
@@ -267,8 +266,8 @@ that run labelled as fallback while no accepted version can run (see
 [research](RESEARCH.md#fallback-strategies)). It defaults to empty. Accepting a
 new script requires passing both the static Python AST check and the
 `strategy_review` (or `agent.lanes.gate`) model review. At
-`agent.triggers.decision.pre_open_minute` (540, 09:00 IST) on the session
-day, once history is prepared, the decision lane chooses the day's strategy
+`agent.triggers.equity.pre_open_minute` (540, 09:00 IST) on the session
+day, once history is prepared, the equity lane chooses the day's strategy
 and research searches for one when none is accepted.
 Adding it changes the policy hash, so apply it as in
 [change the planner policy](#change-the-planner-policy). A running
@@ -436,7 +435,7 @@ The `execution_refusal` table in `paper.sqlite`, and each turn's
 `model/<decision>/execution.json`, say why the execution gate refused an
 action and which numbers it compared. An accepted empty plan is a model
 abstention.
-`nivra agent-turn --config PAPER_CONFIG --lane decision --dry` prints the
+`nivra agent-turn --config PAPER_CONFIG --lane fno --dry` prints the
 current brief and tools without calling a model.
 
 ## Reconstruct a closed day

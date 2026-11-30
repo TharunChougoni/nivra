@@ -6,7 +6,7 @@ places an order or changes a running session.
 A strategy is one of two kinds of Python script:
 
 - A **ranker** scores scanner prospects. The top prospects become the
-  candidates the decision lane sees. It cannot buy, sell, size or exit.
+  candidates the lanes see. It cannot buy, sell, size or exit.
 - An **action strategy** (`strategy_actions_v1`) returns buys, sells and exit
   revisions. It runs in an after-cost replay, an accepted version is
   registered in the action-strategy library, and when `strategy_execution` is
@@ -206,7 +206,7 @@ observation lacks need a different adapter. A mutation also needs a frozen
 action version of its parent for comparison.
 
 Passing quote coverage, paired after-cost P&L, existing acceptance thresholds
-and exact-source review permits direct paper registration. The decision lane
+and exact-source review permits direct paper registration. The equity lane
 still chooses which registered version runs.
 
 **Forward test.** Before the configured session open, the controller can
@@ -232,7 +232,7 @@ current or latest window. During the window the tool shows coverage and
 failures. After the window, the decision brief and dashboard can show the
 paper and shadow results side by side. A comparable result requires at least
 95% coverage, matched scans, equal cash capital, and both books flat in the
-one-session window. The decision lane uses the report as evidence and
+one-session window. The equity lane uses the report as evidence and
 selects with `strategy_select`. `forward_sessions_live` documents a separate
 live policy. Nivra trades on paper.
 
@@ -273,7 +273,7 @@ slippage, tick rounding, original quote freshness of at most two seconds,
 and displayed depth on each leg. Expiry-day and expired entries are refused.
 Both legs must fit in the exchange session. Missing, stale, or shallow exit
 touches withhold the paired score. The report carries no paper authority.
-Actual decision-lane choices and equity cash stay in the paper book.
+Actual fno-lane choices and equity cash stay in the paper book.
 
 ## Rankers
 
@@ -438,7 +438,7 @@ The observation holds:
 | `sizing` | The cash sleeve's policy: `risk_per_trade_bps`, `max_position_bps`, `max_positions`, `min_order_rupees` |
 | `costs` | The `paper_costs` fee schedule |
 
-Each action is a planner action, the same object a decision-lane plan holds:
+Each action is a planner action, the same object an fno-lane plan holds:
 
 ```json
 {"instrument_key":"NSE_EQ|INE000000001","side":"buy","max_price":"100.50",
@@ -580,9 +580,9 @@ archived `session_universes` unchanged when reproducing a tape.
 The result includes the after-cost summary and acceptance verdict. The report
 is kept as `model/strategy-replays/<sha256>.json` in the book.
 
-The replay shares a worker with decision turns. Tape construction and
+The replay shares a worker with fno and equity turns. Tape construction and
 strategy calls share `max_wall_ms` (default 20,000, maximum 120,000). A budget
-stop returns `strategy_replay_wall_budget`. A waiting decision turn returns
+stop returns `strategy_replay_wall_budget`. A waiting fno or equity turn returns
 `strategy_replay_preempted`. Both return progress without a report. If the
 request exceeds the quote-event, observation or byte cap, narrow the daily
 slice or selection window and retry.
@@ -735,12 +735,12 @@ The library sits beside the dated session books, at
 | `sources/<source_sha256>.py` | The exact source bytes |
 | `reports/<report_sha256>.json` | The accepted replay report |
 | `reviews/<source_sha256>.json` | Cached passing model review bound to source, runner and review-policy digests |
-| `controls.json` | The owner's pin, disable, enable and rollback log, plus decision-lane `lane_select` entries |
+| `controls.json` | The owner's pin, disable, enable and rollback log, plus equity-lane `lane_select` entries |
 
 `strategy_id` is the SHA-256 of the canonical `{abi, source_sha256, params}`.
 Entries are never rewritten: registering the same source and `params` again
 returns the first entry unchanged. Each read verifies every hash. The active
-version is the pinned one when it is eligible, else the decision lane's last
+version is the pinned one when it is eligible, else the equity lane's last
 `lane_select` choice (which may be `null` to stand down), else the newest
 eligible one. Each `lane_select` records the planner policy digest it was
 made under and counts only under that policy, so applying a new planner policy
@@ -804,7 +804,7 @@ notifications.
 
 `strategy_execution.fallback` lists shipped action strategies from
 `strategies/`, best first. While no accepted version can run on this build,
-the controller runs one of them: the decision lane's choice
+the controller runs one of them: the equity lane's choice
 (`fallback:<name>`) when it is still listed, else the first. A fallback has
 not passed acceptance, so it is labelled everywhere: its actions, fills and
 refusals carry `fallback:<name>` in place of a `strategy_id`, the
@@ -1036,7 +1036,7 @@ active hash under `live_ranking.sha256` and the selection under
 
 `discovery.strategy` is a separate ranking path. It holds up to 16 JSON specs of
 filters and weighted feature sums, with no code. One `champion` ranks for the
-decision lane. The others record shadow scans. A champion needs an approval in
+lanes. The others record shadow scans. A champion needs an approval in
 the results database set by `discovery.strategy_results_database`, recorded
 with `strategy-lab qualify` and `strategy-lab approve`, and at least
 `strategy_min_shadow_days` (default 5). `nivra strategy-lab default-spec` prints

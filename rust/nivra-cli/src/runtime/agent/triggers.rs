@@ -30,7 +30,7 @@ pub(crate) struct TriggerSettings {
     pub fo: FoTriggers,
 }
 
-/// When the fno lane wakes on a held Nifty option.
+/// When a held Nifty option starts an fno turn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FnoTriggers {
@@ -53,7 +53,7 @@ impl Default for FnoTriggers {
     }
 }
 
-/// When the equity lane wakes to supervise the cash strategy.
+/// When the equity lane runs to supervise the cash strategy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct EquityTriggers {

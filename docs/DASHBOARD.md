@@ -73,15 +73,16 @@ A missing or contradictory report shows **Mode unknown**.
 | Trade | Overview | `#/overview` | Equity, day P&L net of fees, fees, cash, exposure, drawdown, fills and model spend. Equity chart, lane activity, positions and alerts. |
 | Trade | Portfolio & fills | `#/portfolio` | Positions, order lifecycle, fills and plans with their validation verdicts. |
 | Trade | Instruments & F&O | `#/instruments` | The verified cash catalog, captured instrument metadata and option chains. |
-| Agents | Model lanes | `#/lanes` | Lane cards, a timeline of turns, why lanes woke up and recent turns. Choosing a lane or turn opens `#/lanes/<lane>`: a full-height reader of that lane's conversation (the brief as labelled rows when it is JSON, with the raw JSON one toggle away; reasoning; grouped tool calls; the answer as formatted text; and turn details). Close, Escape or Back return to the overview. |
+| Agents | Model lanes | `#/lanes` | Cards for the equity, fno, gate and review lanes, a timeline of turns, why lanes woke up and recent turns. Choosing a lane or turn opens `#/lanes/<lane>`: a full-height reader of that lane's conversation (the brief as labelled rows when it is JSON, with the raw JSON one toggle away; reasoning; grouped tool calls; the answer as formatted text; and turn details). Close, Escape or Back return to the overview. |
+| Agents | Research | `#/research` | The research loop with its step, today's budget, campaign and latest experiment; research turns, each opening the research conversation; ideas with their experiments and findings from the research record; a read-only browser over the research workspace that lists folders and renders Markdown files (strategy documents, notes, journals); and the trigger journal, newest first. |
 | Market | Scanner | `#/scanner` | The current prospects, missing or stale instruments and screen totals for NSE cash equities. |
-| Research | Strategies | `#/strategies` | The strategy run on each scan: its author, accepted result, recent actions, gate refusals and fills. A forward test beside it, with coverage, skipped scans and the two books' outcomes side by side. Also strategy references from the scanner and the registered research library. |
+| Research | Strategies | `#/strategies` | The strategy run on each scan: its author, accepted result, recent actions, gate refusals and fills. A forward test beside it, with coverage, skipped scans and the two books' outcomes side by side. Also strategy references from the scanner and the registered research library. The research loop moved to `#/research`. |
 | Research | Backtest lab | `#/backtest` | Offline replay of a manifest and its quote events. |
 | System | Sessions | `#/sessions` | Current and archived paper sessions. |
 | System | Health | `#/health` | Feed (both sockets: the price stream and the depth stream with its fresh quotes), history, controller, research, calendar and alert status. |
 
 The old routes `#/models` and `#/runs/*` open `#/lanes`. The pi lanes are
-decision, gate, research and review. See [agent lanes](AGENT.md) and
+equity, fno, gate, research and review; research has its own page. See [agent lanes](AGENT.md) and
 [direction](DIRECTION.md).
 
 How the dashboard treats evidence:
@@ -154,6 +155,8 @@ All routes live in `rust/nivra-cli/src/runtime/web/` and return JSON with
 | `GET /api/v1/series?kind=archive-daily-bar&instrument=&from=&to=&limit=` | Paged daily bars from `daily_bars` in the market archive. Max range 366 days; max `limit` is `series_max_points`. |
 | `GET /api/v1/series?kind=account-equity&from=&to=` | Recorded portfolio checkpoints: cash, equity and mark basis. |
 | `GET /api/v1/agent` | pi lane turns, newest first, with tool calls, usage, trigger counts and per-lane totals. `limit` is 1 to 200, default 50. |
+| `GET /api/v1/research` | Research-lane turns (newest 50), the trigger journal (newest 100 rows: event, lane, time and the trigger kinds and reasons), and the research record's newest 30 ideas with their experiments and findings, read from `research.sqlite` opened read only. `memory.unavailable` with a reason when the record does not exist. |
+| `GET /api/v1/research/files?path=` | One folder listing or one text file under `<sessions_root>/research/workspace`. The path is relative; hidden names, `..` and symbolic links are refused. Folders list up to 500 entries, folders first. Text files (`.md`, `.txt`, `.json`, `.py`, `.csv`, `.yaml`, `.yml`, `.toml`, `.ndjson`) return up to 512 KiB; other files return no text. |
 | `GET /api/v1/agent/transcript?lane=` | One lane's newest eight session files as chat exchanges. `limit` is 1 to 50, default 20. System prompts are not served. |
 | `GET /api/v1/events` | The event stream. `?poll=1&after=N` is the long-poll fallback. |
 | `GET /api/v1/backtest/example` | A labelled synthetic backtest input. |

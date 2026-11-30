@@ -23,7 +23,7 @@ struct Rule {
     bounded: bool,
 }
 
-const RULES: [Rule; 12] = [
+const RULES: [Rule; 13] = [
     Rule {
         name: "feed_mixed_pool",
         needles: &[
@@ -33,6 +33,17 @@ const RULES: [Rule; 12] = [
             "next_rest_chunk",
             "restchunk",
             "overflow_cursor",
+        ],
+        bounded: false,
+    },
+    Rule {
+        name: "decision_lane",
+        needles: &[
+            "decision lane",
+            "decision_lane",
+            "decision-lane",
+            "lanes.decision",
+            "lane decision",
         ],
         bounded: false,
     },
@@ -272,7 +283,7 @@ mod tests {
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(
             root.join("docs/lanes.md"),
-            "The decision lane reads the brief.\n",
+            "The fno lane reads the brief.\n",
         )
         .unwrap();
         assert_eq!(check(&root), Ok(()));

@@ -964,7 +964,7 @@ export interface AgentTurn {
     prospects?: GateProspect[];
   } | null;
 }
-/** One F&O contract the gate ranked for the decision lane; terms come from the option universe. */
+/** One F&O contract the gate ranked for the fno lane; terms come from the option universe. */
 export interface GateProspect {
   rank: number;
   instrument_key: string;

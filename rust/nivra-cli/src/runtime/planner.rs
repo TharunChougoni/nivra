@@ -348,7 +348,7 @@ impl PlannerConfig {
     }
     /// Prerequisites for the pi paper fno lane. A disabled planner or an
     /// explicit `model_led: false` policy makes no model call and needs none.
-    pub(crate) fn decision_lane_requirements(&self) -> Vec<&'static str> {
+    pub(crate) fn fno_lane_requirements(&self) -> Vec<&'static str> {
         if !self.enabled || self.model_led == Some(false) {
             return Vec::new();
         }
@@ -365,8 +365,8 @@ impl PlannerConfig {
         }
         missing
     }
-    pub(crate) fn validate_decision_lane(&self) -> Result<()> {
-        if let Some(reason) = self.decision_lane_requirements().first() {
+    pub(crate) fn validate_fno_lane(&self) -> Result<()> {
+        if let Some(reason) = self.fno_lane_requirements().first() {
             return Err((*reason).into());
         }
         Ok(())
@@ -415,7 +415,7 @@ impl PlannerConfig {
             context.validate()?;
         }
         c.tools.validate()?;
-        c.validate_decision_lane()?;
+        c.validate_fno_lane()?;
         if let Some(policy) = &c.exit_policy {
             policy.validate().map_err(|error| error.to_string())?;
         }

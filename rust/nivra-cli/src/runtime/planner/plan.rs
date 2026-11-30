@@ -19,7 +19,7 @@ pub(crate) struct Action {
     pub instrument_key: String,
     pub side: PlanSide,
     /// Required for a sell. A buy omits it and the sleeve policy sizes it; a
-    /// decision-lane buy may name it, capped by the same policy.
+    /// fno-lane buy may name it, capped by the same policy.
     #[serde(default)]
     pub units: Option<u64>,
     /// Scales a buy's risk budget, in (0, 1]. Absent means 1.
@@ -114,7 +114,7 @@ pub(crate) fn validate(
 ) -> Result<Vec<Verdict>> {
     validate_for_decision(raw, p, instruments, now)
 }
-/// Validate a decision-lane plan's schema, sizing, cash and holdings.
+/// Validate an fno-lane plan's schema, sizing, cash and holdings.
 pub(crate) fn validate_for_decision(
     raw: &str,
     p: &Portfolio,

@@ -65,7 +65,7 @@
     "src/testing/fixtures.ts": "1fa1ad9aca165ed94379b3613ec3e1c299150ab819eda38cfb4ed82da40164f9",
     "src/testing/mount.tsx": "3c9ea126fce9f9bed02c642bda4b68687bf3b65be7ec9e88a84967203919694d",
     "src/testing/setup.ts": "d666bc9fb3383ac21ba4ac442fe1d37a66580e1ea06fca1d212b257682fc8291",
-    "src/types.ts": "c767f3c97504e26a34854381c89c2aad270a19694601b177703d0269e8c4e644",
+    "src/types.ts": "5d3009b0fc0a9315d2d75525a5a90a5cbe05fea5cf77deafc326ec09d01678e8",
     "src/ui/JsonView.tsx": "d0b70c393d337231c159c4c71fc481a9714cd5ca8ee14849b4f03582ce0046fb",
     "src/ui/Markdown.tsx": "4406a8ab9ee273cfdb2e644165dc4ef751b7f8b2884190b607a6f161576a715c",
     "src/ui/PageHeader.tsx": "52e457e15651218f8c0372f00797e79ea9933fec114e6d2fe5a29680d65d591d",

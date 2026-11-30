@@ -74,7 +74,7 @@ fn pi_report(c: &Config, settings: &AgentSettings, session: NaiveDate) -> Value 
         Some(Err(_)) => json!({"status":"unavailable","reason":"agent_turns_unreadable"}),
         None => json!({"status":"unknown","reason":"future_session_namespace_not_created"}),
     };
-    let mut decision = ("blocked", "agent_decision_lane_required".to_owned());
+    let mut decision = ("blocked", "agent_fno_lane_required".to_owned());
     let mut roles = Vec::new();
     for (lane, lane_settings) in &settings.lanes {
         let spent = match &spend {

@@ -692,7 +692,7 @@ fn strategy_health_reasons_have_independent_cooldowns_and_require_session_budget
 }
 
 #[test]
-fn each_trigger_kind_wakes_the_lane_that_owns_its_work() {
+fn each_trigger_kind_runs_on_the_lane_that_owns_its_work() {
     use TriggerKind::*;
     let lanes: Vec<(TriggerKind, Lane)> = TriggerKind::ALL.iter().map(|k| (*k, k.lane())).collect();
     assert_eq!(

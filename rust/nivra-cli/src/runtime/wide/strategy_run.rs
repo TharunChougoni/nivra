@@ -39,7 +39,7 @@ pub(crate) struct SupervisionState {
     /// The run id of what the executor runs: an accepted strategy id or a
     /// `fallback:<name>` reference.
     pub active_id: Option<String>,
-    /// Strategy execution is on: the decision lane supervises the choice at
+    /// Strategy execution is on: the equity lane supervises the choice at
     /// the open, before it and on regime changes, even with nothing running.
     pub supervised: bool,
 }

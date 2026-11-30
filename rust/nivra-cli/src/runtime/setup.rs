@@ -282,7 +282,7 @@ pub(super) fn exercise() {
     assert!(generated.get("prior_config").is_none());
     let planner =
         planner::PlannerConfig::load(&args.config_directory.join("planner.json")).unwrap();
-    planner.validate_decision_lane().unwrap();
+    planner.validate_fno_lane().unwrap();
     assert!(planner.uses_pi_paper());
     assert!(!args.config_directory.join("prompts").exists());
     assert!(!original.join("unopened-pi").exists());

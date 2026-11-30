@@ -804,7 +804,7 @@ pub(crate) fn recover(
     let mut state = load(db)?.ok_or("planner_event_state_missing")?;
     check(&state, c)?;
     let reviewed = recovery_block_for(db, &state)?;
-    cfg.validate_decision_lane()?;
+    cfg.validate_fno_lane()?;
     if !cfg.uses_pi_paper() {
         return Err("planner_recover_events_disabled".into());
     }
@@ -929,7 +929,7 @@ pub(crate) fn decision_startup_check(
     c: &Config,
     cfg: &planner::PlannerConfig,
 ) -> Result<()> {
-    cfg.validate_decision_lane()?;
+    cfg.validate_fno_lane()?;
     let Some(state) = load(db)? else {
         return Ok(());
     };
