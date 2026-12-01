@@ -22,6 +22,8 @@
   hashes a scan identity it discards, and scan state reuses its buffers.
   A second thread reads, checks and hashes tape events ahead of the replay.
   Held protection runs only when a held name has a fresh quote to sell into.
+  The replay scans and ranks the next event while the strategy works on the
+  current one.
 - `candidate_compute.strategy.max_wall_ms` accepts up to 1,800,000 (30
   minutes).
 - Archive-window replays stream typed quote rows instead of decoding broker

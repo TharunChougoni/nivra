@@ -182,6 +182,8 @@ pub(crate) fn adapter_sha256() -> String {
         [
             include_str!("mod.rs"),
             include_str!("replay.rs"),
+            include_str!("replay/prefetch.rs"),
+            include_str!("replay/scan.rs"),
             include_str!("../../../../nivra-core/src/historical/event_encoding.rs"),
             include_str!("../paper_replay/archive_window.rs"),
             include_str!("selection.rs"),
@@ -204,8 +206,10 @@ pub(crate) struct Stopped {
 }
 
 mod prefetch;
+mod scan;
 mod translation;
 use prefetch::Prefetch;
+use scan::{Scan, Scanned};
 pub(crate) use translation::TranslationParity;
 
 /// Journal bytes are verified and decoded at the input boundary. The archive
@@ -390,10 +394,9 @@ fn replay(
     portfolio.settings.exit_policy = parameters.exit_policy.clone();
     let mut scanner = Scanner::default();
     nivra_cli::strategy_archive::load_daily_volume_baselines(&mut scanner, manifest)?;
+    let mut scan = Scan::new(scanner, universe);
     let mut coverage = Coverage::default();
     let mut selection = Selection::default();
-    let mut next_refresh = 0;
-    let mut session = None;
     // Remaining depth of the latest original receipt per key.
     let mut depth = BTreeMap::<String, Quote>::new();
     let mut dates = BTreeSet::<NaiveDate>::new();
@@ -407,13 +410,19 @@ fn replay(
     let mut high_water = capital;
     let mut worst_drawdown = Amount::ZERO;
     let (mut last_at_ms, mut event_count) = (first_at_ms, 0usize);
-    for event in tape.by_ref() {
-        let event: Event = event?;
+    // An event the scan has already seen while the strategy worked.
+    let mut pending = None;
+    while let Some(scanned) = pending.take().or_else(|| scan.next(&mut tape)) {
+        let Scanned {
+            event,
+            day,
+            new_session,
+            ranked,
+        } = scanned?;
         let event = &event;
         let now = event.at;
         last_at_ms = now;
         event_count += 1;
-        let day = local(now)?.date_naive();
         if let Some(reason) = stop() {
             return Ok(Err(Stopped {
                 reason,
@@ -421,44 +430,14 @@ fn replay(
                 last_at_ms: last_call_at,
             }));
         }
-        if session != Some(day) {
-            session = Some(day);
-            next_refresh = now;
+        if new_session {
             selection.clear();
             depth.clear();
-            for sample in scanner.samples.values_mut() {
-                *sample = nivra_core::execution::Sample {
-                    avg_daily_volume: sample.avg_daily_volume,
-                    avg_daily_volume_sessions: sample.avg_daily_volume_sessions,
-                    ..Default::default()
-                };
-            }
         }
         let screening = matches!(event.kind, EventKind::Screen);
         let mut changed = BTreeSet::new();
         for o in &event.observations {
             let executable = !screening || o.archive_sha256.is_some();
-            if scanner.samples.get(&o.key).is_none_or(|previous| {
-                o.quote.receipt > previous.seen
-                    && previous
-                        .source
-                        .is_none_or(|source| o.quote.source >= source)
-            }) {
-                let instrument = &universe[&o.key];
-                if executable {
-                    scanner.observe_fields(now, instrument, &o.quote, &o.fields())?;
-                } else {
-                    scanner.observe_price(
-                        now,
-                        &o.key,
-                        o.quote.bid,
-                        o.quote.source,
-                        o.quote.receipt,
-                        MAX_FINANCIAL_AGE_MS,
-                        Some(&o.fields()),
-                    )?;
-                }
-            }
             let newer = executable
                 && match depth.get_mut(&o.key) {
                     Some(old) if o.quote.receipt > old.receipt && o.quote.source >= old.source => {
@@ -481,17 +460,15 @@ fn replay(
                 .filter(|quote| quote.fresh(now, MAX_FINANCIAL_AGE_MS))
         };
         let held_keys: BTreeSet<_> = portfolio.positions.keys().cloned().collect();
-        if now >= next_refresh {
-            let ranked = super::prospects(&scanner, now, 40)?;
+        if let Some(ranked) = &ranked {
             selection.refresh(
-                &scanner,
+                &scan.scanner,
                 now,
                 screen.as_ref(),
                 &held_keys,
                 ranked.iter().map(|prospect| prospect.key.as_str()),
-                40,
+                scan::RANKED,
             );
-            next_refresh = now.saturating_add(REFRESH_MS);
         }
         if changed.is_empty() {
             continue;
@@ -534,7 +511,7 @@ fn replay(
             .contains(&minute);
         let in_window = parameters.from_ms.is_none_or(|from| now >= from)
             && parameters.to_ms.is_none_or(|to| now <= to);
-        let prospects = selection.prospects(&scanner, now, parameters.top_n, |key| {
+        let prospects = selection.prospects(&scan.scanner, now, parameters.top_n, |key| {
             !portfolio.positions.contains_key(key)
                 && depth.get(key).is_some_and(|quote| {
                     quote.fresh(now, MAX_FINANCIAL_AGE_MS)
@@ -573,9 +550,14 @@ fn replay(
                 &costs,
             )?;
             coverage.observe(&prospects, &fresh);
-            let called = serde_json::to_vec(&observation)
+            let sent = serde_json::to_vec(&observation)
                 .map_err(|_| "strategy_input_limit")
-                .and_then(|input| worker.call_sync(&input, now))
+                .and_then(|input| worker.send(&input, now));
+            // Scan the next event while the strategy runs. Its outcome,
+            // an error included, waits until this event is done.
+            pending = scan.next(&mut tape);
+            let called = sent
+                .and_then(|seq| worker.reply(seq, now))
                 .and_then(|bytes| parse_output(&bytes, &observation));
             if let Some(parity) = parity.as_deref_mut() {
                 parity.observe(now, &prospects, called.as_deref().ok());

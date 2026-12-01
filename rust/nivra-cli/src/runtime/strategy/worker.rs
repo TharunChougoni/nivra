@@ -946,13 +946,29 @@ impl Worker {
 
     /// Synchronous call on the persistent worker (reused across calls in
     /// replay, action-bench, and tests). Zero sleep polling.
+    #[cfg(test)]
     pub(crate) fn call_sync(
         &mut self,
         observation_json: &[u8],
         now_ms: i64,
     ) -> Result<Vec<u8>, &'static str> {
+        let seq = self.send(observation_json, now_ms)?;
+        self.reply(seq, now_ms)
+    }
+
+    /// Submit one observation once the worker is ready. The caller may work
+    /// while the strategy runs and collects the answer with [`Self::reply`].
+    pub(crate) fn send(
+        &mut self,
+        observation_json: &[u8],
+        now_ms: i64,
+    ) -> Result<u64, &'static str> {
         self.wait_ready(now_ms)?;
-        let seq = self.submit(observation_json, now_ms)?;
+        self.submit(observation_json, now_ms)
+    }
+
+    /// Block until the reply to `seq` arrives.
+    pub(crate) fn reply(&mut self, seq: u64, now_ms: i64) -> Result<Vec<u8>, &'static str> {
         loop {
             let Some(process) = &self.process else {
                 self.record_failure("strategy_worker_unavailable", now_ms);
