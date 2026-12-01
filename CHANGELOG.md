@@ -56,6 +56,12 @@
 - The Model lanes page lists every lane that ran, including research, so a
   session where only research worked no longer looks empty. Research keeps its
   own page for the loop, budget and record.
+- `nivra-core::risk` holds the paper risk contract: editable daily-loss,
+  marked-drawdown, sleeve-loss, per-order, exposure, rate and trailing-stop
+  thresholds, a durable reducing latch that is not a second halt flag, explicit
+  degraded valuation while a held mark is stale, and tick-aligned trailing
+  stops from fresh bids. No runtime behaviour changes until the portfolio and
+  the execution gate adopt it (#67).
 - The archive database configuration raises `max_connections` to 16. The
   operations guide covers boot checks, webhook tests, and separate resource
   limits for heavy jobs (#80).

@@ -45,6 +45,36 @@ keeps running while a model works. A provider, schema or timeout failure ends
 that event with no new trade. Corruption or lost writer authority is an
 integrity incident.
 
+## Risk policy
+
+`nivra-core::risk` holds the paper risk contract: editable thresholds for daily
+loss, marked drawdown, sleeve loss, per-order notional, per-position and
+concentration exposure, committed buy and revision rates, and trailing stops.
+
+- The existing halt authority stays the only hard halt. A daily-loss, drawdown
+  or sleeve-loss breach sets a durable _reducing_ latch instead: buys and
+  risk-increasing revisions wait for review, while planned sells, protective
+  exits and tighter stops are always admitted. Tightening a stop is never
+  blocked by an exposure cap or a rate throttle.
+- Limits in basis points are of the book's equity; the per-order cap is rupees.
+  A policy may demand fresher quotes than the 2 s executable limit, never wider.
+- A marked loss needs a fresh mark for every holding. While any mark is stale,
+  coverage reports `degraded`, the marked baselines stay frozen, and only the
+  ledger's realised loss can trip a limit.
+- Baselines follow capital transfers, so a transfer is neither profit nor loss.
+  Daily and sleeve losses roll with the session; a drawdown latch needs a
+  reviewed reset unless the policy resets it when a session opens.
+- Concentration groups come only from an explicit map of instrument keys.
+  Nivra invents no sector or issuer data.
+- Rates count committed actions inside one exchange session and a bounded time
+  window. A multi-level order is one action, and a rejected action changes
+  nothing.
+
+A portfolio will persist one `RiskState` per book in the same transaction as
+its fills and position changes, and the execution gate will ask it first. The
+controller does not use the module yet, so [strategy](STRATEGY.md) still
+describes the executing gate as it is.
+
 ## Where strategies will run
 
 Today a model proposes each paper trade. The planned design has models write

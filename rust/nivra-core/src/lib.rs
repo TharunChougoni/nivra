@@ -20,6 +20,8 @@ pub mod discovery;
 pub mod redecision;
 pub mod replay;
 
+pub mod risk;
+
 pub mod daily_research;
 
 pub mod sleeve;

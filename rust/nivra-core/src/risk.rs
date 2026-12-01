@@ -1,0 +1,207 @@
+//! Deterministic paper risk policy, exposure and rate admission.
+//!
+//! Pure contracts and plain state: no clock reads, no I/O and no execution
+//! authority. A portfolio will persist one [`RiskState`] in the same
+//! transaction as its fills and position changes, and the execution gate will
+//! ask it first.
+//!
+//! The existing halt authority stays the only hard halt. A daily-loss, marked
+//! drawdown or sleeve-loss breach sets a durable *reducing* latch instead of a
+//! second persisted halt flag, so sells and protective exits keep working. No
+//! threshold here may widen the 2 s executable quote limit: a policy can only
+//! demand fresher data.
+
+use crate::execution::Result;
+use crate::finance::Amount;
+use crate::market::MAX_FINANCIAL_AGE_MS;
+use crate::sleeve::Sleeve;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod admit;
+mod state;
+#[cfg(test)]
+mod tests;
+mod trail;
+
+pub use admit::{BookView, RiskAction, RiskRefusal};
+pub use state::{Coverage, Equity, RiskReport, RiskState};
+pub use trail::trailed_stop;
+
+/// The exact basis points of `value` that `points` names, never a float.
+fn bps(value: Amount, points: Amount) -> Result<Amount> {
+    Ok(value
+        .checked_mul(points)?
+        .checked_mul(Amount::parse("0.0001")?)?)
+}
+
+fn whole(points: u32) -> Amount {
+    Amount::from_unsigned(u64::from(points))
+}
+
+/// Longest order or revision window a policy may name, in milliseconds.
+pub const MAX_RATE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// A committed-action allowance: at most `actions` inside `window_ms`, and
+/// only for actions stamped with the state's exchange session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RateLimit {
+    pub actions: u32,
+    pub window_ms: i64,
+}
+
+/// Editable thresholds for the paper risk gate. Limits in basis points are of
+/// the book's equity; `max_order_rupees` is an absolute per-order cap.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RiskPolicy {
+    /// Required quote age for a trailing stop. Never above the executable
+    /// quote limit.
+    pub max_quote_age_ms: i64,
+    /// Session net loss, basis points of the session baseline.
+    pub daily_loss_bps: u32,
+    /// Marked drawdown from the high-water mark, basis points.
+    pub drawdown_bps: u32,
+    /// One sleeve's session net loss, basis points of its baseline.
+    pub sleeve_loss_bps: u32,
+    /// Largest notional one order may place.
+    pub max_order_rupees: Amount,
+    /// Largest value one instrument may hold, basis points of book equity.
+    pub max_position_bps: u32,
+    /// Largest value one concentration group may hold, basis points of equity.
+    pub max_group_bps: u32,
+    /// Committed buys per bounded window.
+    pub buys: RateLimit,
+    /// Committed risk-increasing revisions per bounded window.
+    pub revisions: RateLimit,
+    /// Trailing distance below a fresh bid. `None` keeps stops static.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail_bps: Option<u32>,
+    /// Explicit concentration groups, each a set of instrument keys. Nivra
+    /// invents no sector or issuer data; a group exists only when configured.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, BTreeSet<String>>,
+    /// Clear a drawdown latch when a new session opens. Off keeps it latched
+    /// until a reviewed reset.
+    #[serde(default)]
+    pub reset_drawdown_on_open: bool,
+}
+
+impl RiskPolicy {
+    /// The only quote age any threshold may rely on: the policy's own limit,
+    /// capped by the executable quote limit. Never wider than that limit.
+    pub fn quote_limit_ms(&self) -> i64 {
+        self.max_quote_age_ms.clamp(1, MAX_FINANCIAL_AGE_MS)
+    }
+
+    /// The concentration group an instrument belongs to, when configured.
+    pub fn group_of(&self, key: &str) -> Option<(&str, &BTreeSet<String>)> {
+        self.groups
+            .iter()
+            .find(|(_, members)| members.contains(key))
+            .map(|(group, members)| (group.as_str(), members))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=MAX_FINANCIAL_AGE_MS).contains(&self.max_quote_age_ms) {
+            return Err("risk_quote_limit_widened".into());
+        }
+        if [self.daily_loss_bps, self.drawdown_bps, self.sleeve_loss_bps]
+            .into_iter()
+            .any(|points| !(1..=10_000).contains(&points))
+        {
+            return Err("risk_loss_limit_invalid".into());
+        }
+        if self.max_order_rupees <= Amount::ZERO {
+            return Err("risk_order_limit_invalid".into());
+        }
+        if [self.max_position_bps, self.max_group_bps]
+            .into_iter()
+            .any(|points| !(1..=10_000).contains(&points))
+        {
+            return Err("risk_exposure_limit_invalid".into());
+        }
+        if [self.buys, self.revisions]
+            .into_iter()
+            .any(|rate| rate.actions == 0 || !(1..=MAX_RATE_WINDOW_MS).contains(&rate.window_ms))
+        {
+            return Err("risk_rate_limit_invalid".into());
+        }
+        if self
+            .trail_bps
+            .is_some_and(|points| !(1..=9_999).contains(&points))
+        {
+            return Err("risk_trail_limit_invalid".into());
+        }
+        let mut seen = BTreeSet::new();
+        for (group, members) in &self.groups {
+            if group.is_empty() || members.is_empty() {
+                return Err("risk_group_invalid".into());
+            }
+            if members.iter().any(String::is_empty) || !seen.is_disjoint(members) {
+                // One instrument in two groups makes its cap ambiguous.
+                return Err("risk_group_invalid".into());
+            }
+            seen.extend(members.iter().cloned());
+        }
+        Ok(())
+    }
+}
+
+/// The public paper mode, derived from the existing halt authority and the
+/// risk latch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskMode {
+    Normal,
+    /// Buys and risk-increasing revisions are refused; planned sells,
+    /// protective exits and tighter stops are admitted.
+    Reducing,
+    Halted,
+}
+
+impl RiskMode {
+    pub fn of(halted: bool, latch: Option<&RiskLatch>) -> Self {
+        if halted {
+            Self::Halted
+        } else if latch.is_some() {
+            Self::Reducing
+        } else {
+            Self::Normal
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Reducing => "reducing",
+            Self::Halted => "halted",
+        }
+    }
+
+    pub fn admits_buys(self) -> bool {
+        self == Self::Normal
+    }
+}
+
+/// Why the durable reducing latch is set. Only refresh states clear a latch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskReason {
+    DailyLoss,
+    Drawdown,
+    SleeveLoss(Sleeve),
+}
+
+/// The recorded breach that keeps the book reducing until a reviewed reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RiskLatch {
+    pub reason: RiskReason,
+    pub at_ms: i64,
+    /// The net loss that breached the limit.
+    pub loss: Amount,
+    /// The limit it breached, in rupees.
+    pub limit: Amount,
+}
