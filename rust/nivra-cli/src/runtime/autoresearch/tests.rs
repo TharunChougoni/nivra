@@ -144,6 +144,80 @@ fn seed_qualification_bars(
     })
 }
 
+/// The calendar's sessions for the campaign window, special sessions included.
+/// December 2025 keeps the snapshot at 11 complete months.
+fn campaign_calendar_days(c: &Config) -> Vec<NaiveDate> {
+    let mut days = vec!["2025-12-01".parse().unwrap()];
+    days.extend(
+        super::qualification::exchange_dates(
+            c,
+            "2026-01-01".parse().unwrap(),
+            "2026-10-31".parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    days
+}
+
+fn snapshot_of(days: &[NaiveDate]) -> nivra_store::market_archive::BarSnapshot {
+    nivra_store::market_archive::BarSnapshot {
+        ordered_sha256: "0".repeat(64),
+        dates: days.to_vec(),
+        bars: days.len(),
+    }
+}
+
+fn coverage_gap(
+    c: &Config,
+    cfg: &PlannerConfig,
+    days: &[NaiveDate],
+) -> Option<super::jobs::CoverageGap> {
+    let settings = cfg.autoresearch.as_ref().unwrap();
+    let manifest =
+        super::jobs::campaign_manifest(c, cfg, settings, "2026-11-26".parse().unwrap()).unwrap();
+    super::jobs::coverage(c, &manifest, &snapshot_of(days)).unwrap()
+}
+
+#[test]
+fn coverage_accepts_a_verified_special_session_and_does_not_require_its_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = loop_config(dir.path(), |_| {});
+    let budget_session: NaiveDate = "2026-02-01".parse().unwrap();
+    let days = campaign_calendar_days(&c);
+    assert!(
+        days.contains(&budget_session),
+        "the embedded calendar lists the Union Budget session"
+    );
+    assert!(coverage_gap(&c, &cfg, &days).is_none());
+    // A special session is accepted when present and never required: a vendor
+    // gap on a Sunday session must not stop the loop forever.
+    let without: Vec<_> = days
+        .into_iter()
+        .filter(|day| *day != budget_session)
+        .collect();
+    assert!(coverage_gap(&c, &cfg, &without).is_none());
+}
+
+#[test]
+fn coverage_names_the_missing_and_extra_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = loop_config(dir.path(), |_| {});
+    let missing: NaiveDate = "2026-03-04".parse().unwrap();
+    let extra: NaiveDate = "2026-10-02".parse().unwrap();
+    let mut days = campaign_calendar_days(&c);
+    days.retain(|day| *day != missing);
+    days.push(extra);
+    days.sort_unstable();
+    let gap = coverage_gap(&c, &cfg, &days).unwrap();
+    assert_eq!(gap.code(), "archive_bars_calendar_mismatch");
+    assert_eq!(gap.missing, vec![missing]);
+    assert_eq!(gap.extra, vec![extra]);
+    assert_eq!(
+        gap.detail(),
+        json!({"months":11,"missing":[missing.to_string()],"extra":[extra.to_string()]})
+    );
+}
+
 #[test]
 #[ignore = "requires NIVRA_ARCHIVE_TEST_URL and bubblewrap"]
 fn revised_archive_changes_identity_and_future_only_signal_cannot_fill()

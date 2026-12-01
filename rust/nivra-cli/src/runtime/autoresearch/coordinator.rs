@@ -84,6 +84,10 @@ pub(crate) struct StepReport {
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Structured detail for a reason code, so a waiting loop names the days it
+    /// is missing instead of only reporting the code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_detail: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tape_state: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,6 +115,7 @@ pub(crate) fn step(s: &mut Step<'_>) -> Result<StepReport> {
         return Ok(StepReport {
             state: "disabled",
             reason: None,
+            reason_detail: None,
             tape_state: None,
             tape_session: None,
             experiment_id: None,
@@ -124,6 +129,9 @@ pub(crate) fn step(s: &mut Step<'_>) -> Result<StepReport> {
         Err(error) => StepReport {
             state: "waiting",
             reason: Some(crate::runtime::harness::failure_reason(error.as_ref())),
+            reason_detail: error
+                .downcast_ref::<super::jobs::CoverageGap>()
+                .map(super::jobs::CoverageGap::detail),
             tape_state: None,
             tape_session: None,
             experiment_id: None,
@@ -166,6 +174,7 @@ fn leased(
     let wait = |reason: &str| StepReport {
         state: "waiting",
         reason: Some(reason.to_owned()),
+        reason_detail: None,
         tape_state: None,
         tape_session: None,
         experiment_id: None,
@@ -241,6 +250,7 @@ fn advance(
     let wait_with = |reason: &str, previous_tape: Option<NaiveDate>| StepReport {
         state: "waiting",
         reason: Some(reason.to_owned()),
+        reason_detail: None,
         tape_state: previous_tape.map(|_| "using_previous_tape"),
         tape_session: previous_tape,
         experiment_id: None,
@@ -251,6 +261,7 @@ fn advance(
             StepReport {
                 state,
                 reason: None,
+                reason_detail: None,
                 tape_state: previous_tape.map(|_| "using_previous_tape"),
                 tape_session: previous_tape,
                 experiment_id,
@@ -800,6 +811,7 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
         Ok(json!({
             "enabled":true,
             "state":report["state"],"reason":report["reason"],
+            "reason_detail":report["reason_detail"],
             "tape_state":tape_state,"tape_session":tape_session,
             "next_step_ms":report["next_step_ms"],
             "last_step_ms":state.as_ref().map(|s| s["at_ms"].clone()),

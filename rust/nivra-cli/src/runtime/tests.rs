@@ -418,6 +418,11 @@ fn next_session_monday_and_weekend_idle_calendar() {
     monday.previous_session = "2026-10-16".parse().unwrap();
     monday.validate().unwrap();
     assert!(!c.is_trading_day("2026-10-20".parse().unwrap()).unwrap());
+    // Verified 2026 corrections: the Union Budget Sunday and Diwali Muhurat are
+    // sessions, and the Maharashtra municipal-election Thursday is a holiday.
+    assert!(c.is_trading_day("2026-02-01".parse().unwrap()).unwrap());
+    assert!(c.is_trading_day("2026-11-08".parse().unwrap()).unwrap());
+    assert!(!c.is_trading_day("2026-01-15".parse().unwrap()).unwrap());
     assert_eq!(
         c.next_sessions("2026-10-21".parse().unwrap()).unwrap(),
         ("2026-10-21".parse().unwrap(), "2026-10-19".parse().unwrap())

@@ -60,7 +60,9 @@ A fresh account needs an explicit decision by the repository owner. Follow
 
 ## Daily schedule
 
-Times are IST on NSE trading days from the compiled 2026 calendar. A date
+Times are IST on NSE trading days from the compiled 2026 calendar. That
+calendar includes the Union Budget Sunday (2026-02-01) and Diwali Muhurat
+(2026-11-08) as special sessions and treats 2026-01-15 as a holiday. A date
 outside that calendar refuses at startup with `calendar_coverage_missing`.
 
 | Time | What the controller does |

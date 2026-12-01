@@ -224,6 +224,11 @@ export interface ResearchLoopStatus {
   enabled?: boolean;
   state?: string | null;
   reason?: string | null;
+  reason_detail?: {
+    months?: number;
+    missing?: string[];
+    extra?: string[];
+  } | null;
   tape_state?: string | null;
   tape_session?: string | null;
   next_step_ms?: number | null;

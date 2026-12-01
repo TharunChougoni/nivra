@@ -61,6 +61,22 @@ function Budget({
   );
 }
 
+function reasonDetail(detail: {
+  months?: number;
+  missing?: string[];
+  extra?: string[];
+}): string | null {
+  const parts = [
+    detail.missing?.length ? STRATEGIES.missingDays(detail.missing) : null,
+    detail.extra?.length ? STRATEGIES.extraDays(detail.extra) : null,
+    detail.months != null && detail.months !== 11
+      ? STRATEGIES.monthsCovered(detail.months)
+      : null,
+  ];
+  const text = parts.filter((part): part is string => part !== null);
+  return text.length ? text.join(" · ") : null;
+}
+
 /** The research loop: its step, today's budget, campaign and latest experiment. */
 export function ResearchLoop({
   loop,
@@ -74,6 +90,7 @@ export function ResearchLoop({
     c = loop.campaign,
     latest = loop.latest,
     latestOutcome = latest ? experimentOutcome(latest) : null;
+  const detail = loop.reason_detail ? reasonDetail(loop.reason_detail) : null;
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <div className="space-y-3">
@@ -89,6 +106,7 @@ export function ResearchLoop({
             {plain(loop.reason, RESEARCH_LOOP_LABELS)}
           </p>
         )}
+        {detail && <p className="text-dense text-text-3">{detail}</p>}
         <Facts
           items={[
             {

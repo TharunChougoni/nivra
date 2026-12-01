@@ -143,10 +143,13 @@ publish a result.
    `tape_session`; if none within five sessions qualifies, the loop reports
    `waiting_for_tape`). The most recent 11 complete calendar months contain
    eight months of warm-up and three chronological monthly folds. Every
-   scheduled exchange date in the covered calendar must have bars. Full
-   historical membership and corporate-action adjustments are unavailable.
-   Revised inputs receive a new content address, and superseded scores stay
-   searchable as unreproducible.
+   regular scheduled exchange date in the covered calendar must have bars. A
+   verified special session, such as a Union Budget Sunday or Diwali Muhurat,
+   is accepted when the archive has it and is not required when a vendor
+   omits it. A gap names the missing and extra dates in the wait reason and
+   in `SESSIONS_ROOT/research/loop.ndjson`. Full historical membership and
+   corporate-action adjustments are unavailable. Revised inputs receive a new
+   content address, and superseded scores stay searchable as unreproducible.
 2. An unfinished experiment runs its frozen job. A restart adopts the job the
    queue already holds; a preemption or an infrastructure failure starts a new
    attempt of the same frozen experiment without spending another trial.

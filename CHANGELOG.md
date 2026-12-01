@@ -1,5 +1,20 @@
 # Source snapshot
 
+## Unreleased
+
+### Fixed
+
+- Correct the 2026 NSE calendar for the January 15 holiday, the February 1
+  Budget session, and the November 8 Muhurat session. Overnight research
+  accepts archived special sessions and lists missing or unexpected dates
+  when coverage blocks a campaign (#58, #79).
+
+### Upgrade
+
+- The updated binary uses the corrected embedded calendar on its next research
+  tick. If the loop still waits, check the date details in the dashboard's
+  research section or `SESSIONS_ROOT/research/loop.ndjson`.
+
 ## 0.25.0 — 2026-12-01
 
 ### Fixed

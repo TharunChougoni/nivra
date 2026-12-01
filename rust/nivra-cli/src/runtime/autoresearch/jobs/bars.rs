@@ -104,12 +104,12 @@ pub(in crate::runtime::autoresearch) fn ensure_campaign(
     }
     manifest.snapshot = Some(read_snapshot(c, &manifest.window)?);
     manifest.runner_sha256 = Some(harness::runtime_sha256()?);
-    if !coverage_complete(
+    if let Some(gap) = coverage(
         c,
         &manifest,
         manifest.snapshot.as_ref().expect("frozen snapshot"),
     )? {
-        return Err("archive_bars_warmup_or_fold_missing".into());
+        return Err(Box::new(gap));
     }
     let bytes = canonical(&serde_json::to_value(&manifest)?)?;
     Ok(store.ensure_campaign(&NewCampaign {
@@ -224,11 +224,46 @@ pub(in crate::runtime::autoresearch) fn bar_outcome(
     })
 }
 
-pub(super) fn coverage_complete(
+/// Why the archive cannot yet carry the campaign's calendar window. A
+/// special session is a real session, so it is accepted when archived and not
+/// required when absent; a vendor gap on a Sunday must not stall the loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::runtime::autoresearch) struct CoverageGap {
+    pub months: usize,
+    pub missing: Vec<NaiveDate>,
+    pub extra: Vec<NaiveDate>,
+}
+
+impl CoverageGap {
+    pub(in crate::runtime::autoresearch) fn code(&self) -> &'static str {
+        if self.months != 11 {
+            "archive_bars_months_incomplete"
+        } else {
+            "archive_bars_calendar_mismatch"
+        }
+    }
+
+    pub(in crate::runtime::autoresearch) fn detail(&self) -> Value {
+        json!({"months":self.months,"missing":self.missing,"extra":self.extra})
+    }
+}
+
+impl std::fmt::Display for CoverageGap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for CoverageGap {}
+
+/// Compare the archive's daily-bar dates with the calendar the campaign froze.
+/// `None` means the window is complete; `Some` names the days that differ so a
+/// waiting loop reports them by date instead of a bare boolean.
+pub(in crate::runtime::autoresearch) fn coverage(
     c: &Config,
     manifest: &BarManifest,
     snapshot: &BarSnapshot,
-) -> Result<bool> {
+) -> Result<Option<CoverageGap>> {
     let months: std::collections::BTreeSet<_> = snapshot
         .dates
         .iter()
@@ -239,14 +274,36 @@ pub(super) fn coverage_complete(
             .covered_from
             .parse::<NaiveDate>()?,
     );
+    let calendar = c.calendar_at(manifest.window.to)?;
+    let special = |day: NaiveDate| {
+        nivra_core::time::ExchangeDate::parse(&day.to_string())
+            .map(|day| calendar.special(day))
+            .unwrap_or(false)
+    };
     let expected =
         super::super::qualification::exchange_dates(c, calendar_from, manifest.window.to)?;
-    let observed = snapshot
+    let required: std::collections::BTreeSet<_> =
+        expected.into_iter().filter(|day| !special(*day)).collect();
+    let observed: std::collections::BTreeSet<_> = snapshot
         .dates
         .iter()
         .copied()
-        .filter(|day| *day >= calendar_from);
-    Ok(months.len() == 11 && observed.eq(expected))
+        .filter(|day| *day >= calendar_from)
+        .collect();
+    let missing: Vec<_> = required.difference(&observed).copied().collect();
+    let extra: Vec<_> = observed
+        .difference(&required)
+        .copied()
+        .filter(|day| !special(*day))
+        .collect();
+    if months.len() == 11 && missing.is_empty() && extra.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(CoverageGap {
+        months: months.len(),
+        missing,
+        extra,
+    }))
 }
 
 pub(in crate::runtime::autoresearch) fn read_snapshot(

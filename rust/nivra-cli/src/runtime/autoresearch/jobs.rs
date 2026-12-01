@@ -21,8 +21,11 @@ mod bars;
 mod quotes;
 #[cfg(test)]
 pub(super) use bars::campaign_manifest;
+#[cfg(test)]
+pub(super) use bars::coverage;
 pub(super) use bars::{
-    BarManifest, admit_bar, bar_outcome, complete_month_end, ensure_campaign, read_snapshot,
+    BarManifest, CoverageGap, admit_bar, bar_outcome, complete_month_end, ensure_campaign,
+    read_snapshot,
 };
 pub(super) use quotes::run_quote;
 use quotes::{QuoteManifest, Translation};
@@ -230,9 +233,9 @@ pub(super) fn submit(
             manifest.snapshot = Some(snapshot.clone());
             let bytes = canonical(&serde_json::to_value(&manifest)?)?;
             store.invalidate_old_bar_scores(campaign.id, &digest(&bytes), now)?;
-            if !bars::coverage_complete(c, &manifest, &snapshot)? {
+            if let Some(gap) = bars::coverage(c, &manifest, &snapshot)? {
                 return Ok(
-                    json!({"status":"not_dispatched","reason":"archive_bars_warmup_or_fold_missing"}),
+                    json!({"status":"not_dispatched","reason":gap.code(),"detail":gap.detail()}),
                 );
             }
             let declared = |name: &str| {

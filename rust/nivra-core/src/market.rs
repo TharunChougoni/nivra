@@ -683,6 +683,12 @@ impl Calendar {
         self.0.valid_to
     }
 
+    /// Whether `day` is a verified special session, which opens outside the
+    /// weekday schedule. A special session is a real session, never a holiday.
+    pub fn special(&self, day: ExchangeDate) -> bool {
+        self.0.special.contains_key(&day)
+    }
+
     pub fn hours(&self, day: ExchangeDate) -> Result<Option<(LocalTime, LocalTime)>, MarketError> {
         if day < self.0.valid_from || day > self.0.valid_to {
             return Err(MarketError::CalendarCoverageMissing);
