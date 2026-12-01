@@ -25,6 +25,8 @@ test("every route shows its recorded data from the fixture day", async () => {
   assert.match(text(), /Stock strategies/);
   assert.match(text(), /Opening range breakout with depth/);
   assert.match(text(), /The last market read failed/);
+  assert.match(text(), /Paper risk/);
+  assert.match(text(), /Complete marks/);
 
   await page("#/portfolio", "Portfolio");
   await waitFor(() => assert.match(text(), /RELIANCE/));
@@ -194,4 +196,43 @@ test("a lane opens in the full reader and closes back to the lanes", async () =>
     win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape" }));
   });
   await waitFor(() => assert.equal(win.location.hash, "#/lanes"));
+});
+
+test("risk reducing mode and degraded coverage render in plain language", async () => {
+  await mountWorkspace({
+    patch: {
+      summary: (b) => ({
+        ...b,
+        risk: {
+          enabled: true,
+          mode: "reducing",
+          coverage: "degraded",
+          baseline: { realised: "25000.00", marked: "25000.00" },
+          high_water: "25000.00",
+          daily_loss: "3200.00",
+          drawdown: "0.00",
+          latch: {
+            reason: { sleeve_loss: "options" },
+            at_ms: 1732074000000,
+            loss: "3200.00",
+            limit: "3000.00",
+          },
+        },
+      }),
+    },
+  });
+  await screen.findByRole("heading", { level: 1, name: "Overview" });
+  const riskPanel = await screen.findByRole("region", { name: "Paper risk" });
+  await waitFor(() =>
+    assert.match(riskPanel.textContent ?? "", /Reducing only/),
+  );
+  assert.match(riskPanel.textContent ?? "", /Degraded \(settled ledger\)/);
+  assert.match(
+    riskPanel.textContent ?? "",
+    /Nifty options loss limit reached/,
+  );
+  assert.match(
+    text(),
+    /New entries are paused by the risk limit/,
+  );
 });

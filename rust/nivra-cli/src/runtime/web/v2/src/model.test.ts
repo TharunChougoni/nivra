@@ -388,6 +388,35 @@ test("workspace condition: a halted book outranks research mode, which outranks 
   );
   assert.equal(at({ status: "research_only" }), "research");
   assert.equal(at({ state: { closed: true } }), "closed");
+  assert.equal(
+    at({
+      risk: {
+        enabled: true,
+        mode: "reducing",
+        latch: {
+          reason: "daily_loss",
+          at_ms: 1000,
+          loss: "1300",
+          limit: "1200",
+        },
+      },
+    }),
+    "reducing",
+  );
+  assert.equal(
+    at({
+      state: { closed: true },
+      risk: { enabled: true, mode: "reducing", latch: null },
+    }),
+    "closed",
+  );
+  assert.equal(
+    at({
+      state: { stopped: false, halted: false },
+      risk: { enabled: true, mode: "halted", latch: null },
+    }),
+    "halted",
+  );
   assert.equal(at({ status: "running" }), "degraded");
   assert.equal(
     conditionOf({

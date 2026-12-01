@@ -2,7 +2,7 @@ import { AlertTriangle, Info, OctagonPause, RefreshCw } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { m } from "motion/react";
 import type { Condition } from "../model";
-import { CONDITION_TEXT, plain, stalledText } from "../labels";
+import { CONDITION_TEXT, plain, riskReasonLabel, stalledText } from "../labels";
 import { cn } from "../ui/cn";
 import { Button } from "../ui/primitives";
 import { DURATION, EASE_OUT } from "../ui/motion";
@@ -42,6 +42,15 @@ function textOf(condition: Condition): {
       return { ...CONDITION_TEXT.research, icon: Info, tone: "neutral" };
     case "closed":
       return { ...CONDITION_TEXT.closed, icon: Info, tone: "neutral" };
+    case "reducing":
+      return {
+        ...CONDITION_TEXT.reducing,
+        detail: condition.latch
+          ? `${CONDITION_TEXT.reason}: ${riskReasonLabel(condition.latch.reason)}`
+          : undefined,
+        icon: AlertTriangle,
+        tone: "warn",
+      };
     case "degraded":
       return {
         ...CONDITION_TEXT.degraded,

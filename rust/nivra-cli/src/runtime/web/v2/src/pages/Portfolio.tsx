@@ -39,7 +39,13 @@ import {
   StatusMark,
 } from "../ui/primitives";
 import { Table } from "../ui/Table";
-import { FillsTable, PositionsTable, Side, price } from "./shared";
+import {
+  FillsTable,
+  PositionsTable,
+  RiskPanel,
+  Side,
+  price,
+} from "./shared";
 
 function StageMark({ state, label }: { state: StageState; label: string }) {
   const title = `${label}: ${STAGE_STATE_LABELS[state]}`;
@@ -249,6 +255,11 @@ export function PortfolioPage() {
             />
           ))}
         </section>
+      </Rise>
+      <Rise>
+        <RiskPanel
+          risk={p?.risk ?? (current ? state.summary?.risk : undefined)}
+        />
       </Rise>
       <Rise>
         <Panel title={PORTFOLIO.positions} flush>

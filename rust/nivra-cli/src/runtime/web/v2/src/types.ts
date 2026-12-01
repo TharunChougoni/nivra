@@ -103,6 +103,33 @@ export interface Allocation {
   amount: Decimal;
   reason: string;
 }
+export type RiskMode = "active" | "reducing" | "halted";
+export type RiskCoverage = "complete" | "degraded";
+export type RiskReason =
+  | "daily_loss"
+  | "drawdown"
+  | { sleeve_loss: string };
+export interface RiskLatch {
+  reason: RiskReason;
+  at_ms: number;
+  loss: Decimal;
+  limit: Decimal;
+}
+export interface RiskEquity {
+  realised: Decimal;
+  marked?: Decimal | null;
+}
+export interface RiskStatus {
+  enabled: boolean;
+  mode: RiskMode;
+  coverage?: RiskCoverage | null;
+  baseline?: RiskEquity | null;
+  high_water?: Decimal | null;
+  daily_loss?: Decimal | null;
+  drawdown?: Decimal | null;
+  latch?: RiskLatch | null;
+}
+
 export interface PortfolioResponse extends Envelope {
   capital?: Decimal | null;
   sleeves?: SleeveView[] | null;
@@ -123,6 +150,7 @@ export interface PortfolioResponse extends Envelope {
   costs?: Json;
   realised_net_pnl_by_fill?: Json;
   fee_policy?: Json;
+  risk?: RiskStatus | null;
 }
 export interface HistoryPreparation {
   status?: string;
@@ -405,6 +433,7 @@ export interface SummaryResponse extends Envelope {
   alert_count?: number;
   history_preparation?: HistoryPreparation | null;
   valuation?: Valuation | null;
+  risk?: RiskStatus | null;
 }
 /** How much of a reported equity rests on recorded marks inside the bound. */
 export interface Valuation {

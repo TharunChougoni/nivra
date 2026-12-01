@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  RISK_COVERAGE_LABELS,
+  RISK_MODE_LABELS,
   TOOL_LABELS,
   TRIGGER_LABELS,
   TURN_ERROR_LABELS,
   instrumentName,
   plain,
   prospectTitle,
+  riskReasonLabel,
   shortId,
   spoken,
   triggerSummary,
   turnOutcome,
 } from "./labels";
+import { refusalLabels } from "./data";
 import { triggerWhy } from "./pages/research/Research";
 
 test("labels humanize codes, shorten ids and drop instrument segment prefixes", () => {
@@ -99,5 +103,24 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
       reason: "lane_request",
     }),
     "a lane asked research",
+  );
+
+  assert.equal(RISK_MODE_LABELS.reducing, "Reducing only");
+  assert.equal(
+    RISK_COVERAGE_LABELS.degraded,
+    "Degraded (settled ledger)",
+  );
+  assert.equal(riskReasonLabel("daily_loss"), "Daily loss limit reached");
+  assert.equal(
+    riskReasonLabel({ sleeve_loss: "options" }),
+    "Nifty options loss limit reached",
+  );
+  assert.equal(
+    refusalLabels.risk_order_notional,
+    "the order exceeds the per-order limit",
+  );
+  assert.equal(
+    plain("risk_reducing"),
+    "Risk latch active; new entries wait while protective exits run",
   );
 });

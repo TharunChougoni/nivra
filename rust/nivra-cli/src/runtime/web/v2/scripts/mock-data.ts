@@ -2416,6 +2416,29 @@ function summaryAt(data: MockData, now: number, wall: number): SummaryResponse {
     sleeves: portfolioAt(data, now).sleeves,
     strategy_execution: strategyAt(data, now),
     research_loop: researchLoopAt(data, now),
+    risk: riskAt(data, now),
+  };
+}
+
+function riskAt(
+  data: MockData,
+  now: number,
+): NonNullable<SummaryResponse["risk"]> {
+  const b = bookAt(data, now);
+  const dd = drawdownOf(equityUpTo(data, now));
+  const dailyLoss = Math.max(0, data.capital - b.equity);
+  return {
+    enabled: true,
+    mode: "active",
+    coverage: "complete",
+    baseline: {
+      realised: d2(data.capital),
+      marked: d2(data.capital),
+    },
+    high_water: d2(dd.high),
+    daily_loss: d2(dailyLoss),
+    drawdown: d2(Math.max(0, dd.high - b.equity)),
+    latch: null,
   };
 }
 
@@ -2653,6 +2676,7 @@ function portfolioAt(data: MockData, now: number): PortfolioResponse {
     fills_count: b.seen.length,
     recorded_fees: d2(b.fees),
     model_led: true,
+    risk: riskAt(data, now),
   };
 }
 

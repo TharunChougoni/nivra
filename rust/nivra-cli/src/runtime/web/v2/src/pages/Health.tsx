@@ -34,7 +34,7 @@ import {
 } from "../ui/primitives";
 import type { Status } from "../ui/primitives";
 import { Table } from "../ui/Table";
-import { AlertList, Signed, span } from "./shared";
+import { AlertList, RiskPanel, Signed, span } from "./shared";
 
 const statusOf = (value: unknown): Status => {
   const v = String(value ?? "").toLowerCase();
@@ -522,6 +522,9 @@ export function HealthPage() {
           </Panel>
         </Rise>
       </div>
+      <Rise>
+        <RiskPanel risk={s?.risk} />
+      </Rise>
       {attribution && (
         <Rise>
           <Panel title={HEALTH.attribution} eyebrow={attribution.session}>

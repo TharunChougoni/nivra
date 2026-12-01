@@ -1,4 +1,10 @@
-import type { Alert, CatalogInstrument, Fill, Position } from "../types";
+import type {
+  Alert,
+  CatalogInstrument,
+  Fill,
+  Position,
+  RiskStatus,
+} from "../types";
 import {
   amount,
   clock,
@@ -13,13 +19,25 @@ import type { InstrumentRecord } from "../model";
 import {
   FILL_TEXT,
   POSITION_TEXT,
+  RISK_COVERAGE_LABELS,
+  RISK_MODE_LABELS,
+  RISK_TEXT,
   SEVERITY_LABELS,
   classLabel,
   plain,
+  riskReasonLabel,
 } from "../labels";
 import { Table } from "../ui/Table";
 import type { Column } from "../ui/Table";
-import { Chip, Empty, StatusMark, TONE_TEXT, signTone } from "../ui/primitives";
+import {
+  Chip,
+  Empty,
+  Facts,
+  Panel,
+  StatusMark,
+  TONE_TEXT,
+  signTone,
+} from "../ui/primitives";
 import type { Status } from "../ui/primitives";
 import { Hash } from "../ui/controls";
 import { cn } from "../ui/cn";
@@ -347,4 +365,61 @@ export function span(ms: number | null | undefined): string {
   const h = Math.floor(m / 60);
   if (h < 48) return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
   return `${Math.round(h / 24)} days`;
+}
+
+export function RiskPanel({
+  risk,
+  fill,
+}: {
+  risk?: RiskStatus | null;
+  fill?: boolean;
+}) {
+  const mode = risk?.mode ?? "active";
+  const status: Status =
+    mode === "halted" ? "fault" : mode === "reducing" ? "warn" : "ok";
+  const coverage = risk?.coverage;
+  return (
+    <Panel fill={fill} title={RISK_TEXT.title}>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <StatusMark status={status}>{RISK_MODE_LABELS[mode]}</StatusMark>
+          {risk?.enabled && coverage && (
+            <Chip tone={coverage === "degraded" ? "warn" : "neutral"}>
+              {RISK_COVERAGE_LABELS[coverage]}
+            </Chip>
+          )}
+        </div>
+        {risk?.enabled ? (
+          <>
+            <Facts
+              columns={3}
+              items={[
+                { label: RISK_TEXT.dailyLoss, value: amount(risk.daily_loss) },
+                { label: RISK_TEXT.drawdown, value: amount(risk.drawdown) },
+                { label: RISK_TEXT.highWater, value: amount(risk.high_water) },
+              ]}
+            />
+            {risk.latch && (
+              <Facts
+                items={[
+                  {
+                    label: RISK_TEXT.latch,
+                    value: `${riskReasonLabel(risk.latch.reason)} · ${RISK_TEXT.latchDetail(amount(risk.latch.loss), amount(risk.latch.limit))}`,
+                    tone: "loss",
+                  },
+                ]}
+              />
+            )}
+            {coverage === "degraded" && (
+              <p className="text-caption text-text-3">
+                {RISK_TEXT.degradedNote}
+              </p>
+            )}
+          </>
+        ) : (
+          <p className="text-dense text-text-3">{RISK_TEXT.disabled}</p>
+        )}
+      </div>
+    </Panel>
+  );
 }

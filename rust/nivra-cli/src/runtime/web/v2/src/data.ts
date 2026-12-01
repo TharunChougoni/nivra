@@ -785,6 +785,13 @@ export const refusalLabels: Record<string, string> = {
   sizing_policy_exceeded: "the whole position exceeds its risk budget",
   sell_execution_failed: "the paper sale could not be priced or reconciled",
   sell_cash_negative: "the sale would leave cash below zero",
+  risk_reducing: "the risk latch allows exits only",
+  risk_order_notional: "the order exceeds the per-order limit",
+  risk_position_exposure: "the position would exceed its exposure limit",
+  risk_group_exposure: "the correlated group would exceed its exposure limit",
+  risk_buy_rate: "the buy rate limit was reached",
+  risk_revision_rate: "the stop-widening rate limit was reached",
+  risk_equity_unavailable: "marked equity could not be valued",
 };
 
 /** An execution verdict with its refusal reason, in plain words. */

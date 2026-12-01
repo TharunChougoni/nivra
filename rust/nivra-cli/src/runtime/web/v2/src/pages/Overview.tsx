@@ -39,7 +39,14 @@ import {
   StatusMark,
   signTone,
 } from "../ui/primitives";
-import { AlertList, PositionsTable, Signed, compactInr, price } from "./shared";
+import {
+  AlertList,
+  PositionsTable,
+  RiskPanel,
+  Signed,
+  compactInr,
+  price,
+} from "./shared";
 
 function PanelLink({ href, children }: { href: string; children: string }) {
   return (
@@ -290,6 +297,7 @@ export function OverviewPage() {
               <p className="text-dense text-text-3">{OVERVIEW.noStrategy}</p>
             )}
           </Panel>
+          <RiskPanel risk={state.summary?.risk} />
         </Rise>
       </div>
 

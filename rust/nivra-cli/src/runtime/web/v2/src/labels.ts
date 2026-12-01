@@ -4,7 +4,13 @@
 import { datetime, instrumentClassLabels, refusalLabels } from "./data";
 import { instrumentLabel } from "./model";
 import type { InstrumentRecord } from "./model";
-import type { AgentTurn, GateProspect } from "./types";
+import type {
+  AgentTurn,
+  GateProspect,
+  RiskCoverage,
+  RiskMode,
+  RiskReason,
+} from "./types";
 
 /** Known codes → plain labels. Anything missing falls back to `plain`'s sentence case. */
 export const LABELS: Record<string, string> = {
@@ -39,6 +45,7 @@ export const LABELS: Record<string, string> = {
   gate_bypassed: "Gate bypassed",
   fo_chain_unavailable: "Option chain unavailable",
   journal_write_failed: "Journal write failed",
+  risk_reducing: "Risk latch active; new entries wait while protective exits run",
 };
 
 /** Capital sleeves, in the owner's words. */
@@ -584,6 +591,11 @@ export const CONDITION_TEXT = {
     chip: "Closed",
     title: "The session is closed",
     body: "These are the final values for the session.",
+  },
+  reducing: {
+    chip: "Reducing only",
+    title: "New entries are paused by the risk limit",
+    body: "Protective stops and exits keep running; new buys stay blocked until review or session reset.",
   },
   degraded: {
     chip: "Partial data",
@@ -1278,4 +1290,44 @@ export const RESEARCH = {
   lane: "Lane",
   why: "Why",
   time: "Time",
+};
+
+export const RISK_MODE_LABELS: Record<RiskMode, string> = {
+  active: "Active",
+  reducing: "Reducing only",
+  halted: "Halted",
+};
+
+export const RISK_COVERAGE_LABELS: Record<RiskCoverage, string> = {
+  complete: "Complete marks",
+  degraded: "Degraded (settled ledger)",
+};
+
+export function riskReasonLabel(
+  reason: RiskReason | null | undefined,
+): string {
+  if (!reason) return STATE_TEXT.notReported;
+  if (reason === "daily_loss") return "Daily loss limit reached";
+  if (reason === "drawdown") return "Drawdown limit reached";
+  if (typeof reason === "object" && "sleeve_loss" in reason) {
+    return `${sleeveLabel(reason.sleeve_loss)} loss limit reached`;
+  }
+  return plain(String(reason));
+}
+
+export const RISK_TEXT = {
+  title: "Paper risk",
+  mode: "Risk mode",
+  coverage: "Mark coverage",
+  dailyLoss: "Session loss",
+  drawdown: "Drawdown",
+  highWater: "Risk high-water mark",
+  baseline: "Session baseline",
+  latch: "Active latch",
+  latchDetail: (loss: string, limit: string) =>
+    `${loss} loss vs ${limit} limit`,
+  noneLatch: "No limit breached",
+  degradedNote:
+    "At least one holding lacks a fresh executable quote, so session loss uses settled cash and exposure and drawdown reads zero.",
+  disabled: "No risk policy attached for this run.",
 };

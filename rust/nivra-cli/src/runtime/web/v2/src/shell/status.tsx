@@ -31,6 +31,7 @@ export function ConditionChip({ condition }: { condition: Condition }) {
     halted: { tone: "loss", icon: OctagonPause },
     research: { tone: "neutral", icon: Info },
     closed: { tone: "neutral", icon: Info },
+    reducing: { tone: "warn", icon: AlertTriangle },
     degraded: { tone: "warn", icon: AlertTriangle },
     stalled: { tone: "warn", icon: AlertTriangle },
   };

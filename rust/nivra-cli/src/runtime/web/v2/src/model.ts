@@ -10,6 +10,7 @@ import type {
   PlansResponse,
   Point,
   Position,
+  RiskLatch,
   ScannerRow,
   SummaryResponse,
   WorkspaceState,
@@ -26,6 +27,7 @@ export type Condition =
   | { kind: "halted"; stopped: boolean; reason: string | null }
   | { kind: "research"; detached: Issue[] }
   | { kind: "closed" }
+  | { kind: "reducing"; latch: RiskLatch | null }
   | { kind: "degraded"; missing: Issue[] }
   | { kind: "nominal" };
 export function conditionOf(
@@ -40,15 +42,17 @@ export function conditionOf(
   if (state.stalled) return { kind: "stalled", ...state.stalled };
   if (s?.status === "starting" || phase === "starting")
     return { kind: "starting" };
-  if (s?.state?.halted || s?.state?.stopped)
+  if (s?.state?.halted || s?.state?.stopped || s?.risk?.mode === "halted")
     return {
       kind: "halted",
-      stopped: !s.state.halted,
-      reason: s.state.stop_classification ?? null,
+      stopped: !s.state?.halted && s?.risk?.mode !== "halted",
+      reason: s.state?.stop_classification ?? null,
     };
   if (s?.status === "research_only" || phase === "research_only")
     return { kind: "research", detached: state.issues };
   if (s?.state?.closed) return { kind: "closed" };
+  if (s?.risk?.mode === "reducing")
+    return { kind: "reducing", latch: s.risk.latch ?? null };
   if (state.snapshotState === "unavailable")
     return { kind: "degraded", missing: state.issues };
   return { kind: "nominal" };
