@@ -281,6 +281,10 @@ export interface ResearchLoopStatus {
   tape_state?: string | null;
   tape_session?: string | null;
   next_step_ms?: number | null;
+  /** When the loop next works, counting the configured delay after a close. */
+  next_work_ms?: number | null;
+  /** Minutes after a session's own close before the loop's first step. */
+  close_delay_minutes?: number | null;
   last_step_ms?: number | null;
   budget?: {
     variants_left?: number;

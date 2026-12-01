@@ -93,6 +93,8 @@ export function ResearchLoop({
   const cohortKept = loop.options?.cohort_observations ?? 0,
     cohortDropped = loop.options?.cohort_dropped ?? 0;
   const detail = loop.reason_detail ? reasonDetail(loop.reason_detail) : null;
+  const delay = loop.close_delay_minutes ?? 0;
+  const waitingForDelay = loop.reason === "waiting_for_close_delay";
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <div className="space-y-3">
@@ -109,6 +111,11 @@ export function ResearchLoop({
           </p>
         )}
         {detail && <p className="text-dense text-text-3">{detail}</p>}
+        {waitingForDelay && delay > 0 && (
+          <p className="text-dense text-text-3">
+            {STRATEGIES.loopAfterClose(delay)}
+          </p>
+        )}
         {cohortDropped > 0 && (
           <p className="text-dense text-text-3">
             {STRATEGIES.optionsCohortCapped(cohortKept, cohortDropped)}
@@ -121,7 +128,10 @@ export function ResearchLoop({
               value: `${plain(loop.tape_state, RESEARCH_LOOP_LABELS)}${loop.tape_session ? ` · ${loop.tape_session}` : ""}`,
             },
             { label: STRATEGIES.lastStep, value: datetime(loop.last_step_ms) },
-            { label: STRATEGIES.nextStep, value: datetime(loop.next_step_ms) },
+            {
+              label: waitingForDelay ? STRATEGIES.nextWork : STRATEGIES.nextStep,
+              value: datetime(loop.next_work_ms ?? loop.next_step_ms),
+            },
             { label: STRATEGIES.incumbents, value: count(loop.incumbents) },
           ]}
         />

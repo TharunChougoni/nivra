@@ -175,6 +175,7 @@ export const RESEARCH_LOOP_LABELS: Record<string, string> = {
   waiting_for_tape: "Waiting for tape",
   using_previous_tape: "Using previous tape",
   waiting_for_seal: "Waiting for the session to close",
+  waiting_for_close_delay: "Waiting for the day's books to settle",
   day_variants_exhausted: "Today's new ideas are used up",
   day_turns_exhausted: "Today's research turns are used up",
   day_calls_exhausted: "Today's model calls are used up",
@@ -1014,6 +1015,18 @@ export const STRATEGIES = {
   optionsCohortCapped: (kept: number, dropped: number) =>
     `Kept ${kept} of ${kept + dropped} gate checks; ${dropped} were left out so the replay stays bounded.`,
   nextStep: "Next step",
+  nextWork: "Next work",
+  loopAfterClose: (minutes: number) => {
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    const span = [
+      hours ? `${hours} hour${hours === 1 ? "" : "s"}` : null,
+      rest ? `${rest} minute${rest === 1 ? "" : "s"}` : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return `It starts ${span} after the session close.`;
+  },
   lastStep: "Last step",
   budget: "Today's budget",
   ideas: "New ideas",
