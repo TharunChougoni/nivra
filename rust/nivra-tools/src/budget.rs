@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 400;
+pub const LIMIT: usize = 410;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

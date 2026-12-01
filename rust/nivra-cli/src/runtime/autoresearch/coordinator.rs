@@ -138,17 +138,69 @@ pub(crate) fn step(s: &mut Step<'_>) -> Result<StepReport> {
             next_step_ms: now.saturating_add(settings.idle_poll_ms),
         },
     };
-    let state = json!({"at_ms":now,"owner":s.owner,"report":report});
+    // The durable wait the last step published: how many eligible nights the
+    // loop has waited through without advancing.
     let previous = store.loop_state()?;
+    let wait = super::stall::observe(
+        stored_wait(previous.as_ref())?.as_ref(),
+        s.last_sealed,
+        super::stall::previous_night(s.c, s.last_sealed),
+        &report,
+    );
+    let mut state = json!({"at_ms":now,"owner":s.owner,"report":report});
+    if let Some(wait) = wait.as_ref() {
+        state["stall"] = serde_json::to_value(wait)?;
+    }
+    // Report the wait from the step itself, so the controller and the off-hours
+    // timer both reach the same durable incident whichever one ran it, and a
+    // wait is reported before any later step can clear it. The step only
+    // queues: the controller's sender and the timer's tick deliver from the
+    // outbox, so a slow receiver never holds a research turn. A notice the
+    // store refuses stays in this state until it is queued, so progress cannot
+    // lose a report the operator has not received.
+    let (held, failures) = super::stall::settle(
+        super::stall::due(stored_held(previous.as_ref())?, wait.as_ref()),
+        |notice| super::stall::queue(s.c, notice),
+    );
+    if !held.is_empty() {
+        state["stall_pending"] = serde_json::to_value(&held)?;
+    }
     store.set_loop_state(&state)?;
     let changed = previous.as_ref().is_none_or(|previous| {
         previous["report"]["state"] != state["report"]["state"]
             || previous["report"]["reason"] != state["report"]["reason"]
+            || previous["stall"] != state["stall"]
+            || previous["stall_pending"] != state["stall_pending"]
     });
     if changed {
         journal(&super::research_root(s.c)?.join("loop.ndjson"), &state)?;
     }
+    for reason in failures {
+        crate::runtime::diagnostics::note(
+            &s.c.directory,
+            now,
+            "failure",
+            json!({"stage":"research_loop_stall_alert","reason":crate::runtime::diagnostics::code(&reason)}),
+        );
+    }
     Ok(report)
+}
+
+/// The durable overnight wait the loop last published, if any.
+fn stored_wait(state: Option<&Value>) -> Result<Option<super::stall::NightWait>> {
+    state
+        .and_then(|state| state.get("stall").cloned())
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| "research_loop_state_invalid".into())
+}
+
+/// The notices an earlier step could not hand to the alert store.
+fn stored_held(state: Option<&Value>) -> Result<Vec<Value>> {
+    let Some(held) = state.and_then(|state| state.get("stall_pending")) else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_value(held.clone()).map_err(|_| "research_loop_state_invalid".into())
 }
 
 /// Append a loop state change, so why the loop waited or failed overnight
@@ -789,6 +841,10 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
             .as_ref()
             .map(|s| s["report"].clone())
             .unwrap_or(Value::Null);
+        let stall = state
+            .as_ref()
+            .map(|s| s["stall"].clone())
+            .unwrap_or(Value::Null);
         let last_sealed = super::cli::calendar(c, now).2;
         let previous_tape = campaign
             .as_ref()
@@ -812,6 +868,7 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
             "enabled":true,
             "state":report["state"],"reason":report["reason"],
             "reason_detail":report["reason_detail"],
+            "stall":stall,
             "tape_state":tape_state,"tape_session":tape_session,
             "next_step_ms":report["next_step_ms"],
             "last_step_ms":state.as_ref().map(|s| s["at_ms"].clone()),

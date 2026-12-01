@@ -244,10 +244,33 @@ the paper host, so the default day of 60 turns and 200 calls stays inside
 USD 8. Each turn still reserves its configured worst case first.
 
 Inspect the loop with `nivra research-loop --config PAPER_CONFIG status`, or in
-`/api/v1/summary` under `research_loop`. Both show only the latest step.
-Each change of state or reason is also appended to
-`SESSIONS_ROOT/research/loop.ndjson`, so you can read why the loop waited or
-failed overnight. Back up the record with
+`/api/v1/summary` under `research_loop`. Both show only the latest step and its
+reason detail; the API also carries the durable `stall` wait. Each change of
+state or reason is also appended to `SESSIONS_ROOT/research/loop.ndjson`, so
+you can read why the loop waited or failed overnight.
+
+**Stall notice.** An enabled loop that waits through two eligible nights
+without advancing sends one `research_loop_stall` alert through the same
+`alert_webhook_file` receiver as every other event. The step that runs the loop
+sends it, so it arrives whichever entry point runs: the paper controller or the
+off-hours timer. It names the first night of the wait, the reason and the
+reason's detail, such as the missing and extra calendar days. An eligible night
+is one post-seal working window, from a session's close to the next pre-open,
+so a weekend is one night. A disabled loop is never reported, and neither is a
+wait the schedule or the owner explains: after 08:30, a lease the other entry
+point holds, a preempted step, the day ceilings in `autoresearch.day`, a spent
+trial allowance or a completed holdout. A step that advances ends the wait and
+starts a fresh count, and a night the loop was not observed in is not counted.
+The alert store remembers the incident, so a later tick, a restarted controller
+or the other entry point does not repeat it. A failed enqueue is retried on the
+next step; the loop keeps running while alert persistence is unavailable. The
+due notice is kept in the loop state as `stall_pending` until the alert store
+takes it, so a step that advances before a retry succeeds cannot drop it. The
+off-hours timer has no sender of its own, so each of its passes makes one
+bounded delivery attempt for whatever the outbox holds, and a receiver that
+refused an earlier attempt is tried again on the next pass.
+
+Back up the record with
 `nivra research-loop --config PAPER_CONFIG backup --to NEW_DIR`; it takes a
 consistent SQLite copy, copies every referenced object and verifies them.
 `verify --root DIR` checks a backup or the live research root.

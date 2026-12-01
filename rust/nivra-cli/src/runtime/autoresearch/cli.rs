@@ -191,6 +191,19 @@ fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepRep
             })?;
             let progressed = report.progressed();
             reports.push(report);
+            // The timer has no sender worker, so each pass makes one bounded
+            // delivery attempt for whatever the outbox holds. That retries a
+            // receiver that refused an earlier tick's notice, whether or not
+            // this pass had a new incident to queue. A failed attempt stays in
+            // the outbox with its backoff, so the tick keeps going.
+            if crate::alert::deliver_due(c.alert_webhook_file.as_deref()).is_err() {
+                crate::runtime::diagnostics::note(
+                    &c.directory,
+                    millis(),
+                    "failure",
+                    json!({"stage":"research_loop_alert_delivery","reason":"alert_delivery_unavailable"}),
+                );
+            }
             if !progressed {
                 break;
             }

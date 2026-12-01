@@ -860,3 +860,248 @@ fn a_held_quote_alert_is_one_per_instrument_and_session() {
     assert_ne!(one.dedupe_key, alert("NSE_EQ|INE000000002").dedupe_key);
     assert!(Event::from_recorded_name("held_quote_stale").is_some());
 }
+
+fn rows(db: &Connection, table: &str) -> i64 {
+    db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+fn loop_stall() -> Payload {
+    Payload::new(
+        Event::ResearchLoopStall,
+        None,
+        json!({"nights_waited":2,"since":"2026-11-25","night":"2026-11-26",
+            "reason":"waiting_for_tape"}),
+    )
+}
+
+#[test]
+fn research_loop_stall_dedupes_one_notice_per_wait() {
+    let notice = |since: &str, nights: u32, session: &str| {
+        Payload::new(
+            Event::ResearchLoopStall,
+            Some(session.parse().unwrap()),
+            json!({"nights_waited":nights,"since":since,"night":"2026-11-27",
+                "reason":"waiting_for_tape"}),
+        )
+    };
+    let first = notice("2026-11-25", 2, "2026-11-27");
+    assert_eq!(first.event, "research_loop_stall");
+    assert_eq!(first.severity, "warning");
+    // The incident is named by the night the wait began, not the current
+    // paper session, so it survives the nightly session change.
+    assert_eq!(first.session, None);
+    assert_eq!(
+        first.summary,
+        "Research loop waited 2 eligible nights without advancing: waiting_for_tape"
+    );
+    // Every tick and every later night of the same wait is the same notice.
+    assert_eq!(
+        first.dedupe_key,
+        notice("2026-11-25", 3, "2026-11-27").dedupe_key
+    );
+    assert_eq!(
+        first.dedupe_key,
+        notice("2026-11-25", 4, "2026-11-30").dedupe_key
+    );
+    // A wait that began on another night is a different incident.
+    assert_ne!(
+        first.dedupe_key,
+        notice("2026-11-26", 2, "2026-11-27").dedupe_key
+    );
+    assert_eq!(
+        Event::from_recorded_name("research_loop_stall").map(RecordedEvent::as_str),
+        Some("research_loop_stall")
+    );
+}
+
+#[test]
+fn one_incident_is_queued_once_even_after_delivery_or_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = database(dir.path()).unwrap();
+    let payload = loop_stall();
+    assert!(enqueue_notice(&mut db, &payload, 1_000).unwrap());
+    // The other entry point, a later tick and a restarted process all find the
+    // same incident already queued.
+    assert!(!enqueue_notice(&mut db, &payload, 1_001).unwrap());
+    drop(db);
+    let mut db = database(dir.path()).unwrap();
+    assert!(!enqueue_notice(&mut db, &payload, 1_002).unwrap());
+    assert_eq!(rows(&db, "outbox"), 1);
+    // A crash after delivery but before anything else acknowledged it still
+    // remembers the incident: the row is gone and the retry adds nothing.
+    db.execute("DELETE FROM outbox", []).unwrap();
+    assert!(!enqueue_notice(&mut db, &payload, 1_003).unwrap());
+    assert_eq!(rows(&db, "outbox"), 0);
+    assert_eq!(rows(&db, "notice"), 1);
+}
+
+#[test]
+fn a_full_outbox_keeps_the_incident_unrecorded_so_the_next_tick_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = database(dir.path()).unwrap();
+    for i in 0..OUTBOX_LIMIT {
+        enqueue(
+            &mut db,
+            &Payload::new(Event::Test, None, json!({"n":i})),
+            1_000,
+        )
+        .unwrap();
+    }
+    let payload = loop_stall();
+    assert!(enqueue_notice(&mut db, &payload, 1_001).is_err());
+    // A failed enqueue is not an acknowledgement: the incident stays unrecorded.
+    assert_eq!(rows(&db, "notice"), 0);
+    db.execute("DELETE FROM outbox WHERE id=1", []).unwrap();
+    assert!(enqueue_notice(&mut db, &payload, 1_002).unwrap());
+    assert_eq!(rows(&db, "notice"), 1);
+    assert_eq!(rows(&db, "outbox"), OUTBOX_LIMIT);
+}
+
+#[test]
+fn a_failed_delivery_keeps_the_notice_for_the_sender_to_retry() {
+    let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+    let e = webhook(dir.path());
+    // The step queues the incident, then the entry point's one bounded attempt
+    // fails. The row and the incident key both stay for the sender.
+    assert_eq!(
+        notify_in(
+            dir.path(),
+            Event::ResearchLoopStall,
+            None,
+            stall_details("2026-11-25", 2, "2026-11-26"),
+            1_000
+        )
+        .unwrap(),
+        Queued::New
+    );
+    assert!(deliver_due_at(dir.path(), &e, 1_000, &mut Down).unwrap());
+    let db = Connection::open(dir.path().join("delivery.sqlite")).unwrap();
+    assert_eq!(rows(&db, "outbox"), 1);
+    let attempts: u32 = db
+        .query_row("SELECT attempts FROM outbox", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(attempts, 1);
+    let later = now().timestamp().saturating_add(10);
+    let mut up = Up(0);
+    assert!(deliver_due_at(dir.path(), &e, later, &mut up).unwrap());
+    assert_eq!(up.0, 1);
+    assert_eq!(rows(&db, "outbox"), 0);
+    assert_eq!(rows(&db, "notice"), 1);
+    // A retried step adds no second notice after the delivery.
+    assert_eq!(
+        notify_in(
+            dir.path(),
+            Event::ResearchLoopStall,
+            None,
+            stall_details("2026-11-25", 3, "2026-11-27"),
+            later
+        )
+        .unwrap(),
+        Queued::Remembered
+    );
+    assert_eq!(rows(&db, "outbox"), 0);
+}
+
+/// A private endpoint file in a directory outside the checkout, as a host's
+/// alert webhook file would be.
+fn webhook(dir: &Path) -> Endpoint {
+    let path = dir.join("endpoint.json");
+    fs::write(
+        &path,
+        br#"{"url":"https://example.invalid/alert","header_value":"secret-header"}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    endpoint(&path).unwrap()
+}
+
+fn stall_details(since: &str, nights: u32, night: &str) -> Value {
+    json!({"nights_waited":nights,"since":since,"night":night,"reason":"waiting_for_tape"})
+}
+
+struct Down;
+impl Transport for Down {
+    fn send(&mut self, _: &Endpoint, _: &Payload) -> Result<u16> {
+        Err(())
+    }
+}
+
+struct Up(usize);
+impl Transport for Up {
+    fn send(&mut self, _: &Endpoint, p: &Payload) -> Result<u16> {
+        assert_eq!(p.event, "research_loop_stall");
+        self.0 += 1;
+        Ok(204)
+    }
+}
+
+/// The timer is the only process overnight, so its ticks are the only retry a
+/// queued notice gets. Each pass makes one bounded attempt for the outbox
+/// whether or not it has a new incident to queue.
+#[test]
+fn the_timer_retries_a_queued_notice_whether_or_not_it_has_a_new_incident() {
+    let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+    let e = webhook(dir.path());
+    assert_eq!(
+        notify_in(
+            dir.path(),
+            Event::ResearchLoopStall,
+            None,
+            stall_details("2026-11-25", 2, "2026-11-26"),
+            1_000
+        )
+        .unwrap(),
+        Queued::New
+    );
+    assert!(deliver_due_at(dir.path(), &e, 1_000, &mut Down).unwrap());
+    let db = Connection::open(dir.path().join("delivery.sqlite")).unwrap();
+    assert_eq!(rows(&db, "outbox"), 1);
+    // The same incident on a later night queues nothing new and is attempted
+    // again, instead of returning early because the incident is remembered.
+    let later = now().timestamp().saturating_add(10);
+    assert_eq!(
+        notify_in(
+            dir.path(),
+            Event::ResearchLoopStall,
+            None,
+            stall_details("2026-11-25", 3, "2026-11-27"),
+            later
+        )
+        .unwrap(),
+        Queued::Remembered
+    );
+    let mut up = Up(0);
+    assert!(deliver_due_at(dir.path(), &e, later, &mut up).unwrap());
+    assert_eq!(up.0, 1, "the queued incident is retried");
+    assert_eq!(rows(&db, "outbox"), 0);
+    assert_eq!(rows(&db, "notice"), 1);
+    // A tick with nothing due makes no attempt at all.
+    let mut idle = Up(0);
+    assert!(!deliver_due_at(dir.path(), &e, later.saturating_add(10), &mut idle).unwrap());
+    assert_eq!(idle.0, 0);
+
+    // The loop advances before the retry: no incident is due on this tick, and
+    // the row an earlier tick left queued is still delivered.
+    let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+    let e = webhook(dir.path());
+    assert_eq!(
+        notify_in(
+            dir.path(),
+            Event::ResearchLoopStall,
+            None,
+            stall_details("2026-11-25", 2, "2026-11-26"),
+            1_000
+        )
+        .unwrap(),
+        Queued::New
+    );
+    assert!(deliver_due_at(dir.path(), &e, 1_000, &mut Down).unwrap());
+    let mut up = Up(0);
+    assert!(deliver_due_at(dir.path(), &e, later, &mut up).unwrap());
+    assert_eq!(up.0, 1);
+    let db = Connection::open(dir.path().join("delivery.sqlite")).unwrap();
+    assert_eq!(rows(&db, "outbox"), 0);
+}

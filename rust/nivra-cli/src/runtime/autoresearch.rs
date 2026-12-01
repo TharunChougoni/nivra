@@ -17,6 +17,7 @@ mod options;
 mod qualification;
 mod settings;
 mod skills;
+mod stall;
 #[cfg(test)]
 mod tests;
 

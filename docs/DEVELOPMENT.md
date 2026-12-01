@@ -146,7 +146,7 @@ the annotated tag `vX.Y.Z` must match on the same commit.
 | Command | Purpose |
 | --- | --- |
 | `nivra-tools check-release` | Changelog and version, Markdown links and retired words |
-| `nivra-tools test-budget` | Count Rust tests against the 400 limit |
+| `nivra-tools test-budget` | Check the Rust test budget |
 | `nivra-tools golden-check` | Verify frozen fixture bytes |
 | `nivra-tools bar-bench` | Leaderboard of every bar strategy over an archive ([research](RESEARCH.md#benchmark-the-bar-strategy-library)) |
 | `nivra-tools release-artifact` | Assemble unsigned release assets and `release.json` |

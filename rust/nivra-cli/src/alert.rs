@@ -50,9 +50,10 @@ pub enum Event {
     SessionEnd,
     ExperimentProfileApplied,
     ModelFallback,
+    ResearchLoopStall,
 }
 impl Event {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::Test,
         Self::Halt,
         Self::Stop,
@@ -75,6 +76,7 @@ impl Event {
         Self::SessionEnd,
         Self::ExperimentProfileApplied,
         Self::ModelFallback,
+        Self::ResearchLoopStall,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -100,6 +102,7 @@ impl Event {
             Self::SessionEnd => "session_end",
             Self::ExperimentProfileApplied => "experiment_profile_applied",
             Self::ModelFallback => "model_fallback",
+            Self::ResearchLoopStall => "research_loop_stall",
         }
     }
     /// Reconstruct an event from a persisted payload name. Retired Composer
@@ -133,7 +136,8 @@ impl Event {
             | Self::ScannerFreshDrop
             | Self::ReadinessBlocked
             | Self::ModelCredentialUnavailable
-            | Self::ModelFallback => "warning",
+            | Self::ModelFallback
+            | Self::ResearchLoopStall => "warning",
             _ => "critical",
         }
     }
@@ -574,6 +578,14 @@ impl Payload {
 }
 impl Payload {
     fn new(event: Event, session: Option<chrono::NaiveDate>, mut details: Value) -> Self {
+        // A loop stall is one incident for the whole uninterrupted wait, named
+        // by the night it began. The current session changes nightly, so it must
+        // not split that incident into a new notice every night.
+        let session = if matches!(event, Event::ResearchLoopStall) {
+            None
+        } else {
+            session
+        };
         let feed_incident = if matches!(event, Event::ModelCredentialUnavailable) {
             // Distinct models and blocker reasons must not suppress each other's notices.
             format!(
@@ -596,6 +608,9 @@ impl Payload {
         } else if matches!(event, Event::UpdaterFailure) {
             // Retrying the same blocker stays deduped; a different reason alerts.
             format!(":{}", details["reason"].as_str().unwrap_or("update_failed"))
+        } else if matches!(event, Event::ResearchLoopStall) {
+            // One notice per uninterrupted wait, whatever night it is seen on.
+            format!(":{}", details["since"].as_str().unwrap_or("unknown"))
         } else {
             String::new()
         };
@@ -648,6 +663,11 @@ impl Payload {
                     Event::HeldQuoteStale => format!(
                         "No fresh quote for a held instrument ({}); entries in its sleeve wait",
                         details["instrument_key"].as_str().unwrap_or("unknown")
+                    ),
+                    Event::ResearchLoopStall => format!(
+                        "Research loop waited {} eligible nights without advancing: {}",
+                        details["nights_waited"],
+                        details["reason"].as_str().unwrap_or("unspecified")
                     ),
                     _ => event.name().into(),
                 }
@@ -718,7 +738,7 @@ fn database(dir: &Path) -> Result<Connection> {
     let db = Connection::open(p).map_err(|_| ())?;
     db.busy_timeout(Duration::from_millis(250))
         .map_err(|_| ())?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY,at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS delivery(id INTEGER PRIMARY KEY,at INTEGER,status INTEGER); CREATE TABLE IF NOT EXISTS suppressed_keys(key TEXT PRIMARY KEY,count INTEGER NOT NULL,at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS starts(at INTEGER); CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY,payload TEXT NOT NULL,enqueued_at INTEGER NOT NULL,next_attempt_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,admitted INTEGER NOT NULL DEFAULT 0,quarantined INTEGER NOT NULL DEFAULT 0);")
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY,at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS delivery(id INTEGER PRIMARY KEY,at INTEGER,status INTEGER); CREATE TABLE IF NOT EXISTS suppressed_keys(key TEXT PRIMARY KEY,count INTEGER NOT NULL,at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS starts(at INTEGER); CREATE TABLE IF NOT EXISTS notice(key TEXT PRIMARY KEY,at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY,payload TEXT NOT NULL,enqueued_at INTEGER NOT NULL,next_attempt_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,admitted INTEGER NOT NULL DEFAULT 0,quarantined INTEGER NOT NULL DEFAULT 0);")
         .map_err(|_| ())?;
     Ok(db)
 }
@@ -745,6 +765,125 @@ fn enqueue(db: &mut Connection, payload: &Payload, now: i64) -> Result<()> {
     )
     .map_err(|_| ())?;
     tx.commit().map_err(|_| ())
+}
+
+/// How long an incident key stays remembered. Longer than the outbox's own
+/// retry horizon, so a delivered notice is never queued again by a later tick.
+const NOTICE_RETENTION_SECONDS: i64 = 30 * 86_400;
+
+/// Queue `payload` at most once per dedupe key. The key and the outbox row
+/// commit together: a crash between the queue and its delivery leaves the key
+/// recorded and the row durable, while a failed enqueue records neither.
+fn enqueue_notice(db: &mut Connection, payload: &Payload, now: i64) -> Result<bool> {
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| ())?;
+    let seen: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM notice WHERE key=?)",
+            [&payload.dedupe_key],
+            |row| row.get(0),
+        )
+        .map_err(|_| ())?;
+    if seen {
+        return Ok(false);
+    }
+    let encoded = serde_json::to_string(payload).map_err(|_| ())?;
+    if encoded.len() > MAX_OUTBOX_PAYLOAD_BYTES {
+        return Err(());
+    }
+    let count: i64 = tx
+        .query_row("SELECT count(*) FROM outbox", [], |row| row.get(0))
+        .map_err(|_| ())?;
+    if count >= OUTBOX_LIMIT {
+        return Err(());
+    }
+    tx.execute(
+        "DELETE FROM notice WHERE at <= ?",
+        [now - NOTICE_RETENTION_SECONDS],
+    )
+    .map_err(|_| ())?;
+    tx.execute(
+        "INSERT INTO notice(key,at) VALUES(?,?)",
+        params![&payload.dedupe_key, now],
+    )
+    .map_err(|_| ())?;
+    tx.execute(
+        "INSERT INTO outbox(payload,enqueued_at,next_attempt_at) VALUES(?,?,?)",
+        params![encoded, now, now],
+    )
+    .map_err(|_| ())?;
+    tx.commit().map_err(|_| ())?;
+    Ok(true)
+}
+
+/// What the alert store did with one notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Queued {
+    /// A new outbox row was committed for this incident.
+    New,
+    /// The incident was already recorded, so this tick adds nothing.
+    Remembered,
+    /// No webhook file is configured: the operator left delivery off.
+    Off,
+}
+
+/// Queue one operator notice without sending it. A research step runs under
+/// the lease that also owns the operator's turn budget, so it never waits on a
+/// receiver: the controller's sender or the timer's own tick delivers from the
+/// durable outbox instead. `Queued::Off` when no webhook file is configured.
+/// A failed enqueue records nothing, so the caller can hold the notice and try
+/// the same incident on its next pass.
+pub(crate) fn notify(
+    path: Option<&Path>,
+    event: Event,
+    session: Option<chrono::NaiveDate>,
+    details: Value,
+) -> Result<Queued> {
+    let Some(path) = destination(path)? else {
+        return Ok(Queued::Off);
+    };
+    endpoint(&path)?;
+    notify_in(&directory()?, event, session, details, now().timestamp())
+}
+
+/// Make one bounded delivery attempt for the next due outbox item. For an
+/// entry point that has no sender worker, such as the off-hours research
+/// timer: the attempt is retried on a later tick when it fails, and the row
+/// stays queued until a receiver accepts it. `Ok(false)` when no webhook file
+/// is configured or nothing is due.
+pub(crate) fn deliver_due(path: Option<&Path>) -> Result<bool> {
+    let Some(path) = destination(path)? else {
+        return Ok(false);
+    };
+    let e = endpoint(&path)?;
+    let dir = directory()?;
+    deliver_due_at(&dir, &e, now().timestamp(), &mut Https).inspect_err(|_| failure(&dir))
+}
+
+fn notify_in(
+    dir: &Path,
+    event: Event,
+    session: Option<chrono::NaiveDate>,
+    details: Value,
+    at: i64,
+) -> Result<Queued> {
+    let payload = Payload::new(event, session, details)
+        .with_restart(planned_restart(dir.parent().unwrap_or(dir), at));
+    let queued = locked(dir, |db| enqueue_notice(db, &payload, at))?;
+    Ok(if queued {
+        Queued::New
+    } else {
+        Queued::Remembered
+    })
+}
+
+/// One HTTP attempt for the oldest due row. The row's attempt count and backoff
+/// stay durable, so the next tick or the controller's sender continues from it.
+fn deliver_due_at(dir: &Path, e: &Endpoint, at: i64, t: &mut impl Transport) -> Result<bool> {
+    locked(dir, |db| {
+        process_one(dir, db, e, at, t, &AtomicU64::new(0), false)
+    })
 }
 
 // Caller holds the cross-process sender lock. Admission is committed before

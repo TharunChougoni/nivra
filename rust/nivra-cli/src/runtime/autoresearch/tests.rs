@@ -60,6 +60,10 @@ fn loop_config(
         url: "postgresql://nivra@127.0.0.1/nivra_market".into(),
         password_file: dir.join("archive-password"),
     });
+    // The loop must never reach the developer's own alert receiver from a test,
+    // so the webhook names a file that does not exist: the alert path fails
+    // before any request and the tests stay offline.
+    c.alert_webhook_file = Some(dir.join("webhook-not-configured.json"));
     (c, cfg)
 }
 
@@ -1286,4 +1290,535 @@ fn day_ideas_and_findings_without_campaign_reach_history_and_proposal_brief() {
     }
     peer.join().unwrap();
     assert!(open(&c).unwrap().unassigned_ideas(10).unwrap().is_empty());
+}
+
+/// One loop observation with the calendar facts and tape the controller passes.
+#[allow(clippy::too_many_arguments)]
+fn observe(
+    runner: &mut LaneRunner<'_>,
+    c: &Config,
+    cfg: &PlannerConfig,
+    clock: &dyn Fn() -> i64,
+    jobs: &mut ScriptedJobs,
+    owner: &str,
+    calendar: (bool, bool, NaiveDate),
+    tape: bool,
+) -> StepReport {
+    let (trading_today, sealed_today, last_sealed) = calendar;
+    let mut context = context("5000");
+    let mut covers = |_day| Ok(tape);
+    step(&mut Step {
+        c,
+        cfg,
+        owner,
+        clock,
+        turns: &mut RunnerTurns {
+            runner,
+            context: &mut context,
+        },
+        jobs,
+        stop: &|| false,
+        tape: &mut covers,
+        trading_today,
+        sealed_today,
+        last_sealed,
+    })
+    .unwrap()
+}
+
+fn date(day: &str) -> NaiveDate {
+    day.parse().unwrap()
+}
+
+fn wait(c: &Config) -> Option<super::stall::NightWait> {
+    open(c)
+        .unwrap()
+        .loop_state()
+        .unwrap()
+        .and_then(|state| state.get("stall").cloned())
+        .map(serde_json::from_value)
+        .transpose()
+        .unwrap()
+}
+
+/// The notices an earlier step could not hand to the alert store.
+fn held(c: &Config) -> Vec<Value> {
+    open(c)
+        .unwrap()
+        .loop_state()
+        .unwrap()
+        .and_then(|state| state.get("stall_pending").cloned())
+        .and_then(|pending| serde_json::from_value(pending).ok())
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_enabled_loop_reports_a_wait_over_more_than_one_night_from_either_entry_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = loop_config(dir.path(), |_| {});
+    let now = Arc::new(AtomicI64::new(ist("2026-11-25", 21, 0)));
+    let clock_now = now.clone();
+    let clock = move || clock_now.load(Ordering::SeqCst);
+    let agent_settings = settings(100, 10.0);
+    let (client, peer) = connect(|_| {});
+    let mut agent = fixture_agent(client);
+    let mut jobs = ScriptedJobs(Vec::new());
+    {
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
+        // Night one waits under the controller. One night is an ordinary
+        // delay, not a stall.
+        let first = observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "controller:1",
+            (false, false, date("2026-11-25")),
+            false,
+        );
+        assert_eq!(first.reason.as_deref(), Some("waiting_for_tape"));
+        let first_wait = wait(&c).expect("the wait is durable after one night");
+        assert_eq!(first_wait.nights, 1);
+        assert_eq!(super::stall::notice(&first_wait), None);
+
+        // A second eligible night without progress is an overnight stall. The
+        // off-hours timer is a different entry point; it publishes the same
+        // wait the controller started.
+        now.store(ist("2026-11-26", 21, 0), Ordering::SeqCst);
+        let second = observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "timer:2",
+            (false, false, date("2026-11-26")),
+            false,
+        );
+        assert_eq!(second.reason.as_deref(), Some("waiting_for_tape"));
+        let second_wait = wait(&c).expect("a second night keeps the wait");
+        assert_eq!(second_wait.since, date("2026-11-25"));
+        assert_eq!(second_wait.night, date("2026-11-26"));
+        assert_eq!(second_wait.nights, 2);
+        let notice = super::stall::notice(&second_wait)
+            .expect("one notice after more than one eligible night");
+        assert_eq!(notice["nights_waited"], 2);
+        assert_eq!(notice["since"], "2026-11-25");
+        assert_eq!(notice["night"], "2026-11-26");
+        assert_eq!(notice["reason"], "waiting_for_tape");
+        // The dashboard's research section shows the durable wait.
+        assert_eq!(
+            super::status(&c, &cfg, ist("2026-11-26", 21, 1))["stall"]["since"],
+            "2026-11-25"
+        );
+
+        // A third night is the same incident whatever entry point runs it, so
+        // the alert store sees one dedupe key and one notice.
+        now.store(ist("2026-11-27", 21, 0), Ordering::SeqCst);
+        observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "controller:3",
+            (false, false, date("2026-11-27")),
+            false,
+        );
+        let third_wait = wait(&c).expect("a third night keeps the wait");
+        assert_eq!(third_wait.since, date("2026-11-25"));
+        assert_eq!(third_wait.nights, 3);
+        assert_eq!(
+            super::stall::notice(&third_wait).unwrap()["since"],
+            notice["since"]
+        );
+    }
+    peer.join().unwrap();
+}
+
+#[test]
+fn a_skipped_night_is_not_credited_and_a_daytime_wait_never_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = loop_config(dir.path(), |_| {});
+    let now = Arc::new(AtomicI64::new(ist("2026-11-25", 21, 0)));
+    let clock_now = now.clone();
+    let clock = move || clock_now.load(Ordering::SeqCst);
+    let agent_settings = settings(100, 10.0);
+    let (client, peer) = connect(|_| {});
+    let mut agent = fixture_agent(client);
+    let mut jobs = ScriptedJobs(Vec::new());
+    {
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
+        observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "controller:1",
+            (false, false, date("2026-11-25")),
+            false,
+        );
+        // The ordinary daytime wait after the pre-open closes the window: it
+        // neither adds a night nor ends the wait.
+        now.store(ist("2026-11-26", 12, 0), Ordering::SeqCst);
+        let daytime = observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "controller:1",
+            (true, false, date("2026-11-26")),
+            false,
+        );
+        assert_eq!(daytime.reason.as_deref(), Some("waiting_for_seal"));
+        let held = wait(&c).expect("the daytime wait holds the count");
+        assert_eq!(held.nights, 1);
+        assert_eq!(held.night, date("2026-11-25"));
+        // A night the loop was not observed in cannot be credited: 2026-11-26
+        // is skipped, so 2026-11-27 starts a new wait instead of completing one.
+        now.store(ist("2026-11-27", 21, 0), Ordering::SeqCst);
+        observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "controller:1",
+            (false, false, date("2026-11-27")),
+            false,
+        );
+        let restarted = wait(&c).expect("the new wait is durable");
+        assert_eq!(restarted.nights, 1);
+        assert_eq!(restarted.since, date("2026-11-27"));
+        assert_eq!(super::stall::notice(&restarted), None);
+    }
+    peer.join().unwrap();
+}
+
+#[test]
+fn a_disabled_loop_drops_the_wait_instead_of_reporting_it() {
+    let held = super::stall::NightWait {
+        night: date("2026-11-26"),
+        since: date("2026-11-25"),
+        nights: 4,
+        reason: "archive_bars_calendar_mismatch".into(),
+        detail: None,
+    };
+    let disabled = StepReport {
+        state: "disabled",
+        reason: None,
+        reason_detail: None,
+        tape_state: None,
+        tape_session: None,
+        experiment_id: None,
+        next_step_ms: i64::MAX,
+    };
+    // The owner's switch ends the wait, so a wait recorded before it is not
+    // carried into the next report.
+    assert_eq!(
+        super::stall::observe(
+            Some(&held),
+            date("2026-11-27"),
+            Some(date("2026-11-26")),
+            &disabled
+        ),
+        None
+    );
+    // A disabled loop publishes no research section at all, so the recorded
+    // wait cannot surface as a stall either.
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = loop_config(dir.path(), |settings| settings.enabled = false);
+    assert_eq!(
+        super::status(&c, &cfg, ist("2026-11-27", 21, 0))["enabled"],
+        false
+    );
+}
+
+#[test]
+fn progress_ends_the_wait_and_a_later_wait_is_a_new_incident() {
+    let held = super::stall::NightWait {
+        night: date("2026-11-26"),
+        since: date("2026-11-25"),
+        nights: 2,
+        reason: "waiting_for_tape".into(),
+        detail: None,
+    };
+    let waiting = |state: &'static str, reason: &str| StepReport {
+        state,
+        reason: Some(reason.into()),
+        reason_detail: None,
+        tape_state: None,
+        tape_session: None,
+        experiment_id: None,
+        next_step_ms: 0,
+    };
+    // A step that did work ends the wait; the next episode starts its own count.
+    assert_eq!(
+        super::stall::observe(
+            Some(&held),
+            date("2026-11-26"),
+            Some(date("2026-11-25")),
+            &waiting("proposed", "")
+        ),
+        None
+    );
+    // A consecutive night without progress grows the same wait.
+    assert_eq!(
+        super::stall::observe(
+            Some(&held),
+            date("2026-11-27"),
+            Some(date("2026-11-26")),
+            &waiting("waiting", "waiting_for_tape")
+        )
+        .map(|held| (held.since, held.nights)),
+        Some((date("2026-11-25"), 3))
+    );
+    // An excluded wait the schedule explains holds the count it had.
+    assert_eq!(
+        super::stall::observe(
+            Some(&held),
+            date("2026-11-27"),
+            Some(date("2026-11-26")),
+            &waiting("waiting", "waiting_for_seal")
+        ),
+        Some(held.clone())
+    );
+    // A wait the other entry point holds is not restart evidence either.
+    assert_eq!(
+        super::stall::observe(
+            Some(&held),
+            date("2026-11-27"),
+            Some(date("2026-11-26")),
+            &waiting("waiting", "lease_held")
+        ),
+        Some(held)
+    );
+}
+
+#[test]
+fn only_waits_the_schedule_or_owner_ceilings_explain_are_not_stalls() {
+    for reason in [
+        "waiting_for_seal",
+        "lease_held",
+        "decision_preempted",
+        "day_variants_exhausted",
+        "day_turns_exhausted",
+        "day_calls_exhausted",
+        "day_usd_exhausted",
+        "no_eligible_work",
+        "campaign_closed",
+        "trial_allowance_spent",
+        "holdout_passed",
+        "holdout_finished",
+        "waiting_for_future_holdout",
+        "waiting_for_holdout_tape",
+    ] {
+        assert!(
+            !super::stall::stall_evidence(reason),
+            "{reason} is not a stall"
+        );
+    }
+    for reason in [
+        "waiting_for_tape",
+        "archive_bars_calendar_mismatch",
+        "archive_bars_months_incomplete",
+        "infrastructure_failures",
+        "research_compute_busy",
+        "harness_workspace_disabled",
+        "qualification_calendar_unavailable",
+    ] {
+        assert!(super::stall::stall_evidence(reason), "{reason} is a stall");
+    }
+}
+
+#[test]
+fn an_unavailable_alert_store_never_stops_the_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, cfg) = loop_config(dir.path(), |_| {});
+    // A webhook the host cannot read: alert persistence is unavailable, and
+    // the loop must keep going while the wait stays durable for a retry.
+    c.alert_webhook_file = Some(dir.path().join("missing-webhook.json"));
+    let now = Arc::new(AtomicI64::new(ist("2026-11-25", 21, 0)));
+    let clock_now = now.clone();
+    let clock = move || clock_now.load(Ordering::SeqCst);
+    let agent_settings = settings(100, 10.0);
+    let (client, peer) = connect(|_| {});
+    let mut agent = fixture_agent(client);
+    let mut jobs = ScriptedJobs(Vec::new());
+    {
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
+        observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "timer:1",
+            (false, false, date("2026-11-25")),
+            false,
+        );
+        now.store(ist("2026-11-26", 21, 0), Ordering::SeqCst);
+        let report = observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "timer:1",
+            (false, false, date("2026-11-26")),
+            false,
+        );
+        assert_eq!(report.reason.as_deref(), Some("waiting_for_tape"));
+    }
+    peer.join().unwrap();
+    let held = wait(&c).expect("the wait survives the alert failure");
+    assert_eq!(held.nights, 2);
+    // The refused notice is not acknowledged, so the next step retries it.
+    let refused = super::stall::notice(&held).expect("the wait earned a notice");
+    assert!(super::stall::queue(&c, refused).is_err());
+}
+
+/// An alert the host could not queue on the night it became due must not be
+/// lost when the loop advances before the next tick. The step keeps the notice
+/// in the loop state, so progress cannot clear it.
+#[test]
+fn a_refused_notice_outlives_the_wait_that_earned_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = loop_config(dir.path(), |_| {});
+    // `loop_config` names a webhook file that does not exist, so the alert
+    // store refuses every notice and the tests stay offline.
+    let now = Arc::new(AtomicI64::new(ist("2026-11-25", 21, 0)));
+    let clock_now = now.clone();
+    let clock = move || clock_now.load(Ordering::SeqCst);
+    let agent_settings = settings(100, 10.0);
+    // These two nights run no turn: tapping the tape keeps them waiting.
+    let (client, peer) = connect(|_| {});
+    let mut agent = fixture_agent(client);
+    let mut jobs = ScriptedJobs(Vec::new());
+    {
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
+        observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "timer:1",
+            (false, false, date("2026-11-25")),
+            false,
+        );
+        assert!(held(&c).is_empty(), "one night earns no notice");
+        // The threshold night earns the notice and the alert store refuses it.
+        now.store(ist("2026-11-26", 21, 0), Ordering::SeqCst);
+        observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "timer:1",
+            (false, false, date("2026-11-26")),
+            false,
+        );
+        let refused = held(&c);
+        assert_eq!(refused.len(), 1, "the refused notice is durable");
+        assert_eq!(refused[0]["since"], "2026-11-25");
+        assert_eq!(refused[0]["nights_waited"], 2);
+        // A restarted process reads the same durable notice back.
+        assert_eq!(held(&c), refused);
+    }
+    peer.join().unwrap();
+    // The next step advances the loop. The wait ends, and the notice the
+    // operator has not received yet is still there for the retry.
+    let loop_settings = cfg.autoresearch.as_ref().unwrap().clone();
+    let manifest =
+        super::jobs::campaign_manifest(&c, &cfg, &loop_settings, date("2026-11-26")).unwrap();
+    open(&c)
+        .unwrap()
+        .ensure_campaign(&nivra_store::research_memory::NewCampaign {
+            name: &loop_settings.campaign.name,
+            segment: super::SEGMENT,
+            manifest: &serde_json::to_vec(&manifest).unwrap(),
+            development_from: manifest.window.from,
+            development_to: manifest.window.to,
+            selection_from: date("2026-08-01"),
+            trial_cap: loop_settings.campaign.trial_cap,
+            now: ist("2026-11-26", 16, 0),
+        })
+        .unwrap();
+    now.store(ist("2026-11-27", 21, 0), Ordering::SeqCst);
+    let (client, peer) = connect(|peer| {
+        let (id, _) = peer.turn();
+        peer.finish(&id, "ok", "done", 1, 0.01);
+    });
+    let mut agent = fixture_agent(client);
+    let mut jobs = ScriptedJobs(Vec::new());
+    {
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
+        let report = observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "timer:1",
+            (false, false, date("2026-11-27")),
+            true,
+        );
+        assert!(report.progressed(), "tape let the loop advance");
+    }
+    peer.join().unwrap();
+    assert!(wait(&c).is_none(), "progress ended the wait");
+    let still_held = held(&c);
+    assert_eq!(still_held.len(), 1, "progress cannot clear a due notice");
+    assert_eq!(still_held[0]["since"], "2026-11-25");
+}
+
+/// The retry a refused notice waits for: the next step hands it over again and
+/// the store taking it settles it. One uninterrupted wait holds one notice,
+/// refreshed with the nights it has covered since.
+#[test]
+fn a_refused_notice_is_queued_by_the_next_step() {
+    let waiting = |nights: u32, night: &str| super::stall::NightWait {
+        night: date(night),
+        since: date("2026-11-25"),
+        nights,
+        reason: "waiting_for_tape".into(),
+        detail: None,
+    };
+    let due = super::stall::due(Vec::new(), Some(&waiting(2, "2026-11-26")));
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0]["nights_waited"], 2);
+    let (still_held, failures) = super::stall::settle(due.clone(), |_| {
+        Err("research_loop_alert_unavailable".into())
+    });
+    assert_eq!(still_held, due);
+    assert_eq!(failures, vec!["research_loop_alert_unavailable".to_owned()]);
+    // The wait covered one more night while the store refused it: the held
+    // notice keeps its incident and reports the nights it has now covered.
+    let next = super::stall::due(still_held, Some(&waiting(3, "2026-11-27")));
+    assert_eq!(next.len(), 1, "one wait holds one notice");
+    assert_eq!(next[0]["nights_waited"], 3);
+    assert_eq!(next[0]["since"], "2026-11-25");
+    let mut queued = Vec::new();
+    let (nothing_held, failures) = super::stall::settle(next, |notice| {
+        queued.push(notice);
+        Ok(crate::alert::Queued::New)
+    });
+    assert!(nothing_held.is_empty());
+    assert!(failures.is_empty());
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["nights_waited"], 3);
+    // A step with no wait to report leaves what is held untouched.
+    assert_eq!(super::stall::due(queued.clone(), None), queued);
+    // A notice the store already remembers, and delivery the operator left off,
+    // are both settled: neither is retried forever.
+    for settled in [crate::alert::Queued::Remembered, crate::alert::Queued::Off] {
+        let (nothing_held, failures) = super::stall::settle(due.clone(), |_| Ok(settled));
+        assert!(nothing_held.is_empty());
+        assert!(failures.is_empty());
+    }
 }

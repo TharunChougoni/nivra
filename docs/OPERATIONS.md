@@ -28,7 +28,7 @@ Every command that changes a book needs `--confirm-paper-review`.
 | --- | --- |
 | `nivra-paper.service` | Runs `nivra preflight`, then `nivra paper --config PAPER_CONFIG` |
 | `nivra-update.timer` | Starts `nivra-update.service` (`nivra update`) at :00 and :30 |
-| `nivra-research-loop.timer` | Starts `nivra-research-loop.service` (`nivra research-loop tick`) at :05 and :35; it exits while the controller runs the loop |
+| `nivra-research-loop.timer` | Starts `nivra-research-loop.service` (`nivra research-loop tick`) at :05 and :35; it exits while the controller runs the loop and reports a loop stall when it runs the step |
 | `SESSIONS_ROOT/research/` | Research record (`research.sqlite`, `objects/`), the loop's job queue and the persistent research workspace |
 | `nivra-dashboard.service` | Optional research-only dashboard for when the paper service is stopped |
 | `~/nivra-current` | Symlink to the installed release; only the updater moves it |
@@ -824,12 +824,19 @@ Alerts go to the HTTPS receiver in the private file that `alert_webhook_file`
 names. Without the key, no alert is sent. Events include halt, stop, restart
 loop, rollover blocked, missed pre-open, stale feed, a held instrument with no
 fresh quote, readiness blocked, model credential unavailable and updater
-failure. The held-quote notice fires once per instrument per stale episode,
-after its mark has been old for 30 seconds. It clears when the instrument
+failure, and an overnight research stall. The held-quote notice fires once per
+instrument per stale episode, after its mark has been old for 30 seconds. It
+clears when the instrument
 ticks again, and the delivery policy also deduplicates and rate-limits each
 instrument, so an illiquid name cannot flood the receiver. Alerts wait in a
 local outbox of up to 64 messages and retry with backoff, so a receiver can get
 a duplicate.
+
+The controller and off-hours timer both queue a research stall notice after
+two eligible nights. If the outbox is unavailable, the loop retains the notice
+until it can enqueue it, even if research has resumed. Each timer pass makes
+one bounded attempt to deliver a due outbox message. Failed deliveries retry
+on later passes according to the outbox backoff.
 
 Prove delivery end to end after every install and after any change to the
 webhook file. The test event bypasses event dedupe and sends one notification

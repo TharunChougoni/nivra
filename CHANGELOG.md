@@ -32,6 +32,13 @@
   labels checkpoints based on older marks. The controller sends a
   `held_quote_stale` warning when a held mark stays stale (#66).
 
+### Added
+
+- The controller and the off-hours research timer queue a `research_loop_stall`
+  warning when the research loop waits across two eligible nights. The outbox
+  deduplicates by incident. Pending notices survive research recovery, and the
+  timer retries due messages when the controller is down (#79).
+
 ### Changed
 
 - The archive database configuration raises `max_connections` to 16. The
@@ -54,6 +61,8 @@
 - The updated binary uses the corrected embedded calendar on its next research
   tick. If the loop still waits, check the date details in the dashboard's
   research section or `SESSIONS_ROOT/research/loop.ndjson`.
+- The overnight warning uses the existing `alert_webhook_file` and alert spool.
+  If the receiver filters event names, allow `research_loop_stall`.
 - Reinstall the paper service unit and enable the user services at boot. Follow
   [Install the paper host services](docs/OPERATIONS.md#install-the-paper-host-services).
 - Reinstall the [PostgreSQL archive configuration](packaging/rust/postgres/README.md)

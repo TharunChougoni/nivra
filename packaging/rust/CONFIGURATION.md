@@ -309,7 +309,9 @@ to admit that day's candidate.
 The research lane's own `daily_calls` and `daily_cost_usd` also cap each
 autonomous turn on the book's day. Install `nivra-research-loop.service` and
 `nivra-research-loop.timer` from this directory so the loop also runs when the
-controller is stopped.
+controller is stopped. The timer reports a `research_loop_stall` notice through
+`alert_webhook_file` when it runs a step that has waited through two eligible
+nights, and retries a queued notice on each later tick.
 
 ## Market archive
 
