@@ -528,6 +528,24 @@ def on_observation(obs):
     let default = replay_tape(source, &parameters(|_| {}), &manifest, &events).expect("replay");
     assert_eq!(default["fills"][0]["at"], json!(AT));
     assert_eq!(default["fills"][0]["price"], json!("100"));
+    // A gate past the freshness bound refuses the quote it would have used:
+    // the same executable-quote rule the paper book applies when it locks.
+    let aged = tape_events(&[event(
+        AT,
+        "protection",
+        vec![row(
+            "NSE_EQ|TESTA",
+            "99.95",
+            "100.00",
+            500,
+            &[],
+            AT - 100,
+            AT - 50,
+        )],
+    )]);
+    let late = replay_tape(source, &latency(2_500), &manifest, &aged).expect("replay");
+    assert_eq!(late["fills"], json!([]), "{late}");
+    assert_eq!(late["action_outcomes"], json!({"quote_unavailable": 1}));
     // Latency is a bounded input.
     let bounded: replay::Parameters = serde_json::from_value(latency(600)).expect("parameters");
     assert!(bounded.validate().is_ok());
