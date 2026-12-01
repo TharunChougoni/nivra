@@ -32,7 +32,9 @@ including fees, is always binding.
 An action executes only when all of these hold:
 
 - The instrument is on today's validated allowlist, with a verified identity,
-  tick size and whole-share or whole-lot quantity.
+  tick size and whole-share or whole-lot quantity. A plan's limit price, stop
+  and target must each be a whole number of ticks; an off-tick limit is refused
+  with `action_price_tick`.
 - A sell is against held units of the same key. There is no shorting or leverage.
 - The original quote receipt is no more than **2 seconds** old at execution.
   Scanner or history age never substitutes for this check.
@@ -61,6 +63,10 @@ option order must:
 
 - be a Call or Put on the configured Nifty underlying,
 - be a positive multiple of the contract lot,
+- be no larger than the contract's exchange freeze quantity (`130` units for
+  the current weekly Nifty contracts). A larger order is refused with
+  `option_freeze_quantity` rather than filled past the freeze; split it into
+  tranches,
 - open with a buy, and close with a sell against held units of the same key.
 
 No option is opened on its expiry day or held past it. On expiry day the

@@ -365,6 +365,14 @@ impl PaperMandate {
         if order.units == 0 || !order.units.is_multiple_of(contract.lot_size) {
             return Err(FinancialError::OptionQuantityGrid);
         }
+        // The exchange freezes an order larger than the contract's freeze
+        // quantity. Split it into tranches; this book refuses the whole order.
+        if contract
+            .freeze_quantity
+            .is_some_and(|freeze| order.units > freeze)
+        {
+            return Err(FinancialError::OptionFreezeQuantity);
+        }
         if !order.buy && (order.held_units == 0 || order.units > order.held_units) {
             return Err(FinancialError::OptionShortOpen);
         }

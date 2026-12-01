@@ -362,3 +362,34 @@ fn planner_config_validates_risk_and_rebinds_policy_bytes() {
         "risk_loss_limit_invalid"
     );
 }
+
+/// Entry prices are exchange prices before they are bounds: the limit, stop and
+/// target must sit on the instrument tick, or the plan is refused.
+#[test]
+fn off_tick_entry_prices_are_refused_before_acceptance() {
+    let i = Instrument {
+        key: "NSE_EQ|SYNTHETIC".into(),
+        symbol: "SYNTHETIC".into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    let p = crate::runtime::tests::test_portfolio();
+    let at = DateTime::parse_from_rfc3339("2026-10-16T10:15:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let reason = |max_price: &str, stop: &str, target: Option<&str>| {
+        let mut action = json!({"instrument_key":i.key,"side":"buy","max_price":max_price,
+            "rationale":"fixture","exit_intent":{"stop":stop}});
+        if let Some(target) = target {
+            action["exit_intent"]["target"] = json!(target);
+        }
+        let plan = json!({"actions":[action],"stance":"test","notes":""});
+        validate(&plan.to_string(), &p, std::slice::from_ref(&i), at).unwrap()[0]
+            .reason
+            .clone()
+    };
+    assert_eq!(reason("100.03", "95", None), "action_price_tick");
+    assert_eq!(reason("100", "95.03", None), "action_bounds");
+    assert_eq!(reason("100", "95", Some("108.03")), "action_bounds");
+    assert_eq!(reason("100.05", "95.05", Some("105.1")), "accepted");
+}

@@ -30,6 +30,8 @@ pub enum FinancialError {
     OptionShortOpen,
     /// The order would hold an option past its expiry.
     OptionExpiry,
+    /// The order is larger than the contract's exchange freeze quantity.
+    OptionFreezeQuantity,
 }
 
 impl fmt::Display for FinancialError {
@@ -48,6 +50,7 @@ impl fmt::Display for FinancialError {
             Self::OptionQuantityGrid => "option_quantity_grid",
             Self::OptionShortOpen => "option_short_open",
             Self::OptionExpiry => "option_expiry_hold",
+            Self::OptionFreezeQuantity => "option_freeze_quantity",
         })
     }
 }

@@ -259,7 +259,9 @@ fn validate_actions_by(
                         | "action_option_underlying"
                         | "action_option_quantity"
                         | "action_option_short_open"
-                        | "action_option_expiry") => code.to_owned(),
+                        | "action_option_expiry"
+                        | "action_option_freeze"
+                        | "action_price_tick") => code.to_owned(),
                         _ => "action_arithmetic_invalid".into(),
                     },
                 },
@@ -343,6 +345,9 @@ fn check_action(
         return Err("action_time_exit_expired".into());
     }
     let max_price = a.max_price.ok_or("action_bounds")?;
+    if !max_price.is_multiple_of(i.tick).unwrap_or(false) {
+        return Err("action_price_tick".into());
+    }
     // Segment identity is explicit: index keys are never tradeable, NSE_FO
     // keys need the bounded option catalog, and cash keeps the lot-1 path.
     let segment = Segment::from_key(&i.key);
@@ -441,6 +446,7 @@ fn option_action_reason(error: FinancialError) -> &'static str {
         FinancialError::OptionQuantityGrid => "action_option_quantity",
         FinancialError::OptionShortOpen => "action_option_short_open",
         FinancialError::OptionExpiry => "action_option_expiry",
+        FinancialError::OptionFreezeQuantity => "action_option_freeze",
         _ => "action_option_scope",
     }
 }

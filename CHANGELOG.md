@@ -62,6 +62,11 @@
   least every 30 seconds while idle. Archive coverage and daily-volume reads
   run on their own thread because the archive connects with a three second
   timeout, longer than the two second executable-quote window (#63).
+- Nifty option orders larger than the contract's exchange freeze quantity are
+  refused with `option_freeze_quantity` instead of filling units past the
+  freeze, and a plan's entry limit must sit on the instrument tick
+  (`action_price_tick`) before the plan is accepted. An off-tick stop or target
+  was already refused (#69).
 - Correct the 2026 NSE calendar for the January 15 holiday, the February 1
   Budget session, and the November 8 Muhurat session. Overnight research
   accepts archived special sessions and lists missing or unexpected dates

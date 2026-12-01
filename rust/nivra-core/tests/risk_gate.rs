@@ -776,3 +776,89 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
         })
     ));
 }
+
+/// The exchange freezes option orders above a contract's freeze quantity. The
+/// paper gate refuses the whole order with an explicit code instead of filling
+/// units past the freeze.
+#[test]
+fn an_option_order_above_the_contract_freeze_quantity_is_refused() {
+    use nivra_core::market::{InstrumentKind, NiftyOptionMandate, OptionCatalog, OptionContract};
+
+    let nifty = Instrument {
+        key: "NSE_FO|58743".into(),
+        symbol: "NIFTY 25000 CE".into(),
+        series: "OPTIDX".into(),
+        tick: price("0.05"),
+    };
+    let contract = OptionContract {
+        key: nifty.key.clone(),
+        symbol: nifty.symbol.clone(),
+        underlying_key: "NSE_INDEX|Nifty 50".into(),
+        underlying_symbol: "NIFTY".into(),
+        expiry: day("2026-11-26"),
+        strike: price("25000"),
+        option: InstrumentKind::Call,
+        lot_size: 65,
+        tick: price("0.05"),
+        freeze_quantity: Some(130),
+        weekly: true,
+    };
+    let mandate = NiftyOptionMandate {
+        underlying_key: "NSE_INDEX|Nifty 50",
+        underlying_symbol: "NIFTY",
+    };
+    assert!(mandate.underlying_symbol == "NIFTY");
+    let mut book = Portfolio::with_allocations(vec![Allocation {
+        sleeve: Sleeve::Options,
+        amount: a("100000"),
+        at_ms: AT,
+        reason: "initial".into(),
+    }]);
+    book.costs = Some(zero_costs());
+    book.options = Some(
+        OptionCatalog::try_new(
+            day("2026-11-19"),
+            "NSE_INDEX|Nifty 50",
+            "NIFTY",
+            day("2026-11-26"),
+            price("25000"),
+            [contract],
+        )
+        .unwrap(),
+    );
+    let quote = Quote {
+        bid: price("99.95"),
+        ask: price("100"),
+        bid_units: 650,
+        deeper_bids: Vec::new(),
+        ask_units: 650,
+        source: AT,
+        receipt: AT,
+    };
+    let exit = ExitIntent {
+        target: Some(price("130")),
+        stop: Some(price("70")),
+        time: None,
+    };
+    let refusal = book
+        .execute_plan(
+            AT,
+            &nifty,
+            &quote,
+            true,
+            195,
+            price("100"),
+            exit.clone(),
+            "opt-1",
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.code(), "option_freeze_quantity");
+    // A lot that fits the freeze still fills.
+    assert!(
+        book.execute_plan(AT, &nifty, &quote, true, 130, price("100"), exit, "opt-2")
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(book.positions[&nifty.key].units, 130);
+}

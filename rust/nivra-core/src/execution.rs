@@ -1417,6 +1417,13 @@ impl Portfolio {
                 };
                 return refuse(OptionContractInvalid, facts);
             }
+            if let Some(freeze) = contract.freeze_quantity.filter(|freeze| units > *freeze) {
+                let facts = RefusalFacts {
+                    freeze_quantity: Some(freeze),
+                    ..units_only
+                };
+                return refuse(OptionFreezeQuantity, facts);
+            }
         }
         if !buy {
             return match self.sell_planned(now, i, q, units, max_price, decision) {
@@ -1607,6 +1614,8 @@ pub enum Refusal {
     ProtectiveExitPending,
     ExitIntentInvalid,
     SizingPolicyExceeded,
+    /// The order is larger than the contract's exchange freeze quantity.
+    OptionFreezeQuantity,
     /// The paper risk gate refused the order: a reducing latch, an exposure
     /// cap, a rate window or no equity to measure. Carries the exact code.
     RiskExposure(crate::risk::RiskRefusal),
@@ -1702,6 +1711,10 @@ impl Refusal {
                 "sizing_policy_exceeded",
                 "the whole position exceeds the sleeve's stop risk budget",
             ),
+            Self::OptionFreezeQuantity => (
+                "option_freeze_quantity",
+                "the order is larger than the contract's freeze quantity",
+            ),
             Self::SellExecutionFailed => (
                 "sell_execution_failed",
                 "the paper sale could not be priced or reconciled",
@@ -1761,6 +1774,9 @@ pub struct RefusalFacts {
     pub held_units: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lot_size: Option<u64>,
+    /// The contract's exchange freeze quantity that the order exceeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_quantity: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
