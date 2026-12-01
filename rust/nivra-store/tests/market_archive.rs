@@ -1,9 +1,10 @@
 use chrono::NaiveDate;
 use nivra_core::{execution::Instrument, finance::Price};
 use nivra_store::market_archive::{
-    BarUnit, BarWindow, CandleBar, CandleBatch, CandleUnit, FailedAttempt, QuoteBatch,
-    QuoteObservation, QuotePurpose, Receipt, archive_minute_bars, check, init, read_bar_batches,
-    session_universe, write_candles, write_failed_attempt, write_quotes, write_session_universe,
+    BarUnit, BarWindow, CandleBar, CandleBatch, CandleUnit, FailedAttempt, FeedBatch, FeedBidLevel,
+    FeedObservation, FeedPurpose, QuoteBatch, QuoteObservation, QuotePurpose, QuoteReplayRows,
+    Receipt, archive_minute_bars, check, init, quote_watermark, read_bar_batches, session_universe,
+    write_candles, write_failed_attempt, write_feed_quotes, write_quotes, write_session_universe,
 };
 use postgres::{Client, NoTls, error::SqlState};
 use serde_json::{Value, json};
@@ -12,8 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[test]
 #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
 fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
-    let url = std::env::var("NIVRA_ARCHIVE_TEST_URL")?;
-    let mut db = Client::connect(&url, NoTls)?;
+    let (mut db, url) = isolated_database()?;
     init(&mut db)?;
     let before = check(&mut db)?;
     init(&mut db)?;
@@ -88,7 +88,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     assert!(write_quotes(&mut db, &batch)?);
     let elapsed = start.elapsed();
     let after = check(&mut db)?;
-    assert_eq!(after.schema_version, 4);
+    assert_eq!(after.schema_version, 5);
     assert_eq!(after.receipts - before.receipts, 2);
     assert_eq!(after.instruments - before.instruments, 200);
     assert_eq!(after.quote_obs - before.quote_obs, 201);
@@ -107,13 +107,118 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         "{minute:?}"
     );
 
+    // A REST touch and a pushed Full receipt on the same key, so the replay
+    // reader has to merge two tables in receipt order.
+    let mut rest = observation(instrument.clone(), now + 3);
+    rest.ask = Some(5210);
+    rest.ask_qty = Some(100);
+    let rest_body = format!("synthetic merged REST receipt {nonce}");
+    assert!(write_quotes(
+        &mut db,
+        &QuoteBatch {
+            receipt: Receipt::new(now + 3, now + 3, rest_body.as_bytes()),
+            purpose: QuotePurpose::ExecutionOrProtection,
+            observations: vec![rest],
+        }
+    )?);
+    let pushed_body = format!("synthetic pushed frame {nonce}");
+    let pushed = FeedBatch {
+        receipt: Receipt::new(now + 4, now + 4, pushed_body.as_bytes()),
+        purpose: FeedPurpose::Held,
+        observations: vec![FeedObservation {
+            instrument_key: instrument.clone(),
+            source_ms: now + 3,
+            ltp: 5205,
+            bid: Some(5205),
+            ask: Some(5210),
+            bid_qty: Some(40),
+            ask_qty: Some(100),
+            volume: 24_123_697,
+            open_interest: Some(4_250_000),
+            deeper_bids: vec![
+                FeedBidLevel {
+                    price: 5200,
+                    units: 30,
+                },
+                FeedBidLevel {
+                    price: 5195,
+                    units: 25,
+                },
+            ],
+            replay: Default::default(),
+        }],
+    };
+    assert!(write_feed_quotes(&mut db, &pushed)?);
+    assert!(!write_feed_quotes(&mut db, &pushed)?);
+    let after_push = check(&mut db)?;
+    assert_eq!(after_push.feed_obs - after.feed_obs, 1);
+    assert_eq!(after_push.receipts - after.receipts, 2);
+    // A pushed frame whose source clock is after its receipt is not archived.
+    let shortlist_body = format!("synthetic pushed shortlist {nonce}");
+    let mut impossible = FeedBatch {
+        receipt: Receipt::new(now + 6, now + 6, shortlist_body.as_bytes()),
+        purpose: FeedPurpose::Shortlist,
+        observations: vec![FeedObservation {
+            instrument_key: instrument.clone(),
+            source_ms: now + 7,
+            ltp: 5205,
+            bid: Some(5205),
+            ask: Some(5210),
+            bid_qty: Some(40),
+            ask_qty: Some(100),
+            volume: 1,
+            open_interest: None,
+            deeper_bids: Vec::new(),
+            replay: Default::default(),
+        }],
+    };
+    assert!(write_feed_quotes(&mut db, &impossible).is_err());
+    assert_eq!(check(&mut db)?, after_push);
+    impossible.observations[0].source_ms = now + 6;
+    assert!(write_feed_quotes(&mut db, &impossible)?);
+
+    let watermark = quote_watermark(&mut db)?;
+    let reader = Client::connect(&url, NoTls)?;
+    let mut rows = QuoteReplayRows::new(reader);
+    rows.start_session(now, now + 5, watermark)?;
+    let mut merged = Vec::new();
+    while let Some(row) = rows.next_row()? {
+        if row.key == instrument {
+            merged.push(row);
+        }
+    }
+    assert_eq!(merged.len(), 2);
+    assert!(!merged[0].pushed());
+    assert!(merged[1].pushed());
+    assert!(merged[0].deeper_bids.is_empty());
+    assert_eq!(
+        merged[1].deeper_bids,
+        [
+            FeedBidLevel {
+                price: 5200,
+                units: 30
+            },
+            FeedBidLevel {
+                price: 5195,
+                units: 25
+            }
+        ]
+    );
+    assert_eq!(merged[1].open_interest, Some(4_250_000));
+    assert_eq!(
+        (merged[1].source_ms, merged[1].receipt_ms),
+        (now + 3, now + 4)
+    );
+
+    let before_bad = check(&mut db)?;
     let bad_body = format!("synthetic invalid quote receipt {nonce}");
     batch.receipt = Receipt::new(now + 1, now + 2, bad_body.as_bytes());
     batch.observations[0].ask = Some(1);
     batch.observations[0].ask_qty = Some(1);
     assert!(write_quotes(&mut db, &batch).is_err());
-    assert_eq!(check(&mut db)?, after);
+    assert_eq!(check(&mut db)?, before_bad);
 
+    let final_base = check(&mut db)?;
     let day = NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
     let bar = || CandleBar {
         day,
@@ -234,7 +339,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let final_counts = check(&mut db)?;
-    assert_eq!(final_counts.receipts - after.receipts, 3);
+    assert_eq!(final_counts.receipts - final_base.receipts, 3);
     assert_eq!(final_counts.daily_bars - before.daily_bars, 1);
     assert_eq!(final_counts.minute_bars - before.minute_bars, 1);
     assert_eq!(final_counts.coverage - before.coverage, 4);
@@ -242,6 +347,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     for (table, field) in [
         ("receipts", "requested_ms"),
         ("quote_obs", "ltp"),
+        ("feed_obs", "ltp"),
         ("daily_bars", "o"),
         ("minute_bars", "o"),
         ("session_universes", "instruments"),
@@ -258,6 +364,29 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("quote rollback, overlapping candles, coverage, and append-only triggers passed");
     Ok(())
+}
+
+/// A private database, so repeat runs and parallel tests never share rows.
+fn isolated_database() -> Result<(Client, String), Box<dyn std::error::Error>> {
+    let url = std::env::var("NIVRA_ARCHIVE_TEST_URL")?;
+    let (scheme, rest) = url.split_once("://").ok_or("fixture_url")?;
+    let (auth, location) = rest.rsplit_once('@').ok_or("fixture_url")?;
+    let (user, password) = auth.split_once(':').ok_or("fixture_url")?;
+    let host = location.split_once('/').map_or(location, |(host, _)| host);
+    let database = format!(
+        "nivra_test_{}_{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    );
+    let mut admin = Client::connect(
+        &format!("{scheme}://{user}:{password}@{host}/postgres"),
+        NoTls,
+    )?;
+    // CREATE DATABASE waits for a checkpoint, which can outlast the client timeout.
+    admin.batch_execute("SET statement_timeout = 0")?;
+    admin.batch_execute(&format!("CREATE DATABASE {database}"))?;
+    let database_url = format!("{scheme}://{user}:{password}@{host}/{database}");
+    Ok((Client::connect(&database_url, NoTls)?, database_url))
 }
 
 fn observation(instrument_key: String, source_ms: i64) -> QuoteObservation {

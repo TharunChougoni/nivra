@@ -87,7 +87,8 @@ pub(super) fn decode((hash, _): ReceiptKey, compressed: &[u8]) -> Result<String>
 pub fn quote_watermark(db: &mut ArchiveClient) -> Result<i64> {
     Ok(db
         .query_one(
-            "SELECT COALESCE((SELECT id FROM receipts WHERE kind = 1 ORDER BY id DESC LIMIT 1), 0)",
+            "SELECT COALESCE((SELECT id FROM receipts WHERE kind IN (1, 4)
+                              ORDER BY id DESC LIMIT 1), 0)",
             &[],
         )?
         .get(0))

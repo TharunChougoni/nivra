@@ -28,9 +28,10 @@ pub use reader::{
 };
 pub use universes::{MAX_SESSION_UNIVERSE_INSTRUMENTS, session_universe, write_session_universe};
 pub use writer::{
-    CandleBar, CandleBatch, CandleUnit, FailedAttempt, QuoteBatch, QuoteObservation, QuotePurpose,
-    Receipt, import_candles, import_quotes, import_unavailable, write_candles,
-    write_failed_attempt, write_failed_range, write_quotes,
+    CandleBar, CandleBatch, CandleUnit, FailedAttempt, FeedBatch, FeedBidLevel, FeedObservation,
+    FeedPurpose, QuoteBatch, QuoteObservation, QuotePurpose, Receipt, import_candles,
+    import_quotes, import_unavailable, write_candles, write_failed_attempt, write_failed_range,
+    write_feed_quotes, write_quotes,
 };
 
 pub use postgres::Client;
@@ -40,7 +41,7 @@ use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 /// Advisory lock keys. Each guards one thing, so a long holder of one never
 /// blocks another: schema init, a history download pass, quote id ordering.
@@ -116,30 +117,41 @@ pub fn init(db: &mut Client) -> Result<()> {
     let version = tx.query_opt("SELECT version FROM schema_version WHERE singleton", &[])?;
     match version.as_ref().map(|row| row.get::<_, i32>(0)) {
         Some(SCHEMA_VERSION) => {}
-        Some(version @ 1..=3) => {
+        Some(version @ 1..=4) => {
             tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&QUOTE_ORDER_LOCK])?;
-            if version == 1 {
-                tx.batch_execute(include_str!("options.sql"))?;
+            if version <= 3 {
+                if version == 1 {
+                    tx.batch_execute(include_str!("options.sql"))?;
+                }
+                if version <= 2 {
+                    tx.batch_execute(include_str!("universes.sql"))?;
+                }
+                tx.batch_execute(
+                    "ALTER TABLE quote_obs
+                        ADD COLUMN session_vwap double precision,
+                        ADD COLUMN total_buy_qty bigint,
+                        ADD COLUMN total_sell_qty bigint;
+                     DROP TRIGGER append_only ON quote_obs",
+                )?;
+                tx.batch_execute(include_str!("quote_replay.sql"))?;
+                tx.execute(
+                    "INSERT INTO quote_replay_backfill
+                     SELECT range_start_integer, range_end_integer, watermark.id
+                     FROM timescaledb_information.chunks,
+                          (SELECT COALESCE(max(id), 0) AS id FROM receipts WHERE kind = 1) watermark
+                     WHERE hypertable_schema = current_schema() AND hypertable_name = 'quote_obs'",
+                    &[],
+                )?;
             }
-            if version <= 2 {
-                tx.batch_execute(include_str!("universes.sql"))?;
+            if version <= 4 {
+                // Pushed Full receipts join the quote receipt kinds.
+                tx.batch_execute(
+                    "ALTER TABLE receipts DROP CONSTRAINT receipts_kind_check;
+                     ALTER TABLE receipts ADD CONSTRAINT receipts_kind_check
+                         CHECK (kind IN (1, 2, 3, 4))",
+                )?;
+                tx.batch_execute(include_str!("feed.sql"))?;
             }
-            tx.batch_execute(
-                "ALTER TABLE quote_obs
-                    ADD COLUMN session_vwap double precision,
-                    ADD COLUMN total_buy_qty bigint,
-                    ADD COLUMN total_sell_qty bigint;
-                 DROP TRIGGER append_only ON quote_obs",
-            )?;
-            tx.batch_execute(include_str!("quote_replay.sql"))?;
-            tx.execute(
-                "INSERT INTO quote_replay_backfill
-                 SELECT range_start_integer, range_end_integer, watermark.id
-                 FROM timescaledb_information.chunks,
-                      (SELECT COALESCE(max(id), 0) AS id FROM receipts WHERE kind = 1) watermark
-                 WHERE hypertable_schema = current_schema() AND hypertable_name = 'quote_obs'",
-                &[],
-            )?;
             tx.execute("UPDATE schema_version SET version = $1", &[&SCHEMA_VERSION])?;
         }
         Some(_) => return Err("archive_schema_version_unsupported".into()),
@@ -148,6 +160,7 @@ pub fn init(db: &mut Client) -> Result<()> {
             tx.batch_execute(include_str!("options.sql"))?;
             tx.batch_execute(include_str!("universes.sql"))?;
             tx.batch_execute(include_str!("quote_replay.sql"))?;
+            tx.batch_execute(include_str!("feed.sql"))?;
             tx.execute(
                 "INSERT INTO schema_version (version) VALUES ($1)",
                 &[&SCHEMA_VERSION],
@@ -164,6 +177,7 @@ pub struct Check {
     pub instruments: i64,
     pub receipts: i64,
     pub quote_obs: i64,
+    pub feed_obs: i64,
     pub daily_bars: i64,
     pub minute_bars: i64,
     pub coverage: i64,
@@ -186,9 +200,9 @@ pub fn check(db: &mut Client) -> Result<Check> {
     }
     let row = tx.query_one(
         "SELECT (SELECT count(*) FROM instruments), (SELECT count(*) FROM receipts),
-                (SELECT count(*) FROM quote_obs), (SELECT count(*) FROM daily_bars),
-                (SELECT count(*) FROM minute_bars), (SELECT count(*) FROM coverage),
-                (SELECT count(*) FROM session_universes)",
+                (SELECT count(*) FROM quote_obs), (SELECT count(*) FROM feed_obs),
+                (SELECT count(*) FROM daily_bars), (SELECT count(*) FROM minute_bars),
+                (SELECT count(*) FROM coverage), (SELECT count(*) FROM session_universes)",
         &[],
     )?;
     tx.commit()?;
@@ -197,9 +211,10 @@ pub fn check(db: &mut Client) -> Result<Check> {
         instruments: row.get(0),
         receipts: row.get(1),
         quote_obs: row.get(2),
-        daily_bars: row.get(3),
-        minute_bars: row.get(4),
-        coverage: row.get(5),
-        session_universes: row.get(6),
+        feed_obs: row.get(3),
+        daily_bars: row.get(4),
+        minute_bars: row.get(5),
+        coverage: row.get(6),
+        session_universes: row.get(7),
     })
 }

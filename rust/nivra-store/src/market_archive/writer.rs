@@ -4,7 +4,7 @@ use postgres::{
     Client, Transaction,
     types::{Json, Type},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub struct Receipt<'a> {
@@ -66,6 +66,47 @@ pub struct QuoteBatch<'a> {
     pub receipt: Receipt<'a>,
     pub purpose: QuotePurpose,
     pub observations: Vec<QuoteObservation>,
+}
+
+/// Why the feed carried a pushed receipt: held protection or the strategy
+/// shortlist. The values are stable so a replay can read the width of a row
+/// that no REST receipt can carry.
+pub struct FeedBatch<'a> {
+    pub receipt: Receipt<'a>,
+    pub purpose: FeedPurpose,
+    pub observations: Vec<FeedObservation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i16)]
+pub enum FeedPurpose {
+    Shortlist = 1,
+    Held = 2,
+}
+
+/// One deeper bid level from the frame, in paise and units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedBidLevel {
+    pub price: i64,
+    pub units: i64,
+}
+
+/// What one pushed Full frame carried for one key. The touch is already the
+/// best bid and ask; `deeper_bids` is the rest of the same frame's bid book.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct FeedObservation {
+    pub instrument_key: String,
+    pub source_ms: i64,
+    pub ltp: i64,
+    pub bid: Option<i64>,
+    pub ask: Option<i64>,
+    pub bid_qty: Option<i64>,
+    pub ask_qty: Option<i64>,
+    pub volume: i64,
+    pub open_interest: Option<i64>,
+    pub deeper_bids: Vec<FeedBidLevel>,
+    #[serde(flatten)]
+    pub replay: super::ReplayQuoteFields,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +276,58 @@ fn insert_quotes(
         ],
     )?;
     Ok((receipt_id, true))
+}
+
+/// A pushed Full receipt is a market-data feed frame, never a REST response.
+const FEED_RECEIPT_KIND: i16 = 4;
+
+/// Insert one complete pushed receipt. Returns false on a verified retry.
+pub fn write_feed_quotes(db: &mut Client, batch: &FeedBatch<'_>) -> Result<bool> {
+    let compressed = batch.receipt.compress()?;
+    let mut tx = db.transaction()?;
+    // A pinned watermark must always imply every pushed row below it committed,
+    // so feed rows take the same order lock as REST quotes.
+    tx.query_one(
+        "SELECT pg_advisory_xact_lock($1)",
+        &[&super::QUOTE_ORDER_LOCK],
+    )?;
+    let Some(receipt_id) =
+        insert_or_verify(&mut tx, FEED_RECEIPT_KIND, &batch.receipt, &compressed)?
+    else {
+        tx.commit()?;
+        return Ok(false);
+    };
+    let keys: Vec<&str> = batch
+        .observations
+        .iter()
+        .map(|row| row.instrument_key.as_str())
+        .collect();
+    insert_instruments(&mut tx, &keys)?;
+    let rows = Json(&batch.observations);
+    tx.execute_typed(
+        "INSERT INTO feed_obs
+            (instrument_id, receipt_ms, source_ms, purpose, ltp, bid, ask, bid_qty, ask_qty,
+             volume, open_interest, receipt_id, session_vwap, total_buy_qty, total_sell_qty,
+             deeper_bids)
+         SELECT i.id, $2, q.source_ms, $3, q.ltp, q.bid, q.ask, q.bid_qty, q.ask_qty,
+                q.volume, q.open_interest, $4, q.session_vwap, q.total_buy_qty,
+                q.total_sell_qty, q.deeper_bids
+         FROM jsonb_to_recordset($1) AS q(
+            instrument_key text, source_ms bigint, ltp bigint, bid bigint, ask bigint,
+            bid_qty bigint, ask_qty bigint, volume bigint, open_interest bigint,
+            session_vwap double precision, total_buy_qty bigint, total_sell_qty bigint,
+            deeper_bids jsonb
+         )
+         JOIN instruments i ON i.key = q.instrument_key",
+        &[
+            (&rows, Type::JSONB),
+            (&batch.receipt.received_ms, Type::INT8),
+            (&(batch.purpose as i16), Type::INT2),
+            (&receipt_id, Type::INT8),
+        ],
+    )?;
+    tx.commit()?;
+    Ok(true)
 }
 
 const CANDLE_COLUMNS: &str =

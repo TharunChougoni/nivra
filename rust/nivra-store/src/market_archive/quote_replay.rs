@@ -1,7 +1,11 @@
-use super::{ArchiveClient, Result, reader::decode};
-use postgres::{Row, binary_copy::BinaryCopyInWriter, types::Type};
+use super::{ArchiveClient, Result};
+use postgres::{
+    Row,
+    binary_copy::BinaryCopyInWriter,
+    types::{Json, Type},
+};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct ReplayQuoteFields {
@@ -10,6 +14,8 @@ pub struct ReplayQuoteFields {
     pub total_sell_qty: Option<i64>,
 }
 
+/// One replayable observation. `screening` rows come from a scanner or
+/// shortlist receipt; the others are executable protection depth.
 pub struct ReplayQuote {
     pub receipt_ms: i64,
     pub receipt_id: i64,
@@ -21,10 +27,22 @@ pub struct ReplayQuote {
     pub bid_qty: i64,
     pub ask_qty: i64,
     pub volume: i64,
-    pub lower_circuit: i64,
-    pub upper_circuit: i64,
+    /// Circuit bands come from a REST read. A pushed Full frame does not carry
+    /// them, so its rows leave both absent instead of inventing a band.
+    pub lower_circuit: Option<i64>,
+    pub upper_circuit: Option<i64>,
+    pub open_interest: Option<i64>,
+    pub deeper_bids: Vec<super::FeedBidLevel>,
     pub fields: ReplayQuoteFields,
     pub receipt_sha256: [u8; 32],
+}
+
+impl ReplayQuote {
+    /// A pushed receipt is the one the live book can act on without any REST
+    /// read; a REST receipt keeps its own bands.
+    pub fn pushed(&self) -> bool {
+        self.lower_circuit.is_none()
+    }
 }
 
 pub struct QuoteReplayCoverage {
@@ -33,6 +51,10 @@ pub struct QuoteReplayCoverage {
     pub max_gap_ms: i64,
     pub backfill_required: bool,
 }
+
+/// One page of either stream. Both cursors share the session's read-only
+/// transaction, so a page is fetched only while more rows remain.
+const PAGE: usize = 2048;
 
 pub fn quote_replay_coverage(
     db: &mut ArchiveClient,
@@ -72,11 +94,16 @@ pub fn quote_replay_coverage(
 }
 
 /// Own the connection so the iterator can outlive a call without borrowing
-/// itself. Dropping it closes any open cursor and rolls back the read-only transaction.
+/// itself. Dropping it closes any open cursor and rolls back the read-only
+/// transaction. REST and pushed receipts are merged by receipt clock, so a
+/// replay reads one order without sorting either stream.
 pub struct QuoteReplayRows {
     db: ArchiveClient,
-    page: std::vec::IntoIter<Row>,
-    more: bool,
+    quotes: VecDeque<Row>,
+    feeds: VecDeque<Row>,
+    quotes_more: bool,
+    feeds_more: bool,
+    committed: bool,
     keys: HashMap<i32, String>,
     receipts: HashMap<i64, [u8; 32]>,
 }
@@ -85,16 +112,19 @@ impl QuoteReplayRows {
     pub fn new(db: ArchiveClient) -> Self {
         Self {
             db,
-            page: Vec::new().into_iter(),
-            more: false,
+            quotes: VecDeque::new(),
+            feeds: VecDeque::new(),
+            quotes_more: false,
+            feeds_more: false,
+            committed: false,
             keys: HashMap::new(),
             receipts: HashMap::new(),
         }
     }
 
-    /// The cursor sorts only the quote rows themselves. Instrument keys and
-    /// receipt hashes come from small per-session maps instead of per-row
-    /// joins, which keeps the sort narrow on a small host.
+    /// The cursors sort only their own rows. Instrument keys and receipt hashes
+    /// come from small per-session maps instead of per-row joins, which keeps
+    /// each sort narrow on a small host.
     pub fn start_session(&mut self, from: i64, to: i64, watermark: i64) -> Result<()> {
         self.db.batch_execute(
             "BEGIN READ ONLY;
@@ -114,7 +144,7 @@ impl QuoteReplayRows {
             .db
             .query(
                 "SELECT id, sha256 FROM receipts
-                 WHERE kind = 1 AND received_ms BETWEEN $1 AND $2 AND id <= $3",
+                 WHERE kind IN (1, 4) AND received_ms BETWEEN $1 AND $2 AND id <= $3",
                 &[&from, &to, &watermark],
             )?
             .into_iter()
@@ -123,8 +153,8 @@ impl QuoteReplayRows {
         self.db.query_typed(
             "DECLARE nivra_quote_replay NO SCROLL CURSOR FOR
              SELECT q.receipt_ms, q.receipt_id, q.instrument_id, q.source_ms, q.purpose <> 2,
-                    q.bid, q.ask, q.bid_qty, q.ask_qty, q.volume, q.lower_circuit, q.upper_circuit,
-                    q.session_vwap, q.total_buy_qty, q.total_sell_qty
+                    q.bid, q.ask, q.bid_qty, q.ask_qty, q.volume, q.lower_circuit,
+                    q.upper_circuit, q.session_vwap, q.total_buy_qty, q.total_sell_qty
              FROM quote_obs q
              WHERE q.receipt_ms BETWEEN $1 AND $2 AND q.receipt_id <= $3
                AND q.purpose IN (1, 2, 3) AND q.source_ms <= q.receipt_ms
@@ -136,21 +166,35 @@ impl QuoteReplayRows {
                 (&watermark, Type::INT8),
             ],
         )?;
-        self.more = true;
+        self.db.query_typed(
+            "DECLARE nivra_feed_replay NO SCROLL CURSOR FOR
+             SELECT f.receipt_ms, f.receipt_id, f.instrument_id, f.source_ms, f.purpose <> 2,
+                    f.bid, f.ask, f.bid_qty, f.ask_qty, f.volume, f.open_interest,
+                    f.session_vwap, f.total_buy_qty, f.total_sell_qty, f.deeper_bids
+             FROM feed_obs f
+             WHERE f.receipt_ms BETWEEN $1 AND $2 AND f.receipt_id <= $3
+               AND f.source_ms <= f.receipt_ms
+               AND f.bid IS NOT NULL AND f.ask IS NOT NULL
+             ORDER BY f.receipt_ms, f.receipt_id",
+            &[
+                (&from, Type::INT8),
+                (&to, Type::INT8),
+                (&watermark, Type::INT8),
+            ],
+        )?;
+        self.quotes.clear();
+        self.feeds.clear();
+        self.quotes_more = true;
+        self.feeds_more = true;
+        self.committed = false;
         Ok(())
     }
 
     fn quote(&self, row: Row) -> Result<ReplayQuote> {
-        let instrument: i32 = row.get(2);
-        let receipt_id: i64 = row.get(1);
         Ok(ReplayQuote {
             receipt_ms: row.get(0),
-            receipt_id,
-            key: self
-                .keys
-                .get(&instrument)
-                .ok_or("archive_quote_instrument_missing")?
-                .clone(),
+            receipt_id: row.get(1),
+            key: self.key(row.get(2))?,
             source_ms: row.get(3),
             screening: row.get(4),
             bid: row.get(5),
@@ -160,35 +204,107 @@ impl QuoteReplayRows {
             volume: row.get(9),
             lower_circuit: row.get(10),
             upper_circuit: row.get(11),
+            open_interest: None,
+            deeper_bids: Vec::new(),
             fields: ReplayQuoteFields {
                 session_vwap: row.get(12),
                 total_buy_qty: row.get(13),
                 total_sell_qty: row.get(14),
             },
-            receipt_sha256: *self
-                .receipts
-                .get(&receipt_id)
-                .ok_or("archive_quote_receipt_missing")?,
+            receipt_sha256: self.sha256(row.get(1))?,
+        })
+    }
+
+    fn feed(&self, row: Row) -> Result<ReplayQuote> {
+        let levels: Json<Vec<super::FeedBidLevel>> = row.get(14);
+        Ok(ReplayQuote {
+            receipt_ms: row.get(0),
+            receipt_id: row.get(1),
+            key: self.key(row.get(2))?,
+            source_ms: row.get(3),
+            screening: row.get(4),
+            bid: row.get(5),
+            ask: row.get(6),
+            bid_qty: row.get(7),
+            ask_qty: row.get(8),
+            volume: row.get(9),
+            lower_circuit: None,
+            upper_circuit: None,
+            open_interest: row.get(10),
+            deeper_bids: levels.0,
+            fields: ReplayQuoteFields {
+                session_vwap: row.get(11),
+                total_buy_qty: row.get(12),
+                total_sell_qty: row.get(13),
+            },
+            receipt_sha256: self.sha256(row.get(1))?,
+        })
+    }
+
+    fn key(&self, instrument: i32) -> Result<String> {
+        self.keys
+            .get(&instrument)
+            .cloned()
+            .ok_or_else(|| "archive_quote_instrument_missing".into())
+    }
+
+    fn sha256(&self, receipt_id: i64) -> Result<[u8; 32]> {
+        self.receipts
+            .get(&receipt_id)
+            .copied()
+            .ok_or_else(|| "archive_quote_receipt_missing".into())
+    }
+
+    fn fetch(&mut self, feed: bool) -> Result<()> {
+        let page = if feed {
+            self.db.query("FETCH 2048 FROM nivra_feed_replay", &[])?
+        } else {
+            self.db.query("FETCH 2048 FROM nivra_quote_replay", &[])?
+        };
+        let more = page.len() == PAGE;
+        if feed {
+            self.feeds = page.into();
+            self.feeds_more = more;
+        } else {
+            self.quotes = page.into();
+            self.quotes_more = more;
+        }
+        Ok(())
+    }
+
+    /// The smaller clock of the two streams. A receipt belongs to exactly one
+    /// table, so `(receipt_ms, receipt_id)` never ties across them.
+    fn next_raw(&mut self) -> Result<Option<(bool, Row)>> {
+        if self.quotes.is_empty() && self.quotes_more {
+            self.fetch(false)?;
+        }
+        if self.feeds.is_empty() && self.feeds_more {
+            self.fetch(true)?;
+        }
+        if self.quotes.is_empty() && self.feeds.is_empty() {
+            if !self.committed {
+                self.db.batch_execute("COMMIT")?;
+                self.committed = true;
+            }
+            return Ok(None);
+        }
+        let order = |row: &Row| (row.get::<_, i64>(0), row.get::<_, i64>(1));
+        let feed_first = match (self.quotes.front(), self.feeds.front()) {
+            (Some(quote), Some(feed)) => order(quote) > order(feed),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        Ok(if feed_first {
+            self.feeds.pop_front().map(|row| (true, row))
+        } else {
+            self.quotes.pop_front().map(|row| (false, row))
         })
     }
 
     pub fn next_row(&mut self) -> Result<Option<ReplayQuote>> {
-        if let Some(row) = self.page.next() {
-            return self.quote(row).map(Some);
-        }
-        if !self.more {
-            return Ok(None);
-        }
-        self.page = self
-            .db
-            .query("FETCH 2048 FROM nivra_quote_replay", &[])?
-            .into_iter();
-        self.more = self.page.len() == 2048;
-        if !self.more {
-            self.db.batch_execute("COMMIT")?;
-        }
-        match self.page.next() {
-            Some(row) => self.quote(row).map(Some),
+        match self.next_raw()? {
+            Some((true, row)) => self.feed(row).map(Some),
+            Some((false, row)) => self.quote(row).map(Some),
             None => Ok(None),
         }
     }
@@ -201,7 +317,7 @@ pub fn backfill_quotes(
     mut fields: impl FnMut(&str) -> Result<Vec<(String, ReplayQuoteFields)>>,
 ) -> Result<u64> {
     const BACKFILL_LOCK: i64 = 6_749_301_730_906_321_429;
-    const PAGE: i64 = 16;
+    const PAGE_ROWS: i64 = 16;
     let mut completed = 0;
     loop {
         let mut tx = db.transaction()?;
@@ -245,7 +361,7 @@ pub fn backfill_quotes(
                     "SELECT id, received_ms, sha256, body FROM receipts
                      WHERE kind = 1 AND received_ms >= $1 AND received_ms < $2
                         AND id > $3 AND id <= $4 ORDER BY id LIMIT $5",
-                    &[&start, &end, &last, &through, &PAGE],
+                    &[&start, &end, &last, &through, &PAGE_ROWS],
                 )?;
                 if page.is_empty() {
                     break;
@@ -266,7 +382,7 @@ pub fn backfill_quotes(
                     last = row.get(0);
                     let received: i64 = row.get(1);
                     let hash = row.get::<_, &[u8]>(2).try_into()?;
-                    let raw = decode((hash, received), row.get(3))
+                    let raw = super::reader::decode((hash, received), row.get(3))
                         .map_err(|_| "archive_quote_backfill_receipt_invalid")?;
                     for (key, values) in
                         fields(&raw).map_err(|_| "archive_quote_backfill_receipt_invalid")?

@@ -7,7 +7,7 @@ CREATE TABLE instruments (
 
 CREATE TABLE receipts (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    kind smallint NOT NULL CHECK (kind IN (1, 2, 3)),
+    kind smallint NOT NULL CONSTRAINT receipts_kind_check CHECK (kind IN (1, 2, 3, 4)),
     requested_ms bigint NOT NULL CHECK (requested_ms >= 0),
     received_ms bigint NOT NULL CHECK (received_ms >= requested_ms),
     sha256 bytea NOT NULL UNIQUE CHECK (octet_length(sha256) = 32),
