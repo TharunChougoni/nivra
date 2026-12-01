@@ -138,6 +138,7 @@ fn losing_fallback_book(open: i64) -> Portfolio {
         symbol: "A".into(),
         series: "EQ".into(),
         tick: Price::parse("0.05").unwrap(),
+        etf: false,
     };
     let quote = |at: i64, price: &str| Quote {
         bid: Price::parse(price).unwrap(),

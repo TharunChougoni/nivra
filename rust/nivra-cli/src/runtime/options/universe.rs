@@ -927,7 +927,7 @@ mod tests {
         use nivra_core::execution::{
             ExitIntent, Instrument, Portfolio as Book, Quote as Executable, a,
         };
-        use nivra_core::finance::FeeSchedule;
+        use nivra_core::finance::{CostStack, FeeSchedule};
         use nivra_core::sleeve::{Allocation, Sleeve};
         let mut p = Book::with_allocations(vec![Allocation {
             at_ms: 0,
@@ -935,13 +935,16 @@ mod tests {
             amount: a("5000"),
             reason: "fixture".into(),
         }]);
-        let cash: nivra_core::finance::FeeArithmetic = serde_json::from_str(include_str!(
+        let cash: CostStack = serde_json::from_str(include_str!(
             "../../../../../fixtures/test-legacy-paper-costs.json"
         ))
         .unwrap();
-        let fo: nivra_core::finance::FeeArithmetic = serde_json::from_value(serde_json::json!({
-            "per_order":"0.01","buy_bps":"0","sell_bps":"0",
-            "slippage_bps":"10","rounding_increment":"0.05"
+        let fo: nivra_core::finance::CostStack = serde_json::from_value(serde_json::json!({
+            "brokerage_per_order":"0.01","brokerage_bps":"0",
+            "exchange_bps":"0","sebi_bps":"0","stamp_duty_buy_bps":"0",
+            "gst_bps":"0","dp_charge_per_sell":"0",
+            "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"0","intraday_sell_bps":"0"}},
+            "stt_rounding":"exact","slippage_bps":"10","rounding_increment":"0.05"
         }))
         .unwrap();
         p.costs = Some(cash.clone());
@@ -962,6 +965,7 @@ mod tests {
             symbol: contract.symbol.clone(),
             series: "CE".into(),
             tick: contract.tick,
+            etf: false,
         };
         let quote = Executable {
             bid: Price::parse("50").unwrap(),

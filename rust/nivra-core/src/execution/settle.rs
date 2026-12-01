@@ -41,7 +41,7 @@ impl Portfolio {
         costs.validate()?;
         let intrinsic = intrinsic_value(&contract, underlying);
         let turnover = intrinsic.checked_mul(Amount::from_unsigned(position.units))?;
-        let (fee, capped) = settlement_fee(&costs, turnover)?;
+        let (fee, capped) = settlement_fee(&costs, CostClass::Option, turnover)?;
         let cash = turnover.checked_sub(fee)?;
         let sleeve = Sleeve::of_key(key);
         let sleeve_cash = self.sleeve_cash(sleeve)?.checked_add(cash)?;
@@ -93,10 +93,13 @@ pub fn intrinsic_value(contract: &OptionContract, underlying: Price) -> Amount {
 /// The sell charge on a settlement's turnover. An option's fee is paid from
 /// its proceeds: a lot worth less than its own fee returns nothing and charges
 /// nothing, exactly as a worthless sell does.
-pub(super) fn settlement_fee(costs: &FeeArithmetic, turnover: Amount) -> Result<(Amount, bool)> {
-    let fee = costs
-        .charge(Side::Sell, Money::try_from(turnover)?)?
-        .amount();
+pub(super) fn settlement_fee(
+    costs: &CostStack,
+    class: CostClass,
+    turnover: Amount,
+) -> Result<(Amount, bool)> {
+    let order = CostOrder::delivery(Side::Sell, class, Money::try_from(turnover)?);
+    let fee = costs.charge(order)?.amount();
     if fee > turnover {
         return Ok((turnover, true));
     }
