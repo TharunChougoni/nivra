@@ -4,15 +4,15 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 454 is the counted total: 445 after option settlement (#62), plus nine for
-//! the rotation rule, the switch-waits-for-replays refusal and the strategy
-//! replay queue (#73).
+//! 466 is the counted total: 454 after the rotation work (#73), plus twelve for
+//! protection through an archive outage, the preflight scope and the controller
+//! watchdog (#63).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 455;
+pub const LIMIT: usize = 467;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
