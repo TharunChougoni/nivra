@@ -11,6 +11,7 @@ fn real_updater_keeps_the_controller_stopped_when_requested() {
         paper: PathBuf::new(),
         now: None,
         operator_stopped: false,
+        halted_before: false,
     };
     assert!(!host.keep_stopped());
     host.operator_stopped = true;
@@ -36,6 +37,7 @@ struct Fake {
     rollback_preflights: Vec<PathBuf>,
     open_positions: u64,
     halted: bool,
+    startup_halt: bool,
     fail_stop: bool,
     swap_failures: usize,
     swap_before_failure: bool,
@@ -63,6 +65,7 @@ impl Fake {
             rollback_preflights: vec![],
             open_positions: 0,
             halted: false,
+            startup_halt: false,
             fail_stop: false,
             swap_failures: 0,
             swap_before_failure: false,
@@ -196,7 +199,7 @@ impl Host for Fake {
         }
         swap(current, target)
     }
-    fn healthy(&mut self) -> Result<()> {
+    fn healthy(&mut self, check: HealthCheck) -> Result<()> {
         self.health_checks
             .push(fs::read_link(self.home.join("nivra-current")).unwrap());
         if self.fail_next_health {
@@ -206,12 +209,22 @@ impl Host for Fake {
                 br#"{"paper_only":true,"live_enabled":false,"status":"stopped_operator_review_required","as_of_ms":1000000,"book":{"stopped":true,"closed":false}}"#,
                 "v0.6.0",
                 1_000_000,
+                false,
+            )
+        } else if self.startup_halt {
+            // The candidate's halt persists in the book across a binary rollback.
+            paper_health_at(
+                br#"{"paper_only":true,"live_enabled":false,"status":"halted","as_of_ms":1000000,"book":{"stopped":false,"halted":true,"closed":false}}"#,
+                "v0.6.0",
+                1_000_000,
+                check == HealthCheck::RollbackAfterHalt,
             )
         } else {
             paper_health_at(
                 br#"{"paper_only":true,"live_enabled":false,"status":"scanning","as_of_ms":1000000,"portfolio":{},"account":{}}"#,
                 "v0.6.0",
                 1_000_000,
+                self.halted,
             )
         }
     }
@@ -606,10 +619,10 @@ fn update_decision_verifies_and_defers_then_activates_or_rolls_back() {
     let now = 1_000_000;
     let body =
         br#"{"v":1,"paper_only":true,"live_enabled":false,"status":"idle","as_of_ms":1000000}"#;
-    assert!(paper_health_at(body, "v0.6.0", now).is_ok());
-    assert!(paper_health_at(body, "v0.6.0", now + 360_000).is_ok());
-    assert!(paper_health_at(body, "v0.6.0", now + 360_001).is_err());
-    assert!(paper_health_at(body, "v0.6.0", now - 1).is_err());
+    assert!(paper_health_at(body, "v0.6.0", now, false).is_ok());
+    assert!(paper_health_at(body, "v0.6.0", now + 360_000, false).is_ok());
+    assert!(paper_health_at(body, "v0.6.0", now + 360_001, false).is_err());
+    assert!(paper_health_at(body, "v0.6.0", now - 1, false).is_err());
     let mut snapshot: serde_json::Value = serde_json::from_slice(body).unwrap();
     snapshot["version"] = serde_json::json!("0.6.0");
     snapshot["controller_heartbeat"] = serde_json::json!({
@@ -622,7 +635,7 @@ fn update_decision_verifies_and_defers_then_activates_or_rolls_back() {
         "alert_transport":{"status":"missing","counts":null}
     });
     let checked = |value: &serde_json::Value, at| {
-        paper_health_at(&serde_json::to_vec(value).unwrap(), "v0.6.0", at)
+        paper_health_at(&serde_json::to_vec(value).unwrap(), "v0.6.0", at, false)
     };
     assert!(checked(&snapshot, now + 75_000).is_ok());
     assert!(checked(&snapshot, now + 75_001).is_err());
@@ -663,12 +676,12 @@ fn update_decision_verifies_and_defers_then_activates_or_rolls_back() {
     assert!(checked(&snapshot, now).is_err());
     let mut current: serde_json::Value = serde_json::from_slice(body).unwrap();
     current["as_of_ms"] = serde_json::json!(now_utc().timestamp_millis());
-    assert!(paper_health(&serde_json::to_vec(&current).unwrap(), "v0.6.0").is_ok());
+    assert!(paper_health(&serde_json::to_vec(&current).unwrap(), "v0.6.0", false).is_ok());
     current["readiness"] = serde_json::json!({"history":{"missing_sessions":"x".repeat(367_000)}});
-    assert!(paper_health(&serde_json::to_vec(&current).unwrap(), "v0.6.0").is_ok());
+    assert!(paper_health(&serde_json::to_vec(&current).unwrap(), "v0.6.0", false).is_ok());
     let stalled =
         br#"{"v":1,"paper_only":true,"live_enabled":false,"status":"scanning","as_of_ms":1}"#;
-    assert!(paper_health(stalled, "v0.6.0").is_err());
+    assert!(paper_health(stalled, "v0.6.0", false).is_err());
     for bad in [
         br#"{"sessions":[]}"#.as_slice(),
         br#"{"paper_only":true,"live_enabled":true,"status":"idle","as_of_ms":1000000}"#,
@@ -678,16 +691,35 @@ fn update_decision_verifies_and_defers_then_activates_or_rolls_back() {
         br#"{"paper_only":false,"live_enabled":false,"status":"idle","as_of_ms":1000000}"#,
         &vec![b' '; MAX_UPDATE_HEALTH_BYTES + 1],
     ] {
-        assert!(paper_health_at(bad, "v0.6.0", now).is_err());
+        assert!(paper_health_at(bad, "v0.6.0", now, false).is_err());
     }
     let stopped = br#"{"paper_only":true,"live_enabled":false,"status":"stopped_operator_review_required","as_of_ms":1000000,"book":{"stopped":true,"closed":false}}"#;
     assert_eq!(
-        paper_health_at(stopped, "v0.6.0", now),
+        paper_health_at(stopped, "v0.6.0", now, false),
         Err("update_health_book_operator_stopped")
     );
     // A closed book stopped before its seal rolls over normally; it is not refused.
     let sealed = br#"{"paper_only":true,"live_enabled":false,"status":"idle","as_of_ms":1000000,"book":{"stopped":true,"closed":true}}"#;
-    assert!(paper_health_at(sealed, "v0.6.0", now).is_ok());
+    assert!(paper_health_at(sealed, "v0.6.0", now, false).is_ok());
+    // A release that halts the book as it starts is a failed activation, and the
+    // guard refuses to activate an already halted book, so the halt is new.
+    let halted = br#"{"paper_only":true,"live_enabled":false,"status":"halted","as_of_ms":1000000,"book":{"stopped":false,"halted":true,"closed":false}}"#;
+    assert_eq!(
+        paper_health_at(halted, "v0.6.0", now, false),
+        Err("update_health_book_halted")
+    );
+    // A halt the book already carried into the update is not the release's fault.
+    assert!(paper_health_at(halted, "v0.6.0", now, true).is_ok());
+    assert_eq!(
+        poll_health(
+            Duration::from_secs(60),
+            || Ok(0),
+            || paper_health_at(halted, "v0.6.0", now, false),
+            || Duration::ZERO,
+            |_| panic!("a halt is terminal"),
+        ),
+        Err("update_health_book_halted")
+    );
     let mut probes = 0;
     assert_eq!(
         poll_health(
@@ -695,7 +727,7 @@ fn update_decision_verifies_and_defers_then_activates_or_rolls_back() {
             || Ok(0),
             || {
                 probes += 1;
-                paper_health_at(stopped, "v0.6.0", now)
+                paper_health_at(stopped, "v0.6.0", now, false)
             },
             || Duration::ZERO,
             |_| {},
@@ -712,7 +744,7 @@ fn update_decision_verifies_and_defers_then_activates_or_rolls_back() {
             || {
                 attempts += 1;
                 if attempts > ready_after {
-                    paper_health_at(body, "v0.6.0", now)
+                    paper_health_at(body, "v0.6.0", now, false)
                 } else {
                     Err("update_dashboard_health_failed")
                 }
@@ -734,7 +766,7 @@ fn update_decision_verifies_and_defers_then_activates_or_rolls_back() {
             || {
                 attempts += 1;
                 if attempts > 100 {
-                    paper_health_at(body, "v0.6.0", now)
+                    paper_health_at(body, "v0.6.0", now, false)
                 } else {
                     Err("update_dashboard_health_failed")
                 }
@@ -1011,6 +1043,29 @@ fn rollback_preflight_refusal_leaves_running_update_untouched() {
     let stage = h.join(format!("nivra-releases/v0.6.0-{}", "a".repeat(40)));
     assert!(!stage.join("failed-update.json").exists());
     assert!(!stage.join("installed-update.json").exists());
+}
+#[test]
+fn activation_rejects_a_release_that_halts_the_book_on_startup() {
+    let home = fixture();
+    let h = home.path();
+    let old = h.join("nivra-releases/old");
+    let mut host = Fake::new(h);
+    host.now = "2026-10-19T19:00:00+05:30".parse().unwrap();
+    // The book was not halted before the update; the candidate halts it on start.
+    host.startup_halt = true;
+    assert_eq!(apply(h, &mut host, false, false), Err("update_rolled_back"));
+    // A halt the release introduced is a failed activation: the previous release
+    // is restored, so the halted candidate never keeps serving.
+    assert_eq!(host.health_checks.len(), 2);
+    assert_eq!(fs::read_link(h.join("nivra-current")).unwrap(), old);
+    assert!(!h.join(".local/state/nivra/pending.json").exists());
+    let stage = h.join(format!("nivra-releases/v0.6.0-{}", "a".repeat(40)));
+    let evidence: serde_json::Value =
+        serde_json::from_slice(&fs::read(stage.join("failed-update.json")).unwrap()).unwrap();
+    assert_eq!(evidence["recovery"]["cause"], "update_health_book_halted");
+    assert_eq!(evidence["recovery"]["restarted"], true);
+    assert_eq!(fs::read(old.join("nivra")).unwrap(), b"active binary");
+    retained(h);
 }
 #[test]
 fn rollback_preflight_passes_then_updates_and_gates_keep_stopped() {

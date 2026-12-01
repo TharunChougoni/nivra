@@ -929,8 +929,10 @@ mod tests {
             let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
             assert_eq!(body["v"], 1);
             assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-            assert!(crate::update::paper_health(&reply.body, env!("CARGO_PKG_VERSION")).is_ok());
-            assert!(crate::update::paper_health(&reply.body, "v0.0.0").is_err());
+            assert!(
+                crate::update::paper_health(&reply.body, env!("CARGO_PKG_VERSION"), false).is_ok()
+            );
+            assert!(crate::update::paper_health(&reply.body, "v0.0.0", false).is_err());
             // #149: the bounded updater preflight record is exposed in v1 health.
             assert!(body.as_object().unwrap().contains_key("updater"));
         }
@@ -947,7 +949,7 @@ mod tests {
         assert_eq!(body["updater"]["version"], "v0.8.20");
         // The updater contract is served by /api/v1/health; the old /api/status
         // alias is removed and every legacy route stays 404.
-        assert!(crate::update::paper_health(&reply.body, env!("CARGO_PKG_VERSION")).is_ok());
+        assert!(crate::update::paper_health(&reply.body, env!("CARGO_PKG_VERSION"), false).is_ok());
         for legacy in [
             "GET /api/status",
             "GET /api/model-history?offset=0",
@@ -963,7 +965,9 @@ mod tests {
         }
         v.lock().unwrap()["live_enabled"] = serde_json::json!(true);
         let reply = dispatch(&head("GET /api/v1/health", ""), b"", "fixture", &v, None);
-        assert!(crate::update::paper_health(&reply.body, env!("CARGO_PKG_VERSION")).is_err());
+        assert!(
+            crate::update::paper_health(&reply.body, env!("CARGO_PKG_VERSION"), false).is_err()
+        );
         let unauth = dispatch(
             &head("GET /api/v1/health", "").replace("Bearer fixture", "Bearer wrong"),
             b"",
@@ -971,7 +975,9 @@ mod tests {
             &v,
             None,
         );
-        assert!(crate::update::paper_health(&unauth.body, env!("CARGO_PKG_VERSION")).is_err());
+        assert!(
+            crate::update::paper_health(&unauth.body, env!("CARGO_PKG_VERSION"), false).is_err()
+        );
     }
     #[test]
     fn configured_dashboard_public_host_is_accepted_and_other_hosts_or_origins_refuse() {

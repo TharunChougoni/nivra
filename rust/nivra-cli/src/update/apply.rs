@@ -635,7 +635,12 @@ pub(crate) fn recover_failed_activation(
     let restart = if keep_stopped || !pointer_restored {
         None
     } else {
-        Some(host.restart().and_then(|_| host.healthy()))
+        let check = if cause == "update_health_book_halted" {
+            HealthCheck::RollbackAfterHalt
+        } else {
+            HealthCheck::Normal
+        };
+        Some(host.restart().and_then(|_| host.healthy(check)))
     };
     let restarted = restart.as_ref().map(|r| r.is_ok());
     let window = close_unwatched(state).ok().flatten();
@@ -885,7 +890,8 @@ pub(crate) fn apply_selected(
         if keep_stopped {
             Ok(())
         } else {
-            host.restart().and_then(|_| host.healthy())
+            host.restart()
+                .and_then(|_| host.healthy(HealthCheck::Normal))
         }
     });
     if let Err(cause) = activation {

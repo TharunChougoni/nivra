@@ -8,12 +8,26 @@
   Budget session, and the November 8 Muhurat session. Overnight research
   accepts archived special sessions and lists missing or unexpected dates
   when coverage blocks a campaign (#58, #79).
+- The updater restores the previous release when a candidate halts the book
+  on startup. The book keeps its recorded halt for operator review (#74).
+- The packaged paper service sets `TasksMax=256` so the controller and its
+  workers have the measured task allowance after reboot (#80).
+
+### Changed
+
+- The archive database configuration raises `max_connections` to 16. The
+  operations guide covers boot checks, webhook tests, and separate resource
+  limits for heavy jobs (#80).
 
 ### Upgrade
 
 - The updated binary uses the corrected embedded calendar on its next research
   tick. If the loop still waits, check the date details in the dashboard's
   research section or `SESSIONS_ROOT/research/loop.ndjson`.
+- Reinstall the paper service unit and enable the user services at boot. Follow
+  [Install the paper host services](docs/OPERATIONS.md#install-the-paper-host-services).
+- Reinstall the [PostgreSQL archive configuration](packaging/rust/postgres/README.md)
+  and restart the cluster. Verify `max_connections=16` and `timescaledb.telemetry_level=off`.
 
 ## 0.25.0 — 2026-12-01
 

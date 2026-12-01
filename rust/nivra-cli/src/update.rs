@@ -135,6 +135,11 @@ pub(crate) enum Admission {
     Forced(&'static str),
     Deferred(&'static str),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HealthCheck {
+    Normal,
+    RollbackAfterHalt,
+}
 pub(crate) trait Host {
     fn fetch(&mut self, name: &str, limit: usize) -> Result<Vec<u8>>;
     fn version(&mut self, binary: &Path) -> Result<String>;
@@ -150,7 +155,7 @@ pub(crate) trait Host {
         Ok(())
     }
     fn restart(&mut self) -> Result<()>;
-    fn healthy(&mut self) -> Result<()>;
+    fn healthy(&mut self, check: HealthCheck) -> Result<()>;
     /// Injectable for failure-path tests; production always uses the atomic flip.
     fn swap(&mut self, current: &Path, target: &Path) -> Result<()> {
         swap(current, target)
@@ -343,6 +348,7 @@ pub fn entry(args: Args) -> ExitCode {
                 paper: config.paper_config,
                 now,
                 operator_stopped,
+                halted_before: false,
             };
             apply_selected(&home, &mut host, check, dry, force, &selection)
         })

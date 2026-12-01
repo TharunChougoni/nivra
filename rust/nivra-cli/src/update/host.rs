@@ -190,18 +190,27 @@ pub(crate) fn service_restarts() -> Result<u64> {
         .parse()
         .map_err(|_| "update_service_unknown")
 }
-pub(crate) fn paper_health(body: &[u8], tag: &str) -> Result<()> {
-    paper_health_at(body, tag, now_utc().timestamp_millis())
+pub(crate) fn paper_health(body: &[u8], tag: &str, allow_halted: bool) -> Result<()> {
+    paper_health_at(body, tag, now_utc().timestamp_millis(), allow_halted)
 }
 
 pub(crate) const MAX_UPDATE_HEALTH_BYTES: usize = 4 * 1024 * 1024;
 
-pub(crate) fn paper_health_at(body: &[u8], tag: &str, now_ms: i64) -> Result<()> {
+/// Allow a halt the updater already observed before activation or rollback.
+pub(crate) fn paper_health_at(
+    body: &[u8],
+    tag: &str,
+    now_ms: i64,
+    allow_halted: bool,
+) -> Result<()> {
     if body.len() > MAX_UPDATE_HEALTH_BYTES {
         return Err("update_dashboard_health_failed");
     }
     let view: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| "update_dashboard_health_failed")?;
+    if view["book"]["halted"] == true && !allow_halted {
+        return Err("update_health_book_halted");
+    }
     // The updater's own stop is a service stop, so an open book that comes back
     // operator-stopped was not continued; only `--operator-stopped` keeps it so.
     if view["book"]["stopped"] == true && view["book"]["closed"] == false {
@@ -245,8 +254,12 @@ pub(crate) fn poll_health(
         if service()? != restarts {
             return Err("update_service_unhealthy");
         }
-        // A stopped book stays stopped until a reviewed resume; waiting cannot help.
-        if matches!(result, Ok(()) | Err("update_health_book_operator_stopped")) {
+        // A stopped or halted book stays that way until a reviewed resume; waiting
+        // cannot help, so the release is rolled back straight away.
+        if matches!(
+            result,
+            Ok(()) | Err("update_health_book_operator_stopped") | Err("update_health_book_halted")
+        ) {
             return result;
         }
         let remaining = budget.saturating_sub(elapsed());
@@ -265,6 +278,9 @@ pub(crate) struct RealHost {
     pub(crate) paper: PathBuf,
     pub(crate) now: Option<chrono::DateTime<chrono::FixedOffset>>,
     pub(crate) operator_stopped: bool,
+    /// The book's halt state as the guard read it, before the release stopped
+    /// the controller. A halt that appears after the update is the release's.
+    pub(crate) halted_before: bool,
 }
 
 impl RealHost {
@@ -390,6 +406,7 @@ impl Host for RealHost {
         Ok(())
     }
     fn guard(&mut self, force: bool) -> Result<Admission> {
+        self.halted_before = false;
         if self.now.is_none()
             && command(
                 "timedatectl",
@@ -426,6 +443,7 @@ impl Host for RealHost {
             // Unknown book state never authorises a restart with open exposure.
             return Ok(Admission::Deferred("deferred_book_unreadable"));
         };
+        self.halted_before = book.halted;
         if book.open_stopped {
             // A restart would bring the book back still stopped and fail health;
             // the reviewed `--operator-stopped` deploy is the path for it.
@@ -554,7 +572,7 @@ impl Host for RealHost {
         }
         Ok(())
     }
-    fn healthy(&mut self) -> Result<()> {
+    fn healthy(&mut self, check: HealthCheck) -> Result<()> {
         use std::os::unix::fs::MetadataExt;
         let tag = self.version(&self.current.join("nivra"))?;
         Version::parse(tag.trim())?;
@@ -593,6 +611,7 @@ impl Host for RealHost {
             return Err("update_health_credential_unavailable");
         }
         let start = Instant::now();
+        let allow_halted = self.halted_before || check == HealthCheck::RollbackAfterHalt;
         poll_health(
             HEALTH_WAIT,
             || {
@@ -615,7 +634,7 @@ impl Host for RealHost {
                     .take((MAX_UPDATE_HEALTH_BYTES + 1) as u64)
                     .read_to_end(&mut body)
                     .map_err(|_| "update_dashboard_health_failed")?;
-                paper_health(&body, tag.trim())
+                paper_health(&body, tag.trim(), allow_halted)
             },
             || start.elapsed(),
             thread::sleep,

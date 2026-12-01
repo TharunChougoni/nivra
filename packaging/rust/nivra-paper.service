@@ -22,10 +22,15 @@ ProtectHome=read-only
 ReadWritePaths=%h/nivra-data %h/.config/nivra %h/.local/state/nivra
 # Persistent staging shared with transient workers, outside PrivateTmp.
 ReadWritePaths=-/var/lib/nivra-research
+# Measured on the paper host: the controller idles near 189 MB RSS and peaks
+# near 350 MB with pi, the strategy worker and the history threads running.
 MemoryHigh=1G
 MemoryMax=1280M
 MemorySwapMax=256M
-TasksMax=32
+# The strategy worker, pi, the scanner and the replay threads together need
+# more than 32 tasks; the host stalled below 256. A `systemctl --user
+# set-property --runtime` drop-in is lost at reboot, so keep it here.
+TasksMax=256
 LimitNOFILE=256
 [Install]
 WantedBy=default.target

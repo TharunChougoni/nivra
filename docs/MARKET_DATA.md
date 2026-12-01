@@ -25,6 +25,15 @@ the paper configuration. Run `nivra archive init --config PAPER_JSON` to
 create or upgrade the schema. Run `nivra archive check --config PAPER_JSON`
 to see its version and row counts as JSON. You can repeat either command.
 
+The archive database's own limits are part of the setup:
+`max_connections = 16` (13 usable client slots beside the 3 superuser ones) so
+the controller, the research worker, one backfill scope and an operator session
+fit at once, and `timescaledb.telemetry_level = off` so no usage data leaves the
+host. Both live in the fragments under [market archive
+database](../packaging/rust/postgres/README.md); verify the running cluster with
+`SHOW max_connections;` and `SHOW timescaledb.telemetry_level;`. An installed
+host that predates them reinstalls the fragments and restarts PostgreSQL.
+
 TimescaleDB partitions quote observations by receipt time and minute bars by
 bar time. The compression policies group rows by instrument and compress
 chunks older than one day. History backfill commits each successful receipt,

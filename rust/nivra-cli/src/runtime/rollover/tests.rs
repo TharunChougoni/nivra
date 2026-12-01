@@ -624,6 +624,7 @@ fn updater_adopts_closed_carried_book_only_outside_market_hours() {
         paper: path.clone(),
         now: Some(DateTime::parse_from_rfc3339("2026-10-19T09:05:00+05:30").unwrap()),
         operator_stopped: false,
+        halted_before: false,
     };
     use crate::update::{Admission, Host};
     assert_eq!(

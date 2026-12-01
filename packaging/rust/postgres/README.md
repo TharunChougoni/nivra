@@ -45,5 +45,39 @@ CREATE EXTENSION IF NOT EXISTS timescaledb;
 SQL
 ```
 
+## Connection budget
+
+`nivra-archive.conf` sets `max_connections = 16` and leaves the default
+`superuser_reserved_connections = 3`, so 13 client slots stay available. One
+slot each goes to the paper controller, the research worker, a backfill or
+import scope, and an operator `psql` session; the rest is headroom for a
+maintenance session or a second archive command. At 8 connections only 5 were
+usable and a backfill plus an operator session could refuse admission
+(`FATAL: sorry, too many clients already`) while the controller needed one.
+
+Verify the running cluster, not the file:
+
+```sh
+sudo -u postgres psql -c 'SHOW max_connections;'              # 16
+sudo -u postgres psql -c 'SHOW superuser_reserved_connections;'  # 3
+sudo -u postgres psql -c "SELECT count(*) FROM pg_stat_activity;"
+```
+
+A file change needs `sudo systemctl restart postgresql@18-main`. Keep
+`max_connections` in this fragment so a PostgreSQL upgrade does not silently
+restore the default.
+
+## Telemetry
+
+`timescaledb.telemetry_level = off` stops the TimescaleDB telemetry reporter,
+which otherwise runs a background job that sends usage data off the host every
+24 hours. Restart the cluster after changing it and confirm from the server:
+
+```sh
+sudo -u postgres psql -c 'SHOW timescaledb.telemetry_level;'   # off
+```
+
+An installed host that predates this fragment must reinstall it and restart.
+
 Then set `market_archive` (see [configuration](../CONFIGURATION.md#market-archive))
 and run `nivra archive init` and `nivra archive check`.

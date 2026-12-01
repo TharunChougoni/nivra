@@ -48,10 +48,83 @@ systemctl --user show nivra-paper.service \
 	--property=MemoryHigh,MemoryMax,MemorySwapMax,TasksMax,LimitNOFILE
 ```
 
+`TasksMax=256` is the measured value for the paper unit: the controller runs pi,
+the strategy worker, the scanner and the history threads in one cgroup, and a
+lower limit fails to spawn them. `systemctl --user set-property --runtime` only
+lasts until the next boot, so keep a changed value in a drop-in, not on the
+running unit.
+
 The unit can write only to `~/nivra-data`, `~/.config/nivra` and
 `~/.local/state/nivra`. Keep the pi `agent_dir` under `~/.local/state/nivra`.
 A custom path needs a `ReadWritePaths` drop-in and `systemctl --user
 daemon-reload`.
+
+## Install the paper host services
+
+Install the units and reload the user manager:
+
+```sh
+install -d ~/.config/systemd/user
+install -m 0644 packaging/rust/nivra-paper.service \
+	packaging/rust/nivra-alert@.service \
+	packaging/rust/nivra-update.service packaging/rust/nivra-update.timer \
+	packaging/rust/nivra-research-loop.service \
+	packaging/rust/nivra-research-loop.timer \
+	~/.config/systemd/user/
+systemctl --user daemon-reload
+```
+
+A user unit runs only while that user has a session, and a reboot opens a fresh
+boot with no session. Without linger a unit that is merely `start`ed stays down
+after a reboot, and its `OnFailure=` alert cannot fire either. Turn linger on
+once, then enable what must survive a reboot:
+
+```sh
+sudo loginctl enable-linger "$USER"
+systemctl --user enable nivra-paper.service
+systemctl --user enable --now nivra-update.timer nivra-research-loop.timer
+```
+
+`enable` writes the unit into the boot transaction; `start` alone does not.
+Enable `nivra-dashboard.service` only if the research-only dashboard should
+come back at boot.
+
+Boot check. After an install, a reboot, or a cloud maintenance event, confirm
+the user manager and the units came back before trusting a quiet market:
+
+```sh
+loginctl show-user "$USER" --property=Linger      # Linger=yes
+systemctl --user is-enabled nivra-paper.service   # enabled
+systemctl --user is-active nivra-paper.service    # active
+systemctl --user list-timers --no-pager nivra-update.timer nivra-research-loop.timer
+```
+
+An `inactive` controller with `Linger=no`, or `disabled`, is the failure this
+check exists for: nothing is watching the book and no `OnFailure` alert fires.
+
+## Run a heavy job beside the controller
+
+The controller's cgroup carries `MemorySwapMax=256M` and holds around 190 MB at
+idle with a 350 MB peak. An archive backfill, a history backfill or a strategy
+replay started inside that cgroup competes with the controller for the same
+memory and swap, and can stall it into reclaim during market hours. Run those
+jobs in a separate transient scope with their own limits:
+
+```sh
+systemd-run --user --scope --unit=nivra-backfill --nice=10 \
+	-p MemoryHigh=512M -p MemoryMax=768M -p MemorySwapMax=0 \
+	-p TasksMax=64 \
+	-- nivra archive backfill-quotes --config PAPER_CONFIG
+```
+
+Use the same wrapper for
+`nivra archive import-history --config PAPER_CONFIG HISTORY_DIR`,
+`nivra history-backfill --config PAPER_CONFIG` and a strategy replay or
+`strategy-lab` run on a large tape. The scope is a sibling of
+`nivra-paper.service`, so a job that exceeds its own `MemoryMax` is killed by
+the kernel (`MemorySwapMax=0` refuses to swap rather than thrash) while the
+controller keeps its limits. Adjust `MemoryMax` for the job, never for the
+controller. Batch work stays outside 09:15–15:30 when it can.
 
 ## Install a fresh paper account
 
@@ -592,8 +665,28 @@ names. Without the key, no alert is sent. Events include halt, stop, restart
 loop, rollover blocked, missed pre-open, stale feed, readiness blocked, model
 credential unavailable and updater failure. Alerts wait in a local outbox of up
 to 64 messages and retry with backoff, so a receiver can get a duplicate.
-`nivra alert --test --config PAPER_CONFIG` sends a real notification. A dead
-host sends nothing, so watch it from outside as well.
+
+Prove delivery end to end after every install and after any change to the
+webhook file. The test event bypasses event dedupe and sends one notification
+now, still inside the global delivery limit:
+
+```sh
+nivra alert --event test --config PAPER_CONFIG   # or the equivalent --test
+```
+
+| Output | Meaning |
+| --- | --- |
+| `delivered 200` | The receiver accepted the notification |
+| `suppressed_by_delivery_policy` | The global limit suppressed it; the exit code still succeeds |
+| `failed STATUS` | The receiver refused it with that HTTP status; the exit code fails |
+| `failed 0` | No request completed: an unreadable webhook file, a bad key or a transport error |
+
+A test event is not queued in the outbox, so a failure here is the whole
+result. Check the receiving end too, not just the command: the notification
+must appear in the operator's channel. A host that is down or cannot reach the
+network sends nothing, so watch the book from outside as well. A passing test
+only proves the transport: `nivra-alert@.service` sends `--event restart_loop`
+when a unit hits its start limit, and the updater sends its own failures.
 
 ## Model archive retention
 
