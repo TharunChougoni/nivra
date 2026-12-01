@@ -16,9 +16,26 @@
 
 ### Changed
 
+- A quote-tape `backtest` runs in the background. It answers at once with a
+  `task_id`; `backtest_status` reports `running`, `finished` or `abandoned`,
+  and `backtest_result` returns the report. The job holds the research
+  compute slot, runs at a lower CPU priority than the controller and records
+  itself in the research workspace. A waiting lane turn no longer stops it,
+  and `backtest_cancel` refuses it. Lane prompts and playbooks read finished
+  replays in a later turn.
+- `candidate_compute.strategy.max_wall_ms` accepts up to 1,800,000 (30
+  minutes). A three-session full-universe replay takes about two minutes on
+  a fast host.
 - A streamed tape's manifest pins no `events_sha256`. The replay report
   carries the digest of the lines it read, and a manifest that pins one is
   checked when the stream ends.
+
+### Upgrade
+
+Raise `research_tools.candidate_compute.strategy.max_wall_ms` in the planner
+config so a background replay can finish, for example to 900000, then run
+`nivra planner config-check` and apply it. Replace the agent runtime's
+prompts with this release's `agent/prompts`.
 
 ## 0.24.1 — 2026-12-01
 

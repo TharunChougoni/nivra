@@ -534,7 +534,7 @@ example strategy, tape and parameters.
 In the research lane, enable `candidate_compute.strategy`:
 
 ```json
-"strategy": {"enabled": true, "abi": "strategy_actions_v1", "max_wall_ms": 20000,
+"strategy": {"enabled": true, "abi": "strategy_actions_v1", "max_wall_ms": 900000,
   "max_quote_events": 10000, "max_observations": 100000, "max_tape_bytes": 33554432}
 ```
 
@@ -559,8 +559,8 @@ through 60.
 An archive window streams. The replay lists the window's receipt IDs, then
 reads and checks quote bodies 64 receipts at a time while the strategy runs,
 so memory stays flat however long the window is. The receipt, observation and
-byte limits apply only to a book-journal tape. `max_wall_ms` still bounds every
-replay. The manifest of a streamed tape pins no `events_sha256`; the report
+byte limits apply only to a book-journal tape. `max_wall_ms` (1 ms to 30
+minutes) still bounds every replay. The manifest of a streamed tape pins no `events_sha256`; the report
 carries the digest of the streamed lines, which equals the digest of the same
 tape built in memory.
 
@@ -863,8 +863,13 @@ strategy source, params, a hypothesis, training and selection windows, and a
 `dataset_id`. Pass `null` for unused fields that the tool schema allows to be
 null.
 
-- A `current_session_features` or `archive_window` dataset runs a
-  [strategy replay](#strategy-replay) inside the call and returns the report.
+- A `current_session_features`, `archive_window` or `recent_archive` dataset
+  starts a [strategy replay](#strategy-replay) as a background job and answers
+  with a `task_id`. Check it with `backtest_status` (`running`, `finished`, or
+  `abandoned` when the controller stopped before it finished) and read the
+  report with `backtest_result`. The job holds the research compute slot, runs
+  at a lower CPU priority than the controller, and records itself in the
+  research workspace when it finishes. `backtest_cancel` refuses a replay.
 - `recent_archive` is a rolling archive window over the most recent
   `candidate_compute.strategy.recent_archive_sessions` (3, at most 20) closed
   trading sessions within `max_archive_window_days`. It needs no dated

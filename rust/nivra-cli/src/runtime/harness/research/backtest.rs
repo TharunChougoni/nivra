@@ -1,7 +1,8 @@
 //! The research lane's `backtest` tool. A strategy either replays a recorded
-//! quote tape after costs inside the tool call (the current session or an
+//! quote tape after costs as a background job (the current session or an
 //! `archive_window` dataset), or runs over archived bars as a queued research
-//! job (`archive_bars`). Nothing here writes the paper book.
+//! job (`archive_bars`). Both answer with a task ID that `backtest_status` and
+//! `backtest_result` read. Nothing here writes the paper book.
 use super::*;
 use nivra_core::finance::Amount;
 use serde::Deserialize;
@@ -10,11 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod action_bench;
 mod archive_bars;
 mod recent_archive;
+mod replay_jobs;
 mod strategy_replay;
 pub(crate) use archive_bars::{
     ARCHIVE_BARS_DATASET_ID, Admit, Admitted, admit, bar_request, bar_worker_run, runtime_sha256,
 };
 pub(crate) use recent_archive::{RECENT_ARCHIVE_DATASET_ID, RecentArchiveWindow};
+pub(crate) use replay_jobs::is_replay_job;
 pub(crate) use strategy_replay::{ReplayGate, strategy_backtest};
 
 fn deserialize_params<'de, D>(deserializer: D) -> std::result::Result<Value, D::Error>
@@ -83,7 +86,6 @@ fn text_ok(text: &str, max: usize) -> bool {
         && super::super::super::transcript::redact(&json!(text)).as_str() == Some(text)
 }
 
-/// `preempted` stops a strategy replay when a higher-priority turn waits.
 pub(crate) fn backtest_submit(
     c: &Config,
     cfg: &PlannerConfig,
@@ -91,7 +93,6 @@ pub(crate) fn backtest_submit(
     parent_turn_id: &str,
     args: BacktestArgs,
     now: i64,
-    preempted: &dyn Fn() -> bool,
 ) -> Result<Value> {
     let settings = cfg
         .research_tools
@@ -183,7 +184,7 @@ pub(crate) fn backtest_submit(
             window.clone(),
             now,
         ),
-        None => strategy_backtest(
+        None => replay_jobs::start(
             c,
             cfg,
             backtest,
@@ -195,15 +196,15 @@ pub(crate) fn backtest_submit(
                 session: Some(c.session),
             },
             &args,
+            args.strategy
+                .clone()
+                .unwrap_or_else(|| args.task_key.clone()),
             now,
-            preempted,
-            None,
         ),
     }
 }
 
-/// Status, result and cancel apply to archive bar jobs; a strategy replay
-/// answers inside its `backtest` call.
+/// A bar job's queue row.
 fn bar_job(
     c: &Config,
     cfg: &PlannerConfig,
@@ -220,6 +221,9 @@ pub(crate) fn backtest_status(
     task_id: &str,
     revision: u32,
 ) -> Result<Value> {
+    if is_replay_job(task_id) {
+        return replay_jobs::status(c, task_id);
+    }
     Ok(archive_bars::status(&bar_job(c, cfg, task_id, revision)?.1))
 }
 
@@ -229,6 +233,9 @@ pub(crate) fn backtest_result(
     task_id: &str,
     revision: u32,
 ) -> Result<Value> {
+    if is_replay_job(task_id) {
+        return replay_jobs::result(c, task_id);
+    }
     let (mut db, record) = bar_job(c, cfg, task_id, revision)?;
     archive_bars::result(&mut db, &record)
 }
@@ -240,6 +247,9 @@ pub(crate) fn backtest_cancel(
     revision: u32,
     now: i64,
 ) -> Result<Value> {
+    if is_replay_job(task_id) {
+        return Ok(not_dispatched("strategy_replay_cancel_unsupported"));
+    }
     let (mut db, _) = bar_job(c, cfg, task_id, revision)?;
     let record = jobs::cancel_scoped(&mut db, task_id, revision, revision, now)
         .map_err(|_| "research_task_cancel_refused")?;

@@ -5,7 +5,7 @@ Goal: answer the question in `task.question` with evidence. Another lane asked i
 Check:
 - `research_history` for earlier ideas, experiments and findings on the same question.
 - The references in `task.refs`.
-- Replay evidence for any performance claim: a `recent_archive` or `archive_window` backtest returns in the call; an `archive_bars` job is queued, so check `backtest_status` later and do not spin.
+- Replay evidence for any performance claim: a `recent_archive`, `archive_window` or `archive_bars` backtest runs in the background, so check `backtest_status` later and do not spin.
 
 Tools: `research_history`, `backtest`, `backtest_status`, `backtest_result`, `read`, `write`, `finding_record`.
 

@@ -52,6 +52,24 @@ fn owner_fixture(root: &Path, source: &ResearchSettings) -> (Config, PlannerConf
     (c, cfg)
 }
 
+/// A strategy replay runs in the background: wait for it and read its result.
+/// Any other answer, a refusal or a queued bar job, comes back unchanged.
+fn finished(c: &Config, cfg: &PlannerConfig, submitted: Value) -> Value {
+    let Some(task) = submitted["task_id"].as_str().filter(|t| is_replay_job(t)) else {
+        return submitted;
+    };
+    assert_eq!(submitted["status"], "pending", "{submitted}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while backtest_status(c, cfg, task, 1).unwrap()["status"] == "running" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "replay did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    backtest_result(c, cfg, task, 1).unwrap()
+}
+
 fn candidate_at_on(day: &str, hour: u32, minute: u32) -> i64 {
     chrono::DateTime::parse_from_rfc3339(&format!("{day}T{hour:02}:{minute:02}:00+05:30"))
         .unwrap()
@@ -261,16 +279,16 @@ fn candidate_strategy_contract(
     return {"actions":a}"#;
     let submit = |cfg: &PlannerConfig| {
         let args = candidate_submit_args("candidate-strategy", source);
-        backtest_submit(
+        let submitted = backtest_submit(
             &c,
             cfg,
             "grok-4.7",
             "turn-candidate",
             args,
             candidate_at(9, 23),
-            &|| false,
         )
-        .unwrap()
+        .unwrap();
+        finished(&c, cfg, submitted)
     };
     assert_eq!(submit(&cfg)["reason"], "candidate_strategy_disabled");
     settings.candidate_compute.as_mut().unwrap().strategy = Some(CandidateStrategySettings {
@@ -284,21 +302,20 @@ fn candidate_strategy_contract(
         max_wall_ms: 20_000,
     });
     let (_, cfg) = candidate_config(&dir, base_policy, settings);
-    // A waiting higher-priority turn stops the replay before its first call.
+    // The tool answers at once with a task ID; the replay runs in the background.
     let args = candidate_submit_args("candidate-strategy", source);
-    let stopped = backtest_submit(
+    let pending = backtest_submit(
         &c,
         &cfg,
         "grok-4.7",
         "turn-candidate",
         args,
         candidate_at(9, 23),
-        &|| true,
     )
     .unwrap();
-    assert_eq!(stopped["reason"], "strategy_replay_preempted", "{stopped}");
-    assert_eq!(stopped["strategy_calls"], 0);
-    assert!(!c.directory.join("model/strategy-replays").exists());
+    assert_eq!(pending["status"], "pending", "{pending}");
+    let first = finished(&c, &cfg, pending);
+    assert_eq!(first["status"], "completed", "{first}");
     let done = submit(&cfg);
     assert_eq!(done["status"], "completed", "{done}");
     // Three reads update a prospect or a holding. A timed exit removes
@@ -513,15 +530,8 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         args.selection_from_ms = start;
         args.selection_to_ms = end;
         args.as_of_receipt_id = receipt_id;
-        backtest_submit(
-            &c,
-            &cfg,
-            "fixture-model",
-            "turn-archive",
-            args,
-            end,
-            &|| false,
-        )
+        backtest_submit(&c, &cfg, "fixture-model", "turn-archive", args, end)
+            .map(|submitted| finished(&c, &cfg, submitted))
     };
     let mut rolling = candidate_submit_args("rolling-strategy", SOURCE);
     rolling.params = serde_json::from_str::<Value>(PARAMETERS)?["params"].clone();
@@ -539,8 +549,8 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
             "turn-archive",
             rolling.clone(),
             end,
-            &|| false,
         )
+        .map(|submitted| finished(&c, &cfg, submitted))
     };
     let recent = run_rolling()?;
     assert_eq!(recent["status"], "completed", "{recent}");
@@ -776,15 +786,7 @@ def on_bars(at, split, bars, params, state):
     args.selection_to_ms = ist_midnight(window.to.succ_opt().unwrap()) - 1;
     let run = |args: BacktestArgs| -> Result<Value> {
         let start = Instant::now();
-        let queued = backtest_submit(
-            &c,
-            &cfg,
-            "fixture-model",
-            "bar-test-turn",
-            args,
-            millis(),
-            &|| false,
-        )?;
+        let queued = backtest_submit(&c, &cfg, "fixture-model", "bar-test-turn", args, millis())?;
         assert_eq!(queued["status"], "pending", "{queued}");
         let task = queued["task_id"].as_str().unwrap();
         let revision = queued["revision"].as_u64().unwrap() as u32;
@@ -895,5 +897,25 @@ fn research_queue_keeps_working_in_the_next_session() -> Result<()> {
     c.directory = root.join("sessions/2026-10-19");
     std::fs::create_dir_all(&c.directory)?;
     assert_eq!(enqueue(&c, "next-day")?["status"], "pending");
+    Ok(())
+}
+
+#[test]
+fn a_replay_left_running_by_a_stopped_controller_reads_as_abandoned() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (c, cfg) = owner_fixture(root, &settings(root, &root.join("nivra-analysis")));
+    let task = "replay-0123456789abcdef";
+    let jobs = crate::runtime::rollover::root(&c)?.join("strategy-replay-jobs");
+    fs::create_dir_all(&jobs)?;
+    // What a controller that stopped mid-replay leaves on disk.
+    fs::write(
+        jobs.join("0123456789abcdef.json"),
+        json!({"task_id":task,"revision":1,"status":"running","pid":1}).to_string(),
+    )?;
+    let status = backtest_status(&c, &cfg, task, 1)?;
+    assert_eq!(status["status"], "abandoned", "{status}");
+    assert_eq!(status["reason"], "strategy_replay_process_stopped");
+    assert_eq!(backtest_result(&c, &cfg, task, 1)?["status"], "abandoned");
     Ok(())
 }

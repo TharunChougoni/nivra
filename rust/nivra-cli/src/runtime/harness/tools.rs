@@ -143,19 +143,19 @@ pub(super) fn backtest_tool_definitions(
     vec![
         function(
             "candidate_submit",
-            "Backtest one Python strategy after costs in the no-network sandbox. A quote-tape dataset (the current session or an archive window) replays strategy_actions_v1 over recorded depth receipts and returns the report immediately; an accepted replay registers the strategy in the paper library. Cover at least three sessions for acceptance and use archive_daily_window to fit the tape budget. archive_bars runs an archive_bars_v1 strategy over years of archived bars as a job: poll backtest_status and read backtest_result. Nothing here places an order.",
+            "Backtest one Python strategy after costs in the no-network sandbox. A quote-tape dataset (the current session or an archive window) replays strategy_actions_v1 over recorded depth receipts as a background job that can take minutes; an accepted replay registers the strategy in the paper library. Cover at least three sessions for acceptance. archive_bars runs an archive_bars_v1 strategy over years of archived bars as a queued job. Both answer with a task_id: check backtest_status and read backtest_result when it is finished, in this turn or a later one. Nothing here places an order.",
             properties,
             json!(required),
         ),
         function(
             "candidate_status",
-            "Read one archive bar job revision. This does not start or retry work.",
+            "Read the state of one backtest job: a strategy replay (running, finished or abandoned) or an archive bar job revision. This does not start or retry work.",
             task(),
             json!(["task_id", "revision"]),
         ),
         function(
             "candidate_result",
-            "Read the verified report of one archive bar job: after-cost training and test summaries and the report hash.",
+            "Read the result of one finished backtest job: a strategy replay's report and acceptance verdict, or an archive bar job's verified after-cost training and test summaries and report hash.",
             task(),
             json!(["task_id", "revision"]),
         ),

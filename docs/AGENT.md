@@ -231,7 +231,7 @@ config enables. A call to a tool outside the lane fails with
 | `research` | Fno | Queue a research request with up to eight `refs` |
 | `verdict` | Gate | Escalate the F&O batch with up to five ranked prospects, or drop it |
 | `write`, `install`, `run` | Research | Write workspace files, install an allowlisted, hash-matched file into `tools/`, run a `scratch/<name>.py` ranker in the no-network sandbox |
-| `backtest`, `backtest_status`, `backtest_result` | Equity, research | Strategy backtests: a quote-tape replay answers inside the call, an `archive_bars` run is a queued job |
+| `backtest`, `backtest_status`, `backtest_result` | Equity, research | Strategy backtests: a quote-tape replay and an `archive_bars` run both answer with a task ID; read the result when the job finishes |
 | `backtest_cancel` | Research | Cancel a queued backtest |
 | `research_history` | Equity, research | Read the persistent research record; only with `planner.autoresearch.enabled` |
 | `idea_record`, `finding_record` | Research | Record an idea or a finding; only with `planner.autoresearch.enabled` |

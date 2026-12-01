@@ -176,30 +176,28 @@ impl<'a> Bridge<'a> {
                 None => research::research_task_cancel(c, cfg, &task_id, revision, now)?,
             },
             Tool::CandidateSubmit(args) => {
-                let preempt = self.grant.preempt;
                 let strategy = args
                     .strategy
                     .clone()
                     .unwrap_or_else(|| args.task_key.clone());
                 let (source, params) = (args.source.clone(), args.params.clone());
-                let mut result = candidate(research::backtest_submit(
-                    c,
-                    cfg,
-                    model,
-                    turn,
-                    args,
-                    now,
-                    &|| preempt.load(std::sync::atomic::Ordering::Acquire),
-                ))?;
+                let mut result =
+                    candidate(research::backtest_submit(c, cfg, model, turn, args, now))?;
                 let replay = super::workspace::research::Replay {
                     strategy: &strategy,
                     source: source.as_bytes(),
                     params: &params,
                     result: &result,
                 };
-                let written = super::workspace::WorkspaceRoot::research(c, cfg)
-                    .and_then(|root| super::workspace::research::record_replay(&root, &replay));
-                result["workspace"] = mirror(written);
+                // A background replay records itself in the workspace when it finishes.
+                if !result["task_id"]
+                    .as_str()
+                    .is_some_and(research::is_replay_job)
+                {
+                    let written = super::workspace::WorkspaceRoot::research(c, cfg)
+                        .and_then(|root| super::workspace::research::record_replay(&root, &replay));
+                    result["workspace"] = mirror(written);
+                }
                 result
             }
             Tool::CandidateStatus(task_id, revision) => {

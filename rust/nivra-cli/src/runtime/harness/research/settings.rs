@@ -116,7 +116,7 @@ fn default_strategy_wall_ms() -> u64 {
 impl CandidateStrategySettings {
     pub(crate) fn validate(&self) -> std::result::Result<(), &'static str> {
         if self.abi != crate::runtime::strategy::ABI
-            || !(1..=120_000).contains(&self.max_wall_ms)
+            || !(1..=1_800_000).contains(&self.max_wall_ms)
             || !(1..=60).contains(&self.max_archive_window_days)
             || !(3..=20).contains(&self.recent_archive_sessions)
             || !(1..=10_000).contains(&self.max_quote_events)
