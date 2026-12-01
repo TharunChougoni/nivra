@@ -306,16 +306,35 @@ impl QuoteReplayRows {
     }
 }
 
+/// What one bounded backfill pass did, and what a later pass would do.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct QuoteBackfill {
+    pub completed_chunks: u64,
+    /// Chunks whose replay fields are still pending. Their marker rows stay in
+    /// `quote_replay_backfill`, so an interrupted run resumes from them.
+    pub remaining_chunks: i64,
+    pub remaining_rows: i64,
+    pub done: bool,
+}
+
 /// Decode one page of receipts at a time into a disk-backed temporary table.
-/// The chunk rewrite and progress update commit together.
+/// The chunk rewrite and progress update commit together, so a pass that
+/// stops at `max_chunks` leaves every unfinished marker in place.
 pub fn backfill_quotes(
     db: &mut ArchiveClient,
+    max_chunks: usize,
     mut fields: impl FnMut(&str) -> Result<Vec<(String, ReplayQuoteFields)>>,
-) -> Result<u64> {
+) -> Result<QuoteBackfill> {
     const BACKFILL_LOCK: i64 = 6_749_301_730_906_321_429;
     const PAGE_ROWS: i64 = 16;
-    let mut completed = 0;
+    if max_chunks == 0 {
+        return Err("archive_quote_backfill_bound_invalid".into());
+    }
+    let mut completed = 0_u64;
     loop {
+        if completed >= max_chunks as u64 {
+            break;
+        }
         let mut tx = db.transaction()?;
         let locked: bool = tx
             .query_one("SELECT pg_try_advisory_xact_lock($1)", &[&BACKFILL_LOCK])?
@@ -335,7 +354,7 @@ pub fn backfill_quotes(
             &[],
         )?
         else {
-            return Ok(completed);
+            break;
         };
         let (start, end, through): (i64, i64, i64) = (range.get(0), range.get(1), range.get(2));
         let chunk: Option<String> = range.get(3);
@@ -434,4 +453,36 @@ pub fn backfill_quotes(
         tx.commit()?;
         completed += 1;
     }
+    let (remaining_chunks, remaining_rows) = pending(db)?;
+    Ok(QuoteBackfill {
+        completed_chunks: completed,
+        remaining_chunks,
+        remaining_rows,
+        done: remaining_chunks == 0,
+    })
+}
+
+/// Pending markers and the rows they still cover. A marker is one chunk, so
+/// each count reads one chunk and never the whole archive.
+fn pending(db: &mut ArchiveClient) -> Result<(i64, i64)> {
+    let ranges = db.query(
+        "SELECT start_ms, end_ms, through_id FROM quote_replay_backfill",
+        &[],
+    )?;
+    let mut rows = 0_i64;
+    for range in &ranges {
+        let count: i64 = db
+            .query_one(
+                "SELECT count(*) FROM quote_obs
+                 WHERE receipt_ms >= $1 AND receipt_ms < $2 AND receipt_id <= $3",
+                &[
+                    &range.get::<_, i64>(0),
+                    &range.get::<_, i64>(1),
+                    &range.get::<_, i64>(2),
+                ],
+            )?
+            .get(0);
+        rows += count;
+    }
+    Ok((i64::try_from(ranges.len())?, rows))
 }

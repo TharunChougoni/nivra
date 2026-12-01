@@ -105,7 +105,7 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
 
     let relation_bytes = |db: &mut nivra_store::market_archive::ArchiveClient| -> Result<i64> {
         Ok(db
-            .query_one("SELECT pg_total_relation_size('option_evidence')", &[])?
+            .query_one("SELECT hypertable_size('option_evidence')", &[])?
             .get(0))
     };
     let before = relation_bytes(&mut db)?;

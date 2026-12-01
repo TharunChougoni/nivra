@@ -1,4 +1,4 @@
-use super::{Config, MarketArchiveSettings, Result, failure_code, private};
+use super::{Config, MarketArchiveSettings, Result, failure_code, millis, private};
 use clap::{Args, Subcommand};
 use nivra_store::market_archive::{self, ArchiveClient};
 use std::{
@@ -14,6 +14,7 @@ pub(super) mod corporate;
 mod history;
 #[cfg(test)]
 pub(super) use history::{ImportSummary, import};
+mod maintenance;
 
 pub(super) mod normalize;
 pub(super) mod options;
@@ -35,7 +36,24 @@ pub(crate) enum Command {
     /// Print the schema version and table counts.
     Check(Options),
     /// Fill the replay fields of archived quotes after a schema upgrade.
-    BackfillQuotes(Options),
+    BackfillQuotes {
+        #[command(flatten)]
+        options: Options,
+        /// Chunks this run may finish before it reports the remainder.
+        #[arg(long, default_value_t = 4)]
+        max_chunks: usize,
+    },
+    /// Report the measured layout and a retention pass; delete only with --apply.
+    Maintenance {
+        #[command(flatten)]
+        options: Options,
+        /// Drop the planned chunks and rows.
+        #[arg(long)]
+        apply: bool,
+        /// Report only. This is the default and the flag names it in a script.
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+    },
     /// Record dated corporate actions from a reviewed JSON file.
     ImportCorporateActions {
         #[command(flatten)]
@@ -84,6 +102,30 @@ pub(crate) enum Command {
     },
 }
 
+/// The controller's systemd unit. A heavy archive job started inside its
+/// cgroup competes for the controller's own memory and swap.
+const CONTROLLER_UNIT: &str = "nivra-paper.service";
+
+fn inside_unit(cgroup: &str, unit: &str) -> bool {
+    let child = format!("{unit}/");
+    cgroup.lines().any(|line| {
+        line.rsplit(':')
+            .next()
+            .is_some_and(|path| path.split('/').any(|level| level == unit || level.starts_with(&child)))
+    })
+}
+
+/// Refuse archive work that a controller cgroup would pay for. The archive
+/// commands are bounded so an operator can run them in their own scope.
+fn refuse_controller_cgroup() -> Result<()> {
+    let cgroup =
+        std::fs::read_to_string("/proc/self/cgroup").map_err(|_| "archive_cgroup_unreadable")?;
+    if inside_unit(&cgroup, CONTROLLER_UNIT) {
+        return Err("archive_inside_controller_cgroup".into());
+    }
+    Ok(())
+}
+
 fn read_config(path: &Path) -> Result<Config> {
     let config = crate::read_bounded(path, 32768).map_err(|_| "archive_config_unreadable")?;
     serde_json::from_slice(&config).map_err(|_| "archive_config_invalid".into())
@@ -119,13 +161,31 @@ fn run(command: Command) -> Result<()> {
                 serde_json::to_string(&market_archive::check(&mut db)?)?
             );
         }
-        Command::BackfillQuotes(options) => {
+        Command::BackfillQuotes {
+            options,
+            max_chunks,
+        } => {
+            refuse_controller_cgroup()?;
             nivra_sandbox::hardening::lower_worker_priority()
                 .map_err(|_| "archive_quote_backfill_priority_failed")?;
             let mut db = connect_from_config(&options.config)?;
             market_archive::init(&mut db)?;
-            let chunks = market_archive::backfill_quotes(&mut db, normalize::backfill_fields)?;
-            println!("archive_quote_backfill_complete chunks={chunks}");
+            let run = market_archive::backfill_quotes(
+                &mut db,
+                max_chunks,
+                normalize::backfill_fields,
+            )?;
+            println!("{}", serde_json::to_string(&run)?);
+        }
+        Command::Maintenance {
+            options,
+            apply,
+            dry_run: _,
+        } => {
+            refuse_controller_cgroup()?;
+            let config = read_config(&options.config)?;
+            let report = maintenance::run(&config, millis(), apply)?;
+            println!("{}", serde_json::to_string(&report)?);
         }
         Command::ImportCorporateActions { options, file } => {
             let config = read_config(&options.config)?;
@@ -273,5 +333,6 @@ pub(crate) fn test_settings(dir: &Path) -> Result<MarketArchiveSettings> {
     Ok(MarketArchiveSettings {
         url: format!("{scheme}://{user}@{host}/{database}"),
         password_file,
+        retention: Default::default(),
     })
 }

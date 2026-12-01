@@ -107,6 +107,7 @@ fn execution_preparation_defaults_and_validation() {
     let mut archive = MarketArchiveSettings {
         url: "postgresql://nivra@localhost/nivra_market".into(),
         password_file: "/private/archive-password".into(),
+        retention: Default::default(),
     };
     assert!(archive.validate().is_ok());
     let binding = book_binding(&c).unwrap();

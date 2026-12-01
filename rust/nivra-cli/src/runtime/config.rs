@@ -611,6 +611,11 @@ pub struct PaperCostTransition {
 pub struct MarketArchiveSettings {
     pub url: String,
     pub password_file: PathBuf,
+    /// Per-table history windows for `nivra archive maintenance`. Defaults are
+    /// the starting point in `RetentionWindows`, never an applied policy: only
+    /// `--apply` deletes, and nothing inside the two-session floor.
+    #[serde(default)]
+    pub retention: nivra_store::market_archive::RetentionWindows,
 }
 
 impl MarketArchiveSettings {
@@ -619,6 +624,7 @@ impl MarketArchiveSettings {
         if !self.password_file.is_absolute() || self.password_file.file_name().is_none() {
             return Err("archive_password_path_invalid".into());
         }
+        self.retention.validate()?;
         Ok(())
     }
 }

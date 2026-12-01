@@ -27,7 +27,10 @@ CREATE TABLE quote_obs (
     volume bigint NOT NULL CHECK (volume >= 0),
     lower_circuit bigint NOT NULL CHECK (lower_circuit >= 0),
     upper_circuit bigint NOT NULL CHECK (upper_circuit >= lower_circuit),
-    receipt_id bigint NOT NULL REFERENCES receipts(id),
+    -- The receipt reference is proved by the writer and by retention's
+    -- one-scan anti-join. A foreign key here would rescan every compressed
+    -- chunk for each receipt a bounded retention run releases.
+    receipt_id bigint NOT NULL,
     session_vwap double precision,
     total_buy_qty bigint,
     total_sell_qty bigint,
@@ -68,18 +71,8 @@ LANGUAGE sql STABLE AS $$
 $$;
 SELECT set_integer_now_func('quote_obs', 'market_archive_now_ms');
 SELECT set_integer_now_func('minute_bars', 'market_archive_now_ms');
-ALTER TABLE quote_obs SET (
-    timescaledb.compress,
-    timescaledb.compress_segmentby = 'instrument_id',
-    timescaledb.compress_orderby = 'receipt_ms DESC, receipt_id'
-);
-ALTER TABLE minute_bars SET (
-    timescaledb.compress,
-    timescaledb.compress_segmentby = 'instrument_id',
-    timescaledb.compress_orderby = 'bar_ms DESC'
-);
-SELECT add_compression_policy('quote_obs', 86400000::bigint);
-SELECT add_compression_policy('minute_bars', 86400000::bigint);
+-- Chunk width and compression are applied by `layout` on every init, so an
+-- upgraded archive reads the same measured layout as a fresh one.
 
 CREATE TABLE coverage (
     instrument_id integer NOT NULL REFERENCES instruments(id),

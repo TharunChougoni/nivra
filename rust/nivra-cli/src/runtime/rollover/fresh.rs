@@ -300,6 +300,7 @@ mod tests {
         c.market_archive = Some(crate::runtime::MarketArchiveSettings {
             url: "postgresql://nivra@127.0.0.1/nivra_market".into(),
             password_file: archive_pw,
+            retention: Default::default(),
         });
         let root = c.sessions_root.clone().unwrap();
         let closed = r#"{"cash":"4985.88","closed":true,"halted":false,"positions":{},"fills":[]}"#;

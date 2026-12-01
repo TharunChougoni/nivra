@@ -704,7 +704,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         Some("archive_quote_backfill_required".into())
     );
     let mut decoded = 0;
-    let interrupted = backfill_quotes(&mut writer, |raw| {
+    let interrupted = backfill_quotes(&mut writer, usize::MAX, |raw| {
         decoded += 1;
         if decoded > events.len() {
             return Err("fixture_backfill_interrupted".into());
@@ -716,11 +716,21 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         "archive_quote_backfill_receipt_invalid"
     );
     assert_eq!(
-        backfill_quotes(&mut writer, market_archive::normalize::backfill_fields)?,
+        backfill_quotes(
+            &mut writer,
+            usize::MAX,
+            market_archive::normalize::backfill_fields
+        )?
+        .completed_chunks,
         2
     );
     assert_eq!(
-        backfill_quotes(&mut writer, market_archive::normalize::backfill_fields)?,
+        backfill_quotes(
+            &mut writer,
+            usize::MAX,
+            market_archive::normalize::backfill_fields
+        )?
+        .completed_chunks,
         0
     );
     let compressed: i64 = writer

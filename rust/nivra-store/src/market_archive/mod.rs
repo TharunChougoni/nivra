@@ -3,6 +3,7 @@
 mod backtest;
 mod corporate;
 mod history;
+mod layout;
 pub use backtest::{
     Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ZERO_PRICE_BAR,
     bar_snapshot, bar_snapshot_with_prefix, ist_midnight, read_bar_batches,
@@ -14,6 +15,7 @@ pub use corporate::{
 pub mod options;
 mod quote_replay;
 mod reader;
+mod retention;
 mod universes;
 mod writer;
 
@@ -25,9 +27,14 @@ pub use history::{
     last_daily_bar_day, latest_daily_bars, lock_history_download, minute_source_sha256,
 };
 pub use postgres::Client as ArchiveClient;
+pub use layout::LayoutStatus;
 pub use quote_replay::{
-    QuoteReplayCoverage, QuoteReplayRows, ReplayQuote, ReplayQuoteFields, backfill_quotes,
-    quote_replay_coverage,
+    QuoteBackfill, QuoteReplayCoverage, QuoteReplayRows, ReplayQuote, ReplayQuoteFields,
+    backfill_quotes, quote_replay_coverage,
+};
+pub use retention::{
+    MaintenanceReport, Request as MaintenanceRequest, RetentionWindows, TableRetention, ist_date,
+    maintenance,
 };
 pub use reader::{
     MAX_QUOTE_BODY_BYTES, QuoteBodies, quote_receipt_bodies, quote_receipt_ids, quote_reference,
@@ -48,7 +55,7 @@ use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 /// Advisory lock keys. Each guards one thing, so a long holder of one never
 /// blocks another: schema init, a history download pass, quote id ordering.
@@ -124,7 +131,7 @@ pub fn init(db: &mut Client) -> Result<()> {
     let version = tx.query_opt("SELECT version FROM schema_version WHERE singleton", &[])?;
     match version.as_ref().map(|row| row.get::<_, i32>(0)) {
         Some(SCHEMA_VERSION) => {}
-        Some(version @ 1..=4) => {
+        Some(version @ 1..=5) => {
             tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&QUOTE_ORDER_LOCK])?;
             if version <= 3 {
                 if version == 1 {
@@ -176,8 +183,25 @@ pub fn init(db: &mut Client) -> Result<()> {
             )?;
         }
     }
+    // The measured layout and the retention guard are applied on every run, so
+    // an archive restored from a dump or upgraded from an older schema reads
+    // the same chunk width, compression and delete rule as a fresh one.
+    layout::apply(&mut tx)?;
+    tx.batch_execute(include_str!("retention.sql"))?;
     tx.commit()?;
     Ok(())
+}
+
+/// Refuse a maintenance path when the archive is not on the current schema.
+pub(crate) fn require_current_version(db: &mut Client) -> Result<()> {
+    match db.query_opt("SELECT version FROM schema_version WHERE singleton", &[]) {
+        Ok(Some(row)) if row.get::<_, i32>(0) == SCHEMA_VERSION => Ok(()),
+        Ok(_) => Err("archive_schema_version_unsupported".into()),
+        Err(error) if error.code() == Some(&SqlState::UNDEFINED_TABLE) => {
+            Err("archive_schema_missing".into())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]

@@ -1386,6 +1386,7 @@ fn archive_series_enforces_bounds_and_reports_unavailable_state() {
     let unreachable = MarketArchiveSettings {
         url: "postgresql://test@127.0.0.1:1/archive".into(),
         password_file: PathBuf::from("/nonexistent-archive-password"),
+        retention: Default::default(),
     };
     let reply = send(
         "/api/v1/series?kind=archive-minute-bar&instrument=NSE_EQ%7CINE00U801010&from=1000&to=86400000",

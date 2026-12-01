@@ -21,6 +21,7 @@ fn setup_controller_config(dir: &Path) -> (Config, planner::PlannerConfig) {
     c.market_archive = Some(MarketArchiveSettings {
         url: "postgresql://nivra@127.0.0.1:1/nivra_market".into(),
         password_file: archive_pw,
+        retention: Default::default(),
     });
     let dash_token = dir.join("dash.token");
     fs::write(&dash_token, "0123456789abcdef0123456789abcdef\n").unwrap();

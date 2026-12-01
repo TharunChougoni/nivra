@@ -635,6 +635,7 @@ fn action_bench() -> Res<()> {
     let archive = MarketArchiveSettings {
         url: var("NIVRA_ACTION_BENCH_URL")?,
         password_file: var("NIVRA_ACTION_BENCH_PASSWORD_FILE")?.into(),
+        retention: Default::default(),
     };
     let out = PathBuf::from(var("NIVRA_ACTION_BENCH_OUT")?);
     std::fs::create_dir_all(&out)?;

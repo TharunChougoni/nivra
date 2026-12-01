@@ -18,7 +18,8 @@ CREATE TABLE feed_obs (
     total_sell_qty bigint,
     -- The deeper bid levels the frame carried, in the order it sent them.
     deeper_bids jsonb NOT NULL CHECK (jsonb_typeof(deeper_bids) = 'array'),
-    receipt_id bigint NOT NULL REFERENCES receipts(id),
+    -- See the quote table: retention proves the receipt reference itself.
+    receipt_id bigint NOT NULL,
     PRIMARY KEY (instrument_id, receipt_ms, receipt_id),
     CHECK (source_ms <= receipt_ms),
     CHECK ((bid IS NULL) = (bid_qty IS NULL)),
@@ -28,12 +29,7 @@ CREATE TABLE feed_obs (
 
 SELECT create_hypertable('feed_obs', by_range('receipt_ms', 86400000::bigint));
 SELECT set_integer_now_func('feed_obs', 'market_archive_now_ms');
-ALTER TABLE feed_obs SET (
-    timescaledb.compress,
-    timescaledb.compress_segmentby = 'instrument_id',
-    timescaledb.compress_orderby = 'receipt_ms DESC, receipt_id'
-);
-SELECT add_compression_policy('feed_obs', 86400000::bigint);
+-- Layout lives in `layout.rs` and is applied on every init.
 
 CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON feed_obs
     FOR EACH ROW EXECUTE FUNCTION market_archive_reject_mutation();

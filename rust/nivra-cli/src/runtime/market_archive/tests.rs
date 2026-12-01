@@ -3,12 +3,12 @@ use super::*;
 
 #[test]
 #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
-fn init_upgrades_a_version_four_archive_and_repeats() -> Result<()> {
+fn init_upgrades_every_older_archive_and_repeats() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let settings = test_settings(dir.path())?;
     let mut db = connect(&settings)?;
     market_archive::init(&mut db)?;
-    for version in [1, 2, 3, 4] {
+    for version in [1, 2, 3, 4, 5] {
         restore_legacy_schema(&mut db, version)?;
         // A version-mismatched archive refuses to start until `archive init` runs.
         assert_eq!(
@@ -17,7 +17,7 @@ fn init_upgrades_a_version_four_archive_and_repeats() -> Result<()> {
         );
         market_archive::init(&mut db)?;
         let upgraded = market_archive::check(&mut db)?;
-        assert_eq!(upgraded.schema_version, 5, "from version {version}");
+        assert_eq!(upgraded.schema_version, 6, "from version {version}");
         assert_eq!(upgraded.feed_obs, 0, "from version {version}");
         // Repeating the command is a no-op, not a second migration attempt.
         market_archive::init(&mut db)?;

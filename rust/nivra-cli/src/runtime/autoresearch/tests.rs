@@ -59,6 +59,7 @@ fn loop_config(
     c.market_archive = Some(crate::runtime::MarketArchiveSettings {
         url: "postgresql://nivra@127.0.0.1/nivra_market".into(),
         password_file: dir.join("archive-password"),
+        retention: Default::default(),
     });
     // The loop must never reach the developer's own alert receiver from a test,
     // so the webhook names a file that does not exist: the alert path fails

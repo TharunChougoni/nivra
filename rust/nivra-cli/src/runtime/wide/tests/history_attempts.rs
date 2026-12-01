@@ -112,6 +112,7 @@ fn failed_history_attempt_retries_with_delay_and_session_bound() {
     cfg.market_archive = Some(super::super::super::config::MarketArchiveSettings {
         url: "postgresql://test@localhost/archive".into(),
         password_file: fixture.path().join("archive-password"),
+        retention: Default::default(),
     });
     let request = preparation_request(&cfg, &[instrument(1)], at, window).unwrap();
     assert_eq!(request.target_session, cfg.session);

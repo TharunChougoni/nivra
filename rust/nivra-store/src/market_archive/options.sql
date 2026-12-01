@@ -1,5 +1,8 @@
+-- Schema 6 makes this a hypertable on `at_ms`, so `id` carries no unique
+-- constraint: TimescaleDB requires every unique index to include the time
+-- column, and the identity sequence stays unique on its own.
 CREATE TABLE option_evidence (
-    id bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+    id bigint GENERATED ALWAYS AS IDENTITY,
     session date NOT NULL,
     at_ms bigint NOT NULL CHECK (at_ms > 0),
     kind text NOT NULL CHECK (kind IN ('master','poll','held','gate','gap','capture_gap')),
