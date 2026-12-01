@@ -367,6 +367,10 @@ the role lacks permission to create it. Run
 `nivra archive check --config PAPER_JSON` to print the schema version and
 counts of instruments, receipts, observations, bars, and coverage.
 
+Archive schema 5 adds recorded corporate actions (`nivra archive
+import-corporate-actions`). Run `archive init` after updating Nivra to create
+or upgrade the schema; the command is idempotent. A replay or dashboard bar
+read restates a window that spans a recorded ex-date and reports the basis.
 Archive schema 2 adds Nifty option evidence. Run `archive init` when
 upgrading an existing archive. Capturing this evidence uses the existing
 `nifty_options.enabled` and `market_archive` settings. Gate coverage also

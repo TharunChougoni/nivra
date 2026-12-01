@@ -114,14 +114,8 @@ pub fn import_corporate_actions(
             .get(0);
         let (before, after) = match row.ratio {
             Some(ratio) => (
-                Some(
-                    i32::try_from(ratio.before)
-                        .map_err(|_| "corporate_action_ratio_invalid")?,
-                ),
-                Some(
-                    i32::try_from(ratio.after)
-                        .map_err(|_| "corporate_action_ratio_invalid")?,
-                ),
+                Some(i32::try_from(ratio.before).map_err(|_| "corporate_action_ratio_invalid")?),
+                Some(i32::try_from(ratio.after).map_err(|_| "corporate_action_ratio_invalid")?),
             ),
             None => (None, None),
         };
@@ -184,6 +178,24 @@ pub struct RecordedCorporateAction {
     pub payload_sha256: String,
 }
 
+impl From<&CorporateActionRow> for RecordedCorporateAction {
+    fn from(row: &CorporateActionRow) -> Self {
+        Self {
+            instrument_key: row.instrument_key.clone(),
+            ex_date: row.ex_date,
+            kind: row.kind,
+            ratio: row.ratio,
+            amount_paise: row.amount_paise,
+            source: row.source.clone(),
+            payload_sha256: row
+                .payload_sha256
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        }
+    }
+}
+
 impl RecordedCorporateAction {
     pub fn action(&self) -> Result<RecordedAction> {
         let row = CorporateActionRow {
@@ -196,7 +208,7 @@ impl RecordedCorporateAction {
             payload_sha256: [0; 32],
             recorded_ms: 0,
         };
-        Ok(row.action()?)
+        row.action()
     }
 }
 
@@ -210,45 +222,41 @@ pub fn corporate_actions<C: GenericClient>(
     if keys.is_empty() || from > to {
         return Ok(Vec::new());
     }
-    Ok(db
-        .query(
-            "SELECT i.key, a.ex_date, a.kind, a.ratio_before, a.ratio_after, a.amount_paise,
+    db.query(
+        "SELECT i.key, a.ex_date, a.kind, a.ratio_before, a.ratio_after, a.amount_paise,
                     a.source, a.payload_sha256
              FROM corporate_actions a JOIN instruments i ON i.id = a.instrument_id
              WHERE i.key = ANY($1) AND a.ex_date BETWEEN $2 AND $3
              ORDER BY i.key, a.ex_date, a.kind",
-            &[&keys, &from, &to],
-        )?
-        .into_iter()
-        .map(|row| -> Result<_> {
-            let ratio = match (
-                row.get::<_, Option<i32>>(3),
-                row.get::<_, Option<i32>>(4),
-            ) {
-                (Some(before), Some(after)) => Some(
-                    ShareRatio::new(
-                        u32::try_from(before).map_err(|_| "corporate_action_ratio_invalid")?,
-                        u32::try_from(after).map_err(|_| "corporate_action_ratio_invalid")?,
-                    )
-                    .map_err(|_| "corporate_action_ratio_invalid")?,
-                ),
-                _ => None,
-            };
-            Ok(RecordedCorporateAction {
-                instrument_key: row.get(0),
-                ex_date: row.get(1),
-                kind: kind_from_code(row.get(2))?,
-                ratio,
-                amount_paise: row.get(5),
-                source: row.get(6),
-                payload_sha256: row
-                    .get::<_, &[u8]>(7)
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect(),
-            })
+        &[&keys, &from, &to],
+    )?
+    .into_iter()
+    .map(|row| -> Result<_> {
+        let ratio = match (row.get::<_, Option<i32>>(3), row.get::<_, Option<i32>>(4)) {
+            (Some(before), Some(after)) => Some(
+                ShareRatio::new(
+                    u32::try_from(before).map_err(|_| "corporate_action_ratio_invalid")?,
+                    u32::try_from(after).map_err(|_| "corporate_action_ratio_invalid")?,
+                )
+                .map_err(|_| "corporate_action_ratio_invalid")?,
+            ),
+            _ => None,
+        };
+        Ok(RecordedCorporateAction {
+            instrument_key: row.get(0),
+            ex_date: row.get(1),
+            kind: kind_from_code(row.get(2))?,
+            ratio,
+            amount_paise: row.get(5),
+            source: row.get(6),
+            payload_sha256: row
+                .get::<_, &[u8]>(7)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
         })
-        .collect::<Result<Vec<_>>>()?)
+    })
+    .collect::<Result<Vec<_>>>()
 }
 
 /// The price basis a read reports: what it applied, and the identity of the
@@ -293,10 +301,7 @@ mod tests {
             Rule::Shares(ShareRatio::new(1, 2).unwrap())
         );
         let dividend = row(ActionKind::Dividend, None, Some(2_500));
-        assert_eq!(
-            dividend.action().unwrap().rule,
-            Rule::Cash { paise: 2_500 }
-        );
+        assert_eq!(dividend.action().unwrap().rule, Rule::Cash { paise: 2_500 });
         // A split with a cash amount, a dividend with a ratio and a split with
         // no ratio are all refused rather than completed by guesswork.
         for invalid in [

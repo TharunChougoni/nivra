@@ -645,6 +645,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         to_ms: end,
         daily: None,
         receipt_id: None,
+        price_basis: Default::default(),
     };
     assert_eq!(
         archive_window_tape(&c, &check_window, c.allocation()?)
@@ -852,6 +853,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
                 to_minute: 630,
             }),
             receipt_id: None,
+            price_basis: Default::default(),
         };
         let started = Instant::now();
         let budget = Duration::from_millis(max_wall_ms);
@@ -883,6 +885,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
             to_ms: candidate_at_on(days[4], 10, 0),
             daily: None,
             receipt_id: None,
+            price_basis: Default::default(),
         };
         assert_eq!(
             archive_window_tape(&c, &changed_window, c.allocation()?)

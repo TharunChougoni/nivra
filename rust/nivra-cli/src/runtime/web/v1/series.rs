@@ -1,6 +1,6 @@
 use super::*;
 use nivra_store::market_archive::{
-    ArchiveClient, archive_daily_bars, archive_minute_bars, is_connection_error,
+    ArchiveClient, archive_daily_bars_adjusted, archive_minute_bars_adjusted, is_connection_error,
 };
 
 pub(crate) const ARCHIVE_MINUTE_MAX_RANGE_MS: i64 = 14 * 86_400_000;
@@ -125,12 +125,16 @@ fn archive_series(
         let (Some(start), Some(end)) = (millis_to_ist_date(from), millis_to_ist_date(to)) else {
             return error("400 Bad Request", "series_range_invalid");
         };
-        let Ok((bars, truncated)) =
-            archive.with_client(|db| archive_daily_bars(db, instrument, start, end, limit))
+        let Ok(read) = archive
+            .with_client(|db| archive_daily_bars_adjusted(db, instrument, start, end, limit))
         else {
             body["points"] = serde_json::json!([]);
             return json_reply(head, unavailable(body, "archive_unavailable"));
         };
+        let (bars, truncated) = (read.bars, read.truncated);
+        body["price_basis"] = serde_json::json!(read.basis.price_basis.as_str());
+        body["corporate_actions"] = serde_json::json!(read.basis.corporate_actions);
+        body["source_sha256"] = serde_json::json!(read.basis.source_sha256);
         let mut rows = Vec::with_capacity(bars.len());
         for bar in bars {
             let (Some(at), Ok(open), Ok(high), Ok(low), Ok(close)) = (
@@ -183,12 +187,16 @@ fn archive_series(
         return json_reply(head, body);
     }
 
-    let Ok((bars, truncated)) =
-        archive.with_client(|db| archive_minute_bars(db, instrument, from, to, limit))
+    let Ok(read) =
+        archive.with_client(|db| archive_minute_bars_adjusted(db, instrument, from, to, limit))
     else {
         body["points"] = serde_json::json!([]);
         return json_reply(head, unavailable(body, "archive_unavailable"));
     };
+    let (bars, truncated) = (read.bars, read.truncated);
+    body["price_basis"] = serde_json::json!(read.basis.price_basis.as_str());
+    body["corporate_actions"] = serde_json::json!(read.basis.corporate_actions);
+    body["source_sha256"] = serde_json::json!(read.basis.source_sha256);
     let mut rows = Vec::with_capacity(bars.len());
     for bar in bars {
         let (Ok(open), Ok(high), Ok(low), Ok(close)) = (

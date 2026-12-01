@@ -5,9 +5,10 @@ use nivra_core::{
     execution::{Instrument, Portfolio},
     finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
 };
-use nivra_store::market_archive::{DailyBar, daily_bars};
+use nivra_store::market_archive::{AdjustedDailyBars, daily_bars_adjusted};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path, process::ExitCode};
 
@@ -110,7 +111,7 @@ fn stats(db: &Connection, month: Option<&str>) -> Result<Value> {
     Ok(out)
 }
 fn report(
-    batches: impl Iterator<Item = Result<Vec<DailyBar>>>,
+    batches: impl Iterator<Item = Result<AdjustedDailyBars>>,
     instruments: &[Instrument],
     start: Option<NaiveDate>,
     end: Option<NaiveDate>,
@@ -129,8 +130,20 @@ fn report(
         .collect();
     let mut bars = 0;
     let mut skipped = 0;
+    // A replay of a window that spans an ex-date uses the restated prices, so
+    // the report names the basis and pins the unadjusted source rows it read.
+    let mut applied = nivra_core::corporate::AppliedActions::default();
+    let mut price_basis = nivra_core::corporate::PriceBasis::RecordedActionAdjusted;
+    let mut source = Sha256::new();
     for batch in batches {
-        for bar in batch? {
+        let read = batch?;
+        price_basis = read.basis.price_basis;
+        super::market_archive::corporate::merge_applied(
+            &mut applied,
+            &read.basis.corporate_actions,
+        );
+        source.update(read.basis.source_sha256.as_bytes());
+        for bar in read.bars {
             let tick = *ticks
                 .get(bar.key.as_str())
                 .ok_or("exit_instrument_binding")?;
@@ -178,8 +191,12 @@ fn report(
         months.insert(month.clone(), stats(&db, Some(&month))?);
     }
     Ok(
-        json!({"schema":2,"label":"exploratory daily exit sensitivity; no profitability claim", "start":start,"end":end,"daily_bars":bars,"skipped_unaffordable":skipped,
+        json!({"schema":3,"label":"exploratory daily exit sensitivity; no profitability claim", "start":start,"end":end,"daily_bars":bars,"skipped_unaffordable":skipped,
         "paper_costs":costs,
+        "price_basis":price_basis.as_str(),
+        "corporate_actions":applied,
+        "source_sha256":source.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+        "source_sha256_basis":"sha256 over the ordered per-chunk source hashes",
         "method":format!("Independent long entry at each instrument-day open; thresholds relative to raw open. Whole shares within INR {} including entry fees; no compounding or portfolio competition. Configured paper costs and adverse tick rounding apply. Returns divide net P&L by INR {}, including idle allocation. Both-touched days are conservative stop-first and optimistic TP-first. Rule categories are exclusive; rates divide by simulated trades. Close means daily close proxy for 15:15 flatten.", settings.allocation_inr, settings.allocation_inr),
         "limitations":["Daily resolution cannot establish intraday ordering or 15:15 prices; threshold execution and close flatten are hypothetical proxies.","No liquidity, bid/ask spread, depth, circuit or executable-fill evidence.","Contemporary frozen universe, not historical membership; survivorship bias.","Entry-at-open proxy is not the strategy momentum signal or eligible candidate selection.","Historical calendars, completeness, corporate actions and provider adjustments remain unverified.","No portfolio risk, allocation competition, model selection or profitability certification."],
         "overall":stats(&db,None)?,"by_month":months}),
@@ -209,7 +226,7 @@ pub fn entry(
                 .iter()
                 .map(|instrument| instrument.key.as_str())
                 .collect();
-            daily_bars(&mut archive, &keys, start, end)
+            daily_bars_adjusted(&mut archive, &keys, start, end)
         });
         let value = report(batches, &instruments, start, end, settings, costs)?;
         let bytes = serde_json::to_vec_pretty(&value)?;
@@ -249,7 +266,7 @@ mod tests {
             series: "EQ".into(),
             tick: Price::parse("0.05").unwrap(),
         }];
-        let rows = [
+        let rows: Vec<_> = [
             (10300, 9700, 10100),
             (10100, 9700, 10000),
             (10300, 9900, 10000),
@@ -257,18 +274,28 @@ mod tests {
         ]
         .into_iter()
         .enumerate()
-        .map(|(index, (high, low, close))| DailyBar {
-            key: key.into(),
-            day: NaiveDate::from_ymd_opt(2026, 1, index as u32 + 1).unwrap(),
-            open_paise: 10000,
-            high_paise: high,
-            low_paise: low,
-            close_paise: close,
-            volume: 1000,
-        })
+        .map(
+            |(index, (high, low, close))| nivra_store::market_archive::DailyBar {
+                key: key.into(),
+                day: NaiveDate::from_ymd_opt(2026, 1, index as u32 + 1).unwrap(),
+                open_paise: 10000,
+                high_paise: high,
+                low_paise: low,
+                close_paise: close,
+                volume: 1000,
+            },
+        )
         .collect();
         let r = report(
-            std::iter::once(Ok(rows)),
+            std::iter::once(Ok(AdjustedDailyBars {
+                bars: rows,
+                truncated: false,
+                basis: nivra_store::market_archive::AppliedBasis {
+                    price_basis: nivra_core::corporate::PriceBasis::RecordedActionAdjusted,
+                    corporate_actions: Default::default(),
+                    source_sha256: "0".repeat(64),
+                },
+            })),
             &instruments,
             None,
             None,
@@ -276,7 +303,8 @@ mod tests {
             &crate::runtime::tests::test_costs(),
         )
         .unwrap();
-        assert_eq!(r["schema"], 2);
+        assert_eq!(r["schema"], 3);
+        assert_eq!(r["price_basis"], "recorded_action_adjusted");
         assert_eq!(r["overall"]["trades"], 4);
         for rule in ["stop", "tp", "close", "ambiguous"] {
             assert_eq!(r["overall"][rule]["rate"], 0.25);

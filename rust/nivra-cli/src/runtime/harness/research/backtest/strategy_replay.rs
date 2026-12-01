@@ -121,6 +121,7 @@ pub(crate) fn strategy_backtest(
         to_ms: args.selection_to_ms,
         daily: args.archive_daily_window,
         receipt_id: args.as_of_receipt_id,
+        price_basis: Default::default(),
     });
     let Some(costs) = c.paper_costs.clone() else {
         return Ok(not_dispatched("paper_costs_required"));

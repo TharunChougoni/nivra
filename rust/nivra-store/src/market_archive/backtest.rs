@@ -386,7 +386,6 @@ pub fn read_bar_batches(
     if let Some(at) = timestamp {
         dispatch(at, &mut bars)?;
     }
-    drop(dispatch);
     let basis = AppliedBasis {
         price_basis: window.price_basis,
         corporate_actions: AppliedActions::of(

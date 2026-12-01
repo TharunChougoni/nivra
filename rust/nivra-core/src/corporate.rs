@@ -135,15 +135,11 @@ impl AppliedActions {
         ex_dates.sort_unstable();
         ex_dates.dedup();
         // A fixed kind order keeps the report stable across reads.
-        let kinds = [
-            ActionKind::Split,
-            ActionKind::Bonus,
-            ActionKind::Dividend,
-        ]
-        .into_iter()
-        .filter(|kind| actions.iter().any(|action| action.kind == *kind))
-        .map(|kind| kind.as_str().to_owned())
-        .collect();
+        let kinds = [ActionKind::Split, ActionKind::Bonus, ActionKind::Dividend]
+            .into_iter()
+            .filter(|kind| actions.iter().any(|action| action.kind == *kind))
+            .map(|kind| kind.as_str().to_owned())
+            .collect();
         Self {
             count: actions.len(),
             ex_dates,
@@ -154,6 +150,19 @@ impl AppliedActions {
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }
+}
+
+/// The actions a read applies, or the refusal a source-price read needs. A
+/// replay that would compare a pre-ex-date entry with a post-ex-date quote
+/// must stop with `corporate_action_missing`, never report the break.
+pub fn applied_for(
+    basis: PriceBasis,
+    recorded: &[RecordedAction],
+) -> Result<&[RecordedAction], &'static str> {
+    if basis == PriceBasis::Source && !recorded.is_empty() {
+        return Err("corporate_action_missing");
+    }
+    Ok(recorded)
 }
 
 /// Restate one price printed on `day` onto the scale after every recorded
@@ -233,18 +242,17 @@ mod tests {
             ActionKind::Split,
             Rule::Shares(ShareRatio::new(1, 2).unwrap()),
         );
-        let dividend = action(
-            "2026-03-10",
-            ActionKind::Dividend,
-            Rule::Cash { paise: 25 },
-        );
+        let dividend = action("2026-03-10", ActionKind::Dividend, Rule::Cash { paise: 25 });
         let actions = [split.clone(), dividend.clone()];
         // Before both ex-dates: 100.00 halved, then 0.25 off each share.
         assert_eq!(adjust_paise(10_000, day("2026-02-09"), &actions), Ok(4_975));
         // Between them: the split already happened.
         assert_eq!(adjust_paise(10_000, day("2026-02-10"), &actions), Ok(9_975));
         // On or after the last ex-date nothing is restated.
-        assert_eq!(adjust_paise(10_000, day("2026-03-10"), &actions), Ok(10_000));
+        assert_eq!(
+            adjust_paise(10_000, day("2026-03-10"), &actions),
+            Ok(10_000)
+        );
         assert_eq!(adjust_paise(10_000, day("2026-03-11"), &[]), Ok(10_000));
         // A 1:1 bonus (one new share for each held) states 1 share becomes
         // 2, exactly as a 1:2 split does.
@@ -263,6 +271,15 @@ mod tests {
             }
         );
         assert!(AppliedActions::default().is_empty());
+        assert_eq!(
+            applied_for(PriceBasis::RecordedActionAdjusted, &actions),
+            Ok(actions.as_slice())
+        );
+        assert_eq!(
+            applied_for(PriceBasis::Source, &actions),
+            Err("corporate_action_missing")
+        );
+        assert_eq!(applied_for(PriceBasis::Source, &[]), Ok([].as_slice()));
     }
 
     #[test]

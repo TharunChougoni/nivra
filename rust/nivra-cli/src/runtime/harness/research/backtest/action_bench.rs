@@ -336,6 +336,7 @@ pub(super) fn run_plan(
             to_ms: ist_ms(plan_tape.to_session, true),
             daily: None,
             receipt_id: None,
+            price_basis: Default::default(),
         };
         let started = std::time::Instant::now();
         let (tape, coverage) =

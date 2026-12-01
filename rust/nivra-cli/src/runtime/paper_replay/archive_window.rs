@@ -1,12 +1,13 @@
 use super::*;
 use nivra_core::{
+    corporate::{AppliedActions, PriceBasis, RecordedAction, adjust_paise, applied_for},
     execution::{BidLevel, Quote},
     finance::{Amount, CashOrderGrid, Price},
     historical::{Event, EventKind, Observation},
     time::ExchangeDate,
 };
 use nivra_store::market_archive::{
-    QuoteReplayRows, ReplayQuote, quote_replay_coverage, quote_watermark,
+    QuoteReplayRows, ReplayQuote, corporate_actions, quote_replay_coverage, quote_watermark,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,9 @@ pub(crate) struct ArchiveWindow {
     pub to_ms: i64,
     pub daily: Option<DailyWindow>,
     pub receipt_id: Option<i64>,
+    /// The price scale the tape carries. The default restates the window using
+    /// the recorded corporate actions inside it.
+    pub price_basis: PriceBasis,
 }
 
 #[derive(Serialize)]
@@ -149,6 +153,8 @@ pub(crate) struct ArchiveTape {
     settings: crate::runtime::MarketArchiveSettings,
     sessions: Vec<SessionQuotes>,
     watermark: i64,
+    /// The recorded actions every receipt before its ex-date is restated by.
+    actions: BTreeMap<String, Vec<RecordedAction>>,
 }
 
 pub(crate) fn archive_window_tape(
@@ -240,9 +246,29 @@ fn archive_window_tape_with(
     }
     let first = report.sessions[0];
     let last = *report.sessions.last().expect("nonempty sessions");
+    // The window's recorded actions restate every receipt printed before the
+    // ex-date, so a split reads as continuity rather than a 50% drop.
+    let keys = universe.keys().map(String::as_str).collect::<Vec<_>>();
+    let recorded = corporate_actions(&mut db, &keys, first, last)
+        .map_err(|_| "archive_quote_read_failed".to_string())?;
+    let recorded = recorded
+        .iter()
+        .map(|row| {
+            row.action()
+                .map_err(|_| "corporate_action_rule_mismatch".to_string())
+        })
+        .collect::<std::result::Result<Vec<_>, String>>()?;
+    let applied = applied_for(window.price_basis, &recorded).map_err(str::to_string)?;
+    let summary = AppliedActions::of(applied);
+    let mut actions = BTreeMap::<String, Vec<RecordedAction>>::new();
+    for action in applied {
+        actions
+            .entry(action.key.clone())
+            .or_default()
+            .push(action.clone());
+    }
     // Prepared average volumes feed `rel_volume_tod` as the live history
     // preparation does (#52).
-    let keys = universe.keys().map(String::as_str).collect::<Vec<_>>();
     let avg_daily_volumes = prepared_daily_volumes(&mut db, &keys, first)?;
     // Paper manifests use previous_session as the lower bound for event dates.
     let previous_session = if first < last {
@@ -263,6 +289,12 @@ fn archive_window_tape_with(
         "provenance":{
             "source":"market_archive_read_only",
             "archive_window":report,
+            "corporate_actions":{
+                "price_basis":window.price_basis.as_str(),
+                "count":summary.count,
+                "ex_dates":summary.ex_dates,
+                "kinds":summary.kinds
+            },
             "research_capital_assumption":true,
             "research_costs_assumption":true,
             "account_funds_claim":false,
@@ -278,6 +310,7 @@ fn archive_window_tape_with(
             settings: settings.clone(),
             sessions,
             watermark,
+            actions,
         }),
         report,
     ))
@@ -345,10 +378,16 @@ impl ArchiveEvents<'_> {
                 observations: Vec::new(),
             };
             loop {
+                let actions = self
+                    .tape
+                    .actions
+                    .get(&row.key)
+                    .map_or([].as_slice(), Vec::as_slice);
                 let instrument = session.instruments.get(&row.key).cloned();
                 let circuits = self.circuits(&row);
                 if let Some(i) = instrument
-                    && let Some(observation) = replay_observation(row, &i, &sha256, circuits)
+                    && let Some(observation) =
+                        replay_observation(row, &i, &sha256, circuits, actions)?
                 {
                     event.observations.push(observation);
                 }
@@ -427,29 +466,65 @@ fn replay_observation(
     i: &Instrument,
     sha256: &str,
     circuits: (i64, i64),
-) -> Option<Observation> {
-    let bid = Price::try_from(Amount::from_paise(row.bid)).ok()?;
-    let ask = Price::try_from(Amount::from_paise(row.ask)).ok()?;
-    let grid = CashOrderGrid::new(1, i.tick).ok()?;
+    actions: &[RecordedAction],
+) -> std::result::Result<Option<Observation>, &'static str> {
+    let day = nivra_core::autoresearch::ist_day(row.receipt_ms);
+    let price = |paise: i64| -> std::result::Result<Amount, &'static str> {
+        Ok(Amount::from_paise(adjust_paise(paise, day, actions)?))
+    };
+    let Ok(bid) = price(row.bid)
+        .and_then(|amount| Price::try_from(amount).map_err(|_| "corporate_action_price_invalid"))
+    else {
+        return Ok(None);
+    };
+    let Ok(ask) = price(row.ask)
+        .and_then(|amount| Price::try_from(amount).map_err(|_| "corporate_action_price_invalid"))
+    else {
+        return Ok(None);
+    };
+    let grid = CashOrderGrid::new(1, i.tick).map_err(|_| "corporate_action_price_invalid")?;
     if bid > ask || grid.validate(1, bid).is_err() || grid.validate(1, ask).is_err() {
-        return None;
+        return Ok(None);
     }
     let deeper_bids = replay_deeper_bids(&row, i, bid);
-    Some(Observation {
+    let (Some(bid_qty), Some(ask_qty), Ok(volume)) = (
+        u64::try_from(row.bid_qty).ok(),
+        u64::try_from(row.ask_qty).ok(),
+        u64::try_from(row.volume),
+    ) else {
+        return Ok(None);
+    };
+    let session_vwap = row
+        .fields
+        .session_vwap
+        .map(|vwap| {
+            let paise = (vwap * 100.0).round();
+            if !(1.0..i64::MAX as f64).contains(&paise) {
+                return Err("corporate_action_price_invalid");
+            }
+            Ok(adjust_paise(paise as i64, day, actions)? as f64 / 100.0)
+        })
+        .transpose()?;
+    // A pushed frame carries no circuit bands; it reuses the last REST read's,
+    // which a split must restate the same way as a price.
+    let band = |raw: i64, fallback: i64| -> std::result::Result<Amount, &'static str> {
+        price(if raw > 0 { raw } else { fallback })
+    };
+    Ok(Some(Observation {
         key: row.key,
         quote: Quote {
             bid,
             ask,
-            bid_units: u64::try_from(row.bid_qty).ok()?,
+            bid_units: bid_qty,
             deeper_bids,
-            ask_units: u64::try_from(row.ask_qty).ok()?,
+            ask_units: ask_qty,
             source: row.source_ms,
             receipt: row.receipt_ms,
         },
-        lower_circuit_limit: Amount::from_paise(circuits.0),
-        upper_circuit_limit: Amount::from_paise(circuits.1),
-        volume: u64::try_from(row.volume).ok()?,
-        session_vwap: row.fields.session_vwap,
+        lower_circuit_limit: band(row.lower_circuit, circuits.0)?,
+        upper_circuit_limit: band(row.upper_circuit, circuits.1)?,
+        volume,
+        session_vwap,
         total_buy_quantity: row.fields.total_buy_qty.and_then(|qty| qty.try_into().ok()),
         total_sell_quantity: row
             .fields
@@ -466,5 +541,5 @@ fn replay_observation(
             }
             .into(),
         ),
-    })
+    }))
 }

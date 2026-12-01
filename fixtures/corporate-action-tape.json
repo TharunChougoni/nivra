@@ -1,0 +1,25 @@
+{
+  "instrument_key": "NSE_EQ|CORP-ACTION",
+  "symbol": "CORPACTION",
+  "tick": "0.05",
+  "days": [
+    {
+      "day": "2026-02-09",
+      "at": "2026-02-09T09:20:00+05:30",
+      "bid_paise": 10000,
+      "ask_paise": 10010
+    },
+    {
+      "day": "2026-02-10",
+      "at": "2026-02-10T09:20:00+05:30",
+      "bid_paise": 5000,
+      "ask_paise": 5010
+    },
+    {
+      "day": "2026-02-11",
+      "at": "2026-02-11T09:20:00+05:30",
+      "bid_paise": 5050,
+      "ask_paise": 5060
+    }
+  ]
+}

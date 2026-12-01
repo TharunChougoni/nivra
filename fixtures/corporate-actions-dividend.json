@@ -1,0 +1,9 @@
+[
+  {
+    "instrument_key": "NSE_EQ|CORP-ACTION",
+    "ex_date": "2026-02-10",
+    "kind": "dividend",
+    "amount_paise": 15,
+    "source": "NSE corporate actions 2026-02-05"
+  }
+]

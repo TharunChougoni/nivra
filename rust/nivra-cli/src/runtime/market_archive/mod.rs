@@ -10,6 +10,7 @@ mod book;
 #[cfg(test)]
 pub(super) use book::import as import_book;
 pub(super) mod capture;
+pub(super) mod corporate;
 mod history;
 #[cfg(test)]
 pub(super) use history::{ImportSummary, import};
@@ -35,6 +36,12 @@ pub(crate) enum Command {
     Check(Options),
     /// Fill the replay fields of archived quotes after a schema upgrade.
     BackfillQuotes(Options),
+    /// Record dated corporate actions from a reviewed JSON file.
+    ImportCorporateActions {
+        #[command(flatten)]
+        options: Options,
+        file: PathBuf,
+    },
     /// Print dated Nifty option tape coverage.
     OptionCoverage {
         #[command(flatten)]
@@ -120,6 +127,13 @@ fn run(command: Command) -> Result<()> {
             let chunks = market_archive::backfill_quotes(&mut db, normalize::backfill_fields)?;
             println!("archive_quote_backfill_complete chunks={chunks}");
         }
+        Command::ImportCorporateActions { options, file } => {
+            let config = read_config(&options.config)?;
+            println!(
+                "{}",
+                serde_json::to_string(&corporate::read_and_import(&config, &file)?)?
+            );
+        }
         Command::OptionCoverage { options, session } => {
             let mut db = connect_from_config(&options.config)?;
             println!(
@@ -167,11 +181,15 @@ pub(crate) fn entry(command: Command) -> ExitCode {
     match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            // Every refusal the archive paths raise is code-shaped evidence
+            // (an archive read failure, an invalid action row, a conflict).
+            // Only a message that is not a code is replaced by the generic
+            // failure, so an operator reads the code that named the refusal.
             let code = failure_code(error.as_ref());
-            if code.starts_with("archive_") {
-                eprintln!("{code}");
-            } else {
+            if code == "paper_runtime_unavailable" {
                 eprintln!("archive_request_failed");
+            } else {
+                eprintln!("{code}");
             }
             ExitCode::FAILURE
         }
@@ -188,8 +206,10 @@ pub(crate) fn from_paise(paise: i64) -> Result<nivra_core::finance::Amount> {
 pub(crate) fn restore_legacy_schema(db: &mut ArchiveClient, version: i32) -> Result<()> {
     let mut tx = db.transaction()?;
     if version <= 4 {
+    if version <= 4 {
         tx.batch_execute(
             "DROP TABLE feed_obs;
+             DROP TABLE corporate_actions;
              ALTER TABLE receipts DROP CONSTRAINT receipts_kind_check;
              ALTER TABLE receipts ADD CONSTRAINT receipts_kind_check
                  CHECK (kind IN (1, 2, 3))",

@@ -334,10 +334,110 @@ pub fn archive_daily_bars(
     Ok((bars, truncated))
 }
 
+/// Identity of the unadjusted minute rows a read used, in read order.
+pub fn minute_source_sha256(bars: &[ArchiveMinuteBar]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for bar in bars {
+        hash.update(bar.bar_ms.to_be_bytes());
+        for value in [
+            bar.open_paise,
+            bar.high_paise,
+            bar.low_paise,
+            bar.close_paise,
+        ] {
+            hash.update(value.to_be_bytes());
+        }
+        hash.update(bar.volume.unwrap_or(0).to_be_bytes());
+        hash.update([u8::from(bar.from_quote)]);
+    }
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A minute read on the recorded-action-adjusted basis.
+pub struct AdjustedMinuteBars {
+    pub bars: Vec<ArchiveMinuteBar>,
+    pub truncated: bool,
+    pub basis: super::AppliedBasis,
+}
+
+/// Minute bars for one instrument, restated onto the window's last session by
+/// the recorded actions whose ex-date falls inside the window.
+pub fn archive_minute_bars_adjusted(
+    db: &mut Client,
+    key: &str,
+    from_ms: i64,
+    to_ms: i64,
+    limit: usize,
+) -> Result<AdjustedMinuteBars> {
+    let (bars, truncated) = archive_minute_bars(db, key, from_ms, to_ms, limit)?;
+    let source_sha256 = minute_source_sha256(&bars);
+    // Read through the window's own end: an action before the newest returned
+    // bar still restates the earlier ones.
+    let actions = if bars.is_empty() {
+        Vec::new()
+    } else {
+        super::corporate_actions(
+            db,
+            &[key],
+            nivra_core::autoresearch::ist_day(from_ms),
+            nivra_core::autoresearch::ist_day(to_ms.max(from_ms)),
+        )?
+        .iter()
+        .map(super::RecordedCorporateAction::action)
+        .collect::<Result<Vec<_>>>()?
+    };
+    let mut applied = std::collections::BTreeSet::new();
+    let mut adjusted = Vec::with_capacity(bars.len());
+    for bar in bars {
+        let day = nivra_core::autoresearch::ist_day(bar.bar_ms);
+        let used = actions
+            .iter()
+            .enumerate()
+            .filter(|(_, action)| action.ex_date > day && action.key == key)
+            .map(|(position, _)| position)
+            .collect::<Vec<_>>();
+        let rules = used
+            .iter()
+            .map(|position| actions[*position].clone())
+            .collect::<Vec<_>>();
+        let price = |paise: i64| nivra_core::corporate::adjust_paise(paise, day, &rules);
+        applied.extend(used);
+        adjusted.push(ArchiveMinuteBar {
+            bar_ms: bar.bar_ms,
+            open_paise: price(bar.open_paise)?,
+            high_paise: price(bar.high_paise)?,
+            low_paise: price(bar.low_paise)?,
+            close_paise: price(bar.close_paise)?,
+            tick_count: bar.tick_count,
+            volume: bar.volume,
+            from_quote: bar.from_quote,
+        });
+    }
+    let applied = applied
+        .iter()
+        .map(|position| actions[*position].clone())
+        .collect::<Vec<_>>();
+    Ok(AdjustedMinuteBars {
+        bars: adjusted,
+        truncated,
+        basis: super::AppliedBasis {
+            price_basis: nivra_core::corporate::PriceBasis::RecordedActionAdjusted,
+            corporate_actions: nivra_core::corporate::AppliedActions::of(&applied),
+            source_sha256,
+        },
+    })
+}
+
 /// A daily read on the recorded-action-adjusted basis.
 pub struct AdjustedDailyBars {
     /// The bars a replay uses, restated onto the window's last session.
     pub bars: Vec<DailyBar>,
+    /// True when the bounded read kept only the newest `limit` bars.
+    pub truncated: bool,
     /// What the read applied and the identity of its unadjusted source rows.
     pub basis: super::AppliedBasis,
 }
@@ -417,6 +517,7 @@ pub fn adjust_daily_bars(
         .collect::<Vec<_>>();
     Ok(AdjustedDailyBars {
         bars: adjusted,
+        truncated: false,
         basis: super::AppliedBasis {
             price_basis: nivra_core::corporate::PriceBasis::RecordedActionAdjusted,
             corporate_actions: nivra_core::corporate::AppliedActions::of(&applied),
@@ -434,11 +535,11 @@ pub fn daily_bars_adjusted(
     end: Option<NaiveDate>,
 ) -> Result<AdjustedDailyBars> {
     let bars = daily_bars(db, keys, start, end)?;
-    let (Some(first), Some(last)) = (
-        bars.iter().map(|bar| bar.day).min(),
-        bars.iter().map(|bar| bar.day).max(),
-    ) else {
+    let first = start.or_else(|| bars.iter().map(|bar| bar.day).min());
+    let last = end.or_else(|| bars.iter().map(|bar| bar.day).max());
+    let (Some(first), Some(last)) = (first, last) else {
         return Ok(AdjustedDailyBars {
+            truncated: false,
             basis: super::AppliedBasis {
                 price_basis: nivra_core::corporate::PriceBasis::RecordedActionAdjusted,
                 corporate_actions: Default::default(),
@@ -449,6 +550,26 @@ pub fn daily_bars_adjusted(
     };
     let actions = super::corporate_actions(db, keys, first, last)?;
     adjust_daily_bars(&bars, &actions)
+}
+
+/// Bounded daily bars for one instrument on the recorded-action-adjusted
+/// basis, the same shape the dashboard's daily series reads.
+pub fn archive_daily_bars_adjusted(
+    db: &mut Client,
+    key: &str,
+    start: NaiveDate,
+    end: NaiveDate,
+    limit: usize,
+) -> Result<AdjustedDailyBars> {
+    let (bars, truncated) = archive_daily_bars(db, key, start, end, limit)?;
+    let actions = if bars.is_empty() {
+        Vec::new()
+    } else {
+        super::corporate_actions(db, &[key], start, end)?
+    };
+    let mut read = adjust_daily_bars(&bars, &actions)?;
+    read.truncated = truncated;
+    Ok(read)
 }
 
 #[cfg(test)]
@@ -526,9 +647,6 @@ mod tests {
         let read = adjust_daily_bars(&bars(), &[split]).unwrap();
         assert_eq!(read.bars[0].close_paise, 5_000);
         assert_eq!(read.bars[1].close_paise, 9_985);
-        assert_eq!(
-            read.basis.corporate_actions.kinds,
-            vec!["split".to_owned()]
-        );
+        assert_eq!(read.basis.corporate_actions.kinds, vec!["split".to_owned()]);
     }
 }

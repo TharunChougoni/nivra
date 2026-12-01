@@ -154,9 +154,11 @@ only the lease's current generation may publish a result.
    verified special session, such as a Union Budget Sunday or Diwali Muhurat,
    is accepted when the archive has it and is not required when a vendor
    omits it. A gap names the missing and extra dates in the wait reason and
-   in `SESSIONS_ROOT/research/loop.ndjson`. Full historical membership and
-   corporate-action adjustments are unavailable. Revised inputs receive a new
-   content address, and superseded scores stay searchable as unreproducible.
+   in `SESSIONS_ROOT/research/loop.ndjson`. Full historical membership is
+   unavailable. A price series is restated only from the corporate actions an
+   operator recorded in the archive; a window that spans an ex-date with no
+   recorded action is read as archived. Revised inputs receive a new content
+   address, and superseded scores stay searchable as unreproducible.
 2. An unfinished experiment runs its frozen job. A restart adopts the job the
    queue already holds; a preemption or an infrastructure failure starts a new
    attempt of the same frozen experiment without spending another trial.
@@ -778,13 +780,18 @@ also names `missing_days` (the market traded, the request has no bar) and
 any instrument is counted in `closed_weekdays` as a holiday or market-wide
 gap instead of being blamed on the request. Long lists are cut to 32 dates;
 `missing_days_total` and `partial_days_total` keep the full count. A date
-missing this way is never treated as a flat session.
+missing this way is never treated as a flat session. The report also names
+`price_basis` and the `corporate_actions` it restated the bars with, plus the
+`source_sha256` of the unadjusted rows. See
+[corporate actions](MARKET_DATA.md#corporate-actions).
 
 `backtest` returns a task ID and revision. Poll `backtest_status` and read
 the verified report with `backtest_result`. Its evidence is `bar_level` and
 its acceptance verdict is `research_only`. The report assumes the modeled
-fill at open. Spread, queue priority, liquidity, historical universe
-membership, and corporate actions are outside the model. Use quote-tape replay to qualify a strategy for the
+fill at open. Spread, queue priority, liquidity and historical universe
+membership are outside the model. Prices are restated from recorded corporate
+actions, so a window without them is read exactly as archived. Use quote-tape
+replay to qualify a strategy for the
 library. Keep the test split fixed when comparing strategies. If you tune
 using the test result, choose a later untouched split for a new assessment.
 

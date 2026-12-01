@@ -1,10 +1,13 @@
 use chrono::NaiveDate;
+use nivra_core::corporate::{ActionKind, PriceBasis, ShareRatio};
 use nivra_core::{execution::Instrument, finance::Price};
 use nivra_store::market_archive::{
-    BarUnit, BarWindow, CandleBar, CandleBatch, CandleUnit, FailedAttempt, FeedBatch, FeedBidLevel,
-    FeedObservation, FeedPurpose, QuoteBatch, QuoteObservation, QuotePurpose, QuoteReplayRows,
-    Receipt, archive_minute_bars, check, init, quote_watermark, read_bar_batches, session_universe,
-    write_candles, write_failed_attempt, write_feed_quotes, write_quotes, write_session_universe,
+    BarUnit, BarWindow, CandleBar, CandleBatch, CandleUnit, CorporateActionRow, FailedAttempt,
+    FeedBatch, FeedBidLevel, FeedObservation, FeedPurpose, QuoteBatch, QuoteObservation,
+    QuotePurpose, QuoteReplayRows, Receipt, archive_daily_bars_adjusted, archive_minute_bars,
+    check, daily_source_sha256, import_corporate_actions, init, quote_watermark, read_bar_batches,
+    session_universe, write_candles, write_failed_attempt, write_feed_quotes, write_quotes,
+    write_session_universe,
 };
 use postgres::{Client, NoTls, error::SqlState};
 use serde_json::{Value, json};
@@ -292,6 +295,79 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
             ("empty".into(), None),
             ("empty".into(), Some(now + 10)),
         ]
+    );
+
+    // A recorded split restates the daily bars before its ex-date, reports the
+    // action it applied and pins the unadjusted source rows. A source-price
+    // read across it refuses rather than handing a replay a false break.
+    let split = CorporateActionRow {
+        instrument_key: instrument.clone(),
+        ex_date: day.succ_opt().unwrap(),
+        kind: ActionKind::Split,
+        ratio: Some(ShareRatio::new(1, 2).unwrap()),
+        amount_paise: None,
+        source: "synthetic NSE corporate actions".into(),
+        payload_sha256: [9; 32],
+        recorded_ms: now,
+    };
+    let imported = import_corporate_actions(&mut db, std::slice::from_ref(&split))?;
+    assert_eq!((imported.inserted, imported.verified), (1, 0));
+    let repeat = import_corporate_actions(&mut db, std::slice::from_ref(&split))?;
+    assert_eq!((repeat.inserted, repeat.verified), (0, 1));
+    let mut conflicting = split.clone();
+    conflicting.payload_sha256 = [8; 32];
+    assert_eq!(
+        import_corporate_actions(&mut db, &[conflicting])
+            .unwrap_err()
+            .to_string(),
+        "corporate_action_conflict"
+    );
+    // The read window ends on the ex-date, so the earlier bar is restated.
+    let read = archive_daily_bars_adjusted(&mut db, &instrument, day, day.succ_opt().unwrap(), 8)?;
+    assert_eq!(
+        read.bars
+            .iter()
+            .map(|bar| (
+                bar.open_paise,
+                bar.high_paise,
+                bar.low_paise,
+                bar.close_paise
+            ))
+            .collect::<Vec<_>>(),
+        vec![(50, 55, 45, 51)]
+    );
+    assert_eq!(read.basis.corporate_actions.count, 1);
+    assert_eq!(read.basis.corporate_actions.kinds, vec!["split".to_owned()]);
+    assert_eq!(read.basis.price_basis, PriceBasis::RecordedActionAdjusted);
+    assert_eq!(
+        read.basis.source_sha256,
+        daily_source_sha256(&[nivra_store::market_archive::DailyBar {
+            key: instrument.clone(),
+            day,
+            open_paise: 100,
+            high_paise: 110,
+            low_paise: 90,
+            close_paise: 101,
+            volume: 200,
+        }])
+    );
+    let source_window = BarWindow {
+        unit: BarUnit::Day,
+        from: day,
+        to: day.succ_opt().unwrap(),
+        instruments: Some(vec![instrument.clone()]),
+        price_basis: PriceBasis::Source,
+    };
+    assert_eq!(
+        read_bar_batches(
+            &mut db,
+            &source_window,
+            Duration::from_secs(5),
+            |_, _, _| { Ok(()) }
+        )
+        .unwrap_err()
+        .to_string(),
+        "corporate_action_missing"
     );
 
     // The reader must name the missing weekday instead of treating it as a

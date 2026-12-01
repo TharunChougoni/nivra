@@ -41,15 +41,88 @@ bar time. The compression policies group rows by instrument and compress
 chunks older than one day. History backfill commits each successful receipt,
 its bars, and its coverage in one transaction.
 
-Archive schema 4 adds nullable session VWAP and total buy and sell quantity
-to quote observations. To upgrade an existing archive, stop the paper
-controller and update Nivra. If the planner config changes, run
-`nivra planner config-check` and apply it with `nivra config-apply`. Run
-`nivra archive backfill-quotes --config PAPER_JSON` as the archive owner,
-then start the controller. The command applies the schema upgrade, runs the
-client at reduced CPU priority, and commits each chunk's quote fields and
-progress together. Rerun the command after an interruption to finish
-pending chunks. New captures write the fields when the broker supplies them.
+Archive schema 5 adds the recorded corporate actions below. To upgrade an
+existing archive, stop the paper controller and update Nivra. Run
+`nivra archive init --config PAPER_JSON` twice: the second run proves the
+upgrade is idempotent. If the archive predates schema 4, also run
+`nivra archive backfill-quotes --config PAPER_JSON` as the archive owner to
+fill the nullable session VWAP and total buy and sell quantity on quote
+observations. That command runs the client at reduced CPU priority and
+commits each chunk's quote fields and progress together; rerun it after an
+interruption to finish pending chunks. If the planner config changes, run
+`nivra planner config-check` and apply it with `nivra config-apply`. Then
+start the controller.
+
+### Corporate actions
+
+A split, bonus or dividend restates the price of every observation before its
+ex-date. The archive records the actions the operator imported, so a replayed
+window is restated from dated evidence rather than from a ratio someone
+inferred from the price series:
+
+- `corporate_actions` is keyed by instrument, ex-date and kind (`split`,
+  `bonus`, `dividend`). A split or bonus row carries the share restatement its
+  source stated, `shares_before` to `shares_after`; a dividend row carries
+  `amount_paise` per share. Each row also records the source text and the
+  SHA-256 of the payload it was ingested from. The table is append-only: a
+  repeat import of identical evidence is verified, and a different rule,
+  source or payload hash for a recorded action is refused with
+  `corporate_action_conflict`.
+- Import a reviewed file with:
+
+```sh
+nivra archive import-corporate-actions --config PAPER_JSON ACTIONS.json
+```
+
+The file is a JSON array of rows. Every row names its key, date, kind, rule
+and source. Nothing is defaulted and no ratio is ever computed:
+
+```json
+[
+  {
+    "instrument_key": "NSE_EQ|EXAMPLE",
+    "ex_date": "2026-02-10",
+    "kind": "split",
+    "shares_before": 1,
+    "shares_after": 2,
+    "source": "NSE corporate actions 2026-02-05"
+  },
+  {
+    "instrument_key": "NSE_EQ|EXAMPLE",
+    "ex_date": "2026-03-10",
+    "kind": "dividend",
+    "amount_paise": 2500,
+    "source": "NSE corporate actions 2026-03-05"
+  }
+]
+```
+
+A 1:2 split and a 1:1 bonus both state `shares_before: 1, shares_after: 2`,
+because one held share became two. A row with no date, no ratio, no amount,
+no source, an unknown field, both a ratio and an amount, or a duplicate
+instrument, ex-date and kind is refused with a snake_case code
+(`corporate_action_date_missing`, `corporate_action_ratio_missing`,
+`corporate_action_ratio_invalid`, `corporate_action_amount_missing`,
+`corporate_action_source_missing`, `corporate_action_row_invalid`,
+`corporate_action_rule_mismatch`, `corporate_action_duplicate`, …). The
+command applies the idempotent schema upgrade and prints the inserted and
+verified counts with the actions it recorded.
+
+- A bar read over a window applies every recorded action whose ex-date is
+  inside it, on the window's last session's scale. The same rule restates
+  quote receipts in a replayed archive window. A price printed on or after an
+  ex-date keeps its value; an earlier price is multiplied by the recorded
+  share ratio and then has the recorded cash dividend subtracted. Ratios
+  compose before any cash is subtracted and one half-up rounding applies per
+  price. Volume is not restated. The result is reported as
+  `corporate_actions: {count, ex_dates, kinds}` with the unadjusted source
+  SHA-256 and `price_basis: recorded_action_adjusted`.
+- A read or replay that asks for source prices (`price_basis: source`) across
+  a recorded ex-date is refused with `corporate_action_missing` instead of
+  returning a series with a false break. A dividend larger than a price, or a
+  restatement that leaves no positive price, is refused with
+  `corporate_action_price_not_positive`; no price is invented. An instrument
+  with no recorded action is read exactly as recorded.
 
 Archive schema 5 adds `feed_obs`, the table of pushed Full-socket receipts.
 To upgrade an existing archive, stop the paper controller and update Nivra,
@@ -548,7 +621,11 @@ whose fetch fails. A manual download fails on the first error.
 
 Run `nivra exit-backtest --config PAPER_CONFIG --output REPORT.json` to
 simulate exploratory daily exits. It uses instrument ticks from the frozen
-universe and accepts optional `--start` and `--end` dates.
+universe and accepts optional `--start` and `--end` dates. The report (schema
+3) names the `price_basis` it read, the `corporate_actions` it restated with
+and a `source_sha256` over the ordered per-chunk hashes of the unadjusted
+bars, so a split or dividend inside the window is visible rather than
+read as a price move.
 
 Build bounded research datasets for the offline analysis runtime with this
 command.
@@ -558,8 +635,11 @@ nivra archive export-daily-history --config PAPER_CONFIG NEW_DIRECTORY \
 	--start 2025-10-17 --end 2026-10-16
 ```
 
-The export writes dated closes and an inventory of shard hashes. See
-[research](RESEARCH.md) for how the offline analysis runtime uses them.
+The export writes dated closes and an inventory of shard hashes. It writes
+the archive's source closes and does not restate them for recorded corporate
+actions, so import those actions and re-export when a window spans an
+ex-date. See [research](RESEARCH.md) for how the offline analysis runtime uses
+them.
 
 
 ## Nifty option tape

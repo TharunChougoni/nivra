@@ -182,6 +182,27 @@
   figures at reset, both baselines and the prior and current state hashes, and
   writes a `risk_reset` line to the day's `diagnostics.ndjson`. Neither
   `resume` nor `config-apply` can clear a latch (#86).
+- The market archive records corporate actions and applies them point in time.
+  `nivra archive import-corporate-actions --config PAPER_JSON ACTIONS.json`
+  records dated rows keyed by instrument, ex-date and kind, with the share
+  restatement or cash amount the source stated, the source and the SHA-256 of
+  the ingested payload. A repeat import verifies identical evidence and a
+  conflicting payload is refused (`corporate_action_conflict`); a row with no
+  date, no ratio, no amount, no source, both a ratio and an amount, or a
+  duplicate key, date and kind is refused with a snake_case code, so no ratio
+  is ever inferred from a price series (#68).
+- A bar or quote read over a window restates the prices before every recorded
+  ex-date onto the window's last session, and reports
+  `corporate_actions: {count, ex_dates, kinds}`, `price_basis` and the
+  unadjusted source SHA-256. A 1:2 split or a 1:1 bonus therefore no longer
+  reads as a 50% drop, and a dividend no longer reads as a loss. A read or
+  replay that asks for source prices across a recorded ex-date is refused with
+  `corporate_action_missing` instead of handing a strategy a false break, and a
+  restatement that leaves no positive price is refused
+  (`corporate_action_price_not_positive`) (#68).
+- The dashboard's archive daily and minute series, the exploratory
+  `exit-backtest` report (schema 3) and a research `archive_window` bar replay
+  report the price basis and the actions they applied (#68).
 - The controller and the off-hours research timer queue a `research_loop_stall`
   warning when the research loop waits across two eligible nights. The outbox
   deduplicates by incident. Pending notices survive research recovery, and the
@@ -333,6 +354,24 @@
   compression policy; it reads no rows, so it needs no backfill. A controller
   started against a schema-4 archive refuses to run until `archive init` has
   run (#55).
+- Archive schema 5 adds `corporate_actions` (#68). To move an installed host
+  forward:
+  1. Stop the paper controller and update Nivra.
+  2. Run `nivra archive init --config PAPER_JSON` as the archive owner. The
+     command creates the table and is idempotent; running it twice leaves the
+     archive unchanged. An archive that predates schema 4 still needs
+     `nivra archive backfill-quotes --config PAPER_JSON`.
+  3. Import the corporate actions for every date your replays and research
+     windows cover:
+     `nivra archive import-corporate-actions --config PAPER_JSON ACTIONS.json`.
+     A window that spans an ex-date with no recorded action is read exactly as
+     archived, so import before you replay across it.
+  4. Verify with `nivra archive check --config PAPER_JSON`: it reports schema
+     version 5 and the new `corporate_actions` count.
+  5. Start the controller. `exit-backtest` reports move to schema 3 because the
+     report names the price basis and its unadjusted source hash; a research bar
+     report's `input_bars_sha256` changes only for a window whose prices were
+     restated, and its `coverage` block names the basis and actions applied.
 - The cash and `NSE_FO` cost blocks changed shape, so a stored paper book and
   a recorded replay manifest from before this release no longer parse
   (`#69`). To move an installed host forward:

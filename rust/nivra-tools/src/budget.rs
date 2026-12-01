@@ -4,14 +4,24 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
+<<<<<<< HEAD
 //! 509 is the counted total: 501 after the reviewed risk reset (#86), plus
 //! eight for storing and replaying pushed Full receipts (archive schema 5, #55).
+=======
+//! 501 is the counted total: 494 after the bar replay integrity work (#72),
+//! two for the web fetch target policy (#85), and five for recorded corporate
+//! actions (#68).
+>>>>>>> 905a94b (archive: import corporate actions and restate reads around them)
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
+<<<<<<< HEAD
 pub const LIMIT: usize = 510;
+=======
+pub const LIMIT: usize = 502;
+>>>>>>> 905a94b (archive: import corporate actions and restate reads around them)
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
