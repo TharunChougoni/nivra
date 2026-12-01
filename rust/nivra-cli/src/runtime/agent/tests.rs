@@ -1655,7 +1655,10 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
     .unwrap();
     assert_eq!(started["status"], "pending", "{started}");
     let task = started["task_id"].as_str().unwrap().to_owned();
-    assert_eq!(pending(&c, c.session, "equity").unwrap(), [task.clone()]);
+    assert_eq!(
+        pending(&c, c.session, "equity").unwrap(),
+        std::slice::from_ref(&task)
+    );
 
     let mut context = context("100000");
     let brief = fixture_brief(&context, now);

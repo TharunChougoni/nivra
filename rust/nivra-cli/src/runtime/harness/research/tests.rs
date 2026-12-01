@@ -447,7 +447,10 @@ fn a_replay_queues_behind_the_compute_slot_and_starts_when_it_frees() {
     );
     // Its lane owns it as an unfinished comparison; another lane's jobs are
     // not that lane's work.
-    assert_eq!(pending(&c, c.session, "equity").unwrap(), [task.clone()]);
+    assert_eq!(
+        pending(&c, c.session, "equity").unwrap(),
+        std::slice::from_ref(&task)
+    );
     assert!(pending(&c, c.session, "research").unwrap().is_empty());
 
     drop(held);
