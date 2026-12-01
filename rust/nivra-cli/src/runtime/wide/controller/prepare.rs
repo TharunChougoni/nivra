@@ -1,4 +1,4 @@
-/// Pre-open universe, option and history preparation.
+//! Pre-open universe, option and history preparation.
 use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
@@ -308,8 +308,13 @@ impl Controller {
             && now >= self.coverage_retry_at
             && let Some(instruments) = instruments
         {
-            match preparation_request(c, &instruments, now, preparation::PreparationWindow::PreOpen)
-                .and_then(|request| Sweep::spawn(request, recovery, self.events.notify()))
+            match preparation_request(
+                c,
+                &instruments,
+                now,
+                preparation::PreparationWindow::PreOpen,
+            )
+            .and_then(|request| Sweep::spawn(request, recovery, self.events.notify()))
             {
                 Ok(sweep) => {
                     self.pending_coverage = Some(sweep);
@@ -366,7 +371,8 @@ impl Controller {
         }
         self.volume_history_loaded = true;
         if recovery {
-            self.history_status = serde_json::to_value(&report).map_err(|_| "archive_coverage_serialize")?;
+            self.history_status =
+                serde_json::to_value(&report).map_err(|_| "archive_coverage_serialize")?;
             self.history_status["universe_session"] = self.history_status["target_session"].clone();
         }
         Ok(())

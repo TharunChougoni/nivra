@@ -4,6 +4,7 @@ use super::*;
 use crate::runtime::{
     controller_events::{Event as ControllerEvent, Events, Inbox, Notify},
     market_archive::capture,
+    systemd::LoopNotify,
 };
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +41,7 @@ pub(in crate::runtime) fn run(c: &Config) -> Result<()> {
     controller.note_session("startup");
     // The book is open and every worker is up: the unit may be admitted. From
     // here each finished pass proves the loop is not stuck.
-    let mut notify = super::super::systemd::LoopNotify::start();
+    let mut notify = LoopNotify::start();
     notify.ready();
     notify.pass();
     let mut events = Events::default();
@@ -54,11 +55,11 @@ pub(in crate::runtime) fn run(c: &Config) -> Result<()> {
             }
         }
         notify.pass();
-        // Wake at least once per ping even when the next deadline is hours
-        // away, so an idle controller still reports that it is alive.
-        let due = controller
-            .time_until_due()
-            .min(super::super::systemd::PING);
+        // Poll at least once per ping even when the next deadline is hours
+        // away, so an idle controller still reports that it is alive. A pass
+        // that never returns sends no ping, which is what expires the unit's
+        // watchdog instead of leaving open positions unguarded.
+        let due = notify.idle_wait(controller.time_until_due());
         events = controller.events.wait(due);
     }
 }
@@ -788,6 +789,19 @@ impl Controller {
         self.tradable = universe.instruments.clone();
         self.tradable_by_key = instrument_index(&self.tradable);
         self.universe = Some(Rc::new(universe));
+    }
+
+    /// Whether the daily-volume read landed, and the ranking inputs it fed.
+    #[cfg(test)]
+    pub(super) fn volume_history_for_test(&self) -> (bool, Vec<Option<f64>>) {
+        (
+            self.volume_history_loaded,
+            self.scan
+                .samples
+                .values()
+                .map(|s| s.avg_daily_volume)
+                .collect(),
+        )
     }
 
     /// Feed this pass to the pi lanes. A lane failure is reported and never

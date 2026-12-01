@@ -1,7 +1,8 @@
 use super::*;
 use crate::runtime::wide::controller::{
-    ARCHIVE_RESTART_MS, Controller, Now, session_minute_ms,
+    ARCHIVE_RESTART_MS, Controller, Now,
     quotes::{Completed, ReadKind, Request},
+    session_minute_ms,
 };
 use std::os::unix::fs::PermissionsExt;
 
@@ -499,10 +500,10 @@ fn an_archive_coverage_read_never_waits_on_the_controller_thread() {
     controller.stop_archive().unwrap();
 }
 
-/// T1.10: the finished read lands in the dashboard status on a later pass, so a
-/// failed archive read still reports coverage instead of stalling the loop.
+/// T1.10: both finished reads land on a later pass, so the controller never
+/// blocks on the archive to report coverage or to rank the scanner.
 #[test]
-fn a_finished_coverage_read_updates_the_status_on_a_later_pass() {
+fn finished_archive_reads_land_on_a_later_pass() {
     let d = tempfile::tempdir().unwrap();
     let at = start();
     let c = fixed_session_controller(d.path(), at);
@@ -512,21 +513,43 @@ fn a_finished_coverage_read_updates_the_status_on_a_later_pass() {
         vec![instrument(1)],
         at,
     ));
-    let now = session_minute_ms(&c, 960).unwrap();
-    let t = Now {
-        now,
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    // Midnight is outside both preparation windows, so only the volume load is
+    // due. The fixture archive refuses the connection at once.
+    let volume = Now {
+        now: session_minute_ms(&c, 0).unwrap(),
+        day: c.session,
+        m: 0,
+    };
+    while !controller.volume_history_for_test().0 {
+        controller.prepare_history(volume).unwrap();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the volume read never reached the scanner"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        controller
+            .volume_history_for_test()
+            .1
+            .iter()
+            .all(Option::is_none),
+        "an unreadable archive invents no traded value"
+    );
+    assert_eq!(
+        controller.history_status["reason"], "preparation_not_started",
+        "a volume load is not a coverage recheck"
+    );
+    // 16:00 exchange time: inside the recovery window, after the late-start
+    // window, so this pass rechecks coverage and starts no download.
+    let recovery = Now {
+        now: session_minute_ms(&c, 960).unwrap(),
         day: c.session,
         m: 960,
     };
-    controller.prepare_history(t).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        // The archive in this fixture refuses the connection at once, so the
-        // report is ready after a few passes.
-        controller.prepare_history(t).unwrap();
-        if controller.history_status["target_session"] == c.session.to_string() {
-            break;
-        }
+    while controller.history_status["target_session"] != c.session.to_string() {
+        controller.prepare_history(recovery).unwrap();
         assert!(
             std::time::Instant::now() < deadline,
             "the coverage read never reached the status: {}",
@@ -539,5 +562,59 @@ fn a_finished_coverage_read_updates_the_status_on_a_later_pass() {
         "the report names the unreadable archive"
     );
     assert_eq!(controller.history_status["status"], "UNKNOWN");
+    controller.stop_archive().unwrap();
+}
+
+/// A controller whose archive accepts the connection and then never answers.
+fn hung_archive(c: &mut Config) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            std::thread::sleep(Duration::from_secs(30));
+            drop(stream);
+        }
+    });
+    c.market_archive.as_mut().unwrap().url =
+        format!("postgresql://nivra@127.0.0.1:{port}/nivra_market");
+}
+
+/// T1.10: the daily-volume read feeds only the scanner's ranking, and it waits
+/// on the same three second archive connect timeout, so it runs off the
+/// controller thread for the same reason as the coverage recheck.
+#[test]
+fn a_daily_volume_read_never_waits_on_the_controller_thread() {
+    let d = tempfile::tempdir().unwrap();
+    let at = start();
+    let mut c = fixed_session_controller(d.path(), at);
+    hung_archive(&mut c);
+    let mut controller = Controller::start_for_test(&c).unwrap();
+    controller.admit_universe_for_test(universe::Universe::test_fixture(
+        c.session,
+        vec![instrument(1)],
+        at,
+    ));
+    // Midnight is outside both preparation windows, so only the volume load is
+    // due on this pass.
+    let t = Now {
+        now: session_minute_ms(&c, 0).unwrap(),
+        day: c.session,
+        m: 0,
+    };
+    let passed = std::time::Instant::now();
+    controller.prepare_history(t).unwrap();
+    let spent = passed.elapsed();
+    assert!(
+        controller.pending_coverage.is_some(),
+        "the volume read runs on its own thread"
+    );
+    assert!(
+        spent < Duration::from_millis(750),
+        "the pass waited {spent:?} on the archive"
+    );
+    assert_eq!(
+        controller.history_status["reason"], "preparation_not_started",
+        "a volume load is not a coverage recheck"
+    );
     controller.stop_archive().unwrap();
 }

@@ -57,6 +57,7 @@
 1	owner_lane	rust/nivra-cli/src/runtime/wide/controller/close.rs
 1	owner_lane	rust/nivra-cli/src/runtime/wide/controller/dispatch.rs
 1	owner_lane	rust/nivra-cli/src/runtime/wide/tests/commit.rs
+1	owner_lane	rust/nivra-cli/src/runtime/wide/tests/degraded.rs
 2	owner_lane	rust/nivra-cli/src/runtime/workspace/mod.rs
 1	owner_lane	rust/nivra-store/src/research_jobs/scoped.rs
 15	owner_lane	rust/nivra-tools/src/retired.rs

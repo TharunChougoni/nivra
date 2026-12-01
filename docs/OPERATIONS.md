@@ -46,6 +46,8 @@ install check what systemd loaded:
 ```sh
 systemctl --user show nivra-paper.service \
 	--property=MemoryHigh,MemoryMax,MemorySwapMax,TasksMax,LimitNOFILE
+systemctl --user show nivra-paper.service \
+	--property=Type,WatchdogUSec,NotifyAccess   # notify, 2min, main
 ```
 
 `TasksMax=256` is the measured value for the paper unit: the controller runs pi,
@@ -58,7 +60,9 @@ The paper unit is `Type=notify` with `WatchdogSec=120`. `nivra paper` sends
 `READY=1` once the book is open and every worker is up, then `WATCHDOG=1` after
 each pass and at least every 30 seconds while idle. A controller that is alive
 but no longer passing is restarted by systemd instead of holding open
-positions; `TimeoutStartSec=300` covers a slow book open. If the notify socket
+positions; `TimeoutStartSec=300` covers a slow book open. The loop follows the
+period the manager exports in `WATCHDOG_USEC`, so a drop-in that shortens
+`WatchdogSec` shortens the ping interval with it. If the notify socket
 is unusable the log shows `systemd_notify_degraded reason=<code>` once and the
 loop keeps running, but the unit cannot become active: fix the socket before
 trusting the watchdog. Archive coverage and daily-volume reads run on their own

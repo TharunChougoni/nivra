@@ -27,6 +27,12 @@
   `preflight_degraded code=... lanes=...` and exits zero, so a restart no
   longer leaves open positions unprotected over a research-only credential
   (#63).
+- A stuck controller is restarted instead of holding open positions:
+  `nivra-paper.service` is `Type=notify` with `WatchdogSec=120`, `nivra paper`
+  sends `READY=1` after the book opens and `WATCHDOG=1` after every pass and at
+  least every 30 seconds while idle. Archive coverage and daily-volume reads
+  run on their own thread because the archive connects with a three second
+  timeout, longer than the two second executable-quote window (#63).
 - Correct the 2026 NSE calendar for the January 15 holiday, the February 1
   Budget session, and the November 8 Muhurat session. Overnight research
   accepts archived special sessions and lists missing or unexpected dates
@@ -169,6 +175,14 @@
   things; it now names the lanes a missing credential strands and still exits
   zero. Run `nivra preflight --config PAPER_CONFIG` after deploying and read
   any `preflight_degraded` lines before the restart.
+- Install the new release before the new paper unit, then copy the unit, run
+  `systemctl --user daemon-reload` and restart `nivra-paper.service`. The unit
+  is `Type=notify` and waits for `READY=1`, so an older `nivra` under it never
+  becomes active and the start times out after `TimeoutStartSec=300`. Check
+  that `systemctl --user show nivra-paper.service --property=Type,WatchdogUSec,NotifyAccess`
+  reports `notify`, `2min` and `main`, and that
+  `journalctl --user -u nivra-paper.service` shows no
+  `systemd_notify_degraded` line.
 - Restart `nivra-paper.service`. A book that already traded through an archive
   outage keeps its `archive_quote_gap` ticks; replay skips them and reads every
   archived receipt. Nothing needs to be rewritten.
