@@ -48,6 +48,8 @@ fn fixture() -> RiskPolicy {
             BTreeSet::from(["NSE_EQ|AAA".into(), "NSE_EQ|BBB".into()]),
         )]),
         reset_drawdown_on_open: false,
+        allow_reset_while_open: false,
+        allow_reset_with_positions: false,
     }
 }
 

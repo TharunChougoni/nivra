@@ -11,6 +11,7 @@ pub use sells::{ExpectedFee, fee_expectations};
 mod settle;
 pub use settle::intrinsic_value;
 mod risk;
+pub use risk::BookEquity;
 use risk::revision_action;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn is_zero_u64(value: &u64) -> bool {

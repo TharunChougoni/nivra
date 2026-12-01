@@ -18,6 +18,16 @@ use crate::sleeve::{Allocation, Sleeve};
 use crate::time::ExchangeDate;
 use std::collections::BTreeMap;
 
+/// The book's equity as it stands: the ledger side exact and the marked side
+/// from each position's recorded mark, fresh or not. A risk session opens on
+/// this and a reviewed reset moves the baselines to it; neither is a gate
+/// quote, so a stale mark never changes what the book was worth.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookEquity {
+    pub book: Equity,
+    pub sleeves: BTreeMap<Sleeve, Equity>,
+}
+
 impl Portfolio {
     /// The public paper mode: the existing halt authority first, then the
     /// durable reducing latch.
@@ -69,20 +79,42 @@ impl Portfolio {
         {
             return Ok(());
         }
-        let opening = self.opening_equity()?;
-        let sleeves = self.opening_sleeves()?;
+        let opening = self.book_equity()?;
         let mut state = match self.risk.take() {
             Some(state) => state,
             // A book that adopts the policy now opens on the book as it stands.
             None => {
-                let state = RiskState::adopted(&policy, session, opening, &sleeves)?;
+                let state = RiskState::adopted(&policy, session, opening.book, &opening.sleeves)?;
                 self.risk = Some(state);
                 return Ok(());
             }
         };
-        let outcome = state.open_session(&policy, session, opening, &sleeves);
+        let outcome = state.open_session(&policy, session, opening.book, &opening.sleeves);
         self.risk = Some(state);
         outcome
+    }
+
+    /// The book's equity as it stands, both ways, with marks as carried. A
+    /// reviewed reset moves the risk baselines to this, never to a gate quote.
+    pub fn book_equity(&self) -> Result<BookEquity> {
+        Ok(BookEquity {
+            book: Equity {
+                realised: self.cash.checked_add(self.exposure()?)?,
+                marked: Some(self.equity()?),
+            },
+            sleeves: Sleeve::ALL
+                .into_iter()
+                .map(|sleeve| {
+                    Ok((
+                        sleeve,
+                        Equity {
+                            realised: self.sleeve_realised_equity(sleeve)?,
+                            marked: Some(self.sleeve_equity(sleeve)?),
+                        },
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?,
+        })
     }
 
     /// The book's equity both ways for the risk gate: `realised` exact from the
@@ -244,31 +276,6 @@ impl Portfolio {
             }
         }
         Ok(())
-    }
-
-    /// The opening book's equity both ways. The marked side is the carried
-    /// mark of every holding, fresh or not: an opening value is what the book
-    /// was worth at the open, not a quote the gate may execute.
-    fn opening_equity(&self) -> Result<Equity> {
-        Ok(Equity {
-            realised: self.cash.checked_add(self.exposure()?)?,
-            marked: Some(self.equity()?),
-        })
-    }
-
-    fn opening_sleeves(&self) -> Result<BTreeMap<Sleeve, Equity>> {
-        Sleeve::ALL
-            .into_iter()
-            .map(|sleeve| {
-                Ok((
-                    sleeve,
-                    Equity {
-                        realised: self.sleeve_realised_equity(sleeve)?,
-                        marked: Some(self.sleeve_equity(sleeve)?),
-                    },
-                ))
-            })
-            .collect()
     }
 
     fn marks_fresh(&self, now: i64, limit_ms: i64) -> bool {

@@ -56,6 +56,8 @@ fn policy() -> RiskPolicy {
         trail_bps: None,
         groups: BTreeMap::new(),
         reset_drawdown_on_open: false,
+        allow_reset_while_open: false,
+        allow_reset_with_positions: false,
     }
 }
 

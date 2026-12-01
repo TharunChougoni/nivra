@@ -90,6 +90,14 @@ pub struct RiskPolicy {
     /// until a reviewed reset.
     #[serde(default)]
     pub reset_drawdown_on_open: bool,
+    /// Allow the reviewed `risk-reset` before the session closes. Off refuses,
+    /// so a mid-session reset is always an explicit policy decision.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_reset_while_open: bool,
+    /// Allow the reviewed `risk-reset` while the book still holds positions.
+    /// Off refuses, so a reset never hides an unresolved holding.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_reset_with_positions: bool,
 }
 
 impl RiskPolicy {
