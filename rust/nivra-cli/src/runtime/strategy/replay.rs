@@ -405,7 +405,7 @@ fn replay(
     });
     portfolio.model_led = true;
     portfolio.settings = execution;
-    // The parameters decide which exits execute, whatever the tape recorded.
+    // The parameters set which exits execute, whatever the tape recorded.
     portfolio.settings.exit_policy = parameters.exit_policy.clone();
     let mut scanner = Scanner::default();
     nivra_cli::strategy_archive::load_daily_volume_baselines(&mut scanner, manifest)?;

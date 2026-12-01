@@ -4,6 +4,29 @@
 
 ### Fixed
 
+- A quote-tape replay executes as the paper controller does. Held exits read
+  only the executable quotes of the receipt being committed, so a scan receipt
+  for another name no longer prices a held exit from an older quote. The tape
+  manifest records the controller's `execution` session window and the replay
+  opens, closes, protects and calls inside it. An action applies only while its
+  key's executable quote is still the one the call observed: `decision_latency_ms`
+  (a replay parameter, or `candidate_compute.strategy.decision_latency_ms` for
+  a research backtest) models the time between freezing an observation and
+  applying its actions, so a receipt inside that window that replaces the
+  quote makes the action `quote_unavailable` and a quote aged past two seconds
+  at the gate is refused, as the controller refuses it. The fills themselves
+  keep the paper gate's price with costs, adverse tick rounding, bid walking,
+  shared sweep charge, statutory fees and latched stop.
+
+  This changes the report bytes of every strategy replay and therefore
+  `adapter_sha256`, so a registered strategy reports `strategy_adapter_changed`
+  until a replay on this build accepts it again. Upgrade an installed host:
+  stop the controller, update Nivra, run the research `backtest` (or
+  `nivra strategy-lab replay-strategy`) for the strategy you want to trade so
+  its accepted report names this build, then start the controller. A tape
+  written before this release replays on the compiled 09:15–15:30 window and
+  without a modelled latency, so leave `decision_latency_ms` unset until you
+  have read `strategy_execution.latency`'s p50 for the phase hops.
 - The research acceptance gate now grades a strategy on a held-out part of the
   recorded window. A quote-tape `backtest` cuts the tape's own session coverage
   into an in-sample part and a held-out part (the most recent third, at least

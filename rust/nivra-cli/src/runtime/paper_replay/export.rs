@@ -284,6 +284,17 @@ mod tests {
         let manifest = fs::read(output.join("manifest.json")).unwrap();
         let events = fs::read(output.join("events.jsonl")).unwrap();
         assert_eq!(summary["events_sha256"], digest(&events));
+        // The tape records the phase boundaries the controller traded, so a
+        // replay opens and closes with the same window.
+        let recorded: Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(
+            recorded["execution"]["session_start_minute"],
+            json!(c.execution.session_start_minute)
+        );
+        assert_eq!(
+            recorded["execution"]["session_end_minute"],
+            json!(c.execution.session_end_minute)
+        );
         let snapshots =
             nivra_cli::strategy_archive::export_features(&manifest, &events, 2_000).unwrap();
         assert!(!snapshots.is_empty(), "export-features reads the tape");

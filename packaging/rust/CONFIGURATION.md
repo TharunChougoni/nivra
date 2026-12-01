@@ -260,6 +260,7 @@ the open.
 | `strategy_review.timeout_ms` | `30000` (or `gate.turn_timeout_ms.min(60000)`) | Per-review timeout in milliseconds (`1000..=120000`) |
 | `agent.triggers.equity.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the equity lane, after history preparation |
 | `research_tools.candidate_compute.strategy.recent_archive_sessions` | 3 | Closed sessions in the rolling `recent_archive` replay dataset (3 to 20) |
+| `research_tools.candidate_compute.strategy.decision_latency_ms` | absent | Time between freezing an observation and applying a strategy's actions (`0..=60000`) on a quote-tape replay. A receipt inside the window that replaces a key's quote makes that action `quote_unavailable`, as the paper controller does. Absent fills at the observed quote |
 
 ```json
 {

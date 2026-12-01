@@ -552,11 +552,22 @@ A screen-only legacy tape event updates the scanner.
 
 1. Feed the quoted touch, VWAP, volume, and book totals through the same
    per-instrument reducer as the paper scanner.
-2. Run held stops, targets, and time exits on the receipt.
+2. Run held stops, targets, and time exits on the receipt's own executable
+   quotes, as the paper controller protects the keys it committed. A receipt
+   that carries another name cannot price a held exit from an older quote.
 3. Call the strategy when the receipt updates a selected prospect or a holding.
    Replay uses archived executable receipts as coverage for the selected keys.
 4. Validate and apply the actions. Each fill consumes the displayed depth
-   available on that receipt.
+   available on that receipt. An action applies only while its key's
+   executable quote is still the one the call observed: with
+   `decision_latency_ms` set, a receipt inside that window which replaces the
+   quote makes the action `quote_unavailable`, as the paper controller drops
+   it, and a quote aged past two seconds at the gate is refused.
+
+The replay trades the session window the tape recorded under `execution`, so a
+controller that opened or closed at a configured minute replays with the same
+phase boundaries. A tape written before that field keeps the compiled
+09:15–15:30 window.
 
 Archive-window tapes carry `avg_daily_volumes` from the 35 calendar days
 before the first session. A key needs at least 10 sessions to produce
@@ -588,6 +599,7 @@ The parameters are `{"version":1}` plus these optional fields:
 | `sizing` | The shipped cash-sleeve policy: 50 bps risk, 4000 bps position cap, 3 positions, ₹200 minimum |
 | `exit_policy` | None: every held stop, target and time exit executes |
 | `top_n` | 20 prospects by default. A call is capped at 20. |
+| `decision_latency_ms` | None, `0`: the actions apply on the observed receipt. Set it to the time between freezing an observation and applying its actions (at most `60000`) to model the paper controller's quote re-check |
 | `from_ms`, `to_ms` | The whole tape. The window limits strategy calls, not held exits |
 
 The command prints the summary and the `report_sha256`, which is the SHA-256
@@ -600,6 +612,15 @@ In the research lane, enable `candidate_compute.strategy`:
 "strategy": {"enabled": true, "abi": "strategy_actions_v1", "max_wall_ms": 900000,
   "max_quote_events": 10000, "max_observations": 100000, "max_tape_bytes": 33554432}
 ```
+
+`candidate_compute.strategy.decision_latency_ms` (default absent) models the
+paper controller's quote re-check on a research replay too. Set it to the p50
+sum of the `observation_to_submit`, `submit_to_reply`, `reply_to_book_lock`
+and `book_lock_to_gate` hops that `/api/v1/summary` reports under
+`strategy_execution.latency`, so every backtested action must survive the
+receipts that arrive while its call runs. Absent means the replay fills at the
+observed quote, the older and more forgiving model; setting it changes the
+report bytes of that replay.
 
 `max_quote_events`, `max_observations` and `max_tape_bytes` bound a
 book-journal tape, which is built in memory. An archive window streams and
