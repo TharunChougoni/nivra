@@ -24,11 +24,9 @@
 1	harness_run	rust/nivra-cli/src/runtime/web_tools/mod.rs
 4	harness_run	rust/nivra-tools/src/retired.rs
 2	initial_allocation	rust/nivra-tools/src/retired.rs
-1	luna	rust/nivra-cli/src/runtime/agent/tests.rs
 1	luna	rust/nivra-cli/src/runtime/discovery.rs
 1	luna	rust/nivra-cli/src/runtime/discovery/projection.rs
 2	luna	rust/nivra-cli/src/runtime/discovery/settings.rs
-14	luna	rust/nivra-cli/src/runtime/harness/bundle.rs
 1	luna	rust/nivra-cli/src/runtime/harness/call_time_tool_tests.rs
 1	luna	rust/nivra-cli/src/runtime/redecision/lifecycle.rs
 1	luna	rust/nivra-cli/src/runtime/retention.rs
