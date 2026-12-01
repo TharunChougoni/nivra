@@ -3,8 +3,10 @@
 Every `archive_bars_v1` strategy in this directory, run through the archive
 bar engine that research jobs use (`nivra_research::archive_bars`). Signals
 fill at the next observed open with the schedule's slippage (at least one
-paise) and fees. Each split starts with ₹10,00,000 and no positions. Python
-state, such as rolling history, carries from training into test.
+paise) and fees. Each split starts with ₹10,00,000 and no positions. The runtime resets the
+strategy's simulated book at that boundary and publishes the trusted filled
+holdings and cash in `state["execution"]`. Python state, such as rolling
+history, carries from training into test.
 
 Most of these strategies lose money after costs. On the test split, 8 of the
 14 lose money. Only 4 of the 14 make money in both splits: `rsi2_reversion`,

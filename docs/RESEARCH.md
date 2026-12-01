@@ -161,11 +161,15 @@ publish a result.
    it. The slot cycles through mutating an incumbent, revisiting a failure and
    a new family.
 
-**The keep rule.** Each fold starts with independent cash and fills whole
-shares at the next observed open in that fold. Pending orders expire at its
-boundary. A bar book marks an open terminal position at the last observed
-close and keeps the count in its report; there is no executable exit to
-charge at that close. A quote replay must still end flat. Net P&L must be
+**The keep rule.** The test split keeps one book across its three folds. A
+fill waits for the next observed open even when that open falls in the next
+fold, and pending orders carry across the boundary. Each fold's P&L is the
+change in that one book over the fold's own dates, so folding the report does
+not restart cash or drop a carried position. Only the training-to-test split
+starts a fresh book; the runtime tells the strategy and lists that boundary
+in `book_resets`. A bar book marks an open terminal position at the last
+observed close and keeps the count in its report; there is no executable exit
+to charge at that close. A quote replay must still end flat. Net P&L must be
 positive across the three folds. The candidate must beat cash and each
 available required comparator on at least two folds, with a positive median
 paired after-cost difference and drawdown inside the configured limit. Ties
@@ -728,7 +732,19 @@ position when flat. Zero closes the held position. Rust validates the actions,
 checks available cash, and fills at the instrument's next observed open
 within the same split. The worker releases the next batch after it collects
 the previous actions. Each split starts with the book's capital and an empty
-portfolio. The test can reuse Python state fitted during training.
+portfolio, and the test split keeps that book across its folds. The runtime
+tells the strategy at a split boundary: `state["book"]` is dropped, so a
+simulated book cannot carry a holding the Rust book has reset. The report
+lists each split boundary in `book_resets`. The test can reuse other Python
+state fitted during training.
+
+Before every batch the runtime publishes the trusted book in
+`state["execution"]`: `cash_paise`, the filled `held` units with their
+`entry_paise`, and a `reset` flag. Strategies that keep an execution estimate
+must reconcile it from this value before choosing. A refused buy never
+becomes a holding, and a sell of an unfilled position is refused, not
+invented. The report repeats the evidence: each open holding carries the fill
+that created it, and `reconciliation.unmatched_fills` stays at zero.
 
 The fill model applies the paper schedule's adverse slippage, rounded away
 from the open to whole paise with a minimum allowance of one paise. It charges
@@ -739,6 +755,20 @@ separately from realized P&L. The report gives bar and fill counts, fees, and
 P&L for each split. It records the source, parameters, and input bar hashes.
 Use deterministic source to reproduce the report hash on the same archive
 data. The worker reads one archive snapshot per job.
+
+A row whose open, high, low or close is not a positive price is dropped at
+the read boundary under `archive_bars_zero_price_bar`. It never marks a
+holding, fills an order or divides a return. `coverage.rejected` counts those
+rows, and a rejected row makes the read incomplete.
+
+`coverage` reports what the read used: observed days and bars, first and last
+day, and the requested instrument count. With an explicit instrument list it
+also names `missing_days` (the market traded, the request has no bar) and
+`partial_days` (only some requested keys traded). A weekday with no bar for
+any instrument is counted in `closed_weekdays` as a holiday or market-wide
+gap instead of being blamed on the request. Long lists are cut to 32 dates;
+`missing_days_total` and `partial_days_total` keep the full count. A date
+missing this way is never treated as a flat session.
 
 `backtest` returns a task ID and revision. Poll `backtest_status` and read
 the verified report with `backtest_result`. Its evidence is `bar_level` and

@@ -33,6 +33,31 @@
   params may be replayed to reproduce their verdict (#70).
 - The autonomous research quote score counts held-out closed round trips, the
   same quantity acceptance grades, instead of sell fills (#70).
+- Bar backtests keep one test book across its folds instead of starting a
+  fresh book at each fold boundary. A fill and a pending order carry into the
+  next fold, and each fold's P&L is the change in that shared book over the
+  fold's dates. Only the training-to-test split starts a fresh book. The
+  runtime drops the strategy's `state["book"]` at that boundary, lists it in
+  `book_resets`, and publishes the trusted `cash_paise`, filled `held` units,
+  `entry_paise` and `reset` flag in `state["execution"]` before every batch. A
+  refused buy can no longer become a phantom holding, a sell of an unfilled
+  position is refused, and each open holding in the report names the fill
+  that created it. `reconciliation` reports that book-wide fills match round
+  trips plus open holdings (#72).
+- A bar row with a zero or negative open, high, low or close is dropped at
+  the read boundary with `archive_bars_zero_price_bar`; it is never a mark,
+  fill or denominator. `coverage.rejected` counts the rows. `coverage` also
+  names missing and partial days for an explicit instrument list and counts
+  market-closed weekdays apart, so incomplete history is visible instead of
+  looking like a flat session (#72).
+- A minute candle only marks its day as observed history when it printed in
+  the cash session. A lone overnight print no longer hides a missing day from
+  a later download (#72).
+- Bar report bytes change because of the new fields and the trusted-book
+  refresh. The source, params, window and accepted-input hashes keep their
+  meaning; a window with rejected zero-price rows gets a new
+  `input_bars_sha256` because those rows no longer feed the replay. Rebuild
+  `nivra-analysis` from the same commit as the controller.
 - Options research no longer refuses a session whose gate evidence exceeds the
   replay cap. The cohort keeps one observation per holding window, samples up
   to 128 evenly from the first signal to the last, and reports the dropped

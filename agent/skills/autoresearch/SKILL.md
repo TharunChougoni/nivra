@@ -35,8 +35,11 @@ only the idea id, the workspace script path, its params and the stage.
 4. Write the strategy at `strategies/<name>/draft.py`, its params in
    `strategies/<name>/draft.json` and its idea in `strategies/<name>/STRATEGY.md`.
    For stage `bars` implement `on_bars(at_ms, split, bars, params, state)`
-   from the `archive_bars_v1` contract. For stage `quote_replay` follow
-   `strategy-abi`.
+   from the `archive_bars_v1` contract. Keep an execution estimate in
+   `state["book"]` and reconcile it from `state["execution"]` before acting:
+   that value carries the trusted `cash_paise`, filled `held` units,
+   `entry_paise` and a `reset` flag, and the runtime drops `state["book"]` at a
+   split or fold boundary. For stage `quote_replay` follow `strategy-abi`.
 5. Call `backtest` once. Stage `bars` queues one bounded job and the verdict
    reaches your next turn: end the turn. Stage `quote_replay` replays recorded
    quotes inside the call and returns the verdict; a replay that passes
