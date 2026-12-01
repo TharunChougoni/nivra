@@ -338,11 +338,24 @@ fn candidate_strategy_contract(
     )
     .unwrap();
     assert_eq!(digest(&kept), sha);
-    // The losing tape misses the default acceptance thresholds.
+    // One session has no held-out part, so nothing can register from it, and
+    // the losing tape misses the default acceptance thresholds as well.
+    assert_eq!(done["holdout"], json!(null), "{done}");
     assert_eq!(done["acceptance"]["verdict"], "rejected", "{done}");
     assert_eq!(
         done["acceptance"]["reasons"],
-        json!(["too_few_trades", "net_pnl_too_low", "too_few_tape_dates"])
+        json!([
+            "holdout_not_available",
+            "too_few_trades",
+            "net_pnl_too_low",
+            "too_few_tape_dates"
+        ])
+    );
+    assert_eq!(done["acceptance"]["figures"]["trades"], json!(1), "{done}");
+    assert_eq!(
+        done["acceptance"]["figures"]["active_dates"],
+        json!(["2026-10-16"]),
+        "{done}"
     );
     assert!(
         !c.sessions_root
@@ -764,7 +777,29 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
     assert_eq!(recent["acceptance"]["verdict"], "rejected");
     let first = submit(None)?;
     assert_eq!(first["status"], "completed", "{first}");
-    assert_eq!(first["tape"]["dates"], json!(&days[..3]), "{first}");
+    // Three covered sessions split one held-out day off a two-session in-sample
+    // part, and each part is its own pass with the sleeve's capital.
+    assert_eq!(first["holdout"]["sessions"], json!([days[2]]), "{first}");
+    assert_eq!(first["in_sample"]["sessions"], json!(&days[..2]), "{first}");
+    assert_eq!(first["tape"]["dates"], json!([days[2]]), "{first}");
+    assert_eq!(
+        first["in_sample"]["tape"]["dates"],
+        json!(&days[..2]),
+        "{first}"
+    );
+    assert_eq!(
+        first["tape"]["strategy_calls"].as_u64().unwrap()
+            + first["in_sample"]["tape"]["strategy_calls"]
+                .as_u64()
+                .unwrap(),
+        18
+    );
+    assert_eq!(
+        first["summary"]["trades"].as_u64().unwrap()
+            + first["in_sample"]["summary"]["trades"].as_u64().unwrap(),
+        2,
+        "{first}"
+    );
     assert_eq!(
         first["tape"]["archive_window"]["sessions"],
         json!(&days[..4])
@@ -773,8 +808,6 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         first["tape"]["archive_window"]["missing_sessions"],
         json!([days[3]])
     );
-    assert_eq!(first["tape"]["strategy_calls"], 18);
-    assert_eq!(first["summary"]["trades"], 2, "{first}");
     assert!(
         !first["acceptance"]["reasons"]
             .as_array()
@@ -1138,5 +1171,54 @@ fn a_replay_left_running_by_a_stopped_controller_reads_as_abandoned() -> Result<
     assert_eq!(status["status"], "abandoned", "{status}");
     assert_eq!(status["reason"], "strategy_replay_process_stopped");
     assert!(pending(&c, c.session, "equity")?.is_empty());
+    Ok(())
+}
+
+/// #70: a split replay keeps the held-out run as the report and carries the
+/// in-sample run beside it, so a reviewer reads both parts and their hashes.
+#[test]
+fn a_split_replay_report_carries_both_parts_of_the_window() -> Result<()> {
+    let day = |text: &str| -> chrono::NaiveDate { text.parse().unwrap() };
+    let at = nivra_store::market_archive::ist_midnight;
+    let sessions = [day("2026-11-23"), day("2026-11-25"), day("2026-11-26")];
+    let split = crate::runtime::strategy_library::acceptance::split(
+        &sessions,
+        at(sessions[0]),
+        at(sessions[2]) + 23 * 3_600_000,
+    )
+    .unwrap();
+    let held = at(sessions[2]);
+    let fill = |at: i64, buy: bool| {
+        json!({"at":at,"instrument":{"key":"NSE_EQ|INE000000001"},"units":10,"buy":buy,
+            "price":"100","fee":"0.01"})
+    };
+    let holdout_run = json!({
+        "summary":{"trades":1,"net_pnl":"2.50","worst_drawdown":"1","open_positions":0},
+        "tape":{"dates":["2026-11-26"],"strategy_calls":20},
+        "strategy_failures":{},
+        "fills":[fill(held + 34_200_000, true), fill(held + 34_201_000, false)],
+    });
+    let in_sample_run = json!({
+        "summary":{"trades":3,"net_pnl":"9.25","worst_drawdown":"4","open_positions":0},
+        "tape":{"dates":["2026-11-23","2026-11-25"],"strategy_calls":40},
+        "strategy_failures":{"strategy_wall_timeout":1},
+    });
+    let sha = "ab".repeat(32);
+    let report = split_report(holdout_run, &in_sample_run, &split, &sha)?;
+    // The top level is the held-out run.
+    assert_eq!(report["summary"]["net_pnl"], json!("2.50"));
+    assert_eq!(
+        report["holdout"],
+        json!({"rule":"most_recent_third_v1","sessions":["2026-11-26"],
+            "from_ms":held,"to_ms":held+23*3_600_000,"round_trips":1,
+            "active_dates":["2026-11-26"]})
+    );
+    assert_eq!(
+        report["in_sample"],
+        json!({"sessions":["2026-11-23","2026-11-25"],"from_ms":at(sessions[0]),
+            "to_ms":held-1,"report_sha256":sha,
+            "summary":in_sample_run["summary"],"tape":in_sample_run["tape"],
+            "strategy_failures":{"strategy_wall_timeout":1}})
+    );
     Ok(())
 }

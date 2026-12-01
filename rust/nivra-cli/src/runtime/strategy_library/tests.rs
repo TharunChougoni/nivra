@@ -1,6 +1,7 @@
 use super::acceptance::{Reason, Thresholds, accept};
 use super::review::{EntryReview, review_policy_sha256};
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &[u8] = b"def on_observation(obs):\n    return {'actions': []}\n";
 
@@ -26,42 +27,135 @@ fn policy(fallback: &[&str], tag: char) -> choice::ChoicePolicy {
     }
 }
 
-/// A report exactly at every default bound: 10 trades, net P&L just above
-/// zero, a 300 bps drawdown on 5,000 capital, three tape dates and 1 failure in
-/// 100 calls.
+/// A report exactly at every default bound: 10 closed round trips on the
+/// held-out session, net P&L just above zero, a 300 bps drawdown on 5,000
+/// capital, three session dates over the window and 1 failure in 100 calls.
+/// `fills` is the ledger acceptance recounts; the held-out figures in the
+/// report are recomputed from it after `edit`, exactly as a replay writes them.
 fn report(edit: impl FnOnce(&mut Value)) -> (Vec<u8>, String) {
+    let holdout = midnight("2026-11-26");
     let mut value = json!({
         "abi":"strategy_actions_v1","report_version":1,"paper_only":true,
         "source_sha256":digest(SOURCE),"parameters":{"version":1,"params":{"n":1}},
         "capital":"5000",
-        "tape":{"dates":["2026-11-23","2026-11-25","2026-11-26"],"first_at_ms":1,"last_at_ms":2,"events":200,
-                "depth_events":100,"strategy_calls":100},
+        "tape":{"dates":["2026-11-26"],"first_at_ms":holdout+34_200_000,"last_at_ms":holdout+37_200_000,
+                "events":100,"depth_events":50,"strategy_calls":20},
         "summary":{"trades":10,"wins":6,"win_rate":"0.6","net_pnl":"0.01","median_trade":"0.5",
                    "worst_drawdown":"150","fees":"9","turnover":"40000","ending_cash":"5000.01",
                    "marked_equity":"5000.01","open_positions":0,"unmarked_positions":[]},
         "strategy_failures":{"strategy_wall_timeout":1},
+        "fills":round_trips(10),
+        "holdout":{"rule":"most_recent_third_v1","sessions":["2026-11-26"],"from_ms":holdout,
+                   "to_ms":holdout+23*3_600_000,"round_trips":10,"active_dates":["2026-11-26"]},
+        "in_sample":{"sessions":["2026-11-23","2026-11-25"],"from_ms":midnight("2026-11-23"),
+                     "to_ms":holdout-1,"report_sha256":"ab".repeat(32),
+                     "tape":{"dates":["2026-11-23","2026-11-25"],"first_at_ms":1,"last_at_ms":2,
+                             "events":100,"depth_events":50,"strategy_calls":80},
+                     "summary":{"trades":0,"wins":0,"win_rate":null,"net_pnl":"0","median_trade":null,
+                                "worst_drawdown":"0","fees":"0","turnover":"0","ending_cash":"5000",
+                                "marked_equity":"5000","open_positions":0,"unmarked_positions":[]},
+                     "strategy_failures":{}},
     });
     edit(&mut value);
+    // A test may drop the held-out block to model an older or single-session
+    // report; otherwise it records what the fill ledger says.
+    if value["holdout"].is_object() {
+        let (round_trips, active_dates) = ledger(value["fills"].as_array().unwrap());
+        value["holdout"]["round_trips"] = json!(round_trips);
+        value["holdout"]["active_dates"] = json!(active_dates);
+    }
     let bytes = artifact_bytes(&value).unwrap();
     let sha = digest(&bytes);
     (bytes, sha)
+}
+
+/// The IST midnight of an exchange date, the boundary between split parts.
+fn midnight(day: &str) -> i64 {
+    nivra_store::market_archive::ist_midnight(day.parse().unwrap())
+}
+
+/// The reasons a report is refused, for the acceptance table.
+fn refusal(bytes: &[u8], sha: &str, thresholds: &Thresholds) -> Vec<Reason> {
+    accept(bytes, sha, SOURCE, thresholds)
+        .err()
+        .map(|refused| refused.reasons)
+        .unwrap_or_default()
+}
+
+/// The fixture's own count: a position opened and fully exited is one trade.
+fn ledger(fills: &[Value]) -> (u64, Vec<String>) {
+    let (mut held, mut closed) = (BTreeMap::<&str, u64>::new(), 0);
+    let mut dates = BTreeSet::new();
+    for fill in fills {
+        let key = fill["instrument"]["key"].as_str().unwrap();
+        let at = fill["at"].as_i64().unwrap();
+        let units = fill["units"].as_u64().unwrap();
+        let offset = chrono::FixedOffset::east_opt(19_800).unwrap();
+        dates.insert(
+            chrono::DateTime::from_timestamp_millis(at)
+                .unwrap()
+                .with_timezone(&offset)
+                .date_naive()
+                .to_string(),
+        );
+        let left = held.entry(key).or_default();
+        if fill["buy"].as_bool().unwrap() {
+            *left += units;
+        } else {
+            *left -= units;
+            closed += u64::from(*left == 0);
+        }
+    }
+    (closed, dates.into_iter().collect())
+}
+
+/// `n` positions opened and fully closed on the held-out session.
+fn round_trips(n: u64) -> Value {
+    all_fills((0..n).map(|_| (10, vec![10])))
+}
+
+/// One entry of 100 units sold down in `pieces`, all on the held-out session.
+fn one_entry_sold_in(pieces: u64) -> Value {
+    all_fills([(100, vec![100 / pieces; pieces as usize])])
+}
+
+/// A fill ledger for entries of `units`, each sold in the given pieces.
+fn all_fills(entries: impl IntoIterator<Item = (u64, Vec<u64>)>) -> Value {
+    let holdout = midnight("2026-11-26");
+    let mut fills = Vec::new();
+    let mut at = holdout + 34_200_000;
+    for (units, pieces) in entries {
+        fills.push(
+            json!({"at":at,"instrument":{"key":"NSE_EQ|INE000000001"},"units":units,
+            "buy":true,"price":"100","fee":"0.01"}),
+        );
+        at += 1_000;
+        for piece in pieces {
+            fills.push(
+                json!({"at":at,"instrument":{"key":"NSE_EQ|INE000000001"},"units":piece,
+                "buy":false,"price":"100.05","fee":"0.01"}),
+            );
+            at += 1_000;
+        }
+    }
+    json!(fills)
 }
 
 #[test]
 fn acceptance_names_each_threshold_and_integrity_failure() {
     let defaults = Thresholds::default();
     type Edit = fn(&mut Value);
-    let rows: [(&str, Edit, &Thresholds, &[Reason]); 16] = [
+    let rows: [(&str, Edit, &Thresholds, &[Reason]); 21] = [
         ("at every bound", |_| {}, &defaults, &[]),
         (
             "trades above",
-            |r| r["summary"]["trades"] = json!(11),
+            |r| r["fills"] = round_trips(11),
             &defaults,
             &[],
         ),
         (
             "trades below",
-            |r| r["summary"]["trades"] = json!(9),
+            |r| r["fills"] = round_trips(9),
             &defaults,
             &[Reason::TooFewTrades],
         ),
@@ -78,6 +172,16 @@ fn acceptance_names_each_threshold_and_integrity_failure() {
             &[Reason::NetPnlTooLow],
         ),
         (
+            // The held-out part decides, whatever the in-sample part earned.
+            "holdout loses while in-sample wins",
+            |r| {
+                r["in_sample"]["summary"]["net_pnl"] = json!("42.50");
+                r["summary"]["net_pnl"] = json!("-0.01");
+            },
+            &defaults,
+            &[Reason::NetPnlTooLow],
+        ),
+        (
             "drawdown below",
             |r| r["summary"]["worst_drawdown"] = json!("149.99"),
             &defaults,
@@ -90,24 +194,36 @@ fn acceptance_names_each_threshold_and_integrity_failure() {
             &[Reason::DrawdownTooDeep],
         ),
         (
+            // Both segments' call dates count; duplicates are one date.
             "duplicate dates count once",
-            |r| r["tape"]["dates"] = json!(["2026-11-23", "2026-11-25", "2026-11-25"]),
+            |r| r["in_sample"]["tape"]["dates"] = json!(["2026-11-23", "2026-11-23"]),
             &defaults,
             &[Reason::TooFewTapeDates],
         ),
         (
-            "three distinct dates with a duplicate",
+            "no calls at all",
             |r| {
-                r["tape"]["dates"] = json!(["2026-11-23", "2026-11-25", "2026-11-26", "2026-11-26"])
+                r["tape"]["dates"] = json!([]);
+                r["in_sample"]["tape"]["dates"] = json!([]);
             },
             &defaults,
-            &[],
+            &[Reason::TooFewTapeDates],
         ),
         (
             "failures above",
             |r| r["strategy_failures"]["strategy_exit"] = json!(1),
             &defaults,
             &[Reason::TooManyStrategyFailures],
+        ),
+        (
+            // A quiet strategy that never fails still has to trade.
+            "a refusal on every call is not a trade",
+            |r| {
+                r["fills"] = json!([]);
+                r["strategy_failures"] = json!({});
+            },
+            &defaults,
+            &[Reason::TooFewTrades],
         ),
         (
             "still holding",
@@ -118,11 +234,40 @@ fn acceptance_names_each_threshold_and_integrity_failure() {
         (
             "several misses",
             |r| {
-                r["summary"]["trades"] = json!(2);
+                r["fills"] = round_trips(2);
                 r["summary"]["net_pnl"] = json!("-1");
             },
             &defaults,
             &[Reason::TooFewTrades, Reason::NetPnlTooLow],
+        ),
+        (
+            "no holdout",
+            |r| {
+                let map = r.as_object_mut().unwrap();
+                map.remove("holdout");
+                map.remove("in_sample");
+            },
+            &defaults,
+            &[
+                Reason::HoldoutNotAvailable,
+                Reason::TooFewTapeDates,
+                Reason::TooManyStrategyFailures,
+            ],
+        ),
+        (
+            "holdout is not the rule's split",
+            |r| {
+                r["holdout"]["sessions"] = json!(["2026-11-25", "2026-11-26"]);
+                r["in_sample"]["sessions"] = json!(["2026-11-23"]);
+            },
+            &defaults,
+            &[Reason::HoldoutSplitInvalid],
+        ),
+        (
+            "a call date outside its segment",
+            |r| r["tape"]["dates"] = json!(["2026-11-25"]),
+            &defaults,
+            &[Reason::HoldoutSplitInvalid],
         ),
         (
             "not paper",
@@ -151,17 +296,26 @@ fn acceptance_names_each_threshold_and_integrity_failure() {
     ];
     for (name, edit, thresholds, expected) in rows {
         let (bytes, sha) = report(edit);
-        let got = accept(&bytes, &sha, SOURCE, thresholds)
-            .err()
-            .unwrap_or_default();
+        let got = refusal(&bytes, &sha, thresholds);
         assert_eq!(got, expected, "{name}");
     }
+    // A held-out block that disagrees with the report's own fill ledger is
+    // refused rather than trusted.
+    let (bytes, _) = report(|_| {});
+    let mut tampered: Value = serde_json::from_slice(&bytes).unwrap();
+    tampered["holdout"]["round_trips"] = json!(9);
+    let bytes = artifact_bytes(&tampered).unwrap();
+    let sha = digest(&bytes);
+    assert_eq!(
+        refusal(&bytes, &sha, &defaults),
+        vec![Reason::HoldoutFiguresMismatch]
+    );
     // Stored bytes that do not hash to the recorded report hash never pass.
     let (mut bytes, sha) = report(|_| {});
     bytes.push(b' ');
     assert_eq!(
-        accept(&bytes, &sha, SOURCE, &defaults).err(),
-        Some(vec![Reason::ReportHashMismatch])
+        refusal(&bytes, &sha, &defaults),
+        vec![Reason::ReportHashMismatch]
     );
     // The planner block fills omitted fields with defaults and refuses a
     // net P&L bar below zero.
@@ -182,6 +336,88 @@ fn acceptance_names_each_threshold_and_integrity_failure() {
         )
         .is_err()
     );
+}
+
+/// #70 (T3.1): one position sold in ten pieces is one trade, not ten, so ten
+/// partial sells of a single entry must not satisfy the trade bar. A refusal
+/// names the rule it broke and the figures that rule read.
+#[test]
+fn one_entry_sold_in_ten_pieces_is_one_trade_and_says_why() {
+    let (bytes, sha) = report(|r| {
+        r["fills"] = one_entry_sold_in(10);
+    });
+    let refused = accept(&bytes, &sha, SOURCE, &Thresholds::default())
+        .err()
+        .unwrap();
+    assert_eq!(refused.reasons, vec![Reason::TooFewTrades]);
+    assert_eq!(refused.figures["trades"], json!(1), "{}", refused.figures);
+    assert_eq!(refused.figures["sell_fills"], json!(10));
+    assert_eq!(refused.figures["active_dates"], json!(["2026-11-26"]));
+
+    let (bytes, sha) = report(|r| {
+        r["fills"] = round_trips(2);
+        r["summary"]["net_pnl"] = json!("-7.50");
+        r["summary"]["worst_drawdown"] = json!("120");
+    });
+    let refused = accept(&bytes, &sha, SOURCE, &Thresholds::default())
+        .err()
+        .unwrap();
+    assert_eq!(
+        refused.reasons,
+        vec![Reason::TooFewTrades, Reason::NetPnlTooLow]
+    );
+    let figures = &refused.figures;
+    assert_eq!(figures["trades"], json!(2), "{figures}");
+    assert_eq!(figures["sell_fills"], json!(2), "{figures}");
+    assert_eq!(figures["net_pnl"], json!("-7.5"), "{figures}");
+    assert_eq!(figures["drawdown_bps"], json!(240), "{figures}");
+    assert_eq!(figures["holdout_sessions"], json!(["2026-11-26"]));
+    assert_eq!(figures["active_dates"], json!(["2026-11-26"]));
+    assert_eq!(
+        figures["tape_dates"],
+        json!(["2026-11-23", "2026-11-25", "2026-11-26"])
+    );
+    assert_eq!(figures["failure_bps"], json!(100));
+    assert_eq!(
+        figures["in_sample"]["report_sha256"],
+        json!("ab".repeat(32))
+    );
+}
+
+/// #70: the split is the most recent third of the tape's sessions, the same
+/// for every strategy on that tape.
+#[test]
+fn the_held_out_part_is_the_most_recent_third_of_the_tape() {
+    let days = |count: usize| -> Vec<chrono::NaiveDate> {
+        (0..count)
+            .map(|index| {
+                chrono::NaiveDate::from_ymd_opt(2026, 11, 1)
+                    .unwrap()
+                    .checked_add_days(chrono::Days::new(index as u64))
+                    .unwrap()
+            })
+            .collect()
+    };
+    let at = |day: chrono::NaiveDate| nivra_store::market_archive::ist_midnight(day);
+    // A single recorded session leaves nothing to confirm on.
+    assert_eq!(super::acceptance::split(&days(1), 0, i64::MAX), None);
+    for (count, held) in [(2, 1), (3, 1), (4, 1), (5, 1), (6, 2), (9, 3), (20, 6)] {
+        let sessions = days(count);
+        let split = super::acceptance::split(&sessions, 0, i64::MAX).unwrap();
+        assert_eq!(split.holdout.sessions, sessions[count - held..], "{count}");
+        assert_eq!(
+            split.in_sample.sessions,
+            sessions[..count - held],
+            "{count}"
+        );
+        assert_eq!(split.holdout.sessions.len(), held, "{count}");
+        assert_eq!(split.in_sample.to_ms, at(split.holdout.sessions[0]) - 1);
+        assert_eq!(split.holdout.from_ms, at(split.holdout.sessions[0]));
+    }
+    // A window that starts inside the held-out part has no in-sample evidence.
+    let sessions = days(3);
+    let inside = at(sessions[2]) + 34_200_000;
+    assert_eq!(super::acceptance::split(&sessions, inside, i64::MAX), None);
 }
 
 #[test]
@@ -634,4 +870,47 @@ fn unreviewed_or_stale_review_entries_are_refused() {
     let chosen = super::choice::choose(&library, &policy(&[], 'a')).unwrap();
     assert!(chosen.running.is_none());
     assert_eq!(chosen.reason, Some("strategy_review_changed"));
+}
+
+/// #70: one held-out date grades one strategy, so a lane cannot keep resubmitting
+/// new parameter sets until one passes on the same dates. The same source and
+/// params may be replayed to reproduce a verdict.
+#[test]
+fn a_held_out_date_grades_one_strategy() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::at(dir.path().join("strategy-library"));
+    let day: chrono::NaiveDate = "2026-11-26".parse().unwrap();
+    let other: chrono::NaiveDate = "2026-11-25".parse().unwrap();
+    let first = "1".repeat(64);
+    let second = "2".repeat(64);
+    let use_of = |strategy: &str| HoldoutUse {
+        strategy_id: strategy.to_owned(),
+        source_sha256: "a".repeat(64),
+        report_sha256: "b".repeat(64),
+        sessions: vec![day],
+        from_ms: midnight("2026-11-26"),
+        to_ms: midnight("2026-11-26") + 23 * 3_600_000,
+        verdict: "rejected".into(),
+        at_ms: 1,
+    };
+    assert_eq!(library.holdout_use(&[day], &first).unwrap(), None);
+    library.record_holdout(use_of(&first)).unwrap();
+    // A refused attempt still spends the dates: the refusal is evidence the
+    // candidate saw them.
+    let spent = library.holdout_use(&[day], &second).unwrap().unwrap();
+    assert_eq!(spent.strategy_id, first);
+    assert_eq!(spent.verdict, "rejected");
+    assert_eq!(spent.sessions, vec![day]);
+    // The same strategy reproduces its verdict on the same dates.
+    assert_eq!(library.holdout_use(&[day], &first).unwrap(), None);
+    // A date that graded nothing is still free.
+    assert_eq!(library.holdout_use(&[other], &second).unwrap(), None);
+    // Recording the same attempt twice keeps one record.
+    library.record_holdout(use_of(&first)).unwrap();
+    let log: serde_json::Value = serde_json::from_slice(
+        &fs::read(dir.path().join("strategy-library/holdouts.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(log["uses"].as_array().unwrap().len(), 1);
+    assert_eq!(log["version"], json!(1));
 }

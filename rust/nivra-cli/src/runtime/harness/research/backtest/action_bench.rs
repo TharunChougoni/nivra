@@ -242,9 +242,10 @@ fn metrics(report: &Value, bytes: &[u8], source: &[u8], replay_ms: u128) -> Metr
     let sha = digest(bytes);
     let (verdict, reasons) = match acceptance::accept(bytes, &sha, source, &Thresholds::default()) {
         Ok(_) => ("accepted".to_owned(), Vec::new()),
-        Err(reasons) => (
+        Err(refused) => (
             "rejected".to_owned(),
-            reasons
+            refused
+                .reasons
                 .iter()
                 .map(|r| {
                     serde_json::to_value(r)

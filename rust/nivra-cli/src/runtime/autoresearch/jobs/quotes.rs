@@ -182,11 +182,15 @@ pub(in crate::runtime::autoresearch) fn run_quote(
     struct Summary {
         net_pnl: Amount,
         worst_drawdown: Amount,
-        trades: u64,
         open_positions: u64,
     }
     let summary: Summary = serde_json::from_value(value["summary"].clone())
         .map_err(|_| "strategy_replay_report_unreadable")?;
+    // The score counts closed round trips on the held-out part, the same
+    // quantity acceptance grades.
+    let closed_trades = value["holdout"]["round_trips"]
+        .as_u64()
+        .ok_or("strategy_replay_report_unreadable")?;
     let drawdown = summary
         .worst_drawdown
         .checked_mul(Amount::from_integer(10_000))
@@ -195,7 +199,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
     let score = Score {
         net_pnl: summary.net_pnl,
         max_drawdown_bps: i64::try_from(drawdown).unwrap_or(i64::MAX),
-        closed_trades: summary.trades,
+        closed_trades,
         open_positions: summary.open_positions,
     };
     let accepted = value["acceptance"]["verdict"] == "accepted";

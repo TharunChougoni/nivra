@@ -18,6 +18,8 @@ pub(crate) use archive_bars::{
 };
 pub(crate) use recent_archive::{RECENT_ARCHIVE_DATASET_ID, RecentArchiveWindow};
 pub(crate) use replay_jobs::{is_replay_job, pending};
+#[cfg(test)]
+pub(crate) use strategy_replay::split_report;
 pub(crate) use strategy_replay::{ReplayGate, strategy_backtest};
 
 fn deserialize_params<'de, D>(deserializer: D) -> std::result::Result<Value, D::Error>

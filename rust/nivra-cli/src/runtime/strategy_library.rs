@@ -7,6 +7,7 @@
 //!   sources/<source_sha256>.py   content-addressed strategy source
 //!   reports/<report_sha256>.json content-addressed acceptance replay
 //!   controls.json                owner pin/disable/rollback log, append-only
+//!   holdouts.json                which strategy each held-out date graded
 //! ```
 //!
 //! Every file is written to a temporary name, synced and then linked or
@@ -40,6 +41,7 @@ const ENTRY_VERSION: u32 = 2;
 const MAX_ENTRY_BYTES: u64 = 65_536;
 const MAX_SOURCE_BYTES: u64 = 262_144;
 const MAX_CONTROLS_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_HOLDOUTS_BYTES: u64 = 1024 * 1024;
 
 /// Identity of the atomically published strategy choices. Sources and reports
 /// are content-addressed and verified when the controller resolves a choice.
@@ -159,6 +161,29 @@ pub(crate) struct LaneSelection {
 struct ControlLog {
     version: u32,
     controls: Vec<ControlRecord>,
+}
+
+/// One acceptance attempt over a held-out part of a recorded window. The
+/// held-out dates are spent by the attempt, so a later candidate cannot use the
+/// same dates to tune against.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HoldoutUse {
+    pub strategy_id: String,
+    pub source_sha256: String,
+    pub report_sha256: String,
+    pub sessions: Vec<NaiveDate>,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    /// `accepted` or `rejected`.
+    pub verdict: String,
+    pub at_ms: i64,
+}
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldoutLog {
+    version: u32,
+    uses: Vec<HoldoutUse>,
 }
 
 /// The library folded with its control log.
@@ -316,6 +341,66 @@ impl Library {
         let bytes = crate::read_bounded(&path, MAX_ENTRY_BYTES).ok()?;
         let parsed: review::EntryReview = serde_json::from_slice(&bytes).ok()?;
         parsed.is_current(source_sha256).then_some(parsed)
+    }
+
+    /// The earlier acceptance attempt whose held-out dates overlap `sessions`
+    /// and graded a different strategy. One held-out date grades one strategy;
+    /// the same source and params may be replayed to reproduce a verdict.
+    pub(crate) fn holdout_use(
+        &self,
+        sessions: &[NaiveDate],
+        strategy_id: &str,
+    ) -> Result<Option<HoldoutUse>> {
+        Ok(self.holdouts()?.into_iter().find(|used| {
+            used.strategy_id != strategy_id
+                && used
+                    .sessions
+                    .iter()
+                    .any(|day| sessions.iter().any(|held| held == day))
+        }))
+    }
+
+    /// Record that `used` was graded on these held-out dates. Later attempts
+    /// by another strategy are refused, accepted or not.
+    pub(crate) fn record_holdout(&self, used: HoldoutUse) -> Result<()> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.root)?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(self.root.join("holdouts.lock"))?;
+        lock.lock_exclusive()?;
+        let _lock = nivra_cli::lock::AdvisoryLock::new(lock);
+        let mut uses = self.holdouts()?;
+        if uses.contains(&used) {
+            return Ok(());
+        }
+        uses.push(used);
+        let bytes = serde_json::to_vec_pretty(&HoldoutLog { version: 1, uses })?;
+        let tmp = write_temp(&self.root, "holdouts.json", &bytes)?;
+        fs::rename(&tmp, self.root.join("holdouts.json"))?;
+        fs::File::open(&self.root)?.sync_all()?;
+        Ok(())
+    }
+
+    fn holdouts(&self) -> Result<Vec<HoldoutUse>> {
+        let path = self.root.join("holdouts.json");
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let log: HoldoutLog = serde_json::from_slice(
+            &crate::read_bounded(&path, MAX_HOLDOUTS_BYTES)
+                .map_err(|_| "strategy_holdouts_unreadable")?,
+        )
+        .map_err(|_| "strategy_holdouts_invalid")?;
+        if log.version != 1 {
+            return Err("strategy_holdouts_invalid".into());
+        }
+        Ok(log.uses)
     }
 
     pub(crate) fn save_review(&self, review: &review::EntryReview) -> Result<()> {

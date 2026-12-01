@@ -195,29 +195,66 @@ pub(crate) fn strategy_backtest(
             "reasons": reasons,
         }));
     }
-    let mut report = match replay::run_with_parity(
-        &worker,
-        args.source.as_bytes(),
-        &parameters,
-        tape.manifest(),
-        tape.events()?,
-        &stop,
-        gate.as_mut().and_then(|g| g.parity.as_mut()),
-    ) {
-        Ok(Ok(report)) => report,
-        // No report is kept for a partial replay.
-        Ok(Err(stopped)) => {
-            return Ok(stopped_replay(
-                stopped.reason,
-                stopped.strategy_calls,
-                stopped.last_at_ms,
-            ));
+    // The tape's sessions, not the strategy's calls, cut the window: the same
+    // strategy gets the same held-out dates whatever it does.
+    let sessions: Vec<chrono::NaiveDate> = archive
+        .as_ref()
+        .map_or_else(|| vec![c.session], |info| info.sessions.clone());
+    let split = acceptance::split(&sessions, args.selection_from_ms, args.selection_to_ms);
+    let source_sha256 = digest(args.source.as_bytes());
+    let strategy_id = strategy_library::strategy_id(&source_sha256, &args.params)?;
+    // One held-out date grades one strategy. The same source and params may be
+    // replayed to reproduce a verdict; a different candidate over dates that
+    // were already scored is refused before it can be tuned against them.
+    if let Some(split) = &split {
+        let library = Library::at(strategy_library::root(c)?);
+        if let Some(spent) = library.holdout_use(&split.holdout.sessions, &strategy_id)? {
+            return Ok(json!({
+                "status":"not_dispatched",
+                "reason":"strategy_holdout_consumed",
+                "holdout":split.holdout,
+                "consumed":spent,
+                "next_condition":"wait_for_a_later_closed_session"
+            }));
         }
-        Err(error) => {
-            return Ok(not_dispatched(&crate::runtime::failure_code(
-                error.as_ref(),
-            )));
+    }
+    let segment = SegmentRun {
+        worker: &worker,
+        source: args.source.as_bytes(),
+        manifest: tape.manifest(),
+        stop: &stop,
+    };
+    let windowed = |segment: &acceptance::Segment| replay::Parameters {
+        from_ms: Some(segment.from_ms),
+        to_ms: Some(segment.to_ms),
+        ..parameters.clone()
+    };
+    let (mut report, in_sample) = match &split {
+        Some(split) => {
+            let in_sample = match pass(&segment, &windowed(&split.in_sample), &tape, None) {
+                Pass::Report(report) => report,
+                Pass::Answer(answer) => return Ok(answer),
+            };
+            let holdout = match pass(
+                &segment,
+                &windowed(&split.holdout),
+                &tape,
+                gate.as_mut().and_then(|g| g.parity.as_mut()),
+            ) {
+                Pass::Report(report) => report,
+                Pass::Answer(answer) => return Ok(answer),
+            };
+            (holdout, Some(in_sample))
         }
+        None => match pass(
+            &segment,
+            &parameters,
+            &tape,
+            gate.as_mut().and_then(|g| g.parity.as_mut()),
+        ) {
+            Pass::Report(report) => (report, None),
+            Pass::Answer(answer) => return Ok(answer),
+        },
     };
     let qualification = if let Some(gate) = &gate {
         let summary = &report["summary"];
@@ -226,13 +263,25 @@ pub(crate) fn strategy_backtest(
         let drawdown = worst
             .checked_mul(Amount::from_integer(10_000))?
             .checked_floor_ratio(capital)?;
-        let complete = report["tape"]["dates"] == json!(gate.sessions)
-            && archive
+        // Each segment must call the strategy on every session it claims.
+        let covered = |report: &Value, expected: &Value| report["tape"]["dates"] == *expected;
+        let complete = archive
+            .as_ref()
+            .is_none_or(|info| info.missing_sessions.is_empty())
+            && match (&split, &in_sample) {
+                (Some(split), Some(in_sample)) => {
+                    covered(in_sample, &json!(split.in_sample.sessions))
+                        && covered(&report, &json!(split.holdout.sessions))
+                }
+                _ => covered(&report, &json!(gate.sessions)),
+            };
+        let flat = summary["open_positions"] == 0
+            && in_sample
                 .as_ref()
-                .is_some_and(|info| info.missing_sessions.is_empty());
+                .is_none_or(|run| run["summary"]["open_positions"] == 0);
         let mut reason = if !complete {
             Some("quote_coverage_incomplete")
-        } else if summary["open_positions"] != 0 {
+        } else if !flat {
             Some("quote_positions_open")
         } else if net <= Amount::ZERO {
             Some("quote_net_not_positive")
@@ -248,9 +297,14 @@ pub(crate) fn strategy_backtest(
                 reason.get_or_insert(failure);
             }
         }
+        // The parent is compared on the same held-out dates as the candidate.
         let comparator = if let Some((source, params)) = gate.parent {
             let mut options = parameters.clone();
             options.params = params.clone();
+            if let Some(split) = &split {
+                options.from_ms = Some(split.holdout.from_ms);
+                options.to_ms = Some(split.holdout.to_ms);
+            }
             match replay::run(
                 &worker,
                 source,
@@ -281,40 +335,83 @@ pub(crate) fn strategy_backtest(
             reason.get_or_insert("quote_parent_not_improved");
         }
         report["qualification"] = json!({"comparator_net_pnl":comparator,"paired_net_pnl":delta,
-            "complete":complete,"reason":reason});
+            "complete":complete,"reason":reason,
+            "in_sample_net_pnl":in_sample.as_ref().map(|run| run["summary"]["net_pnl"].clone())});
         reason
     } else {
         None
     };
+    let directory = c.directory.join("model").join("strategy-replays");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    if let (Some(split), Some(in_sample)) = (&split, &in_sample) {
+        // The in-sample run is kept beside the grade, so a reviewer can read
+        // both parts of the window and check the split.
+        let in_sample_bytes = nivra_cli::canonical_json::bytes(in_sample)?;
+        let in_sample_sha256 = digest(&in_sample_bytes);
+        strategy_library::write_new(
+            &directory,
+            &format!("{in_sample_sha256}.json"),
+            &in_sample_bytes,
+        )?;
+        report = split_report(report, in_sample, split, &in_sample_sha256)?;
+    }
     if let Some(archive) = archive {
         report["tape"]["archive_window"] = json!(archive);
         report["tape"]["events_sha256"] = report["events_sha256"].clone();
     }
     let bytes = nivra_cli::canonical_json::bytes(&report)?;
     let report_sha256 = digest(&bytes);
-    let directory = c.directory.join("model").join("strategy-replays");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)?;
     // Content-addressed: an existing file already holds these exact bytes.
     let name = format!("{report_sha256}.json");
     strategy_library::write_new(&directory, &name, &bytes)?;
     // Acceptance reads the stored bytes, so a damaged file cannot register.
     let stored = crate::read_bounded(&directory.join(&name), 32 * 1024 * 1024)
         .map_err(|_| "strategy_replay_report_unreadable")?;
-    let acceptance = if let Some(reason) = qualification {
-        json!({"verdict":"rejected","reasons":[reason]})
-    } else {
-        accept_and_register(
-            c,
-            cfg,
+    let thresholds_used = cfg.strategy_acceptance.clone().unwrap_or_default();
+    // A gate reason is final; otherwise the stored report is graded against the
+    // thresholds on its held-out part.
+    let graded: std::result::Result<acceptance::Accepted, Value> = match qualification {
+        Some(reason) => Err(json!({"verdict":"rejected","reasons":[reason]})),
+        None => match acceptance::accept(
             &stored,
             &report_sha256,
             args.source.as_bytes(),
-            author,
-            now,
-        )
+            &thresholds_used,
+        ) {
+            Ok(accepted) => Ok(accepted),
+            Err(refused) => Err(json!({"verdict":"rejected","reasons":refused.reasons,
+                "thresholds":thresholds_used,"figures":refused.figures})),
+        },
+    };
+    // Every completed replay spends the held-out dates it was graded on,
+    // whatever the verdict, so a refused candidate cannot be tuned against
+    // them and resubmitted. A failed write refuses the whole replay: nothing
+    // registers on a ledger the host could not record.
+    if let Some(split) = &split {
+        Library::at(strategy_library::root(c)?)
+            .record_holdout(strategy_library::HoldoutUse {
+                strategy_id,
+                source_sha256,
+                report_sha256: report_sha256.clone(),
+                sessions: split.holdout.sessions.clone(),
+                from_ms: split.holdout.from_ms,
+                to_ms: split.holdout.to_ms,
+                verdict: if graded.is_ok() {
+                    "accepted"
+                } else {
+                    "rejected"
+                }
+                .into(),
+                at_ms: now,
+            })
+            .map_err(|_| "strategy_holdout_unrecorded")?;
+    }
+    let acceptance = match graded {
+        Ok(accepted) => register_accepted(c, cfg, &accepted, author, now),
+        Err(refusal) => refusal,
     };
     Ok(json!({
         "status":"completed",
@@ -327,12 +424,49 @@ pub(crate) fn strategy_backtest(
         "env_sha256":report["worker"]["env_sha256"],
         "summary":report["summary"],
         "tape":report["tape"],
+        "holdout":report["holdout"],
+        "in_sample":report["in_sample"],
         "action_outcomes":report["action_outcomes"],
         "strategy_failures":report["strategy_failures"],
         "trades":report["trades"].as_array().map(|t| t.iter().take(50).collect::<Vec<_>>()),
         "acceptance":acceptance,
         "paper_only":true
     }))
+}
+
+/// The kept report is the held-out run, with the in-sample run's summary, tape
+/// block, failures and report hash beside it. Acceptance reads the held-out
+/// figures from this report and recounts them from its fill ledger.
+pub(crate) fn split_report(
+    mut report: Value,
+    in_sample: &Value,
+    split: &acceptance::Split,
+    in_sample_sha256: &str,
+) -> Result<Value> {
+    let held = acceptance::derived(
+        report["fills"]
+            .as_array()
+            .map_or(&[][..], |fills| fills.as_slice()),
+    )
+    .map_err(|_| "strategy_replay_fill_invalid")?;
+    report["holdout"] = json!({
+        "rule": acceptance::HOLDOUT_RULE,
+        "sessions": split.holdout.sessions,
+        "from_ms": split.holdout.from_ms,
+        "to_ms": split.holdout.to_ms,
+        "round_trips": held.round_trips,
+        "active_dates": held.active_dates,
+    });
+    report["in_sample"] = json!({
+        "sessions": split.in_sample.sessions,
+        "from_ms": split.in_sample.from_ms,
+        "to_ms": split.in_sample.to_ms,
+        "report_sha256": in_sample_sha256,
+        "summary": in_sample["summary"],
+        "tape": in_sample["tape"],
+        "strategy_failures": in_sample["strategy_failures"],
+    });
+    Ok(report)
 }
 
 fn stopped_replay(reason: &str, strategy_calls: usize, last_at_ms: Option<i64>) -> Value {
@@ -343,6 +477,62 @@ fn stopped_replay(reason: &str, strategy_calls: usize, last_at_ms: Option<i64>) 
         "last_at_ms":last_at_ms,
         "next_condition":"retry_with_a_narrower_selection_window"
     })
+}
+
+/// A pass that produced a report, or the answer `backtest` gives instead of one
+/// when it stopped on budget or could not read its tape.
+enum Pass {
+    Report(Value),
+    Answer(Value),
+}
+
+fn pass(
+    segment: &SegmentRun<'_>,
+    parameters: &replay::Parameters,
+    tape: &Tape,
+    parity: Option<&mut replay::TranslationParity>,
+) -> Pass {
+    match segment.replay(parameters, tape, parity) {
+        Ok(Ok(report)) => Pass::Report(report),
+        // No report is kept for a partial replay.
+        Ok(Err(stopped)) => Pass::Answer(stopped_replay(
+            stopped.reason,
+            stopped.strategy_calls,
+            stopped.last_at_ms,
+        )),
+        Err(error) => Pass::Answer(not_dispatched(&crate::runtime::failure_code(
+            error.as_ref(),
+        ))),
+    }
+}
+
+/// One replay pass over a tape: a whole window, or one part of a split window.
+/// Each pass starts with the sleeve's capital and an empty portfolio, so the
+/// held-out part cannot inherit an in-sample position.
+struct SegmentRun<'a> {
+    worker: &'a strategy::WorkerConfig,
+    source: &'a [u8],
+    manifest: &'a [u8],
+    stop: &'a dyn Fn() -> Option<&'static str>,
+}
+
+impl SegmentRun<'_> {
+    fn replay(
+        &self,
+        parameters: &replay::Parameters,
+        tape: &Tape,
+        parity: Option<&mut replay::TranslationParity>,
+    ) -> Result<std::result::Result<Value, replay::Stopped>> {
+        replay::run_with_parity(
+            self.worker,
+            self.source,
+            parameters,
+            self.manifest,
+            tape.events()?,
+            self.stop,
+            parity,
+        )
+    }
 }
 
 /// What a replay runs over: a book journal's in-memory tape, or an archive
@@ -428,24 +618,17 @@ fn build_tape(
     }
 }
 
-/// Run acceptance, review gate (AST + model review), and register an accepted
-/// strategy. The verdict goes back to the model; failures are reported, never hidden.
-fn accept_and_register(
+/// Review gate (AST + model review) and registration for a report that already
+/// passed acceptance. The verdict goes back to the model; failures are
+/// reported, never hidden.
+fn register_accepted(
     c: &Config,
     cfg: &PlannerConfig,
-    report: &[u8],
-    report_sha256: &str,
-    source: &[u8],
+    accepted: &acceptance::Accepted<'_>,
     author: Author,
     now: i64,
 ) -> Value {
-    let thresholds = cfg.strategy_acceptance.clone().unwrap_or_default();
-    let accepted = match acceptance::accept(report, report_sha256, source, &thresholds) {
-        Ok(accepted) => accepted,
-        Err(reasons) => {
-            return json!({"verdict":"rejected","reasons":reasons,"thresholds":thresholds});
-        }
-    };
+    let thresholds = accepted.thresholds.clone();
     let library = match strategy_library::root(c).map(Library::at) {
         Ok(library) => library,
         Err(error) => {
@@ -480,7 +663,7 @@ fn accept_and_register(
         };
         match review::review_source(
             &worker.python_path,
-            source,
+            accepted.source,
             worker.env_dir.is_some(),
             None,
             &mut reviewer,
@@ -498,7 +681,7 @@ fn accept_and_register(
             }
         }
     };
-    match library.register(&accepted, &entry_review, author, now) {
+    match library.register(accepted, &entry_review, author, now) {
         Ok(registration) => json!({
             "verdict":"accepted",
             "strategy_id":registration.entry.strategy_id,
