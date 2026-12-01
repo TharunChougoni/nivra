@@ -66,11 +66,12 @@ option order must:
 No option is opened on its expiry day or held past it. On expiry day the
 runtime sells at the bid while a fresh executable quote exists. Whatever is
 still held at the close is cash-settled from the clock and the contract the
-entry recorded: an out-of-the-money lot returns nothing, and an in-the-money
-lot returns its intrinsic value less the fee schedule's sell charge. A
-settlement is journalled and reported as a settlement, never as a fill. A lot
-that cannot be settled halts the book. Cash liquidity, traded-value and
-circuit screens do not apply to option premiums.
+entry recorded, against the expiry day's last recorded index point: an
+out-of-the-money lot returns nothing, and an in-the-money lot returns its
+intrinsic value less the fee schedule's sell charge. A settlement is journalled
+and reported as a settlement, never as a fill. A lot that cannot be settled
+halts the book. Cash liquidity, traded-value and circuit screens do not apply
+to option premiums.
 
 Each position records the contract its entry traded. A rebuilt shortlist keeps
 every held strike: one the chain still lists joins the strike window, and one

@@ -42,9 +42,13 @@ extended it to 31 March 2026. No later extension was found, so this model uses
 
 An option held to expiry in the money is exercised. NSE/FATAX/73524 charges
 0.15% STT on its intrinsic value, paid by the buyer. Other charges on the
-settlement value also apply. The runtime sells before expiry, so this model
-has no exercise charges. A long option held into expiry would cost more than
-this model shows.
+settlement value also apply.
+
+At the close, the runtime settles a held in-the-money long at its intrinsic
+value and charges the sell side of the configured `NSE_FO` schedule on that
+value. A worthless lot is charged nothing. The schedule models a sale, not an
+exercise, so it omits exercise STT: an in-the-money settlement is charged
+slightly less than NSE would charge.
 
 ## Nifty lot size
 
