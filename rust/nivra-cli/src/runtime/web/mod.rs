@@ -11,7 +11,7 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
-        OnceLock,
+        OnceLock, RwLock,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -237,16 +237,27 @@ struct BacktestInput {
 fn research_available(v: &serde_json::Value) -> bool {
     v["mode"] == "research"
 }
-/// The dashboard's session API reads the controller's own state directory. The
-/// history file always lives at `<root>/model/...`; anything else
-/// disables the session routes instead of guessing a path.
-fn runtime_root(history: Option<&PathBuf>) -> Option<PathBuf> {
-    let path = history?;
-    let model = path.parent()?;
-    if model.file_name()? != "model" {
-        return None;
+/// The session directory the dashboard's session routes read. The controller
+/// holds a clone and moves it when it adopts the next dated session, so the
+/// routes follow a rollover without a restart.
+#[derive(Clone)]
+pub(crate) struct SessionRoot(Arc<RwLock<PathBuf>>);
+impl SessionRoot {
+    pub(crate) fn new(directory: PathBuf) -> Self {
+        Self(Arc::new(RwLock::new(directory)))
     }
-    model.parent().map(Path::to_path_buf)
+    pub(crate) fn set(&self, directory: PathBuf) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = directory;
+    }
+    fn get(&self) -> PathBuf {
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 /// A refused request: status line, error code and an optional `Retry-After`.
 type Refusal = (&'static str, &'static str, Option<u64>);
@@ -269,7 +280,7 @@ impl Ctx {
             public_host,
             view,
             settings,
-            history: None,
+            session_root: None,
             features: None,
             equity: None,
             instrument_catalog: None,
@@ -280,8 +291,8 @@ impl Ctx {
             event_feed: None,
         }
     }
-    pub(crate) fn with_history(mut self, history: PathBuf) -> Self {
-        self.history = Some(history);
+    pub(crate) fn with_session_root(mut self, session_root: SessionRoot) -> Self {
+        self.session_root = Some(session_root);
         self
     }
     pub(crate) fn with_series(
@@ -347,7 +358,7 @@ impl Ctx {
             if let Ok(route @ (router::Route::Backtest | router::Route::BacktestExample)) = route {
                 return self.backtest(route, head, body);
             }
-            let session_root = runtime_root(self.history.as_ref());
+            let session_root = self.session_root.as_ref().map(SessionRoot::get);
             return v1::dispatch(route, head, self, session_root.as_deref());
         }
         let request_path = line
@@ -480,7 +491,7 @@ pub(crate) struct Ctx {
     public_host: Option<DashboardPublicHost>,
     view: Arc<Mutex<serde_json::Value>>,
     settings: DashboardSettings,
-    history: Option<PathBuf>,
+    session_root: Option<SessionRoot>,
     features: Option<Arc<Mutex<FeatureStore>>>,
     equity: Option<Arc<Mutex<EquitySeries>>>,
     instrument_catalog: Option<Arc<Mutex<Option<crate::runtime::instrument_display::Catalog>>>>,
@@ -619,7 +630,7 @@ mod tests {
                 token: "fixture".into(),
                 public_host: None,
                 view: view(),
-                history: None,
+                session_root: None,
                 features: None,
                 equity: None,
                 instrument_catalog: None,
@@ -681,7 +692,7 @@ mod tests {
             token: "fixture".into(),
             public_host: None,
             view: view(),
-            history: None,
+            session_root: None,
             features: None,
             equity: None,
             instrument_catalog: None,

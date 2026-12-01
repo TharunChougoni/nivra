@@ -145,6 +145,8 @@ struct Controller {
     display_catalog_started: AtomicBool,
     instrument_catalog: Arc<Mutex<Option<crate::runtime::instrument_display::Catalog>>>,
     equity_series: Arc<Mutex<web::EquitySeries>>,
+    /// The session directory the dashboard's session routes read.
+    session_root: web::SessionRoot,
     index_features: Arc<Mutex<FeatureStore>>,
     feature_store: Arc<Mutex<FeatureStore>>,
     view: Arc<Mutex<serde_json::Value>>,
@@ -520,6 +522,7 @@ impl Controller {
             c.dashboard.equity_max_points,
         )));
         let instrument_catalog = Arc::new(Mutex::new(None));
+        let session_root = web::SessionRoot::new(c.directory.clone());
         let display_catalog_started = AtomicBool::new(false);
         web::start(
             web::Ctx::new(
@@ -528,7 +531,7 @@ impl Controller {
                 Arc::clone(&view),
                 c.dashboard.clone(),
             )
-            .with_history(c.directory.join("model/live-stream.json"))
+            .with_session_root(session_root.clone())
             .with_series(
                 Arc::clone(&feature_store),
                 Arc::clone(&equity_series),
@@ -634,6 +637,7 @@ impl Controller {
             display_catalog_started,
             instrument_catalog,
             equity_series,
+            session_root,
             index_features,
             feature_store,
             view,

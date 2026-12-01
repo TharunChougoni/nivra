@@ -1,5 +1,14 @@
 # Source snapshot
 
+## Unreleased
+
+### Fixed
+
+- The dashboard follows the controller into the next session. A controller
+  that ran across midnight kept serving the previous day's model lanes,
+  transcripts and research record, so today's turns did not appear. No
+  upgrade step.
+
 ## 0.24.0 — 2026-11-30
 
 ### Fixed

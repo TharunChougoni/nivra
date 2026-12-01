@@ -167,6 +167,7 @@ impl Controller {
         self.rollover_seen = false;
         self.archive = Some(start_archive(&next)?);
         self.config = next;
+        self.session_root.set(self.config.directory.clone());
         self.history_attempt = HistoryAttempts::load(&self.config)?;
         self.last_history_check = 0;
         self.history_status =

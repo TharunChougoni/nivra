@@ -1564,3 +1564,42 @@ fn archive_series_reads_five_day_minute_chart_under_200ms() -> crate::runtime::R
     assert_eq!(daily["points"][4]["close"], "107.74");
     Ok(())
 }
+
+#[test]
+fn session_routes_follow_the_controller_to_the_next_session() {
+    let root = tempfile::tempdir().unwrap();
+    let write_turn = |session: &str, turn_id: &str| {
+        let agent = root.path().join(session).join("model/agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(
+            agent.join("turns.ndjson"),
+            format!(
+                "{{\"turn_id\":\"{turn_id}\",\"lane\":\"equity\",\"at_ms\":1,\"status\":\"ok\"}}\n"
+            ),
+        )
+        .unwrap();
+    };
+    write_turn("2026-11-30", "review-1");
+    write_turn("2026-12-01", "equity-1");
+    let session = SessionRoot::new(root.path().join("2026-11-30"));
+    let ctx = Ctx::new(
+        "fixture".into(),
+        None,
+        Arc::new(Mutex::new(serde_json::json!({"paper_only":true}))),
+        DashboardSettings::default(),
+    )
+    .with_session_root(session.clone());
+    let turns = || {
+        let reply = ctx.respond(
+            "GET /api/v1/agent HTTP/1.1\r\nHost: 127.0.0.1:8771\r\nAuthorization: Bearer fixture\r\n\r\n",
+            b"",
+        );
+        assert_eq!(reply.code, "200 OK");
+        let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        body["turns"][0]["turn_id"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(turns(), "review-1");
+    // The controller adopts the next dated session without restarting.
+    session.set(root.path().join("2026-12-01"));
+    assert_eq!(turns(), "equity-1");
+}

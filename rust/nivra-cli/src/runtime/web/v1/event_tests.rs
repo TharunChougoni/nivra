@@ -5,7 +5,7 @@ fn ctx(feed: Arc<TestFeed>, streams: usize) -> Ctx {
         token: "fixture".into(),
         public_host: None,
         view: Arc::new(Mutex::new(json!({"paper_only":true}))),
-        history: None,
+        session_root: None,
         features: None,
         equity: None,
         instrument_catalog: None,
