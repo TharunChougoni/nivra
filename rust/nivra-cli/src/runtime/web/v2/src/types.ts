@@ -287,6 +287,13 @@ export interface ResearchLoopStatus {
     idea?: { family?: string; hypothesis?: string } | null;
   } | null;
   incumbents?: number;
+  options?: {
+    status?: string | null;
+    observations?: number | null;
+    cohort_observations?: number | null;
+    cohort_dropped?: number | null;
+    cohort_cap?: number | null;
+  } | null;
 }
 export type RevisionName =
   | "portfolio"

@@ -1007,6 +1007,9 @@ export const STRATEGIES = {
   monthsCovered: (months: number) =>
     `The archive covers ${months} of 11 months`,
   tape: "Tape",
+  optionsReplay: "Options replay",
+  optionsCohortCapped: (kept: number, dropped: number) =>
+    `Kept ${kept} of ${kept + dropped} gate checks; ${dropped} were left out so the replay stays bounded.`,
   nextStep: "Next step",
   lastStep: "Last step",
   budget: "Today's budget",

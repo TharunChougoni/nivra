@@ -90,6 +90,8 @@ export function ResearchLoop({
     c = loop.campaign,
     latest = loop.latest,
     latestOutcome = latest ? experimentOutcome(latest) : null;
+  const cohortKept = loop.options?.cohort_observations ?? 0,
+    cohortDropped = loop.options?.cohort_dropped ?? 0;
   const detail = loop.reason_detail ? reasonDetail(loop.reason_detail) : null;
   return (
     <div className="grid gap-6 lg:grid-cols-3">
@@ -107,6 +109,11 @@ export function ResearchLoop({
           </p>
         )}
         {detail && <p className="text-dense text-text-3">{detail}</p>}
+        {cohortDropped > 0 && (
+          <p className="text-dense text-text-3">
+            {STRATEGIES.optionsCohortCapped(cohortKept, cohortDropped)}
+          </p>
+        )}
         <Facts
           items={[
             {

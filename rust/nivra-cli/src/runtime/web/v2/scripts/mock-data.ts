@@ -2591,6 +2591,13 @@ function researchLoopAt(
     reason: "waiting_for_seal",
     tape_state: "using_previous_tape",
     tape_session: "2026-11-20",
+    options: {
+      status: "ready",
+      observations: 128,
+      cohort_observations: 128,
+      cohort_dropped: 284,
+      cohort_cap: 128,
+    },
     next_step_ms: data.closeMs + 1_800_000,
     last_step_ms: now - 2_400_000,
     budget: {
