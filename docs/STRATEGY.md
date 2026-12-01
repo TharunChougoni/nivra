@@ -104,10 +104,8 @@ stack names each Indian cash-equity cost the book pays, in statutory parts:
   "exchange_bps":"0.307","sebi_bps":"0.01","stamp_duty_buy_bps":"0.3",
   "gst_bps":"1800","dp_charge_per_sell":"15.93",
   "stt":{
-    "equity":{"delivery_buy_bps":"10","delivery_sell_bps":"10",
-              "intraday_buy_bps":"0","intraday_sell_bps":"2.5"},
-    "etf":{"delivery_buy_bps":"0","delivery_sell_bps":"0.1",
-           "intraday_buy_bps":"0","intraday_sell_bps":"2.5"}},
+    "equity":{"delivery_buy_bps":"10","delivery_sell_bps":"10","intraday_sell_bps":"2.5"},
+    "etf":{"delivery_buy_bps":"0","delivery_sell_bps":"0.1","intraday_sell_bps":"2.5"}},
   "stt_rounding":"nearest_rupee",
   "slippage_bps":"5","rounding_increment":"0.01"}}
 ```
@@ -120,7 +118,7 @@ stack names each Indian cash-equity cost the book pays, in statutory parts:
 | `stamp_duty_buy_bps` | Stamp duty, buy side only |
 | `gst_bps` | GST on brokerage, exchange charge and SEBI fee (`1800` is 18%) |
 | `dp_charge_per_sell` | Depository participant charge, once per delivered sale order |
-| `stt` | STT in bps per instrument class, for delivery and intraday, buy and sell |
+| `stt` | STT in bps per class: a delivery purchase, a delivery sale and a sale without delivery. A purchase always pays the delivery rate |
 | `stt_rounding` | `nearest_rupee` rounds STT half upward to the whole rupee (STT rule 4); `exact` charges it as computed |
 | `slippage_bps` | Adverse slippage per side, applied once to the execution price. Below 10000 |
 | `rounding_increment` | Upward rounding step for the whole order charge. `null` is exact |

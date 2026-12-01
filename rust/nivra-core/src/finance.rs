@@ -447,22 +447,21 @@ pub enum CostClass {
 }
 
 /// One class's STT in basis points, by how the trade settles. Indian cash
-/// equity charges a delivery purchase and sale; an intraday sale only, at the
-/// lower non-delivery rate.
+/// equity charges a delivery purchase and sale, and a sale without delivery at
+/// the lower non-delivery rate. A purchase is always charged the delivery rate:
+/// the book cannot know the holding period when it fills.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SttRates {
     pub delivery_buy_bps: Money,
     pub delivery_sell_bps: Money,
-    pub intraday_buy_bps: Money,
     pub intraday_sell_bps: Money,
 }
 
 impl SttRates {
     fn for_side(&self, buy: bool, intraday: bool) -> Money {
         match (buy, intraday) {
-            (true, true) => self.intraday_buy_bps,
-            (true, false) => self.delivery_buy_bps,
+            (true, _) => self.delivery_buy_bps,
             (false, true) => self.intraday_sell_bps,
             (false, false) => self.delivery_sell_bps,
         }
@@ -472,7 +471,6 @@ impl SttRates {
         [
             self.delivery_buy_bps,
             self.delivery_sell_bps,
-            self.intraday_buy_bps,
             self.intraday_sell_bps,
         ]
         .into_iter()
@@ -482,11 +480,10 @@ impl SttRates {
 
 /// How STT is rounded after it is computed. STT rule 4 rounds the contract
 /// note's STT to the nearest rupee with the halfway point upward.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SttRounding {
     /// Charge the exact computed STT.
-    #[default]
     Exact,
     /// Round to the nearest whole rupee, half away from zero.
     NearestRupee,

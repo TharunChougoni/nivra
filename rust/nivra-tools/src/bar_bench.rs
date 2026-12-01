@@ -430,7 +430,7 @@ mod tests {
             let costs = dir.path().join("costs.json");
             fs::write(
                 &costs,
-                r#"{"per_order":"1","buy_bps":"0","sell_bps":"0","slippage_bps":"0","rounding_increment":"0.01"}"#,
+                r#"{"brokerage_per_order":"1","brokerage_bps":"0","exchange_bps":"0","sebi_bps":"0","stamp_duty_buy_bps":"0","gst_bps":"0","dp_charge_per_sell":"0","stt":{"equity":{"delivery_buy_bps":"0","delivery_sell_bps":"0","intraday_sell_bps":"0"}},"stt_rounding":"exact","slippage_bps":"0","rounding_increment":"0.01"}"#,
             )?;
             let output = dir.path().join("leaderboard.md");
             let options = Options {

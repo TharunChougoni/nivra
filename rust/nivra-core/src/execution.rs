@@ -2684,7 +2684,7 @@ mod execution_settings_tests {
         let session = super::local(now).unwrap().date_naive();
         let price = |value| Price::parse(value).unwrap();
         let mut book = Portfolio::with_capital(a("425"));
-        book.costs = Some(serde_json::from_value(serde_json::json!({"brokerage_per_order": "10", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}, "etf": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}, "option": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "0", "rounding_increment": null})).unwrap());
+        book.costs = Some(serde_json::from_value(serde_json::json!({"brokerage_per_order": "10", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_sell_bps": "0"}, "etf": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_sell_bps": "0"}, "option": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "0", "rounding_increment": null})).unwrap());
         let quote = |bid| Quote {
             bid: price(bid),
             ask: price("100"),

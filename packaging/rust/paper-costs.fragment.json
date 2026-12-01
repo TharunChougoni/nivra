@@ -11,13 +11,11 @@
       "equity": {
         "delivery_buy_bps": "10",
         "delivery_sell_bps": "10",
-        "intraday_buy_bps": "0",
         "intraday_sell_bps": "2.5"
       },
       "etf": {
         "delivery_buy_bps": "0",
         "delivery_sell_bps": "0.1",
-        "intraday_buy_bps": "0",
         "intraday_sell_bps": "2.5"
       }
     },
@@ -38,7 +36,6 @@
         "option": {
           "delivery_buy_bps": "0",
           "delivery_sell_bps": "15",
-          "intraday_buy_bps": "0",
           "intraday_sell_bps": "15"
         }
       },

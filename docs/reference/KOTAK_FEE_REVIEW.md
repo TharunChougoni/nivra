@@ -39,11 +39,11 @@ costs.
 | Brokerage | ₹0.01 per order, 0 bps | Simulated; no account plan is certified |
 | Exchange transaction + IPFT | 0.307 bps, each side | ₹306.99 + ₹0.01 per crore, dated public estimate above |
 | SEBI fee | 0.01 bps, each side | ₹10 per crore |
-| STT, delivery equity | 10 bps buy, 10 bps sell | 0.1% each side; the audit's floor |
-| STT, intraday equity | 0 bps buy, 2.5 bps sell | 0.025% non-delivery sale |
-| STT, delivery ETF | 0 bps buy, 0.1 bps sell | 0.001% sale of fund units; the NSE levy table is undated, so this rate is an assumption |
-| STT, intraday ETF | 0 bps buy, 2.5 bps sell | Non-delivery fund sale; unverified against a dated circular |
-| Stamp duty | 0.3 bps, buy only | 0.003% of consideration |
+| STT, delivery equity | 10 bps on the purchase and the sale | 0.1% each side; the audit's floor |
+| STT, intraday equity | 2.5 bps on the sale | 0.025% non-delivery sale |
+| STT, delivery ETF | 0 on the purchase, 0.1 bps on the sale | 0.001% sale of fund units; the NSE levy table is undated, so this rate is an assumption |
+| STT, intraday ETF | 2.5 bps on the sale | Non-delivery fund sale; unverified against a dated circular |
+| Stamp duty | 0.3 bps on the purchase | 0.003% of consideration |
 | GST | 1800 bps of brokerage, exchange and SEBI | 18% |
 | DP charge | ₹15.93 per delivered sale order | ₹13.50 plus 18% GST, a mid-range CDSL/NSDL figure; the account's own invoice is the certificate |
 

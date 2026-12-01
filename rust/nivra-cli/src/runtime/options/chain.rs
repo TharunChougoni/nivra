@@ -132,10 +132,10 @@ pub(crate) fn near_money(
             lot_cash: lot_cash.amount().to_string(),
             affordable_lots: fees.affordable_cash_lots(
                 Price::try_from(quote.ask.amount().checked_mul(lot)?)?,
-                // Execution sizes an option buy from the options sleeve
-                // (`Portfolio::sleeve_cash`), so the screen does too: a row
-                // the sleeve cannot pay for is never a signal.
-                portfolio.sleeve_cash(Sleeve::Options)?,
+                // Execution sizes an option buy from the options sleeve's
+                // settled cash, so the screen does too: a row the sleeve cannot
+                // pay for is never a signal.
+                portfolio.sleeve_spendable_cash(Sleeve::Options, now)?,
                 i64::MAX,
                 CostClass::Option,
                 false,
@@ -339,7 +339,9 @@ pub(crate) mod tests {
                 row.affordable_lots,
                 fees.affordable_cash_lots(
                     price,
-                    portfolio.sleeve_cash(Sleeve::Options).unwrap(),
+                    portfolio
+                        .sleeve_spendable_cash(Sleeve::Options, now)
+                        .unwrap(),
                     i64::MAX,
                     CostClass::Option,
                     false,

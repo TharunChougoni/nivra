@@ -21,7 +21,7 @@ fn price(text: &str) -> Price {
 fn costs(per_order: &str, sell_bps: &str) -> CostStack {
     let rates = serde_json::json!({
         "delivery_buy_bps": "0", "delivery_sell_bps": sell_bps,
-        "intraday_buy_bps": "0", "intraday_sell_bps": sell_bps,
+        "intraday_sell_bps": sell_bps,
     });
     serde_json::from_value(serde_json::json!({
         "brokerage_per_order": per_order,

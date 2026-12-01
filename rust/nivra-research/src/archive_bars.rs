@@ -752,7 +752,7 @@ mod tests {
     #[test]
     fn an_open_terminal_position_is_marked_at_its_last_close() -> Result<()> {
         let costs = serde_json::from_value(
-            json!({"brokerage_per_order": "2", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "0", "rounding_increment": "0.01"}),
+            json!({"brokerage_per_order": "2", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "0", "rounding_increment": "0.01"}),
         )?;
         let mut book = Book::new(Amount::from_integer(5000), &costs);
         let keys = ["NSE_EQ|fixture".to_owned()];
@@ -781,7 +781,7 @@ mod tests {
     #[test]
     fn bar_signal_fills_only_at_next_open_and_pays_both_legs() -> Result<()> {
         let costs = serde_json::from_value(
-            json!({"brokerage_per_order": "2", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "100", "rounding_increment": "0.01"}),
+            json!({"brokerage_per_order": "2", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "100", "rounding_increment": "0.01"}),
         )?;
         let mut book = Book::new(Amount::from_integer(5000), &costs);
         let keys = ["NSE_EQ|fixture".to_owned()];

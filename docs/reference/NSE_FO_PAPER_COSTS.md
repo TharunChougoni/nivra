@@ -116,7 +116,7 @@ The cash-equity stack does use the rule; see
   "exchange_bps":"3.553","sebi_bps":"0.01","stamp_duty_buy_bps":"0.3",
   "gst_bps":"1800","dp_charge_per_sell":"0",
   "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"15",
-                   "intraday_buy_bps":"0","intraday_sell_bps":"15"}},
+                   "intraday_sell_bps":"15"}},
   "stt_rounding":"exact",
   "slippage_bps":"5","rounding_increment":"0.01"}}}
 ```
