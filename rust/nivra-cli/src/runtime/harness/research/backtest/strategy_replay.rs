@@ -443,12 +443,10 @@ pub(crate) fn split_report(
     split: &acceptance::Split,
     in_sample_sha256: &str,
 ) -> Result<Value> {
-    let held = acceptance::derived(
-        report["fills"]
-            .as_array()
-            .map_or(&[][..], |fills| fills.as_slice()),
-    )
-    .map_err(|_| "strategy_replay_fill_invalid")?;
+    let fills = report["fills"]
+        .as_array()
+        .ok_or("strategy_replay_fill_ledger_missing")?;
+    let held = acceptance::derived(fills).map_err(|_| "strategy_replay_fill_invalid")?;
     report["holdout"] = json!({
         "rule": acceptance::HOLDOUT_RULE,
         "sessions": split.holdout.sessions,
