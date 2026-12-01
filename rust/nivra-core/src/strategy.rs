@@ -388,6 +388,24 @@ impl ScanSnapshot {
     }
 }
 pub fn evaluate(spec: &StrategySpec, snapshot: &FeatureSnapshot) -> Result<ScanSnapshot, String> {
+    let mut result = ScanSnapshot {
+        scan_id: String::new(),
+        scorer_id: None,
+        scorer_source_hash: None,
+        scorer_failure: None,
+        spec_hash: crate::replay::digest(
+            &serde_json::to_vec(spec).map_err(|_| "strategy_spec_encoding")?,
+        ),
+        spec_id: spec.id.clone(),
+        spec_version: spec.version,
+        observed_ms: snapshot.observed_ms,
+        rows: rank(spec, snapshot)?,
+    };
+    result.seal()?;
+    Ok(result)
+}
+/// The rows `evaluate` ranks, best first, without the snapshot's identity.
+pub fn rank(spec: &StrategySpec, snapshot: &FeatureSnapshot) -> Result<Vec<ScanRow>, String> {
     spec.validate()?;
     if snapshot.lookback_samples != spec.lookback_samples {
         return Err("strategy_feature_window_mismatch".into());
@@ -483,21 +501,7 @@ pub fn evaluate(spec: &StrategySpec, snapshot: &FeatureSnapshot) -> Result<ScanS
             }
         }
     }
-    let mut result = ScanSnapshot {
-        scan_id: String::new(),
-        scorer_id: None,
-        scorer_source_hash: None,
-        scorer_failure: None,
-        spec_hash: crate::replay::digest(
-            &serde_json::to_vec(spec).map_err(|_| "strategy_spec_encoding")?,
-        ),
-        spec_id: spec.id.clone(),
-        spec_version: spec.version,
-        observed_ms: snapshot.observed_ms,
-        rows,
-    };
-    result.seal()?;
-    Ok(result)
+    Ok(rows)
 }
 /// Exact default-scanner compatibility projection. Membership is explicit;
 /// cached screening reasons, rather than metadata receipt age, match legacy discovery.
@@ -781,8 +785,8 @@ pub fn screening_move(sample: &crate::execution::Sample, now: i64) -> Option<f64
             .saturating_sub(default_lookback_samples()),
     )?;
     let current = sample.current.as_ref().or_else(|| sample.history.last())?;
-    let first: f64 = first.amount().to_string().parse().ok()?;
-    let current: f64 = current.amount().to_string().parse().ok()?;
+    let first = first.amount().to_f64();
+    let current = current.amount().to_f64();
     Some((current / first - 1.0) * 10_000.0)
 }
 
@@ -827,13 +831,13 @@ fn extract_rows<'a>(
         }
         let prices: Vec<f64> = s.history[s.history.len().saturating_sub(lookback_samples)..]
             .iter()
-            .filter_map(|p| p.amount().to_string().parse().ok())
+            .map(|p| p.amount().to_f64())
             .collect();
         let Some(current) = s
             .current
             .as_ref()
             .or_else(|| s.history.last())
-            .and_then(|p| p.amount().to_string().parse::<f64>().ok())
+            .map(|p| p.amount().to_f64())
             .filter(|p| *p > 0.0)
         else {
             continue;
@@ -945,12 +949,11 @@ fn extract_rows<'a>(
             if legacy_screening || s.intraday.is_none() {
                 features.insert(Feature::TradedValue, current * fields.volume as f64);
             }
-            if let (Ok(lo), Ok(hi)) = (
-                fields.lower_circuit_limit.to_string().parse::<f64>(),
-                fields.upper_circuit_limit.to_string().parse::<f64>(),
-            ) && lo > 0.0
-                && hi > lo
-            {
+            let (lo, hi) = (
+                fields.lower_circuit_limit.to_f64(),
+                fields.upper_circuit_limit.to_f64(),
+            );
+            if lo > 0.0 && hi > lo {
                 features.insert(
                     Feature::CircuitDistanceBps,
                     ((current - lo).min(hi - current)) / current * 10000.0,

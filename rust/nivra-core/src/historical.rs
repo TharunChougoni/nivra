@@ -80,9 +80,9 @@ impl Observation {
     pub fn fields(&self) -> crate::execution::MarketFields {
         crate::execution::MarketFields {
             session_vwap: self.session_vwap,
-            best_bid: self.quote.bid.amount().to_string().parse().ok(),
+            best_bid: Some(self.quote.bid.amount().to_f64()),
             best_bid_qty: Some(self.quote.bid_units).filter(|q| *q > 0),
-            best_ask: self.quote.ask.amount().to_string().parse().ok(),
+            best_ask: Some(self.quote.ask.amount().to_f64()),
             best_ask_qty: Some(self.quote.ask_units).filter(|q| *q > 0),
             total_buy_quantity: self.total_buy_quantity,
             total_sell_quantity: self.total_sell_quantity,

@@ -68,6 +68,23 @@ impl Amount {
         Self(Decimal::new(value, 2))
     }
 
+    /// The `f64` nearest the exact value, equal to parsing its decimal text.
+    /// A coefficient below 2^53 and a power of ten up to 10^22 are exact
+    /// `f64`s, so one IEEE division rounds the exact quotient once.
+    pub fn to_f64(self) -> f64 {
+        const POW10: [f64; 23] = [
+            1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+            1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+        ];
+        let mantissa = self.0.mantissa();
+        match POW10.get(self.0.scale() as usize) {
+            Some(power) if mantissa != 0 && mantissa.unsigned_abs() < 1 << 53 => {
+                mantissa as f64 / power
+            }
+            _ => self.to_string().parse().unwrap_or(f64::NAN),
+        }
+    }
+
     pub(crate) fn canonical_bytes(self) -> [u8; 16] {
         self.0.normalize().serialize()
     }

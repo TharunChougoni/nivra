@@ -14,7 +14,7 @@ use nivra_core::{
     finance::{Amount, FeeArithmetic, Price},
     market::MAX_FINANCIAL_AGE_MS,
     sleeve::{SizingPolicy, Sleeve},
-    strategy::{Feature, StrategySpec, evaluate, extract_features_with_lookback},
+    strategy::{Feature, StrategySpec, extract_features_with_lookback, rank},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -54,8 +54,7 @@ pub(crate) fn prospects(scanner: &Scanner, now: i64, top_n: usize) -> Result<Vec
         MAX_FINANCIAL_AGE_MS,
         spec.lookback_samples,
     )?;
-    Ok(evaluate(&spec, &snapshot)?
-        .rows
+    Ok(rank(&spec, &snapshot)?
         .into_iter()
         .filter_map(|row| row.score.map(|score| (row.key, score, row.features)))
         .take(top_n)

@@ -290,3 +290,46 @@ fn shipped_option_costs_match_the_reference_example() {
         Money::parse("39.83").unwrap()
     );
 }
+
+#[test]
+fn amount_to_f64_equals_parsing_its_decimal_text() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut texts = vec![
+        "0".to_owned(),
+        "-0.01".to_owned(),
+        "0.1".to_owned(),
+        "1234.05".to_owned(),
+        "9007199254740993".to_owned(),
+        "0.0000000000000000000000000001".to_owned(),
+        "79228162514264337593543950335".to_owned(),
+    ];
+    for _ in 0..20_000 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let digits = (state >> 32) % 19 + 1;
+        let scale = (state >> 8) % 29;
+        let coefficient = (state >> 1) % 10_u64.pow(digits as u32);
+        let text = format!("{coefficient}");
+        let text = if scale as usize >= text.len() {
+            format!("0.{}{text}", "0".repeat(scale as usize - text.len()))
+        } else {
+            let (whole, fraction) = text.split_at(text.len() - scale as usize);
+            if fraction.is_empty() {
+                whole.to_owned()
+            } else {
+                format!("{whole}.{fraction}")
+            }
+        };
+        texts.push(if state & 1 == 1 {
+            format!("-{text}")
+        } else {
+            text
+        });
+    }
+    for text in texts {
+        let amount = Amount::parse(&text).unwrap();
+        let expected: f64 = amount.to_string().parse().unwrap();
+        assert_eq!(amount.to_f64().to_bits(), expected.to_bits(), "{text}");
+    }
+}

@@ -16,6 +16,9 @@
   itself in the research workspace. A waiting lane turn no longer stops it,
   and `backtest_cancel` refuses it. Lane prompts and playbooks read finished
   replays in a later turn.
+- Strategy replays run faster with identical fills and reports. Feature
+  extraction converts decimals to `f64` without formatting text, and the
+  per-second universe ranking no longer hashes a scan identity it discards.
 - `candidate_compute.strategy.max_wall_ms` accepts up to 1,800,000 (30
   minutes).
 - Archive-window replays stream typed quote rows instead of decoding broker
