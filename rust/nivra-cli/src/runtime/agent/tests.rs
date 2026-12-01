@@ -1603,6 +1603,145 @@ fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
 }
 
 #[test]
+fn a_switch_waits_for_the_lanes_comparison_replays() {
+    use crate::runtime::harness::research::{BacktestArgs, pending};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (c, mut cfg) = all_tools(dir.path());
+    cfg.strategy_execution = Some(planner::StrategyExecution {
+        enabled: true,
+        fallback: vec!["vwap_trend".into(), "vwap_reversion".into()],
+        ..Default::default()
+    });
+    std::fs::write(
+        c.planner_config.as_ref().unwrap(),
+        serde_json::to_vec(&cfg).unwrap(),
+    )
+    .unwrap();
+    let now = 1_760_600_000_000_i64;
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_trend")
+    );
+
+    // A comparison replay the equity lane started is still waiting for the
+    // shared compute slot: its switch must wait too.
+    let held = crate::runtime::harness::research::compute_slot(&c)
+        .unwrap()
+        .expect("the compute slot is free");
+    let started = crate::runtime::harness::research::backtest_submit(
+        &c,
+        &cfg,
+        Lane::Equity,
+        "fixture-model",
+        "equity-health",
+        BacktestArgs {
+            task_key: "compare-vwap".into(),
+            strategy: Some("fallback:vwap_trend".into()),
+            hypothesis: "vwap_trend should beat the alternatives after costs".into(),
+            source: "def on_observation(o):\n    return {\"actions\": []}\n".into(),
+            params: json!({}),
+            dataset_id: "current_session_features_v1".into(),
+            training_from_ms: now - 3,
+            training_to_ms: now - 2,
+            selection_from_ms: now - 1,
+            selection_to_ms: now - 1,
+            archive_daily_window: None,
+            as_of_receipt_id: None,
+            archive_bars: None,
+        },
+        now,
+    )
+    .unwrap();
+    assert_eq!(started["status"], "pending", "{started}");
+    let task = started["task_id"].as_str().unwrap().to_owned();
+    assert_eq!(pending(&c, c.session, "equity").unwrap(), [task.clone()]);
+
+    let mut context = context("100000");
+    let brief = fixture_brief(&context, now);
+    let (client, peer) = connect(move |peer| {
+        let (id, _) = peer.turn();
+        let switch = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id":"fallback:vwap_reversion","reason":"the comparison is not in yet"}),
+        );
+        // Keeping the running strategy needs no comparison.
+        let keep = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id":"fallback:vwap_trend","reason":"waiting for its replay"}),
+        );
+        peer.finish(&id, "ok", "kept while the replay runs", 2, 0.0);
+        (switch, keep)
+    });
+    let settings = settings(100, 10.0);
+    let clock = || now;
+    let mut agent = fixture_agent(client);
+    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
+    let waited = runner
+        .turn(
+            Lane::Equity,
+            json!({"kind":"strategy_health","reason":"losing"}),
+            json!(brief.render().unwrap()),
+            &mut context,
+        )
+        .unwrap();
+    let (switch, keep) = peer.join().unwrap();
+    assert_eq!(switch["ok"], false, "{switch}");
+    let refusal = switch["error"].as_str().unwrap_or_default();
+    assert!(
+        refusal.starts_with("agent_strategy_select_comparison_pending"),
+        "{refusal}"
+    );
+    assert!(
+        refusal.contains(&task),
+        "{refusal} names the task it awaits"
+    );
+    assert_eq!(keep["ok"], true, "{keep}");
+    assert_eq!(waited.outcome.status, TurnStatus::Ok);
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_trend")
+    );
+
+    // Once the replay finishes, the next turn may switch.
+    drop(held);
+    let deadline = Instant::now() + std::time::Duration::from_secs(120);
+    while !pending(&c, c.session, "equity").unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the replay did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (client, peer) = connect(move |peer| {
+        let (id, _) = peer.turn();
+        let switch = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id":"fallback:vwap_reversion","reason":"its replay finished worse"}),
+        );
+        peer.finish(&id, "ok", "rotated after the comparison", 1, 0.0);
+        switch
+    });
+    let later = || now + 1_000;
+    let mut agent = fixture_agent(client);
+    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &later);
+    runner
+        .turn(
+            Lane::Equity,
+            json!({"kind":"strategy_health","reason":"losing"}),
+            json!(brief.render().unwrap()),
+            &mut context,
+        )
+        .unwrap();
+    let switch = peer.join().unwrap();
+    assert_eq!(switch["ok"], true, "{switch}");
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_reversion")
+    );
+}
+
+#[test]
 fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     let dir = tempfile::tempdir().unwrap();
     let (c, mut cfg) = all_tools(dir.path());
