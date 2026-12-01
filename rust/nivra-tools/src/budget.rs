@@ -4,14 +4,14 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 514 is the counted total: 509 after pushed Full receipts (#55), plus five
-//! for recorded corporate actions and point-in-time bar reads (#68).
+//! 519 is the counted total: 514 after corporate actions (#68), plus five for
+//! replay parity with the live receipt, gate clock and session window (#71).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 515;
+pub const LIMIT: usize = 520;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
