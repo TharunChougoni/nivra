@@ -599,7 +599,7 @@ The parameters are `{"version":1}` plus these optional fields:
 | `sizing` | The shipped cash-sleeve policy: 50 bps risk, 4000 bps position cap, 3 positions, ₹200 minimum |
 | `exit_policy` | None: every held stop, target and time exit executes |
 | `top_n` | 20 prospects by default. A call is capped at 20. |
-| `decision_latency_ms` | None, `0`: the actions apply on the observed receipt. Set it to the time between freezing an observation and applying its actions (at most `60000`) to model the paper controller's quote re-check |
+| `decision_latency_ms` | Absent or `0`: the actions apply on the observed receipt. Set it to the time between freezing an observation and applying its actions (at most `60000`) to model the paper controller's quote re-check |
 | `from_ms`, `to_ms` | The whole tape. The window limits strategy calls, not held exits |
 
 The command prints the summary and the `report_sha256`, which is the SHA-256
