@@ -151,11 +151,12 @@
   manifest from before this change no longer parses (#69).
 - A sale's STT depends on the lots it closes: units bought in the same session
   pay the intraday rate and units held from an earlier session pay the
-  delivery rate. Each fill records `intraday_units`. A delivered sale's net
-  proceeds settle in a later session, so a same-session buy can never spend
-  them: the buy gate and sleeve sizing read settled cash and refuse with
-  `insufficient_cash`, naming the settled amount. Intraday proceeds and the
-  book's ledger are unchanged (#69).
+  delivery rate. Each fill records `intraday_units`, and an instrument records
+  `etf` so the ETF STT table applies. A delivered sale's net proceeds settle in
+  a later session, so a same-session buy can never spend them: the buy gate,
+  sleeve sizing, the option chain and the strategy brief read settled cash, and
+  a refused buy reports the settled amount in `insufficient_cash` facts.
+  Intraday proceeds and the book's ledger are unchanged (#69).
 - The Model lanes page lists every lane that ran, including research, so a
   session where only research worked no longer looks empty. Research keeps its
   own page for the loop, budget and record.

@@ -410,7 +410,8 @@ outside the session directory, set the new `paper_costs`, and add:
 ```
 
 Every field except `paper_costs` must match the prior config. The source book
-must be closed, not stopped and not halted. The successor keeps cash, positions
+must be closed, not stopped and not halted. A book recorded before the
+statutory `paper_costs` stack cannot transition; start a fresh book instead. The successor keeps cash, positions
 and fills, and uses the new costs for new fills. Remove the block with the
 next config change.
 
