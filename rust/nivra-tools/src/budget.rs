@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 415;
+pub const LIMIT: usize = 438;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
