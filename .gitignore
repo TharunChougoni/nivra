@@ -1,6 +1,7 @@
 # Build output
 /target/
 /target-*/
+/rust/target/
 dist/
 node_modules/
 
