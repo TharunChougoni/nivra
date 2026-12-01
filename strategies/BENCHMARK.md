@@ -160,7 +160,9 @@ placed no order in two full sessions and part of a third (no filled and no refus
 ₹1,000 clips. Two trades are noise. Every replay is rejected by the default
 acceptance rules, with `too_few_trades` and `too_few_tape_dates` on all of
 them, because one session holds one tape date and the bar is 10 trades over
-3 dates.
+3 dates. A one-session tape also has no held-out part, so since #70 each run
+is refused with `holdout_not_available` as well; the bench ranks a single
+session and does not grade acceptance.
 
 ### Data, costs and command
 

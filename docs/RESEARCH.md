@@ -813,13 +813,15 @@ sleeve's capital and an empty portfolio, so a position cannot straddle the
 boundary. A replay therefore reads its tape twice and `max_wall_ms` covers
 both passes. A position the in-sample pass still holds at the boundary is
 closed by its protective or time exit on a later receipt, exactly as the paper
-controller would; the held-out pass never sees that position. The kept report is the held-out run; it also carries the
-in-sample run's summary, tape block, failures and `report_sha256`, and that
-in-sample report is kept beside it under `model/strategy-replays/`. The report's
-`holdout` block names the rule, the held-out sessions, their millisecond
-window, and the held-out closed round trips and active dates. Acceptance
-recomputes those two figures from the report's fill ledger and refuses a report
-that disagrees (`holdout_figures_mismatch`).
+controller would; the held-out pass never sees that position.
+
+The kept report is the held-out run. It also carries the in-sample run's
+summary, tape block, failures and `report_sha256`, and that in-sample report is
+kept beside it under `model/strategy-replays/`. The report's `holdout` block
+names the rule, the held-out sessions, their millisecond window, and the
+held-out closed round trips and active dates. Acceptance recomputes those two
+figures from the report's fill ledger and refuses a report that disagrees
+(`holdout_figures_mismatch`).
 
 Acceptance grades money, risk and trade count on the held-out part and tape
 coverage and strategy failures on the whole window. The planner config's
