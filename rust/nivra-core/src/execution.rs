@@ -25,7 +25,7 @@ pub struct Instrument {
     pub tick: Price,
     /// An exchange traded fund, whose STT table is its own. Absent in rows
     /// written before the class existed, and never inferred from the series.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub etf: bool,
 }
 
