@@ -286,6 +286,10 @@ fn archive_window_tape_with(
         "synthetic":false,
         "max_observation_gap_ms":max_gap_ms.max(1),
         "paper_costs":null,
+        "execution":{
+            "session_start_minute":c.execution.session_start_minute,
+            "session_end_minute":c.execution.session_end_minute
+        },
         "provenance":{
             "source":"market_archive_read_only",
             "archive_window":report,

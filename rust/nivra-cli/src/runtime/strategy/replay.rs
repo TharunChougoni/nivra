@@ -11,7 +11,7 @@ use crate::runtime::Result;
 use crate::runtime::strategy_library::review;
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike};
 use nivra_core::{
-    execution::{ExitPolicy, Instrument, Portfolio, Quote, Scanner},
+    execution::{ExecutionSettings, ExitPolicy, Instrument, Portfolio, Quote, Scanner},
     finance::{Amount, CostStack},
     historical::{Event, EventKind},
     market::MAX_FINANCIAL_AGE_MS,
@@ -21,7 +21,7 @@ use nivra_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Replay options. `capital` and `costs` default to the tape manifest's.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -44,6 +44,13 @@ pub(crate) struct Parameters {
     pub params: Value,
     #[serde(default = "default_top_n")]
     pub top_n: usize,
+    /// How long after it froze an observation a strategy's actions execute.
+    /// The paper controller applies them only while each key's executable
+    /// quote is still the one it observed, so a receipt that replaces a quote
+    /// inside this window makes that action `quote_unavailable`. Absent keeps
+    /// the historical model: the actions apply on the observed receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_latency_ms: Option<i64>,
     /// Inclusive window for strategy calls. Held exits run on every receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_ms: Option<i64>,
@@ -56,11 +63,21 @@ fn empty_object() -> Value {
 fn default_top_n() -> usize {
     20
 }
+/// The longest modelled decision latency. One minute covers a sandboxed call
+/// and keeps the tape lookahead bounded.
+const MAX_DECISION_LATENCY_MS: i64 = 60_000;
+/// Tape events the replay scans while one strategy call runs. That is the
+/// lookahead the modelled latency needs, bounded so a dense tape cannot stall
+/// a call.
+const DECISION_AHEAD: usize = 4_096;
 impl Parameters {
-    fn validate(&self) -> std::result::Result<(), &'static str> {
+    pub(crate) fn validate(&self) -> std::result::Result<(), &'static str> {
         if self.version != 1
             || !self.params.is_object()
             || !(1..=MAX_PROSPECTS).contains(&self.top_n)
+            || self
+                .decision_latency_ms
+                .is_some_and(|latency| !(0..=MAX_DECISION_LATENCY_MS).contains(&latency))
             || self.capital.is_some_and(|c| c <= Amount::ZERO)
             || self.costs.as_ref().is_some_and(|c| c.validate().is_err())
             || self.sizing.as_ref().is_some_and(|s| s.validate().is_err())
@@ -343,6 +360,16 @@ fn replay(
     costs
         .validate()
         .map_err(|_| "strategy_replay_costs_required")?;
+    // The phase boundaries the recording controller traded under. A tape
+    // written before the field existed keeps the compiled defaults.
+    let execution: ExecutionSettings = match manifest_value.get("execution") {
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|_| "strategy_replay_execution_invalid")?,
+        None => ExecutionSettings::default(),
+    };
+    execution
+        .validate()
+        .map_err(|_| "strategy_replay_execution_invalid")?;
     let env_sha256 = worker_config
         .env_sha256()
         .map_err(|_| "strategy_replay_env_invalid")?;
@@ -377,6 +404,8 @@ fn replay(
         options: sizing.clone(),
     });
     portfolio.model_led = true;
+    portfolio.settings = execution;
+    // The parameters decide which exits execute, whatever the tape recorded.
     portfolio.settings.exit_policy = parameters.exit_policy.clone();
     let mut scanner = Scanner::default();
     nivra_cli::strategy_archive::load_daily_volume_baselines(&mut scanner, manifest)?;
@@ -396,9 +425,9 @@ fn replay(
     let mut high_water = capital;
     let mut worst_drawdown = Amount::ZERO;
     let (mut last_at_ms, mut event_count) = (first_at_ms, 0usize);
-    // An event the scan has already seen while the strategy worked.
-    let mut pending = None;
-    while let Some(scanned) = pending.take().or_else(|| scan.next(&mut tape)) {
+    // Events the scan has already taken from the tape while a strategy worked.
+    let mut ahead = VecDeque::<Result<Scanned>>::new();
+    while let Some(scanned) = ahead.pop_front().or_else(|| scan.next(&mut tape)) {
         let Scanned {
             event,
             day,
@@ -421,10 +450,13 @@ fn replay(
             depth.clear();
         }
         let screening = matches!(event.kind, EventKind::Screen);
+        // Only an archived full quote is executable. A legacy screening row
+        // updates the scanner and never prices a fill.
+        let executable =
+            |o: &nivra_core::historical::Observation| !screening || o.archive_sha256.is_some();
         let mut changed = BTreeSet::new();
         for o in &event.observations {
-            let executable = !screening || o.archive_sha256.is_some();
-            let newer = executable
+            let newer = executable(o)
                 && match depth.get_mut(&o.key) {
                     Some(old) => {
                         // One ordering rule for live samples and replayed depth.
@@ -443,11 +475,6 @@ fn replay(
                 changed.insert(o.key.as_str());
             }
         }
-        let fresh_quote = |key: &str| {
-            depth
-                .get(key)
-                .filter(|quote| quote.fresh(now, MAX_FINANCIAL_AGE_MS))
-        };
         let held_keys: BTreeSet<_> = portfolio.positions.keys().cloned().collect();
         if let Some(ranked) = &ranked {
             selection.refresh(
@@ -459,24 +486,32 @@ fn replay(
                 scan::RANKED,
             );
         }
-        if changed.is_empty() {
+        // This receipt's own executable quotes for the book's holdings. The
+        // paper controller protects the keys its receipt committed, so a scan
+        // receipt for another name never prices a held exit from an older
+        // quote.
+        let mut receipt: BTreeMap<String, Quote> = event
+            .observations
+            .iter()
+            .filter(|o| held_keys.contains(&o.key))
+            .filter(|o| executable(o) && o.quote.fresh(now, MAX_FINANCIAL_AGE_MS))
+            .map(|o| (o.key.clone(), o.quote.clone()))
+            .collect();
+        if changed.is_empty() && receipt.is_empty() {
             continue;
         }
-        depth_events += 1;
-        let mut fresh: BTreeMap<String, Quote> = held_keys
-            .iter()
-            .filter_map(|key| fresh_quote(key).map(|quote| (key.clone(), quote.clone())))
-            .collect();
+        depth_events += usize::from(!changed.is_empty());
         // Held exits, exactly as the paper controller's quote commit runs
-        // them. Every exit sells into a fresh held quote; without one the
-        // commit only restates health and the high-water mark, which the
-        // replay never reads.
-        if !fresh.is_empty() {
+        // them: the receipt's quotes, in receipt order, with the same latched
+        // trigger and the same depth the receipt displayed.
+        if !receipt.is_empty() {
             let held = portfolio.positions.clone();
             let before = portfolio.fills.len();
-            portfolio.apply_at(day, now, &fresh, &[])?;
+            portfolio.apply_at(day, now, &receipt, &[])?;
             for fill in &portfolio.fills[before..] {
-                let position = &held[&fill.instrument.key];
+                let position = held
+                    .get(&fill.instrument.key)
+                    .ok_or("strategy_replay_trade_mismatch")?;
                 trades.push(Trade {
                     key: fill.instrument.key.clone(),
                     exit_at_ms: now,
@@ -488,9 +523,17 @@ fn replay(
                 });
             }
             for fill in &portfolio.fills[before..] {
-                let quote = fresh.get_mut(&fill.instrument.key).expect("exit quote");
+                let quote = receipt
+                    .get_mut(&fill.instrument.key)
+                    .ok_or("strategy_replay_trade_mismatch")?;
                 quote.consume(fill);
-                depth.insert(fill.instrument.key.clone(), quote.clone());
+                // The sample keeps a newer receipt's depth: only the receipt
+                // this fill priced leaves the book short.
+                if let Some(sample) = depth.get_mut(&fill.instrument.key)
+                    && sample.clock() == quote.clock()
+                {
+                    sample.clone_from(quote);
+                }
             }
         }
         let minute = local(now)?.hour() * 60 + local(now)?.minute();
@@ -512,7 +555,18 @@ fn replay(
                 .iter()
                 .any(|prospect| changed.contains(prospect.key.as_str()));
         if in_session && in_window && relevant {
-            fresh.retain(|key, _| portfolio.positions.contains_key(key));
+            // What a call sees: every held key's newest sample, then the
+            // prospects'. The paper controller freezes the same two groups.
+            let mut fresh: BTreeMap<String, Quote> = portfolio
+                .positions
+                .keys()
+                .filter_map(|key| {
+                    depth
+                        .get(key)
+                        .filter(|quote| quote.fresh(now, MAX_FINANCIAL_AGE_MS))
+                        .map(|quote| (key.clone(), quote.clone()))
+                })
+                .collect();
             fresh.extend(
                 prospects
                     .iter()
@@ -541,9 +595,47 @@ fn replay(
             let sent = serde_json::to_vec(&observation)
                 .map_err(|_| "strategy_input_limit")
                 .and_then(|input| worker.send(&input, now));
-            // Scan the next event while the strategy runs. Its outcome,
-            // an error included, waits until this event is done.
-            pending = scan.next(&mut tape);
+            // The tape's receipts between this observation and the gate arrive
+            // while the strategy works, as the controller scans them; they are
+            // replayed in tape order after these actions.
+            let gate_at = now.saturating_add(parameters.decision_latency_ms.unwrap_or(0));
+            while ahead.len() < DECISION_AHEAD {
+                let Some(next) = scan.next(&mut tape) else {
+                    break;
+                };
+                let after = next
+                    .as_ref()
+                    .map_or(true, |scanned| scanned.event.at > gate_at);
+                ahead.push_back(next);
+                if after {
+                    break;
+                }
+            }
+            // An action applies only while its key's executable quote is still
+            // the one observed. A receipt that replaced it makes the action
+            // `quote_unavailable`, as the paper controller drops it, and a
+            // quote aged past the bound at the gate is refused.
+            let mut exec = fresh.clone();
+            for late in &ahead {
+                let Ok(late) = late else { continue };
+                // Only a receipt the controller committed before the actions
+                // apply can replace the quote they observed.
+                if late.event.at > gate_at {
+                    continue;
+                }
+                let screening = matches!(late.event.kind, EventKind::Screen);
+                for o in &late.event.observations {
+                    if (screening && o.archive_sha256.is_none())
+                        || exec
+                            .get(&o.key)
+                            .is_none_or(|observed| !o.quote.clock().replaces(observed.clock()))
+                    {
+                        continue;
+                    }
+                    exec.remove(&o.key);
+                }
+            }
+            exec.retain(|_, quote| quote.fresh(gate_at, MAX_FINANCIAL_AGE_MS));
             let called = sent
                 .and_then(|seq| worker.reply(seq, now))
                 .and_then(|bytes| parse_output(&bytes, &observation));
@@ -567,8 +659,8 @@ fn replay(
                     let before = portfolio.fills.len();
                     let results = apply(
                         &mut portfolio,
-                        &|| now,
-                        &mut fresh,
+                        &|| gate_at,
+                        &mut exec,
                         &instruments,
                         actions,
                         &source_sha256,
@@ -577,7 +669,7 @@ fn replay(
                     for fill in portfolio.fills[before..].iter().filter(|f| !f.buy) {
                         trades.push(Trade {
                             key: fill.instrument.key.clone(),
-                            exit_at_ms: now,
+                            exit_at_ms: gate_at,
                             units: fill.units,
                             // A sell passes the planner check only on a key held before the call.
                             entry_price: held
@@ -589,10 +681,10 @@ fn replay(
                             net_pnl: Amount::ZERO,
                         });
                     }
-                    for (key, quote) in &fresh {
+                    for (key, quote) in &exec {
                         depth.insert(key.clone(), quote.clone());
                     }
-                    record(now, results, &mut outcomes, &mut refusals);
+                    record(gate_at, results, &mut outcomes, &mut refusals);
                 }
             }
         }

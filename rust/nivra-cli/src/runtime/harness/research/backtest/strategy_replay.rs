@@ -179,6 +179,7 @@ pub(crate) fn strategy_backtest(
             .map_or_else(|| cfg.exit_policy.clone(), |g| g.exit_policy.clone()),
         params: args.params.clone(),
         top_n: 20,
+        decision_latency_ms: settings.decision_latency_ms,
         from_ms: Some(args.selection_from_ms),
         to_ms: Some(args.selection_to_ms),
     };

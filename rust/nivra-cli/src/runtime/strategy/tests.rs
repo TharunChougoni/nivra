@@ -298,3 +298,462 @@ fn a_strategy_receives_exactly_what_json_loads_builds() {
     assert!(expected.status.success());
     assert_eq!(seen["seen"], String::from_utf8(expected.stdout).unwrap());
 }
+
+// ---------------------------------------------------------------------------
+// Replay/live parity (#71). Each tape below is an archived receipt stream in
+// the paper capture format: original source and receipt clocks, a circuit band
+// and volume, and one observation per key per receipt.
+// ---------------------------------------------------------------------------
+
+/// The fixture manifest with `edit` applied and no events digest, so the
+/// journal source hashes the events this test wrote.
+fn tape_manifest(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut manifest: Value = serde_json::from_slice(MANIFEST).unwrap();
+    manifest.as_object_mut().unwrap().remove("events_sha256");
+    edit(&mut manifest);
+    serde_json::to_vec(&manifest).unwrap()
+}
+
+fn tape_events(lines: &[Value]) -> Vec<u8> {
+    lines
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// One observed receipt key. `deeper` are the further bids the tape recorded.
+fn row(
+    key: &str,
+    bid: &str,
+    ask: &str,
+    units: u64,
+    deeper: &[(&str, u64)],
+    source: i64,
+    receipt: i64,
+) -> Value {
+    json!({
+        "key": key,
+        "quote": {
+            "bid": bid,
+            "ask": ask,
+            "bid_units": units,
+            "deeper_bids": deeper
+                .iter()
+                .map(|(price, units)| json!({"price": price, "units": units}))
+                .collect::<Vec<_>>(),
+            "ask_units": units,
+            "source": source,
+            "receipt": receipt,
+        },
+        "lower_circuit_limit": "10",
+        "upper_circuit_limit": "1000",
+        "volume": 100_000,
+    })
+}
+
+fn event(at: i64, kind: &str, observations: Vec<Value>) -> Value {
+    json!({"at": at, "available_at": at, "kind": kind, "observations": observations})
+}
+
+/// The fixture's sizing policy and an empty strategy parameter object.
+fn parameters(edit: impl FnOnce(&mut Value)) -> Value {
+    let mut parameters: Value = serde_json::from_slice(PARAMETERS).unwrap();
+    parameters["params"] = json!({});
+    edit(&mut parameters);
+    parameters
+}
+
+fn replay_tape(source: &str, parameters: &Value, manifest: &[u8], events: &[u8]) -> Option<Value> {
+    let c = worker_config()?;
+    let parameters: replay::Parameters = serde_json::from_value(parameters.clone()).unwrap();
+    Some(
+        replay::run(
+            &c,
+            source.as_bytes(),
+            &parameters,
+            manifest,
+            replay::EventSource::journal(events),
+            &|| None,
+        )
+        .unwrap()
+        .unwrap(),
+    )
+}
+
+/// Hold TESTA once, then report nothing: the exits under test are held exits.
+const HOLD_TESTA: &str = "def on_observation(obs):
+    key = 'NSE_EQ|TESTA'
+    if key in obs['positions']:
+        return {'actions': []}
+    return {'actions': [{
+        'instrument_key': key, 'side': 'buy', 'max_price': obs['quotes'][key]['ask'],
+        'rationale': 'fixture entry',
+        'exit_intent': {'stop': '99.50', 'target': '101.00',
+                        'time': obs['at_ms'] + 600000}}]}
+";
+
+const AT: i64 = 1_795_578_600_000;
+
+#[test]
+fn a_held_exit_fills_only_on_a_receipt_that_carries_its_quote() {
+    // The paper controller protects the keys of the receipt it committed: a
+    // scan receipt for another name cannot price a held exit from an older
+    // quote. The exit intent here expires one receipt early.
+    let Some(_c) = worker_config() else { return };
+    let source = "def on_observation(obs):
+    key = 'NSE_EQ|TESTA'
+    if key in obs['positions']:
+        return {'actions': []}
+    return {'actions': [{
+        'instrument_key': key, 'side': 'buy', 'max_price': obs['quotes'][key]['ask'],
+        'rationale': 'fixture entry',
+        'exit_intent': {'stop': '99.50', 'target': '101.00',
+                        'time': obs['at_ms'] + 500}}]}
+";
+    let events = tape_events(&[
+        event(
+            AT,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "99.95",
+                "100.00",
+                500,
+                &[],
+                AT - 100,
+                AT - 50,
+            )],
+        ),
+        // Only TESTB is in this receipt; TESTA's quote is still inside 2 s.
+        event(
+            AT + 1_000,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTB",
+                "49.95",
+                "50.00",
+                500,
+                &[],
+                AT + 900,
+                AT + 950,
+            )],
+        ),
+        event(
+            AT + 2_000,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "99.90",
+                "99.95",
+                500,
+                &[],
+                AT + 1_900,
+                AT + 1_950,
+            )],
+        ),
+    ]);
+    let report =
+        replay_tape(source, &parameters(|_| {}), &tape_manifest(|_| {}), &events).expect("replay");
+    let trades: Vec<_> = report["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["exit_at_ms"].clone(), t["exit_price"].clone()))
+        .collect();
+    assert_eq!(trades, [(json!(AT + 2_000), json!("99.9"))], "{trades:?}");
+    assert_eq!(report["summary"]["open_positions"], json!(0));
+}
+
+#[test]
+fn an_action_whose_quote_moved_while_the_strategy_ran_does_not_fill() {
+    // The paper controller applies a strategy's actions only while each key's
+    // executable quote is still the one it observed; a receipt that replaced
+    // it makes the action `quote_unavailable`. `decision_latency_ms` is the
+    // time between freezing the observation and applying its actions.
+    let Some(_c) = worker_config() else { return };
+    let source = "from decimal import Decimal
+
+def on_observation(obs):
+    key = 'NSE_EQ|TESTA'
+    if obs['positions'] or Decimal(obs['quotes'][key]['ask']) != Decimal('100.00'):
+        return {'actions': []}
+    return {'actions': [{
+        'instrument_key': key, 'side': 'buy', 'max_price': '100.00',
+        'rationale': 'fixture entry',
+        'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
+";
+    let events = tape_events(&[
+        event(
+            AT,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "99.95",
+                "100.00",
+                500,
+                &[],
+                AT - 100,
+                AT - 50,
+            )],
+        ),
+        event(
+            AT + 400,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "100.00",
+                "100.05",
+                500,
+                &[],
+                AT + 300,
+                AT + 350,
+            )],
+        ),
+    ]);
+    let manifest = tape_manifest(|_| {});
+    let latency = |ms: i64| parameters(|p| p["decision_latency_ms"] = json!(ms));
+    // The receipt at +400 replaced the observed quote before the call returned.
+    let moved = replay_tape(source, &latency(600), &manifest, &events).expect("replay");
+    assert_eq!(moved["fills"], json!([]), "{moved}");
+    assert_eq!(moved["summary"]["open_positions"], json!(0));
+    assert_eq!(moved["action_outcomes"], json!({"quote_unavailable": 1}));
+    // A call that returns first fills at the observed quote, stamped with the
+    // gate's clock, exactly as the paper book stamps an execution.
+    let quick = replay_tape(source, &latency(100), &manifest, &events).expect("replay");
+    assert_eq!(quick["fills"][0]["at"], json!(AT + 100));
+    assert_eq!(quick["fills"][0]["price"], json!("100"));
+    assert_eq!(quick["fills"][0]["units"], json!(10));
+    // An absent latency keeps the report byte-for-byte what it was.
+    let default = replay_tape(source, &parameters(|_| {}), &manifest, &events).expect("replay");
+    assert_eq!(default["fills"][0]["at"], json!(AT));
+    assert_eq!(default["fills"][0]["price"], json!("100"));
+    // Latency is a bounded input.
+    let bounded: replay::Parameters = serde_json::from_value(latency(600)).expect("parameters");
+    assert!(bounded.validate().is_ok());
+    for invalid in [-1, 60_001] {
+        let parameters: replay::Parameters =
+            serde_json::from_value(latency(invalid)).expect("parameters");
+        assert_eq!(
+            parameters.validate(),
+            Err("strategy_replay_parameters_invalid")
+        );
+    }
+}
+
+#[test]
+fn the_tape_records_the_session_window_the_controller_traded() {
+    // The paper book keeps its session window in `execution`, so a replay with
+    // the default 09:15 open would call a strategy and fill outside the window
+    // the controller actually traded.
+    let Some(_c) = worker_config() else { return };
+    let events = tape_events(&[event(
+        AT,
+        "protection",
+        vec![row(
+            "NSE_EQ|TESTA",
+            "99.95",
+            "100.00",
+            500,
+            &[],
+            AT - 100,
+            AT - 50,
+        )],
+    )]);
+    let open = tape_manifest(|_| {});
+    let traded = replay_tape(HOLD_TESTA, &parameters(|_| {}), &open, &events).expect("replay");
+    assert_eq!(traded["tape"]["strategy_calls"], json!(1), "{traded}");
+    assert_eq!(traded["fills"].as_array().unwrap().len(), 1, "{traded}");
+    // 09:20 is outside a window that opens at 09:30.
+    let windowed = tape_manifest(|manifest| {
+        manifest["execution"] = json!({"session_start_minute": 570, "session_end_minute": 930});
+    });
+    let late = replay_tape(HOLD_TESTA, &parameters(|_| {}), &windowed, &events).expect("replay");
+    assert_eq!(late["tape"]["strategy_calls"], json!(0), "{late}");
+    assert_eq!(late["fills"], json!([]), "{late}");
+}
+
+#[test]
+fn a_delayed_quote_never_moves_a_held_mark_or_prices_its_stop() {
+    // A REST read delayed behind a pushed price can be inside the two-second
+    // window and still be older than the mark. It may neither move the mark
+    // nor trigger the stop.
+    let Some(_c) = worker_config() else { return };
+    let events = tape_events(&[
+        event(
+            AT,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "99.95",
+                "100.00",
+                500,
+                &[],
+                AT - 100,
+                AT - 50,
+            )],
+        ),
+        event(
+            AT + 1_000,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "100.90",
+                "100.95",
+                500,
+                &[],
+                AT + 900,
+                AT + 950,
+            )],
+        ),
+        // Source time older than the mark, receipt time inside two seconds.
+        event(
+            AT + 1_500,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "98.00",
+                "98.05",
+                500,
+                &[],
+                AT - 300,
+                AT + 1_450,
+            )],
+        ),
+    ]);
+    let report = replay_tape(
+        HOLD_TESTA,
+        &parameters(|_| {}),
+        &tape_manifest(|_| {}),
+        &events,
+    )
+    .expect("replay");
+    assert_eq!(report["trades"], json!([]), "{report}");
+    assert_eq!(report["summary"]["open_positions"], json!(1));
+    assert_eq!(
+        report["open_positions"]["NSE_EQ|TESTA"]["mark"],
+        json!("100.9")
+    );
+    assert_eq!(
+        report["open_positions"]["NSE_EQ|TESTA"]["marked_at"],
+        json!(AT + 900)
+    );
+}
+
+#[test]
+fn a_protective_sweep_walks_the_receipt_bids_and_keeps_its_latched_stop() {
+    // 3 bps of slippage on a 100.00 ask rounds adversely to the 0.05 tick, the
+    // stop walks two displayed bids as one order with one charge, and the
+    // trigger stays latched for the units the receipt could not fill.
+    let Some(_c) = worker_config() else { return };
+    let source = "def on_observation(obs):
+    key = 'NSE_EQ|TESTA'
+    if obs['positions']:
+        return {'actions': []}
+    return {'actions': [{
+        'instrument_key': key, 'side': 'buy', 'max_price': '100.05',
+        'rationale': 'fixture entry',
+        'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
+";
+    let events = tape_events(&[
+        event(
+            AT,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "99.95",
+                "100.00",
+                500,
+                &[],
+                AT - 100,
+                AT - 50,
+            )],
+        ),
+        event(
+            AT + 1_000,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "99.45",
+                "99.50",
+                4,
+                &[("99.40", 2)],
+                AT + 900,
+                AT + 950,
+            )],
+        ),
+        event(
+            AT + 2_000,
+            "protection",
+            vec![row(
+                "NSE_EQ|TESTA",
+                "99.30",
+                "99.35",
+                500,
+                &[],
+                AT + 1_900,
+                AT + 1_950,
+            )],
+        ),
+    ]);
+    let report = replay_tape(
+        source,
+        &parameters(|_| {}),
+        &tape_manifest(|manifest| manifest["paper_costs"]["slippage_bps"] = json!("3")),
+        &events,
+    )
+    .expect("replay");
+    let fills = report["fills"].as_array().unwrap();
+    // 3 bps over the 100.00 ask is 100.03, rounded adversely to 100.05; the
+    // sells round the same way, so each level fills a tick lower.
+    assert_eq!(
+        fills
+            .iter()
+            .map(|f| (f["buy"].clone(), f["units"].clone(), f["price"].clone()))
+            .collect::<Vec<_>>(),
+        [
+            (json!(true), json!(9), json!("100.05")),
+            (json!(false), json!(4), json!("99.4")),
+            (json!(false), json!(2), json!("99.35")),
+            (json!(false), json!(3), json!("99.25")),
+        ]
+    );
+    // One order across two levels: one charge, shared by its fills.
+    assert_eq!(fills[1]["sweep"]["levels"], json!(2));
+    assert_eq!(fills[1]["sweep"]["level"], json!(0));
+    assert_eq!(fills[1]["sweep"]["turnover"], json!("596.3"));
+    assert_eq!(fills[1]["sweep"]["fee"], json!("0.6"));
+    assert_eq!(fills[1]["sweep"]["fee"], fills[2]["sweep"]["fee"]);
+    assert_eq!(fills[1]["sweep"]["turnover"], fills[2]["sweep"]["turnover"]);
+    let fees: Vec<Amount> = fills[1..3]
+        .iter()
+        .map(|f| serde_json::from_value(f["fee"].clone()).unwrap())
+        .collect();
+    assert_eq!(
+        fees[0].checked_add(fees[1]).unwrap(),
+        Amount::parse("0.6").unwrap()
+    );
+    // The stop latched over both receipts: the units the first could not fill
+    // leave the same trigger to the next.
+    let trades: Vec<_> = report["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["exit_at_ms"].clone(),
+                t["units"].clone(),
+                t["exit_reason"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        trades,
+        [
+            (json!(AT + 1_000), json!(4), json!("stop")),
+            (json!(AT + 1_000), json!(2), json!("stop")),
+            (json!(AT + 2_000), json!(3), json!("stop")),
+        ]
+    );
+    assert_eq!(report["summary"]["open_positions"], json!(0));
+}

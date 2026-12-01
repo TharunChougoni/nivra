@@ -306,6 +306,7 @@ fn candidate_strategy_contract(
         max_observations: 1_000,
         max_tape_bytes: 1_048_576,
         max_wall_ms: 20_000,
+        decision_latency_ms: None,
     });
     let (_, cfg) = candidate_config(&dir, base_policy, settings);
     // The tool answers at once with a task ID; the replay runs in the background.
@@ -419,6 +420,7 @@ fn queue_fixture(root: &Path, source: &ResearchSettings) -> (Config, PlannerConf
         max_observations: 1_000,
         max_tape_bytes: 1_048_576,
         max_wall_ms: 20_000,
+        decision_latency_ms: None,
     });
     let owner_dir = root.join("owner");
     fs::create_dir_all(&owner_dir).unwrap();
@@ -580,6 +582,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         max_quote_events: limits.max_quote_events,
         max_observations: limits.max_observations,
         max_tape_bytes: limits.max_tape_bytes,
+        decision_latency_ms: None,
     });
     assert!(
         crate::runtime::strategy::WorkerConfig::default()
@@ -995,6 +998,7 @@ fn archive_bar_job_replays_closed_splits() -> Result<()> {
         max_wall_ms: 20_000,
         max_archive_window_days: default_archive_window_days(),
         recent_archive_sessions: 3,
+        decision_latency_ms: None,
     });
     candidate.wall_millis = 360_000;
     if perf.is_none() {

@@ -214,6 +214,7 @@ pub(crate) fn all_tools(dir: &std::path::Path) -> (Config, planner::PlannerConfi
                     max_archive_window_days:
                         crate::runtime::harness::research::default_archive_window_days(),
                     recent_archive_sessions: 3,
+                    decision_latency_ms: None,
                 },
             ),
         }),

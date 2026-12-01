@@ -97,6 +97,13 @@ pub(crate) struct CandidateStrategySettings {
         skip_serializing_if = "is_default_recent_archive_sessions"
     )]
     pub recent_archive_sessions: usize,
+    /// How long after it froze an observation a strategy's actions execute.
+    /// The paper controller applies them only while each key's executable
+    /// quote is still the one it observed, so a receipt that replaces a quote
+    /// inside this window makes the action `quote_unavailable`. Absent keeps
+    /// the historical model: actions apply on the observed receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_latency_ms: Option<i64>,
 }
 pub(crate) const fn default_archive_window_days() -> i64 {
     14
@@ -119,6 +126,9 @@ impl CandidateStrategySettings {
             || !(1..=1_800_000).contains(&self.max_wall_ms)
             || !(1..=60).contains(&self.max_archive_window_days)
             || !(3..=20).contains(&self.recent_archive_sessions)
+            || self
+                .decision_latency_ms
+                .is_some_and(|latency| !(0..=60_000).contains(&latency))
             || !(1..=10_000).contains(&self.max_quote_events)
             || !(1..=100_000).contains(&self.max_observations)
             || !(1..=nivra_cli::strategy_archive::MAX_EXECUTION_TAPE_BYTES as u64)

@@ -392,6 +392,7 @@ pub(super) fn run_plan(
                         exit_policy: None,
                         params: params.clone(),
                         top_n: 20,
+                        decision_latency_ms: None,
                         from_ms: Some(window.from_ms),
                         to_ms: Some(window.to_ms),
                     };

@@ -152,6 +152,10 @@ fn write_tape(
         "synthetic":false,
         "max_observation_gap_ms":max_gap_ms.max(1),
         "paper_costs":c.paper_costs,
+        "execution":{
+            "session_start_minute":c.execution.session_start_minute,
+            "session_end_minute":c.execution.session_end_minute
+        },
         "provenance":{
             "source":"closed_paper_book_quote_journal_read_only",
             "legacy_quote_purpose_unknown":0,

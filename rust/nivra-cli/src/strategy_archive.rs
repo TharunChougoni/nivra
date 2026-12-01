@@ -47,6 +47,11 @@ struct PaperManifest {
     #[serde(rename = "synthetic")]
     _synthetic: bool,
     max_observation_gap_ms: i64,
+    /// The paper config's `execution` section when the tape was recorded: the
+    /// session phase boundaries the controller traded. Absent on tapes written
+    /// before it was captured.
+    #[serde(default)]
+    execution: Option<nivra_core::execution::ExecutionSettings>,
     provenance: Value,
 }
 
@@ -87,6 +92,10 @@ pub fn manifest_identity(manifest: &[u8]) -> Result<TapeIdentity, String> {
             || paper.previous_session >= paper.session
             || paper.capital <= nivra_core::finance::Amount::ZERO
             || paper.max_observation_gap_ms <= 0
+            || paper
+                .execution
+                .as_ref()
+                .is_some_and(|execution| execution.validate().is_err())
             || paper.universe.is_empty()
             || paper.universe.len() > 10_000
             || !paper.provenance.is_object()
