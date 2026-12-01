@@ -307,6 +307,31 @@ pub fn window(
     }
 }
 
+/// When the loop may take its first step after a session's close: the close
+/// minute the calendar names for that session plus the configured delay. The
+/// wait is derived from the calendar on every step, so a restart keeps it.
+///
+/// `None` before the session has closed, on a day without a session and once
+/// the delay has passed: a night that never opens never holds the loop.
+pub fn close_delay_until(
+    close_minute: Option<u32>,
+    delay_minutes: u32,
+    now_ms: i64,
+) -> Option<i64> {
+    let close = close_minute?;
+    if ist_minute(now_ms) < close {
+        return None;
+    }
+    let midnight = ist_day(now_ms)
+        .and_hms_opt(0, 0, 0)?
+        .and_utc()
+        .timestamp_millis()
+        .checked_sub(IST_OFFSET_MS)?;
+    let opens =
+        midnight.checked_add(i64::from(close.checked_add(delay_minutes)?).checked_mul(60_000)?)?;
+    (now_ms < opens).then_some(opens)
+}
+
 /// The three proposal slots the loop cycles through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -441,6 +466,26 @@ mod tests {
         assert_eq!(window(true, true, 1200, 510), Ok(()));
         assert_eq!(window(true, false, 300, 510), Ok(()));
         assert_eq!(window(false, false, 700, 510), Ok(()));
+        // After a 15:30 close the loop waits the configured delay: five hours
+        // hold it until 20:30, and one minute later it steps.
+        let close = Some(15 * 60 + 30);
+        let open = NaiveDate::from_ymd_opt(2026, 11, 25)
+            .unwrap()
+            .and_hms_opt(20, 30, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+            - IST_OFFSET_MS;
+        assert_eq!(close_delay_until(close, 300, open - 60_000), Some(open));
+        assert_eq!(close_delay_until(close, 300, open), None);
+        // Before the close, a day without a session and a zero delay never hold
+        // the loop: a session with no close must not wait forever.
+        assert_eq!(
+            close_delay_until(close, 300, open - 5 * 3_600_000 - 60_000),
+            None
+        );
+        assert_eq!(close_delay_until(None, 300, open - 60_000), None);
+        assert_eq!(close_delay_until(close, 0, open - 60_000), None);
         assert_eq!(slot(0, false, false), Slot::NewFamily);
         assert_eq!(slot(0, true, true), Slot::MutateIncumbent);
         assert_eq!(slot(1, true, false), Slot::NewFamily);

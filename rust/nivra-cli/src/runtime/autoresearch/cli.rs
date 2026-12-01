@@ -139,6 +139,28 @@ fn load(args: &Args) -> Result<(Config, PlannerConfig)> {
     Ok((c, cfg))
 }
 
+/// The notices an earlier step could not hand to the alert store. Every tick
+/// makes one bounded attempt, so a refused notice is retried whether or not
+/// this tick runs a step. A failed attempt stays in the outbox with its
+/// backoff.
+fn deliver_notices(c: &Config) {
+    if crate::alert::deliver_due(c.alert_webhook_file.as_deref()).is_err() {
+        crate::runtime::diagnostics::note(
+            &c.directory,
+            millis(),
+            "failure",
+            json!({"stage":"research_loop_alert_delivery","reason":"alert_delivery_unavailable"}),
+        );
+    }
+}
+
+/// When the off-hours timer has nothing to do because the night has not
+/// opened: the session's own close plus the configured delay.
+pub(super) fn overnight_wait(c: &Config, cfg: &PlannerConfig, now: i64) -> Result<Option<i64>> {
+    let (trading_today, _, _) = calendar(c, now);
+    super::close_delay_wait(c, cfg, trading_today, now)
+}
+
 fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepReport>> {
     let settings = cfg.agent.clone().ok_or("agent_settings_missing")?;
     settings.lane(Lane::Research)?;
@@ -196,14 +218,7 @@ fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepRep
             // receiver that refused an earlier tick's notice, whether or not
             // this pass had a new incident to queue. A failed attempt stays in
             // the outbox with its backoff, so the tick keeps going.
-            if crate::alert::deliver_due(c.alert_webhook_file.as_deref()).is_err() {
-                crate::runtime::diagnostics::note(
-                    &c.directory,
-                    millis(),
-                    "failure",
-                    json!({"stage":"research_loop_alert_delivery","reason":"alert_delivery_unavailable"}),
-                );
-            }
+            deliver_notices(c);
             if !progressed {
                 break;
             }
@@ -223,6 +238,14 @@ pub(crate) fn run(args: Args) -> ExitCode {
                 } else if rollover::controller_lock(&c).is_err() {
                     // The controller runs the loop itself while it is up.
                     json!({"status":"skipped","reason":"controller_running"})
+                } else if let Some(opens_at) = overnight_wait(&c, &cfg, millis())? {
+                    // Before the night opens there is no step, so no book is
+                    // opened and no agent is spawned. The wait is the schedule,
+                    // so it queues no notice; a notice an earlier step could not
+                    // hand over is still retried here.
+                    deliver_notices(&c);
+                    json!({"status":"waiting","reason":"waiting_for_close_delay",
+                        "next_work_ms":opens_at})
                 } else {
                     json!({"steps":tick(&c, &cfg, *max_minutes)?})
                 }

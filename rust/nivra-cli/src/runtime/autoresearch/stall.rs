@@ -84,8 +84,10 @@ pub(crate) fn observe(
 pub(crate) fn stall_evidence(reason: &str) -> bool {
     !matches!(
         reason,
-        // Outside the working window: the ordinary daytime wait.
+        // Outside the working window: the ordinary daytime wait, and the wait
+        // for the configured delay after a close.
         "waiting_for_seal"
+        | "waiting_for_close_delay"
         // The other entry point holds the loop, or trading needs the machine.
         | "lease_held" | "decision_preempted"
         // The research-day ceilings the owner set.

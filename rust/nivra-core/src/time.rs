@@ -151,6 +151,11 @@ impl LocalTime {
     pub fn is_whole_minute(self) -> bool {
         self.0.second() == 0 && self.0.nanosecond() == 0
     }
+
+    /// Minutes after local midnight, the count the research loop's windows use.
+    pub fn minute_of_day(self) -> u32 {
+        self.0.hour() * 60 + self.0.minute()
+    }
 }
 
 impl fmt::Display for LocalTime {

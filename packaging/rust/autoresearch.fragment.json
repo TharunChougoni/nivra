@@ -20,6 +20,7 @@
 			"timeout_ms": 120000
 		},
 		"stop_minute": 510,
+		"delay_after_close_minutes": 300,
 		"max_consecutive_failures": 2,
 		"max_attempts": 3,
 		"family_stall": 3,

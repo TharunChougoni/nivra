@@ -46,6 +46,35 @@ pub(crate) fn enabled(cfg: &PlannerConfig) -> Option<&AutoresearchSettings> {
         .filter(|settings| settings.enabled)
 }
 
+/// The IST minute the exchange closes on `day`, from the reviewed calendar. A
+/// day without a session, a weekend or a holiday has no close, so nothing that
+/// waits for one can wait forever on it.
+pub(crate) fn close_minute(c: &Config, day: chrono::NaiveDate) -> Result<Option<u32>> {
+    Ok(c.calendar_at(day)?
+        .hours(nivra_core::time::ExchangeDate::parse(&day.to_string())?)?
+        .map(|(_, close)| close.minute_of_day()))
+}
+
+/// When the loop's night opens, if it has not opened yet: the session's own
+/// close from the calendar plus the configured delay. `trading_today` is the
+/// caller's calendar fact, so a day without a session never waits.
+pub(crate) fn close_delay_wait(
+    c: &Config,
+    cfg: &PlannerConfig,
+    trading_today: bool,
+    now: i64,
+) -> Result<Option<i64>> {
+    let Some(settings) = enabled(cfg).filter(|_| trading_today) else {
+        return Ok(None);
+    };
+    let close = close_minute(c, nivra_core::autoresearch::ist_day(now))?;
+    Ok(nivra_core::autoresearch::close_delay_until(
+        close,
+        settings.delay_after_close_minutes,
+        now,
+    ))
+}
+
 /// Which step of the loop an autonomous turn serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]

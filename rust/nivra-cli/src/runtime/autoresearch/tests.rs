@@ -1419,6 +1419,105 @@ fn held(c: &Config) -> Vec<Value> {
 }
 
 #[test]
+fn the_loop_waits_the_close_delay_and_a_restarted_runner_keeps_that_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = loop_config(dir.path(), |_| {});
+    // 2026-11-25 is a Wednesday session. The reviewed calendar closes it at
+    // 15:30, and the default five-hour delay opens the loop at 20:30 that
+    // evening: the close minute comes from the calendar, never a constant.
+    let opens = ist("2026-11-25", 20, 30);
+    let now = Arc::new(AtomicI64::new(ist("2026-11-25", 16, 0)));
+    let clock_now = now.clone();
+    let clock = move || clock_now.load(Ordering::SeqCst);
+    // The campaign is frozen by hand so the step never touches the archive.
+    let loop_settings = cfg.autoresearch.as_ref().unwrap();
+    let manifest =
+        super::jobs::campaign_manifest(&c, &cfg, loop_settings, date("2026-11-25")).unwrap();
+    open(&c)
+        .unwrap()
+        .ensure_campaign(&nivra_store::research_memory::NewCampaign {
+            name: &loop_settings.campaign.name,
+            segment: super::SEGMENT,
+            manifest: &serde_json::to_vec(&manifest).unwrap(),
+            development_from: manifest.window.from,
+            development_to: manifest.window.to,
+            selection_from: "2026-08-01".parse().unwrap(),
+            trial_cap: loop_settings.campaign.trial_cap,
+            now: ist("2026-11-25", 16, 0),
+        })
+        .unwrap();
+    // Today has a session and the books are sealed: only the delay holds it.
+    let sealed = (true, true, date("2026-11-25"));
+    let agent_settings = settings(100, 10.0);
+    let (client, peer) = connect(|peer| {
+        // One ordinary proposal turn once the night has opened.
+        let (id, turn) = peer.turn();
+        assert_eq!(turn["lane"], "research");
+        peer.finish(&id, "ok", "done", 1, 0.01);
+    });
+    let mut agent = fixture_agent(client);
+    let mut jobs = ScriptedJobs(Vec::new());
+    {
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
+        let early = observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "controller:1",
+            sealed,
+            true,
+        );
+        assert_eq!(early.state, "waiting", "{early:?}");
+        assert_eq!(early.reason.as_deref(), Some("waiting_for_close_delay"));
+        assert_eq!(early.next_step_ms, opens);
+        // A night that has not opened is the schedule, not a stall: nothing to
+        // report and nothing to hand the alert store.
+        assert_eq!(wait(&c), None);
+        assert!(held(&c).is_empty());
+        // One minute short of the delay is still the same wait.
+        now.store(opens - 60_000, Ordering::SeqCst);
+        let almost = observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "controller:1",
+            sealed,
+            true,
+        );
+        assert_eq!(almost.reason.as_deref(), Some("waiting_for_close_delay"));
+        // The off-hours timer takes that same early exit from the calendar
+        // alone, before a step opens a book or spawns the agent.
+        assert_eq!(
+            super::cli::overnight_wait(&c, &cfg, ist("2026-11-25", 16, 0)).unwrap(),
+            Some(opens)
+        );
+        assert_eq!(super::cli::overnight_wait(&c, &cfg, opens).unwrap(), None);
+    }
+    // A restarted runner derives the wait from the calendar and the clock, not
+    // from the process that published it, and steps once the delay has passed.
+    now.store(opens, Ordering::SeqCst);
+    {
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
+        let late = observe(
+            &mut runner,
+            &c,
+            &cfg,
+            &clock,
+            &mut jobs,
+            "controller:2",
+            sealed,
+            true,
+        );
+        assert_eq!(late.state, "proposed", "{late:?}");
+    }
+    peer.join().unwrap();
+}
+
+#[test]
 fn an_enabled_loop_reports_a_wait_over_more_than_one_night_from_either_entry_point() {
     let dir = tempfile::tempdir().unwrap();
     let (c, cfg) = loop_config(dir.path(), |_| {});

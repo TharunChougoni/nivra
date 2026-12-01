@@ -232,6 +232,15 @@ fn leased(
         experiment_id: None,
         next_step_ms: now.saturating_add(settings.idle_poll_ms),
     };
+    // No step before the session's own close plus the configured delay, so the
+    // overnight data and the day's books settle first. The wait is derived from
+    // the calendar on every step, so a restarted controller keeps it.
+    if let Some(opens_at) = super::close_delay_wait(s.c, s.cfg, s.trading_today, now)? {
+        return Ok(StepReport {
+            next_step_ms: opens_at,
+            ..wait("waiting_for_close_delay")
+        });
+    }
     if let Err(reason) = window(
         s.trading_today,
         s.sealed_today,
@@ -845,7 +854,14 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
             .as_ref()
             .map(|s| s["stall"].clone())
             .unwrap_or(Value::Null);
-        let last_sealed = super::cli::calendar(c, now).2;
+        let (trading_today, _, last_sealed) = super::cli::calendar(c, now);
+        // The night the loop is waiting for, derived from the calendar rather
+        // than the last report, so the next work time survives a restart.
+        let opens_at = super::close_delay_wait(c, cfg, trading_today, now)?;
+        let next_work = match opens_at {
+            Some(opens_at) => Value::from(opens_at),
+            None => report["next_step_ms"].clone(),
+        };
         let previous_tape = campaign
             .as_ref()
             .filter(|campaign| {
@@ -871,6 +887,8 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
             "stall":stall,
             "tape_state":tape_state,"tape_session":tape_session,
             "next_step_ms":report["next_step_ms"],
+            "next_work_ms":next_work,
+            "close_delay_minutes":settings.delay_after_close_minutes,
             "last_step_ms":state.as_ref().map(|s| s["at_ms"].clone()),
             "budget":{
                 "variants_left":limits.variants.saturating_sub(spent.variants),

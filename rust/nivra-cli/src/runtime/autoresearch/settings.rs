@@ -5,6 +5,9 @@ use nivra_core::autoresearch::{DayLimits, slug_ok, usd_micros};
 use nivra_store::market_archive::BarUnit;
 use serde::{Deserialize, Serialize};
 
+/// The longest delay after a close the loop accepts.
+pub(crate) const MAX_DELAY_AFTER_CLOSE_MINUTES: u32 = 8 * 60 + 30;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct AutoresearchSettings {
@@ -14,6 +17,10 @@ pub(crate) struct AutoresearchSettings {
     pub turn: TurnSettings,
     /// IST minute on a trading day after which the loop waits for the seal.
     pub stop_minute: u32,
+    /// Minutes after a session's own close before the loop's first step, so the
+    /// overnight data and the day's books settle. Zero makes it step at the
+    /// close.
+    pub delay_after_close_minutes: u32,
     /// The keep rule's drawdown limit; absent uses the strategy acceptance limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_drawdown_bps: Option<i64>,
@@ -77,6 +84,7 @@ impl Default for AutoresearchSettings {
             day: DaySettings::default(),
             turn: TurnSettings::default(),
             stop_minute: 8 * 60 + 30,
+            delay_after_close_minutes: 5 * 60,
             max_drawdown_bps: None,
             max_consecutive_failures: 2,
             max_attempts: 3,
@@ -147,6 +155,9 @@ impl AutoresearchSettings {
             && (1..=40).contains(&self.turn.max_tool_calls)
             && (10_000..=900_000).contains(&self.turn.timeout_ms)
             && self.stop_minute < 24 * 60
+            // A longer delay would open the night after midnight, in the part of
+            // the schedule the next session owns.
+            && self.delay_after_close_minutes <= MAX_DELAY_AFTER_CLOSE_MINUTES
             && self
                 .max_drawdown_bps
                 .is_none_or(|bps| (1..=10_000).contains(&bps))
