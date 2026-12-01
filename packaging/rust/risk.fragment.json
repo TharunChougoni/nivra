@@ -15,6 +15,8 @@
       "actions": 6,
       "window_ms": 300000
     },
-    "reset_drawdown_on_open": false
+    "reset_drawdown_on_open": false,
+    "allow_reset_while_open": false,
+    "allow_reset_with_positions": false
   }
 }

@@ -168,6 +168,20 @@
 
 ### Added
 
+- `nivra risk-reset --config PAPER_CONFIG --confirm-paper-review` is the
+  reviewed control that clears a `REDUCING` risk latch and moves the session,
+  sleeve and high-water baselines to the book as it stands, so a later loss is
+  measured from today's equity. It refuses without the confirmation, with no
+  active latch, without an attached `risk` policy, on a missing, unreadable or
+  unwritable book, while another controller holds the session lock, and on an
+  open book or held positions unless the policy sets
+  `risk.allow_reset_while_open` / `risk.allow_reset_with_positions`. It clears
+  the latch in one journal transaction, recording
+  `operator_risk_reset_confirmed_paper_review` with the invoking user and
+  command, the mode before and after, the session, the daily-loss and drawdown
+  figures at reset, both baselines and the prior and current state hashes, and
+  writes a `risk_reset` line to the day's `diagnostics.ndjson`. Neither
+  `resume` nor `config-apply` can clear a latch (#86).
 - The controller and the off-hours research timer queue a `research_loop_stall`
   warning when the research loop waits across two eligible nights. The outbox
   deduplicates by incident. Pending notices survive research recovery, and the
@@ -286,6 +300,16 @@
 
 ### Upgrade
 
+- No host step for the reviewed risk reset (#86): `risk.allow_reset_while_open`
+  and `risk.allow_reset_with_positions` default to `false` and are omitted from
+  the serialized policy, so an existing `PLANNER_JSON` keeps its policy hash.
+  A host that wants a reset before the close, or with a position still held,
+  adds the key to the `risk` block, validates it with
+  `nivra planner config-check --planner PLANNER_JSON --session SESSION`, and
+  applies it with `nivra config-apply --config PAPER_JSON --confirm-paper-review`.
+  Clearing an existing latch needs no config change: stop the service and run
+  `nivra risk-reset --config PAPER_JSON --confirm-paper-review` (see
+  [operations](docs/OPERATIONS.md#reset-a-risk-latch)).
 - No host step for the research loop's close delay (#56): the key defaults to
   300 minutes, so an upgraded host keeps the loop waiting five hours after the
   close. To start it at the close again, set

@@ -398,10 +398,17 @@ Copyable paper defaults for the ₹10,000 cash + ₹15,000 options sleeves:
     "max_group_bps": 6000,
     "buys": { "actions": 6, "window_ms": 300000 },
     "revisions": { "actions": 6, "window_ms": 300000 },
-    "reset_drawdown_on_open": false
+    "reset_drawdown_on_open": false,
+    "allow_reset_while_open": false,
+    "allow_reset_with_positions": false
   }
 }
 ```
+
+A breach latches the book into `REDUCING`. Only the reviewed
+`nivra risk-reset --config PAPER_JSON --confirm-paper-review` clears that latch;
+`resume`, `config-apply` and `planner-recover` never do. See
+[operations](../../docs/OPERATIONS.md#reset-a-risk-latch).
 
 | Field | Limit / Rule |
 | --- | --- |
@@ -417,6 +424,8 @@ Copyable paper defaults for the ₹10,000 cash + ₹15,000 options sleeves:
 | `trail_bps` | Optional `1..=9999`; trailing stop distance below fresh bid (`null`/omitted keeps static stops) |
 | `groups` | Optional `{ "name": ["NSE_EQ\|...", ...] }`; explicit disjoint instrument concentration groups |
 | `reset_drawdown_on_open` | Boolean (default `false`); clears a drawdown latch when a new session opens |
+| `allow_reset_while_open` | Boolean (default `false`); lets `nivra risk-reset` clear a latch before the session closes |
+| `allow_reset_with_positions` | Boolean (default `false`); lets `nivra risk-reset` clear a latch while positions are held |
 
 ## Compatibility
 

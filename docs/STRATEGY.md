@@ -25,7 +25,8 @@ marked-drawdown and per-sleeve loss limits (see
 [configuration](../packaging/rust/CONFIGURATION.md#paper-risk-policy)). When a
 loss limit breaches, the book latches into `Reducing only`: new buys and
 risk-raising revisions wait while protective exits, expiry closes, planned sells
-and tighter stops keep running. Omitting `risk` from `planner.json` or from a
+and tighter stops keep running, until a reviewed
+`nivra risk-reset` clears the latch. Omitting `risk` from `planner.json` or from a
 historical replay manifest preserves the legacy uncapped gate. Settled
 available cash, including fees, is always binding: a delivered sale's proceeds
 settle in a later session (see [fees](#fees)).

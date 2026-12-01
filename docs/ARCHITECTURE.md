@@ -68,7 +68,7 @@ concentration exposure, committed buy and revision rates, and trailing stops.
   allocation, so a transfer is neither profit nor loss. Daily and sleeve losses
   roll with the session; the marked high-water mark carries across the roll, so
   a lower close is measurable before any latch exists. A drawdown latch needs a
-  reviewed reset unless the policy resets it when a session opens.
+  reviewed `nivra risk-reset` unless the policy resets it when a session opens.
 - Concentration groups come only from an explicit map of instrument keys.
   Nivra invents no sector or issuer data.
 - Classified by the exit intent it replaces: a wider stop or a later exit is

@@ -498,7 +498,9 @@ carry it as usual.
 
 A halt blocks new entries. Stop and inspect the book first. `planner-recover`
 clears planner halts only. It refuses risk halts, non-flat open books and
-missing authority, and changes nothing when it refuses.
+missing authority, and changes nothing when it refuses. A loss limit can also
+latch the book into `REDUCING` without a halt; that latch is cleared only by
+[reset a risk latch](#reset-a-risk-latch), never by `planner-recover`.
 
 | Book | Procedure |
 | --- | --- |
@@ -559,6 +561,78 @@ systemctl --user start nivra-paper.service
 It settles the current session's latest incomplete attempt and writes an audit
 receipt. The controller may then start a fresh attempt inside the window.
 
+## Reset a risk latch
+
+A daily-loss, marked-drawdown or sleeve-loss breach latches the book into
+`REDUCING`: new buys and risk-raising revisions wait while protective exits,
+expiry closes, planned sells and tighter stops keep running. The latch is
+durable. A service restart, `nivra resume` and `nivra config-apply` never clear
+it. Only a reviewed `nivra risk-reset` does, and it moves the session, sleeve
+and high-water baselines to the book as it stands, so the next loss is measured
+from today's equity rather than from before the breach.
+
+The command refuses, and changes nothing, when:
+
+| Refusal | Meaning |
+| --- | --- |
+| `risk_reset_confirm_paper_review_required` | `--confirm-paper-review` is missing |
+| `risk_reset_no_active_latch` | no latch is active; a second reset has nothing to clear |
+| `risk_reset_policy_missing` | the planner has no `risk` policy, so no key can authorise the review |
+| `risk_reset_book_missing`, `risk_reset_book_unreadable`, `risk_reset_book_unwritable` | the active book cannot be read or written |
+| `risk_reset_controller_busy` | another process holds the session controller lock |
+| `risk_reset_book_open` | the session has not closed, and `allow_reset_while_open` is off |
+| `risk_reset_positions_held` | a position is still held, and `allow_reset_with_positions` is off |
+
+A reset before the close, or with a holding unresolved, is a policy decision.
+Each exception has its own key in `PLANNER_JSON`'s `risk` block; both default to
+`false`:
+
+| Key | Allows |
+| --- | --- |
+| `allow_reset_while_open` | a reset before the session closes |
+| `allow_reset_with_positions` | a reset while positions are still held |
+
+Set a key only when the review covered that case. Validate and apply the edited
+planner with [change the planner policy](#change-the-planner-policy).
+
+**Closed flat book.** Review the sealed day first. Then, with the service
+stopped:
+
+```sh
+systemctl --user stop nivra-paper.service
+nivra risk-reset --config PAPER_CONFIG --confirm-paper-review
+```
+
+The book stays closed; its cash, fills and report do not change. The reset
+lands in the book journal and in the day's `diagnostics.ndjson`. Start the
+service again when the next session is ready.
+
+**Open flat book.** A reset before the close needs `allow_reset_while_open`:
+
+```sh
+nivra stop --config PAPER_CONFIG --confirm-paper-review
+systemctl --user stop nivra-paper.service
+nivra risk-reset --config PAPER_CONFIG --confirm-paper-review
+nivra resume --config PAPER_CONFIG --confirm-paper-review
+systemctl --user start nivra-paper.service
+```
+
+**Held positions.** Add `allow_reset_with_positions` and review every holding
+first. The new baseline carries them at their recorded marks, so a later loss
+is measured from those marks. `risk-reset` never sells, fills or halts: it
+changes only the latch and the baselines. A halt stays set and is cleared by
+[recover from a halt](#recover-from-a-halt) as usual.
+
+The command prints a JSON receipt with `mode_before` and `mode_after`, the
+`latch_before` it cleared (with `latch_after` set to `null`), `session`,
+`reset_by` (the invoking shell user) and `command`, `daily_loss_at_reset`,
+`drawdown_at_reset`, `coverage_at_reset`,
+`baseline_before`/`baseline_after`, `high_water_before`/`high_water_after`,
+`book_closed`, `open_positions`, `prior_state_sha256`,
+`current_state_sha256` and `next_step`. The same body is journalled as
+`operator_risk_reset_confirmed_paper_review` and written to
+`diagnostics.ndjson` as `risk_reset`.
+
 ## Diagnose a book with no fills
 
 Check the book's stop, halt and closed flags, then `nivra readiness` and the
@@ -586,6 +660,7 @@ past the cap one `diagnostics_capped` line ends it. Each line has `at_ms` and
 | `health_transition` | Book health, halt, stop or close flags, the read failure or the feed mode change | The new values |
 | `failure` | The pi lanes fail a pass, or the paper runtime exits on an error | `stage` and a static `reason` code |
 | `shutdown` | The controller settles a stop | Stop kind, book flags, whether a decision was in flight, and the archive entry for the stop request |
+| `risk_reset` | An operator clears a `REDUCING` latch with `nivra risk-reset` | Session, invoking user, modes before and after, the daily loss and drawdown at reset, book flags and open positions |
 | `secret_guard`, `research_request_failed` | See [model lanes](AGENT.md#diagnostics) | |
 
 Lines hold codes, counts and flags only, never tokens, account payloads, host
