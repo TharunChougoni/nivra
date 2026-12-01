@@ -251,6 +251,18 @@ pub(crate) enum PlanAttempt {
 
 type UsageCheckpoint<'a> = Box<dyn FnMut(&Usage) + Send + 'a>;
 
+/// The equity lane's strategy choice, validated by `strategy_select` and
+/// recorded by the host once the turn that made it completes ok. A failed or
+/// abandoned turn never switches the running strategy.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Selection {
+    /// The full accepted id, `fallback:<name>`, or `None` to stand down.
+    pub strategy_id: Option<String>,
+    pub reason: String,
+    /// What the executor runs now, before this choice.
+    pub previous: Option<String>,
+}
+
 /// Serves one lane turn: the lane allowlist first, then the existing Rust
 /// validation and executor, or the existing plan validation for `plan`.
 pub(crate) struct LaneHost<'a> {
@@ -261,6 +273,9 @@ pub(crate) struct LaneHost<'a> {
     pub plan: Option<PlanAttempt>,
     /// The gate lane's last `verdict` this turn.
     pub verdict: Option<Verdict>,
+    /// The equity lane's last `strategy_select` this turn, applied when the
+    /// turn completes ok.
+    pub selection: Option<Selection>,
     /// The research-loop step an autonomous turn serves; it replaces the
     /// lane's tool table with the step's own.
     pub autonomous: Option<TurnKind>,
@@ -481,25 +496,30 @@ impl LaneHost<'_> {
         }
         let root = crate::runtime::strategy_library::root(self.bridge.c)
             .map_err(|_| "strategy_library_unavailable".to_owned())?;
-        let resolved = crate::runtime::strategy_library::Library::at(root)
-            .select_by_lane(
-                target,
-                &policy,
-                reason,
-                Some(self.bridge.run_id),
-                (self.clock)(),
-            )
+        let library = crate::runtime::strategy_library::Library::at(root);
+        // Validate now so the model can fix a bad id in this turn; the record
+        // is written only when the turn ends ok.
+        let checked = library
+            .check_lane_choice(target, &policy)
             .map_err(|e| failure_reason(e.as_ref()))?;
-        let selected_id = resolved
-            .lane_selection
-            .as_ref()
-            .and_then(|s| s.strategy_id.as_deref());
-        let overridden = resolved.pinned.is_some() && resolved.active.as_deref() != selected_id;
+        let previous = crate::runtime::strategy_library::choice::choose(&library, &policy)
+            .map_err(|e| failure_reason(e.as_ref()))?
+            .running
+            .map(|running| running.run_id());
+        let pinned = checked.resolved.pinned.clone();
+        let overridden = pinned.is_some() && pinned != checked.strategy_id;
+        let intent = Selection {
+            strategy_id: checked.strategy_id.clone(),
+            reason: reason.to_owned(),
+            previous: previous.clone(),
+        };
+        self.selection = Some(intent);
         Ok(json!({
             "status": "recorded",
-            "selected": resolved.lane_selection,
-            "active": resolved.active,
-            "owner_pinned": resolved.pinned,
+            "applies": "when_this_turn_completes_ok",
+            "selected": checked.strategy_id,
+            "active_now": previous,
+            "owner_pinned": pinned,
             "overridden_by_owner_pin": overridden,
         }))
     }

@@ -3,7 +3,9 @@ use super::brief::Brief;
 use super::client::{Agent, Allowance, TurnOutcome, TurnRequest};
 use super::protocol::{SessionRef, TurnStatus, Usage};
 use super::requests::Requests;
-use super::tools::{LaneHost, PlanAttempt, Verdict, autonomous_definitions, lane_definitions};
+use super::tools::{
+    LaneHost, PlanAttempt, Selection, Verdict, autonomous_definitions, lane_definitions,
+};
 use super::{AgentSettings, Lane, ModelSpec};
 use crate::runtime::autoresearch::coordinator::{SkillVerdict, TurnPlan};
 use crate::runtime::harness::{Bridge, LaneGrant};
@@ -308,6 +310,30 @@ fn model_id(model: &ModelSpec) -> String {
         .collect()
 }
 
+/// Record the equity lane's validated choice, now that its turn completed ok.
+/// The control record carries the turn id, so rotation evidence names the turn
+/// that chose it.
+fn apply_selection(
+    c: &Config,
+    cfg: &PlannerConfig,
+    selection: &Selection,
+    turn_id: &str,
+    now: i64,
+) -> Result<crate::runtime::strategy_library::Resolved> {
+    let library =
+        crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?);
+    let policy = cfg
+        .strategy_policy()
+        .map_err(|e| crate::runtime::harness::failure_reason(e.as_ref()))?;
+    library.select_by_lane(
+        selection.strategy_id.as_deref(),
+        &policy,
+        &selection.reason,
+        Some(turn_id),
+        now,
+    )
+}
+
 impl<'a> LaneRunner<'a> {
     pub(crate) fn new(
         agent: &'a mut Agent,
@@ -491,6 +517,7 @@ impl<'a> LaneRunner<'a> {
                 .then_some((&context.portfolio, context.instruments.as_slice())),
             plan: None,
             verdict: None,
+            selection: None,
             autonomous: auto.map(|plan| plan.kind),
             skill_verdicts: Vec::new(),
             options: (lane == Lane::Gate)
@@ -547,6 +574,7 @@ impl<'a> LaneRunner<'a> {
             });
         let plan = host.plan.take();
         let verdict = host.verdict.take();
+        let selection = host.selection.take();
         let skill_verdicts = std::mem::take(&mut host.skill_verdicts);
         drop(host);
         let mut outcome = match result {
@@ -557,6 +585,34 @@ impl<'a> LaneRunner<'a> {
             }
         };
         ledger.settle(&id, lane, &outcome.usage)?;
+        // A strategy choice takes effect only after the turn that made it
+        // completes ok. A failed, aborted or cut-off turn leaves the running
+        // strategy alone and journals what it wanted.
+        let applied = selection.map(|selection| {
+            let strategy_id = selection.strategy_id.clone();
+            let previous = selection.previous.clone();
+            if outcome.status != TurnStatus::Ok {
+                return json!({
+                    "status":"discarded","strategy_id":strategy_id,"previous":previous,
+                    "turn_status":outcome.status,"reason":"turn_not_ok"
+                });
+            }
+            match apply_selection(self.c, self.cfg, &selection, &id, now) {
+                Ok(resolved) => json!({
+                    "status":"applied","strategy_id":strategy_id,"previous":previous,
+                    "active":resolved.active,"lane_selection":resolved.lane_selection
+                }),
+                Err(error) => {
+                    let code = crate::runtime::harness::failure_reason(error.as_ref());
+                    outcome.status = TurnStatus::Error;
+                    outcome.error = Some("agent_strategy_select_apply_failed".into());
+                    json!({
+                        "status":"failed","strategy_id":strategy_id,"previous":previous,
+                        "error":code,"turn_error":"agent_strategy_select_apply_failed"
+                    })
+                }
+            }
+        });
         let mut events = Vec::new();
         for event in &outcome.events {
             events.extend_from_slice(
@@ -594,6 +650,9 @@ impl<'a> LaneRunner<'a> {
             "tool_calls":outcome.tool_calls,"plan":plan,"verdict":verdict,"elapsed_ms":outcome.elapsed_ms,
             "restarts":self.agent.restarts(),"text_sha256":digest(outcome.text.as_bytes())
         });
+        if let Some(applied) = applied {
+            line["selection"] = applied;
+        }
         if let Some(fallback) = &outcome.fallback {
             line["fallback"] = json!(fallback);
             eprintln!(

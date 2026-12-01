@@ -1540,6 +1540,37 @@ fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
         "a failed turn must not switch the running strategy"
     );
 
+    // An abandoned turn leaves the running strategy alone too.
+    let (client, peer) = connect(move |peer| {
+        let (id, _) = peer.turn();
+        let select = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id":"fallback:vwap_reversion","reason":"vwap_trend lost 120 bps today"}),
+        );
+        peer.finish(&id, "aborted", "", 1, 0.0);
+        select
+    });
+    let abandoned_at = || 1_760_600_000_500_i64;
+    let mut agent = fixture_agent(client);
+    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &abandoned_at);
+    let abandoned = runner
+        .turn(
+            Lane::Equity,
+            json!({"kind":"strategy_health","reason":"losing"}),
+            json!(brief.render().unwrap()),
+            &mut context,
+        )
+        .unwrap();
+    let select = peer.join().unwrap();
+    assert_eq!(select["ok"], true, "{select}");
+    assert_eq!(abandoned.outcome.status, TurnStatus::Aborted);
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_trend"),
+        "an abandoned turn must not switch the running strategy"
+    );
+
     // A turn that completes ok applies the same choice.
     let (client, peer) = connect(move |peer| {
         let (id, _) = peer.turn();
@@ -1551,8 +1582,9 @@ fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
         peer.finish(&id, "ok", "rotated", 1, 0.0);
         select
     });
+    let later = || 1_760_600_001_000_i64;
     let mut agent = fixture_agent(client);
-    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
+    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &later);
     let finished = runner
         .turn(
             Lane::Equity,

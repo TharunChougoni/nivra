@@ -276,6 +276,14 @@ pub(crate) struct Registration {
     pub status: RegistrationStatus,
 }
 
+/// A validated lane choice, before it is recorded.
+pub(crate) struct Checked {
+    /// The full accepted id, or `fallback:<name>`.
+    pub strategy_id: Option<String>,
+    /// The library as it was when the choice was checked.
+    pub resolved: Resolved,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RegistrationStatus {
@@ -609,18 +617,16 @@ impl Library {
         self.resolve()
     }
 
-    /// Record the equity lane's strategy choice (`None` to run no strategy).
-    /// An accepted id, or `fallback:<name>` for a configured fallback.
+    /// Validate a lane choice without recording it: an accepted id, or
+    /// `fallback:<name>` for a configured fallback; `None` runs no strategy.
     /// Disabled or unknown ids are refused; owner pins and disables still win,
-    /// and any runnable accepted version wins over a fallback.
-    pub(crate) fn select_by_lane(
+    /// and any runnable accepted version wins over a fallback. The equity lane
+    /// checks the choice with the tool, then records it once its turn ends ok.
+    pub(crate) fn check_lane_choice(
         &self,
         strategy_id: Option<&str>,
         policy: &choice::ChoicePolicy,
-        reason: &str,
-        turn_id: Option<&str>,
-        now: i64,
-    ) -> Result<Resolved> {
+    ) -> Result<Checked> {
         let fallback = &policy.fallback;
         let resolved = self.resolve()?;
         let strategy_id = match strategy_id {
@@ -659,10 +665,26 @@ impl Library {
             }
             None => None,
         };
+        Ok(Checked {
+            strategy_id,
+            resolved,
+        })
+    }
+
+    /// Record the equity lane's strategy choice (`None` to run no strategy).
+    pub(crate) fn select_by_lane(
+        &self,
+        strategy_id: Option<&str>,
+        policy: &choice::ChoicePolicy,
+        reason: &str,
+        turn_id: Option<&str>,
+        now: i64,
+    ) -> Result<Resolved> {
+        let checked = self.check_lane_choice(strategy_id, policy)?;
         self.append(ControlRecord {
             at_ms: now,
             control: Control::LaneSelect {
-                strategy_id,
+                strategy_id: checked.strategy_id,
                 reason: reason.to_owned(),
                 turn_id: turn_id.map(str::to_owned),
                 policy_sha256: Some(policy.policy_sha256.clone()),
