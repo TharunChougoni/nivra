@@ -2,8 +2,8 @@ use chrono::NaiveDate;
 use nivra_core::{execution::Instrument, finance::Price};
 use nivra_store::market_archive::{
     BarUnit, BarWindow, CandleBar, CandleBatch, CandleUnit, FailedAttempt, QuoteBatch,
-    QuoteObservation, QuotePurpose, Receipt, check, init, read_bar_batches, session_universe,
-    write_candles, write_failed_attempt, write_quotes, write_session_universe,
+    QuoteObservation, QuotePurpose, Receipt, archive_minute_bars, check, init, read_bar_batches,
+    session_universe, write_candles, write_failed_attempt, write_quotes, write_session_universe,
 };
 use postgres::{Client, NoTls, error::SqlState};
 use serde_json::{Value, json};
@@ -28,6 +28,9 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         purpose: QuotePurpose::Scanner,
         observations: vec![observation(instrument.clone(), now)],
     };
+    // A zero last-traded print is not a price. The display bar below must not
+    // turn it into a zero low.
+    single.observations[0].ltp = 0;
     assert!(write_quotes(&mut db, &single)?);
     assert!(!write_quotes(&mut db, &single)?);
     let stored: Vec<u8> = db
@@ -92,6 +95,16 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "200-quote transaction: {:.3} ms (1 receipt and 200 quotes committed)",
         elapsed.as_secs_f64() * 1000.0
+    );
+    let (minute, truncated) =
+        archive_minute_bars(&mut db, &instrument, now - 60_000, now + 60_000, 8)?;
+    assert!(!truncated);
+    assert!(!minute.is_empty());
+    assert!(
+        minute
+            .iter()
+            .all(|bar| bar.low_paise > 0 && bar.close_paise > 0),
+        "{minute:?}"
     );
 
     let bad_body = format!("synthetic invalid quote receipt {nonce}");

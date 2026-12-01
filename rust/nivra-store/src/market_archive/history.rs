@@ -260,6 +260,9 @@ pub fn archive_minute_bars(
              FROM quote_obs q
              WHERE q.instrument_id = (SELECT id FROM inst)
                AND q.receipt_ms BETWEEN $2 AND $3
+               -- A zero last-traded print is not a price. Ignore it rather
+               -- than build a zero low or close into a displayed bar.
+               AND q.ltp > 0
              GROUP BY 1
          ),
          bars AS (
