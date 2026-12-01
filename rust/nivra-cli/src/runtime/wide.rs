@@ -11,7 +11,7 @@ mod equity;
 pub(super) use controller::run;
 mod operator;
 pub(super) use operator::{
-    config_apply, planner_recover, planner_recover_protection_only, resume, stop,
+    config_apply, planner_recover, planner_recover_protection_only, resume, risk_reset, stop,
 };
 #[cfg(test)]
 use operator::{planner_recover_checked, resume_preflight};

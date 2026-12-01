@@ -424,6 +424,23 @@ pub fn config_apply_entry(path: &Path, confirm: bool) -> ExitCode {
         }
     }
 }
+pub fn risk_reset_entry(path: &Path, confirm: bool) -> ExitCode {
+    let result = (|| -> Result<serde_json::Value> {
+        let bytes = crate::read_bounded(path, 16384).map_err(|_| "config_unreadable")?;
+        let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        wide::risk_reset(&c, confirm)
+    })();
+    match result {
+        Ok(receipt) => {
+            println!("{receipt}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("risk_reset_refused: {}", failure_code(error.as_ref()));
+            ExitCode::FAILURE
+        }
+    }
+}
 pub fn history_recover_entry(
     path: &Path,
     now: Option<DateTime<FixedOffset>>,

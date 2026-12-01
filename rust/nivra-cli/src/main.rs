@@ -288,6 +288,14 @@ enum Command {
         #[arg(long)]
         confirm_paper_review: bool,
     },
+    /// Reviewed reset of a REDUCING risk latch; moves the risk baselines and journals the review.
+    RiskReset {
+        #[arg(long)]
+        config: PathBuf,
+        /// Required. Confirms the operator reviewed the paper book and its risk latch.
+        #[arg(long)]
+        confirm_paper_review: bool,
+    },
     /// Resume a reviewed flat paper book; audit model-led activation on pristine legacy books.
     Resume {
         #[arg(long)]
@@ -472,6 +480,10 @@ fn main() -> ExitCode {
             config,
             confirm_paper_review,
         } => runtime::config_apply_entry(&config, confirm_paper_review),
+        Command::RiskReset {
+            config,
+            confirm_paper_review,
+        } => runtime::risk_reset_entry(&config, confirm_paper_review),
         Command::Resume {
             config,
             confirm_paper_review,

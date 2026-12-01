@@ -329,6 +329,147 @@ pub(in crate::runtime) fn config_apply(c: &Config, confirm: bool) -> Result<()> 
     println!("config_applied_operator_stopped_resume_required");
     Ok(())
 }
+
+/// The reviewed reset of a REDUCING risk latch. It clears the latch and moves
+/// the session, sleeve and high-water baselines to the book as it stands, in
+/// one journalled transaction. The halt authority is untouched, and neither a
+/// routine restart, `resume` nor `config-apply` reaches this path.
+pub(in crate::runtime) fn risk_reset(c: &Config, confirm: bool) -> Result<serde_json::Value> {
+    if !confirm {
+        return Err("risk_reset_confirm_paper_review_required".into());
+    }
+    let active = Active::open(c, "risk_reset_live_enabled")?;
+    let c = &active.c;
+    if !active.book_present() {
+        return Err("risk_reset_book_missing".into());
+    }
+    // Refuse a book the command could not read or write before any change, so
+    // a read-only host reports one code instead of a storage error mid-commit.
+    let book_path = c.directory.join("paper.sqlite");
+    fs::File::open(&book_path).map_err(|_| "risk_reset_book_unreadable")?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&book_path)
+        .map_err(|_| "risk_reset_book_unwritable")?;
+    let lock = active
+        .lock_file()
+        .map_err(|_| "risk_reset_book_unwritable")?;
+    let _lock = hold(lock, "risk_reset_controller_busy")?;
+    let (mut db, mut p) = active.load()?;
+    let latch = p
+        .risk
+        .as_ref()
+        .and_then(|state| state.latch)
+        .ok_or("risk_reset_no_active_latch")?;
+    let policy = p.risk_policy.clone().ok_or("risk_reset_policy_missing")?;
+    // A reset before the close or while a holding is unresolved is a policy
+    // decision, so each needs its own explicit key.
+    if !p.closed && !policy.allow_reset_while_open {
+        return Err("risk_reset_book_open".into());
+    }
+    if !p.positions.is_empty() && !policy.allow_reset_with_positions {
+        return Err("risk_reset_positions_held".into());
+    }
+    let now = millis();
+    let basis = p.book_equity()?;
+    // The figures at reset come from the same marks the new baselines take.
+    let report = p
+        .risk
+        .as_ref()
+        .ok_or("risk_reset_no_active_latch")?
+        .report(p.halted, basis.book)?;
+    let mode_before = p.risk_mode();
+    let prior = serde_json::to_string(&p)?;
+    p.risk
+        .as_mut()
+        .ok_or("risk_reset_no_active_latch")?
+        .review_reset(basis.book, &basis.sleeves)?;
+    p.risk_report = p.risk_snapshot(now)?;
+    p.reconcile()?;
+    let mode_after = p.risk_mode();
+    let reset = p.risk.as_ref().ok_or("risk_reset_no_active_latch")?;
+    let user = operator_user();
+    let command = "nivra risk-reset --config PAPER_CONFIG --confirm-paper-review";
+    let mut receipt = serde_json::json!({
+        "paper_only": true,
+        "live_enabled": LIVE_ENABLED,
+        "session": reset.session.to_string(),
+        "reset_by": user,
+        "command": command,
+        "mode_before": mode_before.as_str(),
+        "mode_after": mode_after.as_str(),
+        "latch_before": latch,
+        "latch_after": serde_json::Value::Null,
+        "daily_loss_at_reset": report.daily_loss,
+        "drawdown_at_reset": report.drawdown,
+        "coverage_at_reset": report.coverage.as_str(),
+        "baseline_before": report.baseline,
+        "high_water_before": report.high_water,
+        "baseline_after": reset.baseline,
+        "high_water_after": reset.high_water,
+        "book_closed": p.closed,
+        "stopped": p.stopped,
+        "halted": p.halted,
+        "open_positions": p.positions.len(),
+        "audit_event": "operator_risk_reset_confirmed_paper_review",
+        "next_step": if p.closed {
+            "the next rollover binds the reset book"
+        } else {
+            "nivra resume --config PAPER_CONFIG --confirm-paper-review"
+        },
+    });
+    let after = serde_json::to_string(&p)?;
+    if let Some(audit) = receipt.as_object_mut() {
+        audit.insert(
+            "prior_state_sha256".into(),
+            serde_json::json!(digest(prior.as_bytes())),
+        );
+        audit.insert(
+            "current_state_sha256".into(),
+            serde_json::json!(digest(after.as_bytes())),
+        );
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'operator_risk_reset_confirmed_paper_review')",
+        rusqlite::params![now, serde_json::to_string(&receipt)?])?;
+    tx.execute("UPDATE state SET body=? WHERE id=1", [&after])?;
+    tx.commit()?;
+    // The day's own evidence, beside the operator receipt.
+    diagnostics::note(
+        &c.directory,
+        now,
+        "risk_reset",
+        serde_json::json!({
+            "session":reset.session.to_string(),
+            "user":receipt["reset_by"],
+            "mode_before":mode_before.as_str(),
+            "mode_after":mode_after.as_str(),
+            "daily_loss":report.daily_loss,
+            "drawdown":report.drawdown,
+            "book_closed":p.closed,
+            "open_positions":p.positions.len(),
+        }),
+    );
+    Ok(receipt)
+}
+
+/// The invoking user for the receipt and diagnostics: the shell's exported
+/// login name, sanitized, else `unknown`. Never a host path or a credential.
+fn operator_user() -> String {
+    ["USER", "LOGNAME"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| {
+            !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.@".contains(&byte))
+        })
+        .unwrap_or_else(|| "unknown".into())
+}
+
 pub(in crate::runtime) fn resume(c: &Config, confirm: bool) -> Result<()> {
     if !confirm {
         return Err(Fail::new("resume_confirm_paper_review_required").into());

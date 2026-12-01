@@ -221,6 +221,7 @@ fn version_matches_package() {
             "planner_recover_refused: config_unreadable",
         ),
         ("config-apply", "config_apply_refused: config_unreadable"),
+        ("risk-reset", "risk_reset_refused: config_unreadable"),
     ] {
         let refused = bin()
             .args([command, "--config"])
