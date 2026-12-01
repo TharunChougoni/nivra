@@ -11,7 +11,7 @@ use crate::runtime::strategy_library::review;
 use nivra_core::replay::digest;
 use nivra_core::{
     execution::{ExitIntent, Instrument, Portfolio, Quote, Refused, Scanner},
-    finance::{Amount, FeeArithmetic, Price},
+    finance::{Amount, CostStack, Price},
     market::MAX_FINANCIAL_AGE_MS,
     sleeve::{SizingPolicy, Sleeve},
     strategy::{Feature, StrategySpec, extract_features_with_lookback, rank},
@@ -146,7 +146,7 @@ pub(crate) struct Observation<'a> {
     book: Book,
     /// The cash sleeve's policy. Rust sizes every buy with it.
     sizing: &'a SizingPolicy,
-    costs: &'a FeeArithmetic,
+    costs: &'a CostStack,
 }
 
 const NO_EXIT: ExitIntent = ExitIntent {
@@ -163,7 +163,7 @@ impl<'a> Observation<'a> {
         quotes: &'a BTreeMap<String, Quote>,
         portfolio: &'a Portfolio,
         universe: &'a BTreeMap<String, Instrument>,
-        costs: &'a FeeArithmetic,
+        costs: &'a CostStack,
     ) -> std::result::Result<Self, &'static str> {
         let sizing = portfolio
             .sizing

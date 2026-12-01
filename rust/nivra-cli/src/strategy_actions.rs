@@ -2,7 +2,7 @@
 //! An attributed schedule is not proof that its author avoided future information.
 use nivra_core::{
     execution::{ExitIntent, Instrument, Portfolio, Quote},
-    finance::{Amount, CashOrderGrid, FeeArithmetic, Price},
+    finance::{Amount, CashOrderGrid, CostStack, Price},
     historical::{Event, EventKind},
     replay::digest,
 };
@@ -32,7 +32,7 @@ pub struct Parameters {
     pub holding_ms: i64,
     pub max_exit_delay_ms: i64,
     pub capital: Amount,
-    pub costs: FeeArithmetic,
+    pub costs: CostStack,
 }
 
 pub(crate) fn parameters_valid(p: &Parameters) -> bool {
@@ -481,7 +481,7 @@ pub(crate) fn verify_action_replay() {
     )
     .unwrap();
     let parameters = json!({"version":1,"parent_candidate_id":null,"hypothesis":"Synthetic executable cost and gap fixture","training_from_ms":at-2000,"training_to_ms":at-1,"selection_from_ms":at,"selection_to_ms":at+100,
-        "holding_ms":1000,"max_exit_delay_ms":2000,"capital":"5000","costs":{"per_order":"1","buy_bps":"0","sell_bps":"0","slippage_bps":"0","rounding_increment":"0.01"}});
+        "holding_ms":1000,"max_exit_delay_ms":2000,"capital":"5000","costs":{"brokerage_per_order": "1", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}, "etf": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}, "option": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "0", "rounding_increment": "0.01"}});
     let params = serde_json::to_vec(&parameters).unwrap();
     let events = encode(&rows);
     let report = evaluate(&source, &params, &manifest(&events), &events).unwrap();

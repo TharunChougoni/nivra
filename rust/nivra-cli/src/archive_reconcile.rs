@@ -2,7 +2,7 @@
 //! Missing quotes and residual holdings stay unknown; no model is called.
 use nivra_core::{
     execution::{Fill, Portfolio, Quote, fee_expectations},
-    finance::{Amount, FeeArithmetic},
+    finance::{Amount, CostStack},
     historical::{Event, EventKind},
 };
 use serde::Deserialize;
@@ -15,7 +15,7 @@ struct FillTape {
     version: u32,
     capital: Amount,
     #[serde(default)]
-    costs: Option<FeeArithmetic>,
+    costs: Option<CostStack>,
     fills: Vec<Fill>,
 }
 
@@ -84,7 +84,7 @@ pub fn reconcile(manifest: &[u8], events: &[u8], fills: &[u8]) -> Result<Value, 
     let manifest_costs = match manifest_value.get("paper_costs") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
-            serde_json::from_value::<FeeArithmetic>(value.clone())
+            serde_json::from_value::<CostStack>(value.clone())
                 .map_err(|_| "archive_reconcile_costs_invalid")?,
         ),
     };
@@ -308,7 +308,10 @@ mod tests {
         .unwrap();
         let instrument =
             json!({"key":"SYNTHETIC|A","symbol":"FIXTURE","series":"EQ","tick":"0.05"});
-        let costs = json!({"per_order":"1","buy_bps":"0","sell_bps":"0","slippage_bps":"0","rounding_increment":"0.01"});
+        // One rupee of brokerage per order, as the recorded fees assume.
+        let mut costs: Value =
+            serde_json::from_str(include_str!("../../../fixtures/paper-costs-zero.json")).unwrap();
+        costs["brokerage_per_order"] = json!("1");
         let mut fills = vec![json!({
             "at": at,
             "instrument": instrument,

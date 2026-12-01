@@ -50,6 +50,7 @@ fn shadow_inputs_use_receipt_minutes_and_skip_missing_references() {
     let mut store = FeatureStore::new(settings.feature_store.clone()).unwrap();
     store.reset_for_session(local(now).date_naive());
     let instrument = Instrument {
+        etf: false,
         key: "available".into(),
         symbol: "AVAILABLE".into(),
         tick: Price::parse("0.05").unwrap(),

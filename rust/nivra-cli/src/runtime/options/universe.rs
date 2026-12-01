@@ -98,6 +98,7 @@ impl OptionUniverse {
                         _ => return Err("option_kind_invalid".into()),
                     },
                     tick: contract.tick,
+                    etf: false,
                 })
             })
             .collect()
@@ -651,8 +652,11 @@ mod tests {
         c.paper_costs_by_segment.insert(
             Segment::NseFo,
             serde_json::from_value(serde_json::json!({
-                "per_order":"0.01","buy_bps":"0","sell_bps":"0",
-                "slippage_bps":"10","rounding_increment":"0.05"
+                "brokerage_per_order":"0.01","brokerage_bps":"0","exchange_bps":"0",
+                "sebi_bps":"0","stamp_duty_buy_bps":"0","gst_bps":"0","dp_charge_per_sell":"0",
+                "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"0",
+                    "intraday_buy_bps":"0","intraday_sell_bps":"0"}},
+                "stt_rounding":"exact","slippage_bps":"10","rounding_increment":"0.05"
             }))
             .unwrap(),
         );

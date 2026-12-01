@@ -283,6 +283,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
     // feeds add nothing and a duplicate key is refused, not folded.
     let index_key = "NSE_INDEX|Nifty 50".to_owned();
     let universe = vec![Instrument {
+        etf: false,
         key: keys[0].clone(),
         symbol: "A".into(),
         series: "EQ".into(),
@@ -458,6 +459,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
         .push_back(Ok(Poll::Data(frame(1400, 102.0), 1401)));
     controller.step(&mut mock, 1401);
     let instrument = Instrument {
+        etf: false,
         key: keys[0].clone(),
         symbol: "A".into(),
         series: "EQ".into(),
@@ -644,6 +646,7 @@ fn quiet_prices_follow_connection_liveness_without_renewing_financial_receipts()
     }
     let key = "NSE_EQ|A".to_owned();
     let instrument = Instrument {
+        etf: false,
         key: key.clone(),
         symbol: "A".into(),
         series: "EQ".into(),
@@ -1009,6 +1012,7 @@ fn broad_prices_stay_in_the_cache_and_full_receipts_notify_the_book() {
 #[test]
 fn ltpc_socket_streams_every_cash_name_the_index_keys_and_family_spots() {
     let name = |n: usize| Instrument {
+        etf: false,
         key: format!("NSE_EQ|N{n:04}"),
         symbol: format!("N{n:04}"),
         series: "EQ".into(),
@@ -1118,6 +1122,7 @@ fn a_pushed_touch_is_executable_for_two_seconds_on_its_original_receipt() {
             .unwrap()
     };
     let instrument = Instrument {
+        etf: false,
         key: key.into(),
         symbol: "A".into(),
         series: "EQ".into(),
@@ -1284,6 +1289,7 @@ fn held_frames_in_one_receipt_millisecond_keep_their_arrival_order() {
         .collect();
     assert_eq!(updates.len(), 3, "every same-millisecond frame is queued");
     let instrument = Instrument {
+        etf: false,
         key: key.clone(),
         symbol: "NIFTY 26000 CE".into(),
         series: "CE".into(),

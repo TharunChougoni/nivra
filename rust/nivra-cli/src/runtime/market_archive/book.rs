@@ -195,17 +195,15 @@ mod tests {
 
         let mut portfolio = crate::runtime::tests::test_portfolio();
         portfolio.closed = true;
-        let costs = nivra_core::finance::FeeArithmetic {
-            per_order: nivra_core::finance::Money::ZERO,
-            buy_bps: nivra_core::finance::Money::ZERO,
-            sell_bps: nivra_core::finance::Money::ZERO,
-            slippage_bps: nivra_core::finance::Money::ZERO,
-            rounding_increment: None,
-        };
+        let costs: nivra_core::finance::CostStack = serde_json::from_str(include_str!(
+            "../../../../../fixtures/paper-costs-zero.json"
+        ))
+        .unwrap();
         portfolio.fills.push(nivra_core::execution::Fill {
             at: fill_at,
             instrument: nivra_core::execution::Instrument {
                 key: fill_key.clone(),
+                etf: false,
                 symbol: "SYNTHETIC0".into(),
                 series: "EQ".into(),
                 tick: nivra_core::finance::Price::parse("0.05").unwrap(),
@@ -221,11 +219,13 @@ mod tests {
             slippage_bps: None,
             decision_id: None,
             costs: costs.clone(),
+            intraday_units: 0,
         });
         portfolio.fills.push(nivra_core::execution::Fill {
             at: fill_at + 100,
             instrument: nivra_core::execution::Instrument {
                 key: fill_key.clone(),
+                etf: false,
                 symbol: "SYNTHETIC0".into(),
                 series: "EQ".into(),
                 tick: nivra_core::finance::Price::parse("0.05").unwrap(),
@@ -241,6 +241,7 @@ mod tests {
             slippage_bps: None,
             decision_id: None,
             costs,
+            intraday_units: 0,
         });
         let binding = crate::runtime::book_binding(&old_cfg)?;
         let state_body = serde_json::to_string(&portfolio)?;

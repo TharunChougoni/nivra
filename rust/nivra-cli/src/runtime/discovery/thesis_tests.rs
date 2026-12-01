@@ -25,6 +25,7 @@ fn default_spec_matches_existing_warmed_scanner_ranking() {
         ("future", "150", 100_000, now + 1),
     ] {
         instruments.push(Instrument {
+            etf: false,
             key: key.into(),
             symbol: key.into(),
             series: "EQ".into(),
@@ -189,6 +190,7 @@ fn default_spec_exact_legacy_edges() {
     ] {
         if key != "old_universe" {
             instruments.push(Instrument {
+                etf: false,
                 key: key.into(),
                 symbol: key.into(),
                 series: "EQ".into(),
@@ -247,6 +249,7 @@ fn default_spec_exact_legacy_edges() {
         scan.samples.insert(key.into(), sample);
     }
     instruments.push(Instrument {
+        etf: false,
         key: "absent".into(),
         symbol: "absent".into(),
         series: "EQ".into(),

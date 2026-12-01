@@ -3,7 +3,7 @@ use super::{Result, market_archive, wide};
 use chrono::NaiveDate;
 use nivra_core::{
     execution::{Instrument, Portfolio},
-    finance::{Amount, FeeArithmetic, Money, Price, Side},
+    finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
 };
 use nivra_store::market_archive::{DailyBar, daily_bars};
 use rusqlite::{Connection, params};
@@ -39,10 +39,17 @@ fn net(
     exit: Amount,
     tick: Price,
     settings: &Settings,
-    costs: &FeeArithmetic,
+    costs: &CostStack,
 ) -> Result<Option<f64>> {
     let buy = Portfolio::execution_with_costs(Price::try_from(open)?, tick, true, costs)?;
-    let units = costs.affordable_cash_lots(buy, settings.allocation_inr, i64::MAX, false, 0)?;
+    let units = costs.affordable_cash_lots(
+        buy,
+        settings.allocation_inr,
+        i64::MAX,
+        CostClass::Equity,
+        false,
+        0,
+    )?;
     if units == 0 {
         return Ok(None);
     }
@@ -53,8 +60,24 @@ fn net(
         .checked_mul(n)?;
     let pnl = sell
         .checked_sub(entry)?
-        .checked_sub(costs.charge(Side::Buy, Money::try_from(entry)?)?.amount())?
-        .checked_sub(costs.charge(Side::Sell, Money::try_from(sell)?)?.amount())?;
+        .checked_sub(
+            costs
+                .charge(CostOrder::delivery(
+                    Side::Buy,
+                    CostClass::Equity,
+                    Money::try_from(entry)?,
+                ))?
+                .amount(),
+        )?
+        .checked_sub(
+            costs
+                .charge(CostOrder::delivery(
+                    Side::Sell,
+                    CostClass::Equity,
+                    Money::try_from(sell)?,
+                ))?
+                .amount(),
+        )?;
     Ok(Some(
         number(pnl)? / number(settings.allocation_inr)? * 100.0,
     ))
@@ -92,7 +115,7 @@ fn report(
     start: Option<NaiveDate>,
     end: Option<NaiveDate>,
     settings: &Settings,
-    costs: &FeeArithmetic,
+    costs: &CostStack,
 ) -> Result<Value> {
     if start.zip(end).is_some_and(|(s, e)| s > e) {
         return Err("exit_date_range".into());
@@ -220,6 +243,7 @@ mod tests {
     fn daily_exits_costs_and_ambiguity() {
         let key = "NSE_EQ|SYNTHETIC";
         let instruments = [Instrument {
+            etf: false,
             key: key.into(),
             symbol: "SYNTHETIC".into(),
             series: "EQ".into(),

@@ -5,7 +5,7 @@
 //! keeps a single owner and `Portfolio::reconcile` can check the split.
 //! `size` turns a sleeve's state and its configured policy into whole lots.
 use crate::execution::Result;
-use crate::finance::{Amount, FeeArithmetic, Money, Price, Side};
+use crate::finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side};
 use crate::market::Segment;
 use serde::{Deserialize, Serialize};
 
@@ -225,14 +225,22 @@ impl HoldingRisk {
         equity: Amount,
         conviction: Amount,
         stop_fill: Price,
-        costs: &FeeArithmetic,
+        costs: &CostStack,
+        class: CostClass,
     ) -> Result<bool> {
         let budget = bps(equity.max(Amount::ZERO), whole(policy.risk_per_trade_bps))?
             .checked_mul(conviction)?;
         let exit = stop_fill
             .amount()
             .checked_mul(Amount::from_unsigned(self.units))?;
-        let fee = costs.charge(Side::Sell, Money::try_from(exit)?)?.amount();
+        // The estimate assumes the exit is a delivery sale: the higher STT.
+        let fee = costs
+            .charge(CostOrder::delivery(
+                Side::Sell,
+                class,
+                Money::try_from(exit)?,
+            ))?
+            .amount();
         Ok(self.cost.checked_sub(exit)?.checked_add(fee)? <= budget)
     }
 }
@@ -253,7 +261,9 @@ pub struct SizingInput<'a> {
     pub stop: Price,
     pub ask_units: u64,
     pub lot: u64,
-    pub costs: &'a FeeArithmetic,
+    pub costs: &'a CostStack,
+    /// The statutory class whose STT table applies to this instrument.
+    pub class: CostClass,
     /// Scales the risk budget, in (0, 1].
     pub conviction: Amount,
 }
@@ -305,7 +315,11 @@ fn fits(
     let notional = input.max_price.amount().checked_mul(n)?;
     let buy_fee = input
         .costs
-        .charge(Side::Buy, Money::try_from(notional)?)?
+        .charge(CostOrder::delivery(
+            Side::Buy,
+            input.class,
+            Money::try_from(notional)?,
+        ))?
         .amount();
     let cost = notional.checked_add(buy_fee)?;
     Ok((
@@ -317,6 +331,7 @@ fn fits(
                 input.conviction,
                 stop_fill,
                 input.costs,
+                input.class,
             )?,
     ))
 }
@@ -399,10 +414,8 @@ mod tests {
     fn p(s: &str) -> Price {
         Price::parse(s).unwrap()
     }
-    fn costs() -> FeeArithmetic {
-        serde_json::from_value(serde_json::json!({"per_order":"0","buy_bps":"0",
-            "sell_bps":"0","slippage_bps":"0","rounding_increment":null}))
-        .unwrap()
+    fn costs() -> CostStack {
+        serde_json::from_str(include_str!("../../../fixtures/paper-costs-zero.json")).unwrap()
     }
     fn policy() -> SizingPolicy {
         SizingPolicy {
@@ -412,7 +425,7 @@ mod tests {
             min_order_rupees: a("200"),
         }
     }
-    fn input<'a>(costs: &'a FeeArithmetic, stop: &str) -> SizingInput<'a> {
+    fn input<'a>(costs: &'a CostStack, stop: &str) -> SizingInput<'a> {
         SizingInput {
             sleeve_equity: a("5000"),
             sleeve_cash: a("5000"),
@@ -426,6 +439,7 @@ mod tests {
             ask_units: 1000,
             lot: 1,
             costs,
+            class: CostClass::Equity,
             conviction: a("1"),
         }
     }
@@ -522,9 +536,12 @@ mod tests {
 
     #[test]
     fn fees_count_against_cash_and_risk() {
-        let costs: FeeArithmetic = serde_json::from_value(serde_json::json!({
-            "per_order":"20","buy_bps":"0","sell_bps":"0","slippage_bps":"0",
-            "rounding_increment":null}))
+        let costs: CostStack = serde_json::from_value(serde_json::json!({
+            "brokerage_per_order":"20","brokerage_bps":"0","exchange_bps":"0",
+            "sebi_bps":"0","stamp_duty_buy_bps":"0","gst_bps":"0","dp_charge_per_sell":"0",
+            "stt":{"equity":{"delivery_buy_bps":"0","delivery_sell_bps":"0",
+                "intraday_buy_bps":"0","intraday_sell_bps":"0"}},
+            "stt_rounding":"exact","slippage_bps":"0","rounding_increment":null}))
         .unwrap();
         // 25 rupees of risk minus 40 rupees of brokerage leaves nothing.
         assert_eq!(

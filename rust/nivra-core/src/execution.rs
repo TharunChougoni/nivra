@@ -1,6 +1,6 @@
 //! Shared dated simulation engine for paper and chronological replay.
 //! No data acquisition, storage, credentials, models or orders.
-use crate::finance::{Amount, FeeArithmetic, FeeSchedule, Money, Price, Side};
+use crate::finance::{Amount, CostClass, CostOrder, CostStack, FeeArithmetic, FeeSchedule, Money, Price, Side};
 use crate::market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract, Segment};
 use crate::sleeve::{Allocation, HoldingRisk, Sleeve, SleevePolicies};
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike, Utc};
@@ -13,6 +13,9 @@ pub use settle::intrinsic_value;
 mod risk;
 use risk::revision_action;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Instrument {
@@ -20,6 +23,23 @@ pub struct Instrument {
     pub symbol: String,
     pub series: String,
     pub tick: Price,
+    /// An exchange traded fund, whose STT table is its own. Absent in rows
+    /// written before the class existed, and never inferred from the series.
+    #[serde(default)]
+    pub etf: bool,
+}
+
+impl Instrument {
+    /// The statutory class whose STT table applies to this instrument.
+    pub fn cost_class(&self) -> CostClass {
+        if Segment::from_key(&self.key) == Some(Segment::NseFo) {
+            CostClass::Option
+        } else if self.etf {
+            CostClass::Etf
+        } else {
+            CostClass::Equity
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -419,7 +439,11 @@ pub struct Fill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_id: Option<String>,
     /// Exact policy used for this fill.
-    pub costs: FeeArithmetic,
+    pub costs: CostStack,
+    /// Units of this fill that closed a lot bought in the same session. They
+    /// pay the intraday STT rate and their proceeds settle at once.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub intraday_units: u64,
 }
 
 /// A long option that reached expiry is cash-settled at the recorded contract's
@@ -459,9 +483,8 @@ pub struct OptionSettlement {
 pub struct Portfolio {
     #[serde(skip)]
     pub settings: ExecutionSettings,
-    /// Runtime-only per-segment fee lookup. Absent means the legacy single
-    /// cash `costs` policy; never serialized, so persisted cash books are
-    /// byte-identical.
+    /// Runtime-only per-segment statutory fee lookup. Absent falls back to the
+    /// single cash `costs` stack.
     #[serde(skip)]
     pub fee_schedule: Option<FeeSchedule>,
     /// Runtime-only bounded option catalog for admission, fills and expiry.
@@ -486,7 +509,9 @@ pub struct Portfolio {
     pub risk_report: Option<crate::risk::RiskReport>,
     pub policy: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub costs: Option<FeeArithmetic>,
+    /// The cash stack this book charges. Every fill also records the exact
+    /// stack it paid, so a reloaded book recomputes its own fees.
+    pub costs: Option<CostStack>,
     #[serde(default)]
     pub model_led: bool,
     pub cash: Amount,
@@ -724,6 +749,38 @@ impl Portfolio {
             .filter(|s| Sleeve::of_key(&s.instrument.key) == sleeve)
             .try_fold(from_fills, |cash, s| Ok(cash.checked_add(s.cash)?))
     }
+    /// The sleeve's spendable cash: its allocation, every buy and its fee, and
+    /// the net proceeds of sales that have settled. A delivery sale of units
+    /// held from an earlier session settles in a later session, so its proceeds
+    /// are not available to a same-session buy. A same-session sale of units
+    /// bought in that session has already settled.
+    pub fn sleeve_spendable_cash(&self, sleeve: Sleeve, now: i64) -> Result<Amount> {
+        let today = crate::time::Timestamp::from_epoch_millis(now)?.ist_date();
+        self.fills
+            .iter()
+            .filter(|fill| Sleeve::of_key(&fill.instrument.key) == sleeve)
+            .try_fold(self.sleeve_allocation(sleeve)?, |cash, fill| {
+                let n = fill
+                    .price
+                    .amount()
+                    .checked_mul(Amount::from_unsigned(fill.units))?;
+                Ok(if fill.buy {
+                    cash.checked_sub(n.checked_add(fill.fee)?)?
+                } else if fill.settled(today)? {
+                    cash.checked_add(n.checked_sub(fill.fee)?)?
+                } else {
+                    cash
+                })
+            })
+    }
+
+    /// Sale proceeds of the sleeve that have not settled at `now`.
+    pub fn sleeve_unsettled_cash(&self, sleeve: Sleeve, now: i64) -> Result<Amount> {
+        Ok(self
+            .sleeve_cash(sleeve)?
+            .checked_sub(self.sleeve_spendable_cash(sleeve, now)?)?)
+    }
+
     /// Sleeve cash plus the marks of the sleeve's positions.
     pub fn sleeve_equity(&self, sleeve: Sleeve) -> Result<Amount> {
         self.positions
@@ -806,7 +863,7 @@ impl Portfolio {
     /// Exact fee policy for one instrument key. A runtime per-segment schedule
     /// selects `paper_costs` for `NSE_EQ` and the configured `NSE_FO` entry for
     /// options; absent a schedule the legacy single cash policy is used.
-    pub fn fee_policy(&self, key: &str) -> Result<FeeArithmetic> {
+    pub fn fee_policy(&self, key: &str) -> Result<CostStack> {
         if let Some(schedule) = &self.fee_schedule {
             return match Segment::from_key(key) {
                 Some(Segment::NseEq) => Ok(schedule.cash().clone()),
@@ -882,6 +939,9 @@ impl Portfolio {
                     .price
                     .amount()
                     .checked_mul(Amount::from_unsigned(f.units))?;
+                if f.intraday_units > f.units || (f.buy && f.intraday_units != 0) {
+                    return Err("fill_intraday_units".into());
+                }
                 let expected = &expected[index];
                 if f.fee != expected.fee || f.fee_capped_at_proceeds != expected.capped {
                     return Err("fee_reconciliation".into());
@@ -1024,7 +1084,7 @@ impl Portfolio {
         raw: Price,
         tick: Price,
         buy: bool,
-        costs: &FeeArithmetic,
+        costs: &CostStack,
     ) -> Result<Price> {
         costs.validate()?;
         let rate = costs.slippage_bps.amount().checked_mul(a("0.0001"))?;
@@ -1294,6 +1354,7 @@ impl Portfolio {
                 conviction,
                 stop_fill,
                 &costs,
+                position.instrument.cost_class(),
             )
     }
 
@@ -1476,7 +1537,7 @@ impl Portfolio {
             };
             return refuse(InsufficientDepth, facts);
         }
-        let sleeve_cash = self.sleeve_cash(Sleeve::of_key(&i.key))?;
+        let sleeve_cash = self.sleeve_spendable_cash(Sleeve::of_key(&i.key), now)?;
         let affordable = self.size_with_costs(i, q, sleeve_cash)?;
         if units > affordable {
             let facts = RefusalFacts {
@@ -1510,7 +1571,11 @@ impl Portfolio {
                 .checked_mul(Amount::from_unsigned(units))?;
             let cost = notional.checked_add(
                 policy
-                    .charge(Side::Buy, Money::try_from(notional)?)?
+                    .charge(CostOrder::delivery(
+                        Side::Buy,
+                        i.cost_class(),
+                        Money::try_from(notional)?,
+                    ))?
                     .amount(),
             )?;
             let widens = held
@@ -1553,10 +1618,37 @@ impl Portfolio {
         *self = next;
         Ok(Ok(()))
     }
+    /// Units of `key` held that were bought in the same exchange session as
+    /// `now`: the intraday portion of the next sale, capped by `selling` units
+    /// and by what earlier same-session sales already matched.
+    fn intraday_units(&self, key: &str, now: i64, selling: u64) -> Result<u64> {
+        let today = crate::time::Timestamp::from_epoch_millis(now)?.ist_date();
+        let mut bought = 0_u64;
+        let mut sold = 0_u64;
+        for fill in self.fills.iter().filter(|fill| fill.instrument.key == key) {
+            if crate::time::Timestamp::from_epoch_millis(fill.at)?.ist_date() != today {
+                continue;
+            }
+            if fill.buy {
+                bought = bought.saturating_add(fill.units);
+            } else {
+                sold = sold.saturating_add(fill.intraday_units);
+            }
+        }
+        Ok(selling.min(bought.saturating_sub(sold)))
+    }
+
     fn size_with_costs(&self, i: &Instrument, q: &Quote, budget: Amount) -> Result<u64> {
         let policy = self.fee_policy(&i.key)?;
         let price = Self::execution_with_costs(q.ask, i.tick, true, &policy)?;
-        Ok(policy.affordable_cash_lots(price, budget, i64::try_from(q.ask_units)?, false, 0)?)
+        Ok(policy.affordable_cash_lots(
+            price,
+            budget,
+            i64::try_from(q.ask_units)?,
+            i.cost_class(),
+            false,
+            0,
+        )?)
     }
     pub fn enter(&mut self, now: i64, i: &Instrument, q: &Quote) -> Result<bool> {
         if self.halted
@@ -1570,7 +1662,7 @@ impl Portfolio {
         {
             return Ok(false);
         }
-        let budget = self.sleeve_cash(Sleeve::of_key(&i.key))?;
+        let budget = self.sleeve_spendable_cash(Sleeve::of_key(&i.key), now)?;
         let units = self.size_with_costs(i, q, budget)?;
         if units == 0 {
             return Ok(false);
@@ -2254,6 +2346,7 @@ mod execution_settings_tests {
         // a halt freezes instead of liquidating. Absent policy keeps the old sell.
         let now = 1_700_000_000_000_i64;
         let instrument = Instrument {
+            etf: false,
             key: "NSE_EQ|A".into(),
             symbol: "A".into(),
             series: "EQ".into(),
@@ -2359,6 +2452,7 @@ mod execution_settings_tests {
             .timestamp_millis();
         let price = |v: &str| Price::try_from(a(v)).unwrap();
         let instrument = Instrument {
+            etf: false,
             key: "NSE_EQ|A".into(),
             symbol: "A".into(),
             series: "EQ".into(),
@@ -2446,6 +2540,7 @@ mod execution_settings_tests {
         let now = at.timestamp_millis();
         let price = |v: &str| Price::try_from(a(v)).unwrap();
         let instrument = Instrument {
+            etf: false,
             key: "NSE_EQ|A".into(),
             symbol: "A".into(),
             series: "EQ".into(),
@@ -2549,6 +2644,7 @@ mod execution_settings_tests {
             tick
         );
         let i = Instrument {
+            etf: false,
             key: "NSE_EQ|A".into(),
             symbol: "A".into(),
             series: "EQ".into(),
@@ -2588,9 +2684,7 @@ mod execution_settings_tests {
         let session = super::local(now).unwrap().date_naive();
         let price = |value| Price::parse(value).unwrap();
         let mut book = Portfolio::with_capital(a("425"));
-        book.costs = Some(serde_json::from_value(serde_json::json!({
-            "per_order":"10","buy_bps":"0","sell_bps":"0","slippage_bps":"0","rounding_increment":null
-        })).unwrap());
+        book.costs = Some(serde_json::from_value(serde_json::json!({"brokerage_per_order": "10", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}, "etf": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}, "option": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "0", "rounding_increment": null})).unwrap());
         let quote = |bid| Quote {
             bid: price(bid),
             ask: price("100"),
@@ -2603,6 +2697,7 @@ mod execution_settings_tests {
         let mut quotes = BTreeMap::new();
         for (key, bid) in [("NSE_EQ|A", "0.05"), ("NSE_EQ|B", "90")] {
             let i = Instrument {
+                etf: false,
                 key: key.into(),
                 symbol: key.into(),
                 series: "EQ".into(),
@@ -2646,6 +2741,7 @@ mod stale_mark_scope_tests {
         let price = |v: &str| Price::try_from(a(v)).unwrap();
         let held = |key: &str, marked_at: i64| Position {
             instrument: Instrument {
+                etf: false,
                 key: key.into(),
                 symbol: "FIXTURE".into(),
                 series: if key.starts_with("NSE_FO|") {
@@ -2667,6 +2763,7 @@ mod stale_mark_scope_tests {
             contract: None,
         };
         let cash = Instrument {
+            etf: false,
             key: "NSE_EQ|INE000000001".into(),
             symbol: "FIXTURE".into(),
             series: "EQ".into(),
@@ -2793,6 +2890,7 @@ mod quote_order_tests {
             .unwrap()
             .timestamp_millis();
         let instrument = Instrument {
+            etf: false,
             key: "NSE_EQ|INE000000001".into(),
             symbol: "FIXTURE".into(),
             series: "EQ".into(),

@@ -1,7 +1,32 @@
 {
-  "per_order": "25",
-  "buy_bps": "10",
-  "sell_bps": "10",
+  "brokerage_per_order": "25",
+  "brokerage_bps": "0",
+  "exchange_bps": "0",
+  "sebi_bps": "0",
+  "stamp_duty_buy_bps": "0",
+  "gst_bps": "0",
+  "dp_charge_per_sell": "0",
+  "stt": {
+    "equity": {
+      "delivery_buy_bps": "10",
+      "delivery_sell_bps": "10",
+      "intraday_buy_bps": "10",
+      "intraday_sell_bps": "10"
+    },
+    "etf": {
+      "delivery_buy_bps": "10",
+      "delivery_sell_bps": "10",
+      "intraday_buy_bps": "10",
+      "intraday_sell_bps": "10"
+    },
+    "option": {
+      "delivery_buy_bps": "0",
+      "delivery_sell_bps": "0",
+      "intraday_buy_bps": "0",
+      "intraday_sell_bps": "0"
+    }
+  },
+  "stt_rounding": "exact",
   "slippage_bps": "5",
   "rounding_increment": "0.01"
 }

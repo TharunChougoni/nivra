@@ -95,45 +95,85 @@ a ₹5,000 options sleeve can afford only premiums below about ₹76.
 ## Fees
 
 The runtime config and offline paper replay manifests need an explicit
-`paper_costs` object. A missing policy fails with `paper_costs_required`. The
-example policy is:
+`paper_costs` stack. A missing policy fails with `paper_costs_required`. The
+stack names each Indian cash-equity cost the book pays, in statutory parts:
 
 ```json
-{"paper_costs":{"per_order":"0.01","buy_bps":"5","sell_bps":"7",
-"slippage_bps":"5","rounding_increment":"0.01"}}
+{"paper_costs":{
+  "brokerage_per_order":"0.01","brokerage_bps":"0",
+  "exchange_bps":"0.307","sebi_bps":"0.01","stamp_duty_buy_bps":"0.3",
+  "gst_bps":"1800","dp_charge_per_sell":"15.93",
+  "stt":{
+    "equity":{"delivery_buy_bps":"10","delivery_sell_bps":"10",
+              "intraday_buy_bps":"0","intraday_sell_bps":"2.5"},
+    "etf":{"delivery_buy_bps":"0","delivery_sell_bps":"0.1",
+           "intraday_buy_bps":"0","intraday_sell_bps":"2.5"}},
+  "stt_rounding":"nearest_rupee",
+  "slippage_bps":"5","rounding_increment":"0.01"}}
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `per_order` | Simulated brokerage per order, in rupees |
-| `buy_bps`, `sell_bps` | All assumed turnover charges per side, including STT, exchange, GST and stamp. At most 10000 |
+| `brokerage_per_order`, `brokerage_bps` | Brokerage per executed order, and in bps of turnover. A zero-brokerage plan declares `0` |
+| `exchange_bps` | Exchange transaction charge and IPFT contribution, each side |
+| `sebi_bps` | SEBI turnover fee, each side |
+| `stamp_duty_buy_bps` | Stamp duty, buy side only |
+| `gst_bps` | GST on brokerage, exchange charge and SEBI fee (`1800` is 18%) |
+| `dp_charge_per_sell` | Depository participant charge, once per delivered sale order |
+| `stt` | STT in bps per instrument class, for delivery and intraday, buy and sell |
+| `stt_rounding` | `nearest_rupee` rounds STT half upward to the whole rupee (STT rule 4); `exact` charges it as computed |
 | `slippage_bps` | Adverse slippage per side, applied once to the execution price. Below 10000 |
-| `rounding_increment` | Upward fee rounding step. `null` means exact fees |
+| `rounding_increment` | Upward rounding step for the whole order charge. `null` is exact |
 
-Values are non-negative exact decimals. Prices round adversely to the tick.
-These are simulation assumptions, not broker charges. See
-[fee research](reference/KOTAK_FEE_REVIEW.md).
+Values are non-negative exact decimals, each rate at most 10000. Every
+component is exact arithmetic. STT alone follows its statutory rounding rule;
+the other components are exact and the order total rounds up to
+`rounding_increment`. Prices round adversely to the tick. These are simulation
+assumptions, not broker charges. See [fee research](reference/KOTAK_FEE_REVIEW.md).
 
-Options use a separate `paper_costs_by_segment` entry for `NSE_FO`. The
-example config models an Upstox index option order: ₹23.60 per order
-(₹20 brokerage with GST), 4.50434 bps on a buy, 19.20434 bps on a sell (0.15%
-STT, exchange charge, SEBI fee, GST and stamp duty), 5 bps slippage and a
-₹0.01 rounding step. The derivation and its dated sources are in
-[F&O paper costs](reference/NSE_FO_PAPER_COSTS.md). A long option spends
-`premium × units` plus the F&O fee from the options sleeve. There is no
-margin ledger.
+The statutory class of an instrument selects its STT table: a NSE cash share
+(`equity`), an exchange traded fund (`etf`), or an option premium (`option`).
+A schedule with no table for the instrument's class refuses the order with
+`cost_class_missing`; it never falls back to another class's rate.
+
+A buy is charged the delivery STT because the book cannot know whether the
+units will be sold the same session. A sale is classified by the lots it
+closes: units bought in the same session pay the intraday STT rate, and units
+held from an earlier session pay the delivery rate. A same-session round trip
+therefore pays the buy's delivery STT and the sale's intraday STT; the model
+never understates a round trip. STT rounds per order, while a real contract
+note aggregates a session's trades per scrip, so small orders differ from the
+note by up to ₹0.50.
+
+A delivered sale's net proceeds settle in a later session: the book's ledger
+holds them at once, but only `sleeve_cash` that has settled can pay for a buy,
+so a same-session buy cannot spend them. A sale matched with units bought in
+the same session settles at once. The book refuses such a buy with
+`insufficient_cash` and reports the settled cash in its facts.
+
+Options use a separate `paper_costs_by_segment` entry for `NSE_FO`, expressed
+in the same statutory parts: ₹20 brokerage per order, ₹3.553 per crore of
+exchange charge and IPFT, ₹10 per crore of SEBI fee, 0.003% stamp duty on the
+buy, 0.15% STT on the sell premium, 18% GST on brokerage, exchange and SEBI,
+5 bps slippage and a ₹0.01 rounding step. That reproduces the worked example
+in [F&O paper costs](reference/NSE_FO_PAPER_COSTS.md) exactly (₹26.53 on the
+buy and ₹39.83 on the sell of one lot bought at 100 and sold at 130). A long
+option spends `premium × units` plus the F&O fee from the options sleeve.
+There is no margin ledger.
 
 Resume refuses a changed policy with `paper_cost_policy_changed`. A new
 session may choose new costs. A legacy book without a stored policy needs a
 reviewed `paper_cost_transition`. See [operations](OPERATIONS.md).
 
 A sell that fills against several displayed bid levels is still one order.
-The `per_order` charge and the rounding step apply once, to the order's whole
-executed turnover, and each level pays its own bps share. Every fill of such
-an order records the shared charge in `sweep`, holding the order's `turnover`,
-`fee` and its `level` and `levels`, so a reloaded book recomputes the one
-charge from the persisted fills. An option order whose fee exceeds its
-turnover returns zero net proceeds.
+The per-order brokerage, the depository charge and the rounding step apply
+once, to the order's whole executed turnover, and each level pays its own bps
+share. Every fill of such an order records the shared charge in `sweep`,
+holding the order's `turnover`, `fee` and its `level` and `levels`, so a
+reloaded book recomputes the one charge from the persisted fills. Each fill
+also records `intraday_units`, the units of that fill that closed a
+same-session lot. An option order whose fee exceeds its turnover returns zero
+net proceeds.
 
 ### Fill reporting
 

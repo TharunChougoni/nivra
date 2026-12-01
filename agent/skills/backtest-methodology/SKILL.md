@@ -20,7 +20,7 @@ description: "Backtest discipline for Nivra research: quote tape vs bar backtest
 
 ## Costs Always On
 
-- Every strategy evaluation uses `paper_costs` (`per_order`, `buy_bps`, `sell_bps`, `slippage_bps`, `rounding_increment`).
+- Every strategy evaluation uses the `paper_costs` statutory stack: brokerage, exchange, SEBI, stamp duty, GST, STT by class and settlement, the delivered-sale DP charge, slippage and the rounding step. See `docs/STRATEGY.md#fees`.
 - Reject setups whose expected move or target distance is smaller than round-trip spread + slippage + brokerage.
 
 ## Bias and Multiple-Testing Discipline

@@ -1,13 +1,24 @@
 //! Capital sleeves: each sleeve spends only its own share of the book's cash.
 
 use nivra_core::execution::{ExitIntent, Instrument, Portfolio, Quote, Refusal};
-use nivra_core::finance::{Amount, FeeArithmetic, Price};
+use nivra_core::finance::{Amount, CostStack, Price};
 use nivra_core::sleeve::{Allocation, Sleeve};
 
 const AT: i64 = 1_795_066_200_000; // 2026-11-19 11:00 IST
 
 fn a(s: &str) -> Amount {
     Amount::parse(s).unwrap()
+}
+
+fn zero_costs() -> CostStack {
+    serde_json::from_str(include_str!("../../../fixtures/paper-costs-zero.json")).unwrap()
+}
+
+/// Zero fees plus one rupee of brokerage per order.
+fn one_rupee_costs() -> CostStack {
+    let mut costs = zero_costs();
+    costs.brokerage_per_order = nivra_core::finance::Money::parse("1").unwrap();
+    costs
 }
 
 fn book() -> Portfolio {
@@ -21,11 +32,7 @@ fn book() -> Portfolio {
         allocation(Sleeve::Cash, "5000"),
         allocation(Sleeve::Options, "5000"),
     ]);
-    p.costs = Some(
-        serde_json::from_value::<FeeArithmetic>(serde_json::json!({"per_order":"0",
-            "buy_bps":"0","sell_bps":"0","slippage_bps":"0","rounding_increment":null}))
-        .unwrap(),
-    );
+    p.costs = Some(zero_costs());
     p
 }
 
@@ -33,6 +40,7 @@ fn stock() -> (Instrument, Quote) {
     let price = Price::parse("100").unwrap();
     (
         Instrument {
+            etf: false,
             key: "NSE_EQ|INE000000001".into(),
             symbol: "FIXTURE".into(),
             series: "EQ".into(),
@@ -95,13 +103,7 @@ fn session_strategy_pnl_marks_its_own_lots_and_prorates_the_partial_exit_fee() {
     use nivra_core::sleeve::session_strategy_pnl;
 
     let mut p = book();
-    p.costs = Some(
-        serde_json::from_value::<FeeArithmetic>(serde_json::json!({
-            "per_order": "1", "buy_bps": "0", "sell_bps": "0",
-            "slippage_bps": "0", "rounding_increment": null
-        }))
-        .unwrap(),
-    );
+    p.costs = Some(one_rupee_costs());
     let (instrument, quote) = stock();
     let mut trade = |at, buy, units, price, strategy| {
         let price = Price::parse(price).unwrap();
@@ -156,6 +158,7 @@ fn session_strategy_pnl_marks_its_own_lots_and_prorates_the_partial_exit_fee() {
 /// A held lot bought through the legacy path, so the ledger stays consistent.
 fn hold(p: &mut Portfolio, key: &str, series: &str) {
     let instrument = Instrument {
+        etf: false,
         key: key.into(),
         symbol: "FIXTURE".into(),
         series: series.into(),
@@ -234,15 +237,10 @@ fn session_decision_pnl_attributes_an_option_decision_across_its_own_lots() {
     use nivra_core::sleeve::session_decision_pnl;
 
     let mut p = book();
-    p.costs = Some(
-        serde_json::from_value::<FeeArithmetic>(serde_json::json!({
-            "per_order": "1", "buy_bps": "0", "sell_bps": "0",
-            "slippage_bps": "0", "rounding_increment": null
-        }))
-        .unwrap(),
-    );
+    p.costs = Some(one_rupee_costs());
     let price = Price::parse("100").unwrap();
     let contract = Instrument {
+        etf: false,
         key: "NSE_FO|26000CE".into(),
         symbol: "NIFTY 26000 CE".into(),
         series: "FO".into(),

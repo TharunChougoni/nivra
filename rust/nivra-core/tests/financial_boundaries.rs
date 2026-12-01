@@ -1,7 +1,8 @@
 //! Exact arithmetic/domain boundaries; synthetic values are not a dated fee policy.
 
 use nivra_core::finance::{
-    Amount, CashOrderGrid, FeeArithmetic, FeeSchedule, FinancialError, Money, Price, Side,
+    Amount, CashOrderGrid, CostStack, FeeArithmetic, FeeSchedule, FinancialError, Money, Price,
+    Side,
 };
 
 fn fees(
@@ -67,18 +68,27 @@ fn fee_increments_round_up_only_across_the_exact_boundary() {
         Money::parse("1.0002").unwrap()
     );
 
-    // Per-segment lookup: cash keeps its schedule; a non-cash segment needs its
-    // own configured entry and never borrows the cash 5/7 bps policy.
+    // Per-segment lookup: cash keeps its stack; a non-cash segment needs its
+    // own configured entry and never borrows the cash schedule.
     use nivra_core::market::Segment;
-    let cash = fees("0.01", "5", "7", "5", Some("0.01"));
-    let fo = fees("0.01", "0", "0", "10", Some("0.05"));
+    let cash: CostStack =
+        serde_json::from_str(include_str!("../../../fixtures/paper-costs.json")).unwrap();
+    let fo: CostStack = serde_json::from_value(serde_json::json!({
+        "brokerage_per_order": "20", "brokerage_bps": "0", "exchange_bps": "3.553",
+        "sebi_bps": "0.01", "stamp_duty_buy_bps": "0.3", "gst_bps": "1800",
+        "dp_charge_per_sell": "0",
+        "stt": {"option": {"delivery_buy_bps": "0", "delivery_sell_bps": "15",
+            "intraday_buy_bps": "0", "intraday_sell_bps": "15"}},
+        "stt_rounding": "exact", "slippage_bps": "5", "rounding_increment": "0.01"
+    }))
+    .unwrap();
     let schedule = FeeSchedule::new(cash.clone()).with_segment(Segment::NseFo, fo.clone());
     schedule.validate().unwrap();
     assert_eq!(schedule.for_segment(Segment::NseEq), Some(&cash));
     assert_eq!(schedule.for_segment(Segment::NseFo), Some(&fo));
     assert_eq!(schedule.for_segment(Segment::NseIndex), None);
     let encoded = serde_json::to_value(&schedule).unwrap();
-    assert_eq!(encoded["by_segment"]["NSE_FO"]["buy_bps"], "0");
+    assert_eq!(encoded["by_segment"]["NSE_FO"]["exchange_bps"], "3.553");
     assert_eq!(
         serde_json::from_value::<FeeSchedule>(encoded).unwrap(),
         schedule
@@ -190,6 +200,7 @@ fn model_led_cash_has_no_archived_entry_caps_and_keeps_freshness_and_cash_integr
         .unwrap()
         .timestamp_millis();
     let i = |n| Instrument {
+        etf: false,
         key: format!("SYNTHETIC|{n}"),
         symbol: format!("S{n}"),
         series: "EQ".into(),
@@ -279,15 +290,25 @@ fn shipped_option_costs_match_the_reference_example() {
         "../../../packaging/rust/paper-current.example.json"
     ))
     .unwrap();
-    let fo: FeeArithmetic =
+    let fo: CostStack =
         serde_json::from_value(example["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap();
+    use nivra_core::finance::{CostClass, CostOrder};
     assert_eq!(
-        fo.charge(Side::Buy, Money::parse("6500").unwrap()).unwrap(),
+        fo.charge(CostOrder::delivery(
+            Side::Buy,
+            CostClass::Option,
+            Money::parse("6500").unwrap()
+        ))
+        .unwrap(),
         Money::parse("26.53").unwrap()
     );
     assert_eq!(
-        fo.charge(Side::Sell, Money::parse("8450").unwrap())
-            .unwrap(),
+        fo.charge(CostOrder::delivery(
+            Side::Sell,
+            CostClass::Option,
+            Money::parse("8450").unwrap()
+        ))
+        .unwrap(),
         Money::parse("39.83").unwrap()
     );
 }

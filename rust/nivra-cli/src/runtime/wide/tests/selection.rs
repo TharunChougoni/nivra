@@ -6,6 +6,7 @@ fn live_scan(now: i64) -> (Scanner, Vec<Instrument>) {
     let mut instruments = Vec::new();
     for (key, price) in [("A", "110"), ("B", "120"), ("C", "105")] {
         instruments.push(Instrument {
+            etf: false,
             key: key.into(),
             symbol: key.into(),
             series: "EQ".into(),

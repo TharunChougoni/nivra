@@ -1,6 +1,6 @@
 use super::*;
 use nivra_core::execution::{ExitIntent, Instrument, Portfolio, Quote};
-use nivra_core::finance::{Amount, FinancialError, Money, Price, Side};
+use nivra_core::finance::{Amount, CostOrder, FinancialError, Money, Price, Side};
 use nivra_core::market::{OptionOrder, PaperMandate, Segment};
 use nivra_core::sleeve::{self, HoldingRisk, SizingInput, Sleeve};
 use serde_json::Value;
@@ -201,7 +201,7 @@ fn validate_actions_by(
     let mut reserved = Reserved {
         cash: Sleeve::ALL
             .into_iter()
-            .map(|s| Ok((s, p.sleeve_cash(s)?)))
+            .map(|s| Ok((s, p.sleeve_spendable_cash(s, now)?)))
             .collect::<Result<_>>()?,
         held: p
             .positions
@@ -334,6 +334,7 @@ fn check_action(
                 Amount::from_integer(1),
                 fill,
                 &costs,
+                i.cost_class(),
             )? {
                 return Err("sizing_policy_exceeded".into());
             }
@@ -391,6 +392,7 @@ fn check_action(
             ask_units: ask_units(&i.key).unwrap_or(u64::MAX),
             lot: option.map_or(1, |contract| contract.lot_size),
             costs: &fees,
+            class: i.cost_class(),
             conviction: a.conviction.unwrap_or(Amount::from_integer(1)),
         };
         sleeve::size(policy, &input, a.units)?.map_err(|refusal| refusal.code())?
@@ -417,8 +419,14 @@ fn check_action(
         let notional = max_price
             .amount()
             .checked_mul(Amount::from_unsigned(units))?;
-        let cost =
-            notional.checked_add(fees.charge(Side::Buy, Money::try_from(notional)?)?.amount())?;
+        let cost = notional.checked_add(
+            fees.charge(CostOrder::delivery(
+                Side::Buy,
+                i.cost_class(),
+                Money::try_from(notional)?,
+            ))?
+            .amount(),
+        )?;
         let cash = reserved.cash.get_mut(&sleeve).ok_or("action_sleeve")?;
         *cash = cash.checked_sub(cost)?;
         let held = reserved.held.entry(i.key.clone()).or_default();

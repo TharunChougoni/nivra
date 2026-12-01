@@ -6,7 +6,8 @@ never in a template.
 
 | File | Contents |
 | --- | --- |
-| `paper-current.example.json` | Runtime paper config: account, session, paths, quota journal, capital, `sleeves`, `paper_costs` and the `NSE_FO` costs from [F&O paper costs](../../docs/reference/NSE_FO_PAPER_COSTS.md) |
+| `paper-current.example.json` | Runtime paper config: account, session, paths, quota journal, capital, `sleeves`, the cash `paper_costs` stack and the `NSE_FO` stack from [F&O paper costs](../../docs/reference/NSE_FO_PAPER_COSTS.md) |
+| `paper-costs.fragment.json` | Copyable `paper_costs` and `paper_costs_by_segment` stacks (cash equity, ETF and `NSE_FO` option rates) |
 | `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane (`fno`, `equity`, `research`, `review`, `gate`) |
 | `updater.example.json` | Updater remote, paper config path, and `trusted_signers_file` |
 | `risk.fragment.json` | Copyable paper `risk` policy for `planner.json` (cash ₹10,000 + options ₹15,000 defaults) |
@@ -103,6 +104,32 @@ ledger is book state: a fresh book records one entry per funded sleeve, and
 each sleeve's cash is its allocation plus its sells, minus its buys and fees.
 Reconciliation refuses a buy that overdrew its sleeve
 (`sleeve_cash_overdrawn`). Drawdown halts stay book-level.
+
+## Paper costs
+
+`paper_costs` is the cash-equity statutory stack. Every field is required and a
+missing policy fails with `paper_costs_required`; a schedule with no STT table
+for an instrument's class fails with `cost_class_missing`. Merge
+[`paper-costs.fragment.json`](paper-costs.fragment.json) for the shipped
+defaults, which are the same blocks as `paper-current.example.json`.
+
+| Key | Meaning |
+| --- | --- |
+| `brokerage_per_order`, `brokerage_bps` | Brokerage per order and in bps of turnover |
+| `exchange_bps` | Exchange transaction charge and IPFT, each side |
+| `sebi_bps` | SEBI turnover fee, each side |
+| `stamp_duty_buy_bps` | Stamp duty, buy side only |
+| `gst_bps` | GST on brokerage, exchange and SEBI (`1800` = 18%) |
+| `dp_charge_per_sell` | Depository charge, once per delivered sale order |
+| `stt` | STT bps per class (`equity`, `etf`, `option`) for delivery and intraday, buy and sell |
+| `stt_rounding` | `nearest_rupee` (STT rule 4, half upward) or `exact` |
+| `slippage_bps` | Adverse slippage per side, below 10000 |
+| `rounding_increment` | Upward rounding step for the order charge; `null` is exact |
+
+A new session may choose new costs. Resume refuses a changed policy with
+`paper_cost_policy_changed`; a legacy book without a stored policy needs a
+reviewed `paper_cost_transition`. The fee model, the class split and the
+settlement rule are in [paper mandate](../../docs/STRATEGY.md#fees).
 
 ## Stream executable depth
 

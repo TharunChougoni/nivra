@@ -5,7 +5,7 @@ use super::*;
 use crate::runtime::controller_events::Event;
 use nivra_core::{
     execution::ExecutionSettings,
-    finance::FeeArithmetic,
+    finance::CostStack,
     sleeve::{Sleeve, SleeveView},
 };
 use nivra_store::research_memory::{ShadowPlan, ShadowState, Store};
@@ -155,7 +155,7 @@ struct Policy {
     settings: ExecutionSettings,
     capital: Amount,
     sizing: nivra_core::sleeve::SleevePolicies,
-    costs: FeeArithmetic,
+    costs: CostStack,
     env_sha256: Option<String>,
     top_n: usize,
 }

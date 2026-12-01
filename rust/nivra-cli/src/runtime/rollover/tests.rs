@@ -29,6 +29,7 @@ fn cost_transition_fixture_with_planner(
     let db = open_book(&old).unwrap();
     let mut p = crate::runtime::tests::test_portfolio();
     let i = Instrument {
+        etf: false,
         key: "NSE_EQ|SYNTHETIC".into(),
         symbol: "SYNTHETIC".into(),
         series: "EQ".into(),
@@ -218,6 +219,7 @@ fn halted_carry_fixture(dir: &Path) -> (Config, i64, planner::PlannerConfig) {
     let mut db = open_book(&c).unwrap();
     let mut p = crate::runtime::tests::test_portfolio();
     let i = Instrument {
+        etf: false,
         key: "NSE_EQ|SYNTHETIC".into(),
         symbol: "SYNTHETIC".into(),
         series: "EQ".into(),
@@ -287,6 +289,7 @@ fn carried_closed_fixture(dir: &Path) -> (Config, PathBuf) {
     let mut db = open_book(&c).unwrap();
     let mut p = crate::runtime::tests::test_portfolio();
     let i = Instrument {
+        etf: false,
         key: "NSE_EQ|SYNTHETIC".into(),
         symbol: "SYNTHETIC".into(),
         series: "EQ".into(),
@@ -1358,6 +1361,7 @@ fn explicit_cost_transition_carries_closed_book_without_rebinding_source() {
         let db = open_book(&old).unwrap();
         let mut p = crate::runtime::tests::test_portfolio();
         let i = Instrument {
+            etf: false,
             key: "NSE_EQ|SYNTHETIC".into(),
             symbol: "SYNTHETIC".into(),
             series: "EQ".into(),
@@ -1481,6 +1485,7 @@ fn overnight_rollover_carries_account_and_preserves_original_and_terminal_books(
     let db = open_book(&c).unwrap();
     let mut p = crate::runtime::tests::test_portfolio();
     let i = Instrument {
+        etf: false,
         key: "NSE_EQ|SYNTHETIC".into(),
         symbol: "SYNTHETIC".into(),
         series: "EQ".into(),
@@ -1640,6 +1645,7 @@ fn overnight_rollover_attaches_risk_policy_and_carries_drawdown_latch() {
     let mut db = open_book(&c).unwrap();
     let mut p = wide::load_wide(&mut db, &c).unwrap();
     let i = Instrument {
+        etf: false,
         key: "NSE_EQ|SYNTHETIC".into(),
         symbol: "SYNTHETIC".into(),
         series: "EQ".into(),

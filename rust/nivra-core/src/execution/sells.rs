@@ -7,7 +7,7 @@ impl Fill {
         expected_price: Price,
         buy: bool,
         units: u64,
-        costs: FeeArithmetic,
+        costs: CostStack,
     ) -> Result<Self> {
         let price = Portfolio::execution_with_costs(expected_price, instrument.tick, buy, &costs)?;
         let difference = if buy {
@@ -30,6 +30,7 @@ impl Fill {
             price,
             fee: Amount::ZERO,
             fee_capped_at_proceeds: false,
+            intraday_units: 0,
             sweep: None,
             expected_price,
             slippage_bps,
@@ -45,6 +46,16 @@ impl Fill {
         self.fee = fees.fee;
         self.fee_capped_at_proceeds = fees.capped;
         Ok(())
+    }
+
+    /// Whether this fill's net proceeds are spendable in `today`'s session.
+    /// A sell matched with units bought in the same session settles at once;
+    /// a delivered sell settles in a later session.
+    pub(super) fn settled(&self, today: crate::time::ExchangeDate) -> Result<bool> {
+        if self.intraday_units == self.units {
+            return Ok(true);
+        }
+        Ok(crate::time::Timestamp::from_epoch_millis(self.at)?.ist_date() < today)
     }
 
     pub(super) fn notional(&self) -> Result<Amount> {
@@ -96,11 +107,13 @@ impl Portfolio {
                 },
             }));
         }
+        let intraday = self.intraday_units(&instrument.key, now, units)?;
         let sweep = SellSweep::price(
             now,
             held,
             &levels,
             units,
+            intraday,
             None,
             Some(decision),
             self.fee_policy(&instrument.key)?,
@@ -170,11 +183,13 @@ impl Portfolio {
             return Ok(false);
         }
         let flat = units == held.units;
+        let intraday = self.intraday_units(key, now, units)?;
         let sweep = SellSweep::price(
             now,
             held,
             &levels,
             units,
+            intraday,
             Some(reason),
             decision,
             self.fee_policy(key)?,
@@ -211,13 +226,35 @@ struct OrderFees {
 /// rounding step apply once, to the whole executed turnover. Each fill pays
 /// its own bps share and the last fill carries the fixed charge and the
 /// rounding residue.
-fn order_fees(fills: &[Fill], costs: &FeeArithmetic) -> Result<OrderFees> {
+fn order_fees(fills: &[Fill], costs: &CostStack) -> Result<OrderFees> {
     let first = fills.first().ok_or("order_without_fills")?;
     let side = if first.buy { Side::Buy } else { Side::Sell };
+    let class = first.instrument.cost_class();
     let turnover = fills.iter().try_fold(Amount::ZERO, |sum, fill| {
         Ok::<Amount, Box<dyn std::error::Error>>(sum.checked_add(fill.notional()?)?)
     })?;
-    let fee = costs.charge(side, Money::try_from(turnover)?)?.amount();
+    let (intraday, delivery) = fills.iter().try_fold(
+        (Amount::ZERO, Amount::ZERO),
+        |(intraday, delivery), fill| {
+            let share = fill.notional()?;
+            let sold_intraday = fill
+                .price
+                .amount()
+                .checked_mul(Amount::from_unsigned(fill.intraday_units))?;
+            let sold_intraday = share.min(sold_intraday);
+            Ok::<_, Box<dyn std::error::Error>>((
+                intraday.checked_add(sold_intraday)?,
+                delivery.checked_add(share.checked_sub(sold_intraday)?)?,
+            ))
+        },
+    )?;
+    let order = CostOrder {
+        side,
+        class,
+        intraday: Money::try_from(intraday)?,
+        delivery: Money::try_from(delivery)?,
+    };
+    let fee = costs.charge(order)?.amount();
     let worthless_option = side == Side::Sell
         && Sleeve::of_key(&first.instrument.key) == Sleeve::Options
         && fee > turnover;
@@ -238,14 +275,39 @@ fn order_fees(fills: &[Fill], costs: &FeeArithmetic) -> Result<OrderFees> {
     let mut shares = Vec::with_capacity(fills.len());
     let mut fixed = fee;
     for fill in fills {
+        let share = fill
+            .price
+            .amount()
+            .checked_mul(Amount::from_unsigned(fill.intraday_units))?;
+        let share = fill.notional()?.min(share);
         let variable = costs
-            .variable(side, Money::try_from(fill.notional()?)?)?
+            .variable(CostOrder {
+                side,
+                class,
+                intraday: Money::try_from(share)?,
+                delivery: Money::try_from(fill.notional()?.checked_sub(share)?)?,
+            })?
             .amount();
         fixed = fixed.checked_sub(variable)?;
         shares.push(variable);
     }
-    let last = shares.last_mut().ok_or("order_without_fills")?;
-    *last = last.checked_add(fixed)?;
+    // The last fill carries the fixed charges and the rounding residue. STT's
+    // statutory rounding can make that residue a rebate larger than the last
+    // fill's own share, so a negative remainder carries to earlier fills and a
+    // fill is never charged a negative fee.
+    for share in shares.iter_mut().rev() {
+        if fixed >= Amount::ZERO {
+            *share = share.checked_add(fixed)?;
+            fixed = Amount::ZERO;
+            break;
+        }
+        let absorb = Amount::ZERO.checked_sub(fixed)?.min(*share);
+        *share = share.checked_sub(absorb)?;
+        fixed = fixed.checked_add(absorb)?;
+    }
+    if fixed != Amount::ZERO {
+        return Err("order_fee_split".into());
+    }
     Ok(OrderFees {
         turnover,
         fee,
@@ -314,14 +376,16 @@ pub fn fee_expectations(fills: &[Fill]) -> Result<Vec<ExpectedFee>> {
 }
 
 impl SellSweep {
+    #[allow(clippy::too_many_arguments)]
     fn price(
         now: i64,
         held: &Position,
         levels: &[BidLevel],
         units: u64,
+        intraday_units: u64,
         reason: Option<ExitReason>,
         decision: Option<&str>,
-        costs: FeeArithmetic,
+        costs: CostStack,
     ) -> Result<Self> {
         let mut fills = Vec::new();
         let mut remaining = units;
@@ -342,6 +406,14 @@ impl SellSweep {
             fill.decision_id = decision.map(str::to_owned);
             fills.push(fill);
             remaining -= units;
+        }
+        // The order's intraday units pay the intraday STT rate. Assign them to
+        // the cheapest fills, so a split order never understates the charge.
+        let mut left = intraday_units;
+        for fill in fills.iter_mut().rev() {
+            let take = left.min(fill.units);
+            fill.intraday_units = take;
+            left -= take;
         }
         let fees = order_fees(&fills, &costs)?;
         let levels = u32::try_from(fills.len()).map_err(|_| "sweep_levels_range")?;

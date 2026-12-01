@@ -43,6 +43,7 @@ fn shortlisted_prospect_carries_bid_ask_and_depth() {
     );
     scan.samples.insert("B".into(), sample(None));
     let instrument = |k: &str| Instrument {
+        etf: false,
         key: k.into(),
         symbol: k.into(),
         series: "EQ".into(),

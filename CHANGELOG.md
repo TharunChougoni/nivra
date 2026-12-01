@@ -137,6 +137,25 @@
 
 ### Changed
 
+- `paper_costs` is now the cash-equity statutory cost stack instead of a flat
+  per-side bps assumption: brokerage per order and in bps, the exchange
+  transaction charge and IPFT, the SEBI fee, stamp duty on the buy, GST on
+  brokerage + exchange + SEBI, STT per instrument class (equity share, ETF,
+  option premium) split by delivery and intraday and by side, the
+  depository-participant charge on a delivered sale, STT's nearest-rupee
+  rounding rule and the order's upward rounding step. `finance::CostStack`
+  owns the arithmetic; `packaging/rust/paper-costs.fragment.json` carries the
+  copyable defaults. The `NSE_FO` entry uses the same parts and reproduces the
+  worked example in `docs/reference/NSE_FO_PAPER_COSTS.md` exactly. Every
+  existing replay and paper book charges different fees, and a stored book or
+  manifest from before this change no longer parses (#69).
+- A sale's STT depends on the lots it closes: units bought in the same session
+  pay the intraday rate and units held from an earlier session pay the
+  delivery rate. Each fill records `intraday_units`. A delivered sale's net
+  proceeds settle in a later session, so a same-session buy can never spend
+  them: the buy gate and sleeve sizing read settled cash and refuse with
+  `insufficient_cash`, naming the settled amount. Intraday proceeds and the
+  book's ledger are unchanged (#69).
 - The Model lanes page lists every lane that ran, including research, so a
   session where only research worked no longer looks empty. Research keeps its
   own page for the loop, budget and record.
@@ -190,6 +209,23 @@
 
 ### Upgrade
 
+- The cash and `NSE_FO` cost blocks changed shape, so a stored paper book and
+  a recorded replay manifest from before this release no longer parse
+  (`#69`). To move an installed host forward:
+  1. Back up the paper config (`cp PAPER_JSON PAPER_JSON.pre-cash-costs`) and
+     replace its `paper_costs` and `paper_costs_by_segment` blocks with
+     `packaging/rust/paper-costs.fragment.json` (or review your own rates
+     against `packaging/rust/CONFIGURATION.md#paper-costs`).
+  2. Start a fresh paper book with the new costs: stop the controller, archive
+     the old book directory, and start the session with the new config
+     (`nivra resume --config PAPER_JSON --confirm-paper-review` after the
+     reviewed session advance). A book cannot resume across the cost shape
+     change.
+  3. Verify `/api/v1/summary` reports the new `paper_costs` block, and check
+     that the first cash fill's fee is at least 10 bps of its turnover on the
+     buy side (delivery STT alone).
+  4. Re-run affected strategy replays and after-cost research: every recorded
+     fill now pays the statutory stack, so net P&L changes.
 - To enable the paper risk policy on an installed host (#67):
   1. Back up `PLANNER_JSON` (`cp PLANNER_JSON PLANNER_JSON.pre-risk`) and copy
      the `"risk"` block from `packaging/rust/risk.fragment.json` into

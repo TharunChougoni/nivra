@@ -32,6 +32,10 @@ pub enum FinancialError {
     OptionExpiry,
     /// The order is larger than the contract's exchange freeze quantity.
     OptionFreezeQuantity,
+    /// A configured cost rate is outside its basis-point bound.
+    InvalidCostRate,
+    /// The schedule has no STT table for this instrument's class.
+    CostClassMissing,
 }
 
 impl fmt::Display for FinancialError {
@@ -51,6 +55,8 @@ impl fmt::Display for FinancialError {
             Self::OptionShortOpen => "option_short_open",
             Self::OptionExpiry => "option_expiry_hold",
             Self::OptionFreezeQuantity => "option_freeze_quantity",
+            Self::InvalidCostRate => "invalid_cost_rate",
+            Self::CostClassMissing => "cost_class_missing",
         })
     }
 }
@@ -337,8 +343,9 @@ pub enum Side {
     Sell,
 }
 
-/// Arithmetic fields only. Source, dated fees, entitlement and strategy approval
-/// must be bound separately before a future runtime can consume this policy.
+/// One aggregate fee assumption: a fixed charge, one bps rate per side and an
+/// upward rounding step. This is the offline research and bar-backtest type; the
+/// paper book charges the statutory [`CostStack`] instead.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FeeArithmetic {
@@ -418,70 +425,391 @@ impl FeeArithmetic {
         round_trip: bool,
         slippage_legs: u8,
     ) -> Result<u64, FinancialError> {
-        let mut upper = u64::try_from(maximum_lots).map_err(|_| FinancialError::InvalidLotCount)?;
         // Validate scope even if no lot is affordable.
         self.cash_requirement(Money::ZERO, round_trip, slippage_legs)?;
-        if budget <= Amount::ZERO {
-            return Ok(0);
-        }
-        let (budget_coefficient, unit_coefficient, _) =
-            aligned_coefficients(budget.0, turnover_per_lot.0.0)?;
-        upper = (budget_coefficient / unit_coefficient).min(i128::from(upper)) as u64;
-        let mut lower = 0;
-        while lower < upper {
-            let middle = lower + (upper - lower).div_ceil(2);
-            let turnover = Money::try_from(Amount(exact_mul(
-                turnover_per_lot.0.0,
-                Decimal::from(middle),
-            )?))?;
-            let cost = self.cash_requirement(turnover, round_trip, slippage_legs)?;
-            if cost.amount() <= budget {
-                lower = middle;
-            } else {
-                upper = middle - 1;
-            }
-        }
-        Ok(lower)
+        affordable_lots(turnover_per_lot, budget, maximum_lots, |turnover| {
+            self.cash_requirement(turnover, round_trip, slippage_legs)
+        })
     }
 }
 
-/// Per-segment fee lookup. `cash` is the unchanged session `paper_costs`
-/// schedule; `by_segment` holds optional non-cash schedules (for example
-/// `NSE_FO`). A non-cash instrument never borrows the cash bps as a stand-in.
+/// The statutory class of an instrument's turnover. The class selects the STT
+/// table; the remaining components are one rate per segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CostClass {
+    /// A NSE cash-equity share.
+    Equity,
+    /// A NSE exchange traded fund, whose STT is charged on the sale only.
+    Etf,
+    /// An option premium, whose STT is charged on the sale only.
+    Option,
+}
+
+/// One class's STT in basis points, by how the trade settles. Indian cash
+/// equity charges a delivery purchase and sale; an intraday sale only, at the
+/// lower non-delivery rate.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SttRates {
+    pub delivery_buy_bps: Money,
+    pub delivery_sell_bps: Money,
+    pub intraday_buy_bps: Money,
+    pub intraday_sell_bps: Money,
+}
+
+impl SttRates {
+    fn for_side(&self, buy: bool, intraday: bool) -> Money {
+        match (buy, intraday) {
+            (true, true) => self.intraday_buy_bps,
+            (true, false) => self.delivery_buy_bps,
+            (false, true) => self.intraday_sell_bps,
+            (false, false) => self.delivery_sell_bps,
+        }
+    }
+
+    fn validate(&self) -> Result<(), FinancialError> {
+        [
+            self.delivery_buy_bps,
+            self.delivery_sell_bps,
+            self.intraday_buy_bps,
+            self.intraday_sell_bps,
+        ]
+        .into_iter()
+        .try_for_each(rate_bound)
+    }
+}
+
+/// How STT is rounded after it is computed. STT rule 4 rounds the contract
+/// note's STT to the nearest rupee with the halfway point upward.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SttRounding {
+    /// Charge the exact computed STT.
+    #[default]
+    Exact,
+    /// Round to the nearest whole rupee, half away from zero.
+    NearestRupee,
+}
+
+/// One segment's complete Indian cost stack in statutory parts.
+///
+/// Every component is exact decimal arithmetic. STT alone follows a statutory
+/// rounding rule ([`SttRounding`]); the other components are exact amounts and
+/// the order total is rounded per `rounding_increment`. A delivery sale pays
+/// the depository participant charge once per order.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CostStack {
+    /// Brokerage charged per executed order, whatever its turnover.
+    pub brokerage_per_order: Money,
+    /// Brokerage charged in basis points of turnover, in addition to the
+    /// per-order amount. A zero-brokerage plan declares `0`.
+    pub brokerage_bps: Money,
+    /// Exchange transaction charge and IPFT contribution, both sides.
+    pub exchange_bps: Money,
+    /// SEBI turnover fee, both sides.
+    pub sebi_bps: Money,
+    /// Stamp duty on the purchase, buy side only.
+    pub stamp_duty_buy_bps: Money,
+    /// GST on brokerage, exchange charge and SEBI fee.
+    pub gst_bps: Money,
+    /// Depository participant charge for one delivered sale order.
+    pub dp_charge_per_sell: Money,
+    /// STT in basis points per class this segment can execute.
+    pub stt: BTreeMap<CostClass, SttRates>,
+    pub stt_rounding: SttRounding,
+    /// Adverse slippage per side, applied once to the execution price.
+    pub slippage_bps: Money,
+    /// Upward rounding step for the whole order charge. `null` is exact.
+    pub rounding_increment: Option<Price>,
+}
+
+/// One order's turnover, classified by side, statutory class and settlement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CostOrder {
+    pub side: Side,
+    pub class: CostClass,
+    /// Turnover of units bought and sold in the same session.
+    pub intraday: Money,
+    /// Turnover of units held from an earlier session.
+    pub delivery: Money,
+}
+
+impl CostOrder {
+    /// One side of a round-trip estimate: every unit settles as delivery, the
+    /// conservative assumption before any fill exists.
+    pub fn delivery(side: Side, class: CostClass, turnover: Money) -> Self {
+        Self {
+            side,
+            class,
+            intraday: Money::ZERO,
+            delivery: turnover,
+        }
+    }
+
+    pub fn turnover(self) -> Result<Money, FinancialError> {
+        Money::try_from(Amount(exact_add(self.intraday.0.0, self.delivery.0.0)?))
+    }
+
+    fn buy(self) -> bool {
+        self.side == Side::Buy
+    }
+
+    fn delivered(self) -> bool {
+        self.delivery.amount() > Amount::ZERO
+    }
+}
+
+impl CostStack {
+    pub fn validate(&self) -> Result<(), FinancialError> {
+        for rate in [
+            self.brokerage_bps,
+            self.exchange_bps,
+            self.sebi_bps,
+            self.stamp_duty_buy_bps,
+            self.gst_bps,
+            self.slippage_bps,
+        ] {
+            rate_bound(rate)?;
+        }
+        if self.slippage_bps.amount() >= Amount::from_integer(10000) {
+            return Err(FinancialError::InvalidCostRate);
+        }
+        if self.stt.is_empty() {
+            return Err(FinancialError::CostClassMissing);
+        }
+        for (class, rates) in &self.stt {
+            rates.validate()?;
+            self.charge(CostOrder::delivery(Side::Buy, *class, Money::ZERO))?;
+        }
+        Ok(())
+    }
+
+    /// STT on one side, exact, before its rounding rule.
+    fn stt(&self, order: CostOrder) -> Result<Amount, FinancialError> {
+        let rates = self
+            .stt
+            .get(&order.class)
+            .ok_or(FinancialError::CostClassMissing)?;
+        let buy = order.buy();
+        Ok(Amount(exact_add(
+            basis_points(order.intraday.0.0, rates.for_side(buy, true).0.0)?,
+            basis_points(order.delivery.0.0, rates.for_side(buy, false).0.0)?,
+        )?))
+    }
+
+    /// The component amounts of one order, before STT's rounding rule and the
+    /// order rounding step.
+    fn components(&self, order: CostOrder) -> Result<Components, FinancialError> {
+        let turnover = order.turnover()?;
+        let brokerage_variable = basis_points(turnover.0.0, self.brokerage_bps.0.0)?;
+        let brokerage = exact_add(self.brokerage_per_order.0.0, brokerage_variable)?;
+        let exchange = basis_points(turnover.0.0, self.exchange_bps.0.0)?;
+        let sebi = basis_points(turnover.0.0, self.sebi_bps.0.0)?;
+        let stamp = if order.buy() {
+            basis_points(turnover.0.0, self.stamp_duty_buy_bps.0.0)?
+        } else {
+            Decimal::ZERO
+        };
+        let gst_base = exact_add(exact_add(brokerage, exchange)?, sebi)?;
+        let gst = basis_points(gst_base, self.gst_bps.0.0)?;
+        let variable_gst = basis_points(
+            exact_add(exact_add(brokerage_variable, exchange)?, sebi)?,
+            self.gst_bps.0.0,
+        )?;
+        let stt = self.stt(order)?.0;
+        let dp = if order.buy() || !order.delivered() {
+            Decimal::ZERO
+        } else {
+            self.dp_charge_per_sell.0.0
+        };
+        Ok(Components {
+            brokerage_variable,
+            variable_gst,
+            exchange,
+            sebi,
+            stamp,
+            gst,
+            stt,
+            dp,
+        })
+    }
+
+    /// The whole order charge.
+    pub fn charge(&self, order: CostOrder) -> Result<Money, FinancialError> {
+        let parts = self.components(order)?;
+        let stt = match self.stt_rounding {
+            SttRounding::Exact => parts.stt,
+            SttRounding::NearestRupee => round_nearest(parts.stt, Decimal::ONE)?,
+        };
+        let total = [
+            self.brokerage_per_order.0.0,
+            parts.brokerage_variable,
+            parts.exchange,
+            parts.sebi,
+            parts.stamp,
+            parts.gst,
+            stt,
+            parts.dp,
+        ]
+        .into_iter()
+        .try_fold(Decimal::ZERO, exact_add)?;
+        let total = match self.rounding_increment {
+            Some(increment) => round_up(total, increment.0.0)?,
+            None => total,
+        };
+        Money::try_from(Amount(total))
+    }
+
+    /// The turnover-dependent part of the charge, exact and before the
+    /// per-order amounts and every rounding step. An order's fixed charges and
+    /// rounding residue sit in `charge - variable`.
+    pub fn variable(&self, order: CostOrder) -> Result<Money, FinancialError> {
+        let parts = self.components(order)?;
+        let variable = [
+            parts.brokerage_variable,
+            parts.exchange,
+            parts.sebi,
+            parts.stamp,
+            parts.variable_gst,
+            parts.stt,
+        ]
+        .into_iter()
+        .try_fold(Decimal::ZERO, exact_add)?;
+        Money::try_from(Amount(variable))
+    }
+
+    /// Turnover plus both sides' charges and the requested slippage legs. The
+    /// round-trip sale is estimated as a delivery sale.
+    pub fn cash_requirement(
+        &self,
+        turnover: Money,
+        class: CostClass,
+        round_trip: bool,
+        slippage_legs: u8,
+    ) -> Result<Money, FinancialError> {
+        if slippage_legs > 2 {
+            return Err(FinancialError::InvalidCostScope);
+        }
+        let buy = self.charge(CostOrder::delivery(Side::Buy, class, turnover))?;
+        let sell = if round_trip {
+            self.charge(CostOrder::delivery(Side::Sell, class, turnover))?
+        } else {
+            Money::ZERO
+        };
+        let slippage = if slippage_legs == 0 {
+            Decimal::ZERO
+        } else {
+            exact_mul(
+                basis_points(turnover.0.0, self.slippage_bps.0.0)?,
+                Decimal::from(slippage_legs),
+            )?
+        };
+        let cost = exact_add(
+            exact_add(exact_add(turnover.0.0, buy.0.0)?, sell.0.0)?,
+            slippage,
+        )?;
+        Money::try_from(Amount(cost))
+    }
+
+    pub fn affordable_cash_lots(
+        &self,
+        turnover_per_lot: Price,
+        budget: Amount,
+        maximum_lots: i64,
+        class: CostClass,
+        round_trip: bool,
+        slippage_legs: u8,
+    ) -> Result<u64, FinancialError> {
+        // Validate scope even if no lot is affordable.
+        self.cash_requirement(Money::ZERO, class, round_trip, slippage_legs)?;
+        affordable_lots(turnover_per_lot, budget, maximum_lots, |turnover| {
+            self.cash_requirement(turnover, class, round_trip, slippage_legs)
+        })
+    }
+}
+
+/// One order's statutory components, exact, before STT and order rounding.
+struct Components {
+    brokerage_variable: Decimal,
+    variable_gst: Decimal,
+    exchange: Decimal,
+    sebi: Decimal,
+    stamp: Decimal,
+    gst: Decimal,
+    stt: Decimal,
+    dp: Decimal,
+}
+
+/// The most whole lots a budget buys: the largest `units` whose cost fits.
+fn affordable_lots(
+    turnover_per_lot: Price,
+    budget: Amount,
+    maximum_lots: i64,
+    requirement: impl Fn(Money) -> Result<Money, FinancialError>,
+) -> Result<u64, FinancialError> {
+    let mut upper = u64::try_from(maximum_lots).map_err(|_| FinancialError::InvalidLotCount)?;
+    if budget <= Amount::ZERO {
+        return Ok(0);
+    }
+    let (budget_coefficient, unit_coefficient, _) =
+        aligned_coefficients(budget.0, turnover_per_lot.0.0)?;
+    upper = (budget_coefficient / unit_coefficient).min(i128::from(upper)) as u64;
+    let mut lower = 0;
+    while lower < upper {
+        let middle = lower + (upper - lower).div_ceil(2);
+        let turnover = Money::try_from(Amount(exact_mul(
+            turnover_per_lot.0.0,
+            Decimal::from(middle),
+        )?))?;
+        let cost = requirement(turnover)?;
+        if cost.amount() <= budget {
+            lower = middle;
+        } else {
+            upper = middle - 1;
+        }
+    }
+    Ok(lower)
+}
+
+/// Per-segment fee lookup. `cash` is the session `paper_costs` stack;
+/// `by_segment` holds optional non-cash stacks (for example `NSE_FO`). A
+/// non-cash instrument never borrows the cash rates as a stand-in.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FeeSchedule {
-    cash: FeeArithmetic,
+    cash: CostStack,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    by_segment: BTreeMap<Segment, FeeArithmetic>,
+    by_segment: BTreeMap<Segment, CostStack>,
 }
 
 impl FeeSchedule {
-    pub fn new(cash: FeeArithmetic) -> Self {
+    pub fn new(cash: CostStack) -> Self {
         Self {
             cash,
             by_segment: BTreeMap::new(),
         }
     }
 
-    pub fn with_segment(mut self, segment: Segment, fees: FeeArithmetic) -> Self {
+    pub fn with_segment(mut self, segment: Segment, fees: CostStack) -> Self {
         self.by_segment.insert(segment, fees);
         self
     }
 
-    pub fn cash(&self) -> &FeeArithmetic {
+    pub fn cash(&self) -> &CostStack {
         &self.cash
     }
 
     /// Configured non-cash schedules, in segment order.
-    pub fn segments(&self) -> impl Iterator<Item = (Segment, &FeeArithmetic)> {
+    pub fn segments(&self) -> impl Iterator<Item = (Segment, &CostStack)> {
         self.by_segment
             .iter()
             .map(|(segment, fees)| (*segment, fees))
     }
 
     /// Cash equity uses `paper_costs`; other segments need a configured entry.
-    pub fn for_segment(&self, segment: Segment) -> Option<&FeeArithmetic> {
+    pub fn for_segment(&self, segment: Segment) -> Option<&CostStack> {
         match segment {
             Segment::NseEq => Some(&self.cash),
             segment => self.by_segment.get(&segment),
@@ -577,6 +905,36 @@ fn basis_points(turnover: Decimal, rate: Decimal) -> Result<Decimal, FinancialEr
             .checked_mul(rate.mantissa())
             .ok_or(FinancialError::DecimalRange)?,
         turnover.scale() + rate.scale() + 4,
+    )
+}
+
+/// A configured basis-point rate must not exceed 10,000, one hundred percent.
+fn rate_bound(rate: Money) -> Result<(), FinancialError> {
+    if rate.amount() > Amount::from_integer(10000) {
+        return Err(FinancialError::InvalidCostRate);
+    }
+    Ok(())
+}
+
+fn round_nearest(amount: Decimal, increment: Decimal) -> Result<Decimal, FinancialError> {
+    if amount < Decimal::ZERO {
+        return Err(FinancialError::NegativeMoney);
+    }
+    let (numerator, denominator, _) = aligned_coefficients(amount, increment)?;
+    let mut steps = numerator / denominator;
+    let remainder = numerator % denominator;
+    if remainder
+        .checked_mul(2)
+        .ok_or(FinancialError::DecimalRange)?
+        >= denominator
+    {
+        steps = steps.checked_add(1).ok_or(FinancialError::DecimalRange)?;
+    }
+    exact_parts(
+        steps
+            .checked_mul(increment.mantissa())
+            .ok_or(FinancialError::DecimalRange)?,
+        increment.scale(),
     )
 }
 

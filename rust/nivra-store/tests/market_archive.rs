@@ -176,6 +176,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
 
     let universe_day = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();
     let universe = vec![Instrument {
+        etf: false,
         key: instrument.clone(),
         symbol: "SYNTH0".into(),
         series: "EQ".into(),

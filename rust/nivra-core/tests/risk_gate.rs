@@ -8,7 +8,7 @@ use chrono::NaiveDate;
 use nivra_core::execution::{
     BidLevel, ExitIntent, ExitReason, Instrument, Portfolio, Quote, Refusal, a,
 };
-use nivra_core::finance::{FeeArithmetic, Price};
+use nivra_core::finance::{CostStack, Price};
 use nivra_core::replay;
 use nivra_core::risk::{RateLimit, RiskMode, RiskPolicy, RiskRefusal};
 use nivra_core::sleeve::{Allocation, Sleeve};
@@ -31,15 +31,8 @@ fn session(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
 }
 
-fn zero_costs() -> FeeArithmetic {
-    serde_json::from_value(serde_json::json!({
-        "per_order": "0",
-        "buy_bps": "0",
-        "sell_bps": "0",
-        "slippage_bps": "0",
-        "rounding_increment": "0.01",
-    }))
-    .unwrap()
+fn zero_costs() -> CostStack {
+    serde_json::from_str(include_str!("../../../fixtures/paper-costs-zero.json")).unwrap()
 }
 
 /// A policy with small caps, so every limit is reachable in a fixture book.
@@ -72,6 +65,7 @@ fn instrument(key: &str) -> Instrument {
         symbol: key.into(),
         series: "EQ".into(),
         tick: price("0.05"),
+        etf: false,
     }
 }
 
@@ -550,8 +544,8 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
         "../../../packaging/rust/paper-current.example.json"
     ))
     .unwrap();
-    let cash_costs: FeeArithmetic = serde_json::from_value(example["paper_costs"].clone()).unwrap();
-    let fo_costs: FeeArithmetic =
+    let cash_costs: CostStack = serde_json::from_value(example["paper_costs"].clone()).unwrap();
+    let fo_costs: CostStack =
         serde_json::from_value(example["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap();
 
     let sleeves: SleeveConfigs = serde_json::from_value(serde_json::json!({
@@ -602,6 +596,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
             ask_units: 100,
             lot: 1,
             costs: &cash_costs,
+            class: nivra_core::finance::CostClass::Equity,
             conviction: a("1"),
         },
         None,
@@ -636,6 +631,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
         symbol: "NIFTY 25000 CE".into(),
         series: "OPTIDX".into(),
         tick: price("0.05"),
+        etf: false,
     };
     let catalog = OptionCatalog::try_new(
         day("2026-11-19"),
@@ -679,6 +675,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
             ask_units: 650,
             lot: 65,
             costs: &fo_costs,
+            class: nivra_core::finance::CostClass::Option,
             conviction: a("1"),
         },
         None,
@@ -789,6 +786,7 @@ fn an_option_order_above_the_contract_freeze_quantity_is_refused() {
         symbol: "NIFTY 25000 CE".into(),
         series: "OPTIDX".into(),
         tick: price("0.05"),
+        etf: false,
     };
     let contract = OptionContract {
         key: nifty.key.clone(),

@@ -398,7 +398,7 @@ pub(super) fn portfolio_view(bundle: &Value, now: i64, fill_limit: usize) -> Val
                             let estimate = (|| {
                                 let instrument: nivra_core::execution::Instrument =
                                     serde_json::from_value(position["instrument"].clone()).ok()?;
-                                let fees: nivra_core::finance::FeeArithmetic =
+                                let fees: nivra_core::finance::CostStack =
                                     serde_json::from_value(bundle["fees"].clone()).ok()?;
                                 let mark = parse_price(&position["mark"])?;
                                 let price = nivra_core::execution::Portfolio::execution_with_costs(
@@ -410,10 +410,11 @@ pub(super) fn portfolio_view(bundle: &Value, now: i64, fill_limit: usize) -> Val
                                     .checked_mul(nivra_core::finance::Amount::from_unsigned(units))
                                     .ok()?;
                                 let charge = fees
-                                    .charge(
+                                    .charge(nivra_core::finance::CostOrder::delivery(
                                         nivra_core::finance::Side::Sell,
+                                        instrument.cost_class(),
                                         nivra_core::finance::Money::try_from(gross).ok()?,
-                                    )
+                                    ))
                                     .ok()?
                                     .amount();
                                 let net = gross.checked_sub(charge).ok()?;

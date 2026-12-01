@@ -35,7 +35,7 @@ pub struct Manifest {
     pub session: NaiveDate,
     pub warmup_start: NaiveDate,
     #[serde(default)]
-    pub paper_costs: Option<crate::finance::FeeArithmetic>,
+    pub paper_costs: Option<crate::finance::CostStack>,
     pub policy: String,
     /// The paper risk policy this replay declares. Omitted keeps the declared
     /// legacy semantics: no risk limit applies and the book is identical to a

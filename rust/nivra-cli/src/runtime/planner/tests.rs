@@ -92,6 +92,7 @@ use nivra_core::execution::ExitIntent;
 #[test]
 fn plan_validation_reserves_cash_and_holdings() {
     let i = Instrument {
+        etf: false,
         key: "NSE_EQ|SYNTHETIC".into(),
         symbol: "SYNTHETIC".into(),
         series: "EQ".into(),
@@ -192,17 +193,14 @@ fn plan_validation_reserves_cash_and_holdings() {
 #[test]
 fn buys_are_sized_from_the_sleeve_and_its_policy() {
     let i = Instrument {
+        etf: false,
         key: "NSE_EQ|SYNTHETIC".into(),
         symbol: "SYNTHETIC".into(),
         series: "EQ".into(),
         tick: Price::parse("0.05").unwrap(),
     };
     let mut p = crate::runtime::tests::test_portfolio();
-    p.costs = Some(
-        serde_json::from_value(json!({"per_order":"0","buy_bps":"0","sell_bps":"0",
-            "slippage_bps":"0","rounding_increment":null}))
-        .unwrap(),
-    );
+    p.costs = Some(crate::runtime::tests::zero_costs());
     // Risk 50 bps of 5000 (25 rupees), at most 2000 in one name.
     p.sizing = Some(
         serde_json::from_value(json!({
@@ -368,6 +366,7 @@ fn planner_config_validates_risk_and_rebinds_policy_bytes() {
 #[test]
 fn off_tick_entry_prices_are_refused_before_acceptance() {
     let i = Instrument {
+        etf: false,
         key: "NSE_EQ|SYNTHETIC".into(),
         symbol: "SYNTHETIC".into(),
         series: "EQ".into(),

@@ -146,8 +146,12 @@ fn invalid_strategy_output_fails_with_a_reason_and_no_actions() {
             "ask_units":5,"source":1_000,"receipt":1_000}))
         .unwrap(),
     )]);
-    let costs: FeeArithmetic = serde_json::from_value(json!({"per_order":"0","buy_bps":"10",
-        "sell_bps":"10","slippage_bps":"0","rounding_increment":"0.01"}))
+    let costs: CostStack = serde_json::from_value(json!({
+        "brokerage_per_order":"0","brokerage_bps":"0","exchange_bps":"0","sebi_bps":"0",
+        "stamp_duty_buy_bps":"0","gst_bps":"0","dp_charge_per_sell":"0",
+        "stt":{"equity":{"delivery_buy_bps":"0","delivery_sell_bps":"0",
+            "intraday_buy_bps":"0","intraday_sell_bps":"0"}},
+        "stt_rounding":"exact","slippage_bps":"0","rounding_increment":"0.01"}))
     .unwrap();
     let mut portfolio = Portfolio::new();
     portfolio.sizing = Some(crate::runtime::tests::test_sleeves("5000", "0").policies());

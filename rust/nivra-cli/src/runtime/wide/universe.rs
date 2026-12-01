@@ -248,6 +248,9 @@ fn build(c: &Config, security: &[u8], broker: &[u8], suspended: &[u8]) -> Result
             symbol: s.into(),
             series: kind.into(),
             tick,
+            // The broker master names an exchange traded fund in its
+            // instrument type; the NSE series alone never does.
+            etf: b["instrument_type"] == "ETF",
         });
     }
     out.retain(|i| !conflicts.contains(&i.key));
@@ -536,6 +539,7 @@ mod tests {
         let first_day: NaiveDate = "2026-11-26".parse()?;
         let second_day: NaiveDate = "2026-11-27".parse()?;
         let instruments = vec![Instrument {
+            etf: false,
             key: "NSE_EQ|INE000000001".into(),
             symbol: "AAA".into(),
             series: "EQ".into(),

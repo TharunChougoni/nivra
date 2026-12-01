@@ -2,7 +2,7 @@ use super::*;
 use harness::BacktestArgs;
 use nivra_core::autoresearch::{Decision, Score, Verdict};
 use nivra_core::finance::Amount;
-use nivra_core::finance::FeeArithmetic;
+use nivra_core::finance::CostStack;
 use nivra_store::market_archive::BarSnapshot;
 use nivra_store::research_memory::Outcome;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ pub(super) struct QuoteManifest {
     pub translation: Option<Translation>,
     pub comparator_experiment_id: Option<i64>,
     pub capital: Amount,
-    pub costs: FeeArithmetic,
+    pub costs: CostStack,
     pub comparator: String,
 }
 

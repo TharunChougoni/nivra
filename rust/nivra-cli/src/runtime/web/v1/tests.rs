@@ -1700,6 +1700,7 @@ fn risk_projection_feeds_summary_book_ops_revisions_and_alerts() {
     let mut p = crate::runtime::tests::test_portfolio();
     let eq_key = "NSE_EQ|INE000000001";
     let inst = Instrument {
+        etf: false,
         key: eq_key.into(),
         symbol: "SYN".into(),
         series: "EQ".into(),

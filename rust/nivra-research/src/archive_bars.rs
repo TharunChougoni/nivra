@@ -2,7 +2,7 @@
 use crate::worker::{AnalysisResult, Launch};
 use nivra_core::{
     execution::Portfolio,
-    finance::{Amount, FeeArithmetic, Money, Price, Side},
+    finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
 };
 use nivra_sandbox::{SandboxConfig, stream::Stream};
 use nivra_store::{
@@ -36,7 +36,7 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qualification: Option<Qualification>,
     pub capital: Amount,
-    pub costs: FeeArithmetic,
+    pub costs: CostStack,
     pub params: Value,
     pub sandbox: SandboxConfig,
     pub archive_url: String,
@@ -203,7 +203,7 @@ pub struct Trace {
 }
 
 struct Book<'a> {
-    costs: &'a FeeArithmetic,
+    costs: &'a CostStack,
     capital: Amount,
     cash: Amount,
     peak_equity: Amount,
@@ -218,7 +218,7 @@ fn inr(paise: i64) -> Result<Amount> {
 }
 
 impl<'a> Book<'a> {
-    fn new(capital: Amount, costs: &'a FeeArithmetic) -> Self {
+    fn new(capital: Amount, costs: &'a CostStack) -> Self {
         Self {
             costs,
             capital,
@@ -300,7 +300,9 @@ impl<'a> Book<'a> {
         };
         let price = Price::try_from(price)?;
         let notional = Money::try_from(price.amount().checked_mul(Amount::from_unsigned(units))?)?;
-        let fee = self.costs.charge(side, notional)?;
+        let fee = self
+            .costs
+            .charge(CostOrder::delivery(side, CostClass::Equity, notional))?;
         if buy {
             let paid = notional.amount().checked_add(fee.amount())?;
             if paid > self.cash {
@@ -454,7 +456,7 @@ struct Report<'a> {
     adverse_slippage_folds: Vec<StressFold>,
     adverse_slippage_bps: Option<Amount>,
     capital: Amount,
-    costs: &'a FeeArithmetic,
+    costs: &'a CostStack,
     training: Summary,
     test: Summary,
 }
@@ -749,10 +751,9 @@ mod tests {
 
     #[test]
     fn an_open_terminal_position_is_marked_at_its_last_close() -> Result<()> {
-        let costs = serde_json::from_value(json!({
-            "per_order":"2","buy_bps":"0","sell_bps":"0",
-            "slippage_bps":"0","rounding_increment":"0.01"
-        }))?;
+        let costs = serde_json::from_value(
+            json!({"brokerage_per_order": "2", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "0", "rounding_increment": "0.01"}),
+        )?;
         let mut book = Book::new(Amount::from_integer(5000), &costs);
         let keys = ["NSE_EQ|fixture".to_owned()];
         let bar = Bar {
@@ -779,10 +780,9 @@ mod tests {
 
     #[test]
     fn bar_signal_fills_only_at_next_open_and_pays_both_legs() -> Result<()> {
-        let costs = serde_json::from_value(json!({
-            "per_order":"2","buy_bps":"0","sell_bps":"0",
-            "slippage_bps":"100","rounding_increment":"0.01"
-        }))?;
+        let costs = serde_json::from_value(
+            json!({"brokerage_per_order": "2", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "100", "rounding_increment": "0.01"}),
+        )?;
         let mut book = Book::new(Amount::from_integer(5000), &costs);
         let keys = ["NSE_EQ|fixture".to_owned()];
         let mut bar = Bar {

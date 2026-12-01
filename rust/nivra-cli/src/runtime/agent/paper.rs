@@ -245,6 +245,7 @@ mod tests {
         wide::ensure_actions(&db).unwrap();
         let mut p = wide::load_wide(&mut db, &c).unwrap();
         let instrument = Instrument {
+            etf: false,
             key: "NSE_EQ|INE000000001".into(),
             symbol: "PAPER".into(),
             tick: Price::parse("0.05").unwrap(),

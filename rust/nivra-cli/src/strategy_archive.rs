@@ -32,7 +32,7 @@ pub struct AverageDailyVolume {
 #[serde(deny_unknown_fields)]
 struct PaperManifest {
     #[serde(default)]
-    paper_costs: Option<nivra_core::finance::FeeArithmetic>,
+    paper_costs: Option<nivra_core::finance::CostStack>,
     #[serde(default)]
     avg_daily_volumes: Option<BTreeMap<String, AverageDailyVolume>>,
     schema: u32,

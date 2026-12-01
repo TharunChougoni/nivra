@@ -1,9 +1,15 @@
 use super::*;
-pub(super) fn test_costs() -> nivra_core::finance::FeeArithmetic {
+/// A cash stack arithmetic-identical to the retired 25-rupee + 10 bps policy,
+/// so fixtures that predate the statutory stack keep their numbers.
+pub(super) fn test_costs() -> nivra_core::finance::CostStack {
     serde_json::from_str(include_str!(
         "../../../../fixtures/test-legacy-paper-costs.json"
     ))
     .unwrap()
+}
+/// A cash schedule whose fees are exactly zero, for fixtures that do not model costs.
+pub(super) fn zero_costs() -> nivra_core::finance::CostStack {
+    serde_json::from_str(include_str!("../../../../fixtures/paper-costs-zero.json")).unwrap()
 }
 pub(super) fn test_portfolio() -> nivra_core::execution::Portfolio {
     let mut p = nivra_core::execution::Portfolio::new();
@@ -232,8 +238,11 @@ fn execution_preparation_defaults_and_validation() {
     c.paper_costs_by_segment.insert(
         nivra_core::market::Segment::NseFo,
         serde_json::from_value(serde_json::json!({
-            "per_order":"0.01","buy_bps":"0","sell_bps":"0",
-            "slippage_bps":"10","rounding_increment":"0.05"
+            "brokerage_per_order":"0.01","brokerage_bps":"0","exchange_bps":"0",
+            "sebi_bps":"0","stamp_duty_buy_bps":"0","gst_bps":"0","dp_charge_per_sell":"0",
+            "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"0",
+                "intraday_buy_bps":"0","intraday_sell_bps":"0"}},
+            "stt_rounding":"exact","slippage_bps":"10","rounding_increment":"0.05"
         }))
         .unwrap(),
     );
@@ -286,9 +295,12 @@ fn paper_costs_are_required_and_validated() {
     // The cash schedule is unchanged; an optional NSE_FO schedule is looked up
     // per segment and never reuses the cash 5/7 bps policy.
     let cash = c.paper_costs.clone().unwrap();
-    let fo: nivra_core::finance::FeeArithmetic = serde_json::from_value(serde_json::json!({
-        "per_order": "0.01", "buy_bps": "0", "sell_bps": "0",
-        "slippage_bps": "10", "rounding_increment": "0.05"
+    let fo: nivra_core::finance::CostStack = serde_json::from_value(serde_json::json!({
+        "brokerage_per_order": "0.01", "brokerage_bps": "0", "exchange_bps": "0",
+        "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0",
+        "stt": {"option": {"delivery_buy_bps": "0", "delivery_sell_bps": "0",
+            "intraday_buy_bps": "0", "intraday_sell_bps": "0"}},
+        "stt_rounding": "exact", "slippage_bps": "10", "rounding_increment": "0.05"
     }))
     .unwrap();
     assert!(

@@ -7,7 +7,7 @@ use super::SpotQuote;
 use crate::runtime::Result;
 use chrono::NaiveDate;
 use nivra_core::execution::{Portfolio, Scanner};
-use nivra_core::finance::{Amount, Money, Price};
+use nivra_core::finance::{Amount, CostClass, Money, Price};
 use nivra_core::market::{InstrumentKind, OptionCatalog};
 use nivra_core::sleeve::Sleeve;
 use nivra_core::time::ExchangeDate;
@@ -107,8 +107,8 @@ pub(crate) fn near_money(
         let fees = portfolio.fee_policy(&contract.key)?;
         let lot = Amount::from_unsigned(contract.lot_size);
         let turnover = Money::try_from(quote.ask.amount().checked_mul(lot)?)?;
-        let lot_cash = fees.cash_requirement(turnover, false, 0)?;
-        let round_trip = fees.cash_requirement(turnover, true, 2)?;
+        let lot_cash = fees.cash_requirement(turnover, CostClass::Option, false, 0)?;
+        let round_trip = fees.cash_requirement(turnover, CostClass::Option, true, 2)?;
         let (bid, ask) = (number(quote.bid.amount()), number(quote.ask.amount()));
         let mid = (bid + ask) / 2.0;
         let spread = quote.ask.amount().checked_sub(quote.bid.amount())?;
@@ -137,6 +137,7 @@ pub(crate) fn near_money(
                 // the sleeve cannot pay for is never a signal.
                 portfolio.sleeve_cash(Sleeve::Options)?,
                 i64::MAX,
+                CostClass::Option,
                 false,
                 0,
             )?,
@@ -340,6 +341,7 @@ pub(crate) mod tests {
                     price,
                     portfolio.sleeve_cash(Sleeve::Options).unwrap(),
                     i64::MAX,
+                    CostClass::Option,
                     false,
                     0
                 )

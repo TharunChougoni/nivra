@@ -188,6 +188,7 @@ fn universe(
         .filter(|(_, (_, paise))| *paise > 0)
         .map(|(key, (symbol, paise))| {
             Ok(nivra_core::execution::Instrument {
+                etf: false,
                 key,
                 symbol,
                 series: "EQ".into(),
@@ -210,12 +211,12 @@ fn ist_ms(day: NaiveDate, end: bool) -> i64 {
     }
 }
 
-fn costs_file(path: &Path) -> Res<nivra_core::finance::FeeArithmetic> {
+fn costs_file(path: &Path) -> Res<nivra_core::finance::CostStack> {
     let mut value: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     if let Some(inner) = value.get("paper_costs") {
         value = inner.clone();
     }
-    let costs: nivra_core::finance::FeeArithmetic = serde_json::from_value(value)?;
+    let costs: nivra_core::finance::CostStack = serde_json::from_value(value)?;
     costs.validate()?;
     Ok(costs)
 }

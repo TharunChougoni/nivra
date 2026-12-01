@@ -4,7 +4,7 @@ use chrono::NaiveDate;
 use nivra_core::{
     autoresearch::ist_minute,
     execution::{ExitIntent, Instrument, Portfolio, Quote},
-    finance::{Amount, FeeArithmetic, FeeSchedule, Price},
+    finance::{Amount, CostClass, CostStack, FeeSchedule, Price},
     market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract, Segment},
     sleeve::{Allocation, SizingInput, SizingPolicy, Sleeve, size},
     time::ExchangeDate,
@@ -40,7 +40,7 @@ pub enum Ranking {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    pub fees: FeeArithmetic,
+    pub fees: CostStack,
     pub sizing: SizingPolicy,
     pub capital: Amount,
     pub session_start_minute: u32,
@@ -317,6 +317,7 @@ fn trade(
         ask_units: entry.ask_units,
         lot: t.contract.lot_size,
         costs: &policy.fees,
+        class: CostClass::Option,
         conviction: Amount::from_integer(1),
     };
     let units = match size(&policy.sizing, &input, None)? {
@@ -364,6 +365,7 @@ fn trade(
             },
         ),
         tick,
+        etf: false,
     };
     let exit_limit = Portfolio::execution_with_costs(exit.bid, tick, false, &policy.fees)?;
     for (at, quote, buy, limit) in [

@@ -674,11 +674,11 @@ pub struct Config {
     pub dashboard: DashboardSettings,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub paper_costs: Option<nivra_core::finance::FeeArithmetic>,
+    pub paper_costs: Option<nivra_core::finance::CostStack>,
     /// Optional per-segment fee schedules; `paper_costs` stays the cash schedule.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub paper_costs_by_segment:
-        std::collections::BTreeMap<nivra_core::market::Segment, nivra_core::finance::FeeArithmetic>,
+        std::collections::BTreeMap<nivra_core::market::Segment, nivra_core::finance::CostStack>,
     /// Quote-key prefix allowlist; default is the NSE cash equity prefix only.
     #[serde(default, skip_serializing_if = "QuoteKeySettings::is_default")]
     pub quote_keys: QuoteKeySettings,

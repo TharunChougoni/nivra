@@ -2,7 +2,7 @@ use super::*;
 use chrono::{Datelike, Months};
 use harness::{Admit, Admitted};
 use nivra_core::autoresearch::{Verdict, qualification};
-use nivra_core::finance::{Amount, FeeArithmetic};
+use nivra_core::finance::{Amount, CostStack};
 use nivra_store::market_archive::{BarSnapshot, BarWindow};
 use nivra_store::research_jobs::BacktestWindows;
 use nivra_store::research_memory::{Campaign, NewCampaign, Outcome};
@@ -23,7 +23,7 @@ pub(in crate::runtime::autoresearch) struct BarManifest {
     pub runner_sha256: Option<String>,
     pub max_drawdown_bps: i64,
     pub capital: Amount,
-    pub costs: FeeArithmetic,
+    pub costs: CostStack,
     pub comparator: String,
     pub sandbox: nivra_sandbox::SandboxConfig,
 }

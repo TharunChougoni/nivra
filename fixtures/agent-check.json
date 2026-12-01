@@ -30,17 +30,49 @@
       }
     },
     "paper_costs": {
-      "per_order": "0.01",
-      "buy_bps": "5",
-      "sell_bps": "7",
+      "brokerage_per_order": "0.01",
+      "brokerage_bps": "0",
+      "exchange_bps": "0.307",
+      "sebi_bps": "0.01",
+      "stamp_duty_buy_bps": "0.3",
+      "gst_bps": "1800",
+      "dp_charge_per_sell": "15.93",
+      "stt": {
+        "equity": {
+          "delivery_buy_bps": "10",
+          "delivery_sell_bps": "10",
+          "intraday_buy_bps": "0",
+          "intraday_sell_bps": "2.5"
+        },
+        "etf": {
+          "delivery_buy_bps": "0",
+          "delivery_sell_bps": "0.1",
+          "intraday_buy_bps": "0",
+          "intraday_sell_bps": "2.5"
+        }
+      },
+      "stt_rounding": "nearest_rupee",
       "slippage_bps": "5",
       "rounding_increment": "0.01"
     },
     "paper_costs_by_segment": {
       "NSE_FO": {
-        "per_order": "23.60",
-        "buy_bps": "4.50434",
-        "sell_bps": "19.20434",
+        "brokerage_per_order": "20",
+        "brokerage_bps": "0",
+        "exchange_bps": "3.553",
+        "sebi_bps": "0.01",
+        "stamp_duty_buy_bps": "0.3",
+        "gst_bps": "1800",
+        "dp_charge_per_sell": "0",
+        "stt": {
+          "option": {
+            "delivery_buy_bps": "0",
+            "delivery_sell_bps": "15",
+            "intraday_buy_bps": "0",
+            "intraday_sell_bps": "15"
+          }
+        },
+        "stt_rounding": "exact",
         "slippage_bps": "5",
         "rounding_increment": "0.01"
       }

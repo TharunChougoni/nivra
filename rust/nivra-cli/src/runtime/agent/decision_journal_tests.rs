@@ -49,6 +49,7 @@ fn at(minutes: i64) -> i64 {
 
 fn instrument(key: &str) -> Instrument {
     Instrument {
+        etf: false,
         key: key.into(),
         symbol: key.rsplit('|').next().unwrap_or(key).into(),
         series: "EQ".into(),

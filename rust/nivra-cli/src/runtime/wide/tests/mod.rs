@@ -19,6 +19,7 @@ fn start() -> i64 {
 }
 fn instrument(n: usize) -> Instrument {
     Instrument {
+        etf: false,
         key: format!("NSE_EQ|INE{n:09}"),
         symbol: format!("S{n}"),
         series: "EQ".into(),

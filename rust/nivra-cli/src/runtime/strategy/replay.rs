@@ -12,7 +12,7 @@ use crate::runtime::strategy_library::review;
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike};
 use nivra_core::{
     execution::{ExitPolicy, Instrument, Portfolio, Quote, Scanner},
-    finance::{Amount, FeeArithmetic},
+    finance::{Amount, CostStack},
     historical::{Event, EventKind},
     market::MAX_FINANCIAL_AGE_MS,
     replay::digest,
@@ -31,7 +31,7 @@ pub(crate) struct Parameters {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capital: Option<Amount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub costs: Option<FeeArithmetic>,
+    pub costs: Option<CostStack>,
     /// The cash sleeve's sizing policy; absent uses the shipped cash policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sizing: Option<SizingPolicy>,
@@ -335,7 +335,7 @@ fn replay(
         None => serde_json::from_value(manifest_value["capital"].clone())
             .map_err(|_| "strategy_replay_capital_required")?,
     };
-    let costs: FeeArithmetic = match &parameters.costs {
+    let costs: CostStack = match &parameters.costs {
         Some(costs) => costs.clone(),
         None => serde_json::from_value(manifest_value["paper_costs"].clone())
             .map_err(|_| "strategy_replay_costs_required")?,

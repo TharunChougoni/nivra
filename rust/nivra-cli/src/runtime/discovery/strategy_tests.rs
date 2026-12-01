@@ -81,6 +81,7 @@ fn champion_replaces_fixed_screen_and_shadow_cannot_trigger() {
         },
     );
     let instruments = vec![Instrument {
+        etf: false,
         key: "A".into(),
         symbol: "A".into(),
         series: "EQ".into(),

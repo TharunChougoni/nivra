@@ -265,6 +265,7 @@ mod tests {
         let instruments = ["A", "B"]
             .into_iter()
             .map(|key| Instrument {
+                etf: false,
                 key: key.into(),
                 symbol: key.into(),
                 series: "EQ".into(),

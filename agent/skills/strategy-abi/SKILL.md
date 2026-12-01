@@ -18,7 +18,7 @@ Write self-contained Python 3 scripts (no network, no OS/file access; run in a p
 - `instruments`: allowlisted instruments present above (`symbol`, `tick`). Only trade keys in `instruments`
 - `book`: the cash sleeve the strategy trades from: `sleeve` (`"cash"`), `equity` and `cash` (decimal strings), `open_positions`, `max_positions`, `realised_today` (net realised P&L on this IST date) and `drawdown_bps` (how far equity is below the sleeve's allocated capital)
 - `sizing`: the cash sleeve's policy (`risk_per_trade_bps`, `max_position_bps`, `max_positions`, `min_order_rupees`). The runtime sizes every buy with it
-- `costs`: `paper_costs` schedule (`per_order`, `buy_bps`, `sell_bps`, `slippage_bps`, `rounding_increment`)
+- `costs`: the cash `paper_costs` stack (`brokerage_per_order`, `brokerage_bps`, `exchange_bps`, `sebi_bps`, `stamp_duty_buy_bps`, `gst_bps`, `dp_charge_per_sell`, `stt`, `stt_rounding`, `slippage_bps`, `rounding_increment`)
 
 ## Action Shape (at most 32 actions per call)
 

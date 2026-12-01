@@ -231,7 +231,7 @@ pub(crate) fn settle_expiring(
 mod tests {
     use super::*;
     use nivra_core::execution::{ExitIntent, Instrument, Portfolio, Quote, a};
-    use nivra_core::finance::{FeeArithmetic, FeeSchedule, Price};
+    use nivra_core::finance::{CostStack, FeeSchedule, Price};
     use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract, Segment};
     use nivra_core::time::ExchangeDate;
 
@@ -241,6 +241,7 @@ mod tests {
             symbol: "NIFTY 26000 CE 20 OCT 26".into(),
             series: "CE".into(),
             tick: Price::parse("0.05").unwrap(),
+            etf: false,
         }
     }
 
@@ -258,13 +259,16 @@ mod tests {
             freeze_quantity: Some(1800),
             weekly: true,
         };
-        let cash: FeeArithmetic = serde_json::from_str(include_str!(
+        let cash: CostStack = serde_json::from_str(include_str!(
             "../../../../../fixtures/test-legacy-paper-costs.json"
         ))
         .unwrap();
-        let fo: FeeArithmetic = serde_json::from_value(serde_json::json!({
-            "per_order":"0.01","buy_bps":"0","sell_bps":"0",
-            "slippage_bps":"10","rounding_increment":"0.05"
+        let fo: CostStack = serde_json::from_value(serde_json::json!({
+            "brokerage_per_order":"0.01","brokerage_bps":"0","exchange_bps":"0",
+            "sebi_bps":"0","stamp_duty_buy_bps":"0","gst_bps":"0","dp_charge_per_sell":"0",
+            "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"0",
+                "intraday_buy_bps":"0","intraday_sell_bps":"0"}},
+            "stt_rounding":"exact","slippage_bps":"10","rounding_increment":"0.05"
         }))
         .unwrap();
         let mut p = Portfolio::with_allocations(vec![nivra_core::sleeve::Allocation {
@@ -340,9 +344,12 @@ mod tests {
             price: Price::parse("0.05").unwrap(),
             units: 35,
         });
-        let costs: FeeArithmetic = serde_json::from_value(serde_json::json!({
-            "per_order":"23.60","buy_bps":"0","sell_bps":"0",
-            "slippage_bps":"5","rounding_increment":"0.05"
+        let costs: CostStack = serde_json::from_value(serde_json::json!({
+            "brokerage_per_order":"23.60","brokerage_bps":"0","exchange_bps":"0",
+            "sebi_bps":"0","stamp_duty_buy_bps":"0","gst_bps":"0","dp_charge_per_sell":"0",
+            "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"0",
+                "intraday_buy_bps":"0","intraday_sell_bps":"0"}},
+            "stt_rounding":"exact","slippage_bps":"5","rounding_increment":"0.05"
         }))
         .unwrap();
         p.fee_schedule =

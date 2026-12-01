@@ -1316,6 +1316,7 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
     // Nifty option contract so option buys remain allowed while cash buys fail.
     let held_inst = Instrument {
         key: "NSE_EQ|A".into(),
+        etf: false,
         symbol: "A".into(),
         tick: Price::parse("0.05").unwrap(),
         series: "EQ".into(),
@@ -1379,6 +1380,7 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
         .unwrap(),
     );
     context.instruments.push(Instrument {
+        etf: false,
         key: contract.key.clone(),
         symbol: contract.symbol.clone(),
         tick: contract.tick,

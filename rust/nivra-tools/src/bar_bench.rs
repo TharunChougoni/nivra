@@ -1,7 +1,7 @@
 //! Run every bar strategy in a directory through the production archive bar
 //! engine (`nivra_research::archive_bars::run_traced`) and write a leaderboard.
 use chrono::NaiveDate;
-use nivra_core::finance::{Amount, FeeArithmetic};
+use nivra_core::finance::{Amount, CostStack};
 use nivra_research::archive_bars::{ABI, Request, Trace, run_traced};
 use nivra_sandbox::SandboxConfig;
 use nivra_store::{
@@ -138,7 +138,7 @@ fn discover(options: &Options) -> Result<Vec<(String, String, Value)>> {
     Ok(found)
 }
 
-fn request(options: &Options, costs: &FeeArithmetic, params: Value) -> Result<Request> {
+fn request(options: &Options, costs: &CostStack, params: Value) -> Result<Request> {
     let day = |date: NaiveDate| ist_midnight(date);
     let next = |date: NaiveDate| date.succ_opt().ok_or("bar_bench_date_invalid");
     let request = Request {
@@ -177,7 +177,7 @@ fn request(options: &Options, costs: &FeeArithmetic, params: Value) -> Result<Re
 fn run_one(
     options: &Options,
     password: &str,
-    costs: &FeeArithmetic,
+    costs: &CostStack,
     item: &(String, String, Value),
 ) -> Entry {
     let started = Instant::now();
@@ -218,7 +218,7 @@ pub fn run(options: &Options) -> Result<Vec<Entry>> {
     }
     let password = fs::read_to_string(&options.password_file)?;
     let password = password.trim_end_matches(['\r', '\n']).to_owned();
-    let costs: FeeArithmetic = serde_json::from_slice(&fs::read(&options.costs)?)?;
+    let costs: CostStack = serde_json::from_slice(&fs::read(&options.costs)?)?;
     costs
         .validate()
         .map_err(|e| format!("bar_bench_costs_invalid {e:?}"))?;
@@ -270,7 +270,7 @@ fn unit_name(unit: BarUnit) -> &'static str {
     }
 }
 
-fn markdown(options: &Options, costs: &FeeArithmetic, entries: &[Entry]) -> String {
+fn markdown(options: &Options, costs: &CostStack, entries: &[Entry]) -> String {
     let mut out = String::new();
     let last_training = options.test_from.pred_opt().unwrap_or(options.test_from);
     let _ = writeln!(

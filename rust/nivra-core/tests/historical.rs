@@ -11,6 +11,7 @@ fn at() -> i64 {
 }
 fn instrument(key: &str) -> Instrument {
     Instrument {
+        etf: false,
         key: key.into(),
         symbol: key.into(),
         series: "EQ".into(),
@@ -18,7 +19,7 @@ fn instrument(key: &str) -> Instrument {
     }
 }
 fn manifest() -> Manifest {
-    serde_json::from_value(serde_json::json!({"session":"2026-10-16","warmup_start":"2026-10-15","paper_costs":{"per_order":"0.01","buy_bps":"5","sell_bps":"7","slippage_bps":"5","rounding_increment":"0.01"},"policy":execution::POLICY,"split":"development","receipt_clock":"virtual_historical","seed":7,"bindings":{"engine":"a".repeat(64),"strategy":"b".repeat(64),"data":"c".repeat(64),"calendar":"d".repeat(64),"fees":"e".repeat(64),"slippage":"f".repeat(64)},"universe":[instrument("fixture-a"),instrument("fixture-b")]})).unwrap()
+    serde_json::from_value(serde_json::json!({"session":"2026-10-16","warmup_start":"2026-10-15","paper_costs":{"brokerage_per_order": "0.01", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}, "etf": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_buy_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "5", "rounding_increment": "0.01"},"policy":execution::POLICY,"split":"development","receipt_clock":"virtual_historical","seed":7,"bindings":{"engine":"a".repeat(64),"strategy":"b".repeat(64),"data":"c".repeat(64),"calendar":"d".repeat(64),"fees":"e".repeat(64),"slippage":"f".repeat(64)},"universe":[instrument("fixture-a"),instrument("fixture-b")]})).unwrap()
 }
 fn event(now: i64, price: i64, kind: EventKind) -> Event {
     Event {

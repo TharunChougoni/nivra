@@ -3,7 +3,7 @@
 //! upward rounding step apply once, to the whole executed turnover.
 
 use nivra_core::execution::{BidLevel, ExitIntent, ExitReason, Instrument, Portfolio, Quote};
-use nivra_core::finance::{Amount, FeeArithmetic, Money, Price, Side};
+use nivra_core::finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side};
 use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract};
 use nivra_core::sleeve::{Allocation, Sleeve};
 use nivra_core::time::ExchangeDate;
@@ -18,11 +18,21 @@ fn price(text: &str) -> Price {
     Price::parse(text).unwrap()
 }
 
-fn costs(per_order: &str, sell_bps: &str) -> FeeArithmetic {
+fn costs(per_order: &str, sell_bps: &str) -> CostStack {
+    let rates = serde_json::json!({
+        "delivery_buy_bps": "0", "delivery_sell_bps": sell_bps,
+        "intraday_buy_bps": "0", "intraday_sell_bps": sell_bps,
+    });
     serde_json::from_value(serde_json::json!({
-        "per_order": per_order,
-        "buy_bps": "0",
-        "sell_bps": sell_bps,
+        "brokerage_per_order": per_order,
+        "brokerage_bps": "0",
+        "exchange_bps": "0",
+        "sebi_bps": "0",
+        "stamp_duty_buy_bps": "0",
+        "gst_bps": "0",
+        "dp_charge_per_sell": "0",
+        "stt": {"equity": rates.clone(), "etf": rates.clone(), "option": rates},
+        "stt_rounding": "exact",
         "slippage_bps": "0",
         "rounding_increment": "0.01",
     }))
@@ -53,6 +63,7 @@ fn stock() -> Instrument {
         symbol: "FIXTURE".into(),
         series: "EQ".into(),
         tick: price("0.05"),
+        etf: false,
     }
 }
 
@@ -118,7 +129,11 @@ fn a_sell_sweep_pays_one_order_fee_on_its_whole_turnover() {
         .costs
         .as_ref()
         .unwrap()
-        .charge(Side::Sell, Money::try_from(a("497")).unwrap())
+        .charge(CostOrder::delivery(
+            Side::Sell,
+            CostClass::Equity,
+            Money::try_from(a("497")).unwrap(),
+        ))
         .unwrap()
         .amount();
     assert_eq!(order, a("9.97"), "one fee on the swept turnover");
@@ -176,6 +191,7 @@ fn option_book() -> OptionBook {
         symbol: contract.symbol.clone(),
         series: "FO".into(),
         tick: contract.tick,
+        etf: false,
     };
     let ask = Quote {
         bid: price("0.05"),
@@ -343,10 +359,11 @@ fn a_journal_written_before_sweeps_still_reconciles() {
             .checked_mul(Amount::from_unsigned(units))
             .unwrap();
         let fee = policy
-            .charge(
+            .charge(CostOrder::delivery(
                 if buy { Side::Buy } else { Side::Sell },
+                CostClass::Equity,
                 Money::try_from(turnover).unwrap(),
-            )
+            ))
             .unwrap()
             .amount();
         fill["fee"] = serde_json::to_value(fee).unwrap();

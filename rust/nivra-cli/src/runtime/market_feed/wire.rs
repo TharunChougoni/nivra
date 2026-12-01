@@ -373,6 +373,7 @@ pub(in crate::runtime) mod tests {
         let point = option_point(1_001);
         assert_eq!(point.open_interest, Some(4_250_000));
         let instrument = nivra_core::execution::Instrument {
+            etf: false,
             key: key.into(),
             symbol: "NIFTY 26000 CE".into(),
             series: "CE".into(),

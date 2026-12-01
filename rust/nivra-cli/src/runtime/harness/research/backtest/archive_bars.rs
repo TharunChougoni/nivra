@@ -153,7 +153,7 @@ pub(crate) fn bar_request(
     window: BarWindow,
     splits: jobs::BacktestWindows,
     capital: Amount,
-    costs: nivra_core::finance::FeeArithmetic,
+    costs: nivra_core::finance::CostStack,
     params: Value,
     candidate: &CandidateComputeSettings,
 ) -> Option<Request> {

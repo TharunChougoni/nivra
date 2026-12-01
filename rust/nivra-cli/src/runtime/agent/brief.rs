@@ -10,7 +10,7 @@ use super::triggers::{FoBar, Held, Phase, Ranked, Trigger};
 use crate::runtime::Result;
 use crate::runtime::options::chain::Chain;
 use nivra_core::execution::Portfolio;
-use nivra_core::finance::{FeeArithmetic, Price};
+use nivra_core::finance::{CostStack, Price};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -144,10 +144,10 @@ pub(crate) struct BookFacts {
     pub execution: &'static str,
     /// The book's paper cost policy for cash equities: per-order fee, buy and
     /// sell bps, slippage bps per side and the fee rounding increment.
-    pub paper_costs: Option<FeeArithmetic>,
+    pub paper_costs: Option<CostStack>,
     /// Non-cash segments whose costs differ, keyed by segment.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub paper_costs_by_segment: BTreeMap<&'static str, FeeArithmetic>,
+    pub paper_costs_by_segment: BTreeMap<&'static str, CostStack>,
     /// Each sleeve's capital, cash, equity and P&L. A cash buy spends the
     /// cash sleeve; a Nifty option buy spends the options sleeve.
     pub sleeves: Vec<nivra_core::sleeve::SleeveView>,

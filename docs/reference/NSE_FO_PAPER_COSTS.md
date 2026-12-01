@@ -62,30 +62,26 @@ December 2026.
 
 ## Model values
 
-`FeeArithmetic` in `rust/nivra-core/src/finance.rs` charges each fill
-`per_order + turnover × bps / 10000`. It then rounds the total up to
-`rounding_increment`.
-
-`per_order` is brokerage with GST:
+`CostStack` in `rust/nivra-core/src/finance.rs` charges one order from the
+statutory parts:
 
 ```text
-20 × 1.18 = 23.60
+brokerage   = per_order + turnover × brokerage_bps
+exchange    = turnover × exchange_bps
+SEBI        = turnover × sebi_bps
+stamp       = turnover × stamp_duty_buy_bps          (buy only)
+GST         = gst_bps × (brokerage + exchange + SEBI)
+STT         = turnover × stt[class, side, settlement]
+DP          = dp_charge_per_sell                     (a delivered sale)
+charge      = round_up(brokerage + exchange + SEBI + stamp + GST + STT + DP)
 ```
 
-Each side pays the exchange charge and SEBI fee with GST on both:
-
-```text
-exchange  3,553 / 1 crore = 3.553 bps
-SEBI         10 / 1 crore = 0.01 bps
-with GST  (3.553 + 0.01) × 1.18 = 4.20434 bps
-```
-
-The buy side adds stamp duty. The sell side adds STT:
-
-```text
-buy_bps  = 4.20434 + 0.3  = 4.50434
-sell_bps = 4.20434 + 15   = 19.20434
-```
+The `NSE_FO` entry names ₹20 of brokerage per order, ₹3.553 per crore of
+exchange charge and IPFT, ₹10 per crore of SEBI fee, 0.003% stamp duty on the
+buy, 0.15% STT on the sell premium and 18% GST on brokerage, exchange and
+SEBI. The class is `option`, so the buy pays no STT. These inputs reproduce
+the recorded component table below; the book derives the charge, so the
+per-side bps no longer have to be pre-summed by hand.
 
 ### Slippage
 
@@ -106,16 +102,27 @@ stress setting, not the default.
 
 Use 0.01. The fee is an amount in rupees and paise, not an option price. The
 0.05 option tick does not apply to it. Rounding up to the paisa adds less than
-₹0.01 per fill. STT rule 4 rounds STT to the nearest rupee on the contract
-note, which covers a whole day of trades. The model does not copy that
-rounding.
+₹0.01 per fill. The `NSE_FO` entry keeps `stt_rounding: "exact"`: STT rule 4
+rounds STT to the nearest rupee on the contract note, which covers a whole day
+of trades, and the model does not copy that rounding for premium segments.
+The cash-equity stack does use the rule; see
+[fee research](KOTAK_FEE_REVIEW.md).
 
 ## Configuration fragment
 
 ```json
-{"paper_costs_by_segment":{"NSE_FO":{"per_order":"23.60","buy_bps":"4.50434",
-"sell_bps":"19.20434","slippage_bps":"5","rounding_increment":"0.01"}}}
+{"paper_costs_by_segment":{"NSE_FO":{
+  "brokerage_per_order":"20","brokerage_bps":"0",
+  "exchange_bps":"3.553","sebi_bps":"0.01","stamp_duty_buy_bps":"0.3",
+  "gst_bps":"1800","dp_charge_per_sell":"0",
+  "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"15",
+                   "intraday_buy_bps":"0","intraday_sell_bps":"15"}},
+  "stt_rounding":"exact",
+  "slippage_bps":"5","rounding_increment":"0.01"}}}
 ```
+
+The cash stack keeps its own rates; see
+[paper costs](../../packaging/rust/CONFIGURATION.md#paper-costs).
 
 ## Worked example
 
