@@ -15,9 +15,19 @@ See [direction](DIRECTION.md).
 
 ## Execution gate
 
-Deterministic code validates every intent and commits simulated fills. The
-model-led book has no position-count, exposure, entry-count, daily-loss or
-drawdown caps. Available cash, including fees, is always binding.
+Deterministic code validates every intent and commits simulated fills. When
+`planner.json` declares a `risk` policy (such as the copyable paper defaults
+in [risk.fragment.json](../packaging/rust/risk.fragment.json)), the gate
+enforces per-order notional, single-position and correlation-group exposure
+caps, rolling buy and stop-widening rate limits, and session daily-loss,
+marked-drawdown and per-sleeve loss limits (see
+[paper risk policy](ARCHITECTURE.md#paper-risk-policy) and
+[configuration](../packaging/rust/CONFIGURATION.md#paper-risk-policy)). When a
+loss limit breaches, the book latches into `Reducing only`: new buys and
+risk-raising revisions wait while protective exits, expiry closes, planned sells
+and tighter stops keep running. Omitting `risk` from `planner.json` or from a
+historical replay manifest preserves the legacy uncapped gate. Available cash,
+including fees, is always binding.
 
 An action executes only when all of these hold:
 

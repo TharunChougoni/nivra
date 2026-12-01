@@ -81,11 +81,14 @@ concentration exposure, committed buy and revision rates, and trailing stops.
 
 The portfolio holds one `RiskState` per book and writes it with its fills and
 position changes, and both the execution gate and the shared replay entry point
-ask it first. The policy is runtime-only and explicit: `Portfolio::attach_risk`
-attaches it, a historical replay declares it in its manifest, and a run that
-names none keeps the legacy gate with no risk limit. The planner configuration,
-the shipped defaults and the operator copy for the mode are still to come, so
-[strategy](STRATEGY.md) still describes the gate as the operator sees it today.
+ask it first. The policy is runtime-only and explicit: `PlannerConfig.risk`
+attaches it via `Portfolio::attach_risk` across fresh start, restore, carry-over
+and `config-apply`, a historical replay declares it in its manifest, and a run
+that names none keeps the legacy gate with no risk limit. Live risk mode,
+coverage, daily loss, drawdown and active latches flow from `Portfolio` to
+`/api/v1/summary` and the dashboard (`Paper risk`); reviewed latch reset is
+kept separate from `planner-recover` and `resume` (`config-apply` preserves any
+active latch). See [strategy](STRATEGY.md).
 
 ## Where strategies will run
 

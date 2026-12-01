@@ -91,9 +91,35 @@
   (`ssh-keygen -Y sign`) so private keys never touch CI or build hosts, and
   publication verifies `release.json.sig` against owner-provisioned
   `RELEASE_ALLOWED_SIGNERS` without executing fetched asset-ref binaries (#85).
+- Wired `PlannerConfig.risk` into `planner::policy_bytes`, `wide` restore, carry
+  rollover and `config-apply` (`RiskState::new` for never-traded books,
+  `RiskState::adopted` for running books without counting prior P&L), with
+  copyable paper defaults in `packaging/rust/risk.fragment.json` sized for cash
+  ₹10,000 / options ₹15,000 and real option lots while keeping the 2 s
+  executable-quote limit and unchanged legacy semantics for omitted replay
+  policies (#67).
+- Projected `Portfolio::risk_report`, `Portfolio::risk_mode()` and `Coverage`
+  into `/api/v1/summary`, `/api/v1/portfolio`, `/api/v1/health`, `risk_reducing`
+  derived alerts, and plain-language `Paper risk` panels and `Reducing only`
+  banners in the v2 dashboard (`nivra-tools` web bundle updated). Reviewed latch
+  resets stay separate from `planner-recover` and `resume` (#67).
 
 ### Upgrade
 
+- To enable the paper risk policy on an installed host (#67):
+  1. Back up `PLANNER_JSON` (`cp PLANNER_JSON PLANNER_JSON.pre-risk`) and copy
+     the `"risk"` block from `packaging/rust/risk.fragment.json` into
+     `PLANNER_JSON` (see
+     [paper risk configuration](packaging/rust/CONFIGURATION.md#paper-risk-policy)).
+  2. Validate the file with
+     `nivra planner config-check --planner PLANNER_JSON --session YYYY-MM-DD`.
+  3. Stop the controller (`nivra stop`), apply to the stopped book with
+     `nivra config-apply --config PAPER_CONFIG --confirm-paper-review`, and
+     resume (`nivra resume --config PAPER_CONFIG --confirm-paper-review`).
+  4. Verify `/api/v1/summary` reports `"risk":{"enabled":true,...}` and the
+     Overview dashboard shows `Paper risk`. If your webhook receiver filters
+     alert names, allow `risk_reducing`. Historical replays without `"risk"` in
+     their manifest continue using legacy uncapped semantics.
 - The updated binary uses the corrected embedded calendar on its next research
   tick. If the loop still waits, check the date details in the dashboard's
   research section or `SESSIONS_ROOT/research/loop.ndjson`.
