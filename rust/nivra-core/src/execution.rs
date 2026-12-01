@@ -1,8 +1,6 @@
 //! Shared dated simulation engine for paper and chronological replay.
 //! No data acquisition, storage, credentials, models or orders.
-use crate::finance::{
-    Amount, CostClass, CostOrder, CostStack, FeeSchedule, Money, Price, Side,
-};
+use crate::finance::{Amount, CostClass, CostOrder, CostStack, FeeSchedule, Money, Price, Side};
 use crate::market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract, Segment};
 use crate::sleeve::{Allocation, HoldingRisk, Sleeve, SleevePolicies};
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike, Utc};
@@ -1008,7 +1006,8 @@ impl Portfolio {
             {
                 return Err("settlement_reconciliation".into());
             }
-            let (fee, capped) = settle::settlement_fee(&s.costs, s.instrument.cost_class(), s.turnover)?;
+            let (fee, capped) =
+                settle::settlement_fee(&s.costs, s.instrument.cost_class(), s.turnover)?;
             if s.fee != fee
                 || s.fee_capped_at_proceeds != capped
                 || s.cash != s.turnover.checked_sub(s.fee)?

@@ -4,15 +4,14 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 489 is the counted total: 476 after the feed health and instrument master
-//! work (#76), plus thirteen for the statutory cash cost stack, the delivered
-//! sale settlement, the option freeze quantity and off-tick entry prices (#69).
+//! 493 is the counted total: 489 after the statutory cash cost stack (#69),
+//! plus four for the held-out acceptance gate and its one-shot window (#70).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 490;
+pub const LIMIT: usize = 494;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

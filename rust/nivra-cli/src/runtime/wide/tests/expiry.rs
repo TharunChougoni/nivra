@@ -38,13 +38,13 @@ fn expiring_book(session: &str) -> Portfolio {
     ))
     .unwrap();
     let fo: nivra_core::finance::CostStack = serde_json::from_value(serde_json::json!({
-            "brokerage_per_order":"0.01","brokerage_bps":"0",
-            "exchange_bps":"0","sebi_bps":"0","stamp_duty_buy_bps":"0",
-            "gst_bps":"0","dp_charge_per_sell":"0",
-            "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"0","intraday_sell_bps":"0"}},
-            "stt_rounding":"exact","slippage_bps":"5","rounding_increment":"0.05"
-        }))
-        .unwrap();
+        "brokerage_per_order":"0.01","brokerage_bps":"0",
+        "exchange_bps":"0","sebi_bps":"0","stamp_duty_buy_bps":"0",
+        "gst_bps":"0","dp_charge_per_sell":"0",
+        "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"0","intraday_sell_bps":"0"}},
+        "stt_rounding":"exact","slippage_bps":"5","rounding_increment":"0.05"
+    }))
+    .unwrap();
     let at = 1_792_122_300_000_i64;
     let mut p = Portfolio::with_allocations(vec![nivra_core::sleeve::Allocation {
         at_ms: 0,
