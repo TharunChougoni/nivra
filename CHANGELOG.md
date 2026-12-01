@@ -19,6 +19,7 @@
 - Strategy replays run faster with identical fills and reports. Feature
   extraction converts decimals to `f64` without formatting text, and the
   per-second universe ranking no longer hashes a scan identity it discards.
+  A second thread reads, checks and hashes tape events ahead of the replay.
 - `candidate_compute.strategy.max_wall_ms` accepts up to 1,800,000 (30
   minutes).
 - Archive-window replays stream typed quote rows instead of decoding broker

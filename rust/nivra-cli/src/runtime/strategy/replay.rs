@@ -21,7 +21,6 @@ use nivra_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Replay options. `capital` and `costs` default to the tape manifest's.
@@ -204,13 +203,15 @@ pub(crate) struct Stopped {
     pub last_at_ms: Option<i64>,
 }
 
+mod prefetch;
 mod translation;
+use prefetch::Prefetch;
 pub(crate) use translation::TranslationParity;
 
 /// Journal bytes are verified and decoded at the input boundary. The archive
 /// supplies the same event type directly.
 pub(crate) struct EventSource<'a> {
-    events: Box<dyn Iterator<Item = Result<Event>> + 'a>,
+    events: Box<dyn Iterator<Item = Result<Event>> + Send + 'a>,
     journal_sha256: Option<String>,
 }
 
@@ -226,7 +227,7 @@ impl<'a> EventSource<'a> {
         }
     }
 
-    pub(crate) fn archive(events: impl Iterator<Item = Result<Event>> + 'a) -> Self {
+    pub(crate) fn archive(events: impl Iterator<Item = Result<Event>> + Send + 'a) -> Self {
         Self {
             events: Box::new(events),
             journal_sha256: None,
@@ -264,7 +265,7 @@ pub(crate) fn run_with_parity(
     manifest: &[u8],
     events: EventSource<'_>,
     stop: &dyn Fn() -> Option<&'static str>,
-    mut parity: Option<&mut TranslationParity>,
+    parity: Option<&mut TranslationParity>,
 ) -> Result<std::result::Result<Value, Stopped>> {
     parameters.validate()?;
     let screen = Screen::parse(&parameters.params)?;
@@ -284,28 +285,54 @@ pub(crate) fn run_with_parity(
         .into_iter()
         .map(|i| (i.key.clone(), i))
         .collect();
-    let mut check = nivra_cli::strategy_actions::EventCheck::new(
+    if identity.events_sha256.is_some() && identity.events_sha256 != events.journal_sha256 {
+        return Err("strategy_archive_binding_mismatch".into());
+    }
+    let check = nivra_cli::strategy_actions::EventCheck::new(
         identity.first_day,
         identity.last_day,
         &universe,
     );
-    if identity.events_sha256.is_some() && identity.events_sha256 != events.journal_sha256 {
-        return Err("strategy_archive_binding_mismatch".into());
-    }
-    let mut events_digest = Sha256::new();
-    events_digest.update(b"nivra-replay-events-v1\0");
-    let mut encoding = Vec::new();
-    let mut tape = events
-        .events
-        .map(|event| {
-            let event = event?;
-            check.event(&event)?;
-            encoding.clear();
-            event.encode(&mut encoding);
-            events_digest.update(&encoding);
-            Ok(event)
-        })
-        .peekable();
+    std::thread::scope(|scope| {
+        let inputs = Inputs {
+            worker_config,
+            source,
+            parameters,
+            manifest,
+            stop,
+            screen,
+            universe: &universe,
+        };
+        replay(inputs, Prefetch::spawn(scope, events.events, check), parity)
+    })
+}
+
+/// The validated inputs of one replay.
+struct Inputs<'a> {
+    worker_config: &'a WorkerConfig,
+    source: &'a [u8],
+    parameters: &'a Parameters,
+    manifest: &'a [u8],
+    stop: &'a dyn Fn() -> Option<&'static str>,
+    screen: Option<Screen>,
+    universe: &'a BTreeMap<String, Instrument>,
+}
+
+fn replay(
+    inputs: Inputs<'_>,
+    mut prefetch: Prefetch<'_>,
+    mut parity: Option<&mut TranslationParity>,
+) -> Result<std::result::Result<Value, Stopped>> {
+    let Inputs {
+        worker_config,
+        source,
+        parameters,
+        manifest,
+        stop,
+        screen,
+        universe,
+    } = inputs;
+    let mut tape = prefetch.by_ref().peekable();
     let first_at_ms = match tape.peek() {
         Some(Ok(event)) => event.at,
         Some(Err(_)) => return Err(tape.next().expect("peeked").expect_err("peeked error")),
@@ -532,7 +559,7 @@ pub(crate) fn run_with_parity(
                 &prospects,
                 &fresh,
                 &portfolio,
-                &universe,
+                universe,
                 &costs,
             )?;
             coverage.observe(&prospects, &fresh);
@@ -638,11 +665,8 @@ pub(crate) fn run_with_parity(
             Amount::from_unsigned(wins).checked_div(Amount::from_unsigned(realised.len() as u64)),
         )?)
     };
-    let events_sha256: String = events_digest
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    drop(tape);
+    let events_sha256 = prefetch.digest();
     let as_of = last_at_ms;
     let unmarked: Vec<&String> = portfolio
         .positions
