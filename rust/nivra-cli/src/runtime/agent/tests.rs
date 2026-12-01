@@ -1467,6 +1467,109 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
     );
 }
 
+/// A book and policy whose two configured fallbacks are the ones these tests
+/// switch between.
+fn fallback_policy(dir: &std::path::Path) -> (Config, planner::PlannerConfig) {
+    let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir);
+    cfg.strategy_execution = Some(planner::StrategyExecution {
+        enabled: true,
+        fallback: vec!["vwap_trend".into(), "vwap_reversion".into()],
+        ..Default::default()
+    });
+    std::fs::write(
+        c.planner_config.as_ref().unwrap(),
+        serde_json::to_vec(&cfg).unwrap(),
+    )
+    .unwrap();
+    (c, cfg)
+}
+
+/// The run id the executor is on right now: an accepted strategy or a
+/// `fallback:<name>` reference.
+fn running_strategy(c: &Config, cfg: &planner::PlannerConfig) -> Option<String> {
+    let library = crate::runtime::strategy_library::Library::at(
+        crate::runtime::strategy_library::root(c).unwrap(),
+    );
+    crate::runtime::strategy_library::choice::choose(&library, &cfg.strategy_policy().unwrap())
+        .unwrap()
+        .running
+        .map(|running| running.run_id())
+}
+
+#[test]
+fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = fallback_policy(dir.path());
+    let settings = settings(100, 10.0);
+    let clock = || 1_760_600_000_000_i64;
+    let mut context = context("100000");
+    let brief = fixture_brief(&context, 1_760_600_000_000);
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_trend")
+    );
+
+    // The turn chose another fallback and then errored: the running strategy stays.
+    let (client, peer) = connect(move |peer| {
+        let (id, _) = peer.turn();
+        let select = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id":"fallback:vwap_reversion","reason":"vwap_trend lost 120 bps today"}),
+        );
+        peer.finish(&id, "error", "", 1, 0.0);
+        select
+    });
+    let mut agent = fixture_agent(client);
+    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
+    let failed = runner
+        .turn(
+            Lane::Equity,
+            json!({"kind":"strategy_health","reason":"losing"}),
+            json!(brief.render().unwrap()),
+            &mut context,
+        )
+        .unwrap();
+    let select = peer.join().unwrap();
+    assert_eq!(select["ok"], true, "{select}");
+    assert_eq!(select["output"]["status"], "recorded");
+    assert_eq!(failed.outcome.status, TurnStatus::Error);
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_trend"),
+        "a failed turn must not switch the running strategy"
+    );
+
+    // A turn that completes ok applies the same choice.
+    let (client, peer) = connect(move |peer| {
+        let (id, _) = peer.turn();
+        let select = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id":"fallback:vwap_reversion","reason":"vwap_trend lost 120 bps today"}),
+        );
+        peer.finish(&id, "ok", "rotated", 1, 0.0);
+        select
+    });
+    let mut agent = fixture_agent(client);
+    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
+    let finished = runner
+        .turn(
+            Lane::Equity,
+            json!({"kind":"strategy_health","reason":"losing"}),
+            json!(brief.render().unwrap()),
+            &mut context,
+        )
+        .unwrap();
+    let select = peer.join().unwrap();
+    assert_eq!(select["ok"], true, "{select}");
+    assert_eq!(finished.outcome.status, TurnStatus::Ok);
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_reversion")
+    );
+}
+
 #[test]
 fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     let dir = tempfile::tempdir().unwrap();
