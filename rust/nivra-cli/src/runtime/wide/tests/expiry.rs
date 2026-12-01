@@ -111,6 +111,8 @@ fn index_at(c: &Config, receipt: i64) -> IndexContext {
         prior_close: None,
         depth: None,
         open_interest: None,
+        buy_quantity: None,
+        sell_quantity: None,
     };
     let points = [(c.nifty_options.underlying_key.clone(), point)].into();
     let store = nivra_core::feature_store::FeatureStore::new(Default::default()).unwrap();

@@ -49,6 +49,8 @@ fn restart_metadata_uses_original_receipt_and_configured_age() {
                 prior_close: None,
                 depth: None,
                 open_interest: None,
+                buy_quantity: None,
+                sell_quantity: None,
             },
         )]);
         super::super::super::market_feed::observe_cache(

@@ -18,6 +18,35 @@ pub(in crate::runtime) struct DepthUpdates {
 
 pub(super) const HELD_QUEUE_LIMIT: usize = 256;
 
+/// Who needs a pushed touch. Held depth protects a position; shortlist depth
+/// is a strategy observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime) enum DepthClass {
+    Held,
+    Shortlist,
+}
+
+/// Pushed receipts waiting for the book writer to stage them. The spool, not
+/// this queue, is the durable boundary; a burst beyond the limit keeps the
+/// newest frames and counts the ones that gave way, like the held queue.
+pub(super) const PUSH_ARCHIVE_LIMIT: usize = 512;
+
+#[derive(Default)]
+pub(in crate::runtime) struct PushArchive {
+    pub pending: VecDeque<String>,
+    pub dropped: u64,
+}
+
+impl PushArchive {
+    pub fn push(&mut self, envelope: String) {
+        if self.pending.len() == PUSH_ARCHIVE_LIMIT {
+            self.pending.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.pending.push_back(envelope);
+    }
+}
+
 /// The most keys one report names. The rest stay counted and grouped by
 /// family: the universe is thousands of names, not a table.
 pub(super) const KEY_SAMPLE: usize = 8;
@@ -213,6 +242,8 @@ pub(super) struct Cache {
     pub held: BTreeSet<String>,
     pub strategy_keys: BTreeSet<String>,
     pub depth_updates: DepthUpdates,
+    /// Pushed Full receipts the feed accepted, in arrival order.
+    pub archive: PushArchive,
     /// Cash screening keys; index-only points must not mask a cash data gap.
     pub screening_keys: BTreeSet<String>,
     /// Configured index keys on socket A, named as a family of their own.
@@ -222,6 +253,12 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    /// Take the pushed receipts waiting for the book writer.
+    pub fn take_archive(&mut self) -> (Vec<String>, u64) {
+        let archive = std::mem::take(&mut self.archive);
+        (archive.pending.into_iter().collect(), archive.dropped)
+    }
+
     pub fn socket(&mut self, mode: SocketMode) -> &mut Socket {
         match mode {
             SocketMode::Ltpc => &mut self.ltpc,
@@ -229,17 +266,20 @@ impl Cache {
         }
     }
 
-    pub fn queue_depth(&mut self, key: &str, point: &Point) -> bool {
+    /// Queue depth for the book and say which side needed it. A key nobody
+    /// acts on returns `None` and is never archived.
+    pub fn queue_depth(&mut self, key: &str, point: &Point) -> Option<DepthClass> {
         if self.held.contains(key) {
             self.queue_held(key.to_owned(), point.clone());
+            Some(DepthClass::Held)
         } else if self.strategy_keys.contains(key) {
             self.depth_updates
                 .prospects
                 .insert(key.to_owned(), point.clone());
+            Some(DepthClass::Shortlist)
         } else {
-            return false;
+            None
         }
-        true
     }
 
     pub fn queue_held(&mut self, key: String, point: Point) {

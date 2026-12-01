@@ -412,6 +412,8 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
             prior_close: None,
             depth: None,
             open_interest: None,
+            buy_quantity: None,
+            sell_quantity: None,
         },
     );
     assert!(index_only.fallback(1001, &settings));
@@ -426,6 +428,8 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
             prior_close: None,
             depth: None,
             open_interest: None,
+            buy_quantity: None,
+            sell_quantity: None,
         },
     );
     assert!(!index_only.fallback(1001, &settings));
@@ -1329,6 +1333,8 @@ fn a_full_held_queue_keeps_the_newest_frames_and_exposes_the_gap() {
         prior_close: None,
         depth: None,
         open_interest: None,
+        buy_quantity: None,
+        sell_quantity: None,
     };
     for receipt in 1..=cache::HELD_QUEUE_LIMIT as i64 + 1 {
         queue.queue_held(key.clone(), point(receipt));
@@ -1474,4 +1480,56 @@ fn a_reconnected_socket_forgets_keys_it_no_longer_holds() {
     assert_eq!(health["sockets"]["full"]["key_health"]["subscribed"], 0);
     assert_eq!(health["sockets"]["full"]["key_health"]["silent"], 0);
     assert_eq!(health["sockets"]["full"]["key_health"]["stale"], 0);
+}
+
+#[test]
+fn a_held_full_frame_queues_one_archive_envelope() {
+    use crate::runtime::market_archive::normalize::capture_feed;
+    use nivra_store::market_archive::FeedPurpose;
+
+    let key = "NSE_FO|26000CE".to_string();
+    let cache = Arc::new(Mutex::new(Cache::default()));
+    let settings = Settings::default();
+    let (mut link, _) = full_link(&settings, &cache);
+    link.current = BTreeSet::from([key.clone()]);
+    cache.lock().unwrap().held.insert(key.clone());
+    let mut mock = Mock {
+        revision: "fixture".into(),
+        polls: VecDeque::new(),
+        subscriptions: Vec::new(),
+        changes: Vec::new(),
+        active: false,
+    };
+    link.ingest(&mut mock, &option_frame(&key, 1_000, 119.95, 120.05), 1_001);
+    // A key nobody acts on is neither queued for the book nor archived.
+    let other = "NSE_FO|26001CE";
+    link.current.insert(other.to_string());
+    link.ingest(&mut mock, &option_frame(other, 1_000, 99.95, 100.05), 1_001);
+
+    let (envelopes, dropped) = link.cache.lock().unwrap().take_archive();
+    assert_eq!(dropped, 0);
+    assert_eq!(envelopes.len(), 1);
+    let batch = capture_feed(&envelopes[0]).unwrap();
+    assert_eq!(batch.purpose, FeedPurpose::Held);
+    assert_eq!(batch.receipt.received_ms, 1_001);
+    assert_eq!(batch.observations.len(), 1);
+    assert_eq!(batch.observations[0].instrument_key, key);
+    assert_eq!(batch.observations[0].open_interest, Some(4_250_000));
+}
+
+#[test]
+fn the_archive_queue_keeps_the_newest_frames_and_counts_the_rest() {
+    use super::cache::{PUSH_ARCHIVE_LIMIT, PushArchive};
+
+    let mut archive = PushArchive::default();
+    for index in 0..=PUSH_ARCHIVE_LIMIT {
+        archive.push(index.to_string());
+    }
+    assert_eq!(archive.dropped, 1);
+    assert_eq!(archive.pending.len(), PUSH_ARCHIVE_LIMIT);
+    assert_eq!(archive.pending.front().unwrap(), "1");
+    assert_eq!(
+        archive.pending.back().unwrap(),
+        &PUSH_ARCHIVE_LIMIT.to_string()
+    );
 }

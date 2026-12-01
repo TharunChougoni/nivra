@@ -1,5 +1,7 @@
 //! One socket's loop: connect, subscribe its mode, read frames, reconnect
 //! with backoff. A failure touches only this socket's state.
+use super::archive;
+use super::cache::DepthClass;
 use super::families::Families;
 use super::*;
 
@@ -235,6 +237,11 @@ impl Link {
                     }
                     let mut accepted = 0;
                     let mut depth_changed = false;
+                    // The archive keeps only the receipts someone acts on: the
+                    // chain is already option evidence, and families are
+                    // context that never reaches the book.
+                    let mut pushed_held = Vec::new();
+                    let mut pushed_shortlist = Vec::new();
                     for (key, mut point) in points {
                         if self.mode == SocketMode::Ltpc {
                             point.depth = None;
@@ -251,16 +258,52 @@ impl Link {
                             continue;
                         }
                         accepted += 1;
-                        if point.depth.is_some() {
-                            depth_changed |= c.queue_depth(&key, &point);
+                        let class = if point.depth.is_some() {
+                            let class = c.queue_depth(&key, &point);
+                            depth_changed |= class.is_some();
+                            class
                         } else {
                             point.depth = c
                                 .socket(self.mode)
                                 .points
                                 .get_mut(&key)
                                 .and_then(|prior| prior.depth.take());
+                            None
+                        };
+                        if self.mode == SocketMode::Full {
+                            match class {
+                                Some(DepthClass::Held) => {
+                                    pushed_held.push((key.clone(), point.clone()));
+                                }
+                                Some(DepthClass::Shortlist) => {
+                                    pushed_shortlist.push((key.clone(), point.clone()));
+                                }
+                                None => {}
+                            }
                         }
                         c.socket(self.mode).points.insert(key, point);
+                    }
+                    if self.mode == SocketMode::Full {
+                        for (purpose, rows) in [
+                            (archive::Purpose::Held, pushed_held),
+                            (archive::Purpose::Shortlist, pushed_shortlist),
+                        ] {
+                            if rows.is_empty() {
+                                continue;
+                            }
+                            let points = rows
+                                .iter()
+                                .map(|(key, point)| (key.as_str(), point))
+                                .collect::<Vec<_>>();
+                            match archive::frame(purpose, receipt, &points) {
+                                Ok(envelope) => c.archive.push(envelope),
+                                Err(_) => {
+                                    c.archive.dropped = c.archive.dropped.saturating_add(
+                                        u64::try_from(rows.len()).unwrap_or(u64::MAX),
+                                    );
+                                }
+                            }
+                        }
                     }
                     if accepted > 0 {
                         let window = self.settings.telemetry_window_ms;

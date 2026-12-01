@@ -2,8 +2,8 @@ use super::super::{Result, data, history_download};
 use chrono::DateTime;
 use nivra_core::finance::{Amount, Price};
 use nivra_store::market_archive::{
-    CandleBar, CandleBatch, CandleUnit, QuoteBatch, QuoteObservation, QuotePurpose, Receipt,
-    ReplayQuoteFields,
+    CandleBar, CandleBatch, CandleUnit, FeedBatch, FeedBidLevel, FeedObservation, FeedPurpose,
+    QuoteBatch, QuoteObservation, QuotePurpose, Receipt, ReplayQuoteFields,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -19,7 +19,7 @@ struct ArchivedQuote {
 }
 
 /// Keep provider decimal noise in the receipt and round archive prices to paise.
-fn paise(amount: Amount) -> Result<i64> {
+pub(in crate::runtime) fn paise(amount: Amount) -> Result<i64> {
     if amount < Amount::ZERO {
         return Err("archive_price_negative".into());
     }
@@ -36,7 +36,7 @@ fn price(field: &Value) -> Result<i64> {
     paise(nivra_core::execution::number(field)?)
 }
 
-fn positive_paise(amount: Amount) -> Result<i64> {
+pub(in crate::runtime) fn positive_paise(amount: Amount) -> Result<i64> {
     let value = paise(amount)?;
     if value == 0 {
         return Err("archive_price_below_one_paisa".into());
@@ -102,6 +102,158 @@ pub(in crate::runtime) fn capture_quotes(raw: &str) -> Result<QuoteBatch<'_>> {
         .collect();
     Ok(QuoteBatch {
         receipt: Receipt::new(archive.requested_ms, archive.received_ms, raw.as_bytes()),
+        purpose,
+        observations,
+    })
+}
+
+/// The two envelopes the spool and the archive writer accept.
+pub(in crate::runtime) enum Captured<'a> {
+    Quotes(QuoteBatch<'a>),
+    Feed(FeedBatch<'a>),
+}
+
+#[derive(Deserialize)]
+struct EnvelopeSource {
+    source: String,
+}
+
+/// Dispatch an archived receipt by the source that wrote it.
+pub(in crate::runtime) fn capture(raw: &str) -> Result<Captured<'_>> {
+    let envelope: EnvelopeSource = serde_json::from_str(raw)?;
+    match envelope.source.as_str() {
+        "upstox-readonly-v1" => Ok(Captured::Quotes(capture_quotes(raw)?)),
+        crate::runtime::market_feed::archive::SOURCE => Ok(Captured::Feed(capture_feed(raw)?)),
+        _ => Err("archive_quote_source_invalid".into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ArchivedFeed {
+    source: String,
+    purpose: String,
+    received_ms: i64,
+    observations: Vec<ArchivedFeedRow>,
+}
+
+#[derive(Deserialize)]
+struct ArchivedFeedRow {
+    instrument_key: String,
+    source_ms: i64,
+    ltp: i64,
+    bid: Option<i64>,
+    ask: Option<i64>,
+    bid_qty: Option<i64>,
+    ask_qty: Option<i64>,
+    volume: i64,
+    open_interest: Option<i64>,
+    #[serde(default)]
+    deeper_bids: Vec<ArchivedFeedLevel>,
+    #[serde(default)]
+    session_vwap: Option<f64>,
+    #[serde(default)]
+    total_buy_qty: Option<i64>,
+    #[serde(default)]
+    total_sell_qty: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct ArchivedFeedLevel {
+    price: i64,
+    units: i64,
+}
+
+fn feed_side(price: Option<i64>, qty: Option<i64>) -> Result<(Option<i64>, Option<i64>)> {
+    match (price, qty) {
+        (None, None) => Ok((None, None)),
+        (Some(price), Some(qty)) if price > 0 && qty > 0 => Ok((Some(price), Some(qty))),
+        _ => Err("archive_feed_touch_invalid".into()),
+    }
+}
+
+fn feed_levels(levels: &[ArchivedFeedLevel], bid: Option<i64>) -> Result<Vec<FeedBidLevel>> {
+    if levels.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(bid) = bid.filter(|_| levels.len() <= 4) else {
+        return Err("archive_feed_depth_invalid".into());
+    };
+    levels
+        .iter()
+        .try_fold(Vec::with_capacity(levels.len()), |mut kept, level| {
+            let previous = kept.last().map_or(bid, |level: &FeedBidLevel| level.price);
+            if level.price <= 0 || level.units <= 0 || level.price > previous {
+                return Err("archive_feed_depth_invalid".into());
+            }
+            kept.push(FeedBidLevel {
+                price: level.price,
+                units: level.units,
+            });
+            Ok(kept)
+        })
+}
+
+fn feed_observation(row: ArchivedFeedRow, received_ms: i64) -> Result<FeedObservation> {
+    // A pushed frame with an impossible clock is not archived; the live feed
+    // drops it for the same reason.
+    if !(0..=received_ms).contains(&row.source_ms) || row.instrument_key.is_empty() {
+        return Err("archive_feed_clock_invalid".into());
+    }
+    if row.ltp < 0 || row.volume < 0 || row.open_interest.is_some_and(|oi| oi < 0) {
+        return Err("archive_feed_value_invalid".into());
+    }
+    let (bid, bid_qty) = feed_side(row.bid, row.bid_qty)?;
+    let (ask, ask_qty) = feed_side(row.ask, row.ask_qty)?;
+    if bid.zip(ask).is_some_and(|(bid, ask)| bid > ask) {
+        return Err("archive_feed_touch_invalid".into());
+    }
+    if row
+        .session_vwap
+        .is_some_and(|vwap| !vwap.is_finite() || vwap < 0.0)
+    {
+        return Err("archive_feed_value_invalid".into());
+    }
+    let deeper_bids = feed_levels(&row.deeper_bids, bid)?;
+    Ok(FeedObservation {
+        instrument_key: row.instrument_key,
+        source_ms: row.source_ms,
+        ltp: row.ltp,
+        bid,
+        ask,
+        bid_qty,
+        ask_qty,
+        volume: row.volume,
+        open_interest: row.open_interest,
+        deeper_bids,
+        replay: ReplayQuoteFields {
+            session_vwap: row.session_vwap,
+            total_buy_qty: row.total_buy_qty,
+            total_sell_qty: row.total_sell_qty,
+        },
+    })
+}
+
+/// Keep the pushed frame's bytes and normalize the depth it carried.
+pub(in crate::runtime) fn capture_feed(raw: &str) -> Result<FeedBatch<'_>> {
+    let archive: ArchivedFeed = serde_json::from_str(raw)?;
+    if archive.source != crate::runtime::market_feed::archive::SOURCE
+        || archive.received_ms < 0
+        || archive.observations.is_empty()
+    {
+        return Err("archive_feed_envelope_invalid".into());
+    }
+    let purpose = match archive.purpose.as_str() {
+        "shortlist" => FeedPurpose::Shortlist,
+        "held" => FeedPurpose::Held,
+        _ => return Err("archive_feed_purpose_invalid".into()),
+    };
+    let observations = archive
+        .observations
+        .into_iter()
+        .map(|row| feed_observation(row, archive.received_ms))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(FeedBatch {
+        receipt: Receipt::new(archive.received_ms, archive.received_ms, raw.as_bytes()),
         purpose,
         observations,
     })

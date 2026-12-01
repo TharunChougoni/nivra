@@ -21,6 +21,8 @@ fn a_nominee_is_covered_only_by_a_fresh_valid_full_touch() {
         prior_close: None,
         depth: None,
         open_interest: None,
+        buy_quantity: None,
+        sell_quantity: None,
     };
     let settings = market_feed::Settings::default();
     assert!(

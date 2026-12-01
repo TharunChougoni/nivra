@@ -2,7 +2,7 @@ use super::options::{OptionQueue, OptionWriter};
 use super::{ArchiveClient, MarketArchiveSettings, Result, connect, normalize};
 use crate::runtime::millis;
 use chrono::NaiveDate;
-use nivra_store::market_archive::write_quotes;
+use nivra_store::market_archive::{write_feed_quotes, write_quotes};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
@@ -296,14 +296,20 @@ fn flush_universe(
 }
 
 impl Sink for ArchiveSink {
+    /// A REST response and a pushed frame share the spool and this worker;
+    /// only the source field decides which table the receipt lands in.
     fn write(&mut self, raw: &str) -> WriteResult {
-        let Ok(batch) = normalize::capture_quotes(raw) else {
+        let Ok(batch) = normalize::capture(raw) else {
             return WriteResult::Invalid;
         };
         let Ok(db) = self.connection() else {
             return WriteResult::Unavailable;
         };
-        match write_quotes(db, &batch) {
+        let written = match &batch {
+            normalize::Captured::Quotes(batch) => write_quotes(db, batch),
+            normalize::Captured::Feed(batch) => write_feed_quotes(db, batch),
+        };
+        match written {
             Ok(_) => WriteResult::Stored,
             Err(error) if nivra_store::market_archive::invalid_quote_write(error.as_ref()) => {
                 WriteResult::Invalid

@@ -1,7 +1,7 @@
 use super::*;
 use nivra_core::{
-    execution::Quote,
-    finance::{CashOrderGrid, Price},
+    execution::{BidLevel, Quote},
+    finance::{Amount, CashOrderGrid, Price},
     historical::{Event, EventKind, Observation},
     time::ExchangeDate,
 };
@@ -293,6 +293,7 @@ impl ArchiveTape {
             session: 0,
             started: false,
             next: None,
+            circuits: BTreeMap::new(),
         })
     }
 }
@@ -303,6 +304,9 @@ pub(crate) struct ArchiveEvents<'a> {
     session: usize,
     started: bool,
     next: Option<ReplayQuote>,
+    /// The last REST circuit bands per key. A pushed frame carries none, and a
+    /// screening receipt must not erase a band a live screen already knew.
+    circuits: BTreeMap<String, (i64, i64)>,
 }
 
 impl ArchiveEvents<'_> {
@@ -341,8 +345,10 @@ impl ArchiveEvents<'_> {
                 observations: Vec::new(),
             };
             loop {
-                if let Some(i) = session.instruments.get(&row.key)
-                    && let Some(observation) = replay_observation(row, i, &sha256)
+                let instrument = session.instruments.get(&row.key).cloned();
+                let circuits = self.circuits(&row);
+                if let Some(i) = instrument
+                    && let Some(observation) = replay_observation(row, &i, &sha256, circuits)
                 {
                     event.observations.push(observation);
                 }
@@ -366,6 +372,18 @@ impl ArchiveEvents<'_> {
     }
 }
 
+impl ArchiveEvents<'_> {
+    fn circuits(&mut self, row: &ReplayQuote) -> (i64, i64) {
+        match (row.lower_circuit, row.upper_circuit) {
+            (Some(lower), Some(upper)) => {
+                self.circuits.insert(row.key.clone(), (lower, upper));
+                (lower, upper)
+            }
+            _ => self.circuits.get(&row.key).copied().unwrap_or((0, 0)),
+        }
+    }
+}
+
 impl Iterator for ArchiveEvents<'_> {
     type Item = Result<Event>;
 
@@ -380,26 +398,56 @@ impl Iterator for ArchiveEvents<'_> {
     }
 }
 
-fn replay_observation(row: ReplayQuote, i: &Instrument, sha256: &str) -> Option<Observation> {
+/// A pushed frame's deeper bids only reach the tape when the live book could
+/// have executed on them: on the tick grid and no higher than the touch.
+fn replay_deeper_bids(row: &ReplayQuote, i: &Instrument, bid: Price) -> Vec<BidLevel> {
+    let grid = CashOrderGrid::new(1, i.tick).ok();
+    let mut previous = bid;
+    row.deeper_bids
+        .iter()
+        .filter_map(|level| {
+            let price = Price::try_from(Amount::from_paise(level.price)).ok()?;
+            let units = u64::try_from(level.units).ok().filter(|units| *units > 0)?;
+            if price > previous
+                || grid
+                    .as_ref()
+                    .is_none_or(|grid| grid.validate(1, price).is_err())
+            {
+                return None;
+            }
+            previous = price;
+            Some(BidLevel { price, units })
+        })
+        .take(4)
+        .collect()
+}
+
+fn replay_observation(
+    row: ReplayQuote,
+    i: &Instrument,
+    sha256: &str,
+    circuits: (i64, i64),
+) -> Option<Observation> {
     let bid = Price::try_from(Amount::from_paise(row.bid)).ok()?;
     let ask = Price::try_from(Amount::from_paise(row.ask)).ok()?;
     let grid = CashOrderGrid::new(1, i.tick).ok()?;
     if bid > ask || grid.validate(1, bid).is_err() || grid.validate(1, ask).is_err() {
         return None;
     }
+    let deeper_bids = replay_deeper_bids(&row, i, bid);
     Some(Observation {
         key: row.key,
         quote: Quote {
             bid,
             ask,
             bid_units: u64::try_from(row.bid_qty).ok()?,
-            deeper_bids: Vec::new(),
+            deeper_bids,
             ask_units: u64::try_from(row.ask_qty).ok()?,
             source: row.source_ms,
             receipt: row.receipt_ms,
         },
-        lower_circuit_limit: Amount::from_paise(row.lower_circuit),
-        upper_circuit_limit: Amount::from_paise(row.upper_circuit),
+        lower_circuit_limit: Amount::from_paise(circuits.0),
+        upper_circuit_limit: Amount::from_paise(circuits.1),
         volume: u64::try_from(row.volume).ok()?,
         session_vwap: row.fields.session_vwap,
         total_buy_quantity: row.fields.total_buy_qty.and_then(|qty| qty.try_into().ok()),

@@ -141,6 +141,10 @@ pub(in crate::runtime) struct Point {
     pub depth: Option<Features>,
     /// Open interest from the same Full frame as `depth`.
     pub open_interest: Option<u64>,
+    /// Total buy and sell quantity from the same Full frame, kept so a pushed
+    /// archive receipt carries the fields a REST row reports.
+    pub buy_quantity: Option<u64>,
+    pub sell_quantity: Option<u64>,
 }
 impl Point {
     /// This point's typed clocks, for the one ordering rule every sample and
@@ -207,8 +211,8 @@ pub(super) fn decode(
             receipt,
             sequence: 0,
         };
-        let (ltpc, depth, oi) = match feed.kind {
-            Some(FeedKind::Ltpc(ltpc)) => (Some(ltpc), None, None),
+        let (ltpc, depth, oi, buy_quantity, sell_quantity) = match feed.kind {
+            Some(FeedKind::Ltpc(ltpc)) => (Some(ltpc), None, None, None, None),
             Some(FeedKind::Full(FullFeed {
                 market: Some(market),
             })) => {
@@ -233,18 +237,22 @@ pub(super) fn decode(
                         .sort_by_key(|level| std::cmp::Reverse(level.price));
                     quote
                 });
+                let buy_quantity = integral_quantity(market.tbq);
+                let sell_quantity = integral_quantity(market.tsq);
                 (
                     market.ltpc,
                     Some(Receipt {
                         clock,
                         vwap: Some(market.atp),
                         volume: market.vtt.try_into().ok(),
-                        buy_quantity: integral_quantity(market.tbq),
-                        sell_quantity: integral_quantity(market.tsq),
+                        buy_quantity,
+                        sell_quantity,
                         touch,
                         levels: level.map(BookLevel::levels).unwrap_or_default(),
                     }),
                     Some(market.oi),
+                    buy_quantity,
+                    sell_quantity,
                 )
             }
             Some(FeedKind::FirstLevel(level)) => (
@@ -263,6 +271,8 @@ pub(super) fn decode(
                         .unwrap_or_default(),
                 }),
                 Some(level.oi),
+                None,
+                None,
             ),
             _ => continue,
         };
@@ -304,6 +314,8 @@ pub(super) fn decode(
                 open_interest: oi
                     .filter(|oi| oi.is_finite() && *oi >= 0.0 && oi.fract() == 0.0)
                     .map(|oi| oi as u64),
+                buy_quantity,
+                sell_quantity,
             },
         );
     }

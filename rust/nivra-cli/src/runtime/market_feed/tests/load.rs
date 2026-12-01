@@ -70,6 +70,8 @@ fn sample(loaded: bool) {
         prior_close: None,
         depth: None,
         open_interest: None,
+        buy_quantity: None,
+        sell_quantity: None,
     };
     let live = Socket {
         connected: true,

@@ -3,6 +3,7 @@
 //! depth in Full mode for held names, the shortlist, the tradeable option
 //! chain and the derivative context families. Upstox applies key limits per
 //! socket, so one mode per socket gets that mode's individual limit.
+pub(super) mod archive;
 mod cache;
 pub(super) mod families;
 mod link;
@@ -276,6 +277,13 @@ impl Worker {
     pub fn drain_depth(&self) -> Result<DepthUpdates> {
         let mut cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
         Ok(std::mem::take(&mut cache.depth_updates))
+    }
+
+    /// Take the pushed receipts the feed accepted for the archive, with the
+    /// count that gave way past the queue limit.
+    pub fn drain_archive(&self) -> Result<(Vec<String>, u64)> {
+        let mut cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
+        Ok(cache.take_archive())
     }
 
     /// Health is judged against a clock read under the cache lock, never a

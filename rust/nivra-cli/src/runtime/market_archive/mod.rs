@@ -16,6 +16,8 @@ pub(super) use history::{ImportSummary, import};
 
 pub(super) mod normalize;
 pub(super) mod options;
+#[cfg(test)]
+mod tests;
 mod universes;
 
 #[derive(Args)]
@@ -185,14 +187,24 @@ pub(crate) fn from_paise(paise: i64) -> Result<nivra_core::finance::Amount> {
 #[cfg(test)]
 pub(crate) fn restore_legacy_schema(db: &mut ArchiveClient, version: i32) -> Result<()> {
     let mut tx = db.transaction()?;
-    tx.batch_execute(
-        "DROP TABLE quote_replay_backfill;
-         ALTER TABLE quote_obs DROP COLUMN session_vwap, DROP COLUMN total_buy_qty,
-                               DROP COLUMN total_sell_qty;
-         DROP FUNCTION market_archive_guard_quote_mutation() CASCADE;
-         CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON quote_obs
-             FOR EACH ROW EXECUTE FUNCTION market_archive_reject_mutation()",
-    )?;
+    if version <= 4 {
+        tx.batch_execute(
+            "DROP TABLE feed_obs;
+             ALTER TABLE receipts DROP CONSTRAINT receipts_kind_check;
+             ALTER TABLE receipts ADD CONSTRAINT receipts_kind_check
+                 CHECK (kind IN (1, 2, 3))",
+        )?;
+    }
+    if version <= 3 {
+        tx.batch_execute(
+            "DROP TABLE quote_replay_backfill;
+             ALTER TABLE quote_obs DROP COLUMN session_vwap, DROP COLUMN total_buy_qty,
+                                   DROP COLUMN total_sell_qty;
+             DROP FUNCTION market_archive_guard_quote_mutation() CASCADE;
+             CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON quote_obs
+                 FOR EACH ROW EXECUTE FUNCTION market_archive_reject_mutation()",
+        )?;
+    }
     if version <= 2 {
         tx.batch_execute("DROP TABLE session_universes")?;
     }

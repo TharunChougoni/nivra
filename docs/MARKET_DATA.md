@@ -13,12 +13,14 @@ Nivra reads all market data from Upstox with the application's own token.
 
 ## Shared market archive
 
-TimescaleDB stores full-quote and candle receipts across sessions. Candle
-acquisition, preparation, and research queries require the archive. It preserves
-the original receipt envelopes, including provider bodies, as zstd-compressed
-bytes. It stores prices rounded to the nearest paise
-and leaves missing quote depth null. A candle attempt records coverage for each
-date in its request window.
+TimescaleDB stores full-quote, pushed Full-frame and candle receipts across
+sessions. Candle acquisition, preparation, and research queries require the
+archive. It preserves the original receipt envelopes, including provider bodies,
+as zstd-compressed bytes. A pushed frame's envelope is the decoded touch, the
+deeper bid levels the frame carried and its open interest, so a replay reads
+the depth without a protobuf decoder. It stores prices rounded to the nearest
+paise and leaves missing quote depth null. A candle attempt records coverage
+for each date in its request window.
 
 Set [`market_archive`](../packaging/rust/CONFIGURATION.md#market-archive) in
 the paper configuration. Run `nivra archive init --config PAPER_JSON` to
@@ -48,6 +50,13 @@ then start the controller. The command applies the schema upgrade, runs the
 client at reduced CPU priority, and commits each chunk's quote fields and
 progress together. Rerun the command after an interruption to finish
 pending chunks. New captures write the fields when the broker supplies them.
+
+Archive schema 5 adds `feed_obs`, the table of pushed Full-socket receipts.
+To upgrade an existing archive, stop the paper controller and update Nivra,
+then run `nivra archive init --config PAPER_JSON`. The command adds the table,
+its compression policy and the fourth receipt kind, and `nivra archive check`
+reports the new `feed_obs` row count. Repeating either command is safe; no
+backfill is needed because the new rows start with the next captured frame.
 
 Use a disposable TimescaleDB database to run the archive integration tests.
 They write synthetic rows.
@@ -90,7 +99,8 @@ prices and sizes on both sides.
 A REST row whose provider source time is later than the receipt sampled after
 the complete response is clock skew, and Nivra drops it at parse. The typed
 archive keeps quote rows only when the source time is not after the receipt, so
-live decisions and replay see the same rows.
+live decisions and replay see the same rows. A pushed frame with the same
+impossible clock is not archived, and its table enforces that bound too.
 
 ## Quote order
 
@@ -174,13 +184,14 @@ REST still covers what the sockets do not:
   not priced takes its price from the same read.
 - **Plan execution.** A pending planner action reads its instruments every
   2 s, and the book settles it against that REST receipt.
-- **The research tape.** Pushed receipts are not archived yet
-  ([#55](https://github.com/TharunChougoni/nivra/issues/55)), so watched
-  names keep their REST depth read.
+- **The research tape.** Watched names are not on socket B, so they keep
+  their REST depth read.
 - **Option contract masters.**
 
-The paper archive stores the REST receipts for replay. The socket caches
-live in memory.
+The paper archive stores the REST receipts and every pushed Full receipt the
+feed accepted for a held or shortlist key. The option chain reaches the archive
+as option evidence, and the derivative families stay live context, so neither
+is duplicated at frame rate. The socket caches stay in memory.
 
 An LTPC price remains eligible for screening while socket A has had a
 heartbeat or message within `scan_activity_timeout_ms`. Executable quotes
@@ -224,8 +235,8 @@ in `option_columns`: the call's and the put's last price, bid, ask and open
 interest. A bid or ask appears only while its touch is at most 2 s old. The
 four indices at 10 strikes each side come to about 14 KB of brief (an
 estimate from the row size). Only Nifty options, which the paper book already
-supports through `nifty_options`, can be traded. Pushed family receipts are
-not archived yet ([#55](https://github.com/TharunChougoni/nivra/issues/55)).
+supports through `nifty_options`, can be traded. Family receipts are context,
+never executable by the paper book, so they are not archived.
 
 The setting is off until `underlyings` names an index. It is validated with
 the planner: at most 8 underlyings, each an `NSE_INDEX|` key, 1 to 50
@@ -346,6 +357,13 @@ journal. If staging fails, the controller stops and records an `archive_gap`
 when it can still write to the book. The writer retries queued receipts in
 order and also drains spools under earlier dated session directories.
 
+Pushed Full receipts take the same path: the feed keeps at most 512 accepted
+receipts and hands them to the controller, which stages each one in the spool
+before the book can act on it. A burst beyond that queue keeps the newest
+frames and records one `quote_tape_gap` tick with reason `archive_push_gap`
+and the dropped count. A spool that cannot take them records the same gap
+instead of failing the book: pushed depth is evidence debt, not a trade.
+
 Research queries and tape exports use the book's time bounds and ordering to
 read from the archive. A receipt that is still queued or missing causes a
 read error. Use the same archive configuration when opening the book. Pass
@@ -397,6 +415,7 @@ records one `quote_tape_gap` tick instead, with `reason`, `watched` and
 | `depth_batch_full` | More watched names than the batch has room for. The most recently ranked names are kept. |
 | `feed_fallback` | The depth read pauses while socket A is in fallback and depth streaming is off. With `depth_mode: "full"` it continues. |
 | `held_depth_queue_full` | A burst filled the pushed held-depth queue. The newest frames are kept, `dropped` counts the frames that gave way, and the controller requests another held REST read. |
+| `archive_push_gap` | Pushed depth kept for the archive gave way: the feed queue or the archive spool could not take the frame. `dropped` counts the receipts, and the book keeps trading because the live quote was already applied. |
 
 A controller restart forgets names that had already left the top K.
 

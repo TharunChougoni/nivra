@@ -223,12 +223,33 @@ impl Controller {
         Ok(())
     }
 
+    /// Stage the pushed receipts the feed accepted. A spool that cannot take
+    /// them is evidence debt: one gap row records the count, not a silent loss.
+    fn stage_pushed(&mut self, envelopes: Vec<String>, dropped: u64) -> Result<()> {
+        let mut failed = dropped;
+        for envelope in envelopes {
+            match self.archive.as_ref().map(|writer| writer.stage(&envelope)) {
+                Some(Ok(())) => {}
+                _ => failed = failed.saturating_add(1),
+            }
+        }
+        if failed > 0 {
+            let dropped = usize::try_from(failed).unwrap_or(usize::MAX);
+            self.tape_gap(millis(), "archive_push_gap", dropped)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn commit_pushed_depth(&mut self) -> Result<()> {
         let Some(worker) = &self.feed_worker else {
             return Ok(());
         };
         let updates = worker.drain_depth()?;
         let settings = worker.settings.clone();
+        let (pushed, pushed_dropped) = worker.drain_archive()?;
+        // Stage every accepted pushed receipt before the book can act on it,
+        // through the same spool and batched writer as a REST receipt.
+        self.stage_pushed(pushed, pushed_dropped)?;
         if updates.reconnected {
             self.strategy_inputs.pushed.clear();
         }

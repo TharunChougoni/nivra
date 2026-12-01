@@ -9,6 +9,8 @@ mod export;
 pub(crate) use export::*;
 mod receipts;
 pub(crate) use receipts::*;
+#[cfg(test)]
+mod tests;
 
 /// Export the sealed session's scanner features, or with `tape` its quote
 /// tape for research replays, restricted to `keys` when any are given.

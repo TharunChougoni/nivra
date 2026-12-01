@@ -93,6 +93,8 @@ fn shadow_inputs_use_receipt_minutes_and_skip_missing_references() {
             prior_close: None,
             depth: None,
             open_interest: None,
+            buy_quantity: None,
+            sell_quantity: None,
         },
     )]);
     super::super::super::market_feed::observe_cache(
@@ -239,6 +241,8 @@ fn shadow_inputs_use_receipt_minutes_and_skip_missing_references() {
                 prior_close: Some(Price::parse(&format!("{prior}")).unwrap()),
                 depth: None,
                 open_interest: None,
+                buy_quantity: None,
+                sell_quantity: None,
             },
         );
     }

@@ -204,6 +204,16 @@
 - The `decisions` tool reads the session's recorded strategy choices and plan
   attempts. Equity briefs include each strategy's after-cost session result
   across strategy switches and controller restarts (#82).
+- The archive keeps the pushed Full-socket receipts the feed accepts for held
+  and shortlist names, in a new `feed_obs` hypertable beside `quote_obs`: the
+  touch, the deeper bid levels the frame carried, open interest, volume, VWAP
+  and total buy and sell quantity, with the frame's own source and receipt
+  clocks. A protective exit or a strategy observation replayed from the archive
+  now sees the depth the live book saw, so a protective sell can walk deeper
+  bid levels that a REST read never returned. The receipts take the same
+  bounded spool and batched writer as the REST receipts, and a burst that
+  neither the feed queue nor the spool can take records one `archive_push_gap`
+  quote-tape gap instead of losing depth silently (#55).
 
 ### Changed
 
@@ -316,6 +326,13 @@
   `autoresearch.delay_after_close_minutes` to 0 in `PLANNER_JSON`, validate it
   with `nivra planner config-check`, and apply it to the stopped book with
   `nivra config-apply --config PAPER_JSON --confirm-paper-review`.
+- Archive schema 5 adds the `feed_obs` table. Stop the paper controller, update
+  Nivra, run `nivra archive init --config PAPER_JSON` and start the controller
+  again. `nivra archive check --config PAPER_JSON` then reports `schema_version`
+  5 and the new `feed_obs` count. The upgrade creates the table and its
+  compression policy; it reads no rows, so it needs no backfill. A controller
+  started against a schema-4 archive refuses to run until `archive init` has
+  run (#55).
 - The cash and `NSE_FO` cost blocks changed shape, so a stored paper book and
   a recorded replay manifest from before this release no longer parse
   (`#69`). To move an installed host forward:
