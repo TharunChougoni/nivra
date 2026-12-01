@@ -44,6 +44,9 @@ export const LABELS: Record<string, string> = {
   deferred: "Deferred",
   gate_bypassed: "Gate bypassed",
   fo_chain_unavailable: "Option chain unavailable",
+  option_gate_chain_missing: "Gate skipped: no option chain to screen",
+  option_gate_spot_missing: "Gate skipped: no fresh Nifty spot",
+  option_cohort_input_missing: "The gate evidence has no spot or chain to replay",
   journal_write_failed: "Journal write failed",
   risk_reducing: "Risk latch active; new entries wait while protective exits run",
 };
