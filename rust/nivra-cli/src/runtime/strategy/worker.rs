@@ -34,7 +34,7 @@ use std::{
 
 pub(crate) const RUNNER_PY: &str = include_str!("runner.py");
 const STDERR_CAP: usize = 16 * 1024;
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 
 pub(crate) fn runner_sha256() -> String {
     digest(RUNNER_PY.as_bytes())
@@ -162,7 +162,8 @@ impl StderrRing {
 
 struct WorkerRequest {
     seq: u64,
-    payload: Vec<u8>,
+    /// The observation's JSON; the IO thread encodes the request from it.
+    observation: Vec<u8>,
     timeout: Duration,
 }
 
@@ -427,14 +428,19 @@ fn spawn_process(
 
             while let Ok(req) = req_rx.recv() {
                 line.clear();
-                let exchange = stream.exchange_within(&req.payload, &mut line, req.timeout);
+                let exchange =
+                    build_request(generation, req.seq, &req.observation).and_then(|request| {
+                        stream
+                            .exchange_within(&request, &mut line, req.timeout)
+                            .map_err(map_failure)
+                    });
                 let received_at_ms = exchange.is_ok().then(millis);
                 let (outcome, elapsed_us) = match exchange {
                     Ok(()) => match parse_reply(&line, generation, req.seq, max_output) {
                         Ok((bytes, elapsed_us)) => (Ok(bytes), elapsed_us),
                         Err(reason) => (Err(reason), 0),
                     },
-                    Err(failure) => (Err(map_failure(failure)), 0),
+                    Err(reason) => (Err(reason), 0),
                 };
                 let failed = outcome.is_err();
                 publish(WorkerEvent::Reply {
@@ -879,7 +885,6 @@ impl Worker {
         }
         let seq = self.next_seq + 1;
         self.next_seq = seq;
-        let payload = build_request_line(self.generation, seq, observation_json);
         let timeout = Duration::from_millis(self.config.call_deadline_ms);
         let deadline = Instant::now() + timeout;
         let Some(process) = &self.process else {
@@ -892,7 +897,7 @@ impl Worker {
         };
         match tx.try_send(WorkerRequest {
             seq,
-            payload,
+            observation: observation_json.to_vec(),
             timeout,
         }) {
             Ok(()) => {
@@ -1016,13 +1021,19 @@ impl Worker {
     }
 }
 
-fn build_request_line(generation: u64, seq: u64, observation_json: &[u8]) -> Vec<u8> {
+/// A JSON header line, then the observation as `observation_bytes` of pickle.
+fn build_request(
+    generation: u64,
+    seq: u64,
+    observation_json: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    let observation = super::pickle::from_json(observation_json)?;
     let header = format!(
-        "{{\"v\":{PROTOCOL_VERSION},\"generation\":{generation},\"seq\":{seq},\"observation\":"
+        "{{\"v\":{PROTOCOL_VERSION},\"generation\":{generation},\"seq\":{seq},\"observation_bytes\":{}}}\n",
+        observation.len()
     );
-    let mut out = Vec::with_capacity(header.len() + observation_json.len() + 2);
+    let mut out = Vec::with_capacity(header.len() + observation.len());
     out.extend_from_slice(header.as_bytes());
-    out.extend_from_slice(observation_json);
-    out.extend_from_slice(b"}\n");
-    out
+    out.extend_from_slice(&observation);
+    Ok(out)
 }

@@ -224,3 +224,43 @@ fn tape_dates_count_only_sessions_the_strategy_ran_on() {
     assert_eq!(report["tape"]["strategy_calls"], 0);
     assert_eq!(report["tape"]["dates"], json!([]));
 }
+
+#[test]
+fn a_strategy_receives_exactly_what_json_loads_builds() {
+    let Some(c) = worker_config() else { return };
+    // Key order, signed zero, subnormal and extreme floats, integers on each
+    // side of the 32- and 64-bit limits, escapes and non-ASCII text.
+    let observation = r#"{"z":-0.0,"at_ms":1796012143430,"floats":[0.1,1e-7,1e16,2.5e-310,
+        1.7976931348623157e308,123456.789,-3.0,5e-324],"ints":[0,-1,2147483647,2147483648,
+        -2147483648,-2147483649,9223372036854775807,-9223372036854775808,18446744073709551615],
+        "text":["","NSE_EQ|INE002A01018","\u00e9 \u2603 \n\t\"\\","\ud83d\ude00"],
+        "flags":[true,false,null],"nested":{"b":{},"a":[[]]}}"#;
+    let mut worker = Worker::start(
+        WorkerKey {
+            source_sha256: "test".into(),
+            params_sha256: "test".into(),
+        },
+        b"def on_observation(obs):\n    return {'actions': [], 'seen': repr(obs)}\n".to_vec(),
+        json!({}),
+        c.clone(),
+        1_000,
+        None,
+    )
+    .unwrap();
+    let raw = worker.call_sync(observation.as_bytes(), 1_000).unwrap();
+    let seen: Value = serde_json::from_slice(&raw).unwrap();
+    let mut python = std::process::Command::new(&c.python_path)
+        .args([
+            "-I",
+            "-c",
+            "import json, sys; sys.stdout.write(repr(json.loads(sys.stdin.read())))",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut python.stdin.take().unwrap(), observation.as_bytes()).unwrap();
+    let expected = python.wait_with_output().unwrap();
+    assert!(expected.status.success());
+    assert_eq!(seen["seen"], String::from_utf8(expected.stdout).unwrap());
+}

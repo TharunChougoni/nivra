@@ -23,6 +23,7 @@ use std::{
 };
 
 pub(crate) mod host;
+mod pickle;
 pub(crate) mod replay;
 pub(crate) mod selection;
 pub(crate) mod worker;

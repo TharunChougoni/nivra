@@ -24,6 +24,10 @@
   Held protection runs only when a held name has a fresh quote to sell into.
   The replay scans and ranks the next event while the strategy works on the
   current one.
+- The strategy worker protocol is version 2. Each request is a JSON header
+  line followed by the observation as a pickle of plain values, which Python
+  loads about three times faster than JSON. A strategy receives the same
+  objects as before.
 - `candidate_compute.strategy.max_wall_ms` accepts up to 1,800,000 (30
   minutes).
 - Archive-window replays stream typed quote rows instead of decoding broker
@@ -43,6 +47,10 @@
    archive to schema 4 and fill the replay fields. If interrupted, rerun the
    command to resume.
 4. Start the controller.
+5. Backtest library strategies again. The replay adapter digest and the
+   strategy runner changed, so entries report `strategy_adapter_changed`
+   until a new replay accepts them, and that backtest repeats their model
+   review.
 
 ## 0.24.1 — 2026-12-01
 

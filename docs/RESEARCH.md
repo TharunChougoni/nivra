@@ -316,7 +316,9 @@ dedicated process group, `PR_SET_NO_NEW_PRIVS`, rlimits for `RLIMIT_AS`,
 persistent process — Landlock read-only FS + TCP bind/connect denial when
 supported, seccomp blocking sockets, `fork`/`clone` and `ptrace`, monotonic
 Rust per-call deadlines (`strategy_execution.call_deadline_ms`, default 250 ms),
-bounded NDJSON framing, and backoff/quarantine on repeated failures). Safety
+bounded framing — a JSON header line, then the observation as a pickle of
+plain values that loads into exactly what `json.loads` would build, and one
+JSON reply line — and backoff/quarantine on repeated failures). Safety
 also moves up-front to a **two-stage review gate**:
 
 1. **Deterministic Python AST check** (`ast_check.py`): import allowlist
