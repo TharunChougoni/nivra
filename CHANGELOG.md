@@ -4,6 +4,35 @@
 
 ### Fixed
 
+- The research acceptance gate now grades a strategy on a held-out part of the
+  recorded window. A quote-tape `backtest` cuts the tape's own session coverage
+  into an in-sample part and a held-out part (the most recent third, at least
+  one and never the whole window; rule `most_recent_third_v1`), replays each
+  part as its own book with the sleeve's capital, keeps the held-out run as the
+  report and carries the in-sample summary, tape block, failures and
+  `report_sha256` beside it. The in-sample report is kept under
+  `model/strategy-replays/` too. Acceptance grades money, risk, trade count and
+  open positions on the held-out part and tape coverage and failure rate on the
+  whole window. A report with no held-out part is refused with
+  `holdout_not_available`; one whose split does not match the rule over its own
+  dates with `holdout_split_invalid`; one whose held-out figures contradict its
+  own fill ledger with `holdout_figures_mismatch` (#70).
+- `min_trades` counts closed round trips, recounted from the report's fill
+  ledger rather than its self-reported `summary.trades`, so one entry sold in
+  ten pieces is one trade and a date with only a strategy call is not traded
+  activity. A refused candidate lists every rule it misses in a fixed order and
+  now carries `figures`: held-out round trips, sell fills, net P&L, drawdown in
+  bps, active dates, whole-window call dates and failure rate, open positions
+  and the in-sample result (#70).
+- `<sessions_root>/strategy-library/holdouts.json` records the held-out dates
+  every completed replay was graded on, with its `strategy_id`, hashes, window
+  and verdict, whatever the verdict. A replay whose held-out dates already
+  graded a different strategy is refused before it runs with
+  `strategy_holdout_consumed` and the earlier record, so a lane cannot keep
+  submitting new parameter sets against the same dates. The same source and
+  params may be replayed to reproduce their verdict (#70).
+- The autonomous research quote score counts held-out closed round trips, the
+  same quantity acceptance grades, instead of sell fills (#70).
 - Options research no longer refuses a session whose gate evidence exceeds the
   replay cap. The cohort keeps one observation per holding window, samples up
   to 128 evenly from the first signal to the last, and reports the dropped
@@ -227,6 +256,15 @@
      buy side (delivery STT alone).
   4. Re-run affected strategy replays and after-cost research: every recorded
      fill now pays the statutory stack, so net P&L changes.
+- No host step for the held-out acceptance gate (#70). The replay report gained
+  a `holdout` and an `in_sample` block, so a new report has a new
+  `report_sha256`; `engine_sha256`, `adapter_sha256`, `manifest_sha256` and
+  `events_sha256` are unchanged, so registered strategies keep running and none
+  needs a new replay. A `backtest` can only register from a window covering at
+  least two sessions, and its newest third is graded out of sample; each
+  completed attempt spends those dates, so the next different candidate needs a
+  later closed session. `recent_archive` moves forward by itself, and the
+  defaults are unchanged when `strategy_acceptance` is absent.
 - To enable the paper risk policy on an installed host (#67):
   1. Back up `PLANNER_JSON` (`cp PLANNER_JSON PLANNER_JSON.pre-risk`) and copy
      the `"risk"` block from `packaging/rust/risk.fragment.json` into

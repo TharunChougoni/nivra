@@ -143,7 +143,7 @@ pub(super) fn backtest_tool_definitions(
     vec![
         function(
             "candidate_submit",
-            "Backtest one Python strategy after costs in the no-network sandbox. A quote-tape dataset (the current session or an archive window) replays strategy_actions_v1 over recorded depth receipts as a background job that can take minutes; an accepted replay registers the strategy in the paper library. Cover at least three sessions for acceptance. archive_bars runs an archive_bars_v1 strategy over years of archived bars as a queued job. Both answer with a task_id: check backtest_status and read backtest_result when it is finished, in this turn or a later one. Nothing here places an order.",
+            "Backtest one Python strategy after costs in the no-network sandbox. A quote-tape dataset (the current session or an archive window) replays strategy_actions_v1 over recorded depth receipts as a background job that can take minutes; an accepted replay registers the strategy in the paper library. A replay needs at least two sessions: the most recent third is held out, acceptance is graded on it, and one held-out date grades one strategy. archive_bars runs an archive_bars_v1 strategy over years of archived bars as a queued job. Both answer with a task_id: check backtest_status and read backtest_result when it is finished, in this turn or a later one. Nothing here places an order.",
             properties,
             json!(required),
         ),

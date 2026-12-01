@@ -648,7 +648,10 @@ times and refuses a key whose instrument metadata changes within the tape
 
 Call `backtest` with the archive dataset ID. Set
 `selection_from_ms` and `selection_to_ms` to cover at least three trading
-sessions. Use an optional `archive_daily_window` to replay the same slice on
+sessions. Acceptance holds the most recent third of them out, so a shorter
+window leaves a shorter held-out part and needs `min_trades` round trips in it; raise
+`candidate_compute.strategy.recent_archive_sessions` for a strategy that trades
+rarely. Use an optional `archive_daily_window` to replay the same slice on
 each date. For 09:30 to 10:30 IST, pass
 `{"from_minute":570,"to_minute":630}`. The start is inclusive and the end is
 exclusive. The tape contains the receipts inside both windows, including the
@@ -791,25 +794,78 @@ checks the stored report. It refuses a report whose bytes do not hash to
 (`report_invalid`), that is not `strategy_actions_v1` version 1
 (`report_abi_unsupported`), that is not `paper_only`
 (`report_not_paper_only`), or whose source does not hash to `source_sha256`
-(`source_hash_mismatch`). It then lists every bar the report misses. The
-planner config's optional `strategy_acceptance` block sets the bars:
+(`source_hash_mismatch`).
 
-| Field | Default | Rejected with |
-| --- | --- | --- |
-| `min_trades` | 10 closed trades | `too_few_trades` |
-| `min_net_pnl` | `"0"`. Net P&L after costs must be above it | `net_pnl_too_low` |
-| `max_drawdown_bps` | 300 bps of the replay capital | `drawdown_too_deep` |
-| `min_tape_dates` | 3 distinct session dates with a strategy call | `too_few_tape_dates` |
-| `max_failure_bps` | 100 bps of strategy calls | `too_many_strategy_failures` |
+#### The held-out part
 
-A report that still holds a position at the end of the tape is rejected with
+A replay window is split into the part the strategy was built on and a part it
+is graded on. The host cuts the window from the tape's own session coverage,
+never from the strategy's calls: the most recent third of the sessions (integer
+division, at least one) is held out, and the rest is in-sample. A window that
+covers fewer than two sessions has no holdout. The rule is
+`most_recent_third_v1`; the split dates are IST session dates and the boundary
+is the IST midnight of the first held-out session. Nothing in `backtest` lets a
+caller choose the split, and a report whose split does not match the rule over
+its own dates is refused (`holdout_split_invalid`).
+
+Each part is a separate replay over the same tape, and each starts with the
+sleeve's capital and an empty portfolio, so a position cannot straddle the
+boundary. A replay therefore reads its tape twice and `max_wall_ms` covers
+both passes. A position the in-sample pass still holds at the boundary is
+closed by its protective or time exit on a later receipt, exactly as the paper
+controller would; the held-out pass never sees that position. The kept report is the held-out run; it also carries the
+in-sample run's summary, tape block, failures and `report_sha256`, and that
+in-sample report is kept beside it under `model/strategy-replays/`. The report's
+`holdout` block names the rule, the held-out sessions, their millisecond
+window, and the held-out closed round trips and active dates. Acceptance
+recomputes those two figures from the report's fill ledger and refuses a report
+that disagrees (`holdout_figures_mismatch`).
+
+Acceptance grades money, risk and trade count on the held-out part and tape
+coverage and strategy failures on the whole window. The planner config's
+optional `strategy_acceptance` block sets the bars:
+
+| Field | Default | Graded on | Rejected with |
+| --- | --- | --- | --- |
+| `min_trades` | 10 closed round trips | held-out | `too_few_trades` |
+| `min_net_pnl` | `"0"`. Net P&L after costs must be above it | held-out | `net_pnl_too_low` |
+| `max_drawdown_bps` | 300 bps of the replay capital | held-out | `drawdown_too_deep` |
+| `min_tape_dates` | 3 distinct session dates with a strategy call | whole window | `too_few_tape_dates` |
+| `max_failure_bps` | 100 bps of strategy calls | whole window | `too_many_strategy_failures` |
+
+A report that still holds a position at the end of either part is rejected with
 `open_positions_at_end`, because its net P&L counts closed trades only. The
 drawdown bar is a fraction of capital, so it keeps its meaning when the paper
 capital changes. `min_net_pnl` cannot be below zero.
 
-The result returns `{"verdict":"rejected","reasons":[...]}` or
+`min_trades` counts closed round trips, not fills: a position opened and fully
+exited is one trade however many partial sells it took. Acceptance recounts
+them from the report's `fills`, so a self-reported `summary.trades` cannot
+inflate the count, and a trade on a date with only a strategy call is not
+traded activity.
+
+A refusal lists every rule the report misses, in the order above, together with
+`figures`: the held-out round trips, sell fills, net P&L, drawdown in bps,
+active dates, the whole window's call dates and failure rate, open positions,
+and the in-sample result. The result returns
+`{"verdict":"rejected","reasons":[...],"thresholds":{...},"figures":{...}}` or
 `{"verdict":"accepted","strategy_id":...,"registration":"registered"}`, with
 the thresholds used. An accepted strategy is registered with no operator step.
+
+#### One held-out date grades one strategy
+
+`<sessions_root>/strategy-library/holdouts.json` records the held-out dates
+every completed replay was graded on, whatever the verdict, with its
+`strategy_id`, source and report hashes, window, verdict and time. A replay
+whose held-out dates already graded a different `strategy_id` is refused before
+it runs, with `strategy_holdout_consumed` and the earlier record. The same
+source and params may be replayed to reproduce their verdict. A window that has
+already been graded therefore cannot be used to try another parameter set;
+wait for a later closed session, which moves the `recent_archive` window and
+its holdout.
+
+#### The library
+
 The library sits beside the dated session books, at
 `<sessions_root>/strategy-library/`, so no session archive holds it:
 
@@ -820,6 +876,7 @@ The library sits beside the dated session books, at
 | `reports/<report_sha256>.json` | The accepted replay report |
 | `reviews/<source_sha256>.json` | Cached passing model review bound to source, runner and review-policy digests |
 | `controls.json` | The owner's pin, disable, enable and rollback log, plus equity-lane `lane_select` entries |
+| `holdouts.json` | The held-out dates each strategy was graded on, with its verdict and hashes |
 
 `strategy_id` is the SHA-256 of the canonical `{abi, source_sha256, params}`.
 Entries are never rewritten: registering the same source and `params` again
@@ -931,7 +988,9 @@ null.
 
 - A `current_session_features`, `archive_window` or `recent_archive` dataset
   starts a [strategy replay](#strategy-replay) as a background job and answers
-  with a `task_id`. Check it with `backtest_status` (`queued`, `running`,
+  with a `task_id`. A replay of at least two sessions is split into an
+  in-sample part and a [held-out part](#the-held-out-part), and only the
+  held-out part can register the strategy. Check it with `backtest_status` (`queued`, `running`,
   `finished`, or `abandoned` when the controller stopped before it finished)
   and read the report with `backtest_result`. One worker thread per process
   runs the replays in order: a request queues behind the running job, waits for

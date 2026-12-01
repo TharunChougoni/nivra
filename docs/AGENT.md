@@ -98,7 +98,7 @@ equity trigger aborts a running research or review turn with
 | `quiet` | Equity | No fill for `equity.quiet_ms` (30 min) during the session, with strategy execution on and equity budget left |
 | `request` | Research | A lane queued a research request |
 | `after_close` | Research | Once per session, after the seal, when the review turn has finished, failed or been skipped |
-| `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. It runs on research after equity's choice; the task carries the `recent_archive` window and research replays the shipped references and registers what passes (skill `strategy-library`). When it finishes, equity gets a `strategy_search_done` turn |
+| `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. It runs on research after equity's choice; the task carries the `recent_archive` window and research replays one shipped reference over the window and registers it when it passes (skill `strategy-library`). A window's held-out dates grade one strategy, so a replay spends them and the next attempt needs a later window. When it finishes, equity gets a `strategy_search_done` turn |
 | `agenda` | Research | The review finished and left text |
 | `seal` | Review | The session is reported and sealed |
 

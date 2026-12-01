@@ -35,10 +35,18 @@ accepted version in the library.
    the `task.recent_archive` window: `sessions`, `selection_from_ms` and
    `selection_to_ms`. If the window is `unavailable`, report the reason and
    stop.
-2. Pick the references whose "should work" column fits the recent sessions.
-   Start with the configured fallbacks.
-3. For each reference, `read` its `.py` and `.params.json`. Call `backtest`
-   with:
+2. Pick the one reference whose "should work" column fits the recent sessions
+   best. Start with the configured fallbacks when they fit.
+3. The most recent third of the window's sessions is held out and acceptance is
+   graded on it, and one window's held-out dates grade one strategy: the first
+   `backtest` on a window spends them, whatever its verdict, and a later
+   attempt on the same dates is refused with `strategy_holdout_consumed`.
+   Choose the candidate before you spend the window, and read a later attempt's
+   refusal as "this window is used up", not as a verdict on the strategy. A
+   different window (a later closed session, or another configured
+   `archive_window` dataset) is a fresh one-shot experiment.
+   For the chosen reference, `read` its `.py` and `.params.json`. Call
+   `backtest` with:
    - `source`: the script text, unchanged.
    - `params`: the `params` object from the params file.
    - `dataset_id`: `recent_archive`.
@@ -47,15 +55,21 @@ accepted version in the library.
    - `strategy`: the reference name, so the report lands in
      `strategies/<name>/replays/`.
    - `hypothesis`: one sentence on why it should work in these sessions.
-4. Read the report's `acceptance`. A `verdict` of `accepted` means the
-   version is registered. Its `strategy_id` is in the result. A `rejected`
-   verdict names each bar it missed: trades, net P&L, drawdown, tape dates,
-   failures or open positions.
-5. When no reference passes, write a variant at `strategies/<new-name>/draft.py`
-   with its params in `draft.json`, and pass `strategy: <new-name>`. Change one idea
-   at a time, for example the entry threshold, the hold time or the cost
-   margin. Replay it the same way. Read the `strategy-abi` skill first. Never
-   loosen a cost margin below the round-trip cost.
+4. Read the report's `holdout`, `in_sample` and `acceptance`. The top-level
+   `summary` is the held-out part and `in_sample` is the rest of the same
+   window, so compare the two: a result that only exists in-sample is not
+   evidence. A `verdict` of `accepted` means the version is registered. Its
+   `strategy_id` is in the result. A `rejected` verdict names each bar it
+   missed (trades, net P&L, drawdown, tape dates, failures or open positions)
+   and `figures` gives the values each bar read, including held-out round trips
+   and active dates. `holdout_not_available` means the window covered fewer
+   than two sessions.
+5. When the reference does not pass, write a variant at
+   `strategies/<new-name>/draft.py` with its params in `draft.json`, and pass
+   `strategy: <new-name>`. Change one idea at a time, for example the entry
+   threshold, the hold time or the cost margin. Read the `strategy-abi` skill
+   first. Never loosen a cost margin below the round-trip cost. Wait for a
+   later window before you replay it: the window you just graded is spent.
 6. Update `strategies/<name>/STRATEGY.md` for each strategy you replay: the
    idea, the regime fit, the params, the status (`draft`, `replayed`,
    `accepted`, `retired` or `fallback`) and a line per replay with its
