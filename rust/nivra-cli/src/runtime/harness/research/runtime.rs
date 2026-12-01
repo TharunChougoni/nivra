@@ -279,7 +279,7 @@ pub(crate) fn tick_tasks(
     };
     let binding = book_binding(c)?;
     runtime.observe_channel();
-    let Ok(mut queue) = open_queue(settings, &c.directory.join("model"), false) else {
+    let Ok(mut queue) = open_queue(settings, &queue_authority(c)?, false) else {
         return Ok(json!({"status":"unavailable"}));
     };
     // Repeating this scan is safe: terminal event identity is stable per task
@@ -382,7 +382,7 @@ pub(crate) fn tick_tasks(
     let revision = task.spec.revision;
     let (sender, receiver) = std::sync::mpsc::channel();
     let settings = settings.clone();
-    let authority = c.directory.join("model");
+    let authority = queue_authority(c)?;
     thread::Builder::new()
         .name("nivra-research-owner".into())
         .spawn(move || {

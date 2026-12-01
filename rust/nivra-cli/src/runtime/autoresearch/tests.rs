@@ -804,6 +804,11 @@ fn previous_tape_fallback_is_bounded_and_reported() {
         assert_eq!(report.reason.as_deref(), Some("waiting_for_tape"));
         let name = &cfg.autoresearch.as_ref().unwrap().campaign.name;
         assert!(open(&c).unwrap().campaign(name).unwrap().is_none());
+        // Why the loop waited stays readable after later steps overwrite the state.
+        let journal =
+            std::fs::read_to_string(super::research_root(&c).unwrap().join("loop.ndjson")).unwrap();
+        let line: Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+        assert_eq!(line["report"]["reason"], "waiting_for_tape");
     }
     peer.join().unwrap();
 

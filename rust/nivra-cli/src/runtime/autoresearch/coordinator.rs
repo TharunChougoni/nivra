@@ -130,8 +130,31 @@ pub(crate) fn step(s: &mut Step<'_>) -> Result<StepReport> {
             next_step_ms: now.saturating_add(settings.idle_poll_ms),
         },
     };
-    store.set_loop_state(&json!({"at_ms":now,"owner":s.owner,"report":report}))?;
+    let state = json!({"at_ms":now,"owner":s.owner,"report":report});
+    let previous = store.loop_state()?;
+    store.set_loop_state(&state)?;
+    let changed = previous.as_ref().is_none_or(|previous| {
+        previous["report"]["state"] != state["report"]["state"]
+            || previous["report"]["reason"] != state["report"]["reason"]
+    });
+    if changed {
+        journal(&super::research_root(s.c)?.join("loop.ndjson"), &state)?;
+    }
     Ok(report)
+}
+
+/// Append a loop state change, so why the loop waited or failed overnight
+/// stays readable after later steps overwrite the current state.
+fn journal(path: &std::path::Path, line: &Value) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    writeln!(file, "{line}")?;
+    Ok(())
 }
 
 fn leased(

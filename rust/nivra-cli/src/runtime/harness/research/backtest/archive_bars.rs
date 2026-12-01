@@ -93,7 +93,7 @@ pub(super) fn enqueue(
     if input.len() as u64 > INPUT_LIMIT {
         return Ok(not_dispatched("candidate_archive_bars_input_limit"));
     }
-    let authority = c.directory.join("model");
+    let authority = queue_authority(c)?;
     let mut db = open_queue(settings, &authority, true)?;
     let admitted = admit(&mut Admit {
         settings,
@@ -333,7 +333,7 @@ pub(super) fn load(
         .research_tools
         .as_ref()
         .ok_or("harness_analysis_disabled")?;
-    let mut db = open_queue(settings, &c.directory.join("model"), false)?;
+    let mut db = open_queue(settings, &queue_authority(c)?, false)?;
     match jobs::load_scoped(&mut db, task_id, revision) {
         Ok(record) if record.spec.capability == jobs::Capability::ArchiveBars => {
             if record.spec.session != c.session.to_string()

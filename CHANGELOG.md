@@ -8,6 +8,29 @@
   that ran across midnight kept serving the previous day's model lanes,
   transcripts and research record, so today's turns did not appear. No
   upgrade step.
+- Research tasks and archive-bar backtests work after the first session.
+  The queue anchored its identity in the session that created it, so every
+  later session refused it with `research_original_queue_missing`. The
+  anchor now lives in `SESSIONS_ROOT/research-queue/`.
+
+### Changed
+
+- The research loop appends each change of state or reason to
+  `SESSIONS_ROOT/research/loop.ndjson`.
+
+### Upgrade
+
+With the controller stopped, move the existing queue anchor next to the
+sessions root:
+
+```sh
+mkdir -m 700 -p SESSIONS_ROOT/research-queue
+mv SESSIONS_ROOT/*/model/research-queue-*.json SESSIONS_ROOT/research-queue/
+```
+
+Without the move, the queue reports `research_original_queue_missing`. To
+start a fresh queue instead, move the `research_tools.queue` file and its
+`.identity.json` aside.
 
 ## 0.24.0 — 2026-11-30
 

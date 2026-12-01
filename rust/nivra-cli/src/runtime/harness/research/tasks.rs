@@ -55,8 +55,8 @@ pub(crate) fn task_enqueue_with_evidence(
     }
     let binding = book_binding(c)?;
     let policy_sha256 = digest(&super::super::super::planner::policy_bytes(cfg)?);
-    let mut db = open_queue(settings, &c.directory.join("model"), true)?;
-    register_reviewed_locked(settings, &c.directory.join("model"), &mut db, registration)?;
+    let mut db = open_queue(settings, &queue_authority(c)?, true)?;
+    register_reviewed_locked(settings, &queue_authority(c)?, &mut db, registration)?;
     let session = c.session.to_string();
     let task_id = jobs::scoped_task_id(&binding, &session, task_key);
     let latest =
@@ -185,7 +185,7 @@ pub(crate) fn scoped_task(
         .research_tools
         .as_ref()
         .ok_or("harness_analysis_disabled")?;
-    let mut db = open_queue(settings, &c.directory.join("model"), false)?;
+    let mut db = open_queue(settings, &queue_authority(c)?, false)?;
     let record =
         jobs::load_scoped(&mut db, task_id, revision).map_err(|_| "research_task_unavailable")?;
     if record.spec.session != c.session.to_string() || record.spec.book_binding != book_binding(c)?

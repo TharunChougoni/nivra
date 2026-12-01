@@ -795,7 +795,7 @@ def on_bars(at, split, bars, params, state):
         );
         drive_task(
             cfg.research_tools.clone().unwrap(),
-            c.directory.join("model"),
+            queue_authority(&c)?,
             task.into(),
             revision,
             &|| false,
@@ -863,4 +863,38 @@ fn expected_bar_fixture_rows(
         nivra_store::market_archive::BarUnit::Minute => 375,
     };
     sessions * instruments * bars_per_session
+}
+
+#[test]
+fn research_queue_keeps_working_in_the_next_session() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let runtime = root.join("nivra-analysis");
+    std::fs::write(&runtime, b"nivra-analysis-fixture")?;
+    let (mut c, cfg) = owner_fixture(root, &settings(root, &runtime));
+    let enqueue = |c: &Config, key: &str| {
+        task_enqueue_with_evidence(
+            c,
+            &cfg,
+            "fixture-model",
+            1,
+            "research-1",
+            key,
+            "fixture goal",
+            "shared_core_backtest",
+            "synthetic_no_quotes_fixture",
+            millis(),
+            None,
+        )
+    };
+    c.directory = root.join("sessions/2026-10-16");
+    std::fs::create_dir_all(&c.directory)?;
+    assert_eq!(enqueue(&c, "first-day")?["status"], "pending");
+    // The controller adopts the next dated session; the queue is the same.
+    c.previous_session = c.session;
+    c.session = "2026-10-19".parse()?;
+    c.directory = root.join("sessions/2026-10-19");
+    std::fs::create_dir_all(&c.directory)?;
+    assert_eq!(enqueue(&c, "next-day")?["status"], "pending");
+    Ok(())
 }

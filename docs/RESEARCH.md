@@ -241,7 +241,10 @@ the paper host, so the default day of 60 turns and 200 calls stays inside
 USD 8. Each turn still reserves its configured worst case first.
 
 Inspect the loop with `nivra research-loop --config PAPER_CONFIG status`, or in
-`/api/v1/summary` under `research_loop`. Back up the record with
+`/api/v1/summary` under `research_loop`. Both show only the latest step.
+Each change of state or reason is also appended to
+`SESSIONS_ROOT/research/loop.ndjson`, so you can read why the loop waited or
+failed overnight. Back up the record with
 `nivra research-loop --config PAPER_CONFIG backup --to NEW_DIR`; it takes a
 consistent SQLite copy, copies every referenced object and verifies them.
 `verify --root DIR` checks a backup or the live research root.

@@ -343,6 +343,13 @@ impl ResearchSettings {
     }
 }
 
+/// The directory that anchors the research queue's identity and holds its
+/// reviewed registrations and job inputs. It sits under the sessions root, so
+/// the queue outlives the session that created it.
+pub(crate) fn queue_authority(c: &Config) -> Result<PathBuf> {
+    Ok(crate::runtime::rollover::root(c)?.join("research-queue"))
+}
+
 /// Open the existing durable research queue under a short identity/creation
 /// lock. The lock is released before callers execute or poll a sandbox so
 /// enqueue/status/cancel operations can keep using SQLite while work runs.
