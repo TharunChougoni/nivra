@@ -1125,5 +1125,18 @@ fn a_replay_left_running_by_a_stopped_controller_reads_as_abandoned() -> Result<
     assert_eq!(status["status"], "abandoned", "{status}");
     assert_eq!(status["reason"], "strategy_replay_process_stopped");
     assert_eq!(backtest_result(&c, &cfg, task, 1)?["status"], "abandoned");
+    // A replay the stopped controller queued but never started reads the same,
+    // and never counts as a lane's pending comparison.
+    let queued = "replay-fedcba9876543210";
+    fs::write(
+        jobs.join("fedcba9876543210.json"),
+        json!({"task_id":queued,"revision":1,"status":"queued","pid":1,
+            "requested_by":{"lane":"equity","session":c.session.to_string()}})
+        .to_string(),
+    )?;
+    let status = backtest_status(&c, &cfg, queued, 1)?;
+    assert_eq!(status["status"], "abandoned", "{status}");
+    assert_eq!(status["reason"], "strategy_replay_process_stopped");
+    assert!(pending(&c, c.session, "equity")?.is_empty());
     Ok(())
 }
