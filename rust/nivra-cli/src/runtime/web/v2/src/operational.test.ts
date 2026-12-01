@@ -10,6 +10,9 @@ import {
   exchangeDate,
   failureCategory,
   freshness,
+  keyFamilyLabel,
+  keyFamilySummary,
+  keyHealthHeadline,
   lastCompletedAt,
   livenessLabel,
   metric,
@@ -132,4 +135,30 @@ test("last completed timestamps require positive finite milliseconds", () => {
   assert.equal(lastCompletedAt(null, { captured_at_ms: 900_000 }), 900_000);
   assert.equal(lastCompletedAt(null, { captured_at_ms: 0 }), null);
   assert.equal(freshness(0, 1_000).state, "unknown");
+});
+
+test("key freshness names silent and stale keys by family, never per key", () => {
+  assert.equal(keyHealthHeadline(null), null);
+  assert.equal(
+    keyHealthHeadline({ subscribed: 10, silent: 0, stale: 0 }),
+    "every key ticking",
+  );
+  assert.equal(
+    keyHealthHeadline({ subscribed: 10, silent: 1, stale: 2 }),
+    "1 silent · 2 stale",
+  );
+  assert.equal(keyHealthHeadline({ live: 4 }), null);
+  assert.equal(
+    keyFamilySummary({
+      silent_families: { held: 1, chain: 2 },
+      stale_families: { held: 1 },
+    }),
+    "option chain 2 · held positions 2",
+  );
+  assert.equal(keyFamilySummary({ silent_families: { held: 0 } }), null);
+  assert.equal(keyFamilyLabel("chain"), "option chain");
+  assert.equal(
+    keyFamilyLabel("derivatives:NSE_INDEX|Nifty 50"),
+    "derivatives on NSE_INDEX|Nifty 50",
+  );
 });

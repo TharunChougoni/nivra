@@ -42,7 +42,7 @@ impl Link {
         if let Ok(mut cache) = self.cache.lock() {
             let socket = cache.socket(self.mode);
             socket.connected = false;
-            socket.subscribed = 0;
+            socket.keys.clear();
             socket.last_error = Some(reason);
             socket.next_retry = now.saturating_add(self.retry_ms);
             socket.reconnects = socket.reconnects.saturating_add(1);
@@ -105,7 +105,7 @@ impl Link {
                     if let Ok(mut c) = self.cache.lock() {
                         let socket = c.socket(self.mode);
                         socket.connected = true;
-                        socket.subscribed = self.current.len();
+                        socket.keys = self.current.iter().map(|key| (key.clone(), now)).collect();
                         socket.connected_since = Some(now);
                         socket.last_activity = Some(now);
                         socket.last_tick = None;
@@ -198,8 +198,11 @@ impl Link {
         self.current = plan.keys;
         let mut cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
         let current = &self.current;
-        cache.full.subscribed = current.len();
         cache.full.points.retain(|key, _| current.contains(key));
+        cache.full.keys.retain(|key, _| current.contains(key));
+        for key in current {
+            cache.full.keys.entry(key.clone()).or_insert(now);
+        }
         cache.mix.held = demand.held.len();
         cache.mix.chain = demand.chain.len();
         cache.mix.chain_keys = demand.chain.iter().cloned().collect();

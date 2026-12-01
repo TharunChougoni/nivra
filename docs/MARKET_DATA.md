@@ -246,6 +246,25 @@ and `sockets.full` report each socket with `keys`, `fresh_keys`,
 `fresh_keys` and `spot`. An LTPC key is fresh when it updated within
 `telemetry_window_ms`. A Full key is fresh when its touch is at most 2 s old.
 
+`market_feed.key_health` and each socket's `key_health` count keys by their
+own state, so a key that silently stops ticking is not read as a quiet market
+while the socket is alive:
+
+- `live` means a tick inside the 2 s executable window (`window_ms`).
+- `stale` means the key's last tick is older than that window.
+- `silent` means the key has not ticked at all since it was subscribed.
+
+Each report gives `subscribed`, `live`, `stale`, `silent` and `state` (the
+worst of the three). `stale_since_ms`/`stale_age_ms` start at the oldest last
+tick among stale keys; `silent_since_ms`/`silent_age_ms` start at the earliest
+subscription among silent keys. `stale_families` and `silent_families` count
+quiet keys by the group they are streamed for: `held`, `chain`, `shortlist`,
+`universe`, `index`, `derivatives:<underlying>` or `other`. At most eight keys
+are named in `stale_keys` and `silent_keys`; the rest stay counted. A key on
+both sockets counts once at the top level, with the fresher state. The
+dashboard's Health page shows the counts, the families and the start of the
+silent or stale episode.
+
 Main `market_feed` settings:
 
 | Key | Default | Effect |

@@ -190,6 +190,26 @@ export interface FeedSocket {
   fresh_keys?: number;
   reconnects?: number;
   reason?: string | null;
+  key_health?: KeyHealth;
+}
+/** Per-key freshness: a key is silent until it first ticks after its
+ * subscription and stale once its last tick is older than the executable
+ * window. Counts and families, never one row per key. */
+export interface KeyHealth {
+  state?: string;
+  subscribed?: number;
+  live?: number;
+  stale?: number;
+  silent?: number;
+  window_ms?: number;
+  stale_since_ms?: number | null;
+  stale_age_ms?: number | null;
+  silent_since_ms?: number | null;
+  silent_age_ms?: number | null;
+  stale_families?: Record<string, number> | null;
+  silent_families?: Record<string, number> | null;
+  stale_keys?: string[];
+  silent_keys?: string[];
 }
 export interface MarketFeed {
   state?: string;
@@ -199,6 +219,7 @@ export interface MarketFeed {
   reconnects?: number;
   fallback?: boolean | string;
   reason?: string | null;
+  key_health?: KeyHealth;
   sockets?: { ltpc?: FeedSocket; full?: FeedSocket };
 }
 export interface ModelAction {

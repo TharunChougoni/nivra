@@ -1,6 +1,11 @@
 import { useWorkspace } from "../app/workspace";
 import { useRead, useRevision } from "../reads";
-import type { HealthResponse, LaneBudget, OperationalHealth } from "../types";
+import type {
+  HealthResponse,
+  KeyHealth,
+  LaneBudget,
+  OperationalHealth,
+} from "../types";
 import { amount, count, datetime, numeric, percentPoints, usd } from "../data";
 import {
   ageLabel,
@@ -14,6 +19,8 @@ import {
   failureCategory,
   freshness,
   isVerifiedCalendarSource,
+  keyFamilySummary,
+  keyHealthHeadline,
   lastCompletedAt,
   livenessLabel,
   metric,
@@ -58,6 +65,16 @@ const statusOf = (value: unknown): Status => {
     return "warn";
   return "info";
 };
+
+/** A silent key is worse than a stale one: it never spoke at all. */
+const keyHealthStatus = (value?: KeyHealth | null): Status =>
+  value?.state === "silent"
+    ? "fault"
+    : value?.state === "stale"
+      ? "warn"
+      : value?.state === "live"
+        ? "ok"
+        : "idle";
 
 function Calendar({ op }: { op: OperationalHealth }) {
   const c = op.calendar;
@@ -384,6 +401,38 @@ export function HealthPage() {
                 },
               ]}
             />
+            <div className="mt-3 space-y-1">
+              <StatusMark status={keyHealthStatus(feed?.key_health)}>
+                {HEALTH.keyFreshness}:{" "}
+                {keyHealthHeadline(feed?.key_health) ?? plain(null)}
+              </StatusMark>
+              {keyFamilySummary(feed?.key_health) && (
+                <p className="text-caption text-text-3">
+                  {HEALTH.keyQuietFamilies}:{" "}
+                  {keyFamilySummary(feed?.key_health)}
+                </p>
+              )}
+              {feed?.key_health?.silent_since_ms != null && (
+                <p className="text-caption text-text-3">
+                  {HEALTH.keySilentSince}{" "}
+                  {datetime(feed.key_health.silent_since_ms)} ·{" "}
+                  {ageLabel(feed.key_health.silent_age_ms)}
+                </p>
+              )}
+              {feed?.key_health?.silent_since_ms == null &&
+                feed?.key_health?.stale_since_ms != null && (
+                  <p className="text-caption text-text-3">
+                    {HEALTH.keyStaleSince}{" "}
+                    {datetime(feed.key_health.stale_since_ms)} ·{" "}
+                    {ageLabel(feed.key_health.stale_age_ms)}
+                  </p>
+                )}
+              {feed?.key_health && (
+                <p className="text-caption text-text-3">
+                  {HEALTH.keyHealthBasis}
+                </p>
+              )}
+            </div>
             {feed?.reason && (
               <p className="mt-2 text-caption text-text-3">
                 {plain(feed.reason)}

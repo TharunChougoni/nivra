@@ -17,12 +17,18 @@ pub(in crate::runtime) struct DepthUpdates {
 
 pub(super) const HELD_QUEUE_LIMIT: usize = 256;
 
+/// The most keys one report names. The rest stay counted and grouped by
+/// family: the universe is thousands of names, not a table.
+pub(super) const KEY_SAMPLE: usize = 8;
+
 /// One socket's prices and connection telemetry.
 #[derive(Default)]
 pub(super) struct Socket {
     pub points: BTreeMap<String, Point>,
     pub connected: bool,
-    pub subscribed: usize,
+    /// Every key subscribed on this socket and when that subscription began.
+    /// A key that never ticks is silent, not a quiet market.
+    pub keys: BTreeMap<String, i64>,
     pub last_tick: Option<i64>,
     pub last_activity: Option<i64>,
     pub last_error: Option<&'static str>,
@@ -34,7 +40,95 @@ pub(super) struct Socket {
     pub tick_buckets: VecDeque<(i64, u64)>,
 }
 
+/// One key's freshness against the executable bound.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum KeyState {
+    Live,
+    Stale,
+    Silent,
+}
+
+impl KeyState {
+    fn slot(self) -> usize {
+        match self {
+            Self::Live => 0,
+            Self::Stale => 1,
+            Self::Silent => 2,
+        }
+    }
+}
+
+/// Per-key freshness, grouped so a thousand silent names cost one row.
+#[derive(Default)]
+struct KeyReport {
+    live: usize,
+    stale: usize,
+    silent: usize,
+    /// The oldest last tick among stale keys: when that episode began.
+    stale_since: Option<i64>,
+    /// The earliest subscription among silent keys.
+    silent_since: Option<i64>,
+    families: BTreeMap<String, [usize; 3]>,
+    stale_keys: BTreeSet<String>,
+    silent_keys: BTreeSet<String>,
+}
+
+impl KeyReport {
+    fn record(&mut self, key: &str, state: KeyState, at: i64, family: &str) {
+        self.families.entry(family.to_owned()).or_default()[state.slot()] += 1;
+        match state {
+            KeyState::Live => self.live = self.live.saturating_add(1),
+            KeyState::Stale => {
+                self.stale = self.stale.saturating_add(1);
+                self.stale_keys.insert(key.to_owned());
+                self.stale_since = Some(self.stale_since.map_or(at, |since| since.min(at)));
+            }
+            KeyState::Silent => {
+                self.silent = self.silent.saturating_add(1);
+                self.silent_keys.insert(key.to_owned());
+                self.silent_since = Some(self.silent_since.map_or(at, |since| since.min(at)));
+            }
+        }
+    }
+
+    fn json(&self, now: i64) -> Value {
+        let family = |slot: usize| {
+            self.families
+                .iter()
+                .filter(|(_, counts)| counts[slot] > 0)
+                .map(|(name, counts)| (name.clone(), Value::from(counts[slot])))
+                .collect::<serde_json::Map<_, _>>()
+        };
+        json!({
+            "subscribed": self.live + self.stale + self.silent,
+            "live": self.live,
+            "stale": self.stale,
+            "silent": self.silent,
+            "state": if self.silent > 0 {
+                "silent"
+            } else if self.stale > 0 {
+                "stale"
+            } else {
+                "live"
+            },
+            "window_ms": MAX_FINANCIAL_AGE_MS,
+            "stale_since_ms": self.stale_since,
+            "stale_age_ms": self.stale_since.and_then(|since| now.checked_sub(since)),
+            "silent_since_ms": self.silent_since,
+            "silent_age_ms": self.silent_since.and_then(|since| now.checked_sub(since)),
+            "stale_families": family(KeyState::Stale.slot()),
+            "silent_families": family(KeyState::Silent.slot()),
+            "stale_keys": self.stale_keys.iter().take(KEY_SAMPLE).collect::<Vec<_>>(),
+            "silent_keys": self.silent_keys.iter().take(KEY_SAMPLE).collect::<Vec<_>>(),
+        })
+    }
+}
+
 impl Socket {
+    pub fn subscribed(&self) -> usize {
+        self.keys.len()
+    }
+
     pub fn record_ticks(&mut self, receipt: i64, count: u64, window: i64) {
         self.ticks_total = self.ticks_total.saturating_add(count);
         while self
@@ -74,7 +168,7 @@ impl Socket {
             .sum();
         json!({
             "connected": self.connected,
-            "keys": self.subscribed,
+            "keys": self.keys.len(),
             "cached_keys": self.points.len(),
             "ticks_total": self.ticks_total,
             "tick_rate_per_s": window_ticks as f64 * 1000.0 / settings.telemetry_window_ms as f64,
@@ -116,6 +210,8 @@ pub(super) struct Cache {
     pub depth_updates: DepthUpdates,
     /// Cash screening keys; index-only points must not mask a cash data gap.
     pub screening_keys: BTreeSet<String>,
+    /// Configured index keys on socket A, named as a family of their own.
+    pub index_keys: BTreeSet<String>,
     // Notify the book writer after a decoded batch or connection transition.
     pub controller_notify: Option<super::super::controller_events::Notify>,
 }
@@ -166,6 +262,85 @@ impl Cache {
         self.full_off.is_none() && self.full.live(now, settings.scan_activity_timeout_ms)
     }
 
+    /// The group a key is streamed for, so health can say which family went
+    /// quiet without listing every key.
+    fn family(&self, key: &str) -> String {
+        if self.held.contains(key) {
+            "held".into()
+        } else if self.mix.chain_keys.contains(key) {
+            "chain".into()
+        } else if self.strategy_keys.contains(key) {
+            "shortlist".into()
+        } else if self.screening_keys.contains(key) {
+            "universe".into()
+        } else if self.index_keys.contains(key) {
+            "index".into()
+        } else if let Some(family) = self.mix.families.iter().find(|family| {
+            family
+                .futures
+                .iter()
+                .chain(&family.options)
+                .any(|streamed| streamed == key)
+        }) {
+            format!("derivatives:{}", family.underlying)
+        } else {
+            "other".into()
+        }
+    }
+
+    /// A subscribed key with no tick at all is silent; one whose last tick is
+    /// older than the executable bound is stale. Both are counted with the
+    /// moment the state began.
+    fn key_state(
+        &self,
+        socket: &Socket,
+        key: &str,
+        now: i64,
+        subscribed_at: i64,
+    ) -> (KeyState, i64) {
+        match socket.points.get(key) {
+            None => (KeyState::Silent, subscribed_at),
+            Some(point) => match now.checked_sub(point.receipt) {
+                Some(age) if (0..=MAX_FINANCIAL_AGE_MS).contains(&age) => {
+                    (KeyState::Live, point.receipt)
+                }
+                _ => (KeyState::Stale, point.receipt),
+            },
+        }
+    }
+
+    fn socket_key_report(&self, socket: &Socket, now: i64) -> KeyReport {
+        let mut report = KeyReport::default();
+        for (key, subscribed_at) in &socket.keys {
+            let (state, at) = self.key_state(socket, key, now, *subscribed_at);
+            report.record(key, state, at, &self.family(key));
+        }
+        report
+    }
+
+    /// Both sockets in one report: a key streamed on either counts once, with
+    /// the freshest state it reached.
+    fn key_report(&self, now: i64) -> KeyReport {
+        let mut best = BTreeMap::<&str, (KeyState, i64)>::new();
+        for socket in [&self.ltpc, &self.full] {
+            for (key, subscribed_at) in &socket.keys {
+                let state = self.key_state(socket, key, now, *subscribed_at);
+                best.entry(key.as_str())
+                    .and_modify(|held| {
+                        if state.0 < held.0 {
+                            *held = state;
+                        }
+                    })
+                    .or_insert(state);
+            }
+        }
+        let mut report = KeyReport::default();
+        for (key, (state, at)) in best {
+            report.record(key, state, at, &self.family(key));
+        }
+        report
+    }
+
     fn fresh_touch(&self, key: &str, now: i64) -> bool {
         self.full.points.get(key).is_some_and(|point| {
             point.depth.as_ref().is_some_and(|depth| {
@@ -212,6 +387,7 @@ impl Cache {
             })
             .collect::<Vec<_>>();
         full["enabled"] = json!(true);
+        full["key_health"] = self.socket_key_report(&self.full, now).json(now);
         full["state"] = json!(if self.full_live(now, settings) {
             "streaming"
         } else {
@@ -246,6 +422,7 @@ impl Cache {
                 })
                 .count()
         );
+        ltpc["key_health"] = self.socket_key_report(&self.ltpc, now).json(now);
         ltpc["state"] = json!(if fallback {
             "rest_fallback"
         } else {
@@ -254,7 +431,8 @@ impl Cache {
         let full = self.full_json(now, settings);
         let s = &self.ltpc;
         json!({"mode":"ltpc","depth_mode":settings.depth_mode,
-            "full_subscribed_keys":self.full.subscribed,"full_fresh_keys":full["fresh_keys"].as_u64().unwrap_or(0),
+            "key_health":self.key_report(now).json(now),
+            "full_subscribed_keys":self.full.subscribed(),"full_fresh_keys":full["fresh_keys"].as_u64().unwrap_or(0),
             "connections":usize::from(self.ltpc.connected)+usize::from(self.full.connected),"connection_limit":settings.max_connections,
             "connected":s.connected,"fallback":fallback,"state":if fallback {"rest_fallback"} else {"streaming"},
             "last_tick_age_ms":ltpc["last_tick_age_ms"],"last_heartbeat_age_ms":ltpc["last_heartbeat_age_ms"],

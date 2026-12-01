@@ -1112,6 +1112,12 @@ export const HEALTH = {
   cachedKeys: "Instruments cached",
   depthStream: "Depth stream",
   depthQuotes: "Fresh depth quotes",
+  keyFreshness: "Key freshness",
+  keyQuietFamilies: "Quiet families",
+  keySilentSince: "Silent since",
+  keyStaleSince: "Stale since",
+  keyHealthBasis:
+    "Silent means no tick since the subscription. Stale means the last tick is older than the 2-second executable window.",
   reconnects: "Reconnects",
   fallback: "Fallback",
   oldestScan: "Oldest scan",

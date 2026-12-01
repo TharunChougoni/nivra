@@ -129,6 +129,7 @@ impl Worker {
             .collect::<BTreeSet<_>>();
         let cache = Arc::new(Mutex::new(Cache {
             screening_keys: universe.clone(),
+            index_keys: c.index_feeds.keys.iter().cloned().collect(),
             controller_notify: Some(notify),
             full_off,
             ..Cache::default()

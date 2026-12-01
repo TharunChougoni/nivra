@@ -174,7 +174,7 @@ fn full_socket_replays_the_current_demand_after_reconnect_and_leaves_ltpc_alone(
         |method: &str, key: &str| (method.to_owned(), "full".to_owned(), vec![key.to_owned()]);
     assert_eq!(transport.subscriptions, [Vec::<String>::new()]);
     assert_eq!(transport.changes, [command("sub", &keys[0])]);
-    assert_eq!(cache.lock().unwrap().full.subscribed, 1);
+    assert_eq!(cache.lock().unwrap().full.subscribed(), 1);
     // An unchanged demand sends nothing.
     transport.changes.clear();
     controller.step(&mut transport, 1001);
@@ -193,7 +193,7 @@ fn full_socket_replays_the_current_demand_after_reconnect_and_leaves_ltpc_alone(
     );
     {
         let c = cache.lock().unwrap();
-        assert_eq!(c.full.subscribed, 0);
+        assert_eq!(c.full.subscribed(), 0);
         assert_eq!(c.full.reconnects, 1);
         assert!(c.depth_updates.reconnected);
         // A Full socket failure leaves the LTPC socket's state alone.
@@ -231,7 +231,7 @@ fn full_socket_ignores_previous_keys_after_reconnecting_without_demand() {
         active: false,
     };
     link.step(&mut transport, 1000);
-    assert_eq!(cache.lock().unwrap().full.subscribed, 1);
+    assert_eq!(cache.lock().unwrap().full.subscribed(), 1);
 
     transport.polls.push_back(Err("feed_closed"));
     link.step(&mut transport, 1100);
@@ -246,7 +246,7 @@ fn full_socket_ignores_previous_keys_after_reconnecting_without_demand() {
     link.step(&mut transport, 1200);
     let cache = cache.lock().unwrap();
     assert!(cache.full.connected);
-    assert_eq!(cache.full.subscribed, 0);
+    assert_eq!(cache.full.subscribed(), 0);
     assert!(!cache.full.points.contains_key(key));
 }
 
@@ -1174,12 +1174,12 @@ fn a_dropped_socket_falls_back_to_rest_for_its_own_keys_only() {
         .points;
     let pushed = full_points.remove(&cash).unwrap();
     full_points.insert(option.clone(), pushed);
-    let live = |points| Socket {
+    let live = |points: BTreeMap<String, Point>| Socket {
         connected: true,
         connected_since: Some(now),
         last_activity: Some(now),
         last_tick: Some(now),
-        subscribed: 1,
+        keys: points.keys().map(|key| (key.clone(), now)).collect(),
         points,
         ..Socket::default()
     };
@@ -1339,4 +1339,133 @@ fn a_full_held_queue_keeps_the_newest_frames_and_exposes_the_gap() {
         cache::HELD_QUEUE_LIMIT as i64 + 1,
         "the newest frame stays"
     );
+}
+
+/// #76: a key that silently stops ticking is indistinguishable from a quiet
+/// market while the socket is alive. The socket subscribes three keys, one
+/// frame prices one of them, and health must name the two that never ticked
+/// (silent, since subscription) rather than counting them as a quiet book.
+#[test]
+fn key_health_names_silent_and_stale_keys_with_their_family_and_since() {
+    let moving = "NSE_EQ|A".to_owned();
+    let quiet = "NSE_EQ|QUIET".to_owned();
+    let chain = "NSE_FO|CHAIN".to_owned();
+    let settings = Settings {
+        reconnect_initial_ms: 100,
+        ..Settings::default()
+    };
+    let cache = Arc::new(Mutex::new(Cache {
+        ltpc: Socket {
+            connected: true,
+            last_activity: Some(1000),
+            ..Socket::default()
+        },
+        held: BTreeSet::from([moving.clone(), quiet.clone()]),
+        mix: cache::FullMix {
+            held: 2,
+            chain: 1,
+            chain_keys: BTreeSet::from([chain.clone()]),
+            ..cache::FullMix::default()
+        },
+        ..Cache::default()
+    }));
+    let (mut link, wanted) = full_link(&settings, &cache);
+    *wanted.lock().unwrap() = Wanted {
+        demand: FullDemand {
+            held: BTreeSet::from([moving.clone(), quiet.clone()]),
+            chain: vec![chain.clone()],
+            ..FullDemand::default()
+        },
+        generation: 1,
+    };
+    let mut transport = Mock {
+        revision: "fixture".into(),
+        polls: VecDeque::new(),
+        subscriptions: vec![],
+        changes: vec![],
+        active: false,
+    };
+    link.step(&mut transport, 1000);
+    transport
+        .polls
+        .push_back(Ok(Poll::Data(full_fixture(), 1001)));
+    link.step(&mut transport, 1001);
+    let health = cache.lock().unwrap().health(1001, &settings);
+    let keys = &health["sockets"]["full"]["key_health"];
+    assert_eq!(keys["subscribed"], 3);
+    assert_eq!(keys["live"], 1, "one frame priced NSE_EQ|A");
+    assert_eq!(keys["stale"], 0);
+    assert_eq!(keys["silent"], 2);
+    assert_eq!(keys["state"], "silent");
+    assert_eq!(keys["silent_since_ms"], 1000, "since subscription");
+    assert_eq!(keys["silent_age_ms"], 1);
+    assert_eq!(keys["silent_families"]["held"], 1);
+    assert_eq!(keys["silent_families"]["chain"], 1);
+    assert_eq!(keys["silent_keys"], serde_json::json!([quiet, chain]));
+    assert_eq!(keys["stale_keys"], serde_json::json!([]));
+    // The top level aggregates both sockets by key without rows per key.
+    assert_eq!(health["key_health"]["silent"], 2);
+    assert_eq!(health["key_health"]["state"], "silent");
+
+    // The priced key ages past the executable bound: stale, not live.
+    let later = 1001 + nivra_core::market::MAX_FINANCIAL_AGE_MS + 1;
+    let health = cache.lock().unwrap().health(later, &settings);
+    let keys = &health["sockets"]["full"]["key_health"];
+    assert_eq!(keys["live"], 0);
+    assert_eq!(keys["stale"], 1);
+    assert_eq!(keys["stale_keys"], serde_json::json!([moving]));
+    assert_eq!(keys["stale_families"]["held"], 1);
+    assert_eq!(keys["stale_since_ms"], 1001);
+    assert_eq!(
+        keys["stale_age_ms"],
+        nivra_core::market::MAX_FINANCIAL_AGE_MS + 1
+    );
+    assert_eq!(keys["state"], "silent");
+    assert_eq!(health["key_health"]["stale"], 1);
+    assert_eq!(health["key_health"]["silent"], 2);
+}
+
+/// A reconnect clears the subscription, so a key that was live before is
+/// silent again rather than stale from its old receipt.
+#[test]
+fn a_reconnected_socket_forgets_keys_it_no_longer_holds() {
+    let key = "NSE_EQ|A".to_owned();
+    let settings = Settings {
+        reconnect_initial_ms: 100,
+        ..Settings::default()
+    };
+    let cache = Arc::new(Mutex::new(Cache::default()));
+    let (mut link, wanted) = full_link(&settings, &cache);
+    *wanted.lock().unwrap() = Wanted {
+        demand: FullDemand {
+            held: BTreeSet::from([key.clone()]),
+            ..FullDemand::default()
+        },
+        generation: 1,
+    };
+    let mut transport = Mock {
+        revision: "fixture".into(),
+        polls: VecDeque::new(),
+        subscriptions: vec![],
+        changes: vec![],
+        active: false,
+    };
+    link.step(&mut transport, 1000);
+    transport
+        .polls
+        .push_back(Ok(Poll::Data(full_fixture(), 1001)));
+    link.step(&mut transport, 1001);
+    assert_eq!(
+        cache.lock().unwrap().health(1001, &settings)["sockets"]["full"]["key_health"]["live"],
+        1
+    );
+    *wanted.lock().unwrap() = Wanted {
+        demand: FullDemand::default(),
+        generation: 2,
+    };
+    link.step(&mut transport, 1002);
+    let health = cache.lock().unwrap().health(1002, &settings);
+    assert_eq!(health["sockets"]["full"]["key_health"]["subscribed"], 0);
+    assert_eq!(health["sockets"]["full"]["key_health"]["silent"], 0);
+    assert_eq!(health["sockets"]["full"]["key_health"]["stale"], 0);
 }

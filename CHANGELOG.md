@@ -12,6 +12,13 @@
   records `option_gate_spot_missing`, instead of an empty observation. A cohort
   where no observation carries a spot and a candidate refuses with
   `option_cohort_input_missing` (#81).
+- Feed health reports per-key freshness, so a key that silently stops ticking
+  is no longer indistinguishable from a quiet market while the socket is
+  alive. `market_feed.key_health` and each socket's `key_health` count
+  `live`, `stale` (last tick older than the 2 s executable window) and
+  `silent` (no tick since the subscription) keys, name the families they
+  belong to, say when the episode started, and name at most eight keys. The
+  dashboard's Health page shows the same counts and families (#76).
 - Option expiry settles deterministically at the close from the clock and the
   contract the entry recorded, even when no held read succeeded: an
   out-of-the-money lot returns nothing and an in-the-money lot returns its

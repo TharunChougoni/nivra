@@ -1,5 +1,5 @@
 import { count, duration, numeric } from "./data";
-import type { ControllerLiveness, OperationalHealth } from "./types";
+import type { ControllerLiveness, KeyHealth, OperationalHealth } from "./types";
 
 const ALERT_STORE_STATUS: Record<string, string> = {
   available: "Available",
@@ -35,6 +35,47 @@ export function ageLabel(value: unknown): string {
   if (age === null) return "Not reported";
   if (age < 0) return "Not trusted (future clock)";
   return duration(age);
+}
+/** A key family as the operator reads it; a derivative names its underlying. */
+const KEY_FAMILIES: Record<string, string> = {
+  held: "held positions",
+  chain: "option chain",
+  shortlist: "shortlist",
+  universe: "cash universe",
+  index: "index feeds",
+  other: "unassigned",
+};
+export function keyFamilyLabel(family: string): string {
+  if (family.startsWith("derivatives:"))
+    return `derivatives on ${family.slice("derivatives:".length)}`;
+  return KEY_FAMILIES[family] ?? family;
+}
+/** "3 silent · 8 stale", or "every key ticking" when nothing is quiet. */
+export function keyHealthHeadline(health?: KeyHealth | null): string | null {
+  if (!health || numeric(health.subscribed) === null) return null;
+  const silent = numeric(health.silent) ?? 0;
+  const stale = numeric(health.stale) ?? 0;
+  const quiet: string[] = [];
+  if (silent > 0) quiet.push(`${count(silent)} silent`);
+  if (stale > 0) quiet.push(`${count(stale)} stale`);
+  return quiet.length ? quiet.join(" · ") : "every key ticking";
+}
+/** The families holding a silent or stale key, largest first. */
+export function keyFamilySummary(health?: KeyHealth | null): string | null {
+  if (!health) return null;
+  const totals = new Map<string, number>();
+  const add = (families?: Record<string, number> | null) => {
+    for (const [family, entries] of Object.entries(families ?? {}))
+      totals.set(family, (totals.get(family) ?? 0) + (numeric(entries) ?? 0));
+  };
+  add(health.stale_families);
+  add(health.silent_families);
+  const rows = [...totals.entries()]
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return rows.length
+    ? rows.map(([family, n]) => `${keyFamilyLabel(family)} ${count(n)}`).join(" · ")
+    : null;
 }
 export function secondsLabel(value: unknown): string {
   const seconds = numeric(value);
