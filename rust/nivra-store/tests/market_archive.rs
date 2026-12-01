@@ -304,6 +304,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
             from: day,
             to: monday,
             instruments: Some(vec![instrument.clone()]),
+            price_basis: Default::default(),
         };
         let read = read_bar_batches(&mut db, &window, Duration::from_secs(5), |_, _, _| Ok(()))?;
         assert_eq!(read.observed_days, 1, "{unit:?}");

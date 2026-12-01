@@ -333,3 +333,202 @@ pub fn archive_daily_bars(
     bars.reverse();
     Ok((bars, truncated))
 }
+
+/// A daily read on the recorded-action-adjusted basis.
+pub struct AdjustedDailyBars {
+    /// The bars a replay uses, restated onto the window's last session.
+    pub bars: Vec<DailyBar>,
+    /// What the read applied and the identity of its unadjusted source rows.
+    pub basis: super::AppliedBasis,
+}
+
+/// Identity of the unadjusted daily rows a read used, in read order. A read
+/// that applied no action reports this same hash as its adjusted bars.
+pub fn daily_source_sha256(bars: &[DailyBar]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for bar in bars {
+        hash.update((bar.key.len() as u64).to_be_bytes());
+        hash.update(bar.key.as_bytes());
+        hash.update(super::ist_midnight(bar.day).to_be_bytes());
+        for value in [
+            bar.open_paise,
+            bar.high_paise,
+            bar.low_paise,
+            bar.close_paise,
+            bar.volume,
+        ] {
+            hash.update(value.to_be_bytes());
+        }
+    }
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Restate one read of daily bars onto its last bar's scale. The action set is
+/// the archive's; nothing is derived from the price series itself.
+pub fn adjust_daily_bars(
+    bars: &[DailyBar],
+    actions: &[super::RecordedCorporateAction],
+) -> Result<AdjustedDailyBars> {
+    let source_sha256 = daily_source_sha256(bars);
+    let recorded = actions
+        .iter()
+        .map(|row| Ok((row.instrument_key.clone(), row.action()?)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut applied = std::collections::BTreeSet::new();
+    let mut adjusted = Vec::with_capacity(bars.len());
+    for bar in bars {
+        let mut prices = [
+            bar.open_paise,
+            bar.high_paise,
+            bar.low_paise,
+            bar.close_paise,
+        ];
+        let positions = recorded
+            .iter()
+            .enumerate()
+            .filter(|(_, (key, action))| *key == bar.key && action.ex_date > bar.day)
+            .map(|(position, _)| position)
+            .collect::<Vec<_>>();
+        let actions = positions
+            .iter()
+            .map(|position| recorded[*position].1.clone())
+            .collect::<Vec<_>>();
+        for price in &mut prices {
+            *price = nivra_core::corporate::adjust_paise(*price, bar.day, &actions)?;
+        }
+        applied.extend(positions);
+        adjusted.push(DailyBar {
+            key: bar.key.clone(),
+            day: bar.day,
+            open_paise: prices[0],
+            high_paise: prices[1],
+            low_paise: prices[2],
+            close_paise: prices[3],
+            volume: bar.volume,
+        });
+    }
+    let applied = applied
+        .iter()
+        .map(|position| recorded[*position].1.clone())
+        .collect::<Vec<_>>();
+    Ok(AdjustedDailyBars {
+        bars: adjusted,
+        basis: super::AppliedBasis {
+            price_basis: nivra_core::corporate::PriceBasis::RecordedActionAdjusted,
+            corporate_actions: nivra_core::corporate::AppliedActions::of(&applied),
+            source_sha256,
+        },
+    })
+}
+
+/// Daily bars over a window on the recorded-action-adjusted basis. Actions
+/// whose ex-date is after the first returned bar restate the prices before it.
+pub fn daily_bars_adjusted(
+    db: &mut Client,
+    keys: &[&str],
+    start: Option<NaiveDate>,
+    end: Option<NaiveDate>,
+) -> Result<AdjustedDailyBars> {
+    let bars = daily_bars(db, keys, start, end)?;
+    let (Some(first), Some(last)) = (
+        bars.iter().map(|bar| bar.day).min(),
+        bars.iter().map(|bar| bar.day).max(),
+    ) else {
+        return Ok(AdjustedDailyBars {
+            basis: super::AppliedBasis {
+                price_basis: nivra_core::corporate::PriceBasis::RecordedActionAdjusted,
+                corporate_actions: Default::default(),
+                source_sha256: daily_source_sha256(&[]),
+            },
+            bars,
+        });
+    };
+    let actions = super::corporate_actions(db, keys, first, last)?;
+    adjust_daily_bars(&bars, &actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nivra_core::corporate::ShareRatio;
+
+    fn day(text: &str) -> NaiveDate {
+        text.parse().unwrap()
+    }
+
+    fn bars() -> Vec<DailyBar> {
+        [
+            ("2026-02-09", 10_000),
+            ("2026-02-10", 9_985),
+            ("2026-02-11", 9_990),
+        ]
+        .into_iter()
+        .map(|(day, close)| DailyBar {
+            key: "NSE_EQ|SYNTHETIC".into(),
+            day: day.parse().unwrap(),
+            open_paise: close,
+            high_paise: close + 5,
+            low_paise: close - 5,
+            close_paise: close,
+            volume: 1_000,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_dividend_restates_the_daily_bars_before_its_ex_date_and_names_itself() {
+        let action = super::super::RecordedCorporateAction {
+            instrument_key: "NSE_EQ|SYNTHETIC".into(),
+            ex_date: day("2026-02-10"),
+            kind: nivra_core::corporate::ActionKind::Dividend,
+            ratio: None,
+            amount_paise: Some(15),
+            source: "NSE corporate actions 2026-02-05".into(),
+            payload_sha256: "7".repeat(64),
+        };
+        let read = adjust_daily_bars(&bars(), &[action]).unwrap();
+        // 99.85 + 0.15 makes the day before the ex-date continue into it.
+        assert_eq!(read.bars[0].close_paise, 9_985);
+        assert_eq!(read.bars[0].low_paise, 9_980);
+        assert_eq!(read.bars[0].high_paise, 9_990);
+        assert_eq!(read.bars[1].close_paise, 9_985);
+        assert_eq!(read.bars[2].close_paise, 9_990);
+        // Volume is not restated by a cash dividend.
+        assert!(read.bars.iter().all(|bar| bar.volume == 1_000));
+        assert_eq!(
+            read.basis.corporate_actions,
+            nivra_core::corporate::AppliedActions {
+                count: 1,
+                ex_dates: vec![day("2026-02-10")],
+                kinds: vec!["dividend".to_owned()],
+            }
+        );
+        assert_eq!(
+            read.basis.price_basis,
+            nivra_core::corporate::PriceBasis::RecordedActionAdjusted
+        );
+        // The same hash names the rows before restatement.
+        assert_eq!(read.basis.source_sha256, daily_source_sha256(&bars()));
+
+        let split = super::super::RecordedCorporateAction {
+            instrument_key: "NSE_EQ|SYNTHETIC".into(),
+            ex_date: day("2026-02-10"),
+            kind: nivra_core::corporate::ActionKind::Split,
+            ratio: Some(ShareRatio::new(1, 2).unwrap()),
+            amount_paise: None,
+            source: "NSE corporate actions 2026-02-05".into(),
+            payload_sha256: "8".repeat(64),
+        };
+        let read = adjust_daily_bars(&bars(), &[split]).unwrap();
+        assert_eq!(read.bars[0].close_paise, 5_000);
+        assert_eq!(read.bars[1].close_paise, 9_985);
+        assert_eq!(
+            read.basis.corporate_actions.kinds,
+            vec!["split".to_owned()]
+        );
+    }
+}

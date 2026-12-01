@@ -923,6 +923,7 @@ fn archive_bar_job_replays_closed_splits() -> Result<()> {
         from: from.parse()?,
         to: to.parse()?,
         instruments: None,
+        price_basis: Default::default(),
     };
     let split = ist_midnight(split.parse()?);
     let now = millis();

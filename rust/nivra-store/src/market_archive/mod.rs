@@ -1,10 +1,15 @@
 //! TimescaleDB archive for original market receipts and normalized observations.
 
 mod backtest;
+mod corporate;
 mod history;
 pub use backtest::{
     Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ZERO_PRICE_BAR,
     bar_snapshot, bar_snapshot_with_prefix, ist_midnight, read_bar_batches,
+};
+pub use corporate::{
+    AppliedBasis, CorporateActionImport, CorporateActionRow, MAX_SOURCE_BYTES,
+    RecordedCorporateAction, corporate_actions, import_corporate_actions,
 };
 pub mod options;
 mod quote_replay;
@@ -13,8 +18,9 @@ mod universes;
 mod writer;
 
 pub use history::{
-    ArchiveMinuteBar, CoverageWindow, CoveredDays, DailyBar, DailyCoverage, archive_daily_bars,
-    archive_minute_bars, covered_days, daily_bars, daily_coverage, daily_instrument_keys,
+    AdjustedDailyBars, ArchiveMinuteBar, CoverageWindow, CoveredDays, DailyBar, DailyCoverage,
+    adjust_daily_bars, archive_daily_bars, archive_minute_bars, covered_days, daily_bars,
+    daily_bars_adjusted, daily_coverage, daily_instrument_keys, daily_source_sha256,
     last_daily_bar_day, latest_daily_bars, lock_history_download,
 };
 pub use postgres::Client as ArchiveClient;
@@ -151,6 +157,7 @@ pub fn init(db: &mut Client) -> Result<()> {
                          CHECK (kind IN (1, 2, 3, 4))",
                 )?;
                 tx.batch_execute(include_str!("feed.sql"))?;
+                tx.batch_execute(include_str!("corporate.sql"))?;
             }
             tx.execute("UPDATE schema_version SET version = $1", &[&SCHEMA_VERSION])?;
         }
@@ -161,6 +168,7 @@ pub fn init(db: &mut Client) -> Result<()> {
             tx.batch_execute(include_str!("universes.sql"))?;
             tx.batch_execute(include_str!("quote_replay.sql"))?;
             tx.batch_execute(include_str!("feed.sql"))?;
+            tx.batch_execute(include_str!("corporate.sql"))?;
             tx.execute(
                 "INSERT INTO schema_version (version) VALUES ($1)",
                 &[&SCHEMA_VERSION],
@@ -182,6 +190,7 @@ pub struct Check {
     pub minute_bars: i64,
     pub coverage: i64,
     pub session_universes: i64,
+    pub corporate_actions: i64,
 }
 
 pub fn check(db: &mut Client) -> Result<Check> {
@@ -202,7 +211,8 @@ pub fn check(db: &mut Client) -> Result<Check> {
         "SELECT (SELECT count(*) FROM instruments), (SELECT count(*) FROM receipts),
                 (SELECT count(*) FROM quote_obs), (SELECT count(*) FROM feed_obs),
                 (SELECT count(*) FROM daily_bars), (SELECT count(*) FROM minute_bars),
-                (SELECT count(*) FROM coverage), (SELECT count(*) FROM session_universes)",
+                (SELECT count(*) FROM coverage), (SELECT count(*) FROM session_universes),
+                (SELECT count(*) FROM corporate_actions)",
         &[],
     )?;
     tx.commit()?;
@@ -216,5 +226,6 @@ pub fn check(db: &mut Client) -> Result<Check> {
         minute_bars: row.get(5),
         coverage: row.get(6),
         session_universes: row.get(7),
+        corporate_actions: row.get(8),
     })
 }

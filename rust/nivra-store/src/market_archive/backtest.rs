@@ -1,6 +1,7 @@
 //! Read timestamp-ordered cash bars from one read-only archive snapshot.
-use super::{Client, Result};
+use super::{AppliedBasis, Client, Result, corporate_actions};
 use chrono::{Datelike, NaiveDate};
+use nivra_core::corporate::{AppliedActions, PriceBasis, adjust_paise};
 use postgres::{IsolationLevel, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -32,6 +33,11 @@ pub struct BarWindow {
     pub to: NaiveDate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruments: Option<Vec<String>>,
+    /// What price scale the read returns. The default restates the window onto
+    /// its last session using the recorded corporate actions inside it; asking
+    /// for source prices across a recorded ex-date is refused.
+    #[serde(default)]
+    pub price_basis: PriceBasis,
 }
 
 impl BarWindow {
@@ -117,6 +123,16 @@ pub struct BarCoverage {
     pub partial_days_total: usize,
     /// Rows dropped at parse, by snake_case reason.
     pub rejected: BTreeMap<String, usize>,
+    /// The price scale the returned bars are on and what was applied to reach
+    /// it. A window with no recorded action reports an empty adjustment.
+    #[serde(default)]
+    pub price_basis: PriceBasis,
+    #[serde(default)]
+    pub corporate_actions: AppliedActions,
+    /// Identity of the unadjusted source rows this read used. It equals the
+    /// consumer's `ordered_sha256` whenever no action restated a price.
+    #[serde(default)]
+    pub source_sha256: String,
     pub complete: bool,
 }
 
@@ -136,6 +152,21 @@ pub struct BarSnapshotBuilder {
     bars: usize,
 }
 
+/// One batch's canonical encoding. A hash taken over the source rows before a
+/// corporate action restates them keeps the meaning it had before actions.
+fn hash_bar_batch(hash: &mut Sha256, at: i64, keys: &[String], bars: &[Bar]) {
+    hash.update(at.to_be_bytes());
+    hash.update((bars.len() as u64).to_be_bytes());
+    for bar in bars {
+        let key = &keys[bar.instrument];
+        hash.update((key.len() as u64).to_be_bytes());
+        hash.update(key.as_bytes());
+        for value in [bar.open, bar.high, bar.low, bar.close, bar.volume] {
+            hash.update(value.to_be_bytes());
+        }
+    }
+}
+
 impl BarSnapshotBuilder {
     pub fn push(&mut self, at: i64, keys: &[String], bars: &[Bar]) {
         let day = nivra_core::autoresearch::ist_day(at);
@@ -143,16 +174,7 @@ impl BarSnapshotBuilder {
             self.dates.push(day);
         }
         self.bars += bars.len();
-        self.hash.update(at.to_be_bytes());
-        self.hash.update((bars.len() as u64).to_be_bytes());
-        for bar in bars {
-            let key = &keys[bar.instrument];
-            self.hash.update((key.len() as u64).to_be_bytes());
-            self.hash.update(key.as_bytes());
-            for value in [bar.open, bar.high, bar.low, bar.close, bar.volume] {
-                self.hash.update(value.to_be_bytes());
-            }
-        }
+        hash_bar_batch(&mut self.hash, at, keys, bars);
     }
 
     pub fn finish(self) -> BarSnapshot {
@@ -255,22 +277,78 @@ pub fn read_bar_batches(
             ],
         )?,
     };
+    // The actions whose ex-date is inside the window restate the bars before
+    // it. They are read inside the same snapshot as the bars, so the prices a
+    // replay sees and the actions it applied describe one archive state.
+    let key_refs = keys.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut recorded = Vec::new();
+    let mut by_instrument: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for row in corporate_actions(&mut tx, &key_refs, window.from, window.to)? {
+        let instrument = keys
+            .iter()
+            .position(|key| *key == row.instrument_key)
+            .ok_or("corporate_action_instrument_missing")?;
+        by_instrument
+            .entry(instrument)
+            .or_default()
+            .push(recorded.len());
+        recorded.push(row.action()?);
+    }
+    if window.price_basis == PriceBasis::Source && !recorded.is_empty() {
+        // A source-price replay would compare a pre-split entry with a
+        // post-split quote. Refuse instead of reporting the false break.
+        return Err("corporate_action_missing".into());
+    }
     let requested_keys = window.instruments.as_ref().map_or(keys.len(), Vec::len);
     let mut bars = Vec::new();
     let mut timestamp = None;
     let mut observed: BTreeMap<NaiveDate, BTreeSet<usize>> = BTreeMap::new();
     let mut bar_count = 0usize;
     let mut rejected: BTreeMap<String, usize> = BTreeMap::new();
+    let mut applied: BTreeSet<usize> = BTreeSet::new();
+    let mut source = Sha256::new();
     let mut dispatch = |at, bars: &mut Vec<Bar>| {
         bars.sort_unstable_by_key(|b| b.instrument);
         if !bars.is_empty() {
             let day = nivra_core::autoresearch::ist_day(at);
+            hash_bar_batch(&mut source, at, &keys, bars);
+            let mut adjusted = Vec::with_capacity(bars.len());
+            for bar in bars.iter() {
+                let mut prices = [bar.open, bar.high, bar.low, bar.close];
+                let mut used = Vec::new();
+                if let Some(positions) = by_instrument.get(&bar.instrument) {
+                    let rules = positions
+                        .iter()
+                        .copied()
+                        .filter(|position| recorded[*position].ex_date > day)
+                        .collect::<Vec<_>>();
+                    if !rules.is_empty() {
+                        let actions = rules
+                            .iter()
+                            .map(|position| recorded[*position].clone())
+                            .collect::<Vec<_>>();
+                        for price in &mut prices {
+                            *price = adjust_paise(*price, day, &actions)?;
+                        }
+                        used = rules;
+                    }
+                }
+                applied.extend(used);
+                adjusted.push(Bar {
+                    instrument: bar.instrument,
+                    open: prices[0],
+                    high: prices[1],
+                    low: prices[2],
+                    close: prices[3],
+                    volume: bar.volume,
+                });
+            }
             observed
                 .entry(day)
                 .or_default()
-                .extend(bars.iter().map(|bar| bar.instrument));
-            bar_count += bars.len();
-            on_batch(at, &keys, bars)?;
+                .extend(adjusted.iter().map(|bar| bar.instrument));
+            bar_count += adjusted.len();
+            on_batch(at, &keys, &adjusted)?;
         }
         bars.clear();
         Ok::<_, Box<dyn std::error::Error>>(())
@@ -308,6 +386,21 @@ pub fn read_bar_batches(
     if let Some(at) = timestamp {
         dispatch(at, &mut bars)?;
     }
+    drop(dispatch);
+    let basis = AppliedBasis {
+        price_basis: window.price_basis,
+        corporate_actions: AppliedActions::of(
+            &applied
+                .iter()
+                .map(|position| recorded[*position].clone())
+                .collect::<Vec<_>>(),
+        ),
+        source_sha256: source
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    };
     let coverage = classify_coverage(
         &mut tx,
         window,
@@ -315,6 +408,7 @@ pub fn read_bar_batches(
         &observed,
         bar_count,
         rejected,
+        &basis,
     )?;
     tx.commit()?;
     Ok(coverage)
@@ -331,6 +425,7 @@ fn classify_coverage(
     observed: &BTreeMap<NaiveDate, BTreeSet<usize>>,
     bars: usize,
     rejected: BTreeMap<String, usize>,
+    basis: &AppliedBasis,
 ) -> Result<BarCoverage> {
     let explicit = window.instruments.is_some();
     let candidates: Vec<NaiveDate> = window
@@ -351,6 +446,7 @@ fn classify_coverage(
         bars,
         rejected,
         &market,
+        basis,
     ))
 }
 
@@ -361,6 +457,7 @@ fn classify(
     bars: usize,
     rejected: BTreeMap<String, usize>,
     market: &BTreeSet<NaiveDate>,
+    basis: &AppliedBasis,
 ) -> BarCoverage {
     let explicit = window.instruments.is_some();
     let mut missing = Vec::new();
@@ -404,6 +501,9 @@ fn classify(
         partial_days: partial,
         partial_days_total,
         rejected,
+        price_basis: basis.price_basis,
+        corporate_actions: basis.corporate_actions.clone(),
+        source_sha256: basis.source_sha256.clone(),
         complete,
     }
 }
@@ -460,6 +560,15 @@ mod tests {
             from: day(from),
             to: day(to),
             instruments: explicit.then(|| vec!["NSE_EQ|A".into(), "NSE_EQ|B".into()]),
+            price_basis: PriceBasis::default(),
+        }
+    }
+
+    fn basis() -> AppliedBasis {
+        AppliedBasis {
+            price_basis: PriceBasis::RecordedActionAdjusted,
+            corporate_actions: AppliedActions::default(),
+            source_sha256: "0".repeat(64),
         }
     }
 
@@ -502,6 +611,7 @@ mod tests {
             4,
             BTreeMap::new(),
             &market,
+            &basis(),
         );
         assert_eq!(coverage.observed_days, 3);
         assert_eq!(coverage.missing_days, vec![day(dates[1])]);
@@ -519,6 +629,7 @@ mod tests {
             2,
             BTreeMap::from([(ZERO_PRICE_BAR.into(), 2)]),
             &BTreeSet::from([day(dates[0])]),
+            &basis(),
         );
         assert!(!rejected.complete);
         assert_eq!(rejected.rejected.get(ZERO_PRICE_BAR), Some(&2));
@@ -533,6 +644,7 @@ mod tests {
             6,
             BTreeMap::new(),
             &dates[..3].iter().map(|date| day(date)).collect(),
+            &basis(),
         );
         assert!(complete.complete);
         assert!(complete.missing_days.is_empty());
@@ -548,6 +660,7 @@ mod tests {
             2,
             BTreeMap::new(),
             &BTreeSet::new(),
+            &basis(),
         );
         assert!(universe.partial_days.is_empty());
         assert_eq!(universe.requested_instruments, None);

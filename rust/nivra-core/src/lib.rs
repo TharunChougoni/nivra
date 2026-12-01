@@ -14,6 +14,8 @@ pub mod time;
 
 pub mod book_phase;
 
+pub mod corporate;
+
 pub mod execution;
 
 pub mod discovery;

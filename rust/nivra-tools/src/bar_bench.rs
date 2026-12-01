@@ -148,6 +148,7 @@ fn request(options: &Options, costs: &CostStack, params: Value) -> Result<Reques
             from: options.from,
             to: options.to,
             instruments: None,
+            price_basis: Default::default(),
         },
         splits: BacktestWindows {
             training_from_ms: day(options.from),

@@ -67,6 +67,7 @@ pub(in crate::runtime::autoresearch) fn campaign_manifest(
                 keys.dedup();
                 keys
             }),
+            price_basis: Default::default(),
         },
         splits: BacktestWindows {
             training_from_ms: ist_midnight(from),

@@ -181,7 +181,7 @@ fn insert_or_verify(
     Ok(None)
 }
 
-fn insert_instruments(tx: &mut Transaction<'_>, keys: &[&str]) -> Result<()> {
+pub(super) fn insert_instruments(tx: &mut Transaction<'_>, keys: &[&str]) -> Result<()> {
     // A common lock order prevents deadlocks when two new batches overlap.
     tx.execute_typed(
         "INSERT INTO instruments (key)

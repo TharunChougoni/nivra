@@ -145,6 +145,7 @@ fn seed_qualification_bars(
         from: "2025-12-01".parse()?,
         to: "2026-10-31".parse()?,
         instruments: Some(vec![key]),
+        price_basis: Default::default(),
     })
 }
 
