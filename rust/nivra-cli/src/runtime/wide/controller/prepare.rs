@@ -178,10 +178,11 @@ impl Controller {
         {
             self.option_retry = millis() + 15_000;
             if let Some(spot) = options::spot_quote(&self.index_context, c, now) {
+                let held = options::universe::HeldContracts::of(&self.p);
                 self.pending_options = Some(Preparation::spawn(
                     c,
                     self.events.notify(),
-                    move |client, c| options::prepare(client, c, spot, now),
+                    move |client, c| options::prepare(client, c, spot, now, &held),
                 )?);
             } else {
                 self.option_status = serde_json::json!({
