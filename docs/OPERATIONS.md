@@ -171,6 +171,25 @@ the unit does not grant (`preflight_unit_path_uncovered`). From a shell, set
 registered research file reports `research_registered_bytes_changed`. See
 [research](RESEARCH.md).
 
+`preflight` exits non-zero only for what protection needs: a config that
+parses, and a book, sessions root and ledger directory this user can write and
+the unit grants. Everything else runs one lane or one research turn. A missing
+binary, prompt, model or credential prints one line per finding and exits
+zero, for example:
+
+```text
+preflight_degraded code=preflight_agent_auth_missing lanes=research
+preflight_degraded code=preflight_agent_model_unknown lanes=fno,review
+preflight_ok
+```
+
+Those lanes degrade; the controller still protects open positions at their
+deterministic exits, refuses new risk and reports the lane failure on the
+dashboard. An agent directory the unit does not grant reports
+`preflight_agent_dir_uncovered` rather than refusing the start. The service
+manager logs the lines, so `journalctl --user -u nivra-paper.service` shows why
+a lane is idle after a restart.
+
 `readiness` is read-only and calls no provider. It reports models, history and
 rollover separately. Each lane in `models.roles` takes its status from local
 evidence only:
@@ -185,7 +204,8 @@ evidence only:
 `last_turn` names the evidence: turn id, time, status, error and any fallback
 (from, to and reason). Configuration alone never makes a lane ready.
 `credential_check` stays `not_checked` because readiness does not check model
-credentials. `preflight` checks credential presence when the service starts.
+credentials. `preflight` checks credential presence when the service starts and
+names the stranded lanes; it does not refuse the start.
 
 The fno lane sets `models.status` (`model_roles_ready`,
 `model_roles_degraded`, `model_roles_unknown` or `model_roles_blocked`). The

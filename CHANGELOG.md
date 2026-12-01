@@ -13,6 +13,20 @@
 - A rebuilt option shortlist keeps every held strike with the contract its
   entry recorded, so a spot move or a restart no longer leaves a held strike
   without a contract to sell or settle (#62).
+- Protection survives an archive outage. A REST receipt the archive spool
+  cannot take is recorded as an explicit `archive_quote_gap` at its own
+  receipt time instead of a reference the archive cannot honour, protective
+  exits and sells still run on that receipt, the controller starts and keeps
+  protecting when the spool cannot be opened at all, and the spool is retried
+  every minute so a repaired disk ends the gap. New risk is refused with
+  `archive_unavailable` until a receipt reaches the archive again, and the
+  dashboard reports `market_archive` (#63).
+- `preflight` refuses a start only for what protection needs: a config that
+  parses and a book, sessions root and ledger directory the user can write and
+  the unit grants. A missing agent install, prompt, model or credential prints
+  `preflight_degraded code=... lanes=...` and exits zero, so a restart no
+  longer leaves open positions unprotected over a research-only credential
+  (#63).
 - Correct the 2026 NSE calendar for the January 15 holiday, the February 1
   Budget session, and the November 8 Muhurat session. Overnight research
   accepts archived special sessions and lists missing or unexpected dates
@@ -150,6 +164,14 @@
      Overview dashboard shows `Paper risk`. If your webhook receiver filters
      alert names, allow `risk_reducing`. Historical replays without `"risk"` in
      their manifest continue using legacy uncapped semantics.
+- Reinstall the [paper host services](docs/OPERATIONS.md#install-the-paper-host-services)
+  so the unit picks up the new comments. `preflight` keeps checking the same
+  things; it now names the lanes a missing credential strands and still exits
+  zero. Run `nivra preflight --config PAPER_CONFIG` after deploying and read
+  any `preflight_degraded` lines before the restart.
+- Restart `nivra-paper.service`. A book that already traded through an archive
+  outage keeps its `archive_quote_gap` ticks; replay skips them and reads every
+  archived receipt. Nothing needs to be rewritten.
 - The updated binary uses the corrected embedded calendar on its next research
   tick. If the loop still waits, check the date details in the dashboard's
   research section or `SESSIONS_ROOT/research/loop.ndjson`.

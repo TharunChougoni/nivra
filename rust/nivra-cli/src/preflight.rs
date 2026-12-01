@@ -1,11 +1,18 @@
 //! Offline sandbox admission; never opens credentials, journals or books.
 //! Provider credential presence is asked of the pi agent, which reports only
 //! whether each configured provider has one.
+//!
+//! The admission contract is what protection needs: a config that parses, a
+//! book, a sessions root and a ledger directory the unit grants and this user
+//! can write. Everything else runs one lane or one research turn, and a
+//! missing install, prompt, model or credential only degrades the lanes that
+//! need it. A restarted controller with open positions must reach its
+//! deterministic exits; it never waits for a model credential.
 use crate::runtime::agent::AgentSettings;
 use chrono::NaiveDate;
 use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
@@ -63,7 +70,7 @@ fn writable(path: &Path, code: &'static str) -> Result<(PathBuf, u32), &'static 
 }
 
 #[derive(Deserialize)]
-struct AgentCheck {
+struct AgentCheckReply {
     models: Vec<CheckedModel>,
 }
 
@@ -73,9 +80,53 @@ struct CheckedModel {
     auth: bool,
 }
 
-/// The pi agent can start, write its own directory and reach every configured
-/// lane model and fallback with stored or passed credentials.
-fn agent(settings: &AgentSettings) -> Result<PathBuf, &'static str> {
+/// One finding that degrades lanes instead of stopping the controller. The
+/// paper book protects open positions at deterministic exits; a model, prompt
+/// or credential that is missing only stops the lanes that need it.
+#[derive(Debug, PartialEq, Eq)]
+struct Degraded {
+    code: String,
+    lanes: Vec<String>,
+}
+
+impl Degraded {
+    fn new(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            lanes: Vec::new(),
+        }
+    }
+
+    fn every_lane(code: impl Into<String>, settings: &AgentSettings) -> Self {
+        Self {
+            code: code.into(),
+            lanes: settings
+                .lanes
+                .keys()
+                .map(|lane| lane.as_str().to_owned())
+                .collect(),
+        }
+    }
+}
+
+/// The agent directory the unit must grant, plus why the lanes cannot run.
+struct AgentCheck {
+    dir: Option<PathBuf>,
+    degraded: Option<Degraded>,
+}
+
+impl AgentCheck {
+    fn degraded(settings: &AgentSettings, code: &'static str) -> Self {
+        Self {
+            dir: None,
+            degraded: Some(Degraded::every_lane(code, settings)),
+        }
+    }
+}
+
+/// The pi agent install and prompts every lane needs. A missing one degrades
+/// the lanes; it never stops the controller.
+fn agent_install(settings: &AgentSettings) -> Result<(), &'static str> {
     if !fs::metadata(&settings.node)
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     {
@@ -110,22 +161,32 @@ fn agent(settings: &AgentSettings) -> Result<PathBuf, &'static str> {
     }) {
         return Err("preflight_agent_prompts_missing");
     }
-    let (dir, uid) = writable(&settings.agent_dir, "preflight_agent_dir_not_writable")?;
-    if fs::metadata(&dir)
-        .map_err(|_| "preflight_agent_dir_not_writable")?
-        .uid()
-        != uid
-    {
-        return Err("preflight_agent_dir_not_owned");
+    Ok(())
+}
+
+/// Which configured lanes depend on each model. The agent answers one query
+/// per distinct model, and a missing credential names the lanes it strands.
+fn lane_models(settings: &AgentSettings) -> BTreeMap<(String, String), BTreeSet<&'static str>> {
+    let mut models = BTreeMap::new();
+    for (lane, settings) in &settings.lanes {
+        for model in std::iter::once(&settings.model).chain(&settings.fallback) {
+            models
+                .entry((model.provider.clone(), model.id.clone()))
+                .or_insert_with(BTreeSet::new)
+                .insert(lane.as_str());
+        }
     }
-    let models: BTreeSet<(&str, &str)> = settings
-        .lanes
-        .values()
-        .flat_map(|lane| std::iter::once(&lane.model).chain(&lane.fallback))
-        .map(|model| (model.provider.as_str(), model.id.as_str()))
-        .collect();
+    models
+}
+
+/// Ask the agent which configured models it knows and has a credential for.
+/// A model without one strands exactly the lanes that use it. The reply is
+/// positional: the agent answers one entry per queried model, in order.
+fn agent_credentials(settings: &AgentSettings) -> Result<(), Degraded> {
+    let models = lane_models(settings);
+    let every_lane = || Degraded::every_lane("preflight_agent_check_failed", settings);
     let query: Vec<_> = models
-        .iter()
+        .keys()
         .map(|(provider, id)| serde_json::json!({"provider":provider,"id":id}))
         .collect();
     let output = crate::runtime::agent::command(settings)
@@ -134,21 +195,55 @@ fn agent(settings: &AgentSettings) -> Result<PathBuf, &'static str> {
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
-        .map_err(|_| "preflight_agent_check_failed")?;
-    let check: AgentCheck = serde_json::from_slice(&output.stdout)
+        .map_err(|_| every_lane())?;
+    let check: AgentCheckReply = serde_json::from_slice(&output.stdout)
         .ok()
-        .filter(|check: &AgentCheck| output.status.success() && check.models.len() == models.len())
-        .ok_or("preflight_agent_check_failed")?;
-    if check.models.iter().any(|model| !model.known) {
-        return Err("preflight_agent_model_unknown");
+        .filter(|check: &AgentCheckReply| {
+            output.status.success() && check.models.len() == models.len()
+        })
+        .ok_or_else(every_lane)?;
+    let mut degraded: Option<Degraded> = None;
+    for (((_, _), lanes), reply) in models.iter().zip(check.models.iter()) {
+        let code = match (reply.known, reply.auth) {
+            (true, true) => continue,
+            (false, _) => "preflight_agent_model_unknown",
+            (true, false) => "preflight_agent_auth_missing",
+        };
+        let entry = degraded.get_or_insert(Degraded::new(code));
+        entry
+            .lanes
+            .extend(lanes.iter().map(|lane| (*lane).to_owned()));
     }
-    if check.models.iter().any(|model| !model.auth) {
-        return Err("preflight_agent_auth_missing");
+    match degraded {
+        Some(mut degraded) => {
+            degraded.lanes.sort();
+            degraded.lanes.dedup();
+            Err(degraded)
+        }
+        None => Ok(()),
     }
-    Ok(dir)
 }
 
-fn inspect(config: &Path, unit: Option<&Path>) -> Result<(), &'static str> {
+/// Every lane needs the install, its prompt and a writable agent directory.
+/// A missing one degrades the lanes; the controller still protects the book.
+fn agent(settings: &AgentSettings) -> AgentCheck {
+    if let Err(code) = agent_install(settings) {
+        return AgentCheck::degraded(settings, code);
+    }
+    let (dir, uid) = match writable(&settings.agent_dir, "preflight_agent_dir_not_writable") {
+        Ok(found) => found,
+        Err(code) => return AgentCheck::degraded(settings, code),
+    };
+    if !fs::metadata(&dir).is_ok_and(|meta| meta.uid() == uid) {
+        return AgentCheck::degraded(settings, "preflight_agent_dir_not_owned");
+    }
+    AgentCheck {
+        dir: Some(dir),
+        degraded: agent_credentials(settings).err(),
+    }
+}
+
+fn inspect(config: &Path, unit: Option<&Path>) -> Result<Vec<Degraded>, &'static str> {
     let paths: Paths =
         serde_json::from_slice(&fs::read(config).map_err(|_| "preflight_config_unreadable")?)
             .map_err(|_| "preflight_config_invalid")?;
@@ -165,29 +260,47 @@ fn inspect(config: &Path, unit: Option<&Path>) -> Result<(), &'static str> {
         (&root, "preflight_sessions_not_writable"),
         (journal, "preflight_journal_dir_not_writable"),
     ];
-    let mut resolved = Vec::new();
+    let mut resolved: Vec<(PathBuf, bool)> = Vec::new();
     for (path, code) in required {
-        resolved.push(writable(path, code)?.0);
+        resolved.push((writable(path, code)?.0, false));
     }
+    // Everything below runs one lane or one research turn. The controller
+    // protects open positions at its deterministic exits without any of it, so
+    // a missing model, prompt or credential is reported and never fatal.
+    let mut degraded = Vec::new();
     if let Some(planner) = paths.planner_config.as_deref() {
-        let planner = match paths.session {
+        let loaded = match paths.session {
             Some(session) => {
                 crate::runtime::planner::PlannerConfig::load_for_session(planner, session)
             }
             None => crate::runtime::planner::PlannerConfig::load(planner),
-        }
-        .map_err(|_| "preflight_planner_config_invalid")?;
-        if let Some(research) = planner.research_tools.as_ref() {
+        };
+        let planner = match loaded {
+            Ok(planner) => Some(planner),
+            Err(_) => {
+                degraded.push(Degraded::new("preflight_planner_config_invalid"));
+                None
+            }
+        };
+        if let Some(research) = planner.as_ref().and_then(|p| p.research_tools.as_ref()) {
             // Registered research bytes are reviewed inputs. Check them before a
             // post-close review call instead of discovering a stale path later.
-            crate::runtime::harness::validate_research_files(research)?;
+            if let Err(code) = crate::runtime::harness::validate_research_files(research) {
+                degraded.push(Degraded::new(code));
+            }
         }
-        if let Some(env) = planner.research_env.as_ref() {
-            nivra_sandbox::env::verified_site_packages(&env.env_dir, env.env_sha256.as_deref())
-                .map_err(|_| "preflight_research_env_unavailable")?;
+        if let Some(env) = planner.as_ref().and_then(|p| p.research_env.as_ref())
+            && nivra_sandbox::env::verified_site_packages(&env.env_dir, env.env_sha256.as_deref())
+                .is_err()
+        {
+            degraded.push(Degraded::new("preflight_research_env_unavailable"));
         }
-        if let Some(settings) = planner.agent.as_ref() {
-            resolved.push(agent(settings)?);
+        if let Some(settings) = planner.as_ref().and_then(|p| p.agent.as_ref()) {
+            let check = agent(settings);
+            if let Some(dir) = check.dir {
+                resolved.push((dir, true));
+            }
+            degraded.extend(check.degraded);
         }
     }
     let coverage = if let Some(unit) = unit {
@@ -228,18 +341,33 @@ fn inspect(config: &Path, unit: Option<&Path>) -> Result<(), &'static str> {
     };
     if let Some(coverage) = coverage {
         let allowed = grants(&coverage, &home)?;
-        if resolved
-            .iter()
-            .any(|p| !allowed.iter().any(|a| p.starts_with(a)))
-        {
+        for (path, lane) in &resolved {
+            if allowed.iter().any(|a| path.starts_with(a)) {
+                continue;
+            }
+            if *lane {
+                degraded.push(Degraded::new("preflight_agent_dir_uncovered"));
+                continue;
+            }
             return Err("preflight_unit_path_uncovered");
         }
     }
-    Ok(())
+    Ok(degraded)
 }
 pub fn entry(config: &Path, unit: Option<&Path>) -> ExitCode {
     match inspect(config, unit) {
-        Ok(()) => {
+        Ok(degraded) => {
+            for finding in &degraded {
+                if finding.lanes.is_empty() {
+                    eprintln!("preflight_degraded code={}", finding.code);
+                } else {
+                    eprintln!(
+                        "preflight_degraded code={} lanes={}",
+                        finding.code,
+                        finding.lanes.join(",")
+                    );
+                }
+            }
             println!("preflight_ok");
             ExitCode::SUCCESS
         }
@@ -273,7 +401,7 @@ mod tests {
             format!("[Service]\nReadWritePaths={}\n", root.display()),
         )
         .unwrap();
-        assert_eq!(inspect(&config, Some(&unit)), Ok(()));
+        assert_eq!(inspect(&config, Some(&unit)), Ok(vec![]));
         // A missing optional entry grants nothing; a missing required one refuses.
         let missing = root.join("absent-research");
         fs::write(
@@ -285,7 +413,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(inspect(&config, Some(&unit)), Ok(()));
+        assert_eq!(inspect(&config, Some(&unit)), Ok(vec![]));
         fs::write(
             &unit,
             format!(
@@ -373,22 +501,24 @@ mod tests {
         )
         .unwrap();
         write_planner(&runtime, &sha(b"runtime-fixture"));
-        assert_eq!(inspect(&with_planner, Some(&unit)), Ok(()));
+        assert_eq!(inspect(&with_planner, Some(&unit)), Ok(vec![]));
+        // A stale research input degrades the review lane; it never stops a
+        // controller that has open positions to protect.
         write_planner(&root.join("stale-nivra-analysis"), &sha(b"runtime-fixture"));
         assert_eq!(
             inspect(&with_planner, Some(&unit)),
-            Err("research_runtime_unreadable")
+            Ok(vec![Degraded::new("research_runtime_unreadable")])
         );
         fs::write(root.join("stale-nivra-analysis"), b"replaced").unwrap();
         assert_eq!(
             inspect(&with_planner, Some(&unit)),
-            Err("research_registered_bytes_changed")
+            Ok(vec![Degraded::new("research_registered_bytes_changed")])
         );
         assert_eq!(fs::read_to_string(journal).unwrap(), "original");
     }
 
     #[test]
-    fn pi_agent_install_directory_and_credentials_fail_closed() {
+    fn a_missing_agent_or_credential_degrades_lanes_and_never_stops_the_controller() {
         let dir = tempfile::tempdir().unwrap();
         let pi = tempfile::tempdir().unwrap();
         let (root, agent_dir) = (dir.path(), pi.path());
@@ -453,7 +583,7 @@ mod tests {
             .unwrap();
         };
         reply(true, true);
-        assert_eq!(inspect(&config, Some(&unit)), Ok(()));
+        assert_eq!(inspect(&config, Some(&unit)), Ok(vec![]));
         let query: serde_json::Value =
             serde_json::from_slice(&fs::read(agent_dir.join("query.json")).unwrap()).unwrap();
         assert_eq!(
@@ -461,50 +591,66 @@ mod tests {
             serde_json::json!([{"provider":"mistral","id":"deepseek-v4-1-flash-1017"},
                 {"provider":"openai-codex","id":"gpt-6.1-sol"}])
         );
-        grant(&[root]);
+        // The book's directories are what protection needs; a unit that does not
+        // grant them still refuses to start.
+        grant(&[agent_dir]);
         assert_eq!(
             inspect(&config, Some(&unit)),
             Err("preflight_unit_path_uncovered")
         );
+        // An uncovered agent directory only strands the lanes that write it.
+        grant(&[root]);
+        assert_eq!(
+            inspect(&config, Some(&unit)),
+            Ok(vec![Degraded::new("preflight_agent_dir_uncovered")])
+        );
         grant(&[root, agent_dir]);
+        let both = |code: &str| {
+            Ok(vec![Degraded {
+                code: code.into(),
+                lanes: vec!["fno".into(), "review".into()],
+            }])
+        };
+        // T1.7: a missing model credential degrades the lanes that use it. It
+        // never keeps a restarted controller from protecting open positions.
         reply(true, false);
         assert_eq!(
             inspect(&config, Some(&unit)),
-            Err("preflight_agent_auth_missing")
+            both("preflight_agent_auth_missing")
         );
         reply(false, true);
         assert_eq!(
             inspect(&config, Some(&unit)),
-            Err("preflight_agent_model_unknown")
+            both("preflight_agent_model_unknown")
         );
         fs::write(agent_dir.join("check.json"), "not json").unwrap();
         assert_eq!(
             inspect(&config, Some(&unit)),
-            Err("preflight_agent_check_failed")
+            both("preflight_agent_check_failed")
         );
         fs::set_permissions(agent_dir, fs::Permissions::from_mode(0o500)).unwrap();
         let readonly = inspect(&config, Some(&unit));
         fs::set_permissions(agent_dir, fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(readonly, Err("preflight_agent_dir_not_writable"));
+        assert_eq!(readonly, both("preflight_agent_dir_not_writable"));
         fs::remove_file(prompts.join("review.md")).unwrap();
         assert_eq!(
             inspect(&config, Some(&unit)),
-            Err("preflight_agent_prompts_missing")
+            both("preflight_agent_prompts_missing")
         );
         fs::remove_file(modules.join("package.json")).unwrap();
         assert_eq!(
             inspect(&config, Some(&unit)),
-            Err("preflight_agent_modules_missing")
+            both("preflight_agent_modules_missing")
         );
         fs::remove_file(&entry).unwrap();
         assert_eq!(
             inspect(&config, Some(&unit)),
-            Err("preflight_agent_entry_missing")
+            both("preflight_agent_entry_missing")
         );
         write_planner(&root.join("missing-node"));
         assert_eq!(
             inspect(&config, Some(&unit)),
-            Err("preflight_agent_node_missing")
+            both("preflight_agent_node_missing")
         );
         assert_eq!(fs::read_to_string(journal).unwrap(), "original");
     }

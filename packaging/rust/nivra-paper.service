@@ -7,6 +7,10 @@ StartLimitIntervalSec=300
 StartLimitBurst=5
 [Service]
 Type=simple
+# The preflight admits the controller whenever the book and the ledger can be
+# written. A missing install, prompt, model or credential only degrades the
+# lanes that need it and is reported as `preflight_degraded` in the journal,
+# so a restart never leaves open positions unguarded over a credential.
 ExecStartPre=%h/nivra-current/nivra preflight --config %h/.config/nivra/rust-paper.json
 ExecStart=%h/nivra-current/nivra paper --config %h/.config/nivra/rust-paper.json
 Restart=on-failure
