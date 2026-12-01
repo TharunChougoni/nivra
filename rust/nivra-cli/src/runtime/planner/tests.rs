@@ -162,6 +162,7 @@ fn plan_validation_reserves_cash_and_holdings() {
         bid: Price::parse("99").unwrap(),
         ask: Price::parse("99.05").unwrap(),
         bid_units: 100,
+        deeper_bids: Vec::new(),
         ask_units: 100,
         source: at,
         receipt: at,
@@ -225,6 +226,29 @@ fn buys_are_sized_from_the_sleeve_and_its_policy() {
             .collect::<Vec<_>>()
     };
     let r = |reason: &str, units: u64| (reason.to_owned(), units);
+    assert_eq!(
+        verdicts(vec![
+            buy(Value::Null, json!("95")),
+            buy(Value::Null, json!("95"))
+        ]),
+        vec![r("accepted", 5), r("size_below_lot", 0)]
+    );
+    let revision = |stop| {
+        json!({"instrument_key":i.key,"side":"revise_exit",
+        "rationale":"fixture","exit_intent":{"stop":stop}})
+    };
+    assert_eq!(
+        verdicts(vec![
+            buy(json!(5), json!("95")),
+            revision("94"),
+            revision("96")
+        ]),
+        vec![
+            r("accepted", 5),
+            r("sizing_policy_exceeded", 0),
+            r("accepted", 0)
+        ]
+    );
     // A 5-rupee stop risks 25 on 5 units. A 1-rupee stop would allow 25, but
     // the 2000-rupee position cap already holds the first 500.
     assert_eq!(
@@ -244,7 +268,7 @@ fn buys_are_sized_from_the_sleeve_and_its_policy() {
         vec![
             r("sizing_policy_exceeded", 0),
             r("accepted", 5),
-            r("action_stop_required", 0),
+            r("size_below_lot", 0),
             r("size_stop_not_below_price", 0),
         ]
     );

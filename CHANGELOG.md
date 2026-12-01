@@ -20,6 +20,12 @@
   restart, it applies a valid pending stop before any agent lane runs (#64).
 - Rerunning an interrupted rollover replaces its own temporary decision and
   carry-over files. Unexpected successor files still require review (#64).
+- Protective exits walk available bids, trade whole option lots, and keep a
+  triggered exit active until the position is flat. A failed exit leaves other
+  exits intact. Saved-plan sells share receipt depth and honor their minimum
+  price. Each sell order pays one fee across its fills (#59, #61).
+- Exit revisions preserve omitted fields. A wider stop or add-on rechecks risk
+  against the entire holding (#60).
 
 ### Changed
 
@@ -40,6 +46,8 @@
 - If startup recovers an operator stop, review the book before running
   `nivra resume --config PAPER_CONFIG --confirm-paper-review`. If a rollover was
   interrupted, repeat the [reviewed advance](docs/OPERATIONS.md#rollover).
+- Replay affected strategies again because the updated engine can produce
+  different fills and fees.
 
 ## 0.25.0 — 2026-12-01
 

@@ -1,7 +1,10 @@
 use super::*;
 
 use super::{Fail, failure_code};
-use nivra_core::finance::{Amount, Price};
+use nivra_core::{
+    execution::BidLevel,
+    finance::{Amount, Price},
+};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 const KEY: &str = "NSE_EQ|INF204KB14I2";
@@ -423,17 +426,32 @@ pub(super) fn parse_row(
         return Err("quote_identity".into());
     }
     let source = quote_source(r)?;
-    let (bid, bid_units) = quote_depth(r, "buy")?.ok_or("empty_depth")?;
+    let mut bids = depth_levels(r, "buy")?;
+    bids.sort_by_key(|level| std::cmp::Reverse(level.price));
+    let mut bids = bids.into_iter();
+    let BidLevel {
+        price: bid,
+        units: bid_units,
+    } = bids.next().ok_or("empty_depth")?;
     let (ask, ask_units) = quote_depth(r, "sell")?.ok_or("empty_depth")?;
     if bid > ask {
         return Err("crossed_depth".into());
     }
-    nivra_core::finance::CashOrderGrid::new(1, tick)?.validate(1, bid)?;
-    nivra_core::finance::CashOrderGrid::new(1, tick)?.validate(1, ask)?;
+    let grid = nivra_core::finance::CashOrderGrid::new(1, tick)?;
+    grid.validate(1, bid)?;
+    grid.validate(1, ask)?;
+    let deeper_bids = bids
+        .take(4)
+        .map(|level| {
+            grid.validate(1, level.price)?;
+            Ok(level)
+        })
+        .collect::<Result<_>>()?;
     Ok(Quote {
         bid,
         ask,
         bid_units,
+        deeper_bids,
         ask_units,
         source,
         receipt,
@@ -441,30 +459,34 @@ pub(super) fn parse_row(
 }
 /// Parse the best priced level, preserving an empty side as missing data.
 pub(super) fn quote_depth(r: &serde_json::Value, side: &str) -> Result<Option<(Price, u64)>> {
-    let mut best = None;
+    let levels = depth_levels(r, side)?.into_iter();
+    let best = if side == "buy" {
+        levels.max_by_key(|level| level.price)
+    } else {
+        levels.min_by_key(|level| level.price)
+    };
+    Ok(best.map(|level| (level.price, level.units)))
+}
+
+fn depth_levels(r: &serde_json::Value, side: &str) -> Result<Vec<BidLevel>> {
+    let mut levels = Vec::new();
     for level in r["depth"][side].as_array().ok_or("quote_depth")? {
         if !level["price"].is_number() {
             return Err("depth_price".into());
         }
         let amount = Amount::parse(&level["price"].to_string())?;
-        let quantity = level["quantity"].as_u64().ok_or("depth_units")?;
+        let units = level["quantity"].as_u64().ok_or("depth_units")?;
         if amount < Amount::ZERO {
             return Err("negative_price".into());
         }
-        if amount > Amount::ZERO && quantity > 0 {
-            let price = Price::try_from(amount)?;
-            if best.is_none_or(|(prior, _)| {
-                if side == "buy" {
-                    price >= prior
-                } else {
-                    price < prior
-                }
-            }) {
-                best = Some((price, quantity));
-            }
+        if amount > Amount::ZERO && units > 0 {
+            levels.push(BidLevel {
+                price: Price::try_from(amount)?,
+                units,
+            });
         }
     }
-    Ok(best)
+    Ok(levels)
 }
 
 #[cfg(test)]

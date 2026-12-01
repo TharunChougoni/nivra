@@ -42,6 +42,7 @@ fn stock() -> (Instrument, Quote) {
             bid: price,
             ask: price,
             bid_units: 1000,
+            deeper_bids: Vec::new(),
             ask_units: 1000,
             source: AT - 100,
             receipt: AT - 100,

@@ -308,6 +308,7 @@ mod tests {
                 bid: Price::parse("100").unwrap(),
                 ask: Price::parse("100.05").unwrap(),
                 bid_units: 100,
+                deeper_bids: Vec::new(),
                 ask_units: 100,
                 source: now,
                 receipt: now,

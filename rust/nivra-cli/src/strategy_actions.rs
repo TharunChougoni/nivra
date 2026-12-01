@@ -136,6 +136,7 @@ impl<'a> EventCheck<'a> {
                 || q.ask < q.bid
                 || grid.validate(1, q.bid).is_err()
                 || grid.validate(1, q.ask).is_err()
+                || !q.valid_deeper_bids(i.tick)
             {
                 return Err("action_replay_quote_invalid".into());
             }
@@ -305,15 +306,20 @@ pub fn evaluate(
                 && liquidity.quote.source >= outcome.due_ms
                 && liquidity.quote.receipt >= outcome.due_ms
             {
-                let q = liquidity.remaining();
+                let mut q = liquidity.remaining();
+                q.deeper_bids.clear();
+                let instrument = &instruments[&outcome.key];
+                let limit =
+                    Portfolio::execution_with_costs(q.bid, instrument.tick, false, &p.costs)
+                        .map_err(|_| "action_replay_execution_failed")?;
                 if execute(
                     &mut portfolio,
                     now,
-                    &instruments[&outcome.key],
+                    instrument,
                     &q,
                     false,
                     outcome.units,
-                    q.bid,
+                    limit,
                     &candidate_id,
                 )? {
                     liquidity.sold += outcome.units;

@@ -192,6 +192,51 @@ impl SleeveConfigs {
 }
 
 /// The book state and order facts one sizing decision reads.
+#[derive(Clone, Copy)]
+pub struct HoldingRisk {
+    pub units: u64,
+    /// Remaining acquisition cost, including the buy fees.
+    pub cost: Amount,
+}
+
+impl Default for HoldingRisk {
+    fn default() -> Self {
+        Self {
+            units: 0,
+            cost: Amount::ZERO,
+        }
+    }
+}
+
+impl HoldingRisk {
+    pub fn add(self, units: u64, cost: Amount) -> Result<Self> {
+        Ok(Self {
+            units: self
+                .units
+                .checked_add(units)
+                .ok_or("position_units_overflow")?,
+            cost: self.cost.checked_add(cost)?,
+        })
+    }
+
+    pub fn fits_stop(
+        self,
+        policy: &SizingPolicy,
+        equity: Amount,
+        conviction: Amount,
+        stop_fill: Price,
+        costs: &FeeArithmetic,
+    ) -> Result<bool> {
+        let budget = bps(equity.max(Amount::ZERO), whole(policy.risk_per_trade_bps))?
+            .checked_mul(conviction)?;
+        let exit = stop_fill
+            .amount()
+            .checked_mul(Amount::from_unsigned(self.units))?;
+        let fee = costs.charge(Side::Sell, Money::try_from(exit)?)?.amount();
+        Ok(self.cost.checked_sub(exit)?.checked_add(fee)? <= budget)
+    }
+}
+
 pub struct SizingInput<'a> {
     pub sleeve_equity: Amount,
     pub sleeve_cash: Amount,
@@ -201,6 +246,8 @@ pub struct SizingInput<'a> {
     /// Value of the units of this instrument already held, which count
     /// against the position cap.
     pub held_value: Amount,
+    pub held_risk: HoldingRisk,
+    pub tick: Price,
     /// The worst fill price the order accepts.
     pub max_price: Price,
     pub stop: Price,
@@ -247,26 +294,30 @@ fn whole(points: u32) -> Amount {
 /// `max_price` plus the buy fee. The caps are the position limit and the
 /// risk budget: the loss from `max_price` to `stop`, both fees and the
 /// sell-side slippage below the stop.
-fn fits(input: &SizingInput, units: u64, risk_budget: Amount, cap: Amount) -> Result<(bool, bool)> {
+fn fits(
+    policy: &SizingPolicy,
+    input: &SizingInput,
+    units: u64,
+    stop_fill: Price,
+    cap: Amount,
+) -> Result<(bool, bool)> {
     let n = Amount::from_unsigned(units);
     let notional = input.max_price.amount().checked_mul(n)?;
     let buy_fee = input
         .costs
         .charge(Side::Buy, Money::try_from(notional)?)?
         .amount();
-    let exit = input.stop.amount().checked_mul(n)?;
-    let sell_fee = input
-        .costs
-        .charge(Side::Sell, Money::try_from(exit)?)?
-        .amount();
-    let risk = notional
-        .checked_sub(exit)?
-        .checked_add(buy_fee)?
-        .checked_add(sell_fee)?
-        .checked_add(bps(exit, input.costs.slippage_bps.amount())?)?;
+    let cost = notional.checked_add(buy_fee)?;
     Ok((
-        notional.checked_add(buy_fee)? <= input.sleeve_cash,
-        notional.checked_add(input.held_value)? <= cap && risk <= risk_budget,
+        cost <= input.sleeve_cash,
+        notional.checked_add(input.held_value)? <= cap
+            && input.held_risk.add(units, cost)?.fits_stop(
+                policy,
+                input.sleeve_equity,
+                input.conviction,
+                stop_fill,
+                input.costs,
+            )?,
     ))
 }
 
@@ -290,13 +341,17 @@ pub fn size(
         return Ok(Err(StopNotBelowPrice));
     }
     let equity = input.sleeve_equity.max(Amount::ZERO);
-    let risk_budget =
-        bps(equity, whole(policy.risk_per_trade_bps))?.checked_mul(input.conviction)?;
+    let stop_fill = crate::execution::Portfolio::execution_with_costs(
+        input.stop,
+        input.tick,
+        false,
+        input.costs,
+    )?;
     let cap = bps(equity, whole(policy.max_position_bps))?;
     let units = if let Some(units) = requested {
         // Named units must fit the same limits; the execution gate checks
         // the lot grid and the displayed depth.
-        match fits(input, units, risk_budget, cap)? {
+        match fits(policy, input, units, stop_fill, cap)? {
             (false, _) => return Ok(Err(SleeveCashInsufficient)),
             (true, false) => return Ok(Err(PolicyExceeded)),
             (true, true) => units,
@@ -306,7 +361,7 @@ pub fn size(
         if max_lots == 0 {
             return Ok(Err(SizeBelowLot));
         }
-        match fits(input, input.lot, risk_budget, cap)? {
+        match fits(policy, input, input.lot, stop_fill, cap)? {
             (false, _) => return Ok(Err(SleeveCashInsufficient)),
             (true, false) => return Ok(Err(SizeBelowLot)),
             (true, true) => {}
@@ -315,7 +370,7 @@ pub fn size(
         while low < high {
             let middle = low + (high - low).div_ceil(2);
             let units = middle.checked_mul(input.lot).ok_or("sizing_units_range")?;
-            if fits(input, units, risk_budget, cap)? == (true, true) {
+            if fits(policy, input, units, stop_fill, cap)? == (true, true) {
                 low = middle;
             } else {
                 high = middle - 1;
@@ -364,6 +419,8 @@ mod tests {
             open_positions: 0,
             opens_position: true,
             held_value: a("0"),
+            held_risk: HoldingRisk::default(),
+            tick: p("0.05"),
             max_price: p("100"),
             stop: p(stop),
             ask_units: 1000,

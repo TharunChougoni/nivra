@@ -224,7 +224,10 @@ impl Runner {
                 return Err(Error::Leakage);
             }
             let grid = CashOrderGrid::new(1, i.tick).map_err(|_| Error::Quote)?;
-            if q.bid > q.ask || grid.validate(1, q.bid).is_err() || grid.validate(1, q.ask).is_err()
+            if q.bid > q.ask
+                || grid.validate(1, q.bid).is_err()
+                || grid.validate(1, q.ask).is_err()
+                || !q.valid_deeper_bids(i.tick)
             {
                 return Err(Error::Quote);
             }

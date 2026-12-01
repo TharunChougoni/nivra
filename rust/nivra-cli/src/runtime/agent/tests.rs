@@ -1232,7 +1232,7 @@ fn pi_paper_config_refuses_retired_model_keys() {
 fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
     use crate::runtime::strategy_library::{Author, Library, acceptance};
     use nivra_cli::canonical_json::bytes as artifact_bytes;
-    use nivra_core::execution::{ExitIntent, Instrument, Position};
+    use nivra_core::execution::{ExitIntent, Instrument, Portfolio, Quote};
     use nivra_core::finance::{FeeSchedule, Price};
     use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract, Segment};
     use nivra_core::time::ExchangeDate;
@@ -1314,23 +1314,37 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
         tick: Price::parse("0.05").unwrap(),
         series: "EQ".into(),
     };
-    context.portfolio.positions.insert(
-        held_inst.key.clone(),
-        Position {
-            instrument: held_inst.clone(),
-            units: 5,
-            entry: Price::parse("100").unwrap(),
-            mark: Price::parse("99").unwrap(),
-            marked_at: 1_760_600_000_000,
-            exit_intent: Some(ExitIntent {
+    let sleeves = crate::runtime::tests::test_sleeves("5000", "5000");
+    context.portfolio = Portfolio::with_allocations(sleeves.allocations(0));
+    context.portfolio.costs = Some(crate::runtime::tests::test_costs());
+    context.portfolio.sizing = Some(sleeves.policies());
+    let at = 1_760_600_000_000;
+    context
+        .portfolio
+        .execute_plan(
+            at,
+            &held_inst,
+            &Quote {
+                bid: Price::parse("99").unwrap(),
+                ask: Price::parse("100").unwrap(),
+                bid_units: 5,
+                deeper_bids: Vec::new(),
+                ask_units: 5,
+                source: at,
+                receipt: at,
+            },
+            true,
+            5,
+            Price::parse("101").unwrap(),
+            ExitIntent {
                 stop: Some(Price::parse("95").unwrap()),
                 target: Some(Price::parse("110").unwrap()),
                 time: None,
-            }),
-            decision_id: Some(s2.clone()),
-            strategy_origin: None,
-        },
-    );
+            },
+            &s2,
+        )
+        .unwrap()
+        .unwrap();
     let contract = OptionContract {
         key: "NSE_FO|26000CE".into(),
         symbol: "NIFTY 26000 CE 20 OCT 26".into(),

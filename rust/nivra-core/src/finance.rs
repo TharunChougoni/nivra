@@ -358,12 +358,18 @@ impl FeeArithmetic {
         Ok(())
     }
 
-    pub fn charge(&self, side: Side, turnover: Money) -> Result<Money, FinancialError> {
+    /// The variable part of a fee: `turnover` at this side's bps, exact and
+    /// before the fixed per-order charge and the rounding step.
+    pub fn variable(&self, side: Side, turnover: Money) -> Result<Money, FinancialError> {
         let rate = match side {
             Side::Buy => self.buy_bps,
             Side::Sell => self.sell_bps,
         };
-        let amount = exact_add(self.per_order.0.0, basis_points(turnover.0.0, rate.0.0)?)?;
+        Money::try_from(Amount(basis_points(turnover.0.0, rate.0.0)?))
+    }
+
+    pub fn charge(&self, side: Side, turnover: Money) -> Result<Money, FinancialError> {
+        let amount = exact_add(self.per_order.0.0, self.variable(side, turnover)?.0.0)?;
         let amount = match self.rounding_increment {
             Some(increment) => round_up(amount, increment.0.0)?,
             None => amount,

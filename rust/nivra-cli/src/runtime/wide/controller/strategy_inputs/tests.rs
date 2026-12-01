@@ -41,6 +41,7 @@ fn a_nominee_is_covered_only_by_a_fresh_valid_full_touch() {
                 bid: point.price,
                 ask: Price::parse(ask).unwrap(),
                 bid_units: 10,
+                deeper_bids: Vec::new(),
                 ask_units: 20,
             }),
             vwap: None,

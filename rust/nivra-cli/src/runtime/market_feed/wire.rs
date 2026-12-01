@@ -1,5 +1,5 @@
 use nivra_core::{
-    execution::Quote,
+    execution::{BidLevel, Quote},
     finance::Price,
     intraday::{Clock, Features, Levels, Receipt, integral_quantity},
 };
@@ -111,6 +111,7 @@ impl BookLevel {
             bid: Price::parse(&self.bid.to_string()).ok()?,
             ask: Price::parse(&self.ask.to_string()).ok()?,
             bid_units: self.bid_units.try_into().ok()?,
+            deeper_bids: Vec::new(),
             ask_units: self.ask_units.try_into().ok()?,
             source: clock.source,
             receipt: clock.receipt,
@@ -182,7 +183,27 @@ pub(super) fn decode(
             Some(FeedKind::Full(FullFeed {
                 market: Some(market),
             })) => {
-                let level = market.levels.as_ref().and_then(|book| book.levels.first());
+                let book = market
+                    .levels
+                    .as_ref()
+                    .map_or(&[][..], |book| book.levels.as_slice());
+                let level = book.first();
+                let touch = level.and_then(|level| level.quote(clock)).map(|mut quote| {
+                    quote.deeper_bids = book
+                        .iter()
+                        .skip(1)
+                        .take(4)
+                        .filter_map(|level| {
+                            let price = Price::parse(&level.bid.to_string()).ok()?;
+                            let units = u64::try_from(level.bid_units).ok()?;
+                            (units > 0 && price <= quote.bid).then_some(BidLevel { price, units })
+                        })
+                        .collect();
+                    quote
+                        .deeper_bids
+                        .sort_by_key(|level| std::cmp::Reverse(level.price));
+                    quote
+                });
                 (
                     market.ltpc,
                     Some(Receipt {
@@ -191,7 +212,7 @@ pub(super) fn decode(
                         volume: market.vtt.try_into().ok(),
                         buy_quantity: integral_quantity(market.tbq),
                         sell_quantity: integral_quantity(market.tsq),
-                        touch: level.and_then(|level| level.quote(clock)),
+                        touch,
                         levels: level.map(BookLevel::levels).unwrap_or_default(),
                     }),
                     Some(market.oi),

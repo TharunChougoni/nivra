@@ -777,6 +777,11 @@ export const refusalLabels: Record<string, string> = {
   insufficient_cash: "there was not enough cash",
   stale_position_mark: "a held position had an old price",
   no_held_units: "there were not enough held units to sell",
+  price_below_min: "the sale price was below the model's limit",
+  protective_exit_pending: "a protective exit is already in progress",
+  exit_intent_invalid: "the combined exit instructions are invalid",
+  sizing_policy_exceeded: "the whole position exceeds its risk budget",
+  sell_execution_failed: "the paper sale could not be priced or reconciled",
   sell_cash_negative: "the sale would leave cash below zero",
 };
 

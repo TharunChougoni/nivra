@@ -19,7 +19,14 @@ availability, invalid grids and mismatched exact hashes refuse.
 The tool hashes while streaming and withholds the report on mismatch. Output
 includes fills/fees/turnover, cash, flat realised P&L, drawdown and open exposure;
 no missing closing quote is replaced by an invented fill. Engine fingerprints
-are exact; old manifests are preserved, not silently rebound to a newer build.
+are exact. Use the original engine to reproduce an old manifest.
+
+Shared protection walks the bids recorded on each quote. A quote
+with only the best bid supplies one level, as in existing typed archive
+windows. A protective exit can fill over several receipts and keeps its
+original trigger until the position is flat.
+Offline reconciliation reports an unknown price match for a sell sweep's
+deeper fill when the tape recorded only the best bid.
 
 Neither synthetic replay nor a declared provenance hash certifies a historical
 strategy. Virtual receipts cannot measure real financial latency. All remaining

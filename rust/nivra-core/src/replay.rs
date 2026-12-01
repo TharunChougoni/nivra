@@ -42,13 +42,16 @@ pub fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 pub fn engine_fingerprint() -> String {
-    let engine = include_bytes!("execution.rs");
-    let adapter = include_bytes!("historical.rs");
     let mut hash = Sha256::new();
-    hash.update((engine.len() as u64).to_be_bytes());
-    hash.update(engine);
-    hash.update((adapter.len() as u64).to_be_bytes());
-    hash.update(adapter);
+    for source in [
+        include_bytes!("execution.rs").as_slice(),
+        include_bytes!("execution/sells.rs").as_slice(),
+        include_bytes!("historical.rs").as_slice(),
+        include_bytes!("sleeve.rs").as_slice(),
+    ] {
+        hash.update((source.len() as u64).to_be_bytes());
+        hash.update(source);
+    }
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 #[derive(Debug, Serialize)]

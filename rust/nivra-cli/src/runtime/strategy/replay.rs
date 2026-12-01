@@ -11,7 +11,7 @@ use crate::runtime::Result;
 use crate::runtime::strategy_library::review;
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike};
 use nivra_core::{
-    execution::{ExitIntent, ExitPolicy, Instrument, Portfolio, Quote, Scanner},
+    execution::{ExitPolicy, Instrument, Portfolio, Quote, Scanner},
     finance::{Amount, FeeArithmetic},
     historical::{Event, EventKind},
     market::MAX_FINANCIAL_AGE_MS,
@@ -138,20 +138,6 @@ fn local(at: i64) -> std::result::Result<DateTime<FixedOffset>, &'static str> {
     Ok(DateTime::from_timestamp_millis(at)
         .ok_or("strategy_replay_clock_invalid")?
         .with_timezone(&FixedOffset::east_opt(19_800).ok_or("strategy_replay_clock_invalid")?))
-}
-
-/// Why `apply_at` sold a held position, checked in `protect`'s order.
-fn exit_reason(intent: Option<&ExitIntent>, quote: &Quote, now: i64) -> &'static str {
-    let intent = intent.cloned().unwrap_or_default();
-    if intent.stop.is_some_and(|stop| quote.bid <= stop) {
-        "stop"
-    } else if intent.target.is_some_and(|target| quote.bid >= target) {
-        "target"
-    } else if intent.time.is_some_and(|time| now >= time) {
-        "time"
-    } else {
-        "backstop"
-    }
 }
 
 fn arithmetic<T, E>(value: std::result::Result<T, E>) -> std::result::Result<T, &'static str> {
@@ -488,20 +474,19 @@ fn replay(
             portfolio.apply_at(day, now, &fresh, &[])?;
             for fill in &portfolio.fills[before..] {
                 let position = &held[&fill.instrument.key];
-                let quote = &fresh[&fill.instrument.key];
                 trades.push(Trade {
                     key: fill.instrument.key.clone(),
                     exit_at_ms: now,
                     units: fill.units,
                     entry_price: position.entry,
                     exit_price: fill.price,
-                    exit_reason: exit_reason(position.exit_intent.as_ref(), quote, now),
+                    exit_reason: fill.exit_reason.expect("protective fill reason").as_str(),
                     net_pnl: Amount::ZERO,
                 });
             }
             for fill in &portfolio.fills[before..] {
                 let quote = fresh.get_mut(&fill.instrument.key).expect("exit quote");
-                quote.bid_units -= fill.units;
+                quote.consume(fill);
                 depth.insert(fill.instrument.key.clone(), quote.clone());
             }
         }

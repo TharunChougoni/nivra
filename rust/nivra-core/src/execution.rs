@@ -2,10 +2,12 @@
 //! No data acquisition, storage, credentials, models or orders.
 use crate::finance::{Amount, FeeArithmetic, FeeSchedule, Money, Price, Side};
 use crate::market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, Segment};
-use crate::sleeve::{Allocation, Sleeve, SleevePolicies};
+use crate::sleeve::{Allocation, HoldingRisk, Sleeve, SleevePolicies};
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+mod sells;
+pub use sells::{ExpectedFee, fee_expectations};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -21,11 +23,66 @@ pub struct Quote {
     pub bid: Price,
     pub ask: Price,
     pub bid_units: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deeper_bids: Vec<BidLevel>,
     pub ask_units: u64,
     pub source: i64,
     pub receipt: i64,
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BidLevel {
+    pub price: Price,
+    pub units: u64,
+}
+
 impl Quote {
+    fn bids(&self) -> impl Iterator<Item = BidLevel> + '_ {
+        std::iter::once(BidLevel {
+            price: self.bid,
+            units: self.bid_units,
+        })
+        .chain(self.deeper_bids.iter().copied())
+        .filter(|level| level.units > 0)
+    }
+
+    pub fn valid_deeper_bids(&self, tick: Price) -> bool {
+        self.deeper_bids.len() <= 4
+            && self
+                .deeper_bids
+                .first()
+                .is_none_or(|level| level.price <= self.bid)
+            && self
+                .deeper_bids
+                .windows(2)
+                .all(|levels| levels[0].price >= levels[1].price)
+            && self
+                .deeper_bids
+                .iter()
+                .all(|level| level.price.is_multiple_of(tick).unwrap_or(false))
+    }
+
+    pub fn consume(&mut self, fill: &Fill) {
+        if fill.buy {
+            self.ask_units -= fill.units;
+            return;
+        }
+        let mut remaining = fill.units;
+        if fill.expected_price == self.bid {
+            let used = self.bid_units.min(remaining);
+            self.bid_units -= used;
+            remaining -= used;
+        }
+        for level in &mut self.deeper_bids {
+            if level.price == fill.expected_price {
+                let used = level.units.min(remaining);
+                level.units -= used;
+                remaining -= used;
+            }
+        }
+        debug_assert_eq!(remaining, 0);
+    }
+
     pub fn fresh(&self, now: i64, limit: i64) -> bool {
         now.checked_sub(self.source)
             .is_some_and(|age| (0..=limit).contains(&age))
@@ -180,6 +237,19 @@ pub const POLICY: &str = "wide_cash_momentum_v1_20261016";
 pub fn a(s: &str) -> Amount {
     Amount::parse(s).expect("fixed decimal")
 }
+fn allocate_basis(basis: Amount, taken: u64, units: u64) -> Result<Amount> {
+    if taken == units {
+        return Ok(basis);
+    }
+    let basis: rust_decimal::Decimal = basis.to_string().parse()?;
+    let value = basis
+        .checked_mul(taken.into())
+        .and_then(|v| v.checked_div(units.into()))
+        .ok_or("pnl_range")?
+        .round_dp(8);
+    Ok(Amount::parse(&value.to_string())?)
+}
+
 /// Display cost basis rounded upward to 1e-8 rupees; cash always uses exact fills.
 fn combined_entry(old_units: u64, old: Price, units: u64, price: Price) -> Result<(u64, Price)> {
     let total = old_units
@@ -206,6 +276,51 @@ pub struct ExitIntent {
     /// Absolute epoch milliseconds.
     pub time: Option<i64>,
 }
+impl ExitIntent {
+    pub fn merged(&self, patch: &Self) -> Self {
+        Self {
+            target: patch.target.or(self.target),
+            stop: patch.stop.or(self.stop),
+            time: patch.time.or(self.time),
+        }
+    }
+
+    pub fn valid_for(&self, tick: Price) -> bool {
+        self.target
+            .zip(self.stop)
+            .is_none_or(|(target, stop)| target > stop)
+            && self.time.is_none_or(|time| time > 0)
+            && [self.target, self.stop]
+                .into_iter()
+                .flatten()
+                .all(|price| price.is_multiple_of(tick).unwrap_or(false))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitReason {
+    Stop,
+    Target,
+    Time,
+    Backstop,
+    Halt,
+    Expiry,
+}
+
+impl ExitReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::Target => "target",
+            Self::Time => "time",
+            Self::Backstop => "backstop",
+            Self::Halt => "halt",
+            Self::Expiry => "expiry",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Position {
     pub instrument: Instrument,
@@ -216,10 +331,27 @@ pub struct Position {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_intent: Option<ExitIntent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_trigger: Option<ExitReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_id: Option<String>,
     /// Run that opened the position. Exit revisions and add-ons preserve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_origin: Option<String>,
+}
+/// A sell that fills across several displayed bid levels is one order: the
+/// fixed per-order charge and the upward rounding step apply once, to the
+/// order's whole executed turnover.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SweepFee {
+    /// This fill's position in the order, 0 for the best bid.
+    pub level: u32,
+    /// Bid levels the order filled.
+    pub levels: u32,
+    /// The order's whole executed turnover.
+    pub turnover: Amount,
+    /// The order's whole fee, charged once.
+    pub fee: Amount,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Fill {
@@ -229,6 +361,15 @@ pub struct Fill {
     pub buy: bool,
     pub price: Price,
     pub fee: Amount,
+    /// For an option whose fees exceed its sale value, charge only the proceeds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fee_capped_at_proceeds: bool,
+    /// A sell that filled at several bid levels records the one order fee it
+    /// shared, so a reloaded book proves what the sweep paid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<SweepFee>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_reason: Option<ExitReason>,
     /// Original executable ask (buy) or bid (sell).
     pub expected_price: Price,
     /// Adverse signed bps, including tick rounding, rounded to eight decimal places.
@@ -353,17 +494,7 @@ impl Portfolio {
                     while remaining > 0 {
                         let (units, basis) = queue.front_mut().ok_or("unknown_opening_lot")?;
                         let taken = remaining.min(*units);
-                        let allocated = if taken == *units {
-                            *basis
-                        } else {
-                            let basis: rust_decimal::Decimal = basis.to_string().parse()?;
-                            let value = basis
-                                .checked_mul(taken.into())
-                                .and_then(|v| v.checked_div((*units).into()))
-                                .ok_or("pnl_range")?
-                                .round_dp(8);
-                            Amount::parse(&value.to_string())?
-                        };
+                        let allocated = allocate_basis(*basis, taken, *units)?;
                         cost = cost.checked_add(allocated)?;
                         *basis = basis.checked_sub(allocated)?;
                         *units -= taken;
@@ -496,7 +627,8 @@ impl Portfolio {
             sleeves.insert(sleeve, self.sleeve_allocation(sleeve)?);
         }
         let mut held = BTreeMap::<String, (u64, Price, Instrument)>::new();
-        for f in &self.fills {
+        let expected = fee_expectations(&self.fills)?;
+        for (index, f) in self.fills.iter().enumerate() {
             let sleeve = sleeves
                 .get_mut(&Sleeve::of_key(&f.instrument.key))
                 .ok_or("fill_sleeve_unknown")?;
@@ -507,15 +639,8 @@ impl Portfolio {
                 .price
                 .amount()
                 .checked_mul(Amount::from_unsigned(f.units))?;
-            f.costs.validate()?;
-            let expected_fee = f
-                .costs
-                .charge(
-                    if f.buy { Side::Buy } else { Side::Sell },
-                    Money::try_from(n)?,
-                )?
-                .amount();
-            if f.fee != expected_fee {
+            let expected = &expected[index];
+            if f.fee != expected.fee || f.fee_capped_at_proceeds != expected.capped {
                 return Err("fee_reconciliation".into());
             }
             if f.buy {
@@ -629,93 +754,42 @@ impl Portfolio {
         if buy && rounded < value {
             rounded = rounded.checked_add(tick.amount())?;
         }
-        Ok(Price::try_from(rounded)?)
+        Ok(Price::try_from(rounded.max(tick.amount()))?)
     }
-    fn fill(&mut self, now: i64, i: &Instrument, q: &Quote, buy: bool, units: u64) -> Result<()> {
-        let expected_price = if buy { q.ask } else { q.bid };
-        let policy = self.fee_policy(&i.key)?;
-        let price = Self::execution_with_costs(expected_price, i.tick, buy, &policy)?;
-        let slippage_bps = (|| -> Result<Amount> {
-            // Reporting only: never feed rounded attribution back into cash or fills.
-            let difference = if buy {
-                price.amount().checked_sub(expected_price.amount())?
-            } else {
-                expected_price.amount().checked_sub(price.amount())?
-            };
-            let numerator: rust_decimal::Decimal = difference.to_string().parse()?;
-            let denominator: rust_decimal::Decimal = expected_price.amount().to_string().parse()?;
-            let slippage = numerator
-                .checked_mul(rust_decimal::Decimal::from(10000))
-                .and_then(|v| v.checked_div(denominator))
-                .ok_or("slippage_attribution_range")?
-                .round_dp(8);
-            Ok(Amount::parse(&slippage.to_string())?)
-        })()
-        .ok();
-        let n = price.amount().checked_mul(Amount::from_unsigned(units))?;
-        let fee = policy
-            .charge(
-                if buy { Side::Buy } else { Side::Sell },
-                Money::try_from(n)?,
-            )?
-            .amount();
-        self.cash = if buy {
-            self.cash.checked_sub(n.checked_add(fee)?)?
-        } else {
-            self.cash.checked_add(n.checked_sub(fee)?)?
-        };
-        if buy {
-            let (units, price, exit_intent, decision_id, strategy_origin) =
-                if let Some(p) = self.positions.get(&i.key) {
-                    if p.instrument != *i {
-                        return Err("buy_identity_changed".into());
-                    }
-                    let (units, price) = combined_entry(p.units, p.entry, units, price)?;
-                    (
-                        units,
-                        price,
-                        p.exit_intent.clone(),
-                        p.decision_id.clone(),
-                        p.strategy_origin.clone(),
-                    )
-                } else {
-                    (units, price, None, None, None)
-                };
-            self.positions.insert(
-                i.key.clone(),
-                Position {
-                    instrument: i.clone(),
-                    units,
-                    entry: price,
-                    mark: q.bid,
-                    marked_at: q.source.min(q.receipt),
-                    exit_intent,
-                    decision_id,
-                    strategy_origin,
-                },
-            );
-        } else {
-            if let Some(p) = self.positions.get_mut(&i.key) {
-                p.units -= units;
-                if p.units == 0 {
-                    self.positions.remove(&i.key);
-                }
+    fn buy(&mut self, now: i64, i: &Instrument, q: &Quote, units: u64) -> Result<()> {
+        let mut fill = Fill::priced(now, i, q.ask, true, units, self.fee_policy(&i.key)?)?;
+        fill.charge_alone()?;
+        let cash = self
+            .cash
+            .checked_sub(fill.notional()?.checked_add(fill.fee)?)?;
+        let position = if let Some(p) = self.positions.get(&i.key) {
+            if p.instrument != *i {
+                return Err("buy_identity_changed".into());
             }
-        }
-        self.fills.push(Fill {
-            at: now,
-            instrument: i.clone(),
-            units,
-            buy,
-            price,
-            fee,
-            expected_price,
-            slippage_bps,
-            // Record the exact policy charged (cash or per-segment F&O), so
-            // reconciliation re-derives the same fee for option fills too.
-            costs: policy,
-            decision_id: None,
-        });
+            let (units, entry) = combined_entry(p.units, p.entry, units, fill.price)?;
+            Position {
+                units,
+                entry,
+                mark: q.bid,
+                marked_at: q.source.min(q.receipt),
+                ..p.clone()
+            }
+        } else {
+            Position {
+                instrument: i.clone(),
+                units,
+                entry: fill.price,
+                mark: q.bid,
+                marked_at: q.source.min(q.receipt),
+                exit_intent: None,
+                exit_trigger: None,
+                decision_id: None,
+                strategy_origin: None,
+            }
+        };
+        self.cash = cash;
+        self.positions.insert(i.key.clone(), position);
+        self.fills.push(fill);
         Ok(())
     }
     pub fn protect(&mut self, now: i64, quotes: &BTreeMap<String, Quote>) -> Result<()> {
@@ -726,90 +800,120 @@ impl Portfolio {
         for (key, p) in &mut self.positions {
             if let Some(q) = quotes
                 .get(key)
-                .filter(|q| q.fresh(now, MAX_FINANCIAL_AGE_MS))
+                .filter(|q| q.fresh(now, MAX_FINANCIAL_AGE_MS) && q.bid <= q.ask)
             {
                 p.mark = q.bid;
                 p.marked_at = q.source.min(q.receipt);
             }
         }
-        let equity = self.equity()?;
-        self.high_water = self.high_water.max(equity);
+        match self.equity() {
+            Ok(equity) => self.high_water = self.high_water.max(equity),
+            Err(_) => self.health = "held_mark_value_invalid".into(),
+        }
         let positions = self.positions.clone();
         let policy = self.settings.exit_policy.clone();
         for (key, p) in positions {
-            let Some(q) = quotes
+            let quote = quotes
                 .get(&key)
-                .filter(|q| q.fresh(now, MAX_FINANCIAL_AGE_MS))
-            else {
+                .filter(|q| q.fresh(now, MAX_FINANCIAL_AGE_MS) && q.bid <= q.ask);
+            let intent = p.exit_intent.as_ref();
+            let target_hit = quote
+                .zip(intent.and_then(|intent| intent.target))
+                .is_some_and(|(q, target)| q.bid >= target);
+            let stop_hit = quote
+                .zip(intent.and_then(|intent| intent.stop))
+                .is_some_and(|(q, stop)| q.bid <= stop);
+            let time_hit = intent
+                .and_then(|intent| intent.time)
+                .is_some_and(|time| now >= time);
+            let legacy_triggers = || -> Result<Option<ExitReason>> {
+                if minute(now)? >= self.settings.legacy_liquidation_minute {
+                    return Ok(Some(ExitReason::Time));
+                }
+                let Some(q) = quote else { return Ok(None) };
+                if q.bid.amount()
+                    <= p.entry
+                        .amount()
+                        .checked_mul(self.settings.legacy_stop_multiplier)?
+                {
+                    return Ok(Some(ExitReason::Stop));
+                }
+                if q.bid.amount()
+                    >= p.entry
+                        .amount()
+                        .checked_mul(self.settings.legacy_target_multiplier)?
+                {
+                    return Ok(Some(ExitReason::Target));
+                }
+                Ok(None)
+            };
+            use ExitReason::*;
+            let reason = (|| -> Result<Option<ExitReason>> {
+                if p.exit_trigger.is_some() {
+                    return Ok(p.exit_trigger);
+                }
+                if let Some(policy) = &policy {
+                    if self.halted && policy.on_halt == HaltMode::Liquidate {
+                        return Ok(Some(Halt));
+                    }
+                    if policy.stop == ExitMode::Execute && stop_hit {
+                        return Ok(Some(Stop));
+                    }
+                    if let Some((q, bps)) = quote.zip(policy.stop_backstop_bps)
+                        && (policy.stop == ExitMode::Review
+                            || intent.and_then(|i| i.stop).is_none())
+                    {
+                        let factor = Amount::from_unsigned(u64::from(
+                            10_000u32.checked_sub(bps).ok_or("invalid_exit_policy")?,
+                        ))
+                        .checked_mul(a("0.0001"))?;
+                        if q.bid.amount() <= p.entry.amount().checked_mul(factor)? {
+                            return Ok(Some(Backstop));
+                        }
+                    }
+                    return Ok((!self.halted)
+                        .then(|| {
+                            (policy.target == ExitMode::Execute && target_hit)
+                                .then_some(Target)
+                                .or((policy.time == ExitMode::Execute && time_hit).then_some(Time))
+                        })
+                        .flatten());
+                }
+                if self.halted {
+                    Ok(Some(Halt))
+                } else if self.model_led {
+                    Ok(stop_hit
+                        .then_some(Stop)
+                        .or(target_hit.then_some(Target))
+                        .or(time_hit.then_some(Time)))
+                } else {
+                    legacy_triggers()
+                }
+            })();
+            let reason = match reason {
+                Ok(reason) => reason,
+                Err(_) => {
+                    self.health = "held_exit_execution_failed".into();
+                    continue;
+                }
+            };
+            if let Some(reason) = reason {
+                self.positions
+                    .get_mut(&key)
+                    .expect("held position")
+                    .exit_trigger = Some(reason);
+            }
+            let Some(q) = quote else {
                 self.health = "held_quote_stale_entries_blocked".into();
                 continue;
             };
-            let target_hit = p
-                .exit_intent
-                .as_ref()
-                .and_then(|intent| intent.target)
-                .is_some_and(|target| q.bid >= target);
-            let stop_hit = p
-                .exit_intent
-                .as_ref()
-                .and_then(|intent| intent.stop)
-                .is_some_and(|stop| q.bid <= stop);
-            let time_hit = p
-                .exit_intent
-                .as_ref()
-                .and_then(|intent| intent.time)
-                .is_some_and(|time| now >= time);
-            let backstop_hit = policy.as_ref().and_then(|policy| {
-                let applies = policy.stop == ExitMode::Review
-                    || p.exit_intent
-                        .as_ref()
-                        .and_then(|intent| intent.stop)
-                        .is_none();
-                let bps = policy.stop_backstop_bps.filter(|_| applies)?;
-                let factor = Amount::from_integer(10_000_i64.checked_sub(i64::from(bps))?)
-                    .checked_div(Amount::from_integer(10_000))
-                    .ok()?;
-                let floor = p.entry.amount().checked_mul(factor).ok()?;
-                Some(q.bid.amount() <= floor)
-            });
-            let execute = if let Some(policy) = &policy {
-                if self.halted {
-                    match policy.on_halt {
-                        HaltMode::Liquidate => true,
-                        HaltMode::Freeze => {
-                            (policy.stop == ExitMode::Execute && stop_hit)
-                                || backstop_hit.unwrap_or(false)
-                        }
-                    }
-                } else {
-                    (policy.stop == ExitMode::Execute && stop_hit)
-                        || backstop_hit.unwrap_or(false)
-                        || (policy.target == ExitMode::Execute && target_hit)
-                        || (policy.time == ExitMode::Execute && time_hit)
+            if let Some(reason) = reason {
+                match self.sell_protected(now, &key, q, reason, p.decision_id.as_deref()) {
+                    Ok(true) => {}
+                    Ok(false) => self.health = "held_exit_depth_insufficient".into(),
+                    Err(_) => self.health = "held_exit_execution_failed".into(),
                 }
-            } else {
-                self.halted
-                    || if self.model_led {
-                        target_hit || stop_hit || time_hit
-                    } else {
-                        minute(now)? >= self.settings.legacy_liquidation_minute
-                            || q.bid.amount()
-                                <= p.entry
-                                    .amount()
-                                    .checked_mul(self.settings.legacy_stop_multiplier)?
-                            || q.bid.amount()
-                                >= p.entry
-                                    .amount()
-                                    .checked_mul(self.settings.legacy_target_multiplier)?
-                    }
-            };
-            if execute {
-                if q.bid_units >= p.units {
-                    self.fill(now, &p.instrument, q, false, p.units)?;
-                    self.fills.last_mut().expect("fill").decision_id = p.decision_id;
-                    continue;
-                }
-                self.health = "held_exit_depth_insufficient".into();
+                continue;
             }
             if let Some(policy) = &policy
                 && !self.halted
@@ -842,6 +946,55 @@ impl Portfolio {
         }
         Ok(())
     }
+    /// FIFO leaves the most recent buy units in the book.
+    pub fn holding_risk(&self, position: &Position) -> Result<HoldingRisk> {
+        let mut remaining = position.units;
+        let mut cost = Amount::ZERO;
+        for fill in self
+            .fills
+            .iter()
+            .rev()
+            .filter(|fill| fill.buy && fill.instrument.key == position.instrument.key)
+        {
+            let taken = remaining.min(fill.units);
+            let basis = fill.notional()?.checked_add(fill.fee)?;
+            cost = cost.checked_add(allocate_basis(basis, taken, fill.units)?)?;
+            remaining -= taken;
+            if remaining == 0 {
+                return Ok(HoldingRisk {
+                    units: position.units,
+                    cost,
+                });
+            }
+        }
+        Err("unknown_opening_lot".into())
+    }
+
+    fn add_on_risk_fits(
+        &self,
+        position: &Position,
+        stop: Price,
+        added_cost: Amount,
+        added_units: u64,
+        conviction: Amount,
+    ) -> Result<bool> {
+        let sleeve = Sleeve::of_key(&position.instrument.key);
+        let Some(policy) = self.sizing.as_ref().map(|p| p.get(sleeve)) else {
+            return Ok(false);
+        };
+        let costs = self.fee_policy(&position.instrument.key)?;
+        let stop_fill = Self::execution_with_costs(stop, position.instrument.tick, false, &costs)?;
+        self.holding_risk(position)?
+            .add(added_units, added_cost)?
+            .fits_stop(
+                policy,
+                self.sleeve_equity(sleeve)?,
+                conviction,
+                stop_fill,
+                &costs,
+            )
+    }
+
     /// Update a held position's exit intent without trading.
     pub fn revise_exit(
         &mut self,
@@ -852,28 +1005,23 @@ impl Portfolio {
         if self.stopped || self.closed || self.halted {
             return Ok(false);
         }
-        let Some(position) = self.positions.get_mut(&i.key) else {
+        let Some(position) = self.positions.get(&i.key) else {
             return Ok(false);
         };
-        if position.instrument != *i
-            || intent
-                .target
-                .zip(intent.stop)
-                .is_some_and(|(target, stop)| target <= stop)
-            || intent.time.is_some_and(|time| time <= 0)
-            || [intent.target, intent.stop]
-                .into_iter()
-                .flatten()
-                .any(|price| {
-                    !price
-                        .amount()
-                        .is_multiple_of(i.tick.amount())
-                        .unwrap_or(false)
-                })
+        let previous = position.exit_intent.clone().unwrap_or_default();
+        let merged = previous.merged(intent);
+        if position.instrument != *i || position.exit_trigger.is_some() || !merged.valid_for(i.tick)
         {
             return Ok(false);
         }
-        position.exit_intent = Some(intent.clone());
+        if let Some((old, stop)) = previous.stop.zip(merged.stop)
+            && stop < old
+            && !self.add_on_risk_fits(position, stop, Amount::ZERO, 0, a("1"))?
+        {
+            return Ok(false);
+        }
+        let position = self.positions.get_mut(&i.key).expect("held position");
+        position.exit_intent = Some(merged);
         position.decision_id = Some(decision.into());
         Ok(true)
     }
@@ -902,13 +1050,6 @@ impl Portfolio {
         }
         if buy && self.halted {
             return refuse(Halted, RefusalFacts::default());
-        }
-        if let Some(time) = exit.time.filter(|time| buy && *time <= now) {
-            let facts = RefusalFacts {
-                exit_time_ms: Some(time),
-                ..RefusalFacts::default()
-            };
-            return refuse(ExitTimePassed, facts);
         }
         if units == 0 {
             return refuse(ZeroUnits, units_only);
@@ -963,98 +1104,109 @@ impl Portfolio {
                 return refuse(OptionContractInvalid, facts);
             }
         }
-        let policy = self.fee_policy(&i.key)?;
-        let price =
-            Self::execution_with_costs(if buy { q.ask } else { q.bid }, i.tick, buy, &policy)?;
-        if buy {
-            if price > max_price {
-                let facts = RefusalFacts {
-                    ask: Some(q.ask.amount().to_string()),
-                    price_with_costs: Some(price.amount().to_string()),
-                    max_price: Some(max_price.amount().to_string()),
-                    ..RefusalFacts::default()
-                };
-                return refuse(PriceAboveMax, facts);
+        if !buy {
+            return match self.sell_planned(now, i, q, units, max_price, decision) {
+                Ok(outcome) => Ok(outcome),
+                Err(_) => refuse(SellExecutionFailed, units_only),
+            };
+        }
+        let exit = if let Some(held) = self.positions.get(&i.key) {
+            if held.exit_trigger.is_some() {
+                return refuse(ProtectiveExitPending, units_only);
             }
-            if self
-                .positions
-                .get(&i.key)
-                .is_some_and(|p| p.instrument != *i)
-            {
-                return refuse(InstrumentMismatch, RefusalFacts::default());
-            }
-            if units > q.ask_units {
-                let facts = RefusalFacts {
-                    depth_units: Some(q.ask_units),
-                    ..units_only
-                };
-                return refuse(InsufficientDepth, facts);
-            }
-            let sleeve_cash = self.sleeve_cash(Sleeve::of_key(&i.key))?;
-            let affordable = self.size_with_costs(i, q, sleeve_cash)?;
-            if units > affordable {
-                let facts = RefusalFacts {
-                    affordable_units: Some(affordable),
-                    price_with_costs: Some(price.amount().to_string()),
-                    cash: Some(sleeve_cash.to_string()),
-                    ..units_only
-                };
-                return refuse(InsufficientCash, facts);
-            }
-            if let Some(stale) = self
-                .positions
-                .values()
-                .find(|p| now < p.marked_at || now - p.marked_at > MAX_FINANCIAL_AGE_MS)
-            {
-                let facts = RefusalFacts {
-                    mark_age_ms: Some(now.saturating_sub(stale.marked_at)),
-                    max_age_ms: Some(MAX_FINANCIAL_AGE_MS),
-                    ..RefusalFacts::default()
-                };
-                return refuse(StalePositionMark, facts);
-            }
+            held.exit_intent.clone().unwrap_or_default().merged(&exit)
         } else {
-            if units > q.bid_units {
-                let facts = RefusalFacts {
-                    depth_units: Some(q.bid_units),
+            exit
+        };
+        if !exit.valid_for(i.tick) {
+            return refuse(ExitIntentInvalid, units_only);
+        }
+        if let Some(time) = exit.time.filter(|time| *time <= now) {
+            return refuse(
+                ExitTimePassed,
+                RefusalFacts {
+                    exit_time_ms: Some(time),
                     ..units_only
-                };
-                return refuse(InsufficientDepth, facts);
-            }
-            if !self
-                .positions
-                .get(&i.key)
-                .is_some_and(|p| p.instrument == *i && units <= p.units)
+                },
+            );
+        }
+        let policy = self.fee_policy(&i.key)?;
+        let price = Self::execution_with_costs(q.ask, i.tick, true, &policy)?;
+        if price > max_price {
+            let facts = RefusalFacts {
+                ask: Some(q.ask.amount().to_string()),
+                price_with_costs: Some(price.amount().to_string()),
+                max_price: Some(max_price.amount().to_string()),
+                ..RefusalFacts::default()
+            };
+            return refuse(PriceAboveMax, facts);
+        }
+        if self
+            .positions
+            .get(&i.key)
+            .is_some_and(|p| p.instrument != *i)
+        {
+            return refuse(InstrumentMismatch, RefusalFacts::default());
+        }
+        if units > q.ask_units {
+            let facts = RefusalFacts {
+                depth_units: Some(q.ask_units),
+                ..units_only
+            };
+            return refuse(InsufficientDepth, facts);
+        }
+        let sleeve_cash = self.sleeve_cash(Sleeve::of_key(&i.key))?;
+        let affordable = self.size_with_costs(i, q, sleeve_cash)?;
+        if units > affordable {
+            let facts = RefusalFacts {
+                affordable_units: Some(affordable),
+                price_with_costs: Some(price.amount().to_string()),
+                cash: Some(sleeve_cash.to_string()),
+                ..units_only
+            };
+            return refuse(InsufficientCash, facts);
+        }
+        if let Some(stale) = self
+            .positions
+            .values()
+            .find(|p| now < p.marked_at || now - p.marked_at > MAX_FINANCIAL_AGE_MS)
+        {
+            let facts = RefusalFacts {
+                mark_age_ms: Some(now.saturating_sub(stale.marked_at)),
+                max_age_ms: Some(MAX_FINANCIAL_AGE_MS),
+                ..RefusalFacts::default()
+            };
+            return refuse(StalePositionMark, facts);
+        }
+        if let Some(held) = self.positions.get(&i.key)
+            && let Some(stop) = exit.stop
+        {
+            let notional = max_price
+                .amount()
+                .checked_mul(Amount::from_unsigned(units))?;
+            let cost = notional.checked_add(
+                policy
+                    .charge(Side::Buy, Money::try_from(notional)?)?
+                    .amount(),
+            )?;
+            let widens = held
+                .exit_intent
+                .as_ref()
+                .and_then(|intent| intent.stop)
+                .is_some_and(|old| stop < old);
+            if (self.sizing.is_some() || widens)
+                && !self.add_on_risk_fits(held, stop, cost, units, a("1"))?
             {
-                let facts = RefusalFacts {
-                    held_units: Some(self.positions.get(&i.key).map_or(0, |p| p.units)),
-                    ..units_only
-                };
-                return refuse(NoHeldUnits, facts);
-            }
-            let notional = price.amount().checked_mul(Amount::from_unsigned(units))?;
-            let charge = policy
-                .charge(Side::Sell, Money::try_from(notional)?)?
-                .amount();
-            let sleeve_cash = self.sleeve_cash(Sleeve::of_key(&i.key))?;
-            if sleeve_cash.checked_add(notional)?.checked_sub(charge)? < Amount::ZERO {
-                let facts = RefusalFacts {
-                    cash: Some(sleeve_cash.to_string()),
-                    ..units_only
-                };
-                return refuse(SellCashNegative, facts);
+                return refuse(SizingPolicyExceeded, units_only);
             }
         }
         let mut next = self.clone();
-        next.fill(now, i, q, buy, units)?;
+        next.buy(now, i, q, units)?;
         next.model_led = true;
         next.fills.last_mut().expect("fill").decision_id = Some(decision.into());
-        if buy && let Some(p) = next.positions.get_mut(&i.key) {
-            if exit != ExitIntent::default() || p.exit_intent.is_none() {
-                p.exit_intent = Some(exit);
-            }
-            p.decision_id = Some(decision.into());
-        }
+        let p = next.positions.get_mut(&i.key).expect("bought position");
+        p.exit_intent = Some(exit);
+        p.decision_id = Some(decision.into());
         next.reconcile()?;
         *self = next;
         Ok(Ok(()))
@@ -1084,7 +1236,7 @@ impl Portfolio {
         if units == 0 {
             return Ok(false);
         }
-        self.fill(now, i, q, true, units)?;
+        self.buy(now, i, q, units)?;
         Ok(true)
     }
 }
@@ -1107,6 +1259,11 @@ pub enum Refusal {
     StalePositionMark,
     NoHeldUnits,
     SellCashNegative,
+    SellExecutionFailed,
+    PriceBelowMin,
+    ProtectiveExitPending,
+    ExitIntentInvalid,
+    SizingPolicyExceeded,
 }
 impl Refusal {
     pub fn code(self) -> &'static str {
@@ -1157,6 +1314,25 @@ impl Refusal {
             Self::NoHeldUnits => (
                 "no_held_units",
                 "the book did not hold that many units to sell",
+            ),
+            Self::PriceBelowMin => (
+                "price_below_min",
+                "the bid with costs was below the plan's minimum price",
+            ),
+            Self::ProtectiveExitPending => {
+                ("protective_exit_pending", "the position is already exiting")
+            }
+            Self::ExitIntentInvalid => (
+                "exit_intent_invalid",
+                "the combined exit instructions are invalid",
+            ),
+            Self::SizingPolicyExceeded => (
+                "sizing_policy_exceeded",
+                "the whole position exceeds the sleeve's stop risk budget",
+            ),
+            Self::SellExecutionFailed => (
+                "sell_execution_failed",
+                "the paper sale could not be priced or reconciled",
             ),
             Self::SellCashNegative => (
                 "sell_cash_negative",
@@ -1688,6 +1864,7 @@ mod execution_settings_tests {
             bid: Price::try_from(a(bid)).unwrap(),
             ask: Price::try_from(a(bid)).unwrap(),
             bid_units: 10,
+            deeper_bids: Vec::new(),
             ask_units: 10,
             source: now,
             receipt: now,
@@ -1713,6 +1890,7 @@ mod execution_settings_tests {
                     stop: Some(Price::try_from(a("90")).unwrap()),
                     time: None,
                 }),
+                exit_trigger: None,
                 decision_id: Some("d1".into()),
                 strategy_origin: None,
             },
@@ -1745,6 +1923,7 @@ mod execution_settings_tests {
                         stop: Some(Price::try_from(a("90")).unwrap()),
                         time: None,
                     }),
+                    exit_trigger: None,
                     decision_id: None,
                     strategy_origin: None,
                 },
@@ -1772,7 +1951,7 @@ mod execution_settings_tests {
     }
 
     #[test]
-    fn adding_to_a_position_without_new_exits_keeps_its_protection() {
+    fn partial_exit_patches_keep_the_existing_stop() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-10-16T10:00:00+05:30")
             .unwrap()
             .timestamp_millis();
@@ -1787,6 +1966,7 @@ mod execution_settings_tests {
             bid: price("100"),
             ask: price("100"),
             bid_units: 10,
+            deeper_bids: Vec::new(),
             ask_units: 10,
             source: now,
             receipt: now,
@@ -1818,14 +1998,46 @@ mod execution_settings_tests {
             .unwrap()
         };
         buy(&mut book, protected.clone(), "d1");
-        buy(&mut book, ExitIntent::default(), "d2");
+        buy(
+            &mut book,
+            ExitIntent {
+                time: Some(now + 1000),
+                ..ExitIntent::default()
+            },
+            "d2",
+        );
         let held = &book.positions[&instrument.key];
         assert_eq!(held.units, 2);
-        assert_eq!(held.exit_intent, Some(protected));
+        assert_eq!(
+            held.exit_intent,
+            Some(ExitIntent {
+                time: Some(now + 1000),
+                ..protected
+            })
+        );
+        assert!(
+            book.revise_exit(
+                &instrument,
+                &ExitIntent {
+                    target: Some(price("120")),
+                    ..ExitIntent::default()
+                },
+                "d3"
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            book.positions[&instrument.key]
+                .exit_intent
+                .as_ref()
+                .unwrap()
+                .stop,
+            Some(price("90"))
+        );
     }
 
     #[test]
-    fn a_protective_exit_blocked_by_thin_bid_depth_is_reported_every_pass() {
+    fn a_partial_protective_exit_continues_after_the_bid_recovers() {
         let at = chrono::DateTime::parse_from_rfc3339("2026-10-16T10:00:00+05:30").unwrap();
         let session = at.date_naive();
         let now = at.timestamp_millis();
@@ -1843,6 +2055,7 @@ mod execution_settings_tests {
                     bid: price("100"),
                     ask: price("100.05"),
                     bid_units,
+                    deeper_bids: Vec::new(),
                     ask_units: 10,
                     source: at,
                     receipt: at,
@@ -1873,16 +2086,146 @@ mod execution_settings_tests {
         )
         .unwrap()
         .unwrap();
-        book.halted = true;
-        for pass in 0..2 {
-            let at = now + pass * 1_000;
-            book.apply_at(session, at, &quotes(at, 2), &[]).unwrap();
-            assert_eq!(book.positions[&instrument.key].units, 5);
-            assert_eq!(book.health, "held_exit_depth_insufficient", "pass {pass}");
-        }
+        book.revise_exit(
+            &instrument,
+            &ExitIntent {
+                stop: Some(price("101")),
+                ..ExitIntent::default()
+            },
+            "stop",
+        )
+        .unwrap();
+        let mut thin = quotes(now, 2);
+        thin.get_mut(&instrument.key)
+            .unwrap()
+            .deeper_bids
+            .push(BidLevel {
+                price: price("99"),
+                units: 1,
+            });
+        book.apply_at(session, now, &thin, &[]).unwrap();
+        assert_eq!(book.positions[&instrument.key].units, 2);
+        assert_eq!(
+            book.fills[1..]
+                .iter()
+                .map(|fill| (fill.expected_price, fill.units))
+                .collect::<Vec<_>>(),
+            [(price("100"), 2), (price("99"), 1)]
+        );
+        assert_eq!(book.health, "held_exit_depth_insufficient");
         let at = now + 2_000;
-        book.apply_at(session, at, &quotes(at, 5), &[]).unwrap();
+        let mut recovered = quotes(at, 3);
+        let q = recovered.get_mut(&instrument.key).unwrap();
+        q.bid = price("103");
+        q.ask = price("103");
+        book.apply_at(session, at, &recovered, &[]).unwrap();
         assert!(book.positions.is_empty(), "full depth liquidates");
+        assert_eq!(
+            book.fills.last().unwrap().exit_reason,
+            Some(ExitReason::Stop)
+        );
         assert_eq!(book.health, "scanning");
+    }
+
+    #[test]
+    fn a_tick_bid_stays_executable_and_a_sell_limit_is_a_floor() {
+        let now = 1_792_122_300_000;
+        let tick = Price::parse("0.05").unwrap();
+        let price = Price::parse("100").unwrap();
+        let mut book = Portfolio::with_capital(a("5000"));
+        book.costs = Some(
+            serde_json::from_str(include_str!(
+                "../../../fixtures/test-legacy-paper-costs.json"
+            ))
+            .unwrap(),
+        );
+        assert_eq!(
+            Portfolio::execution_with_costs(tick, tick, false, book.costs.as_ref().unwrap())
+                .unwrap(),
+            tick
+        );
+        let i = Instrument {
+            key: "NSE_EQ|A".into(),
+            symbol: "A".into(),
+            series: "EQ".into(),
+            tick,
+        };
+        let q = Quote {
+            bid: price,
+            ask: price,
+            bid_units: 10,
+            deeper_bids: Vec::new(),
+            ask_units: 10,
+            source: now,
+            receipt: now,
+        };
+        book.execute_plan(
+            now,
+            &i,
+            &q,
+            true,
+            10,
+            Price::parse("101").unwrap(),
+            ExitIntent::default(),
+            "buy",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            book.execute_plan(now, &i, &q, false, 10, price, ExitIntent::default(), "sell")
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(book.positions[&i.key].units, 10);
+    }
+    #[test]
+    fn protection_keeps_other_fills_when_one_sell_cannot_pay_its_fee() {
+        let now = 1_792_122_300_000;
+        let session = super::local(now).unwrap().date_naive();
+        let price = |value| Price::parse(value).unwrap();
+        let mut book = Portfolio::with_capital(a("425"));
+        book.costs = Some(serde_json::from_value(serde_json::json!({
+            "per_order":"10","buy_bps":"0","sell_bps":"0","slippage_bps":"0","rounding_increment":null
+        })).unwrap());
+        let quote = |bid| Quote {
+            bid: price(bid),
+            ask: price("100"),
+            bid_units: 2,
+            ask_units: 2,
+            deeper_bids: Vec::new(),
+            source: now,
+            receipt: now,
+        };
+        let mut quotes = BTreeMap::new();
+        for (key, bid) in [("NSE_EQ|A", "0.05"), ("NSE_EQ|B", "90")] {
+            let i = Instrument {
+                key: key.into(),
+                symbol: key.into(),
+                series: "EQ".into(),
+                tick: price("0.05"),
+            };
+            book.execute_plan(
+                now,
+                &i,
+                &quote("100"),
+                true,
+                2,
+                price("100"),
+                ExitIntent {
+                    stop: Some(price("95")),
+                    ..ExitIntent::default()
+                },
+                "open",
+            )
+            .unwrap()
+            .unwrap();
+            quotes.insert(key.into(), quote(bid));
+        }
+        book.apply_at(session, now, &quotes, &[]).unwrap();
+        assert_eq!(book.health, "held_exit_execution_failed");
+        assert!(book.positions.contains_key("NSE_EQ|A"));
+        assert!(!book.positions.contains_key("NSE_EQ|B"));
+        assert_eq!(book.cash, a("175"));
+        book.reconcile().unwrap();
     }
 }

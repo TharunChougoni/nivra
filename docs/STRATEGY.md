@@ -97,12 +97,22 @@ Resume refuses a changed policy with `paper_cost_policy_changed`. A new
 session may choose new costs. A legacy book without a stored policy needs a
 reviewed `paper_cost_transition`. See [operations](OPERATIONS.md).
 
+A sell that fills against several displayed bid levels is still one order.
+The `per_order` charge and the rounding step apply once, to the order's whole
+executed turnover, and each level pays its own bps share. Every fill of such
+an order records the shared charge in `sweep`, holding the order's `turnover`,
+`fee` and its `level` and `levels`, so a reloaded book recomputes the one
+charge from the persisted fills. An option order whose fee exceeds its
+turnover returns zero net proceeds.
+
 ### Fill reporting
 
 Each new fill records `expected_price` (the ask for a buy, the bid for a sell)
 and `slippage_bps`, the adverse difference from it. `realised_net_pnl_by_fill`
 in reports gives null for buys. For a sell it gives proceeds minus fees and the
-FIFO cost of the closed lots. It never changes fills or cash.
+FIFO cost of the closed lots. It never changes fills or cash. A sell that
+filled at several levels reports per fill: the deepest fill carries the
+order's fixed charge and rounding residue.
 
 ## Research
 

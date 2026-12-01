@@ -463,8 +463,14 @@ Each action is a planner action, the same object an fno-lane plan holds:
   scales the risk budget. A fill adds the cost policy's slippage, so leave
   headroom above the ask. See
   [capital sleeves](../packaging/rust/CONFIGURATION.md#capital-sleeves-and-sizing).
-- `sell` needs `units` and `max_price`.
-- `revise_exit` needs only the new `exit_intent`.
+- `sell` needs `units` and `max_price`. On a sell, `max_price` is the
+  minimum acceptable execution price after slippage and tick rounding.
+  Later actions on the same quote use the remaining depth.
+- `revise_exit` needs only the fields to update in `exit_intent`.
+  Omitted fields retain their values. A wider stop must fit the sleeve's
+  risk budget for the whole holding.
+- An add-on merges the exit fields and sizes the buy against the stop risk
+  of the whole holding, including its remaining acquisition cost.
 
 Prices and rupee amounts are decimal strings. `time` is absolute epoch milliseconds.
 At most 32 actions are allowed per call.

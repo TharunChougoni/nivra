@@ -25,6 +25,7 @@ fn fixture(ask: &str, age: i64, expiry: &str) -> (Policy, Cohort) {
         bid: price(bid),
         ask: price(ask),
         bid_units: 65,
+        deeper_bids: Vec::new(),
         ask_units: 65,
         source: receipt,
         receipt,

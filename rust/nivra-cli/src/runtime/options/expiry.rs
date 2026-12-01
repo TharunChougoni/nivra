@@ -6,7 +6,7 @@
 //! position that cannot be flattened before the cutoff halts the book instead
 //! of carrying a dead key into the next session as if it were equity.
 use super::*;
-use nivra_core::execution::{ExitIntent, Portfolio, Quote};
+use nivra_core::execution::{ExitReason, Portfolio, Quote};
 use nivra_core::time::ExchangeDate;
 use std::collections::BTreeMap;
 
@@ -23,7 +23,7 @@ pub(crate) struct ExpiryOutcome {
 /// protection path uses. Never invents a settlement price.
 pub(crate) fn flatten_expiring(
     p: &mut Portfolio,
-    quotes: &BTreeMap<String, Quote>,
+    quotes: &mut BTreeMap<String, Quote>,
     now: i64,
     cutoff_minute: u32,
 ) -> Result<ExpiryOutcome> {
@@ -42,9 +42,6 @@ pub(crate) fn flatten_expiring(
         .cloned()
         .collect::<Vec<_>>();
     for key in keys {
-        let Some(position) = p.positions.get(&key).cloned() else {
-            continue;
-        };
         let Some(contract) = catalog.contract(&key) else {
             outcome.unsettled.push(key);
             continue;
@@ -58,26 +55,34 @@ pub(crate) fn flatten_expiring(
             outcome.unsettled.push(key);
             continue;
         }
-        let Some(quote) = quotes.get(&key) else {
+        let Some(quote) = quotes.get_mut(&key).filter(|_| {
+            (p.settings.session_start_minute..p.settings.session_end_minute).contains(&minute(now))
+        }) else {
             outcome.unsettled.push(key);
             continue;
         };
-        let filled = p
-            .execute_plan(
-                now,
-                &position.instrument,
-                quote,
-                false,
-                position.units,
-                quote.bid,
-                ExitIntent::default(),
-                "option_expiry_flatten",
-            )?
-            .is_ok();
-        if filled {
-            outcome.flattened.push(key);
-        } else {
-            outcome.unsettled.push(key);
+        let before = p.fills.len();
+        match p.sell_protected(
+            now,
+            &key,
+            quote,
+            ExitReason::Expiry,
+            Some("option_expiry_flatten"),
+        ) {
+            Ok(flat) => {
+                for fill in &p.fills[before..] {
+                    quote.consume(fill);
+                }
+                if flat {
+                    outcome.flattened.push(key);
+                } else {
+                    outcome.unsettled.push(key);
+                }
+            }
+            Err(_) => {
+                p.health = "held_exit_execution_failed".into();
+                outcome.unsettled.push(key);
+            }
         }
     }
     if already_expired || (!outcome.unsettled.is_empty() && minute(now) >= cutoff_minute) {
@@ -112,7 +117,7 @@ pub(crate) fn resume_guard(p: &Portfolio, today: ExchangeDate) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nivra_core::execution::{Instrument, Portfolio, Quote, a};
+    use nivra_core::execution::{ExitIntent, Instrument, Portfolio, Quote, a};
     use nivra_core::finance::{FeeArithmetic, FeeSchedule, Price};
     use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract, Segment};
     use nivra_core::time::ExchangeDate;
@@ -152,7 +157,7 @@ mod tests {
         let mut p = Portfolio::with_allocations(vec![nivra_core::sleeve::Allocation {
             at_ms: 0,
             sleeve: nivra_core::sleeve::Sleeve::Options,
-            amount: a("5000"),
+            amount: a("3255.95"),
             reason: "fixture".into(),
         }]);
         p.costs = Some(cash.clone());
@@ -180,6 +185,7 @@ mod tests {
                     bid: Price::parse("50").unwrap(),
                     ask: Price::parse("50").unwrap(),
                     bid_units: 130,
+                    deeper_bids: Vec::new(),
                     ask_units: 130,
                     source: at,
                     receipt: at,
@@ -203,10 +209,66 @@ mod tests {
             bid: Price::parse("50").unwrap(),
             ask: Price::parse("50.05").unwrap(),
             bid_units: 130,
+            deeper_bids: Vec::new(),
             ask_units: 130,
             source: at,
             receipt: at,
         }
+    }
+
+    #[test]
+    fn expiry_closes_a_worthless_lot_at_zero_net_proceeds() {
+        let at = 1_792_122_300_000_i64;
+        let mut p = book("2026-10-20");
+        let mut q = quote(at);
+        q.bid = Price::parse("0.10").unwrap();
+        q.bid_units = 35;
+        q.deeper_bids.push(nivra_core::execution::BidLevel {
+            price: Price::parse("0.05").unwrap(),
+            units: 35,
+        });
+        let costs: FeeArithmetic = serde_json::from_value(serde_json::json!({
+            "per_order":"23.60","buy_bps":"0","sell_bps":"0",
+            "slippage_bps":"5","rounding_increment":"0.05"
+        }))
+        .unwrap();
+        p.fee_schedule =
+            Some(FeeSchedule::new(p.costs.clone().unwrap()).with_segment(Segment::NseFo, costs));
+        let cash = p.cash;
+        assert_eq!(cash, a("2.65"));
+        let result = flatten_expiring(
+            &mut p,
+            &mut BTreeMap::from([(instrument().key, q)]),
+            at,
+            900,
+        )
+        .unwrap();
+        assert_eq!(result.flattened, [instrument().key]);
+        assert!(p.positions.is_empty());
+        assert_eq!(p.cash, cash);
+        p.reconcile().unwrap();
+    }
+
+    #[test]
+    fn expiry_halts_after_a_sell_error_at_the_cutoff() {
+        let at = 1_792_143_000_000;
+        let mut p = book("2026-10-20");
+        let mut q = quote(at);
+        q.deeper_bids.push(nivra_core::execution::BidLevel {
+            price: Price::parse("51").unwrap(),
+            units: 65,
+        });
+        let outcome = flatten_expiring(
+            &mut p,
+            &mut BTreeMap::from([(instrument().key, q)]),
+            at,
+            900,
+        )
+        .unwrap();
+        assert!(outcome.halted);
+        assert_eq!(p.health, "option_expiry_unsettled");
+        assert_eq!(p.positions[&instrument().key].units, 65);
+        p.reconcile().unwrap();
     }
 
     #[test]
@@ -216,7 +278,7 @@ mod tests {
         let mut p = book("2026-10-16");
         let outcome = flatten_expiring(
             &mut p,
-            &BTreeMap::from([(instrument().key, quote(at))]),
+            &mut BTreeMap::from([(instrument().key, quote(at))]),
             at,
             900,
         )
@@ -226,14 +288,14 @@ mod tests {
         assert!(!p.halted);
         // Expiry day before the cutoff with no executable quote: wait.
         let mut p = book("2026-10-20");
-        let outcome = flatten_expiring(&mut p, &BTreeMap::new(), at, 900).unwrap();
+        let outcome = flatten_expiring(&mut p, &mut BTreeMap::new(), at, 900).unwrap();
         assert_eq!(outcome.unsettled, vec![instrument().key]);
         assert!(!p.halted);
         // Expiry day with a fresh bid: flatten through the shared fill path.
         let mut p = book("2026-10-20");
         let outcome = flatten_expiring(
             &mut p,
-            &BTreeMap::from([(instrument().key, quote(at))]),
+            &mut BTreeMap::from([(instrument().key, quote(at))]),
             at,
             900,
         )
@@ -252,7 +314,7 @@ mod tests {
         let mut p = book("2026-10-21");
         let outcome = flatten_expiring(
             &mut p,
-            &BTreeMap::from([(instrument().key, quote(at))]),
+            &mut BTreeMap::from([(instrument().key, quote(at))]),
             at,
             900,
         )
@@ -266,7 +328,7 @@ mod tests {
         let stale = quote(late - 2_001);
         let outcome = flatten_expiring(
             &mut p,
-            &BTreeMap::from([(instrument().key, stale)]),
+            &mut BTreeMap::from([(instrument().key, stale)]),
             late,
             900,
         )

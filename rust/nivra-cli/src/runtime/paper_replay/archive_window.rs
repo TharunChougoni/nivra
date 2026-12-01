@@ -393,6 +393,7 @@ fn replay_observation(row: ReplayQuote, i: &Instrument, sha256: &str) -> Option<
             bid,
             ask,
             bid_units: u64::try_from(row.bid_qty).ok()?,
+            deeper_bids: Vec::new(),
             ask_units: u64::try_from(row.ask_qty).ok()?,
             source: row.source_ms,
             receipt: row.receipt_ms,

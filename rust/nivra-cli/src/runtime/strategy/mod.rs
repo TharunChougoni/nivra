@@ -404,6 +404,7 @@ pub(crate) fn apply(
                 .ok_or("strategy_action_max_price_missing")?;
             let now = clock();
             gate_at_ms = Some(now);
+            let before = portfolio.fills.len();
             match portfolio.execute_plan(
                 now,
                 instrument,
@@ -422,10 +423,8 @@ pub(crate) fn apply(
                             .ok_or("strategy_position_missing")?
                             .strategy_origin = Some(decision.into());
                     }
-                    if buy {
-                        quote.ask_units -= verdict.units;
-                    } else {
-                        quote.bid_units -= verdict.units;
+                    for fill in &portfolio.fills[before..] {
+                        quote.consume(fill);
                     }
                     "filled"
                 }

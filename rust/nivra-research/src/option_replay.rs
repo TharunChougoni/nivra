@@ -280,6 +280,8 @@ fn trade(
         open_positions: 0,
         opens_position: true,
         held_value: Amount::ZERO,
+        held_risk: Default::default(),
+        tick,
         max_price: fill_price,
         stop,
         ask_units: entry.ask_units,
@@ -333,9 +335,10 @@ fn trade(
         ),
         tick,
     };
+    let exit_limit = Portfolio::execution_with_costs(exit.bid, tick, false, &policy.fees)?;
     for (at, quote, buy, limit) in [
         (t.at, entry, true, fill_price),
-        (exit.receipt, exit, false, exit.bid),
+        (exit.receipt, exit, false, exit_limit),
     ] {
         if let Err(refusal) = next.execute_plan(
             at,

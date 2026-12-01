@@ -2,7 +2,7 @@ use super::*;
 use nivra_core::execution::{ExitIntent, Instrument, Portfolio, Quote};
 use nivra_core::finance::{Amount, FinancialError, Money, Price, Side};
 use nivra_core::market::{OptionOrder, PaperMandate, Segment};
-use nivra_core::sleeve::{self, SizingInput, Sleeve};
+use nivra_core::sleeve::{self, HoldingRisk, SizingInput, Sleeve};
 use serde_json::Value;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -177,7 +177,13 @@ pub(crate) fn validate_actions(
 /// Sleeve state a plan's earlier accepted actions have already used.
 struct Reserved {
     cash: BTreeMap<Sleeve, Amount>,
-    held: BTreeMap<String, u64>,
+    held: BTreeMap<String, ReservedPosition>,
+}
+#[derive(Default)]
+struct ReservedPosition {
+    risk: HoldingRisk,
+    exit: ExitIntent,
+    exiting: bool,
 }
 fn validate_actions_by(
     actions: Vec<Value>,
@@ -200,8 +206,17 @@ fn validate_actions_by(
         held: p
             .positions
             .iter()
-            .map(|(k, v)| (k.clone(), v.units))
-            .collect(),
+            .map(|(k, v)| {
+                Ok((
+                    k.clone(),
+                    ReservedPosition {
+                        risk: p.holding_risk(v)?,
+                        exit: v.exit_intent.clone().unwrap_or_default(),
+                        exiting: v.exit_trigger.is_some(),
+                    },
+                ))
+            })
+            .collect::<Result<_>>()?,
     };
     Ok(actions
         .into_iter()
@@ -236,6 +251,9 @@ fn validate_actions_by(
                         | "action_sell_unheld"
                         | "action_sell_units"
                         | "action_index_untradeable"
+                        | "protective_exit_pending"
+                        | "action_revise_unheld"
+                        | "action_revise_empty"
                         | "action_fee_schedule"
                         | "action_option_scope"
                         | "action_option_underlying"
@@ -277,17 +295,51 @@ fn check_action(
     {
         return Err("action_bounds".into());
     }
+    let buy = matches!(a.side, PlanSide::Buy);
+    let held = reserved.held.get(&i.key);
+    let exit = held.map_or_else(
+        || a.exit_intent.clone(),
+        |held| held.exit.merged(&a.exit_intent),
+    );
+    if (buy || revise) && !exit.valid_for(i.tick) {
+        return Err("action_bounds".into());
+    }
+    if (buy || revise) && held.is_some_and(|held| held.exiting) {
+        return Err("protective_exit_pending".into());
+    }
     if revise {
-        if !p.positions.contains_key(&i.key) {
-            return Err("action_revise_unheld".into());
-        }
         if a.exit_intent == ExitIntent::default() {
             return Err("action_revise_empty".into());
         }
+        let held = reserved
+            .held
+            .get_mut(&i.key)
+            .ok_or("action_revise_unheld")?;
+        if let Some((old, stop)) = held.exit.stop.zip(exit.stop)
+            && stop < old
+        {
+            let sleeve = Sleeve::of_key(&i.key);
+            let policy = p
+                .sizing
+                .as_ref()
+                .ok_or("action_sizing_policy_missing")?
+                .get(sleeve);
+            let costs = p.fee_policy(&i.key).map_err(|_| "action_fee_schedule")?;
+            let fill = Portfolio::execution_with_costs(stop, i.tick, false, &costs)?;
+            if !held.risk.fits_stop(
+                policy,
+                p.sleeve_equity(sleeve)?,
+                Amount::from_integer(1),
+                fill,
+                &costs,
+            )? {
+                return Err("sizing_policy_exceeded".into());
+            }
+        }
+        held.exit = exit;
         return Ok((a, 0));
     }
-    let buy = matches!(a.side, PlanSide::Buy);
-    if buy && a.exit_intent.time.is_some_and(|time| time <= now) {
+    if buy && exit.time.is_some_and(|time| time <= now) {
         return Err("action_time_exit_expired".into());
     }
     let max_price = a.max_price.ok_or("action_bounds")?;
@@ -305,7 +357,7 @@ fn check_action(
     }
     let sleeve = Sleeve::of_key(&i.key);
     let units = if buy {
-        let stop = a.exit_intent.stop.ok_or("action_stop_required")?;
+        let stop = exit.stop.ok_or("action_stop_required")?;
         if matches!(proposer, Proposer::Strategy) && a.units.is_some() {
             return Err("action_strategy_buy_units".into());
         }
@@ -323,10 +375,12 @@ fn check_action(
             sleeve_equity: p.sleeve_equity(sleeve)?,
             sleeve_cash: reserved.cash[&sleeve],
             open_positions: u32::try_from(opened)?,
-            opens_position: !reserved.held.contains_key(&i.key),
+            opens_position: held.is_none(),
             held_value: max_price.amount().checked_mul(Amount::from_unsigned(
-                reserved.held.get(&i.key).copied().unwrap_or(0),
+                held.map_or(0, |held| held.risk.units),
             ))?,
+            held_risk: held.map_or_else(HoldingRisk::default, |held| held.risk),
+            tick: i.tick,
             max_price,
             stop,
             ask_units: ask_units(&i.key).unwrap_or(u64::MAX),
@@ -347,7 +401,7 @@ fn check_action(
             contract,
             buy,
             units,
-            held_units: reserved.held.get(&i.key).copied().unwrap_or(0),
+            held_units: held.map_or(0, |held| held.risk.units),
             today: catalog.session,
         };
         PaperMandate::NiftyOptionLong
@@ -362,13 +416,20 @@ fn check_action(
             notional.checked_add(fees.charge(Side::Buy, Money::try_from(notional)?)?.amount())?;
         let cash = reserved.cash.get_mut(&sleeve).ok_or("action_sleeve")?;
         *cash = cash.checked_sub(cost)?;
-        *reserved.held.entry(i.key.clone()).or_default() += units;
+        let held = reserved.held.entry(i.key.clone()).or_default();
+        held.risk = held.risk.add(units, cost)?;
+        held.exit = exit;
     } else {
-        let n = reserved.held.get_mut(&i.key).ok_or("action_sell_unheld")?;
-        if units > *n {
-            return Err("action_sell_units".into());
+        let held = reserved.held.get_mut(&i.key).ok_or("action_sell_unheld")?;
+        held.risk.units = held
+            .risk
+            .units
+            .checked_sub(units)
+            .ok_or("action_sell_units")?;
+        // Reserve the remaining basis conservatively until the sell actually fills.
+        if held.risk.units == 0 {
+            reserved.held.remove(&i.key);
         }
-        *n -= units;
     }
     Ok((a, units))
 }

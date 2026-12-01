@@ -28,6 +28,7 @@ fn quote(at: i64, price: i64) -> Quote {
         bid: Price::try_from(Amount::from_integer(price)).unwrap(),
         ask: Price::try_from(Amount::from_integer(price).checked_add(a("0.05")).unwrap()).unwrap(),
         bid_units: 10000,
+        deeper_bids: Vec::new(),
         ask_units: 10000,
         source: at,
         receipt: at,

@@ -299,7 +299,7 @@ impl Controller {
                         .get_mut(&fill.instrument.key)
                         .and_then(|sample| sample.executable.as_mut())
                     {
-                        quote.bid_units = quote.bid_units.saturating_sub(fill.units);
+                        quote.consume(fill);
                     }
                 }
                 newest_held = Some(point.receipt);

@@ -909,6 +909,7 @@ impl StrategyRun {
             {
                 current.bid_units = quote.bid_units;
                 current.ask_units = quote.ask_units;
+                current.deeper_bids.clone_from(&quote.deeper_bids);
             }
         }
         *p = next;

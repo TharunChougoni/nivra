@@ -35,6 +35,7 @@ fn shortlisted_prospect_carries_bid_ask_and_depth() {
             bid: Price::parse("109.95").unwrap(),
             ask: Price::parse("110.05").unwrap(),
             bid_units: 40,
+            deeper_bids: Vec::new(),
             ask_units: 25,
             source: 990,
             receipt: 995,

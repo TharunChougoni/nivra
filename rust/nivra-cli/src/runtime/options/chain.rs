@@ -231,6 +231,7 @@ pub(crate) mod tests {
             bid: Price::parse(bid).unwrap(),
             ask: Price::parse(ask).unwrap(),
             bid_units: 650,
+            deeper_bids: Vec::new(),
             ask_units: 260,
             source: at,
             receipt: at,

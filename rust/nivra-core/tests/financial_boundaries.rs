@@ -199,6 +199,7 @@ fn model_led_cash_has_no_archived_entry_caps_and_keeps_freshness_and_cash_integr
         bid: Price::parse("100").unwrap(),
         ask: Price::parse("100").unwrap(),
         bid_units: 1,
+        deeper_bids: Vec::new(),
         ask_units: 1,
         source: at,
         receipt: at,

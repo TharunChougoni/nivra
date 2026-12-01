@@ -1,4 +1,5 @@
 use super::*;
+use nivra_core::execution::ExitIntent;
 
 #[test]
 fn stored_paper_cost_policy_cannot_change_on_resume() {
@@ -424,4 +425,57 @@ fn event_planning_suspends_old_actions_without_interrupting_protection() {
         let saved = load_wide(&mut db, &c).unwrap();
         assert_eq!(p, saved);
     }
+}
+
+#[test]
+fn saved_plan_sells_share_depth_and_keep_their_minimum_price() {
+    let d = tempfile::tempdir().unwrap();
+    let c = super::super::super::tests::config(d.path());
+    let mut db = open_book(&c).unwrap();
+    let mut p = crate::runtime::tests::test_portfolio();
+    let i = instrument(1);
+    let at = start();
+    let mut q = quote(at, 100);
+    p.execute_plan(
+        at,
+        &i,
+        &q,
+        true,
+        6,
+        Price::parse("101").unwrap(),
+        ExitIntent::default(),
+        "entry",
+    )
+    .unwrap()
+    .unwrap();
+    q.bid_units = 2;
+    q.deeper_bids.push(nivra_core::execution::BidLevel {
+        price: Price::parse("95").unwrap(),
+        units: 1,
+    });
+    let actions: Vec<_> = [(2, "90"), (1, "98"), (2, "90")]
+        .into_iter()
+        .map(|(units, limit)| {
+            serde_json::json!({"instrument_key":i.key,"side":"sell","units":units,
+            "max_price":limit,"rationale":"fixture","exit_intent":{}})
+        })
+        .collect();
+    let raw = serde_json::json!({"actions":actions,"stance":"hold","notes":""});
+    let verdicts = planner::validate(&raw.to_string(), &p, std::slice::from_ref(&i), at).unwrap();
+    let input = serde_json::json!({"allowlist":[i]});
+    let plan = serde_json::json!({
+        "decision_id":"fixture-depth","session_binding":book_binding(&c).unwrap(),
+        "input_hash":digest(&serde_json::to_vec(&input).unwrap()),"input":input,
+        "fake":false,"dry_run":false,"verdicts":verdicts,
+    });
+    fs::create_dir_all(c.directory.join("model/fixture-depth")).unwrap();
+    activate_fixture_plan(&mut db, &c, &p, &plan);
+    let quotes = BTreeMap::from([(i.key.clone(), q)]);
+    commit_quotes(&mut db, &c, &mut p, &quotes, at, "fixture", start).unwrap();
+    let actions = execution_projection(&db).unwrap();
+    assert_eq!(actions[2]["verdict"], "filled");
+    assert_eq!(actions[1]["reason"], "price_below_min");
+    assert_eq!(actions[0]["reason"], "insufficient_depth");
+    assert_eq!(p.positions[&i.key].units, 4);
+    p.reconcile().unwrap();
 }

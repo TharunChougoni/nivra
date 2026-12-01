@@ -33,6 +33,7 @@ fn event(now: i64, price: i64, kind: EventKind) -> Event {
                     bid: Price::parse(&price.to_string()).unwrap(),
                     ask: Price::parse(&format!("{price}.05")).unwrap(),
                     bid_units: 100000,
+                    deeper_bids: Vec::new(),
                     ask_units: 100000,
                     source: now,
                     receipt: now,

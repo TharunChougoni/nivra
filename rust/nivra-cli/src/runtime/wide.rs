@@ -523,12 +523,20 @@ fn commit_quotes_screened(
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let now = clock();
     let mut next = p.clone();
+    let mut remaining_quotes = quotes.clone();
+    let before_protection = next.fills.len();
     next.apply_at(c.session, now, quotes, &[])?;
+    for fill in &next.fills[before_protection..] {
+        remaining_quotes
+            .get_mut(&fill.instrument.key)
+            .expect("filled from receipt")
+            .consume(fill);
+    }
     // Expiry is not cash rollover: only the held-position read carries every
     // open position, so only that read may flatten or halt an expiring option.
     if held_positions && next.options.is_some() {
         let cutoff = c.execution.session_end_minute.saturating_sub(30);
-        super::options::expiry::flatten_expiring(&mut next, quotes, now, cutoff)?;
+        super::options::expiry::flatten_expiring(&mut next, &mut remaining_quotes, now, cutoff)?;
     }
     let protected = next.clone();
     tx.execute_batch("SAVEPOINT planner_decision")?;
@@ -623,7 +631,7 @@ fn commit_quotes_screened(
                     )?;
                     continue;
                 }
-                let Some(q) = quotes.get(&action.instrument_key) else {
+                let Some(q) = remaining_quotes.get_mut(&action.instrument_key) else {
                     continue;
                 };
                 if matches!(action.side, planner::PlanSide::Buy)
@@ -637,6 +645,7 @@ fn commit_quotes_screened(
                 }
                 let buy = matches!(action.side, planner::PlanSide::Buy);
                 let max_price = action.max_price.ok_or("planner_action_max_price_missing")?;
+                let before_action = next.fills.len();
                 let outcome = next.execute_plan(
                     now,
                     &instrument,
@@ -648,6 +657,9 @@ fn commit_quotes_screened(
                     decision,
                 )?;
                 let verdict_code = if outcome.is_ok() {
+                    for fill in &next.fills[before_action..] {
+                        q.consume(fill);
+                    }
                     "filled"
                 } else {
                     "execution_gate_rejected"

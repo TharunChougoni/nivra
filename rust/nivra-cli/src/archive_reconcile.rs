@@ -1,8 +1,8 @@
 //! Offline reconciliation of captured fills against an archive tape (#181).
 //! Missing quotes and residual holdings stay unknown; no model is called.
 use nivra_core::{
-    execution::{Fill, Portfolio, Quote},
-    finance::{Amount, FeeArithmetic, Money, Side},
+    execution::{Fill, Portfolio, Quote, fee_expectations},
+    finance::{Amount, FeeArithmetic},
     historical::{Event, EventKind},
 };
 use serde::Deserialize;
@@ -122,6 +122,7 @@ pub fn reconcile(manifest: &[u8], events: &[u8], fills: &[u8]) -> Result<Value, 
                 .push(json!({"from_ms":window[0].at,"to_ms":window[1].at,"gap_ms":gap}));
         }
     }
+    let expected = fee_expectations(&tape.fills).map_err(|_| "archive_reconcile_costs_invalid")?;
     let mut cash = tape.capital;
     let mut held: BTreeMap<String, u64> = BTreeMap::new();
     let mut fee_mismatches = 0u64;
@@ -143,13 +144,7 @@ pub fn reconcile(manifest: &[u8], events: &[u8], fills: &[u8]) -> Result<Value, 
             .amount()
             .checked_mul(Amount::from_unsigned(fill.units))
             .map_err(|_| "archive_reconcile_arithmetic")?;
-        let expected_fee = policy
-            .charge(
-                if fill.buy { Side::Buy } else { Side::Sell },
-                Money::try_from(notional).map_err(|_| "archive_reconcile_arithmetic")?,
-            )
-            .map_err(|_| "archive_reconcile_arithmetic")?
-            .amount();
+        let expected_fee = expected[index].fee;
         recorded_fees = recorded_fees
             .checked_add(fill.fee)
             .map_err(|_| "archive_reconcile_arithmetic")?;
@@ -161,12 +156,30 @@ pub fn reconcile(manifest: &[u8], events: &[u8], fills: &[u8]) -> Result<Value, 
         }
         let quote = quote_as_of(&event_tape, &fill.instrument.key, fill.at);
         let (price_match, slippage) = if let Some(quote) = quote {
-            let raw = if fill.buy { quote.ask } else { quote.bid };
-            let recomputed =
-                Portfolio::execution_with_costs(raw, fill.instrument.tick, fill.buy, policy)
-                    .map_err(|_| "archive_reconcile_arithmetic")?;
-            let matches = raw == fill.expected_price && recomputed == fill.price;
-            if !matches {
+            let raw = if fill.buy {
+                Some(quote.ask)
+            } else if quote
+                .deeper_bids
+                .iter()
+                .any(|level| level.units > 0 && level.price == fill.expected_price)
+            {
+                Some(fill.expected_price)
+            } else if fill.sweep.is_some()
+                && fill.expected_price < quote.bid
+                && quote.deeper_bids.is_empty()
+            {
+                None
+            } else {
+                Some(quote.bid)
+            };
+            let matches = raw
+                .map(|raw| {
+                    Portfolio::execution_with_costs(raw, fill.instrument.tick, fill.buy, policy)
+                        .map(|price| raw == fill.expected_price && price == fill.price)
+                        .map_err(|_| "archive_reconcile_arithmetic")
+                })
+                .transpose()?;
+            if matches == Some(false) {
                 price_mismatches += 1;
             }
             (json!(matches), json!(fill.slippage_bps))
@@ -326,6 +339,48 @@ mod tests {
         }))
         .unwrap();
         (manifest, events, tape)
+    }
+
+    #[test]
+    fn archive_reconcile_checks_a_sweep_against_the_recorded_bid_levels() {
+        let (manifest, events, tape) = fixture(true, false);
+        let mut tape: Value = serde_json::from_slice(&tape).unwrap();
+        let fills = tape["fills"].as_array_mut().unwrap();
+        let mut deeper = fills[1].clone();
+        fills[1]["units"] = json!(5);
+        fills[1]["fee"] = json!("0");
+        fills[1]["sweep"] = json!({"level":0,"levels":2,"turnover":"1095","fee":"1"});
+        deeper["units"] = json!(5);
+        deeper["price"] = json!("109");
+        deeper["expected_price"] = json!("109");
+        deeper["sweep"] = json!({"level":1,"levels":2,"turnover":"1095","fee":"1"});
+        fills.push(deeper);
+        let tape = serde_json::to_vec(&tape).unwrap();
+
+        let touch_only = reconcile(&manifest, &events, &tape).unwrap();
+        assert!(touch_only["fills"][2]["price_match"].is_null());
+        assert_eq!(touch_only["price_mismatches"], 0);
+
+        let mut rows: Vec<Value> = std::str::from_utf8(&events)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        rows[1]["observations"][0]["quote"]["deeper_bids"] = json!([{"price":"109","units":5}]);
+        let events = rows
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        let mut manifest: Value = serde_json::from_slice(&manifest).unwrap();
+        manifest["events_sha256"] = json!(digest(events.as_bytes()));
+        let verified = reconcile(
+            &serde_json::to_vec(&manifest).unwrap(),
+            events.as_bytes(),
+            &tape,
+        )
+        .unwrap();
+        assert_eq!(verified["fills"][2]["price_match"], true);
+        assert_eq!(verified["price_mismatches"], 0);
     }
 
     #[test]

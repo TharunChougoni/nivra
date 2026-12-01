@@ -150,7 +150,7 @@ impl Session<'_> {
         }
         for fill in &self.ledger.book.fills[before..] {
             if let Some(q) = self.quotes.get_mut(&fill.instrument.key) {
-                q.bid_units = q.bid_units.saturating_sub(fill.units);
+                q.consume(fill);
             }
         }
         self.publish_held();

@@ -132,6 +132,7 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
                     bid: price(&bid),
                     ask: price(&ask),
                     bid_units: 65,
+                    deeper_bids: Vec::new(),
                     ask_units: 65,
                     source: receipt - 5,
                     receipt,
