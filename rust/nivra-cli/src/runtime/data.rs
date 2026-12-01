@@ -426,6 +426,12 @@ pub(super) fn parse_row(
         return Err("quote_identity".into());
     }
     let source = quote_source(r)?;
+    // The provider's own clock cannot run ahead of the receipt this process
+    // sampled after the complete response. The typed archive drops such a row,
+    // so keeping it here would let a decision replay cannot reproduce.
+    if source > receipt {
+        return Err("quote_source_after_receipt".into());
+    }
     let mut bids = depth_levels(r, "buy")?;
     bids.sort_by_key(|level| std::cmp::Reverse(level.price));
     let mut bids = bids.into_iter();
@@ -765,6 +771,17 @@ mod tests {
         let mut bad = b;
         bad["data"]["NSE_EQ:NIFTYBEES"]["depth"]["sell"][0]["quantity"] = serde_json::json!(0);
         assert!(parse(&bad.to_string(), receipt).is_err());
+    }
+    /// A row whose source time is after this process's receipt is clock skew
+    /// the archive refuses. Keeping it live would make it executable and would
+    /// let a decision replay cannot reproduce.
+    #[test]
+    fn a_quote_whose_source_time_is_after_its_receipt_is_rejected() {
+        let receipt = DateTime::parse_from_rfc3339("2026-10-16T09:15:00+05:30")
+            .unwrap()
+            .timestamp_millis();
+        assert!(parse(&body().to_string(), receipt).is_ok());
+        assert!(parse(&body().to_string(), receipt - 1).is_err());
     }
     #[test]
     fn nse_membership_requires_exact_unique_row() {
