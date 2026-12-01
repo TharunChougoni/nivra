@@ -11,8 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-//! 476 is the counted total: 468 after the bounded option gate cohort (#81),
-//! plus eight for per-key feed health and the dated instrument master (#76).
+pub const LIMIT: usize = 476;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
