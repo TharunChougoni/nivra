@@ -25,6 +25,8 @@ impl Controller {
                 Some(&failure_code(error.as_ref())),
             )?;
         }
+        self.settle_expiry(day, now)?;
+        let c = &self.config;
         if close_portfolio(&mut self.p) {
             persist(&mut self.db, c, &self.p, now, None, None, "post_close")?;
             self.retention_status = match super::super::super::retention::run(c, day, true) {
@@ -49,24 +51,99 @@ impl Controller {
         Ok(Some(self.p.health.clone()))
     }
 
+    /// Settle every held option whose expiry has arrived, from the clock and
+    /// the contract the entry recorded, before the book is sealed. This runs
+    /// whether or not any held read succeeded: an expired lot is never carried
+    /// as an ordinary closed-session position. The ledger records the
+    /// settlement event separately from a fill.
+    fn settle_expiry(&mut self, day: chrono::NaiveDate, now: i64) -> Result<()> {
+        let c = &self.config;
+        let day = nivra_core::time::ExchangeDate::from_date(day)?;
+        let observed = crate::runtime::options::expiry::settlement_observation(
+            &self.index_context,
+            c,
+            day,
+            now,
+        );
+        let outcome = crate::runtime::options::expiry::settle_expiring(
+            &mut self.p,
+            day,
+            observed.as_ref(),
+            now,
+        )?;
+        if !outcome.settled.is_empty() {
+            let body = serde_json::to_string(&outcome.settled)?;
+            persist(
+                &mut self.db,
+                c,
+                &self.p,
+                now,
+                None,
+                Some(&body),
+                "option_expiry_settled",
+            )?;
+        }
+        let settled = outcome
+            .settled
+            .iter()
+            .map(|settlement| {
+                serde_json::json!({
+                    "instrument_key":settlement.instrument.key,
+                    "units":settlement.units,
+                    "expiry":settlement.expiry,
+                    "underlying":settlement.underlying,
+                    "underlying_receipt_ms":settlement.underlying_receipt,
+                    "intrinsic":settlement.intrinsic,
+                    "fee":settlement.fee,
+                    "cash":settlement.cash,
+                })
+            })
+            .collect::<Vec<_>>();
+        if !settled.is_empty() || outcome.halted {
+            self.option_status["expiry_settlement"] = serde_json::json!({
+                "basis":"settlement_is_not_an_executable_quote",
+                "status":if outcome.halted {"unsettled"} else {"settled"},
+                "reason":outcome.reason,
+                "settled":settled,
+                "unsettled":outcome.unsettled,
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn write_report(&mut self, now: i64) -> Result<()> {
         let c = &self.config;
         let tmp = c.directory.join("wide-report.tmp");
-        fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(
-                &serde_json::json!({"paper_only":true,"live_enabled":false,"broker":"upstox","account":c.account,"session":c.session,"as_of_ms":now,"realised_net_pnl_by_fill":self.p.realised_net_pnl(),"portfolio":self.p,"universe":self.universe.as_deref(),"nifty_options":self.option_status,"scan_count":self.scan.samples.len(),"carried_positions":if self.p.model_led {self.p.positions.len()}else{0}}),
-            )?,
-        )?;
+        let universe = self
+            .universe
+            .as_deref()
+            .map(serde_json::to_value)
+            .transpose()?;
+        let body = report_body(
+            c,
+            &self.p,
+            universe.as_ref(),
+            &self.option_status,
+            self.scan.samples.len(),
+            now,
+        );
+        fs::write(&tmp, serde_json::to_vec_pretty(&body)?)?;
         fs::File::open(&tmp)?.sync_all()?;
         fs::rename(tmp, c.directory.join("report.json"))?;
         rollover::record_review(c)?;
         self.reported = true;
+        // Every charge the session recorded, including expiry settlements.
         let fees = self
             .p
             .fills
             .iter()
             .try_fold(Amount::ZERO, |total, f| total.checked_add(f.fee))
+            .and_then(|total| {
+                self.p
+                    .settlements
+                    .iter()
+                    .try_fold(total, |total, s| total.checked_add(s.fee))
+            })
             .ok();
         let net = if self.p.positions.is_empty() {
             self.p.cash.checked_sub(self.p.allocation()?).ok()
@@ -255,13 +332,44 @@ impl Controller {
             .map_err(|_| Fail::new("feature_store_lock"))? = index_features;
         self.option_status = option_status;
         self.option_instruments.clear();
+        self.feed_chain_silent.clear();
         self.option_universe = None;
         self.option_retry = 0;
         self.last_option_depth = 0;
+        self.last_option_read = 0;
         self.index_context = super::super::IndexContext::default();
         self.derivatives_context = None;
         self.feed_full_live = false;
         self.note_session("session_adopted");
         Ok(())
     }
+}
+
+/// The sealed report body. A settlement appears beside the fills and is
+/// labelled as one: it was never an executable quote.
+pub(crate) fn report_body(
+    c: &Config,
+    p: &Portfolio,
+    universe: Option<&serde_json::Value>,
+    option_status: &serde_json::Value,
+    scan_count: usize,
+    now: i64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "paper_only":true,
+        "live_enabled":false,
+        "broker":"upstox",
+        "account":c.account,
+        "session":c.session,
+        "as_of_ms":now,
+        "realised_net_pnl_by_fill":p.realised_net_pnl(),
+        "realised_net_pnl_by_settlement":p.realised_net_pnl_by_settlement(),
+        "option_settlements":p.settlements,
+        "settlement_basis":"cash_settled_at_intrinsic_from_the_entry_contract; a settlement is not an executable quote",
+        "portfolio":p,
+        "universe":universe,
+        "nifty_options":option_status,
+        "scan_count":scan_count,
+        "carried_positions":if p.model_led {p.positions.len()}else{0},
+    })
 }

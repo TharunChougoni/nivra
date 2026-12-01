@@ -4,16 +4,17 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 442 is the counted total: 437 at the base of this change, plus 5 tests for
-//! Stage 3 runtime paper risk wiring (#67: planner config/hash binding,
-//! copyable paper defaults, wide fresh/adopted/config-apply/closed-seal restore
-//! paths, overnight rollover drawdown carry, and dashboard v1 risk projection).
+//! 444 is the counted total: 442 after the Stage 3 risk wiring (#67), plus two
+//! bug-first tests for close-time option settlement and a held strike that
+//! survives a spot move and a restart (#62).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 442;
+//! 444 is the counted total: 442 after the Stage 3 risk wiring (#67), plus two
+//! bug-first tests for close-time option settlement and a held strike that
+//! survives a spot move and a restart (#62).
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

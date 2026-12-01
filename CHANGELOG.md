@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- Option expiry settles deterministically at the close from the clock and the
+  contract the entry recorded, even when no held read succeeded: an
+  out-of-the-money lot returns nothing and an in-the-money lot returns its
+  intrinsic value less the fee schedule's charge. The settlement is journalled
+  and reported as a settlement, never as a fill. A lot that cannot be settled
+  halts the book instead of being sealed as a carried position (#62).
+- A rebuilt option shortlist keeps every held strike with the contract its
+  entry recorded, so a spot move or a restart no longer leaves a held strike
+  without a contract to sell or settle (#62).
 - Correct the 2026 NSE calendar for the January 15 holiday, the February 1
   Budget session, and the November 8 Muhurat session. Overnight research
   accepts archived special sessions and lists missing or unexpected dates

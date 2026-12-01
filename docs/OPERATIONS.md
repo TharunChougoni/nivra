@@ -490,7 +490,12 @@ available units. Options sell in whole lots across those bids. If units
 remain after the pass, the book reports `held_exit_depth_insufficient`.
 Each filled price level incurs its own fee. An option sale whose fees exceed
 its proceeds closes the filled units with zero net proceeds.
-If an expiring option is still held at the expiry cutoff, the book halts.
+An option still held at the close is cash-settled from the clock: worthless if
+out of the money, at intrinsic less the fee schedule's charge if in the money.
+The ledger records `option_expiry_settled` and the report lists the settlement
+separately from the fills. If the expiry day has no recorded underlying
+observation to price it, the lot is not carried and the book halts with
+`option_expiry_unsettled` for review.
 
 On a closed flat book, `planner-recover` clears only the halt. The book stays
 closed, and its cash, fills and report do not change.

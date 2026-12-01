@@ -16,6 +16,9 @@ mod strategy_inputs;
 mod trading;
 pub(in crate::runtime) mod view;
 
+#[cfg(test)]
+pub(super) use close::report_body;
+
 /// Explicit research-context availability, independent of the research worker
 /// status. A missing session end is reported as unavailable, never replaced by
 /// a fabricated cutoff or by an idle research tick.
@@ -134,9 +137,16 @@ struct Controller {
     archive: Option<capture::Writer>,
     alerts: Alerts,
     option_retry: i64,
+    /// Archive cadence for the pushed chain.
     last_option_depth: i64,
+    /// REST cadence for the chain, separate from the archive's: a pushed-chain
+    /// archive tick must not starve a silent strike's own read.
+    last_option_read: i64,
     option_status: serde_json::Value,
     option_instruments: Vec<Instrument>,
+    /// Chain strikes socket B has not touched inside the executable bound; the
+    /// REST chain read covers exactly these, not the whole chain.
+    feed_chain_silent: Vec<String>,
     option_universe: Option<options::OptionUniverse>,
     tradable: Vec<Instrument>,
     tradable_by_key: BTreeMap<String, usize>,
@@ -675,8 +685,10 @@ impl Controller {
             alerts,
             option_retry: 0,
             last_option_depth: 0,
+            last_option_read: 0,
             option_status,
             option_instruments: Vec::new(),
+            feed_chain_silent: Vec::new(),
             option_universe: None,
             tradable_by_key: instrument_index(&tradable),
             tradable,

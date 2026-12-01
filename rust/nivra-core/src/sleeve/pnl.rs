@@ -1,5 +1,5 @@
 use super::*;
-use crate::execution::Portfolio;
+use crate::execution::{Portfolio, allocate_basis};
 use std::collections::{BTreeMap, VecDeque};
 
 /// Net marked P&L of a strategy's cash entries since the session opened.
@@ -27,6 +27,27 @@ pub fn session_decision_pnl(
     attributed_pnl(book, since_ms, decision_id, None)
 }
 
+/// Consume `units` from a lot queue and report how many belonged to the
+/// decision. The queue is never outlived: an exit without its opening lot is
+/// a reporting error, not a silent zero.
+fn consume(queue: &mut VecDeque<(u64, bool)>, units: u64) -> Result<u64> {
+    let mut remaining = units;
+    let mut owned = 0;
+    while remaining > 0 {
+        let (open, is_owned) = queue.front_mut().ok_or("unknown_opening_lot")?;
+        let taken = remaining.min(*open);
+        remaining -= taken;
+        *open -= taken;
+        if *is_owned {
+            owned += taken;
+        }
+        if *open == 0 {
+            queue.pop_front();
+        }
+    }
+    Ok(owned)
+}
+
 fn attributed_pnl(
     book: &Portfolio,
     since_ms: i64,
@@ -49,52 +70,66 @@ fn attributed_pnl(
         return Ok(None);
     }
     let mut pnl = Amount::ZERO;
-    for fill in &book.fills {
-        let key = fill.instrument.key.as_str();
-        let Some(queue) = lots.get_mut(key) else {
+    // Exits and expiry settlements consume the same lots in time order: a
+    // settled lot is an exit for the decision that opened it.
+    let mut events = book
+        .fills
+        .iter()
+        .enumerate()
+        .map(|(index, fill)| (fill.at, 0_u8, index))
+        .chain(
+            book.settlements
+                .iter()
+                .enumerate()
+                .map(|(index, settlement)| (settlement.at, 1, index)),
+        )
+        .collect::<Vec<_>>();
+    events.sort_by_key(|(at, kind, _)| (*at, *kind));
+    for (_, kind, index) in events {
+        if kind == 0 {
+            let fill = &book.fills[index];
+            let Some(queue) = lots.get_mut(fill.instrument.key.as_str()) else {
+                continue;
+            };
+            if fill.buy {
+                let owned = owned_entry(fill);
+                queue.push_back((fill.units, owned));
+                if owned {
+                    let cost = fill
+                        .price
+                        .amount()
+                        .checked_mul(Amount::from_unsigned(fill.units))?;
+                    pnl = pnl.checked_sub(cost.checked_add(fill.fee)?)?;
+                }
+                continue;
+            }
+            let sold = consume(queue, fill.units)?;
+            if sold > 0 {
+                let units = Amount::from_unsigned(sold);
+                let proceeds = fill.price.amount().checked_mul(units)?;
+                let fee = if sold == fill.units {
+                    fill.fee
+                } else {
+                    let share = fill
+                        .fee
+                        .checked_mul(units)?
+                        .checked_div(Amount::from_unsigned(fill.units))?;
+                    let decimal: rust_decimal::Decimal = share.to_string().parse()?;
+                    Amount::parse(&decimal.round_dp(8).to_string())?
+                };
+                pnl = pnl.checked_add(proceeds.checked_sub(fee)?)?;
+            }
+            continue;
+        }
+        let settlement = &book.settlements[index];
+        let Some(queue) = lots.get_mut(settlement.instrument.key.as_str()) else {
             continue;
         };
-        if fill.buy {
-            let owned = owned_entry(fill);
-            queue.push_back((fill.units, owned));
-            if owned {
-                let cost = fill
-                    .price
-                    .amount()
-                    .checked_mul(Amount::from_unsigned(fill.units))?;
-                pnl = pnl.checked_sub(cost.checked_add(fill.fee)?)?;
-            }
-            continue;
-        }
-
-        let mut remaining = fill.units;
-        let mut owned_units = 0;
-        while remaining > 0 {
-            let (units, owned) = queue.front_mut().ok_or("unknown_opening_lot")?;
-            let taken = remaining.min(*units);
-            remaining -= taken;
-            *units -= taken;
-            if *owned {
-                owned_units += taken;
-            }
-            if *units == 0 {
-                queue.pop_front();
-            }
-        }
-        if owned_units > 0 {
-            let units = Amount::from_unsigned(owned_units);
-            let proceeds = fill.price.amount().checked_mul(units)?;
-            let fee = if owned_units == fill.units {
-                fill.fee
-            } else {
-                let share = fill
-                    .fee
-                    .checked_mul(units)?
-                    .checked_div(Amount::from_unsigned(fill.units))?;
-                let decimal: rust_decimal::Decimal = share.to_string().parse()?;
-                Amount::parse(&decimal.round_dp(8).to_string())?
-            };
-            pnl = pnl.checked_add(proceeds.checked_sub(fee)?)?;
+        let settled = consume(queue, settlement.units)?;
+        if settled > 0 {
+            // The settlement's net cash covers every unit it closed; the
+            // decision owns only its own share.
+            pnl = pnl.checked_add(allocate_basis(settlement.cash, settled, settlement.units)?)?;
         }
     }
 

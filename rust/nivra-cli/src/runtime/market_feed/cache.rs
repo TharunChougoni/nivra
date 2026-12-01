@@ -93,6 +93,8 @@ impl Socket {
 pub(super) struct FullMix {
     pub held: usize,
     pub chain: usize,
+    /// The option chain keys socket B was asked to stream.
+    pub chain_keys: BTreeSet<String>,
     pub shortlist: usize,
     pub families: Vec<Selected>,
     pub contracts: Arc<BTreeMap<String, Contract>>,
@@ -172,6 +174,18 @@ impl Cache {
         })
     }
 
+    /// Chain keys socket B has not touched inside the executable bound. A
+    /// strike that never ticks is silent on its own: it does not make the
+    /// whole chain a REST chain while the socket is alive.
+    pub fn silent_chain(&self, now: i64) -> Vec<String> {
+        self.mix
+            .chain_keys
+            .iter()
+            .filter(|key| !self.fresh_touch(key, now))
+            .cloned()
+            .collect()
+    }
+
     fn full_json(&self, now: i64, settings: &Settings) -> Value {
         if let Some(reason) = self.full_off {
             return json!({"enabled": false, "state": "off", "reason": reason});
@@ -212,6 +226,7 @@ impl Cache {
         );
         full["held"] = json!(self.mix.held);
         full["chain"] = json!(self.mix.chain);
+        full["chain_silent"] = json!(self.silent_chain(now).len());
         full["shortlist"] = json!(self.mix.shortlist);
         full["families"] = json!(families);
         full["families_reason"] = json!(self.mix.families_reason);

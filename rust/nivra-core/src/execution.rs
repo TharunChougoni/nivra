@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod sells;
 pub use sells::{ExpectedFee, fee_expectations};
+mod settle;
+pub use settle::intrinsic_value;
 mod risk;
 use risk::revision_action;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -251,7 +253,7 @@ pub const POLICY: &str = "wide_cash_momentum_v1_20261016";
 pub fn a(s: &str) -> Amount {
     Amount::parse(s).expect("fixed decimal")
 }
-fn allocate_basis(basis: Amount, taken: u64, units: u64) -> Result<Amount> {
+pub(crate) fn allocate_basis(basis: Amount, taken: u64, units: u64) -> Result<Amount> {
     if taken == units {
         return Ok(basis);
     }
@@ -419,6 +421,40 @@ pub struct Fill {
     /// Exact policy used for this fill.
     pub costs: FeeArithmetic,
 }
+
+/// A long option that reached expiry is cash-settled at the recorded contract's
+/// intrinsic value. It is not a trade: there is no executable quote and no bid
+/// to walk, so it is recorded beside the fills instead of as one. `intrinsic`
+/// is zero for an out-of-the-money lot; the fee is the fee schedule's sell
+/// charge on that turnover, capped at the proceeds for a worthless lot.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OptionSettlement {
+    pub at: i64,
+    pub instrument: Instrument,
+    /// The contract the entry recorded; never re-derived from a symbol.
+    pub contract: OptionContract,
+    pub units: u64,
+    /// Weighted entry price of the settled lot, for the report.
+    pub entry: Price,
+    /// The expiry day this settlement belongs to.
+    pub expiry: crate::time::ExchangeDate,
+    /// Recorded underlying observation that priced the settlement.
+    pub underlying: Price,
+    pub underlying_receipt: i64,
+    /// Cash value of one unit: `max(underlying - strike, 0)`, or the mirror
+    /// for a put. Zero means the lot expired worthless.
+    pub intrinsic: Amount,
+    /// `intrinsic * units`, before the sell charges.
+    pub turnover: Amount,
+    pub fee: Amount,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fee_capped_at_proceeds: bool,
+    /// Net cash credited: `turnover - fee`.
+    pub cash: Amount,
+    /// Exact policy charged for the settlement.
+    pub costs: FeeArithmetic,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Portfolio {
     #[serde(skip)]
@@ -462,6 +498,10 @@ pub struct Portfolio {
     pub closed: bool,
     pub positions: BTreeMap<String, Position>,
     pub fills: Vec<Fill>,
+    /// Deterministic expiry settlements. Not fills: no executable quote priced
+    /// them. Append-only, and always after the fills that opened their lots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settlements: Vec<OptionSettlement>,
     pub health: String,
     /// Set by `protect` for target/time/stop review events. Not financial state.
     #[serde(skip)]
@@ -469,6 +509,79 @@ pub struct Portfolio {
     #[serde(skip)]
     pub exit_review_at: BTreeMap<String, i64>,
 }
+/// FIFO opening lots for the reporting paths. A reporting error never fails a
+/// trade: an unknown opening lot turns that key's later results into `None`.
+#[derive(Default)]
+struct OpenLots {
+    queues: BTreeMap<String, std::collections::VecDeque<(u64, Amount)>>,
+    unknown: std::collections::BTreeSet<String>,
+}
+
+impl OpenLots {
+    /// Apply one buy or sell priced per unit. A buy opens a lot and reports
+    /// nothing; a sell consumes FIFO lots and reports its net P&L.
+    fn apply(
+        &mut self,
+        price: Amount,
+        units: u64,
+        buy: bool,
+        fee: Amount,
+        key: &str,
+    ) -> Option<Amount> {
+        if self.unknown.contains(key) {
+            return None;
+        }
+        let notional = price.checked_mul(Amount::from_unsigned(units)).ok()?;
+        if buy {
+            self.queues
+                .entry(key.to_owned())
+                .or_default()
+                .push_back((units, notional.checked_add(fee).ok()?));
+            return None;
+        }
+        match self.consume(units, key) {
+            Ok(cost) => notional.checked_sub(fee).ok()?.checked_sub(cost).ok(),
+            Err(_) => {
+                self.unknown.insert(key.to_owned());
+                None
+            }
+        }
+    }
+
+    /// Apply one settlement's net cash against its opening lots.
+    fn settle(&mut self, cash: Amount, units: u64, key: &str) -> Option<Amount> {
+        if self.unknown.contains(key) {
+            return None;
+        }
+        match self.consume(units, key) {
+            Ok(cost) => cash.checked_sub(cost).ok(),
+            Err(_) => {
+                self.unknown.insert(key.to_owned());
+                None
+            }
+        }
+    }
+
+    fn consume(&mut self, units: u64, key: &str) -> Result<Amount> {
+        let queue = self.queues.entry(key.to_owned()).or_default();
+        let mut remaining = units;
+        let mut cost = Amount::ZERO;
+        while remaining > 0 {
+            let (open, basis) = queue.front_mut().ok_or("unknown_opening_lot")?;
+            let taken = remaining.min(*open);
+            let allocated = allocate_basis(*basis, taken, *open)?;
+            cost = cost.checked_add(allocated)?;
+            *basis = basis.checked_sub(allocated)?;
+            *open -= taken;
+            remaining -= taken;
+            if *open == 0 {
+                queue.pop_front();
+            }
+        }
+        Ok(cost)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitReview {
     pub instrument_key: String,
@@ -513,6 +626,7 @@ impl Portfolio {
             closed: false,
             positions: BTreeMap::new(),
             fills: vec![],
+            settlements: vec![],
             health: "waiting".into(),
             exit_reviews: vec![],
             exit_review_at: BTreeMap::new(),
@@ -525,50 +639,51 @@ impl Portfolio {
     /// allocations round to 1e-8 INR and the final exit consumes the residual.
     /// Reporting errors/unknown opening lots produce None, never a trading error.
     pub fn realised_net_pnl(&self) -> Vec<Option<Amount>> {
-        use std::collections::VecDeque;
-        let mut lots = BTreeMap::<String, VecDeque<(u64, Amount)>>::new();
-        let mut unknown = std::collections::BTreeSet::new();
+        let mut lots = OpenLots::default();
         self.fills
             .iter()
-            .map(|f| {
-                if unknown.contains(&f.instrument.key) {
-                    return None;
-                }
-                let result = (|| -> Result<Option<Amount>> {
-                    let n = f
-                        .price
-                        .amount()
-                        .checked_mul(Amount::from_unsigned(f.units))?;
-                    let queue = lots.entry(f.instrument.key.clone()).or_default();
-                    if f.buy {
-                        queue.push_back((f.units, n.checked_add(f.fee)?));
-                        return Ok(None);
-                    }
-                    let mut remaining = f.units;
-                    let mut cost = Amount::ZERO;
-                    while remaining > 0 {
-                        let (units, basis) = queue.front_mut().ok_or("unknown_opening_lot")?;
-                        let taken = remaining.min(*units);
-                        let allocated = allocate_basis(*basis, taken, *units)?;
-                        cost = cost.checked_add(allocated)?;
-                        *basis = basis.checked_sub(allocated)?;
-                        *units -= taken;
-                        remaining -= taken;
-                        if *units == 0 {
-                            queue.pop_front();
-                        }
-                    }
-                    Ok(Some(n.checked_sub(f.fee)?.checked_sub(cost)?))
-                })();
-                match result {
-                    Ok(value) => value,
-                    Err(_) => {
-                        unknown.insert(f.instrument.key.clone());
-                        None
-                    }
-                }
-            })
+            .map(|f| lots.apply(f.price.amount(), f.units, f.buy, f.fee, &f.instrument.key))
             .collect()
+    }
+    /// FIFO net realised P&L per settlement, in settlement order, after
+    /// replaying every earlier fill. A settlement consumes its opening lots
+    /// exactly as the sell it replaces would have.
+    pub fn realised_net_pnl_by_settlement(&self) -> Vec<Option<Amount>> {
+        let mut lots = OpenLots::default();
+        let mut results = vec![None; self.settlements.len()];
+        let mut events = self
+            .fills
+            .iter()
+            .enumerate()
+            .map(|(index, fill)| (fill.at, 0, index))
+            .chain(
+                self.settlements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, settlement)| (settlement.at, 1, index)),
+            )
+            .collect::<Vec<_>>();
+        events.sort_by_key(|(at, kind, _)| (*at, *kind));
+        for (_, kind, index) in events {
+            if kind == 0 {
+                let fill = &self.fills[index];
+                lots.apply(
+                    fill.price.amount(),
+                    fill.units,
+                    fill.buy,
+                    fill.fee,
+                    &fill.instrument.key,
+                );
+            } else {
+                let settlement = &self.settlements[index];
+                results[index] = lots.settle(
+                    settlement.cash,
+                    settlement.units,
+                    &settlement.instrument.key,
+                );
+            }
+        }
+        results
     }
     /// Total book capital: the sum of the allocation ledger.
     pub fn allocation(&self) -> Result<Amount> {
@@ -586,9 +701,11 @@ impl Portfolio {
             .filter(|a| a.sleeve == sleeve)
             .try_fold(Amount::ZERO, |sum, a| Ok(sum.checked_add(a.amount)?))
     }
-    /// The sleeve's allocation plus its sells, minus its buys and all their fees.
+    /// The sleeve's allocation plus its sells and settlements, minus its buys
+    /// and all their fees.
     pub fn sleeve_cash(&self, sleeve: Sleeve) -> Result<Amount> {
-        self.fills
+        let from_fills: Amount = self
+            .fills
             .iter()
             .filter(|f| Sleeve::of_key(&f.instrument.key) == sleeve)
             .try_fold(self.sleeve_allocation(sleeve)?, |cash, f| {
@@ -596,12 +713,16 @@ impl Portfolio {
                     .price
                     .amount()
                     .checked_mul(Amount::from_unsigned(f.units))?;
-                Ok(if f.buy {
+                Ok::<Amount, Box<dyn std::error::Error>>(if f.buy {
                     cash.checked_sub(n.checked_add(f.fee)?)?
                 } else {
                     cash.checked_add(n.checked_sub(f.fee)?)?
                 })
-            })
+            })?;
+        self.settlements
+            .iter()
+            .filter(|s| Sleeve::of_key(&s.instrument.key) == sleeve)
+            .try_fold(from_fills, |cash, s| Ok(cash.checked_add(s.cash)?))
     }
     /// Sleeve cash plus the marks of the sleeve's positions.
     pub fn sleeve_equity(&self, sleeve: Sleeve) -> Result<Amount> {
@@ -732,58 +853,114 @@ impl Portfolio {
         }
         let mut held = BTreeMap::<String, (u64, Price, Instrument)>::new();
         let expected = fee_expectations(&self.fills)?;
-        for (index, f) in self.fills.iter().enumerate() {
+        // Fills and settlements replay together in time order: a settlement
+        // always closes a lot an earlier buy opened, even across a carried
+        // book, and a later buy of the same key never absorbs an old one.
+        let mut events = self
+            .fills
+            .iter()
+            .enumerate()
+            .map(|(index, fill)| (fill.at, 0, index))
+            .chain(
+                self.settlements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, settlement)| (settlement.at, 1, index)),
+            )
+            .collect::<Vec<_>>();
+        events.sort_by_key(|(at, kind, _)| (*at, *kind));
+        for (_, kind, index) in events {
+            if kind == 0 {
+                let f = &self.fills[index];
+                let sleeve = sleeves
+                    .get_mut(&Sleeve::of_key(&f.instrument.key))
+                    .ok_or("fill_sleeve_unknown")?;
+                if f.units == 0 {
+                    return Err("zero_fill".into());
+                }
+                let n = f
+                    .price
+                    .amount()
+                    .checked_mul(Amount::from_unsigned(f.units))?;
+                let expected = &expected[index];
+                if f.fee != expected.fee || f.fee_capped_at_proceeds != expected.capped {
+                    return Err("fee_reconciliation".into());
+                }
+                if f.buy {
+                    let (units, entry) =
+                        if let Some((units, entry, instrument)) = held.get(&f.instrument.key) {
+                            if instrument != &f.instrument {
+                                return Err("buy_identity_changed".into());
+                            }
+                            combined_entry(*units, *entry, f.units, f.price)?
+                        } else {
+                            (f.units, f.price)
+                        };
+                    held.insert(
+                        f.instrument.key.clone(),
+                        (units, entry, f.instrument.clone()),
+                    );
+                    cash = cash.checked_sub(n.checked_add(f.fee)?)?;
+                    *sleeve = sleeve.checked_sub(n.checked_add(f.fee)?)?;
+                    if cash < Amount::ZERO {
+                        return Err("cash_overdrawn".into());
+                    }
+                    // A protective sell may cost more than it returns; only a
+                    // buy may never spend past its own sleeve.
+                    if *sleeve < Amount::ZERO {
+                        return Err("sleeve_cash_overdrawn".into());
+                    }
+                } else {
+                    let old = held
+                        .remove(&f.instrument.key)
+                        .ok_or("sell_without_position")?;
+                    if old.0 < f.units || old.2 != f.instrument {
+                        return Err("sell_identity_or_units".into());
+                    }
+                    if old.0 > f.units {
+                        held.insert(f.instrument.key.clone(), (old.0 - f.units, old.1, old.2));
+                    }
+                    cash = cash.checked_add(n.checked_sub(f.fee)?)?;
+                    *sleeve = sleeve.checked_add(n.checked_sub(f.fee)?)?;
+                }
+                continue;
+            }
+            // A settlement is deterministic: the recorded contract, the
+            // recorded underlying observation and the fee schedule prove its
+            // cash exactly. It closes a lot a buy opened, and never another
+            // kind of position.
+            let s = &self.settlements[index];
             let sleeve = sleeves
-                .get_mut(&Sleeve::of_key(&f.instrument.key))
-                .ok_or("fill_sleeve_unknown")?;
-            if f.units == 0 {
-                return Err("zero_fill".into());
+                .get_mut(&Sleeve::of_key(&s.instrument.key))
+                .ok_or("settlement_sleeve_unknown")?;
+            s.contract.validate()?;
+            s.costs.validate()?;
+            if s.contract.key != s.instrument.key
+                || s.contract.tick != s.instrument.tick
+                || s.expiry != s.contract.expiry
+                || s.underlying_receipt <= 0
+                || s.units == 0
+                || !s.units.is_multiple_of(s.contract.lot_size)
+                || s.intrinsic != intrinsic_value(&s.contract, s.underlying)
+                || s.turnover != s.intrinsic.checked_mul(Amount::from_unsigned(s.units))?
+            {
+                return Err("settlement_reconciliation".into());
             }
-            let n = f
-                .price
-                .amount()
-                .checked_mul(Amount::from_unsigned(f.units))?;
-            let expected = &expected[index];
-            if f.fee != expected.fee || f.fee_capped_at_proceeds != expected.capped {
-                return Err("fee_reconciliation".into());
+            let (fee, capped) = settle::settlement_fee(&s.costs, s.turnover)?;
+            if s.fee != fee
+                || s.fee_capped_at_proceeds != capped
+                || s.cash != s.turnover.checked_sub(s.fee)?
+            {
+                return Err("settlement_fee_reconciliation".into());
             }
-            if f.buy {
-                let (units, entry) =
-                    if let Some((units, entry, instrument)) = held.get(&f.instrument.key) {
-                        if instrument != &f.instrument {
-                            return Err("buy_identity_changed".into());
-                        }
-                        combined_entry(*units, *entry, f.units, f.price)?
-                    } else {
-                        (f.units, f.price)
-                    };
-                held.insert(
-                    f.instrument.key.clone(),
-                    (units, entry, f.instrument.clone()),
-                );
-                cash = cash.checked_sub(n.checked_add(f.fee)?)?;
-                *sleeve = sleeve.checked_sub(n.checked_add(f.fee)?)?;
-                if cash < Amount::ZERO {
-                    return Err("cash_overdrawn".into());
-                }
-                // A protective sell may cost more than it returns; only a buy
-                // may never spend past its own sleeve.
-                if *sleeve < Amount::ZERO {
-                    return Err("sleeve_cash_overdrawn".into());
-                }
-            } else {
-                let old = held
-                    .remove(&f.instrument.key)
-                    .ok_or("sell_without_position")?;
-                if old.0 < f.units || old.2 != f.instrument {
-                    return Err("sell_identity_or_units".into());
-                }
-                if old.0 > f.units {
-                    held.insert(f.instrument.key.clone(), (old.0 - f.units, old.1, old.2));
-                }
-                cash = cash.checked_add(n.checked_sub(f.fee)?)?;
-                *sleeve = sleeve.checked_add(n.checked_sub(f.fee)?)?;
+            let old = held
+                .remove(&s.instrument.key)
+                .ok_or("settlement_without_position")?;
+            if old.0 != s.units || old.2 != s.instrument {
+                return Err("settlement_identity_or_units".into());
             }
+            cash = cash.checked_add(s.cash)?;
+            *sleeve = sleeve.checked_add(s.cash)?;
         }
         let split = sleeves
             .values()

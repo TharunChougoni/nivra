@@ -202,6 +202,7 @@ impl Link {
         cache.full.points.retain(|key, _| current.contains(key));
         cache.mix.held = demand.held.len();
         cache.mix.chain = demand.chain.len();
+        cache.mix.chain_keys = demand.chain.iter().cloned().collect();
         cache.mix.shortlist = plan.shortlist.len();
         if dynamic.families.is_some() {
             cache.mix.families = selected;

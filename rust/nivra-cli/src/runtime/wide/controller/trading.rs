@@ -84,9 +84,9 @@ impl Controller {
             );
             include(
                 !self.option_instruments.is_empty()
-                    && !self.feed_full_live
+                    && (!self.feed_full_live || !self.feed_chain_silent.is_empty())
                     && !self.quote_reads.pending(ReadKind::Options),
-                self.last_option_depth,
+                self.last_option_read,
                 OPTION_CHAIN_POLL_MS,
             );
             include(true, self.last_rank, self.rank_interval());
@@ -276,6 +276,7 @@ impl Controller {
                 note_feed_health(&self.feature_store, snapshot.now, !snapshot.fallback);
                 self.feed_health = snapshot.health;
                 self.feed_full_live = snapshot.full_live;
+                self.feed_chain_silent = snapshot.chain_silent.clone();
                 feed_fallback = snapshot.fallback;
                 if now - self.last_rank >= settings.tick_ms
                     || self.strategy_promotion_at(now).is_some_and(|at| now >= at)
@@ -342,6 +343,7 @@ impl Controller {
             }
             self.feed_worker = None;
             self.feed_full_live = false;
+            self.feed_chain_silent.clear();
             self.feed_health = serde_json::json!({"mode":"rest","fallback":false});
         }
         Ok((feed_fallback, feed_fresh))
@@ -536,16 +538,24 @@ impl Controller {
         )
     }
 
-    /// The REST chain read, while socket B does not stream the chain.
+    /// The REST chain read. While socket B streams the chain this covers only
+    /// the strikes it has not touched inside the executable bound, so one
+    /// silent strike is read on its own instead of the whole chain going REST.
     fn option_depth_read(&mut self, now: i64) -> Result<()> {
-        if !self.option_instruments.is_empty()
-            && !self.feed_full_live
-            && now - self.last_option_depth >= OPTION_CHAIN_POLL_MS
+        let keys = self
+            .option_instruments
+            .iter()
+            .filter(|instrument| {
+                !self.feed_full_live || self.feed_chain_silent.contains(&instrument.key)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if !keys.is_empty()
+            && now - self.last_option_read >= OPTION_CHAIN_POLL_MS
             && !self.quote_reads.pending(ReadKind::Options)
         {
-            self.quote_reads
-                .request(ReadKind::Options, self.option_instruments.clone())?;
-            self.last_option_depth = now;
+            self.quote_reads.request(ReadKind::Options, keys)?;
+            self.last_option_read = now;
         }
         Ok(())
     }

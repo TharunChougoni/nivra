@@ -1197,6 +1197,25 @@ fn a_dropped_socket_falls_back_to_rest_for_its_own_keys_only() {
     assert_eq!(snapshot.health["sockets"]["ltpc"]["state"], "streaming");
     assert_eq!(snapshot.health["connections"], 2);
 
+    // A strike that never ticks is silent on its own: socket B stays live and
+    // only that key belongs to the REST chain read. The fixture's provider
+    // clocks are old, so the fresh key carries the reading clock.
+    let mut cache = both();
+    cache.mix.chain_keys = BTreeSet::from([option.clone(), "NSE_FO|26000PE".to_owned()]);
+    if let Some(depth) = cache
+        .full
+        .points
+        .get_mut(&option)
+        .and_then(|point| point.depth.as_mut())
+    {
+        depth.clock = nivra_core::intraday::Clock::at(now - 5, now);
+    }
+    let snapshot = worker(cache, settings.clone()).snapshot().unwrap();
+    assert!(snapshot.full_live);
+    assert_eq!(snapshot.chain_silent, vec!["NSE_FO|26000PE"]);
+    assert_eq!(snapshot.health["sockets"]["full"]["chain_silent"], 1);
+    assert_eq!(snapshot.health["sockets"]["full"]["state"], "streaming");
+
     // Socket B down: depth goes to REST, screening keeps streaming.
     let mut cache = both();
     cache.full.connected = false;

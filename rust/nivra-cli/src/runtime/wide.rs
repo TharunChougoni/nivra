@@ -571,10 +571,19 @@ fn commit_quotes_screened(
             .consume(fill);
     }
     // Expiry is not cash rollover: only the held-position read carries every
-    // open position, so only that read may flatten or halt an expiring option.
-    if held_positions && next.options.is_some() {
+    // open position, so only that read may flatten an expiring option. The day
+    // comes from the clock, and the contract from the position itself, so a
+    // missing catalog no longer hides an expiring lot.
+    if held_positions {
         let cutoff = c.execution.session_end_minute.saturating_sub(30);
-        super::options::expiry::flatten_expiring(&mut next, &mut remaining_quotes, now, cutoff)?;
+        let day = nivra_core::time::ExchangeDate::from_date(local(now).date_naive())?;
+        super::options::expiry::flatten_expiring(
+            &mut next,
+            &mut remaining_quotes,
+            now,
+            cutoff,
+            day,
+        )?;
     }
     if !next.closed {
         next.risk_evaluate(now)?;

@@ -84,6 +84,9 @@ pub(super) struct Snapshot {
     /// while socket B is down.
     pub full: BTreeMap<String, Point>,
     pub health: Value,
+    /// Chain keys socket B has not touched inside the executable bound. Empty
+    /// while the whole socket is down: the caller then reads the whole chain.
+    pub chain_silent: Vec<String>,
     pub fallback: bool,
     pub full_live: bool,
     pub now: i64,
@@ -329,10 +332,16 @@ impl Worker {
         };
         let derivatives = (!self.settings.derivatives.underlyings.is_empty())
             .then(|| families::context(&cache.mix.contracts, &cache.mix.families, &full, now));
+        let chain_silent = if full_live {
+            cache.silent_chain(now)
+        } else {
+            Vec::new()
+        };
         Ok(Snapshot {
             points,
             full,
             health: cache.health(now, &self.settings),
+            chain_silent,
             fallback,
             full_live,
             now,

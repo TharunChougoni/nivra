@@ -64,9 +64,18 @@ option order must:
 - open with a buy, and close with a sell against held units of the same key.
 
 No option is opened on its expiry day or held past it. On expiry day the
-runtime sells at the bid. An expiring position that cannot be sold before the
-cutoff halts the book. Cash liquidity, traded-value and circuit screens do not
-apply to option premiums.
+runtime sells at the bid while a fresh executable quote exists. Whatever is
+still held at the close is cash-settled from the clock and the contract the
+entry recorded: an out-of-the-money lot returns nothing, and an in-the-money
+lot returns its intrinsic value less the fee schedule's sell charge. A
+settlement is journalled and reported as a settlement, never as a fill. A lot
+that cannot be settled halts the book. Cash liquidity, traded-value and
+circuit screens do not apply to option premiums.
+
+Each position records the contract its entry traded. A rebuilt shortlist keeps
+every held strike: one the chain still lists joins the strike window, and one
+the chain no longer lists keeps the entry's own contract. A held strike
+therefore stays covered after a spot move or a restart.
 
 Enabling options needs an `NSE_FO` fee entry and an `NSE_FO|` quote-key prefix.
 
