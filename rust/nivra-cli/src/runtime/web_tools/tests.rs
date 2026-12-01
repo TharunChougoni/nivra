@@ -680,13 +680,31 @@ fn web_fetch_follows_only_public_redirects() {
     assert_eq!(value["url"], end);
     assert_eq!(fake.calls.len(), 2);
 
+    // A fragment travels after the authority: it is dropped, so it can neither
+    // hide a different host nor break a redirect that names a section.
+    let mut fake = Fake::new(BTreeMap::from([
+        (start.to_owned(), redirect(302, "/end#@evil.test/")),
+        (end.to_owned(), response(200, "text/plain", "final notice")),
+    ]));
+    let value = execute_with(
+        &mut fake,
+        &settings,
+        &mut WebToolBudget::default(),
+        &context(),
+        WebToolOp::Fetch { url: start.into() },
+        1_000,
+        None,
+    )
+    .unwrap();
+    assert_eq!(value["url"], end);
+
     for location in [
         "https://127.0.0.1/admin",
         "https://169.254.169.254/latest/meta-data/",
         "https://[::1]/admin",
         "http://docs.example.test/end",
         "https://user:pass@docs.example.test/end",
-        "https://docs.example.test/end#@evil.test/",
+        "https://docs.example.test:8443/end",
         "relative/path",
     ] {
         let mut fake = Fake::new(BTreeMap::from([(

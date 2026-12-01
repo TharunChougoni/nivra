@@ -308,9 +308,11 @@ connect. `search` and `news` use the same checks for their configured
 endpoints.
 
 A redirect is followed one hop at a time, at most four hops, and every hop is
-checked the same way before the next request. The byte and time caps and the
-redaction of fetched text apply after the last hop. A refusal is a snake_case
-code that names the reason and never repeats the URL or its query string:
+checked the same way before the next request. A redirect's fragment is dropped
+before its target is checked, because it is never sent to the server. The byte
+and time caps and the redaction of fetched text apply after the last hop. A
+refusal is a snake_case code that names the reason and never repeats the URL
+or its query string:
 `web_fetch_scheme_unsupported`, `web_fetch_credentials_refused`,
 `web_fetch_fragment_refused`, `web_fetch_host_invalid`,
 `web_fetch_port_refused`, `web_fetch_private_address`,

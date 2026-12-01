@@ -292,11 +292,15 @@ pub(crate) fn resolve_verified(
 }
 
 /// Join a redirect `Location` onto the URL that carried it.
+///
+/// A fragment travels after the authority, is never sent to the server and is
+/// dropped here, so it can neither hide a different authority nor break an
+/// ordinary redirect that names a section.
 pub(crate) fn redirect_url(
     current: &Target,
     location: &str,
 ) -> std::result::Result<String, &'static str> {
-    let location = location.trim();
+    let location = location.split('#').next().unwrap_or_default().trim();
     if location.is_empty() {
         return Err("web_fetch_redirect_missing_location");
     }
