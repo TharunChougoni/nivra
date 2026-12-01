@@ -7,10 +7,11 @@
 - Options research no longer refuses a session whose gate evidence exceeds the
   replay cap. The cohort keeps one observation per holding window, samples up
   to 128 evenly from the first signal to the last, and reports the dropped
-  count in the stage body and both comparison arms. A gate turn with no chain
-  or fresh spot records an `option_gate_input_missing` gap instead of an empty
-  observation, and a cohort where no observation carries a spot and a candidate
-  refuses with `option_cohort_input_missing` (#81).
+  count in the stage body and the comparison. A gate turn with no chain
+  records an `option_gate_chain_missing` gap and one without a fresh spot
+  records `option_gate_spot_missing`, instead of an empty observation. A cohort
+  where no observation carries a spot and a candidate refuses with
+  `option_cohort_input_missing` (#81).
 - Option expiry settles deterministically at the close from the clock and the
   contract the entry recorded, even when no held read succeeded: an
   out-of-the-money lot returns nothing and an in-the-money lot returns its

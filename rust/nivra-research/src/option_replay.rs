@@ -51,8 +51,15 @@ pub struct Policy {
 pub struct Cohort {
     session: NaiveDate,
     observations: Vec<Opportunity>,
-    /// Eligible gate observations the cohort cap left out.
+    /// Eligible gate observations the cohort cap left out. An uncapped
+    /// cohort omits the field, so a session sealed before the cap existed
+    /// keeps the same digest.
+    #[serde(skip_serializing_if = "is_zero")]
     dropped: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 impl Cohort {

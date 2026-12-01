@@ -291,9 +291,10 @@ at most 128 from the first signal to the last. Every observation already holds
 only the near-money call and put strikes for the session's one expiry, so the
 cap never drops a far strike or another expiry. The seal records the kept and
 dropped counts, `cohort_observations` and `cohort_dropped`, and both arms of
-the comparison replay the same cohort. A gate turn with no chain or fresh spot
-records an `option_gate_input_missing` gap instead of an unusable observation,
-and a cohort where no observation carries a spot and a candidate refuses with
+the comparison replay the same cohort. A gate turn with no chain records an
+`option_gate_chain_missing` gap and one without a fresh spot records
+`option_gate_spot_missing`, instead of an unusable observation. A cohort where
+no observation carries a spot and a candidate refuses with
 `option_cohort_input_missing`. A merely large session never refuses.
 
 The research-only `option_compare` tool takes a hypothesis and a ranking.

@@ -503,8 +503,9 @@ Each gate turn records the exact option chain and triggers, the screen
 thresholds, the original quotes for the displayed candidates, the ranked
 verdict, and the keys and reason codes for dropped prospects. A failed gate
 turn has no verdict. A completed gate turn's time identifies its input here.
-A turn with no option chain or no fresh spot records an
-`option_gate_input_missing` gap instead of an empty gate observation. The fno
+A turn with no option chain records an `option_gate_chain_missing` gap and one
+without a fresh spot records `option_gate_spot_missing`, instead of an empty
+gate observation. The fno
 lane's choices continue to appear in the paper decision journal.
 
 The research replay reads a bounded gate cohort, not every gate row. It keeps

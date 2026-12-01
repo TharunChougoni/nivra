@@ -277,7 +277,8 @@ fn option_gate_cohort_is_bounded_and_reports_dropped() -> Result<()> {
         source_ms: at - 10,
         receipt_ms: at,
     };
-    // The same 80 CE/PE rows the live shortlist can hold.
+    // The same 80 CE/PE rows the option universe can hold, more than the
+    // near-money chain screens.
     let catalog = catalog("26000");
     let contracts = (0..8)
         .flat_map(|index| {

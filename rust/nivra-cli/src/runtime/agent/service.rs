@@ -1177,12 +1177,21 @@ impl LaneService {
             && c.nifty_options.enabled
             && let Some(writer) = cycle.option_archive
         {
-            // No chain or no fresh spot: say so instead of archiving a gate
-            // row the replay can only treat as an empty tape.
+            // No chain or no fresh spot: name the missing input instead of
+            // archiving a gate row the replay can only treat as an empty tape.
+            let reason = if self
+                .chain
+                .as_ref()
+                .is_none_or(|chain| chain.rows.is_empty())
+            {
+                "option_gate_chain_missing"
+            } else {
+                "option_gate_spot_missing"
+            };
             writer.offer(
                 c.session,
                 cycle.now,
-                crate::runtime::market_archive::options::gap("option_gate_input_missing"),
+                crate::runtime::market_archive::options::gap(reason),
             );
         }
         if done.loop_report.is_some() || (done.triggers.is_empty() && done.error.is_some()) {
