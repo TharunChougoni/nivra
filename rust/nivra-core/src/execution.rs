@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod sells;
 pub use sells::{ExpectedFee, fee_expectations};
+mod risk;
+use risk::revision_action;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -427,6 +429,19 @@ pub struct Portfolio {
     /// Runtime-only per-sleeve sizing policy from the paper config.
     #[serde(skip)]
     pub sizing: Option<SleevePolicies>,
+    /// Runtime-only risk policy. `None` is the legacy gate with no risk limits,
+    /// which is what a historical replay declares when it names none. A policy
+    /// is always attached with [`Portfolio::attach_risk`], which also opens
+    /// `risk`, so the two are present together or absent together.
+    #[serde(skip)]
+    pub risk_policy: Option<crate::risk::RiskPolicy>,
+    /// Durable risk state, committed with the book and never a second halt
+    /// flag. Absent on a legacy journal or while no policy is attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<crate::risk::RiskState>,
+    /// The last risk evaluation, for status and the dashboard. Runtime only.
+    #[serde(skip)]
+    pub risk_report: Option<crate::risk::RiskReport>,
     pub policy: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub costs: Option<FeeArithmetic>,
@@ -478,6 +493,9 @@ impl Portfolio {
             fee_schedule: None,
             options: None,
             sizing: None,
+            risk_policy: None,
+            risk: None,
+            risk_report: None,
             policy: POLICY.into(),
             costs: None,
             model_led: false,
@@ -587,6 +605,26 @@ impl Portfolio {
             .try_fold(self.sleeve_cash(sleeve)?, |v, p| {
                 Ok(v.checked_add(
                     p.mark
+                        .amount()
+                        .checked_mul(Amount::from_unsigned(p.units))?,
+                )?)
+            })
+    }
+    /// Sleeve cash plus the entry prices of the sleeve's positions: the
+    /// sleeve's exact ledger equity, needing no mark.
+    pub fn sleeve_realised_equity(&self, sleeve: Sleeve) -> Result<Amount> {
+        Ok(self
+            .sleeve_cash(sleeve)?
+            .checked_add(self.sleeve_exposure(sleeve)?)?)
+    }
+    /// The sleeve's holdings at their entry prices.
+    pub fn sleeve_exposure(&self, sleeve: Sleeve) -> Result<Amount> {
+        self.positions
+            .values()
+            .filter(|p| Sleeve::of_key(&p.instrument.key) == sleeve)
+            .try_fold(Amount::ZERO, |v, p| {
+                Ok(v.checked_add(
+                    p.entry
                         .amount()
                         .checked_mul(Amount::from_unsigned(p.units))?,
                 )?)
@@ -864,6 +902,8 @@ impl Portfolio {
             Ok(equity) => self.high_water = self.high_water.max(equity),
             Err(_) => self.health = "held_mark_value_invalid".into(),
         }
+        self.trail_stops(now, quotes)?;
+        self.risk_evaluate(now)?;
         let positions = self.positions.clone();
         let policy = self.settings.exit_policy.clone();
         for (key, p) in positions {
@@ -1052,9 +1092,12 @@ impl Portfolio {
             )
     }
 
-    /// Update a held position's exit intent without trading.
+    /// Update a held position's exit intent without trading. Only an actual
+    /// risk-increasing revision (a wider stop or a later exit) reaches the
+    /// risk gate, so a tighter stop is never throttled or refused.
     pub fn revise_exit(
         &mut self,
+        now: i64,
         i: &Instrument,
         intent: &ExitIntent,
         decision: &str,
@@ -1077,9 +1120,18 @@ impl Portfolio {
         {
             return Ok(false);
         }
+        let action = revision_action(&i.key, &previous, &merged, position.mark);
+        if let Some(action) = &action
+            && matches!(self.risk_admit(action, now)?, Some(Err(_)))
+        {
+            return Ok(false);
+        }
         let position = self.positions.get_mut(&i.key).expect("held position");
         position.exit_intent = Some(merged);
         position.decision_id = Some(decision.into());
+        if let Some(action) = &action {
+            self.risk_record(action, now)?;
+        }
         Ok(true)
     }
     /// Deterministic execution gate; caller commits under its ledger lock.
@@ -1260,6 +1312,22 @@ impl Portfolio {
                 return refuse(SizingPolicyExceeded, units_only);
             }
         }
+        // The risk gate comes last so a refused limit never hides a cheaper
+        // reason. A sell never reaches this branch: risk cannot block an exit.
+        let action = crate::risk::RiskAction::Buy {
+            key: &i.key,
+            units,
+            price,
+        };
+        if let Some(Err(refusal)) = self.risk_admit(&action, now)? {
+            return refuse(
+                RiskExposure(refusal),
+                RefusalFacts {
+                    units: Some(units),
+                    ..RefusalFacts::default()
+                },
+            );
+        }
         let mut next = self.clone();
         next.buy(now, i, q, units)?;
         next.model_led = true;
@@ -1268,6 +1336,8 @@ impl Portfolio {
         p.exit_intent = Some(exit);
         p.decision_id = Some(decision.into());
         next.reconcile()?;
+        // One order is one committed action, however it filled.
+        next.risk_record(&action, now)?;
         *self = next;
         Ok(Ok(()))
     }
@@ -1293,7 +1363,18 @@ impl Portfolio {
         if units == 0 {
             return Ok(false);
         }
+        let policy = self.fee_policy(&i.key)?;
+        let price = Self::execution_with_costs(q.ask, i.tick, true, &policy)?;
+        let action = crate::risk::RiskAction::Buy {
+            key: &i.key,
+            units,
+            price,
+        };
+        if matches!(self.risk_admit(&action, now)?, Some(Err(_))) {
+            return Ok(false);
+        }
         self.buy(now, i, q, units)?;
+        self.risk_record(&action, now)?;
         Ok(true)
     }
 }
@@ -1321,14 +1402,43 @@ pub enum Refusal {
     ProtectiveExitPending,
     ExitIntentInvalid,
     SizingPolicyExceeded,
+    /// The paper risk gate refused the order: a reducing latch, an exposure
+    /// cap, a rate window or no equity to measure. Carries the exact code.
+    RiskExposure(crate::risk::RiskRefusal),
 }
 impl Refusal {
     pub fn code(self) -> &'static str {
-        self.words().0
+        match self {
+            Self::RiskExposure(refusal) => refusal.code(),
+            _ => self.words().0,
+        }
     }
     /// The reason in plain words, as the decision brief states it.
     pub fn plain(self) -> &'static str {
-        self.words().1
+        match self {
+            Self::RiskExposure(refusal) => match refusal {
+                crate::risk::RiskRefusal::Reducing => {
+                    "the paper risk limit is reducing, so no new risk"
+                }
+                crate::risk::RiskRefusal::OrderNotional => {
+                    "the order was larger than the per-order risk limit"
+                }
+                crate::risk::RiskRefusal::PositionExposure => {
+                    "the position would exceed its risk limit"
+                }
+                crate::risk::RiskRefusal::GroupExposure => {
+                    "the concentration group would exceed its risk limit"
+                }
+                crate::risk::RiskRefusal::BuyRate => "the committed-buy window was full",
+                crate::risk::RiskRefusal::RevisionRate => {
+                    "the risk-increasing revision window was full"
+                }
+                crate::risk::RiskRefusal::EquityUnavailable => {
+                    "the book had no equity to measure risk against"
+                }
+            },
+            _ => self.words().1,
+        }
     }
     fn words(self) -> (&'static str, &'static str) {
         match self {
@@ -1395,6 +1505,9 @@ impl Refusal {
                 "sell_cash_negative",
                 "the sell's costs would leave cash negative",
             ),
+            Self::RiskExposure(refusal) => {
+                (refusal.code(), "the paper risk limit refused the order")
+            }
         }
     }
 }
@@ -1620,6 +1733,8 @@ impl Portfolio {
     ) -> Result<()> {
         // Commit the in-memory result only after reconciliation; adapters own durability.
         let mut next = self.clone();
+        // The risk session rolls with the book before any action reads it.
+        next.risk_open(crate::time::ExchangeDate::from_date(session)?)?;
         if local(now)?.date_naive() == session
             && (self.settings.session_start_minute..self.settings.session_end_minute)
                 .contains(&minute(now)?)
@@ -1993,6 +2108,7 @@ mod execution_settings_tests {
             );
             assert!(
                 book.revise_exit(
+                    now,
                     &instrument,
                     &ExitIntent {
                         target: Some(Price::try_from(a("130")).unwrap()),
@@ -2080,6 +2196,7 @@ mod execution_settings_tests {
         );
         assert!(
             book.revise_exit(
+                now,
                 &instrument,
                 &ExitIntent {
                     target: Some(price("120")),
@@ -2150,6 +2267,7 @@ mod execution_settings_tests {
         .unwrap()
         .unwrap();
         book.revise_exit(
+            now,
             &instrument,
             &ExitIntent {
                 stop: Some(price("101")),

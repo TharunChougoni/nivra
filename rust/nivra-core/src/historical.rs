@@ -37,6 +37,11 @@ pub struct Manifest {
     #[serde(default)]
     pub paper_costs: Option<crate::finance::FeeArithmetic>,
     pub policy: String,
+    /// The paper risk policy this replay declares. Omitted keeps the declared
+    /// legacy semantics: no risk limit applies and the book is identical to a
+    /// policy-free replay.
+    #[serde(default)]
+    pub risk: Option<crate::risk::RiskPolicy>,
     pub split: Split,
     pub receipt_clock: ReceiptClock,
     pub bindings: Bindings,
@@ -126,6 +131,8 @@ pub struct Report {
     pub session: NaiveDate,
     pub warmup_start: NaiveDate,
     pub engine_policy: String,
+    /// The risk policy this replay applied, or `None` for the legacy gate.
+    pub risk_policy: Option<crate::risk::RiskPolicy>,
     pub seed: u64,
     pub events: u64,
     pub portfolio: Portfolio,
@@ -185,6 +192,15 @@ impl Runner {
         }
         let mut portfolio = Portfolio::new();
         portfolio.costs = manifest.paper_costs.clone();
+        if let Some(policy) = &manifest.risk {
+            portfolio
+                .attach_risk(
+                    policy.clone(),
+                    crate::time::ExchangeDate::from_date(manifest.session)
+                        .map_err(|_| Error::Manifest)?,
+                )
+                .map_err(|_| Error::Manifest)?;
+        }
         Ok(Self {
             manifest,
             portfolio,
@@ -320,6 +336,7 @@ impl Runner {
             session: self.manifest.session,
             warmup_start: self.manifest.warmup_start,
             engine_policy: POLICY.into(),
+            risk_policy: self.portfolio.risk_policy.clone(),
             seed: self.manifest.seed,
             events: self.events,
             portfolio: self.portfolio,

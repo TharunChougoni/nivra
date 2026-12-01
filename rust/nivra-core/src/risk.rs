@@ -1,17 +1,20 @@
 //! Deterministic paper risk policy, exposure and rate admission.
 //!
 //! Pure contracts and plain state: no clock reads, no I/O and no execution
-//! authority. A portfolio will persist one [`RiskState`] in the same
-//! transaction as its fills and position changes, and the execution gate will
-//! ask it first.
+//! authority. A portfolio persists one [`RiskState`] in the same transaction as
+//! its fills and position changes, and the execution gate asks it first.
 //!
 //! The existing halt authority stays the only hard halt. A daily-loss, marked
 //! drawdown or sleeve-loss breach sets a durable *reducing* latch instead of a
 //! second persisted halt flag, so sells and protective exits keep working. No
 //! threshold here may widen the 2 s executable quote limit: a policy can only
 //! demand fresher data.
+//!
+//! The public mode is derived, never stored twice: [`RiskMode::active`] until a
+//! breach latches, [`RiskMode::reducing`] while the latch holds, and
+//! [`RiskMode::halted`] whenever the halt authority says so.
 
-use crate::execution::Result;
+use crate::execution::{ExitIntent, Result};
 use crate::finance::Amount;
 use crate::market::MAX_FINANCIAL_AGE_MS;
 use crate::sleeve::Sleeve;
@@ -24,7 +27,7 @@ mod state;
 mod tests;
 mod trail;
 
-pub use admit::{BookView, RiskAction, RiskRefusal};
+pub use admit::{BookView, RiskAction, RiskBook, RiskRefusal};
 pub use state::{Coverage, Equity, RiskReport, RiskState};
 pub use trail::trailed_stop;
 
@@ -52,7 +55,8 @@ pub struct RateLimit {
 }
 
 /// Editable thresholds for the paper risk gate. Limits in basis points are of
-/// the book's equity; `max_order_rupees` is an absolute per-order cap.
+/// the book's marked equity when every held mark is fresh, else of its ledger
+/// equity; `max_order_rupees` is an absolute per-order cap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RiskPolicy {
@@ -154,10 +158,13 @@ impl RiskPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RiskMode {
-    Normal,
-    /// Buys and risk-increasing revisions are refused; planned sells,
-    /// protective exits and tighter stops are admitted.
+    /// ACTIVE: no latch and no halt, so every action the execution gate admits
+    /// may commit.
+    Active,
+    /// REDUCING: buys and risk-increasing revisions are refused; planned
+    /// sells, protective and expiry exits and tighter stops are admitted.
     Reducing,
+    /// HALTED: the existing halt authority owns the book.
     Halted,
 }
 
@@ -168,21 +175,70 @@ impl RiskMode {
         } else if latch.is_some() {
             Self::Reducing
         } else {
-            Self::Normal
+            Self::Active
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Normal => "normal",
+            Self::Active => "active",
             Self::Reducing => "reducing",
             Self::Halted => "halted",
         }
     }
 
-    pub fn admits_buys(self) -> bool {
-        self == Self::Normal
+    /// The operator's word for this mode.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Reducing => "REDUCING",
+            Self::Halted => "HALTED",
+        }
     }
+
+    pub fn admits_buys(self) -> bool {
+        self == Self::Active
+    }
+}
+
+/// Which way an exit revision moves risk. Only [`Revision::Raise`] counts
+/// against the revision rate and against the latch; a tighter stop or an
+/// earlier exit is never throttled, and a revision that changes neither is not
+/// an action at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Revision {
+    Raise,
+    Tighten,
+    Unchanged,
+}
+
+/// Classify a revision against the exit intent it replaces. A wider (lower)
+/// stop or a later exit time raises risk; a higher target does not, because it
+/// never delays a protective exit.
+pub fn revision(previous: &ExitIntent, merged: &ExitIntent) -> Revision {
+    let wider_stop = previous
+        .stop
+        .zip(merged.stop)
+        .is_some_and(|(old, new)| new < old);
+    let later_exit = previous
+        .time
+        .zip(merged.time)
+        .is_some_and(|(old, new)| new > old);
+    if wider_stop || later_exit {
+        return Revision::Raise;
+    }
+    let tighter_stop = previous
+        .stop
+        .zip(merged.stop)
+        .is_some_and(|(old, new)| new > old);
+    let earlier_exit = previous
+        .time
+        .zip(merged.time)
+        .is_some_and(|(old, new)| new < old);
+    if tighter_stop || earlier_exit {
+        return Revision::Tighten;
+    }
+    Revision::Unchanged
 }
 
 /// Why the durable reducing latch is set. Only refresh states clear a latch.

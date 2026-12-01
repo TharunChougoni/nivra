@@ -616,7 +616,8 @@ fn commit_quotes_screened(
                         .clone(),
                 )?;
                 if matches!(action.side, planner::PlanSide::ReviseExit) {
-                    let revised = next.revise_exit(&instrument, &action.exit_intent, decision)?;
+                    let revised =
+                        next.revise_exit(now, &instrument, &action.exit_intent, decision)?;
                     tx.execute(
                         "INSERT INTO planner_action VALUES(?,?,?)",
                         rusqlite::params![

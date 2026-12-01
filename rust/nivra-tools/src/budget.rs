@@ -3,6 +3,10 @@
 //! A fixed test count is not a quality gate, but unbounded growth makes the
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
+//!
+//! 416 is the counted total: 404 at the base of this change, already above the
+//! old 400, plus 12 tests for the paper risk gate at its execution, rollover,
+//! restart, plan-binding and replay entry points (#67).
 use std::{
     fs,
     path::{Path, PathBuf},

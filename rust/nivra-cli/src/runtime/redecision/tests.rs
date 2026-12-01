@@ -1,4 +1,5 @@
 use super::*;
+use nivra_core::time::ExchangeDate;
 fn at() -> i64 {
     DateTime::parse_from_rfc3339("2026-10-16T09:15:00+05:30")
         .unwrap()
@@ -73,4 +74,38 @@ fn transient_read_block_never_masks_sticky_blocks() {
         "operator_stopped_no_replay"
     );
     assert!(!clear_transient_read_block(&mut db, &c).unwrap());
+}
+
+#[test]
+fn a_risk_latch_does_not_rebind_a_plan_to_the_book() {
+    let mut book = Portfolio::with_capital(nivra_core::execution::a("5000"));
+    book.attach_risk(
+        serde_json::from_value(serde_json::json!({
+            "max_quote_age_ms": 1500,
+            "daily_loss_bps": 200,
+            "drawdown_bps": 500,
+            "sleeve_loss_bps": 400,
+            "max_order_rupees": "5000",
+            "max_position_bps": 4000,
+            "max_group_bps": 6000,
+            "buys": {"actions": 3, "window_ms": 60000},
+            "revisions": {"actions": 2, "window_ms": 60000}
+        }))
+        .unwrap(),
+        ExchangeDate::parse("2026-10-16").unwrap(),
+    )
+    .unwrap();
+    let bound = portfolio_hash(&book).unwrap();
+    // A latch, a raised high-water mark and a committed buy stamp all move the
+    // runtime risk state; none of them is book capital or a new binding.
+    let state = book.risk.as_mut().unwrap();
+    state.latch = Some(nivra_core::risk::RiskLatch {
+        reason: nivra_core::risk::RiskReason::DailyLoss,
+        at_ms: at(),
+        loss: nivra_core::execution::a("200"),
+        limit: nivra_core::execution::a("100"),
+    });
+    state.high_water = nivra_core::execution::a("9000");
+    state.buys.push(at());
+    assert_eq!(portfolio_hash(&book).unwrap(), bound);
 }

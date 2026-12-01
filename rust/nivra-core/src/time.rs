@@ -91,6 +91,14 @@ impl fmt::Display for Timestamp {
 pub struct ExchangeDate(NaiveDate);
 
 impl ExchangeDate {
+    /// The exchange date of a calendar date the caller already resolved.
+    pub fn from_date(date: NaiveDate) -> Result<Self, TimeError> {
+        if !(1..=9999).contains(&date.year()) {
+            return Err(TimeError::InvalidDate);
+        }
+        Ok(Self(date))
+    }
+
     pub fn parse(text: &str) -> Result<Self, TimeError> {
         if text.len() != 10 || !text.is_ascii() {
             return Err(TimeError::InvalidDate);

@@ -61,19 +61,31 @@ concentration exposure, committed buy and revision rates, and trailing stops.
 - A marked loss needs a fresh mark for every holding. While any mark is stale,
   coverage reports `degraded`, the marked baselines stay frozen, and only the
   ledger's realised loss can trip a limit.
-- Baselines follow capital transfers, so a transfer is neither profit nor loss.
-  Daily and sleeve losses roll with the session; a drawdown latch needs a
+- Every baseline is a comparable pair: the ledger's exact equity and the marks
+  the session opened with, per sleeve as well. A loss compares like with like,
+  so a profitable marked carry never reads as a loss once its marks go stale.
+- Baselines follow capital transfers in the same call that appends the
+  allocation, so a transfer is neither profit nor loss. Daily and sleeve losses
+  roll with the session; the marked high-water mark carries across the roll, so
+  a lower close is measurable before any latch exists. A drawdown latch needs a
   reviewed reset unless the policy resets it when a session opens.
 - Concentration groups come only from an explicit map of instrument keys.
   Nivra invents no sector or issuer data.
+- Classified by the exit intent it replaces: a wider stop or a later exit is
+  a risk-increasing revision and waits for the latch and the revision rate; a
+  tighter stop or an earlier exit is always admitted; a higher target is not an
+  action, because it never delays a protective exit.
 - Rates count committed actions inside one exchange session and a bounded time
   window. A multi-level order is one action, and a rejected action changes
   nothing.
 
-A portfolio will persist one `RiskState` per book in the same transaction as
-its fills and position changes, and the execution gate will ask it first. The
-controller does not use the module yet, so [strategy](STRATEGY.md) still
-describes the executing gate as it is.
+The portfolio holds one `RiskState` per book and writes it with its fills and
+position changes, and both the execution gate and the shared replay entry point
+ask it first. The policy is runtime-only and explicit: `Portfolio::attach_risk`
+attaches it, a historical replay declares it in its manifest, and a run that
+names none keeps the legacy gate with no risk limit. The planner configuration,
+the shipped defaults and the operator copy for the mode are still to come, so
+[strategy](STRATEGY.md) still describes the gate as the operator sees it today.
 
 ## Where strategies will run
 

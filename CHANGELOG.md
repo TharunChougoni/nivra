@@ -60,8 +60,20 @@
   marked-drawdown, sleeve-loss, per-order, exposure, rate and trailing-stop
   thresholds, a durable reducing latch that is not a second halt flag, explicit
   degraded valuation while a held mark is stale, and tick-aligned trailing
-  stops from fresh bids. No runtime behaviour changes until the portfolio and
-  the execution gate adopt it (#67).
+  stops from fresh bids (#67).
+- The paper portfolio and the shared replay entry point now enforce that
+  contract. `Portfolio` keeps one `RiskState` beside its fills and positions,
+  derives the public mode as `ACTIVE`, `REDUCING` or `HALTED` from the existing
+  halt authority and the latch, and admits buys, risk-increasing exit revisions
+  and trailing-stop ratchets through it. Protective and expiry exits, planned
+  sells and tighter stops are never refused. The policy is runtime-only and
+  explicit, so a book or a replay that names none keeps the legacy gate and an
+  identical journal (#67).
+- Each risk baseline is now a comparable pair, `realised` from the ledger and
+  `marked` from the opening book, per sleeve as well as per book: a profitable
+  marked carry no longer reads as a loss once its marks go stale. The marked
+  high-water mark carries across a session roll unless the policy resets the
+  drawdown, even before any latch exists (#67).
 - The archive database configuration raises `max_connections` to 16. The
   operations guide covers boot checks, webhook tests, and separate resource
   limits for heavy jobs (#80).

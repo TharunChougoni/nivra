@@ -266,6 +266,9 @@ pub(crate) fn configuration_check(db: &Connection, c: &Config) -> Value {
 }
 /// Ignore quote marks: a protection tick may update marks while a model is running.
 /// Cash, holdings, costs, exit instructions and the complete fill sequence must agree.
+/// The paper risk state is not book capital: its latch, baselines and counters
+/// move on every evaluated tick, while the gate re-checks the latch when the
+/// action executes, so a bound plan is never rebound by them.
 pub(crate) fn portfolio_hash(p: &Portfolio) -> Result<String> {
     let mut body = serde_json::to_value(p)?;
     if let Some(positions) = body["positions"].as_object_mut() {
@@ -279,6 +282,7 @@ pub(crate) fn portfolio_hash(p: &Portfolio) -> Result<String> {
     if let Some(body) = body.as_object_mut() {
         body.remove("health");
         body.remove("high_water");
+        body.remove("risk");
     }
     Ok(digest(&serde_json::to_vec(&body)?))
 }

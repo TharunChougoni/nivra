@@ -12,8 +12,13 @@ use crate::time::{ExchangeDate, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The book's equity two ways. `realised` is exact from the ledger alone;
-/// `marked` needs a fresh mark for every held position.
+/// Book equity as a comparable pair. `realised` is exact from the ledger
+/// alone; `marked` needs a mark for every held position.
+///
+/// The same shape carries a session baseline: the ledger side of the opening
+/// book and the marks it was worth at the open. A loss always compares like
+/// with like, so a profitable marked carry never reads as a loss once its
+/// marks go stale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Equity {
@@ -26,10 +31,31 @@ pub struct Equity {
 }
 
 impl Equity {
+    /// A baseline or a book with nothing held: marks and ledger agree.
+    pub fn settled(amount: Amount) -> Self {
+        Self {
+            realised: amount,
+            marked: Some(amount),
+        }
+    }
+
     /// The equity a limit tests: marked when complete, else the ledger alone,
     /// so a stale aggregate never trips a marked loss.
     pub fn observed(self) -> Amount {
         self.marked.unwrap_or(self.realised)
+    }
+}
+
+/// The loss of `book` against `baseline` and the baseline side it was measured
+/// from: marked-to-marked when both are marked, else ledger-to-ledger. The
+/// comparison never mixes a stale mark with a marked baseline.
+fn measured(baseline: Equity, book: Equity) -> Result<(Amount, Amount)> {
+    match (baseline.marked, book.marked) {
+        (Some(baseline), Some(marked)) => Ok((baseline, baseline.checked_sub(marked)?)),
+        _ => Ok((
+            baseline.realised,
+            baseline.realised.checked_sub(book.realised)?,
+        )),
     }
 }
 
@@ -64,7 +90,9 @@ impl Coverage {
 pub struct RiskReport {
     pub mode: RiskMode,
     pub coverage: Coverage,
-    pub baseline: Amount,
+    /// The session baseline the loss was measured from: the ledger side, or
+    /// the marks the session opened with when the book is marked.
+    pub baseline: Equity,
     pub high_water: Amount,
     /// Session loss below the baseline, floored at zero.
     pub daily_loss: Amount,
@@ -81,12 +109,13 @@ pub struct RiskReport {
 pub struct RiskState {
     /// Exchange session the baseline and counters belong to.
     pub session: ExchangeDate,
-    /// Session opening equity: a fresh book's capital or the carried close.
-    pub baseline: Amount,
+    /// Session opening equity: a fresh book's capital or the carried close,
+    /// kept as a comparable pair so a stale mark never reads as a loss.
+    pub baseline: Equity,
     /// Highest marked equity seen with complete coverage.
     pub high_water: Amount,
-    /// Each sleeve's session opening equity.
-    pub sleeve_baselines: BTreeMap<Sleeve, Amount>,
+    /// Each sleeve's session opening equity, on the same comparable pair.
+    pub sleeve_baselines: BTreeMap<Sleeve, Equity>,
     /// Set once by a breach; only `review_reset` or an explicit session
     /// rollover clears it. Never a second persisted halt flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,16 +143,16 @@ impl RiskState {
             if amount < Amount::ZERO {
                 return Err("risk_baseline_negative".into());
             }
-            sleeve_baselines.insert(sleeve, amount);
+            sleeve_baselines.insert(sleeve, Equity::settled(amount));
         }
         let baseline = sleeve_baselines
             .values()
-            .try_fold(Amount::ZERO, |sum, amount| -> Result<Amount> {
-                Ok(sum.checked_add(*amount)?)
+            .try_fold(Amount::ZERO, |sum, equity| -> Result<Amount> {
+                Ok(sum.checked_add(equity.realised)?)
             })?;
         Ok(Self {
             session,
-            baseline,
+            baseline: Equity::settled(baseline),
             high_water: baseline,
             sleeve_baselines,
             latch: None,
@@ -132,32 +161,81 @@ impl RiskState {
         })
     }
 
+    /// A state a running book adopts: the opening is the book as it stands, so
+    /// adopting the policy never counts past P&L as this session's loss and
+    /// leaves no capital high-water behind.
+    pub fn adopted(
+        policy: &RiskPolicy,
+        session: ExchangeDate,
+        opening: Equity,
+        sleeves: &BTreeMap<Sleeve, Equity>,
+    ) -> Result<Self> {
+        let mut state = Self {
+            session,
+            baseline: opening,
+            high_water: opening.observed(),
+            sleeve_baselines: BTreeMap::new(),
+            latch: None,
+            buys: Vec::new(),
+            revisions: Vec::new(),
+        };
+        state.open_session(policy, session, opening, sleeves)?;
+        Ok(state)
+    }
+
     /// Roll to a new session from the opening book: a fresh book's capital or
     /// the previous close. The daily and sleeve baselines and the counters
-    /// start again; an empty `sleeves` map leaves book-level limits only. A
-    /// drawdown latch stays unless the policy says a session opens a clean
-    /// slate.
+    /// start again; an empty `sleeves` map leaves book-level limits only.
+    ///
+    /// The marked high-water mark carries across the roll unless the policy
+    /// resets the drawdown, so a close below the recorded mark is measurable
+    /// in the new session even before any latch exists. A daily-loss or
+    /// sleeve-loss latch clears with the session; a drawdown latch stays
+    /// unless the policy says a session opens a clean slate.
     pub fn open_session(
         &mut self,
         policy: &RiskPolicy,
         session: ExchangeDate,
-        opening: Amount,
-        sleeves: &BTreeMap<Sleeve, Amount>,
+        opening: Equity,
+        sleeves: &BTreeMap<Sleeve, Equity>,
     ) -> Result<()> {
-        if opening < Amount::ZERO || sleeves.values().any(|amount| *amount < Amount::ZERO) {
+        if opening.realised < Amount::ZERO
+            || opening.marked.is_some_and(|marked| marked < Amount::ZERO)
+            || sleeves.values().any(|equity| {
+                equity.realised < Amount::ZERO || equity.marked.is_some_and(|m| m < Amount::ZERO)
+            })
+        {
             return Err("risk_baseline_negative".into());
         }
         let split = sleeves
             .values()
-            .try_fold(Amount::ZERO, |sum, amount| -> Result<Amount> {
-                Ok(sum.checked_add(*amount)?)
+            .try_fold(Amount::ZERO, |sum, equity| -> Result<Amount> {
+                Ok(sum.checked_add(equity.realised)?)
             })?;
-        if !sleeves.is_empty() && split != opening {
-            return Err("risk_sleeve_baselines_mismatch".into());
+        if !sleeves.is_empty() {
+            // Every sleeve on the same pair as the book: a marked book needs
+            // every sleeve marked, and a ledger book needs no sleeve mark.
+            let marked =
+                sleeves
+                    .values()
+                    .try_fold(Some(Amount::ZERO), |sum, equity| -> Result<_> {
+                        Ok(match (sum, equity.marked) {
+                            (Some(sum), Some(marked)) => Some(sum.checked_add(marked)?),
+                            _ => None,
+                        })
+                    })?;
+            if split != opening.realised || marked != opening.marked {
+                return Err("risk_sleeve_baselines_mismatch".into());
+            }
         }
         self.session = session;
         self.baseline = opening;
-        self.high_water = opening;
+        // A carried close may not lower the mark a drawdown is measured from.
+        self.high_water = if policy.reset_drawdown_on_open {
+            opening.observed()
+        } else {
+            self.high_water.max(opening.marked.unwrap_or(Amount::ZERO))
+        };
         self.sleeve_baselines = sleeves.clone();
         self.buys.clear();
         self.revisions.clear();
@@ -171,18 +249,23 @@ impl RiskState {
     }
 
     /// Move capital in (positive) or out (negative) after the book recorded
-    /// the transfer. The baseline, the sleeve baseline and the high-water mark
-    /// move with it, so a transfer is never counted as profit or loss.
+    /// the transfer. Both sides of the baseline, the sleeve baseline and the
+    /// high-water mark move with it, so a transfer is never counted as profit
+    /// or loss. Nothing changes when the move would take a baseline below zero.
     pub fn transfer(&mut self, sleeve: Sleeve, amount: Amount) -> Result<()> {
-        let baseline = self.baseline.checked_add(amount)?;
+        let baseline = moved(self.baseline, amount)?;
         let high_water = self.high_water.checked_add(amount)?;
-        let sleeve_baseline = self
-            .sleeve_baselines
-            .get(&sleeve)
-            .copied()
-            .unwrap_or(Amount::ZERO)
-            .checked_add(amount)?;
-        if baseline < Amount::ZERO || sleeve_baseline < Amount::ZERO {
+        let sleeve_baseline = moved(
+            self.sleeve_baselines
+                .get(&sleeve)
+                .copied()
+                .unwrap_or_else(|| Equity::settled(Amount::ZERO)),
+            amount,
+        )?;
+        if baseline.realised < Amount::ZERO
+            || sleeve_baseline.realised < Amount::ZERO
+            || high_water < Amount::ZERO
+        {
             return Err("risk_baseline_negative".into());
         }
         self.baseline = baseline;
@@ -206,8 +289,7 @@ impl RiskState {
         if let Some(marked) = book.marked {
             self.high_water = self.high_water.max(marked);
         }
-        let observed = book.observed();
-        let daily_loss = self.baseline.checked_sub(observed)?.max(Amount::ZERO);
+        let daily_loss = measured(self.baseline, book)?.1.max(Amount::ZERO);
         let drawdown = book
             .marked
             .map(|marked| self.high_water.checked_sub(marked))
@@ -231,13 +313,10 @@ impl RiskState {
     /// Clear the latch after a reviewed reset. The current book becomes the
     /// new baseline and high-water mark, so recovery is an explicit act.
     pub fn review_reset(&mut self, book: Equity, sleeves: &BTreeMap<Sleeve, Equity>) -> Result<()> {
-        let observed = book.observed();
-        self.baseline = observed;
-        self.high_water = book.marked.unwrap_or(observed);
-        for sleeve in Sleeve::ALL {
-            if let Some(equity) = sleeves.get(&sleeve) {
-                self.sleeve_baselines.insert(sleeve, equity.observed());
-            }
+        self.baseline = book;
+        self.high_water = book.marked.unwrap_or(book.realised);
+        for (sleeve, equity) in sleeves {
+            self.sleeve_baselines.insert(*sleeve, *equity);
         }
         self.latch = None;
         Ok(())
@@ -260,8 +339,9 @@ impl RiskState {
             loss,
             limit,
         };
-        if self.baseline > Amount::ZERO {
-            let limit = bps(self.baseline, whole(policy.daily_loss_bps))?;
+        let (measured_baseline, _) = measured(self.baseline, book)?;
+        if measured_baseline > Amount::ZERO {
+            let limit = bps(measured_baseline, whole(policy.daily_loss_bps))?;
             if daily_loss > limit {
                 return Ok(Some(latch(RiskReason::DailyLoss, daily_loss, limit)));
             }
@@ -278,11 +358,12 @@ impl RiskState {
             else {
                 continue;
             };
-            if *baseline <= Amount::ZERO {
+            let (measured_baseline, loss) = measured(*baseline, *equity)?;
+            if measured_baseline <= Amount::ZERO {
                 continue;
             }
-            let loss = baseline.checked_sub(equity.observed())?.max(Amount::ZERO);
-            let limit = bps(*baseline, whole(policy.sleeve_loss_bps))?;
+            let loss = loss.max(Amount::ZERO);
+            let limit = bps(measured_baseline, whole(policy.sleeve_loss_bps))?;
             if loss > limit {
                 return Ok(Some(latch(RiskReason::SleeveLoss(sleeve), loss, limit)));
             }
@@ -314,4 +395,15 @@ impl RiskState {
         }
         Ok(())
     }
+}
+
+/// Both sides of an equity pair moved by `amount`.
+fn moved(equity: Equity, amount: Amount) -> Result<Equity> {
+    Ok(Equity {
+        realised: equity.realised.checked_add(amount)?,
+        marked: equity
+            .marked
+            .map(|marked| marked.checked_add(amount))
+            .transpose()?,
+    })
 }

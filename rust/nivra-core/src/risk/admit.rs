@@ -17,8 +17,25 @@ pub struct BookView<'a> {
     /// Book equity; limits in basis points are of the marked equity when every
     /// held mark is fresh, else of the ledger.
     pub equity: Equity,
-    /// Value of each held position, keyed by instrument key.
+    /// Value of each held position, keyed by instrument key, on the same basis
+    /// as `equity`.
     pub held: &'a BTreeMap<String, Amount>,
+}
+
+/// The same facts owned, so a portfolio can build them for one admission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RiskBook {
+    pub equity: Equity,
+    pub held: BTreeMap<String, Amount>,
+}
+
+impl RiskBook {
+    pub fn view(&self) -> BookView<'_> {
+        BookView {
+            equity: self.equity,
+            held: &self.held,
+        }
+    }
 }
 
 /// One action the risk gate admits or refuses.
@@ -30,9 +47,9 @@ pub enum RiskAction<'a> {
         units: u64,
         price: Price,
     },
-    /// A revision that raises risk: a wider stop, a later exit or more units.
-    /// A revision that places no order names `units: 0`, so only the latch and
-    /// the revision rate bound it. It counts as a revision, not a new buy.
+    /// A revision that raises risk: a wider stop or a later exit. A revision
+    /// that places no order names `units: 0`, so only the latch and the
+    /// revision rate bound it. It counts as a revision, not a new buy.
     Raise {
         key: &'a str,
         units: u64,
@@ -106,23 +123,28 @@ impl RiskState {
             return Ok(Err(RiskRefusal::EquityUnavailable));
         }
         let notional = price.amount().checked_mul(Amount::from_unsigned(units))?;
-        if notional > policy.max_order_rupees {
-            return Ok(Err(RiskRefusal::OrderNotional));
-        }
-        let held = book.held.get(key).copied().unwrap_or(Amount::ZERO);
-        if held.checked_add(notional)? > bps(equity, whole(policy.max_position_bps))? {
-            return Ok(Err(RiskRefusal::PositionExposure));
-        }
-        if let Some((_, members)) = policy.group_of(key) {
-            let group_value =
-                members
-                    .iter()
-                    .try_fold(Amount::ZERO, |sum, member| -> Result<Amount> {
-                        Ok(sum
-                            .checked_add(book.held.get(member).copied().unwrap_or(Amount::ZERO))?)
-                    })?;
-            if group_value.checked_add(notional)? > bps(equity, whole(policy.max_group_bps))? {
-                return Ok(Err(RiskRefusal::GroupExposure));
+        // A zero-unit revision places no order, so no notional or exposure cap
+        // can bound it: only the latch and the revision rate remain.
+        if notional > Amount::ZERO {
+            if notional > policy.max_order_rupees {
+                return Ok(Err(RiskRefusal::OrderNotional));
+            }
+            let held = book.held.get(key).copied().unwrap_or(Amount::ZERO);
+            if held.checked_add(notional)? > bps(equity, whole(policy.max_position_bps))? {
+                return Ok(Err(RiskRefusal::PositionExposure));
+            }
+            if let Some((_, members)) = policy.group_of(key) {
+                let group_value =
+                    members
+                        .iter()
+                        .try_fold(Amount::ZERO, |sum, member| -> Result<Amount> {
+                            Ok(sum.checked_add(
+                                book.held.get(member).copied().unwrap_or(Amount::ZERO),
+                            )?)
+                        })?;
+                if group_value.checked_add(notional)? > bps(equity, whole(policy.max_group_bps))? {
+                    return Ok(Err(RiskRefusal::GroupExposure));
+                }
             }
         }
         let (stamps, rate, refusal) = match action {

@@ -391,7 +391,7 @@ pub(crate) fn apply(
         let mut refused = None;
         let mut gate_at_ms = None;
         let outcome = if matches!(action.side, PlanSide::ReviseExit) {
-            if portfolio.revise_exit(instrument, &action.exit_intent, decision)? {
+            if portfolio.revise_exit(clock(), instrument, &action.exit_intent, decision)? {
                 "exit_revised"
             } else {
                 "exit_revision_rejected"
