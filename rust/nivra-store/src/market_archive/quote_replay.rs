@@ -22,6 +22,8 @@ pub struct ReplayQuote {
     pub key: String,
     pub source_ms: i64,
     pub screening: bool,
+    /// True for a pushed Full receipt, false for a REST response.
+    pub pushed: bool,
     pub bid: i64,
     pub ask: i64,
     pub bid_qty: i64,
@@ -35,14 +37,6 @@ pub struct ReplayQuote {
     pub deeper_bids: Vec<super::FeedBidLevel>,
     pub fields: ReplayQuoteFields,
     pub receipt_sha256: [u8; 32],
-}
-
-impl ReplayQuote {
-    /// A pushed receipt is the one the live book can act on without any REST
-    /// read; a REST receipt keeps its own bands.
-    pub fn pushed(&self) -> bool {
-        self.lower_circuit.is_none()
-    }
 }
 
 pub struct QuoteReplayCoverage {
@@ -197,6 +191,7 @@ impl QuoteReplayRows {
             key: self.key(row.get(2))?,
             source_ms: row.get(3),
             screening: row.get(4),
+            pushed: false,
             bid: row.get(5),
             ask: row.get(6),
             bid_qty: row.get(7),
@@ -223,6 +218,7 @@ impl QuoteReplayRows {
             key: self.key(row.get(2))?,
             source_ms: row.get(3),
             screening: row.get(4),
+            pushed: true,
             bid: row.get(5),
             ask: row.get(6),
             bid_qty: row.get(7),

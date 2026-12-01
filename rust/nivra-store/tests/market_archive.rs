@@ -188,8 +188,8 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     assert_eq!(merged.len(), 2);
-    assert!(!merged[0].pushed());
-    assert!(merged[1].pushed());
+    assert!(!merged[0].pushed);
+    assert!(merged[1].pushed);
     assert!(merged[0].deeper_bids.is_empty());
     assert_eq!(
         merged[1].deeper_bids,
