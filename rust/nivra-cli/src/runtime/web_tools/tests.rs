@@ -1,5 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use ureq::unversioned::resolver::Resolver;
 
 type RecordedCall = (String, Vec<(String, String)>, u64);
 
@@ -56,7 +58,17 @@ fn response(status: u16, content_type: &str, body: &str) -> HttpResponse {
     HttpResponse {
         status,
         content_type: Some(content_type.into()),
+        location: None,
         bytes: body.as_bytes().to_vec(),
+    }
+}
+
+fn redirect(status: u16, location: &str) -> HttpResponse {
+    HttpResponse {
+        status,
+        content_type: None,
+        location: Some(location.to_owned()),
+        bytes: Vec::new(),
     }
 }
 
@@ -474,4 +486,233 @@ fn web_tools_are_config_gated_bounded_and_never_leak_credentials() {
         .to_string(),
         "web_tools_disabled"
     );
+}
+
+fn fetch_error(transport: &mut dyn Transport, settings: &WebToolsSettings, url: &str) -> String {
+    execute_with(
+        transport,
+        settings,
+        &mut WebToolBudget::default(),
+        &context(),
+        WebToolOp::Fetch { url: url.into() },
+        1_000,
+        None,
+    )
+    .unwrap_err()
+    .to_string()
+}
+
+/// Every refused shape names its reason, and a host name is judged by every
+/// address it resolves to. No test opens a socket.
+#[test]
+fn web_fetch_refuses_non_public_addresses() {
+    for (url, code) in [
+        ("https://127.0.0.1/a", "web_fetch_private_address"),
+        ("https://127.9.9.9/a", "web_fetch_private_address"),
+        (
+            "https://169.254.169.254/latest/meta-data/",
+            "web_fetch_metadata_address",
+        ),
+        (
+            "https://169.254.170.2/v2/credentials/",
+            "web_fetch_metadata_address",
+        ),
+        ("https://10.1.2.3/a", "web_fetch_private_address"),
+        ("https://172.16.0.1/a", "web_fetch_private_address"),
+        ("https://172.31.255.254/a", "web_fetch_private_address"),
+        ("https://192.168.1.1/a", "web_fetch_private_address"),
+        ("https://100.64.0.1/a", "web_fetch_private_address"),
+        ("https://0.0.0.0/a", "web_fetch_private_address"),
+        ("https://192.0.0.192/a", "web_fetch_metadata_address"),
+        ("https://[::1]/a", "web_fetch_private_address"),
+        ("https://[::]/a", "web_fetch_private_address"),
+        ("https://[fe80::1]/a", "web_fetch_private_address"),
+        ("https://[fc00::1]/a", "web_fetch_private_address"),
+        ("https://[fd00:ec2::254]/a", "web_fetch_metadata_address"),
+        ("https://[::ffff:10.0.0.1]/a", "web_fetch_private_address"),
+        // 6to4 form of 127.0.0.1.
+        ("https://[2002:7f00:1::]/a", "web_fetch_private_address"),
+        ("https://localhost/a", "web_fetch_private_address"),
+        ("https://api.localhost/a", "web_fetch_private_address"),
+        ("https://printer.local/a", "web_fetch_private_address"),
+        (
+            "https://metadata.google.internal/a",
+            "web_fetch_private_address",
+        ),
+        ("http://docs.example.test/a", "web_fetch_scheme_unsupported"),
+        ("ftp://docs.example.test/a", "web_fetch_scheme_unsupported"),
+        ("file:///etc/passwd", "web_fetch_scheme_unsupported"),
+        ("//docs.example.test/a", "web_fetch_scheme_unsupported"),
+        (
+            "https://user:pass@docs.example.test/a",
+            "web_fetch_credentials_refused",
+        ),
+        (
+            "https://docs.example.test/a#@evil.test/",
+            "web_fetch_fragment_refused",
+        ),
+        ("https://docs.example.test:8443/a", "web_fetch_port_refused"),
+        (
+            "https://docs.example.test\\@evil.test/a",
+            "web_fetch_url_invalid",
+        ),
+        ("https://docs.example.test/a b", "web_fetch_url_invalid"),
+        ("https:///a", "web_fetch_host_invalid"),
+        ("https://docs..example.test/a", "web_fetch_host_invalid"),
+    ] {
+        assert_eq!(address::check_url(url).err(), Some(code), "admitted {url}");
+    }
+    let accepted = address::check_url("https://docs.example.test/announcement?page=2");
+    assert_eq!(
+        accepted,
+        Ok(address::Target {
+            url: "https://docs.example.test/announcement?page=2".into(),
+            host: "docs.example.test".into(),
+            port: 443,
+        })
+    );
+
+    // One public answer, one private answer: refused, because the connection
+    // may land on either.
+    let target = accepted.unwrap();
+    let resolved = |ips: &[&str]| -> Vec<SocketAddr> {
+        ips.iter()
+            .map(|ip| SocketAddr::new(ip.parse().unwrap(), 443))
+            .collect()
+    };
+    for (ips, code) in [
+        (&["127.0.0.1"][..], "web_fetch_private_address"),
+        (&["10.0.0.5"][..], "web_fetch_private_address"),
+        (&["169.254.169.254"][..], "web_fetch_metadata_address"),
+        (
+            &["93.184.216.34", "127.0.0.1"][..],
+            "web_fetch_private_address",
+        ),
+        (&["0.0.0.0"][..], "web_fetch_private_address"),
+        (&["::1"][..], "web_fetch_private_address"),
+        (&["fe80::1"][..], "web_fetch_private_address"),
+    ] {
+        assert_eq!(
+            address::resolve_verified(&target, |host, port| {
+                assert_eq!((host, port), ("docs.example.test", 443));
+                Ok(resolved(ips))
+            })
+            .err(),
+            Some(code),
+            "admitted {ips:?}"
+        );
+    }
+    assert_eq!(
+        address::resolve_verified(&target, |_, _| Ok(Vec::new())).err(),
+        Some("web_fetch_dns_failed")
+    );
+    assert_eq!(
+        address::resolve_verified(&target, |_, _| Err(std::io::Error::other("no answer"))).err(),
+        Some("web_fetch_dns_failed")
+    );
+    assert_eq!(
+        address::resolve_verified(&target, |_, _| Ok(resolved(&["93.184.216.34"]))),
+        Ok(resolved(&["93.184.216.34"]))
+    );
+
+    // The accepted host travels the same fetch path through a fake transport.
+    let url = "https://docs.example.test/announcement";
+    let mut fake = Fake::new(BTreeMap::from([(
+        url.to_owned(),
+        response(
+            200,
+            "text/html; charset=utf-8",
+            "<p>Board meeting &amp; results</p>",
+        ),
+    )]));
+    let value = execute_with(
+        &mut fake,
+        &enabled_search(),
+        &mut WebToolBudget::default(),
+        &context(),
+        WebToolOp::Fetch { url: url.into() },
+        1_000,
+        None,
+    )
+    .unwrap();
+    assert_eq!(value["text"], "Board meeting & results");
+    assert_eq!(value["url"], url);
+
+    // The agent is handed the checked addresses and never resolves the host
+    // again, so a second DNS answer cannot reach the connection.
+    let pinned = address::Pinned::new("docs.example.test", &resolved(&["93.184.216.34"]));
+    let config = ureq::Agent::config_builder().build();
+    let timeout = ureq::unversioned::transport::NextTimeout {
+        after: ureq::unversioned::transport::time::Duration::NotHappening,
+        reason: ureq::Timeout::Resolve,
+    };
+    let pinned_uri: ureq::http::Uri = "https://docs.example.test/announcement".parse().unwrap();
+    assert_eq!(
+        &pinned.resolve(&pinned_uri, &config, timeout).unwrap()[..],
+        &resolved(&["93.184.216.34"])[..]
+    );
+    let other_uri: ureq::http::Uri = "https://evil.example.test/a".parse().unwrap();
+    assert!(pinned.resolve(&other_uri, &config, timeout).is_err());
+}
+
+/// Redirects are followed one checked hop at a time and never off the public
+/// internet.
+#[test]
+fn web_fetch_follows_only_public_redirects() {
+    let settings = enabled_search();
+    let start = "https://docs.example.test/start";
+    let end = "https://docs.example.test/end";
+    let mut fake = Fake::new(BTreeMap::from([
+        (start.to_owned(), redirect(302, end)),
+        (end.to_owned(), response(200, "text/plain", "final notice")),
+    ]));
+    let value = execute_with(
+        &mut fake,
+        &settings,
+        &mut WebToolBudget::default(),
+        &context(),
+        WebToolOp::Fetch { url: start.into() },
+        1_000,
+        None,
+    )
+    .unwrap();
+    assert_eq!(value["text"], "final notice");
+    assert_eq!(value["url"], end);
+    assert_eq!(fake.calls.len(), 2);
+
+    for location in [
+        "https://127.0.0.1/admin",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://[::1]/admin",
+        "http://docs.example.test/end",
+        "https://user:pass@docs.example.test/end",
+        "https://docs.example.test/end#@evil.test/",
+        "relative/path",
+    ] {
+        let mut fake = Fake::new(BTreeMap::from([(
+            start.to_owned(),
+            redirect(302, location),
+        )]));
+        assert_eq!(
+            fetch_error(&mut fake, &settings, start),
+            "web_fetch_redirect_refused",
+            "followed {location}"
+        );
+        assert_eq!(fake.calls.len(), 1, "followed {location}");
+    }
+
+    // A chain longer than the cap is refused instead of followed forever.
+    let mut responses = BTreeMap::new();
+    for hop in 0..6 {
+        responses.insert(
+            format!("https://docs.example.test/{hop}"),
+            redirect(302, &format!("https://docs.example.test/{}", hop + 1)),
+        );
+    }
+    let mut fake = Fake::new(responses);
+    assert_eq!(
+        fetch_error(&mut fake, &settings, "https://docs.example.test/0"),
+        "web_fetch_redirect_count_exceeded"
+    );
+    assert_eq!(fake.calls.len(), MAX_REDIRECTS + 1);
 }

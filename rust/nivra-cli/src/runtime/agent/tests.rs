@@ -107,6 +107,7 @@ impl Transport for FakeWeb {
         Ok(HttpResponse {
             status: 200,
             content_type: Some(content_type.into()),
+            location: None,
             bytes: body.as_bytes().to_vec(),
         })
     }
