@@ -179,8 +179,16 @@ impl Controller {
             .unwrap_or(0);
         if let Ok(equity) = self.p.equity()
             && let Ok(mut series) = self.equity_series.lock()
+            && let Err(error) = equity::sample(
+                &self.db,
+                self.config.session,
+                &mut series,
+                now,
+                &self.p.cash.to_string(),
+                &equity.to_string(),
+            )
         {
-            series.observe(now, &self.p.cash.to_string(), &equity.to_string());
+            eprintln!("{error}");
         }
         let initialization = serde_json::json!({"stage":if self.p.halted {"halted_requires_review"} else if !history_admitted {"waiting_for_history"} else if self.planner_status["pending_attempt"].is_string() {"pi_decision_in_progress"} else if entry_status=="model_plan_ready" {"model_initialized"} else {"waiting_for_initial_or_next_model_plan"},"paper_only":true,"financial_execution_requires_accepted_plan":true});
         let updater_status = crate::update::dashboard_status();

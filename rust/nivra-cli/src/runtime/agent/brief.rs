@@ -250,7 +250,7 @@ impl Brief {
         budget: BudgetFacts,
         task: Value,
         triggers: &[Trigger],
-    ) -> Self {
+    ) -> Result<Self> {
         let p = facts.portfolio;
         let rank_of = |key: &str| {
             facts
@@ -319,7 +319,7 @@ impl Brief {
                 fee: fill.fee.to_string(),
             })
             .collect();
-        Self {
+        Ok(Self {
             playbooks: playbooks::for_turn(budget.lane, triggers),
             memory: facts.memory.cloned(),
             session: facts.session.clone(),
@@ -342,8 +342,10 @@ impl Brief {
                     .flat_map(|schedule| schedule.segments())
                     .map(|(segment, fees)| (segment.as_str(), fees.clone()))
                     .collect(),
-                // Reconcile already ran the same checked sums on this book.
-                sleeves: p.sleeve_views().unwrap_or_default(),
+                // The per-sleeve sums are checked: a sleeve the brief cannot
+                // report is a failure code, never an empty list a lane would
+                // read as "no sleeve cash".
+                sleeves: p.sleeve_views()?,
                 sizing: p.sizing.clone(),
             },
             budget,
@@ -360,7 +362,7 @@ impl Brief {
             gate_prospects: Vec::new(),
             task,
             triggers: triggers.iter().take(MAX_TRIGGERS).cloned().collect(),
-        }
+        })
     }
 
     /// The exact text pi receives: serialized in field order, bounded.

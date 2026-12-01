@@ -640,7 +640,7 @@ impl LaneService {
             work: Work {
                 lane: Lane::Research,
                 triggers: Vec::new(),
-                brief: Brief::build(&facts, budget, Value::Null, &[]),
+                brief: Brief::build(&facts, budget, Value::Null, &[])?,
                 context,
                 paper_turn_id: None,
                 option_gate: None,
@@ -909,7 +909,7 @@ impl LaneService {
             Lane::Gate => json!({"kind":"gate"}),
             Lane::Fno => Value::Null,
         };
-        let mut brief = Brief::build(&facts, budget, task, &triggers);
+        let mut brief = Brief::build(&facts, budget, task, &triggers)?;
         if matches!(lane, Lane::Fno | Lane::Gate) {
             brief.fo = self.chain.clone();
         }
@@ -1566,7 +1566,7 @@ mod tests {
 
     #[test]
     fn the_pre_open_choice_and_a_gated_fo_escalation_share_one_session() {
-        use crate::runtime::options::chain::tests::{catalog, depth, spot};
+        use crate::runtime::options::chain::tests::{allocated, catalog, depth, spot};
         let dir = tempfile::tempdir().unwrap();
         let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
         cfg.strategy_execution = Some(planner::StrategyExecution {
@@ -1585,8 +1585,9 @@ mod tests {
         let (out, done) = channel();
         service.jobs = Some(jobs);
         service.done = done;
-        let mut portfolio = crate::runtime::tests::test_portfolio();
-        portfolio.cash = nivra_core::finance::Amount::parse("15000").unwrap();
+        // The book is funded per sleeve, as `paper start` opens one: the F&O
+        // screen and execution both read the options sleeve's cash.
+        let mut portfolio = allocated("5000", "15000");
         portfolio.options = Some(catalog("26040"));
         let store = FeatureStore::new(Default::default()).unwrap();
         let at = |hh, mm| {

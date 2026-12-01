@@ -9,6 +9,7 @@ use chrono::NaiveDate;
 use nivra_core::execution::{Portfolio, Scanner};
 use nivra_core::finance::{Amount, Money, Price};
 use nivra_core::market::{InstrumentKind, OptionCatalog};
+use nivra_core::sleeve::Sleeve;
 use nivra_core::time::ExchangeDate;
 use serde::Serialize;
 
@@ -131,7 +132,10 @@ pub(crate) fn near_money(
             lot_cash: lot_cash.amount().to_string(),
             affordable_lots: fees.affordable_cash_lots(
                 Price::try_from(quote.ask.amount().checked_mul(lot)?)?,
-                portfolio.cash,
+                // Execution sizes an option buy from the options sleeve
+                // (`Portfolio::sleeve_cash`), so the screen does too: a row
+                // the sleeve cannot pay for is never a signal.
+                portfolio.sleeve_cash(Sleeve::Options)?,
                 i64::MAX,
                 false,
                 0,
@@ -160,6 +164,27 @@ pub(crate) mod tests {
     use super::*;
     use nivra_core::execution::Quote;
     use nivra_core::market::OptionContract;
+    use nivra_core::sleeve::Allocation;
+
+    /// A book funded per sleeve, as `paper start` opens one.
+    pub(crate) fn allocated(cash: &str, options: &str) -> Portfolio {
+        let mut portfolio = crate::runtime::tests::test_portfolio();
+        portfolio.allocations = [Sleeve::Cash, Sleeve::Options]
+            .into_iter()
+            .zip([cash, options])
+            .map(|(sleeve, capital)| Allocation {
+                at_ms: 0,
+                sleeve,
+                amount: Amount::parse(capital).unwrap(),
+                reason: "initial".into(),
+            })
+            .collect();
+        portfolio.cash = portfolio
+            .allocations
+            .iter()
+            .fold(Amount::ZERO, |sum, a| sum.checked_add(a.amount).unwrap());
+        portfolio
+    }
 
     pub(crate) fn catalog(spot: &str) -> OptionCatalog {
         let contract = |strike: u64, option: InstrumentKind| OptionContract {
@@ -232,8 +257,7 @@ pub(crate) mod tests {
         // Two strikes out, and a stale read: both leave the chain.
         depth(&mut scanner, "NSE_FO|26200CE", "40", "40.05", now - 100);
         depth(&mut scanner, "NSE_FO|25900PE", "60", "60.05", now - 6_000);
-        let mut portfolio = crate::runtime::tests::test_portfolio();
-        portfolio.cash = Amount::parse("15000").unwrap();
+        let portfolio = allocated("5000", "15000");
         let session = NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
         let chain = near_money(
             &catalog,
@@ -276,5 +300,63 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!((today.days_to_expiry, today.expiry_day), (0, true));
+    }
+
+    #[test]
+    fn affordability_comes_from_the_options_sleeve_not_the_total_book_cash() {
+        let now = 1_792_122_300_000;
+        let catalog = catalog("26040");
+        let mut scanner = Scanner::default();
+        depth(&mut scanner, "NSE_FO|26000CE", "100", "100.20", now - 100);
+        depth(&mut scanner, "NSE_FO|26100PE", "120", "121", now - 100);
+        let session = NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
+        // The cash sleeve is rich and the options sleeve is empty: a lot costs
+        // more than the options sleeve holds, so nothing is affordable even
+        // though the book as a whole could pay.
+        let portfolio = allocated("5000000", "0");
+        let chain = near_money(
+            &catalog,
+            &scanner,
+            &portfolio,
+            &spot("26040", now - 50),
+            session,
+            now,
+            1,
+        )
+        .unwrap();
+        assert_eq!(chain.rows.len(), 2);
+        assert!(chain.rows.iter().all(|row| row.affordable_lots == 0));
+        // Execution sizes from the same sleeve, so a row is never a signal the
+        // book cannot pay for.
+        for row in &chain.rows {
+            let fees = portfolio.fee_policy(&row.instrument_key).unwrap();
+            let lot = Amount::from_unsigned(row.lot_size);
+            let ask = Price::parse(&row.ask).unwrap();
+            let price = Price::try_from(ask.amount().checked_mul(lot).unwrap()).unwrap();
+            assert_eq!(
+                row.affordable_lots,
+                fees.affordable_cash_lots(
+                    price,
+                    portfolio.sleeve_cash(Sleeve::Options).unwrap(),
+                    i64::MAX,
+                    false,
+                    0
+                )
+                .unwrap()
+            );
+        }
+        // The same book with the options sleeve funded affords the rows again.
+        let funded = allocated("5000000", "15000");
+        let chain = near_money(
+            &catalog,
+            &scanner,
+            &funded,
+            &spot("26040", now - 50),
+            session,
+            now,
+            1,
+        )
+        .unwrap();
+        assert_eq!(chain.rows[0].affordable_lots, 2);
     }
 }

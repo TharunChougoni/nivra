@@ -156,7 +156,7 @@ All routes live in `rust/nivra-cli/src/runtime/web/` and return JSON with
 | `GET /api/v1/series?kind=receipt-minute-bar&instrument=&from=&to=` | Minute bars from quote receipts, with classified gaps and `watermark_ms`. |
 | `GET /api/v1/series?kind=archive-minute-bar&instrument=&from=&to=&limit=` | Paged minute bars from the market archive (`minute_bars` where present or `quote_obs` bucketed by minute). Max range 14 days; max `limit` is `series_max_points`. |
 | `GET /api/v1/series?kind=archive-daily-bar&instrument=&from=&to=&limit=` | Paged daily bars from `daily_bars` in the market archive. Max range 366 days; max `limit` is `series_max_points`. |
-| `GET /api/v1/series?kind=account-equity&from=&to=` | Recorded portfolio checkpoints: cash, equity and mark basis. |
+| `GET /api/v1/series?kind=account-equity&from=&to=` | The current session's recorded cash, equity, and mark basis. The controller restores checkpoints from the paper book on restart. |
 | `GET /api/v1/agent` | pi lane turns, newest first, with tool calls, usage, trigger counts and per-lane totals. `limit` is 1 to 200, default 50. |
 | `GET /api/v1/research` | Research-lane turns (newest 50), the trigger journal (newest 100 rows: event, lane, time and the trigger kinds and reasons), and the research record's newest 30 ideas with their experiments and findings, read from `research.sqlite` opened read only. `memory.unavailable` with a reason when the record does not exist. |
 | `GET /api/v1/research/files?path=` | One folder listing or one text file under `<sessions_root>/research/workspace`. The path is relative; hidden names, `..` and symbolic links are refused. Folders list up to 500 entries, folders first. Text files (`.md`, `.txt`, `.json`, `.py`, `.csv`, `.yaml`, `.yml`, `.toml`, `.ndjson`) return up to 512 KiB; other files return no text. |
@@ -172,6 +172,11 @@ options".
 
 `meta`, `health` and the lane routes support ETag revalidation. Financial
 projections are `no-store` or `private, no-cache`.
+
+The controller journal records `equity_checkpoint_write_failed` when a
+checkpoint stays in memory but cannot be saved to the paper book. If a restore
+fails, the journal records `equity_checkpoint_restore_failed` and the dashboard
+continues with the checkpoints it could load.
 
 ## Backtest lab
 
@@ -211,7 +216,7 @@ range of each key.
 | `transcript_args_max_bytes` | 4096 | Cap on tool arguments per call. |
 | `series_max_points` | 2000 | Points in one series response. |
 | `series_max_range_ms` | 86400000 | Longest `from` to `to` span. |
-| `equity_max_points` | 4096 | Account-equity checkpoints kept in memory. |
+| `equity_max_points` | 4096 | Maximum account-equity checkpoints held in memory. |
 | `equity_sample_interval_ms` | 15000 | Least time between equity checkpoints. |
 | `price_batch_instruments` | 24 | Instruments in a full `price_batch` frame. |
 | `price_batch_interval_ms` | 2000 | Time between `price_batch` frames. |

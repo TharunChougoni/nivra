@@ -114,7 +114,7 @@ pub(crate) fn fixture_brief(
     lane: Lane,
     task: Value,
     triggers: &[Trigger],
-) -> Brief {
+) -> Result<Brief> {
     let facts = Facts {
         session: SessionFacts {
             date: c.session.to_string(),
@@ -207,15 +207,15 @@ fn check(args: &Args) -> Result<(bool, Value)> {
     let open = [Trigger::new(TriggerKind::Schedule, "agent_check", millis())];
     let trigger = json!({"kind":"schedule","reason":"agent-check","triggers":open});
     let brief = |lane| fixture_brief(&c, &portfolio, lane, fixture.facts.clone(), &open);
-    let first = runner.fno(trigger.clone(), brief(Lane::Fno), &mut context)?;
+    let first = runner.fno(trigger.clone(), brief(Lane::Fno)?, &mut context)?;
     let request = [Trigger::new(TriggerKind::Request, "lane_request", millis())];
     let research = runner.research_requests(
         &json!({"kind":"request","triggers":request}),
-        &fixture_brief(&c, &portfolio, Lane::Research, Value::Null, &request),
+        &fixture_brief(&c, &portfolio, Lane::Research, Value::Null, &request)?,
         &mut context,
     )?;
     let delivered_before = runner.requests.updates(millis())?.len();
-    let second = runner.fno(trigger, brief(Lane::Fno), &mut context)?;
+    let second = runner.fno(trigger, brief(Lane::Fno)?, &mut context)?;
     let delivered_after = runner.requests.updates(millis())?.len();
     let busy = memory_kb(pid);
     drop(runner);

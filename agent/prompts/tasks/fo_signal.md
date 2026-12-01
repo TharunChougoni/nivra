@@ -4,7 +4,8 @@ Goal: decide whether to buy long premium on the Nifty option chain now. The gate
 
 Check: for each prospect,
 - A fresh `snapshot`: ask, spread in ticks and depth in lots on the thinner side.
-- Its row in `fo`: `lot_cash` against the options sleeve, `round_trip_cost_bps`, days to expiry.
+- Its row in `fo`: `lot_cash` (what one lot costs at the ask), `affordable_lots`
+  (whole lots the options sleeve's cash pays for), `round_trip_cost_bps`, days to expiry.
 - That the premium move you expect clears twice the round-trip cost.
 - Whether spot confirms the premium move, and what open interest says.
 

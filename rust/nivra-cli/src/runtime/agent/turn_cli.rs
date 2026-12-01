@@ -131,7 +131,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         Lane::Review => json!({"kind":"review","session":c.session.to_string()}),
         Lane::Gate => json!({"kind":"gate"}),
     };
-    let mut brief = Brief::build(&facts, budget, task, &triggers);
+    let mut brief = Brief::build(&facts, budget, task, &triggers)?;
     if lane == Lane::Equity {
         brief.strategies = brief::strategy_facts(&db, &c, &cfg);
         brief.execution_refusals = wide::recent_refusals(&db, brief::MAX_REFUSALS)?;

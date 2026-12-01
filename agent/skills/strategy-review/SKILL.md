@@ -15,7 +15,7 @@ Run this checklist when reviewing a session with a newly accepted or active `str
 ## 2. Compare Live Paper Execution Against Replay
 
 - Inspect `brief.fills`, `brief.positions`, `decisions`, and `portfolio`: compare live closed-trade count, fees, realized P&L, and exit reasons (target, stop, time) against the replay `summary`.
-- Check for `execution_refusals` (such as `stale_quote`, `price_limit`, `insufficient_cash`, `insufficient_depth`) or strategy failures that indicate bad `tick` rounding, tight `max_price` headroom, or oversized orders.
+- Check for `execution_refusals` (such as `stale_quote`, `price_above_max`, `insufficient_cash`, `insufficient_depth`) or `below_min_price` screen reasons that indicate bad `tick` rounding, tight `max_price` headroom, or oversized orders.
 
 ## 3. Check Regime Fit and Concentration
 

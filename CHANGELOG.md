@@ -12,6 +12,10 @@
   on startup. The book keeps its recorded halt for operator review (#74).
 - The packaged paper service sets `TasksMax=256` so the controller and its
   workers have the measured task allowance after reboot (#80).
+- F&O affordability uses the options sleeve balance, matching the buy gate (#83).
+- The dashboard restores the current session's recorded equity checkpoints after
+  restart. Agent briefs report sleeve calculation errors, and the strategy
+  review skill names the price refusal codes used by execution (#84).
 
 ### Changed
 
@@ -28,6 +32,7 @@
   [Install the paper host services](docs/OPERATIONS.md#install-the-paper-host-services).
 - Reinstall the [PostgreSQL archive configuration](packaging/rust/postgres/README.md)
   and restart the cluster. Verify `max_connections=16` and `timescaledb.telemetry_level=off`.
+- Copy the updated `agent/prompts` and `agent/skills` to the installed agent runtime.
 
 ## 0.25.0 — 2026-12-01
 

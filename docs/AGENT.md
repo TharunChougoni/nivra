@@ -136,8 +136,10 @@ the near-the-money chain: the contracts within `strikes_near` strikes of the
 strike closest to the fresh Nifty spot, with a depth read no older than 5 s.
 Each row carries the spread in ticks, the depth in lots on the thinner side,
 the open interest from the same REST read, the cash one lot needs at the ask
-with the buy fee, the lots the book's cash affords and the round-trip cost
-(fees and slippage on both legs plus the spread, in bps of the mid premium).
+with the buy fee, the lots the options sleeve's cash affords (the same
+`Portfolio::sleeve_cash(Sleeve::Options)` budget execution sizes the buy
+from) and the round-trip cost (fees and slippage on both legs plus the
+spread, in bps of the mid premium).
 
 A contract is tradable when its spread is at most `max_spread_ticks`, its
 depth at least `min_depth_lots`, one lot is affordable and the round-trip

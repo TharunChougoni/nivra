@@ -521,6 +521,13 @@ impl Controller {
             c.dashboard.equity_sample_interval_ms,
             c.dashboard.equity_max_points,
         )));
+        // A restart mid-session resumes the session's recorded checkpoints, so
+        // today's change and the deepest drawdown still cover the whole day.
+        if let Ok(mut series) = equity_series.lock()
+            && equity::restore(&db, c.session, &mut series).is_err()
+        {
+            eprintln!("equity_checkpoint_restore_failed");
+        }
         let instrument_catalog = Arc::new(Mutex::new(None));
         let session_root = web::SessionRoot::new(c.directory.clone());
         let display_catalog_started = AtomicBool::new(false);

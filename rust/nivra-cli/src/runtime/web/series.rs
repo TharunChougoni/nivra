@@ -27,10 +27,11 @@ impl EquitySeries {
 
     /// Append one recorded checkpoint. Cash and equity are exact decimal strings.
     /// A repeated checkpoint replaces only the tail; an older one is ignored and
-    /// never rewrites earlier observations.
-    pub(crate) fn observe(&mut self, at: i64, cash: &str, equity: &str) {
+    /// never rewrites earlier observations. True when the tail changed, so the
+    /// caller can record the same checkpoint in the book.
+    pub(crate) fn observe(&mut self, at: i64, cash: &str, equity: &str) -> bool {
         if at <= 0 || cash.is_empty() || equity.is_empty() {
-            return;
+            return false;
         }
         let point = json!({
             "at": at,
@@ -42,20 +43,21 @@ impl EquitySeries {
         if let Some(last) = self.points.back_mut() {
             if at == self.last_at {
                 *last = point;
-                return;
+                return true;
             }
             if at < self.last_at {
-                return;
+                return false;
             }
         }
         if self.last_at > 0 && at.saturating_sub(self.last_at) < self.interval_ms {
-            return;
+            return false;
         }
         self.last_at = at;
         self.points.push_back(point);
         while self.points.len() > self.max_points {
             self.points.pop_front();
         }
+        true
     }
 
     pub(crate) fn points(&self, from: Option<i64>, to: Option<i64>, limit: usize) -> Vec<Value> {

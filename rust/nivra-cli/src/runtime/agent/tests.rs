@@ -290,6 +290,7 @@ fn fixture_brief(context: &TurnContext, now_ms: i64) -> Brief {
         Value::Null,
         &[],
     )
+    .unwrap()
 }
 
 fn read_brief(turn: &Value) -> Value {
@@ -1505,4 +1506,43 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     assert_eq!(plan["error"], "agent_tool_not_in_lane");
     assert_eq!(turn.outcome.status, TurnStatus::Ok);
     assert!(turn.plan.is_none());
+}
+
+#[test]
+fn a_book_whose_sleeve_sums_overflow_fails_the_brief_instead_of_dropping_sleeves() {
+    let mut context = context("5000");
+    // One sleeve's allocations sum past the shared exact-decimal ceiling: the
+    // checked sums cannot report it, so the brief carries a failure code
+    // instead of an empty `sleeves` list a lane would read as no sleeve cash.
+    let half = nivra_core::finance::Amount::parse("50000000000000000000000000000").unwrap();
+    context.portfolio.allocations = [0, 1]
+        .into_iter()
+        .map(|at_ms| nivra_core::sleeve::Allocation {
+            at_ms,
+            sleeve: nivra_core::sleeve::Sleeve::Cash,
+            amount: half,
+            reason: "top_up".into(),
+        })
+        .collect();
+    let facts = Facts {
+        session: SessionFacts {
+            date: "2026-10-16".into(),
+            phase: triggers::Phase::Open,
+            minute: 600,
+            now_ms: 1_760_600_000_000,
+        },
+        portfolio: &context.portfolio,
+        ranking: &[],
+        memory: None,
+        execution: "shadow_never_executed",
+        regime: None,
+    };
+    let error = Brief::build(
+        &facts,
+        brief::budget(Lane::Fno, &Default::default(), 100, 10.0),
+        Value::Null,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "exact_decimal_range_exceeded");
 }
