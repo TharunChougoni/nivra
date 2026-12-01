@@ -158,7 +158,9 @@ entry carries no turn ID and its reason names both after-cost results, and
 
 The health rule spends no model budget, so it keeps evaluating after the
 equity lane's daily calls or cost are spent: a spent budget suppresses the
-turn, never the trigger or the rotation. A rotation waits for any replay the
+turn, never the trigger or the rotation. The thresholds live in the agent
+settings, so the rotation runs wherever the health trigger does; a book with
+no `agent` block has no health evaluation and keeps the library's choice. A rotation waits for any replay the
 equity lane started for this session that has not finished; while one is
 running the scan logs `rotation_deferred` with the task IDs and the next
 `losing` window retries. The lane turn still runs when it has budget, sees the

@@ -48,13 +48,23 @@ struct Queued {
     queued_at: Instant,
 }
 
+/// One accepted replay this process has not finished: queued or running.
+struct Live {
+    /// The book's job directory, so one book's cap and pending list never
+    /// count another book's replays.
+    directory: PathBuf,
+    /// The lane and session that asked for it.
+    lane: String,
+    session: Option<String>,
+}
+
 #[derive(Default)]
 struct Queue {
     /// Accepted replays that have not started, oldest first.
     waiting: VecDeque<Queued>,
-    /// Task ids this process accepted and has not finished, with the book's
-    /// job directory: queued or running.
-    live: BTreeMap<String, PathBuf>,
+    /// Task ids this process accepted and has not finished, with who asked
+    /// for them.
+    live: BTreeMap<String, Live>,
     /// The one worker thread that takes the next replay, if it is up.
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -111,13 +121,14 @@ pub(crate) fn start(
         .create(&directory)?;
     let directory_of = directory.clone();
     let path = record_path(c, &task_id)?;
+    let (lane, session) = (
+        author.lane.clone(),
+        author.session.map(|day| day.to_string()),
+    );
     let record = json!({
         "task_id":task_id,"revision":REVISION,"task_key":args.task_key,"strategy":strategy,
         "dataset_id":args.dataset_id,
-        "requested_by":{
-            "lane":author.lane,"turn_id":author.turn_id,
-            "session":author.session.map(|day| day.to_string()),
-        },
+        "requested_by":{"lane":lane,"turn_id":author.turn_id,"session":session},
         "status":"queued","submitted_ms":now,"pid":std::process::id(),
     });
     let queued = Queued {
@@ -139,13 +150,20 @@ pub(crate) fn start(
         let held = queue
             .live
             .values()
-            .filter(|directory| **directory == directory_of)
+            .filter(|live| live.directory == directory_of)
             .count();
         if held >= MAX_JOBS {
             return Ok(not_dispatched("strategy_replay_queue_full"));
         }
         write_record(&path, &record)?;
-        queue.live.insert(task_id.clone(), directory_of.clone());
+        queue.live.insert(
+            task_id.clone(),
+            Live {
+                directory: directory_of.clone(),
+                lane,
+                session,
+            },
+        );
         let ahead = queue.waiting.len();
         queue.waiting.push_back(queued);
         ahead
@@ -339,53 +357,25 @@ pub(crate) fn result(c: &Config, task_id: &str) -> Result<Value> {
     })
 }
 
-/// What one replay job asked to compare: the lane and the session it ran for.
-#[derive(Clone, Debug, serde::Deserialize)]
-pub(crate) struct RequestedBy {
-    pub lane: String,
-    #[serde(default)]
-    pub session: Option<String>,
-}
-
-/// The fields of a replay record the queue and the lane checks read.
-#[derive(Clone, Debug, serde::Deserialize)]
-pub(crate) struct JobRecord {
-    pub status: String,
-    #[serde(default)]
-    pub requested_by: Option<RequestedBy>,
-}
-
-/// The replay jobs `lane` asked for this session that have not finished: a
-/// switch of strategy waits for its comparisons. A record that says `queued`
-/// or `running` for a job no process here works on is abandoned, never pending.
+/// The replay jobs `lane` asked this book for in `session` that have not
+/// finished: a switch of strategy waits for its comparisons. A record a stopped
+/// process left `queued` or `running` is abandoned by the restart rule, so only
+/// work this process still holds counts.
 pub(crate) fn pending(c: &Config, session: chrono::NaiveDate, lane: &str) -> Result<Vec<String>> {
     let directory = root(c)?;
-    let items = match fs::read_dir(&directory) {
-        Ok(items) => items,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
     let session = session.to_string();
-    let mut pending = Vec::new();
-    for item in items {
-        let name = item?.file_name();
-        let Some(id) = name
-            .to_str()
-            .and_then(|name| name.strip_suffix(".json"))
-            .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        else {
-            continue;
-        };
-        let task_id = format!("{PREFIX}{id}");
-        let record: JobRecord = serde_json::from_value(load(c, &task_id)?)?;
-        let live = matches!(record.status.as_str(), "queued" | "running");
-        let ours = record
-            .requested_by
-            .is_some_and(|by| by.lane == lane && by.session.as_deref() == Some(session.as_str()));
-        if live && ours {
-            pending.push(task_id);
-        }
-    }
+    let (lock, _) = &*QUEUE;
+    let queue = lock.lock().map_err(|_| "replay_jobs_lock")?;
+    let mut pending: Vec<String> = queue
+        .live
+        .iter()
+        .filter(|(_, live)| {
+            live.directory == directory
+                && live.lane == lane
+                && live.session.as_deref() == Some(session.as_str())
+        })
+        .map(|(task_id, _)| task_id.clone())
+        .collect();
     pending.sort();
     Ok(pending)
 }
