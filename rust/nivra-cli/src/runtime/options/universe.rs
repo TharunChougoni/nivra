@@ -413,7 +413,8 @@ fn join_contract(
 
 /// Held option identities a rebuilt universe must keep. `keys` is what the book
 /// holds, required even when this process has no catalog yet; `recorded` is the
-/// contract each entry used, when this process still has it.
+/// contract each entry used, which the position itself records and which a
+/// restart or a rebuilt shortlist must not drop.
 #[derive(Default)]
 pub(crate) struct HeldContracts {
     pub keys: BTreeSet<String>,
@@ -421,19 +422,16 @@ pub(crate) struct HeldContracts {
 }
 
 impl HeldContracts {
-    /// The book's held option keys and the contracts its catalog recorded.
+    /// The book's held option keys and the contract each entry used.
     pub(crate) fn of(p: &Portfolio) -> Self {
-        let keys = p
-            .positions
-            .keys()
-            .filter(|key| super::is_option_key(key))
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        let recorded = p.options.as_ref().map_or_else(BTreeMap::new, |catalog| {
-            keys.iter()
-                .filter_map(|key| Some((key.clone(), catalog.contract(key)?.clone())))
-                .collect()
-        });
+        let mut keys = BTreeSet::new();
+        let mut recorded = BTreeMap::new();
+        for key in p.positions.keys().filter(|key| super::is_option_key(key)) {
+            keys.insert(key.clone());
+            if let Some(contract) = p.option_contract(key) {
+                recorded.insert(key.clone(), contract.clone());
+            }
+        }
         Self { keys, recorded }
     }
 }
@@ -731,8 +729,8 @@ mod tests {
                 now,
                 &HeldContracts::default(),
             )
-                .unwrap_err()
-                .to_string(),
+            .unwrap_err()
+            .to_string(),
             "option_expiry_past"
         );
 
@@ -750,7 +748,15 @@ mod tests {
         }
         let body = serde_json::json!({"status":"success","data":rows}).to_string();
         let bod_gz = zip(&serde_json::Value::Array(bod.clone()).to_string());
-        let universe = build(&c, spot(now), &body, &bod_gz, now, &HeldContracts::default()).unwrap();
+        let universe = build(
+            &c,
+            spot(now),
+            &body,
+            &bod_gz,
+            now,
+            &HeldContracts::default(),
+        )
+        .unwrap();
         assert_eq!(universe.contracts.len(), 41 * 2);
         assert!(universe.contract("NSE_FO|26000CE").is_some());
         assert_eq!(universe.dashboard_projection()["total"], 82);
@@ -767,8 +773,8 @@ mod tests {
                 now,
                 &HeldContracts::default(),
             )
-                .unwrap_err()
-                .to_string(),
+            .unwrap_err()
+            .to_string(),
             "option_lot_size_mismatch"
         );
         // BOD lot disagreement is a row refusal, not a silent overwrite.
@@ -911,11 +917,84 @@ mod tests {
         }
     }
 
+    /// A book that bought this contract through the shared fill path, then
+    /// restarted: the catalog is runtime-only, the position keeps the contract.
+    fn held_book(contract: &OptionContract, now: i64) -> Portfolio {
+        use nivra_core::execution::{
+            ExitIntent, Instrument, Portfolio as Book, Quote as Executable, a,
+        };
+        use nivra_core::finance::FeeSchedule;
+        use nivra_core::sleeve::{Allocation, Sleeve};
+        let mut p = Book::with_allocations(vec![Allocation {
+            at_ms: 0,
+            sleeve: Sleeve::Options,
+            amount: a("5000"),
+            reason: "fixture".into(),
+        }]);
+        let cash: nivra_core::finance::FeeArithmetic = serde_json::from_str(include_str!(
+            "../../../../../fixtures/test-legacy-paper-costs.json"
+        ))
+        .unwrap();
+        let fo: nivra_core::finance::FeeArithmetic = serde_json::from_value(serde_json::json!({
+            "per_order":"0.01","buy_bps":"0","sell_bps":"0",
+            "slippage_bps":"10","rounding_increment":"0.05"
+        }))
+        .unwrap();
+        p.costs = Some(cash.clone());
+        p.fee_schedule = Some(FeeSchedule::new(cash).with_segment(Segment::NseFo, fo));
+        p.options = Some(
+            OptionCatalog::try_new(
+                ExchangeDate::parse("2026-10-16").unwrap(),
+                "NSE_INDEX|Nifty 50",
+                "NIFTY",
+                contract.expiry,
+                Price::parse("25000").unwrap(),
+                [contract.clone()],
+            )
+            .unwrap(),
+        );
+        let instrument = Instrument {
+            key: contract.key.clone(),
+            symbol: contract.symbol.clone(),
+            series: "CE".into(),
+            tick: contract.tick,
+        };
+        let quote = Executable {
+            bid: Price::parse("50").unwrap(),
+            ask: Price::parse("50").unwrap(),
+            bid_units: 65,
+            deeper_bids: Vec::new(),
+            ask_units: 65,
+            source: now,
+            receipt: now,
+        };
+        p.execute_plan(
+            now,
+            &instrument,
+            &quote,
+            true,
+            65,
+            Price::parse("50.05").unwrap(),
+            ExitIntent::default(),
+            "option-open",
+        )
+        .unwrap()
+        .unwrap();
+        // A restart: only what the book persisted survives.
+        p.options = None;
+        let bytes = serde_json::to_vec(&p).unwrap();
+        let reloaded: Portfolio = serde_json::from_slice(&bytes).unwrap();
+        reloaded.reconcile().unwrap();
+        reloaded
+    }
+
     /// A rebuilt universe is centred on today's spot. A held strike two
     /// thousand points away, or one the rebuilt chain no longer lists, must
-    /// still be there or the book cannot sell or settle it.
+    /// still be there or the book cannot sell or settle it. The rebuilt
+    /// process has no catalog: the contract comes from the position the entry
+    /// recorded.
     #[test]
-    fn held_strike_survives_a_spot_move_and_a_missing_chain_row() {
+    fn held_strike_survives_a_spot_move_and_a_restart_without_a_catalog() {
         let now = 1_792_122_300_000_i64;
         let c = config();
         let (body, bod) = held_chain();
@@ -924,10 +1003,12 @@ mod tests {
             ..spot(now)
         };
         let contract = held_contract(25_000, "CE");
-        let held = HeldContracts {
-            keys: [contract.key.clone()].into_iter().collect(),
-            recorded: [(contract.key.clone(), contract.clone())].into_iter().collect(),
-        };
+        let book = held_book(&contract, now);
+        assert_eq!(
+            book.positions[&contract.key].contract.as_ref(),
+            Some(&contract)
+        );
+        let held = HeldContracts::of(&book);
         // The window alone centres on 28,000 and drops the 25,000 strike.
         let universe = build(
             &c,
@@ -957,6 +1038,15 @@ mod tests {
         assert_eq!(
             universe.dashboard_projection()["held_retained"][0],
             contract.key
+        );
+        // The shortlist's instruments include the retained contract, so the
+        // REST chain read covers it again.
+        assert!(
+            universe
+                .instruments()
+                .unwrap()
+                .iter()
+                .any(|instrument| instrument.key == contract.key)
         );
     }
 }

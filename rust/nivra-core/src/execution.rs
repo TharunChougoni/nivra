@@ -1,7 +1,7 @@
 //! Shared dated simulation engine for paper and chronological replay.
 //! No data acquisition, storage, credentials, models or orders.
 use crate::finance::{Amount, FeeArithmetic, FeeSchedule, Money, Price, Side};
-use crate::market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, Segment};
+use crate::market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract, Segment};
 use crate::sleeve::{Allocation, HoldingRisk, Sleeve, SleevePolicies};
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -351,6 +351,12 @@ pub struct Position {
     /// Run that opened the position. Exit revisions and add-ons preserve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_origin: Option<String>,
+    /// The contract identity the entry traded, recorded from the catalog. It
+    /// survives a restart and a rebuilt shortlist, so expiry, settlement and
+    /// selling still have the strike, expiry and lot the entry used. Absent on
+    /// a legacy option lot that never recorded one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<OptionContract>,
 }
 impl Position {
     /// A quote may move this mark or trigger protection only when it is not
@@ -695,11 +701,18 @@ impl Portfolio {
             .ok_or_else(|| "paper_costs_required".into())
     }
 
-    /// Runtime option contract for a key, when this book can trade options.
-    pub fn option_contract(&self, key: &str) -> Option<&crate::market::OptionContract> {
-        self.options
-            .as_ref()
-            .and_then(|catalog| catalog.contract(key))
+    /// Runtime option contract for a key. The entry's own recorded contract
+    /// comes first: it is what the position was opened with and it survives a
+    /// restart, when the process has no catalog yet.
+    pub fn option_contract(&self, key: &str) -> Option<&OptionContract> {
+        self.positions
+            .get(key)
+            .and_then(|position| position.contract.as_ref())
+            .or_else(|| {
+                self.options
+                    .as_ref()
+                    .and_then(|catalog| catalog.contract(key))
+            })
     }
 
     pub fn reconcile(&self) -> Result<()> {
@@ -786,6 +799,12 @@ impl Portfolio {
             if held.get(key) != Some(&(p.units, p.entry, p.instrument.clone())) {
                 return Err("position_reconciliation".into());
             }
+            if let Some(contract) = &p.contract {
+                contract.validate()?;
+                if contract.key != p.instrument.key || contract.tick != p.instrument.tick {
+                    return Err("position_contract_identity".into());
+                }
+            }
         }
         Ok(())
     }
@@ -853,8 +872,16 @@ impl Portfolio {
         let cash = self
             .cash
             .checked_sub(fill.notional()?.checked_add(fill.fee)?)?;
+        // Only the catalog knows an option's strike, expiry and lot. A legacy
+        // cash-only entry has none, and a legacy option path may trade before
+        // a catalog exists; neither invents contract terms.
+        let contract = self
+            .options
+            .as_ref()
+            .and_then(|c| c.contract(&i.key))
+            .cloned();
         let position = if let Some(p) = self.positions.get(&i.key) {
-            if p.instrument != *i {
+            if p.instrument != *i || (p.contract.is_some() && p.contract != contract) {
                 return Err("buy_identity_changed".into());
             }
             let (units, entry) = combined_entry(p.units, p.entry, units, fill.price)?;
@@ -876,6 +903,7 @@ impl Portfolio {
                 exit_trigger: None,
                 decision_id: None,
                 strategy_origin: None,
+                contract,
             }
         };
         self.cash = cash;
@@ -2071,6 +2099,7 @@ mod execution_settings_tests {
                 exit_trigger: None,
                 decision_id: Some("d1".into()),
                 strategy_origin: None,
+                contract: None,
             },
         );
         let quotes = BTreeMap::from([(instrument.key.clone(), quote("120"))]);
@@ -2104,6 +2133,7 @@ mod execution_settings_tests {
                     exit_trigger: None,
                     decision_id: None,
                     strategy_origin: None,
+                    contract: None,
                 },
             );
             assert!(
@@ -2441,6 +2471,7 @@ mod stale_mark_scope_tests {
             exit_trigger: None,
             decision_id: None,
             strategy_origin: None,
+            contract: None,
         };
         let cash = Instrument {
             key: "NSE_EQ|INE000000001".into(),
