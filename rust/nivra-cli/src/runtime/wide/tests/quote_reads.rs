@@ -597,16 +597,23 @@ fn archive_capture_replays_the_same_session_as_sqlite() -> Result<()> {
                 "received_ms":received,"body":quote_body(count, received)
             })
             .to_string();
-            let reference = reads::stage_quote(Some(&writer), purpose, &raw)?;
+            let evidence = reads::stage_quote(Some(&writer), purpose, received, &raw);
             if purpose == "scanner_metadata" {
-                persist_scanner_metadata(&mut old_book, &legacy, &legacy_p, last, received, &raw)?;
+                persist_scanner_metadata(
+                    &mut old_book,
+                    &legacy,
+                    &legacy_p,
+                    last,
+                    received,
+                    &QuoteEvidence::recorded(raw.clone()),
+                )?;
                 persist_scanner_metadata(
                     &mut new_book,
                     &archived,
                     &archived_p,
                     last,
                     received,
-                    &reference,
+                    &evidence,
                 )?;
             } else {
                 commit_quotes_screened(
@@ -615,9 +622,9 @@ fn archive_capture_replays_the_same_session_as_sqlite() -> Result<()> {
                     &mut legacy_p,
                     &BTreeMap::new(),
                     received,
-                    &raw,
+                    &QuoteEvidence::recorded(raw.clone()),
                     || last,
-                    None,
+                    BuyPolicy::Screen(None),
                     false,
                 )?;
                 commit_quotes_screened(
@@ -626,9 +633,9 @@ fn archive_capture_replays_the_same_session_as_sqlite() -> Result<()> {
                     &mut archived_p,
                     &BTreeMap::new(),
                     received,
-                    &reference,
+                    &evidence,
                     || last,
-                    None,
+                    BuyPolicy::Screen(None),
                     false,
                 )?;
             }
@@ -770,7 +777,14 @@ fn archive_capture_replays_the_same_session_as_sqlite() -> Result<()> {
             "received_ms":receipt,"body":quote_body(1, receipt)
         })
         .to_string();
-        persist_scanner_metadata(&mut legacy_db, &legacy, &legacy_p, receipt, receipt, &raw)?;
+        persist_scanner_metadata(
+            &mut legacy_db,
+            &legacy,
+            &legacy_p,
+            receipt,
+            receipt,
+            &QuoteEvidence::recorded(raw.clone()),
+        )?;
         drop(legacy_db);
         let bytes = fs::read(&book_path)?;
         for inserted in [1, 0] {

@@ -90,20 +90,81 @@ pub(super) fn scan_rest_rows(
     Ok(())
 }
 pub(super) struct FetchedQuoteRows {
-    requested: i64,
+    pub(super) requested: i64,
     pub(super) receipt: i64,
-    raw: String,
+    pub(super) raw: String,
     /// The validated `data` object of the provider body.
-    rows: serde_json::Map<String, serde_json::Value>,
+    pub(super) rows: serde_json::Map<String, serde_json::Value>,
 }
 
+/// What one committed quote read did to the book and the archive.
+pub(super) struct ReadOutcome {
+    /// A read or data failure for the dashboard; the receipt was still handled.
+    pub(super) failure: Option<String>,
+    /// The reason the archive could not take this receipt, when it could not.
+    pub(super) archive: Option<String>,
+    /// Whether this read actually staged a receipt. Only a staged receipt
+    /// proves the archive has recovered.
+    pub(super) staged: bool,
+}
+
+impl ReadOutcome {
+    fn from_evidence(evidence: &QuoteEvidence) -> Self {
+        Self {
+            failure: None,
+            archive: evidence.archive_failure().map(str::to_owned),
+            staged: evidence.archive_failure().is_none(),
+        }
+    }
+
+    pub(super) fn failed(code: impl Into<String>) -> Self {
+        Self {
+            failure: Some(code.into()),
+            archive: None,
+            staged: false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl FetchedQuoteRows {
+    pub(in crate::runtime::wide) fn from_raw(requested: i64, receipt: i64, raw: String) -> Self {
+        let mut body: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let serde_json::Value::Object(rows) = body["data"].take() else {
+            panic!("invalid fixture quote data");
+        };
+        Self {
+            requested,
+            receipt,
+            raw,
+            rows,
+        }
+    }
+}
+
+/// Commit the receipt bytes to the archive before the ledger can publish a
+/// reference. A failure is explicit evidence debt: the caller records a gap at
+/// the original receipt time instead of a reference it cannot honour.
 pub(super) fn stage_quote(
     writer: Option<&super::super::market_archive::capture::Writer>,
     purpose: &str,
+    receipt: i64,
     raw: &str,
-) -> Result<String> {
-    writer.ok_or("archive_config_missing")?.stage(raw)?;
-    Ok(nivra_store::market_archive::quote_reference(purpose, raw))
+) -> QuoteEvidence {
+    let Some(writer) = writer else {
+        return QuoteEvidence::gap(
+            purpose,
+            receipt,
+            "archive_capture_unavailable".into(),
+            raw,
+        );
+    };
+    match writer.stage(raw) {
+        Ok(()) => QuoteEvidence::recorded(nivra_store::market_archive::quote_reference(
+            purpose, raw,
+        )),
+        Err(error) => QuoteEvidence::gap(purpose, receipt, failure_code(error.as_ref()), raw),
+    }
 }
 
 pub(super) enum QuoteReadTarget<'a> {
@@ -226,7 +287,7 @@ pub(super) fn apply_scanner_metadata(
     scan: &mut Scanner,
     event_config: Option<&planner::PlannerConfig>,
     writer: Option<&super::super::market_archive::capture::Writer>,
-) -> Result<Option<String>> {
+) -> Result<ReadOutcome> {
     let FetchedQuoteRows {
         requested,
         receipt,
@@ -253,13 +314,13 @@ pub(super) fn apply_scanner_metadata(
             None,
             "duplicate_metadata_quote",
         )?;
-        return Ok(Some("duplicate_quote".into()));
+        return Ok(ReadOutcome::failed("duplicate_quote"));
     }
     update_regime_references(scan, &rows, receipt, event_config);
     let archive=serde_json::json!({"source":"upstox-readonly-v1","purpose":"scanner_metadata","requested_ms":requested,"received_ms":receipt,"body":raw}).to_string();
-    let body = stage_quote(writer, "scanner_metadata", &archive)?;
-    persist_scanner_metadata(db, c, p, millis(), receipt, &body)?;
-    Ok(None)
+    let evidence = stage_quote(writer, "scanner_metadata", receipt, &archive);
+    persist_scanner_metadata(db, c, p, millis(), receipt, &evidence)?;
+    Ok(ReadOutcome::from_evidence(&evidence))
 }
 
 pub(super) fn persist_scanner_metadata(
@@ -268,9 +329,17 @@ pub(super) fn persist_scanner_metadata(
     p: &Portfolio,
     at: i64,
     receipt: i64,
-    body: &str,
+    evidence: &QuoteEvidence,
 ) -> Result<()> {
-    persist(db, c, p, at, Some(receipt), Some(body), "scanner_metadata")?;
+    persist(
+        db,
+        c,
+        p,
+        at,
+        Some(receipt),
+        Some(evidence.body()),
+        evidence.event("scanner_metadata"),
+    )?;
     Ok(())
 }
 
@@ -343,7 +412,8 @@ pub(super) fn apply_executable_quotes(
     mut target: QuoteReadTarget<'_>,
     shadow: Option<&strategy_run::shadow::ShadowSlot>,
     writer: Option<&super::super::market_archive::capture::Writer>,
-) -> Result<Option<String>> {
+    buy_gate: Option<&'static str>,
+) -> Result<ReadOutcome> {
     let FetchedQuoteRows {
         requested,
         receipt,
@@ -361,7 +431,7 @@ pub(super) fn apply_executable_quotes(
         };
         if !duplicate.insert(i.key.clone()) {
             if matches!(target, QuoteReadTarget::Shadow) {
-                return Ok(Some("duplicate_quote".into()));
+                return Ok(ReadOutcome::failed("duplicate_quote"));
             }
             if matches!(target, QuoteReadTarget::Options { .. })
                 && let Some(writer) = writer
@@ -376,7 +446,7 @@ pub(super) fn apply_executable_quotes(
                 block_data_failure(db, c, p);
             }
             persist(db, c, p, millis(), Some(receipt), None, "duplicate_quote")?;
-            return Ok(Some("duplicate_quote".into()));
+            return Ok(ReadOutcome::failed("duplicate_quote"));
         }
         if let Ok(q) = data::parse_row(row, receipt, &i.key, &i.symbol, i.tick) {
             quotes.insert(i.key.clone(), q);
@@ -422,14 +492,14 @@ pub(super) fn apply_executable_quotes(
         let purpose = "execution_or_protection";
         let archive = serde_json::json!({"source":"upstox-readonly-v1","purpose":purpose,
             "requested_ms":requested,"received_ms":receipt,"body":raw});
-        stage_quote(writer, purpose, &archive.to_string())?;
+        let evidence = stage_quote(writer, purpose, receipt, &archive.to_string());
         if let Some(slot) = shadow {
             if quotes.len() != instruments.len() {
                 slot.receipt_gap();
             }
             slot.receipts(quotes);
         }
-        return Ok(None);
+        return Ok(ReadOutcome::from_evidence(&evidence));
     }
     if let Some(slot) = shadow {
         slot.receipts(
@@ -508,16 +578,23 @@ pub(super) fn apply_executable_quotes(
         })
         .map(|i| i.key.clone())
         .collect::<BTreeSet<_>>();
-    let body = stage_quote(writer, purpose, &archive)?;
+    let evidence = stage_quote(writer, purpose, receipt, &archive);
+    let buys = if evidence.archive_failure().is_some() {
+        // The evidence the screen would rely on is not durable. Protection and
+        // sells below still run; no buy may take new risk on this receipt.
+        BuyPolicy::Refuse("archive_unavailable")
+    } else {
+        buy_gate.map_or(BuyPolicy::Screen(Some(&allowed_buys)), BuyPolicy::Refuse)
+    };
     commit_quotes_screened(
         db,
         c,
         p,
         &quotes,
         receipt,
-        &body,
+        &evidence,
         millis,
-        Some(&allowed_buys),
+        buys,
         held_positions,
     )?;
     if !event_config.is_some_and(planner::PlannerConfig::uses_pi_paper)
@@ -544,5 +621,5 @@ pub(super) fn apply_executable_quotes(
     {
         *last_fresh_receipt = Some(receipt);
     }
-    Ok(None)
+    Ok(ReadOutcome::from_evidence(&evidence))
 }

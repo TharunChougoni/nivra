@@ -1,0 +1,358 @@
+use super::*;
+use crate::runtime::wide::controller::{
+    Controller,
+    quotes::{Completed, ReadKind, Request},
+};
+use std::os::unix::fs::PermissionsExt;
+
+fn setup_controller_config(dir: &Path) -> (Config, planner::PlannerConfig) {
+    let (mut c, cfg) = super::super::super::decision::decision_fixture_config(dir);
+    let now = millis();
+    let today = local(now).date_naive();
+    c.session = today;
+    c.previous_session = today.pred_opt().unwrap();
+    c.execution.session_start_minute = 0;
+    c.execution.session_end_minute = 1439;
+    let archive_pw = dir.join("archive.pw");
+    fs::write(&archive_pw, "test-password\n").unwrap();
+    fs::set_permissions(&archive_pw, fs::Permissions::from_mode(0o600)).unwrap();
+    c.market_archive = Some(MarketArchiveSettings {
+        url: "postgresql://nivra@127.0.0.1:1/nivra_market".into(),
+        password_file: archive_pw,
+    });
+    let dash_token = dir.join("dash.token");
+    fs::write(&dash_token, "0123456789abcdef0123456789abcdef\n").unwrap();
+    fs::set_permissions(&dash_token, fs::Permissions::from_mode(0o600)).unwrap();
+    c.dashboard_token_file = dash_token;
+    (c, cfg)
+}
+
+fn activate_plan(db: &Connection, plan: &serde_json::Value) {
+    let mut plan = plan.clone();
+    let id = plan["decision_id"].as_str().unwrap().to_owned();
+    let attempt = format!("fixture-attempt-{id}");
+    plan["decision_owner"] = serde_json::json!("pi");
+    plan["attempt_id"] = serde_json::json!(attempt);
+    let body = plan.to_string();
+    db.execute(
+        "INSERT INTO planner_plan VALUES(?,?)",
+        rusqlite::params![id, body],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO planner_attempt_log VALUES(?,?,'{}','planned',?)",
+        rusqlite::params![
+            attempt,
+            format!("fixture-event-{id}"),
+            serde_json::json!({"decision_id":id,"plan_sha256":digest(body.as_bytes())}).to_string()
+        ],
+    )
+    .unwrap();
+    let control: String = db
+        .query_row(
+            "SELECT body FROM planner_event_control WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut control: serde_json::Value = serde_json::from_str(&control).unwrap();
+    control["active"] = plan["decision_id"].clone();
+    db.execute(
+        "UPDATE planner_event_control SET body=? WHERE id=1",
+        [control.to_string()],
+    )
+    .unwrap();
+}
+
+fn seed_open_position(c: &Config, cfg: &planner::PlannerConfig, inst: &Instrument, at: i64) {
+    let mut db = open_book(c).unwrap();
+    ensure_actions(&db).unwrap();
+    let mut p = load_wide(&mut db, c).unwrap();
+    redecision::initialize(&mut db, c, &p, Some(cfg), at).unwrap();
+    let q = quote(at, 100);
+    p.execute_plan(
+        at,
+        inst,
+        &q,
+        true,
+        5,
+        Price::parse("105").unwrap(),
+        nivra_core::execution::ExitIntent {
+            stop: Some(Price::parse("96").unwrap()),
+            target: None,
+            time: None,
+        },
+        "seed",
+    )
+    .unwrap()
+    .unwrap();
+    persist(&mut db, c, &p, at, None, None, "seed_position").unwrap();
+}
+
+fn quote_body_json(inst: &Instrument, bid: f64, ask: f64, receipt: i64) -> String {
+    serde_json::json!({
+        "status": "success",
+        "data": {
+            "row": {
+                "instrument_token": inst.key,
+                "symbol": inst.symbol,
+                "timestamp": receipt,
+                "last_price": bid,
+                "volume": 100_000,
+                "lower_circuit_limit": 50.0,
+                "upper_circuit_limit": 150.0,
+                "depth": {
+                    "buy": [{"price": bid, "quantity": 1000}],
+                    "sell": [{"price": ask, "quantity": 1000}]
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
+fn held_read(inst: &Instrument, bid: f64, ask: f64, receipt: i64) -> Completed {
+    Completed {
+        request: Request {
+            kind: ReadKind::Held,
+            instruments: vec![inst.clone()],
+        },
+        rows: Ok(FetchedQuoteRows::from_raw(
+            receipt - 1,
+            receipt,
+            quote_body_json(inst, bid, ask, receipt),
+        )),
+    }
+}
+
+fn plan_read(inst: &Instrument, bid: f64, ask: f64, receipt: i64) -> Completed {
+    Completed {
+        request: Request {
+            kind: ReadKind::Plan,
+            instruments: vec![inst.clone()],
+        },
+        rows: Ok(FetchedQuoteRows::from_raw(
+            receipt - 1,
+            receipt,
+            quote_body_json(inst, bid, ask, receipt),
+        )),
+    }
+}
+
+fn buy_plan(c: &Config, candidate: &Instrument, held: &Instrument) -> serde_json::Value {
+    let input = serde_json::json!({"allowlist": [held, candidate]});
+    serde_json::json!({
+        "decision_id": "plan-buy-during-degraded-run",
+        "session_binding": book_binding(c).unwrap(),
+        "input_hash": digest(&serde_json::to_vec(&input).unwrap()),
+        "input": input,
+        "fake": false,
+        "dry_run": false,
+        "valid_until_ms": millis() + 60_000,
+        "verdicts": [{
+            "index": 0,
+            "units": 2,
+            "reason": "",
+            "action": {
+                "side": "buy",
+                "instrument_key": candidate.key,
+                "units": 2,
+                "max_price": "101",
+                "rationale": "fixture",
+                "exit_intent": {"stop": "95", "target": "110"}
+            }
+        }]
+    })
+}
+
+/// Fill the real spool past its 64 MiB page bound with valid envelopes. The
+/// writer's first queued receipt is valid, so its worker keeps it while the
+/// archive is unreachable and cannot free pages for the next stage.
+fn fill_spool(path: &Path, inst: &Instrument, receipt: i64) {
+    let spool = Connection::open(path).unwrap();
+    spool
+        .execute_batch(
+            "PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF;
+            CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, raw TEXT NOT NULL);",
+        )
+        .unwrap();
+    spool.pragma_update(None, "max_page_count", 16_384).unwrap();
+    for pad in [4_000, 1_000, 100, 1] {
+        let body = serde_json::json!({
+            "status": "success",
+            "data": {
+                "row": {
+                    "instrument_token": inst.key,
+                    "symbol": inst.symbol,
+                    "timestamp": receipt,
+                    "last_price": 100.0
+                }
+            },
+            "pad": "x".repeat(pad)
+        })
+        .to_string();
+        let raw = serde_json::json!({
+            "source": "upstox-readonly-v1",
+            "purpose": "scanner",
+            "requested_ms": receipt - 1,
+            "received_ms": receipt,
+            "body": body
+        })
+        .to_string();
+        // Autocommit each row: a failed insert must leave the earlier rows
+        // committed and the page budget spent.
+        while spool
+            .execute("INSERT INTO batches(raw) VALUES(?1)", [&raw])
+            .is_ok()
+        {}
+    }
+}
+
+/// T1.6: when the spool fills while Postgres is down, a fresh held-position
+/// protective exit still runs, durably, with the original receipt time. The
+/// book records an explicit gap instead of a reference it cannot honour, and
+/// a saved buy plan is refused.
+#[test]
+fn controller_protects_and_refuses_new_buys_when_archive_spool_fills() {
+    let d = tempfile::tempdir().unwrap();
+    let (c, cfg) = setup_controller_config(d.path());
+    let held = instrument(1);
+    let candidate = instrument(2);
+    let seed_at = millis() - 10_000;
+    seed_open_position(&c, &cfg, &held, seed_at);
+
+    let db = open_book(&c).unwrap();
+    ensure_actions(&db).unwrap();
+    activate_plan(&db, &buy_plan(&c, &candidate, &held));
+    drop(db);
+
+    fill_spool(&c.directory.join("archive-spool.sqlite"), &held, seed_at);
+
+    let mut controller = Controller::start_for_test(&c).unwrap();
+    assert!(controller.archive.is_some());
+
+    let receipt = millis();
+    controller
+        .commit_read(held_read(&held, 95.0, 95.2, receipt))
+        .unwrap();
+    assert!(
+        controller.archive_degraded.is_some(),
+        "a receipt stage failure must degrade the archive, not stop protection"
+    );
+
+    // Stop-loss at 96 exits the position, and the sell keeps the tick's receipt.
+    assert!(controller.p.positions.is_empty());
+    assert_eq!(controller.p.fills.len(), 2);
+    assert!(controller.p.fills[1].at >= receipt);
+
+    // The ledger must not publish a reference for bytes the archive never took.
+    let missing_refs: i64 = controller
+        .db
+        .query_row(
+            "SELECT count(*) FROM ticks WHERE event='wide_quotes'
+             AND json_extract(body,'$.kind')='market_archive_quote'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(missing_refs, 0);
+    let (gap_receipt, gap_body, gap_event): (Option<i64>, String, String) = controller
+        .db
+        .query_row(
+            "SELECT receipt,body,event FROM ticks WHERE event='archive_quote_gap'
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(gap_receipt, Some(receipt));
+    assert_eq!(gap_event, "archive_quote_gap");
+    let gap: serde_json::Value = serde_json::from_str(&gap_body).unwrap();
+    assert_eq!(gap["kind"], "archive_quote_gap");
+    assert_eq!(gap["received_ms"], receipt);
+    assert_eq!(gap["reason"], "archive_spool_unavailable");
+
+    // The durable state, not just the in-memory book, holds the protective exit.
+    let state: String = controller
+        .db
+        .query_row("SELECT body FROM state WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    let durable: Portfolio = serde_json::from_str(&state).unwrap();
+    assert!(durable.positions.is_empty());
+    assert_eq!(durable.fills.len(), 2);
+
+    // A saved plan buy cannot take new risk while its evidence is missing.
+    let buy_receipt = millis();
+    controller
+        .commit_read(plan_read(&candidate, 100.0, 100.1, buy_receipt))
+        .unwrap();
+    assert!(
+        controller.p.positions.is_empty(),
+        "new buy must be blocked without archived evidence"
+    );
+    let verdict: String = controller
+        .db
+        .query_row(
+            "SELECT verdict FROM planner_action WHERE decision='plan-buy-during-degraded-run' AND idx=0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(verdict, "archive_unavailable");
+
+    controller.stop_archive().unwrap();
+}
+
+/// T1.6: an unopenable spool must not keep the controller from starting. The
+/// held position is still protected and the same gap/refusal rules apply.
+#[test]
+fn controller_starts_and_protects_when_archive_spool_fails_at_startup() {
+    let d = tempfile::tempdir().unwrap();
+    let (c, cfg) = setup_controller_config(d.path());
+    let held = instrument(1);
+    let candidate = instrument(2);
+    let seed_at = millis() - 10_000;
+    seed_open_position(&c, &cfg, &held, seed_at);
+    let db = open_book(&c).unwrap();
+    ensure_actions(&db).unwrap();
+    activate_plan(&db, &buy_plan(&c, &candidate, &held));
+    drop(db);
+
+    // A directory where the spool file belongs makes Writer::start fail.
+    fs::create_dir_all(c.directory.join("archive-spool.sqlite")).unwrap();
+
+    let mut controller = Controller::start_for_test(&c).unwrap();
+    assert!(controller.archive.is_none());
+    assert!(controller.archive_degraded.is_some());
+
+    let receipt = millis();
+    controller
+        .commit_read(held_read(&held, 95.0, 95.2, receipt))
+        .unwrap();
+    assert!(controller.p.positions.is_empty());
+    assert_eq!(controller.p.fills.len(), 2);
+
+    let gap_receipt: Option<i64> = controller
+        .db
+        .query_row(
+            "SELECT receipt FROM ticks WHERE event='archive_quote_gap' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gap_receipt, Some(receipt));
+
+    controller
+        .commit_read(plan_read(&candidate, 100.0, 100.1, millis()))
+        .unwrap();
+    assert!(controller.p.positions.is_empty());
+    let verdict: String = controller
+        .db
+        .query_row(
+            "SELECT verdict FROM planner_action WHERE decision='plan-buy-during-degraded-run' AND idx=0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(verdict, "archive_unavailable");
+}

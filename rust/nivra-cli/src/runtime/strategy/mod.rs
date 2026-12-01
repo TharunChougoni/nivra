@@ -336,6 +336,7 @@ pub(crate) fn position_origin<'a>(
 /// one through the shared execution gate, as the paper controller executes a
 /// saved plan. A fill consumes depth from `quotes`, so a later action on the
 /// same receipt cannot reuse it. `decision` is recorded on fills and exits.
+/// `buy_gate` refuses new buys without touching protective exits.
 pub(crate) fn apply(
     portfolio: &mut Portfolio,
     clock: &dyn Fn() -> i64,
@@ -343,6 +344,7 @@ pub(crate) fn apply(
     instruments: &[Instrument],
     actions: Vec<Value>,
     decision: &str,
+    buy_gate: Option<&'static str>,
 ) -> Result<Vec<ActionResult>> {
     let keys: Vec<Option<String>> = actions
         .iter()
@@ -388,6 +390,21 @@ pub(crate) fn apply(
             .find(|i| i.key == action.instrument_key)
             .ok_or("strategy_instrument_missing")?;
         let side = side_name(&action.side);
+        if matches!(action.side, PlanSide::Buy)
+            && let Some(code) = buy_gate
+        {
+            results.push(ActionResult {
+                index: verdict.index,
+                key,
+                side: Some(side),
+                units: 0,
+                outcome: code.into(),
+                max_price: action.max_price,
+                refused: None,
+                gate_at_ms: None,
+            });
+            continue;
+        }
         let mut refused = None;
         let mut gate_at_ms = None;
         let outcome = if matches!(action.side, PlanSide::ReviseExit) {

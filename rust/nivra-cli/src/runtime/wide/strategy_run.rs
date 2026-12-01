@@ -181,6 +181,8 @@ struct StrategyBook<'a> {
     c: &'a Config,
     p: &'a mut Portfolio,
     scan: &'a mut Scanner,
+    /// Refuses new buys when the archive or model authority is unavailable.
+    buy_gate: Option<&'static str>,
 }
 
 pub(super) struct Capture {
@@ -598,6 +600,7 @@ impl StrategyRun {
         p: &mut Portfolio,
         scan: &mut Scanner,
         clock: &dyn Fn() -> i64,
+        buy_gate: Option<&'static str>,
     ) -> Result<()> {
         let Some(flight) = &self.in_flight else {
             return Ok(());
@@ -628,8 +631,18 @@ impl StrategyRun {
                 }
             }
             Ok(actions) => {
-                match self.apply_cycle(StrategyBook { db, c, p, scan }, &mut flight, actions, clock)
-                {
+                match self.apply_cycle(
+                    StrategyBook {
+                        db,
+                        c,
+                        p,
+                        scan,
+                        buy_gate,
+                    },
+                    &mut flight,
+                    actions,
+                    clock,
+                ) {
                     Ok(results) => {
                         self.last_failure = None;
                         self.health.completed(CallOutcome::returned(results));
@@ -799,7 +812,13 @@ impl StrategyRun {
         actions: Vec<Value>,
         clock: &dyn Fn() -> i64,
     ) -> Result<Vec<ActionResult>> {
-        let StrategyBook { db, c, p, scan } = book;
+        let StrategyBook {
+            db,
+            c,
+            p,
+            scan,
+            buy_gate,
+        } = book;
         let strategy_id = &flight.strategy_id;
         let observed_at = flight.observed_at;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -839,6 +858,7 @@ impl StrategyRun {
             &flight.instruments,
             actions,
             strategy_id,
+            buy_gate,
         )?;
         for ActionResult {
             index,

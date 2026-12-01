@@ -1,5 +1,6 @@
 use super::*;
 mod commit;
+mod degraded;
 mod equity_points;
 mod expiry;
 mod history_attempts;

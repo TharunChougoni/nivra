@@ -53,7 +53,7 @@ fn write_tape(
     let mut hash = Sha256::new();
     let mut statement = db
         .prepare(
-            "SELECT at,receipt,body FROM ticks WHERE event IN ('wide_quotes','scanner_metadata') ORDER BY id",
+            "SELECT at,receipt,body,event FROM ticks WHERE event IN ('wide_quotes','scanner_metadata') ORDER BY id",
         )
         .map_err(|_| "quote_tape_unavailable".to_string())?;
     let rows = statement

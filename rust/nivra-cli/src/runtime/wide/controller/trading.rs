@@ -117,6 +117,7 @@ impl Controller {
         self.commit_pushed_depth()?;
         self.commit_protection()?;
         self.protection_read(now)?;
+        let buy_gate = self.buy_gate();
         if let Some(run) = &mut self.strategy {
             run.refresh_choice(&self.db, &self.config, now, changed)?;
             run.poll(
@@ -125,6 +126,7 @@ impl Controller {
                 &mut self.p,
                 &mut self.scan,
                 &millis,
+                buy_gate,
             )?;
         }
         Ok(())

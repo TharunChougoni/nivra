@@ -103,6 +103,36 @@ fn fixture_strategy_replays_with_hand_checked_fills_and_fees() {
 }
 
 #[test]
+fn a_degraded_admission_refuses_new_buys_and_keeps_the_book_untouched() {
+    let instrument: Instrument = serde_json::from_value(
+        json!({"key":"NSE_EQ|TESTA","symbol":"TESTA","series":"EQ","tick":"0.05"}),
+    )
+    .unwrap();
+    let mut portfolio = crate::runtime::tests::test_portfolio();
+    let mut quotes = BTreeMap::from([(
+        instrument.key.clone(),
+        serde_json::from_value::<Quote>(json!({"bid":"99.95","ask":"100","bid_units":5,
+            "ask_units":5,"source":1_000,"receipt":1_000}))
+        .unwrap(),
+    )]);
+    let buy = json!({"instrument_key":instrument.key,"side":"buy","max_price":"100",
+        "rationale":"fixture","exit_intent":{"stop":"99"}});
+    let results = apply(
+        &mut portfolio,
+        &|| 1_000,
+        &mut quotes,
+        std::slice::from_ref(&instrument),
+        vec![buy],
+        "strategy:fixture",
+        Some("archive_unavailable"),
+    )
+    .unwrap();
+    assert_eq!(results[0].outcome, "archive_unavailable");
+    assert!(portfolio.fills.is_empty());
+    assert!(portfolio.positions.is_empty());
+}
+
+#[test]
 fn invalid_strategy_output_fails_with_a_reason_and_no_actions() {
     let Some(c) = worker_config() else { return };
     let instrument: Instrument = serde_json::from_value(

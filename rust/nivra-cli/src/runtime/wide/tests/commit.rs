@@ -190,9 +190,9 @@ fn planned_fills_commit_freshness_decision_and_exit_intents_atomically() {
         &mut p,
         &quotes,
         at,
-        "fixture",
+        &QuoteEvidence::recorded("fixture".into()),
         || at,
-        Some(&BTreeSet::new()),
+        BuyPolicy::Screen(Some(&BTreeSet::new())),
         false,
     )
     .unwrap();
@@ -260,9 +260,9 @@ fn planned_fills_commit_freshness_decision_and_exit_intents_atomically() {
         &mut p,
         &q,
         later,
-        "fixture",
+        &QuoteEvidence::recorded("fixture".into()),
         || later,
-        Some(&BTreeSet::new()),
+        BuyPolicy::Screen(Some(&BTreeSet::new())),
         false,
     )
     .unwrap();

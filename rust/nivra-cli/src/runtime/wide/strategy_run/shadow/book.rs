@@ -289,6 +289,7 @@ impl Session<'_> {
             &flight.instruments,
             actions,
             &self.plan.strategy_id,
+            None,
         ) {
             Ok(results) => results,
             Err(error) => {

@@ -533,6 +533,68 @@ fn persist_state(
 /// depth read. No receipt is invented for it.
 pub(crate) const QUOTE_TAPE_GAP_EVENT: &str = "quote_tape_gap";
 
+/// How a quote receipt is represented in the durable ledger. A receipt the
+/// archive could not take becomes an explicit gap at its original time; it is
+/// never published as an archive reference and no quote is invented for it.
+pub(super) enum QuoteEvidence {
+    /// The body to record: an archive reference, or a legacy inline receipt.
+    Recorded(String),
+    /// The body of an explicit gap and the reason it could not be archived.
+    Gap { body: String, reason: String },
+}
+
+impl QuoteEvidence {
+    pub(super) fn recorded(body: String) -> Self {
+        Self::Recorded(body)
+    }
+
+    pub(super) fn gap(purpose: &str, receipt: i64, reason: String, raw: &str) -> Self {
+        Self::Gap {
+            body: serde_json::json!({
+                "kind":"archive_quote_gap",
+                "purpose":purpose,
+                "received_ms":receipt,
+                "reason":reason,
+                "sha256":digest(raw.as_bytes())
+            })
+            .to_string(),
+            reason,
+        }
+    }
+
+    pub(super) fn body(&self) -> &str {
+        match self {
+            Self::Recorded(body) | Self::Gap { body, .. } => body,
+        }
+    }
+
+    pub(super) fn archive_failure(&self) -> Option<&str> {
+        match self {
+            Self::Recorded(_) => None,
+            Self::Gap { reason, .. } => Some(reason),
+        }
+    }
+
+    fn event<'a>(&'a self, recorded: &'a str) -> &'a str {
+        if self.archive_failure().is_some() {
+            "archive_quote_gap"
+        } else {
+            recorded
+        }
+    }
+}
+
+/// What the buy path may take on one receipt. Protective exits and sells never
+/// consult it.
+#[derive(Clone, Copy)]
+pub(super) enum BuyPolicy<'a> {
+    /// Only these instrument keys passed the fresh-receipt screen. `None` is
+    /// the legacy/test path with no screen.
+    Screen(Option<&'a BTreeSet<String>>),
+    /// New risk is refused with this code and never reaches the execution gate.
+    Refuse(&'static str),
+}
+
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)] // Explicit transaction inputs, including the injectable post-lock clock.
 pub(super) fn commit_quotes(
@@ -544,7 +606,17 @@ pub(super) fn commit_quotes(
     raw: &str,
     clock: impl FnOnce() -> i64,
 ) -> Result<()> {
-    commit_quotes_screened(db, c, p, quotes, receipt, raw, clock, None, false)
+    commit_quotes_screened(
+        db,
+        c,
+        p,
+        quotes,
+        receipt,
+        &QuoteEvidence::recorded(raw.to_owned()),
+        clock,
+        BuyPolicy::Screen(None),
+        false,
+    )
 }
 #[allow(clippy::too_many_arguments)] // Runtime supplies the explicit revalidated buy screen; protection/sells bypass it.
 fn commit_quotes_screened(
@@ -553,9 +625,9 @@ fn commit_quotes_screened(
     p: &mut Portfolio,
     quotes: &BTreeMap<String, Quote>,
     receipt: i64,
-    body: &str,
+    evidence: &QuoteEvidence,
     clock: impl FnOnce() -> i64,
-    allowed_buys: Option<&BTreeSet<String>>,
+    buys: BuyPolicy<'_>,
     held_positions: bool,
 ) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -685,14 +757,23 @@ fn commit_quotes_screened(
                 let Some(q) = remaining_quotes.get_mut(&action.instrument_key) else {
                     continue;
                 };
-                if matches!(action.side, planner::PlanSide::Buy)
-                    && allowed_buys.is_some_and(|keys| !keys.contains(&action.instrument_key))
-                {
-                    tx.execute(
-                        "INSERT INTO planner_action VALUES(?,?,'screen_rejected')",
-                        rusqlite::params![decision, verdict.index as i64],
-                    )?;
-                    continue;
+                if matches!(action.side, planner::PlanSide::Buy) {
+                    if let BuyPolicy::Refuse(code) = buys {
+                        tx.execute(
+                            "INSERT INTO planner_action VALUES(?,?,?)",
+                            rusqlite::params![decision, verdict.index as i64, code],
+                        )?;
+                        continue;
+                    }
+                    if let BuyPolicy::Screen(Some(keys)) = buys
+                        && !keys.contains(&action.instrument_key)
+                    {
+                        tx.execute(
+                            "INSERT INTO planner_action VALUES(?,?,'screen_rejected')",
+                            rusqlite::params![decision, verdict.index as i64],
+                        )?;
+                        continue;
+                    }
                 }
                 let buy = matches!(action.side, planner::PlanSide::Buy);
                 let max_price = action.max_price.ok_or("planner_action_max_price_missing")?;
@@ -764,8 +845,8 @@ fn commit_quotes_screened(
         next.risk_evaluate(now)?;
     }
     tx.execute(
-        "INSERT INTO ticks(at,receipt,body,event) VALUES(?,?,?,'wide_quotes')",
-        rusqlite::params![now, receipt, body],
+        "INSERT INTO ticks(at,receipt,body,event) VALUES(?,?,?,?)",
+        rusqlite::params![now, receipt, evidence.body(), evidence.event("wide_quotes")],
     )?;
     tx.execute(
         "INSERT INTO state VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",

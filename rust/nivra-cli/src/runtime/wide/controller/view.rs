@@ -5,6 +5,22 @@ use super::*;
 const HELD_STALE_ALERT_MS: i64 = 30_000;
 
 impl Controller {
+    /// The archive writer's own state, never inferred from a missing reference.
+    fn archive_status(&self) -> serde_json::Value {
+        match (&self.archive, &self.archive_degraded) {
+            (_, Some(degraded)) => serde_json::json!({
+                "status":"degraded",
+                "reason":degraded.reason,
+                "since_ms":degraded.since,
+            }),
+            (Some(_), None) => serde_json::json!({"status":"writing"}),
+            (None, None) => serde_json::json!({
+                "status":"unavailable",
+                "reason":"archive_writer_not_started",
+            }),
+        }
+    }
+
     pub(super) fn emit_transitions(&mut self, t: Now, active: bool) -> Result<()> {
         let Now { now, day, m } = t;
         let c = &self.config;
@@ -264,7 +280,7 @@ impl Controller {
             c.idle_poll_interval_ms
         };
         let research_context_status = research_context_status(research_context_unavailable);
-        let mut v_json = serde_json::json!({"research_library":research_library,"instrument_display":self.display_catalog_status,"paper_only":true,"live_enabled":LIVE_ENABLED,"account":c.account,"authorized_session":c.session,"next_session_config":c.next_sessions(day)?,"policy":self.p.policy,"model_led":self.p.model_led,"strategy_decision":rollover::published_decision(c),"status":status,"as_of_ms":completed_at_ms,"universe_size":self.universe.as_ref().map(|u|u.instruments.len()),"universe_exclusions":self.universe.as_ref().map(|u|&u.exclusions),"security_ready":self.universe.is_some(),"scanned_count":scanned_count,"pending_count":self.universe.as_ref().map(|u|u.instruments.len().saturating_sub(scanned_count as usize)),"market_feed":self.feed_health,"oldest_scan_age_ms":oldest,"screen_reasons":reasons,"discovery":discovery_status,"ranking":self.scan.ranking.iter().take(10).collect::<Vec<_>>(),"capital":self.p.allocation()?,"sleeves":self.p.sleeve_views()?,"planner":self.planner_status,"nifty_options":self.option_status,"research_tasks":self.research_tasks_status,"activity_attribution":owner_activity,"retention":self.retention_status,"readiness":self.readiness_status,"history_preparation":self.history_status,"model_initialization":initialization,"model_status":"model-led","entry_status":entry_status,"realised_net_pnl_by_fill":self.p.realised_net_pnl(),"portfolio":self.p,"read_failure_reason":self.read_failure,"fee_policy":format!("SIMULATION_ONLY: {}", serde_json::to_string(&self.p.costs.clone().ok_or("paper_costs_required")?)?),"updater":updater_status});
+        let mut v_json = serde_json::json!({"research_library":research_library,"instrument_display":self.display_catalog_status,"paper_only":true,"live_enabled":LIVE_ENABLED,"account":c.account,"authorized_session":c.session,"next_session_config":c.next_sessions(day)?,"policy":self.p.policy,"model_led":self.p.model_led,"strategy_decision":rollover::published_decision(c),"status":status,"as_of_ms":completed_at_ms,"universe_size":self.universe.as_ref().map(|u|u.instruments.len()),"universe_exclusions":self.universe.as_ref().map(|u|&u.exclusions),"security_ready":self.universe.is_some(),"scanned_count":scanned_count,"pending_count":self.universe.as_ref().map(|u|u.instruments.len().saturating_sub(scanned_count as usize)),"market_feed":self.feed_health,"oldest_scan_age_ms":oldest,"screen_reasons":reasons,"discovery":discovery_status,"ranking":self.scan.ranking.iter().take(10).collect::<Vec<_>>(),"capital":self.p.allocation()?,"sleeves":self.p.sleeve_views()?,"planner":self.planner_status,"nifty_options":self.option_status,"research_tasks":self.research_tasks_status,"activity_attribution":owner_activity,"retention":self.retention_status,"readiness":self.readiness_status,"history_preparation":self.history_status,"model_initialization":initialization,"model_status":"model-led","entry_status":entry_status,"realised_net_pnl_by_fill":self.p.realised_net_pnl(),"portfolio":self.p,"read_failure_reason":self.read_failure,"market_archive":self.archive_status(),"fee_policy":format!("SIMULATION_ONLY: {}", serde_json::to_string(&self.p.costs.clone().ok_or("paper_costs_required")?)?),"updater":updater_status});
         if let Some(agent) = &self.agent {
             v_json["agent"] = agent.status();
             v_json["research_loop"] = agent.research_loop_status();

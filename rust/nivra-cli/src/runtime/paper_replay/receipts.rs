@@ -29,7 +29,7 @@ impl<'a> QuoteSource<'a> {
 
     pub(super) fn rows(
         self,
-        mut rows: impl Iterator<Item = rusqlite::Result<QuoteRow>>,
+        mut rows: impl Iterator<Item = rusqlite::Result<RawQuoteRow>>,
     ) -> impl Iterator<Item = std::result::Result<QuoteRow, String>> {
         // Bound decompression independently of the caller's total row limit.
         const PAGE_SIZE: usize = 8;
@@ -42,11 +42,17 @@ impl<'a> QuoteSource<'a> {
             let mut times = Vec::with_capacity(PAGE_SIZE);
             let mut raw = Vec::with_capacity(PAGE_SIZE);
             let mut journal_error = None;
-            for row in rows.by_ref().take(PAGE_SIZE) {
+            for row in rows.by_ref() {
                 match row {
-                    Ok((at, received, body)) => {
+                    // An explicit gap keeps its receipt time for ordering but
+                    // carries no quote to parse; it is not a read error.
+                    Ok((_, _, _, event)) if event == "archive_quote_gap" => continue,
+                    Ok((at, received, body, _)) => {
                         times.push((at, received));
                         raw.push((received, body));
+                        if times.len() == PAGE_SIZE {
+                            break;
+                        }
                     }
                     Err(error) => {
                         journal_error = Some(Err(snapshot_unavailable(error)));
@@ -85,6 +91,7 @@ impl<'a> QuoteSource<'a> {
 }
 
 pub(super) type QuoteRow = (i64, Option<i64>, String);
+pub(super) type RawQuoteRow = (i64, Option<i64>, String, String);
 
 impl Config {
     pub(crate) fn quote_source(&self) -> QuoteSource<'_> {
@@ -184,7 +191,7 @@ fn visit_quote_receipts(
     let db = open_quote_journal(source.directory)?;
     let mut statement = db
         .prepare(
-            "SELECT at,receipt,body FROM ticks WHERE id IN (
+            "SELECT at,receipt,body,event FROM ticks WHERE id IN (
                 SELECT id FROM ticks WHERE event IN ('wide_quotes','scanner_metadata','archive_quote_gap')
                 AND at<=?2 ORDER BY id DESC LIMIT ?1
             ) ORDER BY id ASC",
@@ -211,8 +218,8 @@ fn visit_quote_receipts(
     Ok(instruments)
 }
 
-pub(super) fn quote_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuoteRow> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+pub(super) fn quote_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawQuoteRow> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
 }
 
 /// The session's frozen cash universe from `wide-universe.json`.
@@ -657,7 +664,7 @@ pub(crate) fn candidate_quotes(
         .collect::<BTreeMap<_, _>>();
     let mut statement = db
         .prepare(
-            "SELECT at,receipt,body FROM ticks WHERE event IN ('wide_quotes','scanner_metadata','archive_quote_gap') AND at<=?1 AND (receipt IS NULL OR (receipt>=?2 AND receipt<=?3)) ORDER BY id ASC",
+            "SELECT at,receipt,body,event FROM ticks WHERE event IN ('wide_quotes','scanner_metadata','archive_quote_gap') AND at<=?1 AND (receipt IS NULL OR (receipt>=?2 AND receipt<=?3)) ORDER BY id ASC",
         )
         .map_err(snapshot_unavailable)?;
     let rows = statement
@@ -711,6 +718,33 @@ pub(crate) fn candidate_quotes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_archive_gaps_do_not_poison_the_quote_tape() {
+        // A receipt the archive could not take is written as a gap at its own
+        // time, with no quote body. Replay must skip it, not fail the tape.
+        let rows = vec![
+            Ok((1_000, Some(1_000), "first".into(), "wide_quotes".into())),
+            Ok((
+                1_001,
+                Some(1_001),
+                json!({"kind":"archive_quote_gap","received_ms":1_001}).to_string(),
+                "archive_quote_gap".into(),
+            )),
+            Ok((1_002, Some(1_002), "second".into(), "wide_quotes".into())),
+        ];
+        let rows = QuoteSource::new(Path::new("/"), None)
+            .rows(rows.into_iter())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (1_000, Some(1_000), "first".into()),
+                (1_002, Some(1_002), "second".into())
+            ]
+        );
+    }
 
     #[test]
     fn replay_accepts_a_large_envelope_of_a_bounded_provider_body() {

@@ -572,6 +572,7 @@ fn replay(
                         &instruments,
                         actions,
                         &source_sha256,
+                        None,
                     )?;
                     for fill in portfolio.fills[before..].iter().filter(|f| !f.buy) {
                         trades.push(Trade {

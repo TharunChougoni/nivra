@@ -478,6 +478,15 @@ mod tests {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         assert_eq!(gap, (lost_at, "archive_quote_gap".into(), lost_hash));
+        // An explicit gap is evidence at its own time, not a broken receipt:
+        // replay still reads every archived receipt and never invents one.
+        let after_gap = paper_replay::quote_receipts_bounded(
+            paper_replay::QuoteSource::new(&old_dir, Some(&settings)),
+            old_cfg.session,
+            100,
+            lost_at,
+        )?;
+        assert_eq!(after_gap.receipts.len(), before_receipts.len());
         Ok(())
     }
 }

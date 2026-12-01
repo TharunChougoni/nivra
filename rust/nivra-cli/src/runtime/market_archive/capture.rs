@@ -117,7 +117,8 @@ impl Writer {
         };
         let spool = self.spool.lock().map_err(|_| "archive_spool_unavailable")?;
         if spool.push(raw).is_err() {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+            // The caller records an explicit `archive_quote_gap` at the
+            // receipt's own time, so this is not a silent worker drop.
             return Err("archive_spool_unavailable".into());
         }
         if matches!(

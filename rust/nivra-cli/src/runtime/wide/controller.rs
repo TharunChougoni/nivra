@@ -4,6 +4,7 @@ use crate::runtime::{
     controller_events::{Event as ControllerEvent, Events, Inbox, Notify},
     market_archive::capture,
 };
+use super::reads::ReadOutcome;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,7 +12,7 @@ mod choice_watch;
 mod close;
 mod dispatch;
 mod prepare;
-mod quotes;
+pub(super) mod quotes;
 mod strategy_inputs;
 mod trading;
 pub(in crate::runtime) mod view;
@@ -66,6 +67,13 @@ enum Advance {
     Idle(&'static str),
 }
 
+/// A degraded archive writer: quote receipts keep their original time and
+/// protection keeps running, but no new risk may rely on missing evidence.
+pub(super) struct ArchiveDegraded {
+    since: i64,
+    reason: String,
+}
+
 /// The clock sample one loop pass is decided against.
 #[derive(Clone, Copy)]
 struct Now {
@@ -77,7 +85,7 @@ struct Now {
 /// State the paper loop carries across passes. Fields are declared in reverse
 /// of their acquisition order so they drop like the former loop locals: workers
 /// and the alert sender first, then the book, then the session and root locks.
-struct Controller {
+pub(super) struct Controller {
     pending_universe: Option<prepare::Preparation<Universe>>,
     pending_options: Option<prepare::Preparation<options::OptionUniverse>>,
     events: Inbox,
@@ -134,7 +142,9 @@ struct Controller {
     agent_failure: Option<String>,
     session_started: bool,
     last_fresh_receipt: Option<i64>,
-    archive: Option<capture::Writer>,
+    pub(super) archive: Option<capture::Writer>,
+    /// Why the archive is not taking receipts, until one is staged again.
+    pub(super) archive_degraded: Option<ArchiveDegraded>,
     alerts: Alerts,
     option_retry: i64,
     /// Archive cadence for the pushed chain.
@@ -175,8 +185,8 @@ struct Controller {
     tape: super::tape::TapeWatch,
     event_config_reason: Option<&'static str>,
     event_config: Option<planner::PlannerConfig>,
-    p: Portfolio,
-    db: Connection,
+    pub(super) p: Portfolio,
+    pub(super) db: Connection,
     lock: AdvisoryLock,
     config: Config,
     _daily_lock: rollover::ControllerLock,
@@ -476,11 +486,13 @@ impl SessionEvidence {
 }
 
 fn start_archive(c: &Config) -> Result<capture::Writer> {
-    capture::Writer::start(
-        &c.directory,
-        &rollover::root(c)?,
-        c.archive_settings()?.clone(),
-    )
+    let root = rollover::root(c)?;
+    let settings = c.archive_settings()?.clone();
+    // A writer that cannot open its spool, attach to the directory or start
+    // its thread is a local storage failure. The caller degrades to explicit
+    // gaps; it never loses the book or the protective exits.
+    capture::Writer::start(&c.directory, &root, settings)
+        .map_err(|_| Fail::new("archive_spool_unavailable").into())
 }
 
 /// Apply an operator stop whose shutdown died before it reached the book. The
@@ -518,6 +530,15 @@ pub(super) fn recover_interrupted_stop(
 
 impl Controller {
     fn start(c: &Config) -> Result<Self> {
+        Self::start_with_dashboard(c, true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_for_test(c: &Config) -> Result<Self> {
+        Self::start_with_dashboard(c, false)
+    }
+
+    fn start_with_dashboard(c: &Config, bind_dashboard: bool) -> Result<Self> {
         c.archive_settings()?;
         let _daily_lock = rollover::controller_lock(c)?;
         let config = c.clone();
@@ -582,21 +603,23 @@ impl Controller {
         let instrument_catalog = Arc::new(Mutex::new(None));
         let session_root = web::SessionRoot::new(c.directory.clone());
         let display_catalog_started = AtomicBool::new(false);
-        web::start(
-            web::Ctx::new(
-                token,
-                c.dashboard_public_host.clone(),
-                Arc::clone(&view),
-                c.dashboard.clone(),
-            )
-            .with_session_root(session_root.clone())
-            .with_series(
-                Arc::clone(&feature_store),
-                Arc::clone(&equity_series),
-                Arc::clone(&instrument_catalog),
-            )
-            .with_archive(c.market_archive.clone()),
-        )?;
+        if bind_dashboard {
+            web::start(
+                web::Ctx::new(
+                    token,
+                    c.dashboard_public_host.clone(),
+                    Arc::clone(&view),
+                    c.dashboard.clone(),
+                )
+                .with_session_root(session_root.clone())
+                .with_series(
+                    Arc::clone(&feature_store),
+                    Arc::clone(&equity_series),
+                    Arc::clone(&instrument_catalog),
+                )
+                .with_archive(c.market_archive.clone()),
+            )?;
+        }
         let stopping = Arc::new(AtomicBool::new(false));
         signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stopping))?;
         signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stopping))?;
@@ -625,11 +648,14 @@ impl Controller {
         let alerts = Alerts::start(c.alert_webhook_file.as_deref(), true);
         let reported = p.closed && c.directory.join("report.json").is_file();
         let history_attempt = HistoryAttempts::load(&config)?;
-        let archive = Some(start_archive(c)?);
+        let (archive, archive_failure) = match start_archive(c) {
+            Ok(writer) => (Some(writer), None),
+            Err(error) => (None, Some(failure_code(error.as_ref()))),
+        };
         if let (Some(writer), Some(u)) = (&archive, &universe) {
             writer.offer_universe(u.session, u.instruments.clone());
         }
-        Ok(Self {
+        let mut controller = Self {
             pending_universe: None,
             pending_options: None,
             events,
@@ -682,6 +708,7 @@ impl Controller {
             session_started: false,
             last_fresh_receipt: None,
             archive,
+            archive_degraded: None,
             alerts,
             option_retry: 0,
             last_option_depth: 0,
@@ -717,7 +744,11 @@ impl Controller {
             lock,
             config,
             _daily_lock,
-        })
+        };
+        if let Some(reason) = archive_failure {
+            controller.note_archive_gap(reason);
+        }
+        Ok(controller)
     }
 
     /// Feed this pass to the pi lanes. A lane failure is reported and never
@@ -859,6 +890,60 @@ impl Controller {
         }
     }
 
+    /// The gate that stops new risk without stopping protection.
+    pub(super) fn buy_gate(&self) -> Option<&'static str> {
+        self.archive_degraded
+            .is_some()
+            .then_some("archive_unavailable")
+    }
+
+    /// Record the archive loss once per outage. A receipt that could not be
+    /// staged is already an explicit gap in the book; this adds the operator's
+    /// alert and a diagnostics line without repeating either every read.
+    fn note_archive_gap(&mut self, reason: String) {
+        if self.archive_degraded.is_some() {
+            return;
+        }
+        let at = millis();
+        eprintln!("archive_write_degraded reason={reason}");
+        diagnostics::note(
+            &self.config.directory,
+            at,
+            "archive_degraded",
+            serde_json::json!({"reason":diagnostics::code(&reason)}),
+        );
+        self.alerts.emit(
+            Event::ArchiveGap,
+            self.config.session,
+            serde_json::json!({"reason":diagnostics::code(&reason)}),
+        );
+        self.archive_degraded = Some(ArchiveDegraded {
+            since: at,
+            reason,
+        });
+    }
+
+    /// A receipt reached the archive again, so its evidence is durable and new
+    /// risk may resume on the next pass.
+    fn note_archive_staged(&mut self) {
+        if self.archive_degraded.take().is_some() {
+            diagnostics::note(
+                &self.config.directory,
+                millis(),
+                "archive_recovered",
+                serde_json::json!({}),
+            );
+        }
+    }
+
+    pub(super) fn note_read_outcome(&mut self, outcome: &ReadOutcome) {
+        match &outcome.archive {
+            Some(reason) => self.note_archive_gap(reason.clone()),
+            None if outcome.staged => self.note_archive_staged(),
+            None => {}
+        }
+    }
+
     fn record_archive_gaps(&self) -> Result<()> {
         let Some(writer) = &self.archive else {
             return Ok(());
@@ -885,7 +970,7 @@ impl Controller {
         Ok(())
     }
 
-    fn stop_archive(&mut self) -> Result<()> {
+    pub(super) fn stop_archive(&mut self) -> Result<()> {
         if let Some(writer) = &mut self.archive {
             writer.stop();
         }

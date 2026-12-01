@@ -245,8 +245,18 @@ impl Controller {
         self.stale_since = None;
         self.stale_seen = false;
         self.rollover_seen = false;
-        self.archive = Some(start_archive(&next)?);
+        let archive = start_archive(&next);
         self.config = next;
+        match archive {
+            Ok(writer) => {
+                self.archive = Some(writer);
+                self.note_archive_staged();
+            }
+            Err(error) => {
+                self.archive = None;
+                self.note_archive_gap(failure_code(error.as_ref()));
+            }
+        }
         self.session_root.set(self.config.directory.clone());
         self.history_attempt = HistoryAttempts::load(&self.config)?;
         self.last_history_check = 0;

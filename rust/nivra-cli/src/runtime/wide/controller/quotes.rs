@@ -7,7 +7,7 @@ use crate::runtime::wide::reads::{
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
 #[derive(Clone, Copy)]
-pub(super) enum ReadKind {
+pub(in crate::runtime::wide) enum ReadKind {
     Held,
     ShadowHeld,
     Plan,
@@ -29,14 +29,14 @@ impl ReadKind {
     }
 }
 
-struct Request {
-    kind: ReadKind,
-    instruments: Vec<Instrument>,
+pub(in crate::runtime::wide) struct Request {
+    pub(in crate::runtime::wide) kind: ReadKind,
+    pub(in crate::runtime::wide) instruments: Vec<Instrument>,
 }
 
-struct Completed {
-    request: Request,
-    rows: std::result::Result<FetchedQuoteRows, QuoteReadError>,
+pub(in crate::runtime::wide) struct Completed {
+    pub(in crate::runtime::wide) request: Request,
+    pub(in crate::runtime::wide) rows: std::result::Result<FetchedQuoteRows, QuoteReadError>,
 }
 
 struct Reader {
@@ -127,16 +127,17 @@ impl Controller {
         Ok(())
     }
 
-    fn commit_read(&mut self, completed: Completed) -> Result<()> {
+    pub(in crate::runtime::wide) fn commit_read(&mut self, completed: Completed) -> Result<()> {
         let Request { kind, instruments } = completed.request;
         self.quote_reads.pending[kind.slot()] = false;
+        let gate = self.buy_gate();
         let cfg = self.event_config.as_ref();
         if matches!(kind, ReadKind::ShadowHeld) {
-            let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot()) else {
+            if self.strategy.as_ref().and_then(|run| run.shadow_slot()).is_none() {
                 return Ok(());
-            };
-            let result = match completed.rows {
-                Ok(rows) => apply_executable_quotes(
+            }
+            let outcome = match completed.rows {
+                Ok(rows) => Some(apply_executable_quotes(
                     rows,
                     &self.config,
                     &mut self.db,
@@ -146,18 +147,27 @@ impl Controller {
                     cfg,
                     &self.feature_store,
                     QuoteReadTarget::Shadow,
-                    Some(slot),
+                    self.strategy.as_ref().and_then(|run| run.shadow_slot()),
                     self.archive.as_ref(),
-                )
-                .is_ok_and(|failure| failure.is_none()),
-                Err(_) => false,
+                    gate,
+                )),
+                Err(_) => None,
             };
-            if !result {
+            let ok = outcome
+                .as_ref()
+                .is_some_and(|result| result.as_ref().is_ok_and(|o| o.failure.is_none()));
+            if !ok
+                && let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot())
+            {
                 slot.receipt_gap();
+            }
+            if let Some(outcome) = outcome {
+                let outcome = outcome?;
+                self.note_read_outcome(&outcome);
             }
             return Ok(());
         }
-        self.read_failure = match completed.rows {
+        let outcome = match completed.rows {
             Err(error) => {
                 if matches!(kind, ReadKind::Options)
                     && let Some(writer) = &self.archive
@@ -174,7 +184,7 @@ impl Controller {
                 {
                     slot.receipt_gap();
                 }
-                Some(record_read_failure(
+                ReadOutcome::failed(record_read_failure(
                     error,
                     &mut self.db,
                     &self.config,
@@ -229,9 +239,10 @@ impl Controller {
                         target,
                         self.strategy.as_ref().and_then(|run| run.shadow_slot()),
                         self.archive.as_ref(),
+                        gate,
                     )?;
                     let full = self.full_strategy_depth();
-                    if outcome.is_none()
+                    if outcome.failure.is_none()
                         && !matches!(kind, ReadKind::Plan)
                         && let Some(run) = self.strategy.as_mut()
                         && self.strategy_inputs.rest_read(
@@ -248,6 +259,8 @@ impl Controller {
                 }
             },
         };
+        self.note_read_outcome(&outcome);
+        self.read_failure = outcome.failure;
         if let ReadKind::Scanner { .. } = kind {
             if self.read_failure.is_none()
                 && let Some(universe) = &self.universe
