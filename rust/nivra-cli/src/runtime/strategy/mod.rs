@@ -121,7 +121,8 @@ impl Book {
         Ok(Self {
             sleeve,
             equity,
-            cash: portfolio.sleeve_cash(sleeve)?,
+            // Spendable cash: delivered sale proceeds settle in a later session.
+            cash: portfolio.sleeve_spendable_cash(sleeve, at_ms)?,
             open_positions: portfolio.sleeve_positions(sleeve),
             max_positions: policy.max_positions,
             realised_today,

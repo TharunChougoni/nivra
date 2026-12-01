@@ -779,7 +779,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
 /// units past the freeze.
 #[test]
 fn an_option_order_above_the_contract_freeze_quantity_is_refused() {
-    use nivra_core::market::{InstrumentKind, NiftyOptionMandate, OptionCatalog, OptionContract};
+    use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract};
 
     let nifty = Instrument {
         key: "NSE_FO|58743".into(),
@@ -801,11 +801,6 @@ fn an_option_order_above_the_contract_freeze_quantity_is_refused() {
         freeze_quantity: Some(130),
         weekly: true,
     };
-    let mandate = NiftyOptionMandate {
-        underlying_key: "NSE_INDEX|Nifty 50",
-        underlying_symbol: "NIFTY",
-    };
-    assert!(mandate.underlying_symbol == "NIFTY");
     let mut book = Portfolio::with_allocations(vec![Allocation {
         sleeve: Sleeve::Options,
         amount: a("100000"),
