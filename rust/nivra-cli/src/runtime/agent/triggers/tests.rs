@@ -596,7 +596,7 @@ fn strategy_health_has_an_equity_trigger_and_an_optional_policy_block() {
 }
 
 #[test]
-fn strategy_health_reasons_have_independent_cooldowns_and_require_session_budget() {
+fn strategy_health_reasons_have_independent_cooldowns_and_ignore_the_model_budget() {
     use crate::runtime::wide::strategy_run::HealthBasis;
 
     let defaults = TriggerSettings::default();
@@ -649,34 +649,34 @@ fn strategy_health_reasons_have_independent_cooldowns_and_require_session_budget
     for phase in [Phase::PreOpen, Phase::Closed, Phase::Sealed] {
         assert!(observe(&health, start, phase, 0.0).is_empty());
     }
-    assert!(observe(&health, start, Phase::Open, 1.0).is_empty());
-    assert_eq!(observe(&health, start, Phase::Open, 0.99), RUNNING_REASONS);
+    // The rule is deterministic code and spends no model budget, so a spent
+    // equity budget never suppresses a health reason.
+    assert_eq!(observe(&health, start, Phase::Open, 1.0), RUNNING_REASONS);
+    // Each reason then waits its own cooldown.
+    assert!(observe(&health, start + cooldown - 1, Phase::Open, 0.0).is_empty());
+    assert_eq!(
+        observe(&health, start + cooldown, Phase::Open, 0.0),
+        RUNNING_REASONS
+    );
 
     let mut fallback = StrategyHealth {
         active_basis: HealthBasis::Fallback,
         eligible_strategy_id: Some("eligible".into()),
         ..StrategyHealth::default()
     };
-    assert!(observe(&fallback, start + 1, Phase::Closed, 0.0).is_empty());
-    assert!(observe(&fallback, start + 1, Phase::Open, 1.0).is_empty());
+    assert!(observe(&fallback, start + cooldown + 1, Phase::Closed, 0.0).is_empty());
     assert_eq!(
-        observe(&fallback, start + 1, Phase::Open, 0.0),
+        observe(&fallback, start + cooldown + 1, Phase::Open, 1.0),
         ["fallback_while_eligible"]
     );
-    assert!(observe(&health, start + cooldown - 1, Phase::Open, 0.0).is_empty());
-    assert!(observe(&fallback, start + cooldown, Phase::Open, 0.0).is_empty());
-    assert_eq!(
-        observe(&health, start + cooldown, Phase::Open, 0.0),
-        RUNNING_REASONS
-    );
-
+    assert!(observe(&fallback, start + cooldown + 2, Phase::Open, 0.0).is_empty());
     fallback.active_basis = HealthBasis::Blocked;
     assert_eq!(
-        observe(&fallback, start + cooldown + 1, Phase::Open, 0.0),
+        observe(&fallback, start + 2 * cooldown + 1, Phase::Open, 0.0),
         ["fallback_while_eligible"]
     );
     fallback.active_basis = HealthBasis::StoodDown;
-    assert!(observe(&fallback, start + 2 * cooldown + 1, Phase::Open, 0.0).is_empty());
+    assert!(observe(&fallback, start + 3 * cooldown + 1, Phase::Open, 0.0).is_empty());
 
     health.session_net_pnl_bps = Some(0.0);
     health.replay_expected_bps = None;
@@ -686,7 +686,7 @@ fn strategy_health_reasons_have_independent_cooldowns_and_require_session_budget
     health.recent_actions = 4;
     health.cash_drawdown_bps = Some(150.0);
     assert_eq!(
-        observe(&health, start + 2 * cooldown + 1, Phase::PreClose, 0.0),
+        observe(&health, start + 3 * cooldown + 1, Phase::PreClose, 0.0),
         ["losing"]
     );
 }

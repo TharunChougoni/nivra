@@ -73,15 +73,13 @@ pub(crate) struct Choice {
 }
 
 impl Choice {
-    /// An entry the lane could select on this build with the current review policy.
-    pub(crate) fn eligible_id(&self, library: &Library, policy: &ChoicePolicy) -> Option<&str> {
-        if let Some(Running::Accepted { entry, .. }) = &self.running {
-            return Some(&entry.strategy_id);
-        }
+    /// Every entry the lane could select on this build with the current review
+    /// policy, newest first.
+    pub(crate) fn runnable(&self, library: &Library, policy: &ChoicePolicy) -> Vec<&Entry> {
         self.resolved
             .eligible()
             .rev()
-            .find(|entry| {
+            .filter(|entry| {
                 library
                     .entry_build_mismatch(entry)
                     .is_ok_and(|reason| reason.is_none())
@@ -93,6 +91,16 @@ impl Choice {
                         )
                         .is_ok_and(|reason| reason.is_none())
             })
+            .collect()
+    }
+
+    /// An entry the lane could select on this build with the current review policy.
+    pub(crate) fn eligible_id(&self, library: &Library, policy: &ChoicePolicy) -> Option<&str> {
+        if let Some(Running::Accepted { entry, .. }) = &self.running {
+            return Some(&entry.strategy_id);
+        }
+        self.runnable(library, policy)
+            .first()
             .map(|entry| entry.strategy_id.as_str())
     }
 }

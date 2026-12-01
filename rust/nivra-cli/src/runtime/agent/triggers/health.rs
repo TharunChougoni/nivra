@@ -58,10 +58,10 @@ impl TriggerEngine {
         observation: &Observation<'_>,
         fired: &mut Vec<Trigger>,
     ) {
-        let Some(health) = observation
-            .strategy_health
-            .filter(|_| observation.equity_budget_left)
-        else {
+        // The health rule is deterministic code, not a model call: a spent
+        // equity call or cost budget never suppresses it, so a strategy that is
+        // losing or failing still reaches the host's rotation rule.
+        let Some(health) = observation.strategy_health else {
             return;
         };
         let thresholds = &self.settings.equity.strategy_health;

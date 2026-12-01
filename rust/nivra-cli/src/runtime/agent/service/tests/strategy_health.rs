@@ -121,3 +121,151 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
     assert!(journal.contains(r#""kind":"strategy_health","reason":"below_expectation""#));
     service.stop();
 }
+
+/// 2026-10-16 09:15 IST, the fixture session's first minute.
+const OPEN: i64 = 1_792_122_300_000;
+
+/// A cash lot the running fallback opened today and lost: 100 to 90 on ten
+/// units. The book's own journal is the only source of "ran and lost".
+fn losing_fallback_book(open: i64) -> Portfolio {
+    use nivra_core::execution::{ExitIntent, Quote};
+    use nivra_core::finance::Price;
+
+    let mut p = crate::runtime::tests::test_portfolio();
+    let key = "NSE_EQ|A";
+    let instrument = Instrument {
+        key: key.into(),
+        symbol: "A".into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    let quote = |at: i64, price: &str| Quote {
+        bid: Price::parse(price).unwrap(),
+        ask: Price::parse(price).unwrap(),
+        bid_units: 10_000,
+        deeper_bids: Vec::new(),
+        ask_units: 10_000,
+        source: at,
+        receipt: at,
+    };
+    p.execute_plan(
+        open,
+        &instrument,
+        &quote(open, "100"),
+        true,
+        10,
+        Price::parse("200").unwrap(),
+        ExitIntent::default(),
+        "fallback:vwap_trend",
+    )
+    .unwrap()
+    .unwrap();
+    p.protect(
+        open + 60_000,
+        &BTreeMap::from([(key.to_owned(), quote(open + 60_000, "90"))]),
+    )
+    .unwrap();
+    p
+}
+
+#[test]
+fn a_losing_strategy_rotates_in_code_when_the_equity_budget_is_spent() {
+    use crate::runtime::wide::strategy_run::{HealthBasis, StrategyHealth};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
+    cfg.agent.as_mut().unwrap().mode = AgentMode::Shadow;
+    cfg.strategy_execution = Some(planner::StrategyExecution {
+        enabled: true,
+        fallback: vec!["vwap_trend".into(), "vwap_reversion".into()],
+        ..Default::default()
+    });
+    std::fs::write(
+        c.planner_config.as_ref().unwrap(),
+        serde_json::to_vec(&cfg).unwrap(),
+    )
+    .unwrap();
+    // The equity lane spent its daily calls: no model turn can run today.
+    let usage = lanes::root(&c).join("usage.json");
+    std::fs::create_dir_all(usage.parent().unwrap()).unwrap();
+    std::fs::write(
+        &usage,
+        serde_json::to_vec(&json!({"date":c.session.to_string(),"lanes":{"equity":{
+            "input":0,"output":0,"cache_read":0,"cache_write":0,"cost_usd":0.0,
+            "calls":cfg.agent.as_ref().unwrap().lanes[&Lane::Equity].daily_calls
+        }}}))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let portfolio = losing_fallback_book(OPEN);
+    let scanner = Scanner::default();
+    let store = FeatureStore::new(Default::default()).unwrap();
+    let mut db = crate::runtime::open_book(&c).unwrap();
+    let mut service = LaneService::start(&cfg).unwrap();
+    let (jobs, inbox) = sync_channel(1);
+    service.jobs = Some(jobs);
+    let health = StrategyHealth {
+        active_strategy_id: Some("fallback:vwap_trend".into()),
+        active_basis: HealthBasis::Fallback,
+        session_net_pnl_bps: Some(-120.0),
+        cash_drawdown_bps: Some(180.0),
+        ..StrategyHealth::default()
+    };
+    let now = OPEN + 10 * 60_000;
+    let cycle = Cycle {
+        c: &c,
+        cfg: &cfg,
+        now,
+        minute: 565,
+        sealed: false,
+        portfolio: &portfolio,
+        instruments: &[],
+        ranking: &[],
+        decision_ready: true,
+        prepared: true,
+        scanner: &scanner,
+        store: &store,
+        index: None,
+        regime: None,
+        strategy_health: Some(&health),
+        spot: None,
+        option_archive: None,
+    };
+    service.tick(&cycle, &mut db).unwrap();
+
+    // What a spent budget could not buy: the host ran the rotation rule.
+    let library = crate::runtime::strategy_library::Library::at(
+        crate::runtime::strategy_library::root(&c).unwrap(),
+    );
+    let running =
+        crate::runtime::strategy_library::choice::choose(&library, &cfg.strategy_policy().unwrap())
+            .unwrap()
+            .running
+            .map(|running| running.run_id());
+    assert_eq!(
+        running.as_deref(),
+        Some("fallback:vwap_reversion"),
+        "a spent budget must not leave a lost strategy running"
+    );
+    let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
+    assert!(journal.contains(r#""event":"rotation""#), "{journal}");
+    assert!(
+        journal.contains(r#""from":"fallback:vwap_trend""#),
+        "{journal}"
+    );
+    assert!(
+        journal.contains(r#""to":"fallback:vwap_reversion""#),
+        "{journal}"
+    );
+    // The skipped turn is journalled too, so the record shows why no model ran.
+    assert!(
+        journal.contains(r#""event":"skipped""#) && journal.contains("agent_budget_exhausted"),
+        "{journal}"
+    );
+    assert!(
+        inbox.try_recv().is_err(),
+        "no turn may run on a spent budget"
+    );
+    service.stop();
+}

@@ -15,6 +15,8 @@ use super::{AgentMode, AgentSettings, Lane};
 use crate::runtime::market_archive::options::{OptionWriter, spot as archive_spot};
 use crate::runtime::options::{SpotQuote, chain};
 use crate::runtime::planner::{self, Backend, PlannerConfig};
+use crate::runtime::strategy_library::{self, Library, choice};
+use crate::runtime::strategy_rotation;
 use crate::runtime::wide::strategy_run;
 use crate::runtime::{
     Config, Connection, Result, autoresearch, decision, decision_evidence, redecision,
@@ -47,6 +49,25 @@ fn strategy_search_task(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
                 )
         });
     json!({"kind":"strategy_search","session":c.session.to_string(),"recent_archive":window})
+}
+
+/// The strategies the host may rotate to, in the planner's order: a runnable
+/// accepted version, newest first, then the configured fallbacks.
+fn rotation_alternatives(c: &Config, policy: &choice::ChoicePolicy) -> Result<Vec<String>> {
+    let library = Library::at(strategy_library::root(c)?);
+    let choice = choice::choose(&library, policy)?;
+    let mut alternatives: Vec<String> = choice
+        .runnable(&library, policy)
+        .into_iter()
+        .map(|entry| entry.strategy_id.clone())
+        .collect();
+    alternatives.extend(
+        policy
+            .fallback
+            .iter()
+            .map(|name| format!("fallback:{name}")),
+    );
+    Ok(alternatives)
 }
 
 /// Serves intraday context from the controller's frozen evidence snapshot.
@@ -567,6 +588,9 @@ impl LaneService {
                 &json!({"event":"fired","lane":trigger.kind.lane(),"trigger":trigger}),
             )?;
         }
+        // A lost strategy rotates in code, before the lane sees this scan, so a
+        // spent model budget cannot leave a loser running.
+        self.rotate_on_loss(cycle, db, &fired, supervision.active_id.as_deref())?;
         // Trading lanes come first: a running research or review turn yields
         // to a waiting fno or equity turn that can run.
         let fno_due = self.fraction(Lane::Fno, &spent) < 1.0
@@ -671,6 +695,70 @@ impl LaneService {
             "triggers.ndjson",
             &json!({"event":"skipped","lane":lane,"reason":reason,"triggers":triggers}),
         )
+    }
+
+    /// Rotate the running strategy when `losing` fires and the book's own
+    /// results say it ran and lost this session. The rule is deterministic, so
+    /// a spent equity call or cost budget (a model limit) cannot stop it, and a
+    /// switch still waits for the lane's unfinished comparison replays, the
+    /// same as the lane's own choice.
+    fn rotate_on_loss(
+        &mut self,
+        cycle: &Cycle<'_>,
+        db: &Connection,
+        fired: &[Trigger],
+        running: Option<&str>,
+    ) -> Result<()> {
+        let losing = fired.iter().any(|trigger| {
+            trigger.kind == TriggerKind::StrategyHealth && trigger.reason == "losing"
+        });
+        let (true, Some(running), Ok(policy)) = (losing, running, cycle.cfg.strategy_policy())
+        else {
+            return Ok(());
+        };
+        let results = crate::runtime::decision_journal::strategy_results(
+            db,
+            cycle.c,
+            cycle.portfolio,
+            Some(running),
+            cycle.now,
+        )?;
+        let Some(target) =
+            strategy_rotation::target(running, &results, &rotation_alternatives(cycle.c, &policy)?)
+        else {
+            return Ok(());
+        };
+        let awaiting = crate::runtime::harness::research::pending(
+            cycle.c,
+            cycle.c.session,
+            Lane::Equity.as_str(),
+        )?;
+        if !awaiting.is_empty() {
+            return append(
+                cycle.c,
+                "triggers.ndjson",
+                &json!({"event":"rotation_deferred","lane":Lane::Equity,"at_ms":cycle.now,
+                    "from":running,"to":target,"awaiting":awaiting}),
+            );
+        }
+        let lost = strategy_rotation::lost(&results, &target);
+        let reason = strategy_rotation::reason(running, &target, &results, lost);
+        let library = Library::at(strategy_library::root(cycle.c)?);
+        match library.select_by_lane(Some(&target), &policy, &reason, None, cycle.now) {
+            Ok(resolved) => append(
+                cycle.c,
+                "triggers.ndjson",
+                &json!({"event":"rotation","lane":Lane::Equity,"at_ms":cycle.now,
+                    "from":running,"to":target,"reason":reason,"active":resolved.active}),
+            ),
+            Err(error) => append(
+                cycle.c,
+                "triggers.ndjson",
+                &json!({"event":"rotation_refused","lane":Lane::Equity,"at_ms":cycle.now,
+                    "from":running,"to":target,
+                    "error":crate::runtime::failure_code(error.as_ref())}),
+            ),
+        }
     }
 
     /// The near-the-money chain for this scan, when options are enabled and
