@@ -1,6 +1,6 @@
 # Source snapshot
 
-## Unreleased
+## 0.24.1 — 2026-12-01
 
 ### Fixed
 
