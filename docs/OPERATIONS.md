@@ -247,6 +247,12 @@ signal, blocks any in-flight planner attempt and marks the book stopped. With
 no controller running, `nivra stop` stops the open book directly. A closed
 book refuses with `stop_session_closed`.
 
+The controller records the stop before it archives the request. If the
+controller exits with a valid request pending, the next start applies it before
+any lane runs. The book stays stopped until `nivra resume`. Service shutdown
+leaves the request file in place. Requests older than ten minutes are ignored.
+See [reconstruct a closed day](#reconstruct-a-closed-day) for stop evidence.
+
 To resume an operator-stopped open book after review:
 
 ```sh
@@ -415,6 +421,13 @@ blocked and exits protected. A multi-day halted hold needs a new acceptance
 for each closed session. If you start the controller instead of advancing, it
 performs the same rollover.
 
+An advance that is interrupted before it moves `current.json` can be rerun as
+the same command. The target session directory then holds the half-written
+files of that attempt, named `strategy-decision.tmp` and `carry-over.tmp`; the
+rerun removes them and writes the session again, so carried positions still
+reach protection. Any other file in the target directory still refuses with
+`rollover_existing_book_requires_review`: inspect it before advancing.
+
 ### Open a fresh book beside a closed one
 
 A change that the next session's book cannot carry, such as a new capital
@@ -525,7 +538,7 @@ past the cap one `diagnostics_capped` line ends it. Each line has `at_ms` and
 | `startup`, `session_adopted` | The controller starts, or adopts the next session at rollover | Release version, session, process ID, book flags and health, position and fill counts, whether pi lanes run |
 | `health_transition` | Book health, halt, stop or close flags, the read failure or the feed mode change | The new values |
 | `failure` | The pi lanes fail a pass, or the paper runtime exits on an error | `stage` and a static `reason` code |
-| `shutdown` | The controller settles a stop | Stop kind, book flags, whether a decision was in flight |
+| `shutdown` | The controller settles a stop | Stop kind, book flags, whether a decision was in flight, and the archive entry for the stop request |
 | `secret_guard`, `research_request_failed` | See [model lanes](AGENT.md#diagnostics) | |
 
 Lines hold codes, counts and flags only, never tokens, account payloads, host

@@ -53,7 +53,9 @@ pub(super) fn write_request(c: &Config, now: i64) -> Result<StopRequest> {
     Ok(request)
 }
 
-/// The shutdown decision plus the request evidence for the journal.
+/// The shutdown decision plus the request evidence for the journal. Reading it
+/// changes nothing on disk: the request is archived only once the stop it asked
+/// for is durable.
 pub(super) struct Intent {
     pub(super) kind: ShutdownKind,
     pub(super) request: serde_json::Value,
@@ -62,8 +64,7 @@ pub(super) struct Intent {
 }
 
 /// Decide the shutdown kind. A request bound to this account, session and a
-/// fresh time is consumed as an operator stop; a stale, foreign or malformed
-/// one is ignored. Either way the file is archived as evidence, never deleted.
+/// fresh time is an operator stop; a stale, foreign or malformed one is ignored.
 pub(super) fn intent(c: &Config, now: i64) -> Intent {
     let Ok(path) = request_path(c) else {
         return Intent {
@@ -105,7 +106,6 @@ pub(super) fn intent(c: &Config, now: i64) -> Intent {
     } else {
         "ignored"
     };
-    let archived = archive(c, &path, now, label);
     Intent {
         kind: if verdict.is_ok() {
             ShutdownKind::Operator
@@ -116,9 +116,25 @@ pub(super) fn intent(c: &Config, now: i64) -> Intent {
             "status":label,
             "reason":verdict.err(),
             "request":parsed,
-            "archived":archived.ok(),
         }),
         history: serde_json::Value::Null,
+    }
+}
+
+/// Archive the request after the stop it asked for is persisted, so a crash in
+/// between leaves the stop on record and at worst a request that a later stop
+/// signal reads again. Returns the archive entry name, or `None` when there is
+/// nothing left to archive.
+pub(super) fn consume(c: &Config, intent: &Intent, now: i64) -> Result<Option<String>> {
+    // A fresh request can replace an ignored one while workers are stopping.
+    // Move the file only when a stop has already been recorded for this book.
+    if intent.kind != ShutdownKind::Operator {
+        return Ok(None);
+    }
+    let path = request_path(c)?;
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => archive(c, &path, now, "consumed").map(Some),
     }
 }
 

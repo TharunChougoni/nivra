@@ -471,6 +471,39 @@ fn start_archive(c: &Config) -> Result<capture::Writer> {
     )
 }
 
+/// Apply an operator stop whose shutdown died before it reached the book. The
+/// stop is written before the request is consumed, so a second crash keeps the
+/// request pending and the next start tries again. A closed book is already out
+/// of trading: its request is superseded rather than applied.
+pub(super) fn recover_interrupted_stop(
+    db: &mut Connection,
+    c: &Config,
+    p: &mut Portfolio,
+    now: i64,
+) -> Result<()> {
+    let intent = shutdown::intent(c, now);
+    if intent.kind != shutdown::ShutdownKind::Operator {
+        return Ok(());
+    }
+    if p.closed {
+        shutdown::supersede_request(c, now)?;
+        return Ok(());
+    }
+    if !p.stopped {
+        shutdown::settle(db, c, p, &intent, None, now)?;
+        eprintln!("controller_start_operator_stop_recovered");
+    }
+    // The stop is already on record: a failed archive is evidence debt, not a
+    // reason to keep the controller from starting.
+    if let Err(error) = shutdown::consume(c, &intent, now) {
+        eprintln!(
+            "controller_start_stop_request_archive_failed {}",
+            failure_code(error.as_ref())
+        );
+    }
+    Ok(())
+}
+
 impl Controller {
     fn start(c: &Config) -> Result<Self> {
         c.archive_settings()?;
@@ -498,6 +531,9 @@ impl Controller {
         if let Some(warning) = stopped_restart_warning(&p) {
             eprintln!("{warning}");
         }
+        // Before any lane starts: a stop request left by an interrupted
+        // shutdown must stop the book rather than let it reopen trading.
+        recover_interrupted_stop(&mut db, c, &mut p, millis())?;
         if action_fault {
             planner_incident(&mut db, c, &mut p, millis())?;
         }
@@ -866,14 +902,24 @@ impl Controller {
             in_flight.as_ref(),
             now,
         )?;
+        // Consumed last: the request is evidence for a stop that is already
+        // recorded, so a crash here leaves the stop and only a stale request.
+        let archived = shutdown::consume(&self.config, &intent, now)
+            .map_err(|error| failure_code(error.as_ref()));
         eprintln!("controller_shutdown kind={}", intent.kind.as_str());
         diagnostics::note(
             &self.config.directory,
             now,
             "shutdown",
-            serde_json::json!({"kind":intent.kind.as_str(),"halted":self.p.halted,
+            serde_json::json!({
+                "kind":intent.kind.as_str(),"halted":self.p.halted,
                 "stopped":self.p.stopped,"closed":self.p.closed,
-                "in_flight_decision":in_flight.is_some()}),
+                "in_flight_decision":in_flight.is_some(),
+                "stop_request_archive":match &archived {
+                    Ok(name) => serde_json::json!(name),
+                    Err(code) => serde_json::json!({"failure":code}),
+                }
+            }),
         );
         self.alerts.emit(Event::Stop, self.config.session, details);
         self.alerts.finish();

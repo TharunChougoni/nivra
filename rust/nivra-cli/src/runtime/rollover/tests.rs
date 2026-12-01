@@ -90,6 +90,67 @@ fn cost_transition_fixture_with_planner(
     });
     (old, changed)
 }
+/// A crash between `atomic`'s write and its rename leaves `<name>.tmp` in the
+/// successor directory. The next rollover removes its own leftovers and
+/// completes, instead of refusing with `rollover_existing_book_requires_review`
+/// and leaving the pointer on the prior date.
+#[test]
+fn interrupted_rollover_removes_its_own_temp_files_and_completes() {
+    let d = tempfile::tempdir().unwrap();
+    let (old, changed) = cost_transition_fixture(d.path(), true);
+    let now = DateTime::parse_from_rfc3339("2026-10-19T08:30:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let target = root(&changed).unwrap().join("2026-10-19");
+    fs::create_dir_all(&target).unwrap();
+    // Half-written values of the rollover that crashed before its rename.
+    fs::write(target.join("strategy-decision.tmp"), br#"{"chosen":"#).unwrap();
+    fs::write(target.join("carry-over.tmp"), br#"{"portfolio":"#).unwrap();
+    let source = fs::read(old.directory.join("paper.sqlite")).unwrap();
+
+    let out = advance_offline(&changed, now, true).unwrap();
+    assert_eq!(out["status"], "advanced");
+    assert_eq!(out["target_session"], "2026-10-19");
+    assert!(!target.join("strategy-decision.tmp").exists());
+    assert!(!target.join("carry-over.tmp").exists());
+    let decision: Value =
+        serde_json::from_slice(&fs::read(target.join("strategy-decision.json")).unwrap()).unwrap();
+    assert_eq!(decision["live_enabled"], false);
+    assert_eq!(current(&changed).unwrap().session.to_string(), "2026-10-19");
+    assert_eq!(
+        fs::read(old.directory.join("paper.sqlite")).unwrap(),
+        source
+    );
+}
+
+/// Only the rollover's own interrupted writes are recoverable: a directory that
+/// holds anything else is still a second book for the owner to inspect.
+#[test]
+fn interrupted_rollover_still_refuses_an_unexpected_successor_file() {
+    let d = tempfile::tempdir().unwrap();
+    let (old, changed) = cost_transition_fixture(d.path(), true);
+    let now = DateTime::parse_from_rfc3339("2026-10-19T08:30:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let target = root(&changed).unwrap().join("2026-10-19");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("strategy-decision.tmp"), b"{}").unwrap();
+    fs::write(target.join("paper.sqlite"), b"not this rollover's write").unwrap();
+    let source = fs::read(old.directory.join("paper.sqlite")).unwrap();
+
+    let error = advance_offline(&changed, now, true).unwrap_err();
+    assert_eq!(
+        failure_code(error.as_ref()),
+        "rollover_existing_book_requires_review"
+    );
+    assert!(target.join("paper.sqlite").is_file());
+    assert!(!root(&changed).unwrap().join("current.json").exists());
+    assert_eq!(
+        fs::read(old.directory.join("paper.sqlite")).unwrap(),
+        source
+    );
+}
+
 fn state_body(c: &Config) -> String {
     open_book(c)
         .unwrap()

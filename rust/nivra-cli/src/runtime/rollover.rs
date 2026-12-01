@@ -29,6 +29,20 @@ pub(super) fn atomic(path: &Path, value: &Value) -> Result<()> {
     fs::File::open(path.parent().ok_or("session_parent")?)?.sync_all()?;
     Ok(())
 }
+
+/// The files a rollover commits into the successor session directory. Each one
+/// is written through [`atomic`], which renames last, so a crash can leave its
+/// `<committed>.tmp` and never a half-written committed name.
+const SUCCESSOR_FILES: [&str; 2] = ["strategy-decision.json", "carry-over.json"];
+
+/// A leftover temp file is this rollover's own interrupted write: the value in
+/// it was never committed, so it can be removed and the value written anew.
+fn interrupted_write(name: &std::ffi::OsStr) -> bool {
+    SUCCESSOR_FILES
+        .iter()
+        .any(|committed| Path::new(committed).with_extension("tmp").as_os_str() == name)
+}
+
 pub(super) fn current(c: &Config) -> Result<Config> {
     let pointer = root(c)?.join("current.json");
     if !pointer.exists() {
@@ -891,15 +905,26 @@ fn advance_checked(c: &Config, now: i64, require_pi: bool) -> Result<Option<Conf
     fs::create_dir_all(root(c)?)?;
     if next.directory.exists() {
         // A crash may leave only the decision before the pointer commit. Anything
-        // else must be inspected, never adopted as a second primary book.
-        let names: Vec<_> = fs::read_dir(&next.directory)?.collect::<std::io::Result<Vec<_>>>()?;
-        if names.iter().any(|e| {
-            e.file_name() != "carry-over.json"
-                && e.file_name() != "strategy-decision.json"
-                && !(e.file_name() == "model-review-attempt.json"
+        // else must be inspected, never adopted as a second primary book. The
+        // rollover's own temp files are not a second book: they hold a value it
+        // never committed, so it removes them and writes again.
+        let mut interrupted = Vec::new();
+        for entry in fs::read_dir(&next.directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if interrupted_write(&name) {
+                interrupted.push(entry.path());
+            } else if name != "carry-over.json"
+                && name != "strategy-decision.json"
+                && !(name == "model-review-attempt.json"
                     && next.directory.join("strategy-decision.json").is_file())
-        }) {
-            return Err(Fail::new("rollover_existing_book_requires_review").into());
+            {
+                return Err(Fail::new("rollover_existing_book_requires_review").into());
+            }
+        }
+        // Only once nothing else is left: drop this rollover's own leftovers.
+        for path in interrupted {
+            fs::remove_file(path)?;
         }
     } else {
         fs::create_dir(&next.directory)?;

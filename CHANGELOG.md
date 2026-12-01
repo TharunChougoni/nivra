@@ -16,6 +16,10 @@
 - The dashboard restores the current session's recorded equity checkpoints after
   restart. Agent briefs report sleeve calculation errors, and the strategy
   review skill names the price refusal codes used by execution (#84).
+- The controller records an operator stop before archiving its request. On
+  restart, it applies a valid pending stop before any agent lane runs (#64).
+- Rerunning an interrupted rollover replaces its own temporary decision and
+  carry-over files. Unexpected successor files still require review (#64).
 
 ### Changed
 
@@ -33,6 +37,9 @@
 - Reinstall the [PostgreSQL archive configuration](packaging/rust/postgres/README.md)
   and restart the cluster. Verify `max_connections=16` and `timescaledb.telemetry_level=off`.
 - Copy the updated `agent/prompts` and `agent/skills` to the installed agent runtime.
+- If startup recovers an operator stop, review the book before running
+  `nivra resume --config PAPER_CONFIG --confirm-paper-review`. If a rollover was
+  interrupted, repeat the [reviewed advance](docs/OPERATIONS.md#rollover).
 
 ## 0.25.0 — 2026-12-01
 
