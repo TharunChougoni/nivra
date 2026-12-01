@@ -15,6 +15,10 @@
 
 ### Changed
 
+- The equity lane rotates to the next fallback when `losing` fires and no
+  replay favours the running strategy. On 2026-12-01 it kept a losing
+  fallback all day because every replay was refused and regime fit was its
+  only evidence.
 - The research loop appends each change of state or reason to
   `SESSIONS_ROOT/research/loop.ndjson`.
 
