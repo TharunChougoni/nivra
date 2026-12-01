@@ -294,3 +294,71 @@ fn buys_are_sized_from_the_sleeve_and_its_policy() {
         ("accepted", 3)
     );
 }
+
+#[test]
+fn planner_config_validates_risk_and_rebinds_policy_bytes() {
+    let base_json = serde_json::json!({
+        "enabled": true,
+        "agent": {
+            "mode": "paper",
+            "node": "/usr/bin/node",
+            "entry": "/opt/nivra/agent/dist/src/main.js",
+            "agent_dir": "/var/lib/nivra/pi",
+            "lanes": {
+                "fno": {
+                    "model": {"provider": "openai-codex", "id": "gpt-6.1-sol"},
+                    "daily_calls": 10,
+                    "daily_cost_usd": 10.0,
+                    "turn_timeout_ms": 10000,
+                    "max_tool_calls": 40
+                }
+            }
+        }
+    });
+    let base: PlannerConfig =
+        PlannerConfig::parse(&serde_json::to_vec(&base_json).unwrap()).unwrap();
+    assert!(base.risk.is_none());
+
+    let fragment: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../packaging/rust/risk.fragment.json"
+    ))
+    .unwrap();
+    let mut with_risk_json = base_json.clone();
+    with_risk_json["risk"] = fragment["risk"].clone();
+    let with_risk = PlannerConfig::parse(&serde_json::to_vec(&with_risk_json).unwrap()).unwrap();
+    assert!(with_risk.risk.is_some());
+    assert_ne!(
+        policy_bytes(&base).unwrap(),
+        policy_bytes(&with_risk).unwrap(),
+        "adding risk must change policy_bytes"
+    );
+
+    let mut edited_json = with_risk_json.clone();
+    edited_json["risk"]["daily_loss_bps"] = serde_json::json!(900);
+    let edited = PlannerConfig::parse(&serde_json::to_vec(&edited_json).unwrap()).unwrap();
+    assert_ne!(
+        policy_bytes(&with_risk).unwrap(),
+        policy_bytes(&edited).unwrap(),
+        "editing a risk threshold must rebind reserved plans"
+    );
+
+    let mut widened = with_risk_json.clone();
+    widened["risk"]["max_quote_age_ms"] = serde_json::json!(2001);
+    assert_eq!(
+        PlannerConfig::parse(&serde_json::to_vec(&widened).unwrap())
+            .err()
+            .unwrap()
+            .to_string(),
+        "risk_quote_limit_widened"
+    );
+
+    let mut zero_loss = with_risk_json;
+    zero_loss["risk"]["daily_loss_bps"] = serde_json::json!(0);
+    assert_eq!(
+        PlannerConfig::parse(&serde_json::to_vec(&zero_loss).unwrap())
+            .err()
+            .unwrap()
+            .to_string(),
+        "risk_loss_limit_invalid"
+    );
+}

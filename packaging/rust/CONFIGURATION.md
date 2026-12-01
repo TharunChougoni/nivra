@@ -9,6 +9,7 @@ never in a template.
 | `paper-current.example.json` | Runtime paper config: account, session, paths, quota journal, capital, `sleeves`, `paper_costs` and the `NSE_FO` costs from [F&O paper costs](../../docs/reference/NSE_FO_PAPER_COSTS.md) |
 | `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane (`fno`, `equity`, `research`, `review`, `gate`) |
 | `updater.example.json` | Updater remote, paper config path, and `trusted_signers_file` |
+| `risk.fragment.json` | Copyable paper `risk` policy for `planner.json` (cash ₹10,000 + options ₹15,000 defaults) |
 | `*.fragment.json` | Optional blocks to merge into a reviewed config |
 
 See [agent](../../docs/AGENT.md) for the lane keys and
@@ -344,6 +345,50 @@ upgrading an existing archive. Capturing this evidence uses the existing
 requires the configured gate lane and its existing budget. The research loop
 uses `autoresearch.enabled`, the research workspace and lane,
 `sleeves.options` sizing, and `paper_costs_by_segment.NSE_FO`.
+
+## Paper risk policy
+
+Add `risk` to `planner.json` (the file named by `planner_config` in
+`paper-current.example.json`; runtime `paper.json` uses strict field checking
+and rejects unknown keys). Merge [`risk.fragment.json`](risk.fragment.json),
+validate with `nivra planner config-check --planner PLANNER_JSON --session YYYY-MM-DD`,
+and apply to a stopped book with `nivra planner config-apply --config PAPER_JSON --confirm-paper-review`.
+Editing any `risk` field changes `planner::policy_bytes`, rebinding reserved
+plans cleanly. Omitting `risk` keeps risk gates disabled.
+
+Copyable paper defaults for the ₹10,000 cash + ₹15,000 options sleeves:
+
+```json
+{
+  "risk": {
+    "max_quote_age_ms": 2000,
+    "daily_loss_bps": 1200,
+    "drawdown_bps": 2000,
+    "sleeve_loss_bps": 2000,
+    "max_order_rupees": "15000",
+    "max_position_bps": 6000,
+    "max_group_bps": 6000,
+    "buys": { "actions": 6, "window_ms": 300000 },
+    "revisions": { "actions": 6, "window_ms": 300000 },
+    "reset_drawdown_on_open": false
+  }
+}
+```
+
+| Field | Limit / Rule |
+| --- | --- |
+| `max_quote_age_ms` | `1..=2000`; cap on mark/trailing freshness (never looser than 2 s executable limit) |
+| `daily_loss_bps` | `1..=10000`; session net loss (₹3,000 on ₹25,000 book at `1200`) before `REDUCING` latch |
+| `drawdown_bps` | `1..=10000`; marked drawdown from HWM (`2000` = ₹5,000) before `REDUCING` latch |
+| `sleeve_loss_bps` | `1..=10000`; per-sleeve session loss (`2000` = ₹2,000 cash / ₹3,000 options) before `REDUCING` latch |
+| `max_order_rupees` | `> 0`; max single-order notional (`15000` fits 1 Nifty 65-unit lot inside the ₹15,000 options sleeve) |
+| `max_position_bps` | `1..=10000`; max single-instrument exposure in bps of book equity (`6000` = ₹15,000 of ₹25,000) |
+| `max_group_bps` | `1..=10000`; max group exposure in bps of book equity |
+| `buys` | `{ actions, window_ms }`; committed buys allowed per window (`1..=86400000` ms) |
+| `revisions` | `{ actions, window_ms }`; risk-increasing exit revisions per window |
+| `trail_bps` | Optional `1..=9999`; trailing stop distance below fresh bid (`null`/omitted keeps static stops) |
+| `groups` | Optional `{ "name": ["NSE_EQ\|...", ...] }`; explicit disjoint instrument concentration groups |
+| `reset_drawdown_on_open` | Boolean (default `false`); clears a drawdown latch when a new session opens |
 
 ## Compatibility
 

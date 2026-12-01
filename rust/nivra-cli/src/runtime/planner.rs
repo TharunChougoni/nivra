@@ -150,6 +150,11 @@ pub(crate) struct PlannerConfig {
     /// The autonomous research loop. Operational: it never enters the policy bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoresearch: Option<super::autoresearch::AutoresearchSettings>,
+    /// Paper-book risk policy (daily loss, marked drawdown, sleeve loss,
+    /// per-order/position/group exposure, buy/revision rate limits, quote age
+    /// and trailing stop). Omitted leaves risk gates disabled on the book.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<nivra_core::risk::RiskPolicy>,
 }
 const DEFAULT_STRATEGY_CALL_DEADLINE_MS: u64 = 250;
 fn default_strategy_call_deadline_ms() -> u64 {
@@ -264,6 +269,7 @@ impl Default for PlannerConfig {
             strategy_review: None,
             research_env: None,
             autoresearch: None,
+            risk: None,
         }
     }
 }
@@ -417,6 +423,9 @@ impl PlannerConfig {
         c.tools.validate()?;
         c.validate_fno_lane()?;
         if let Some(policy) = &c.exit_policy {
+            policy.validate().map_err(|error| error.to_string())?;
+        }
+        if let Some(policy) = &c.risk {
             policy.validate().map_err(|error| error.to_string())?;
         }
         if let Some(research) = &c.research_tools {
@@ -701,6 +710,7 @@ pub fn entry(cmd: Command) -> ExitCode {
                             "enabled":cfg.enabled,"model_led":cfg.model_led,"discovery":cfg.discovery,
                             "agent_mode":cfg.agent.as_ref().map(|agent| agent.mode),
                             "agent_lanes":cfg.agent.as_ref().map(|agent| &agent.lanes),
+                            "risk":cfg.risk,
                             "effective_from":cfg.effective_from,"paper_only":true,"model_calls":0
                         })
                     );

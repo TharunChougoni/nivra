@@ -523,3 +523,255 @@ fn a_trailing_stop_ratchets_up_and_feeds_the_exit() {
         Some(ExitReason::Stop)
     );
 }
+
+#[test]
+fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
+    use nivra_core::execution::{Refusal, Refused};
+    use nivra_core::finance::FeeSchedule;
+    use nivra_core::market::{
+        InstrumentKind, MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract, Segment,
+    };
+    use nivra_core::sleeve::{HoldingRisk, SizingInput, SleeveConfigs, size};
+
+    let fragment: serde_json::Value =
+        serde_json::from_str(include_str!("../../../packaging/rust/risk.fragment.json")).unwrap();
+    let policy: RiskPolicy = serde_json::from_value(fragment["risk"].clone()).unwrap();
+    policy.validate().unwrap();
+    assert_eq!(policy.quote_limit_ms(), MAX_FINANCIAL_AGE_MS);
+
+    let mut wider = policy.clone();
+    wider.max_quote_age_ms = MAX_FINANCIAL_AGE_MS + 1;
+    assert_eq!(
+        wider.validate().unwrap_err().to_string(),
+        "risk_quote_limit_widened"
+    );
+
+    let example: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../packaging/rust/paper-current.example.json"
+    ))
+    .unwrap();
+    let cash_costs: FeeArithmetic = serde_json::from_value(example["paper_costs"].clone()).unwrap();
+    let fo_costs: FeeArithmetic =
+        serde_json::from_value(example["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap();
+
+    let sleeves: SleeveConfigs = serde_json::from_value(serde_json::json!({
+        "cash": {
+            "capital": "10000",
+            "risk_per_trade_bps": 50,
+            "max_position_bps": 4000,
+            "max_positions": 3,
+            "min_order_rupees": "200"
+        },
+        "options": {
+            "capital": "15000",
+            "risk_per_trade_bps": 3000,
+            "max_position_bps": 10000,
+            "max_positions": 1,
+            "min_order_rupees": "200"
+        }
+    }))
+    .unwrap();
+    sleeves.validate(a("25000")).unwrap();
+    let mut book = Portfolio::with_allocations(sleeves.allocations(AT));
+    book.costs = Some(cash_costs.clone());
+    book.fee_schedule =
+        Some(FeeSchedule::new(cash_costs.clone()).with_segment(Segment::NseFo, fo_costs.clone()));
+    book.sizing = Some(sleeves.policies());
+    book.attach_risk(policy.clone(), day("2026-11-19")).unwrap();
+    assert_eq!(book.risk_mode(), RiskMode::Active);
+
+    // Cash equity (lot size = 1): 10 shares at 250 = 2,500 fits both the 10k cash sleeve and risk caps.
+    let equity = instrument("INE002A01018");
+    let eq_intent = ExitIntent {
+        target: Some(price("270")),
+        stop: Some(price("245")),
+        time: None,
+    };
+    let eq_units = size(
+        &sleeves.policies().cash,
+        &SizingInput {
+            sleeve_equity: a("10000"),
+            sleeve_cash: a("10000"),
+            open_positions: 0,
+            opens_position: true,
+            held_value: a("0"),
+            held_risk: HoldingRisk::default(),
+            tick: price("0.05"),
+            max_price: price("251"),
+            stop: price("245"),
+            ask_units: 100,
+            lot: 1,
+            costs: &cash_costs,
+            conviction: a("1"),
+        },
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert!((1..=16).contains(&eq_units));
+    book.execute_plan(
+        AT,
+        &equity,
+        &Quote {
+            bid: price("249.95"),
+            ask: price("250"),
+            bid_units: 100,
+            deeper_bids: Vec::new(),
+            ask_units: 100,
+            source: AT,
+            receipt: AT,
+        },
+        true,
+        eq_units,
+        price("251"),
+        eq_intent,
+        "eq-1",
+    )
+    .unwrap()
+    .unwrap();
+
+    // Nifty option (lot size = 65): 1 lot at 200 = 13,000 fits the 15k options sleeve and risk caps.
+    let nifty = Instrument {
+        key: "NSE_FO|58743".into(),
+        symbol: "NIFTY 25000 CE".into(),
+        series: "OPTIDX".into(),
+        tick: price("0.05"),
+    };
+    let catalog = OptionCatalog::try_new(
+        day("2026-11-19"),
+        "NSE_INDEX|Nifty 50",
+        "NIFTY",
+        day("2026-11-26"),
+        price("25000"),
+        [OptionContract {
+            key: nifty.key.clone(),
+            symbol: nifty.symbol.clone(),
+            underlying_key: "NSE_INDEX|Nifty 50".into(),
+            underlying_symbol: "NIFTY".into(),
+            expiry: day("2026-11-26"),
+            strike: price("25000"),
+            option: InstrumentKind::Call,
+            lot_size: 65,
+            tick: price("0.05"),
+            freeze_quantity: Some(1800),
+            weekly: true,
+        }],
+    )
+    .unwrap();
+    book.options = Some(catalog.clone());
+    let opt_intent = ExitIntent {
+        target: Some(price("260")),
+        stop: Some(price("140")),
+        time: None,
+    };
+    let opt_units = size(
+        &sleeves.policies().options,
+        &SizingInput {
+            sleeve_equity: a("15000"),
+            sleeve_cash: a("15000"),
+            open_positions: 0,
+            opens_position: true,
+            held_value: a("0"),
+            held_risk: HoldingRisk::default(),
+            tick: price("0.05"),
+            max_price: price("201"),
+            stop: price("140"),
+            ask_units: 650,
+            lot: 65,
+            costs: &fo_costs,
+            conviction: a("1"),
+        },
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(opt_units, 65);
+    let opt_quote = Quote {
+        bid: price("199.95"),
+        ask: price("200"),
+        bid_units: 650,
+        deeper_bids: Vec::new(),
+        ask_units: 650,
+        source: AT + 100,
+        receipt: AT + 100,
+    };
+    // Normal 1-lot option entry (65 * 200 = 13,000) succeeds with Upstox NSE_FO costs.
+    book.execute_plan(
+        AT + 100,
+        &nifty,
+        &opt_quote,
+        true,
+        opt_units,
+        price("201"),
+        opt_intent,
+        "opt-1",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(book.risk_mode(), RiskMode::Active);
+
+    // One ordinary cash stop-out stays active, whereas losing > 20% of the 15k
+    // options sleeve (> 3,000) latches REDUCING.
+    let eq_stop_only = tape(AT + 500, &[(&equity, "245"), (&nifty, "199.95")]);
+    book.apply_at(session("2026-11-19"), AT + 500, &eq_stop_only, &[])
+        .unwrap();
+    assert_eq!(book.positions.len(), 1);
+    assert_eq!(book.risk_mode(), RiskMode::Active);
+
+    let opt_stop_exit = tape(AT + 600, &[(&nifty, "140")]);
+    book.apply_at(session("2026-11-19"), AT + 600, &opt_stop_exit, &[])
+        .unwrap();
+    assert!(book.positions.is_empty());
+    assert_eq!(book.risk_mode(), RiskMode::Reducing);
+
+    // Even if options cash has headroom above 15,000, the per-order cap refuses
+    // a 2-lot Nifty order above max_order_rupees (15,000).
+    let mut headroom = Portfolio::with_allocations(vec![
+        Allocation {
+            sleeve: Sleeve::Cash,
+            amount: a("10000"),
+            at_ms: AT,
+            reason: "initial".into(),
+        },
+        Allocation {
+            sleeve: Sleeve::Options,
+            amount: a("20000"),
+            at_ms: AT,
+            reason: "initial".into(),
+        },
+    ]);
+    headroom.costs = Some(cash_costs.clone());
+    headroom.fee_schedule =
+        Some(FeeSchedule::new(cash_costs).with_segment(Segment::NseFo, fo_costs));
+    headroom.attach_risk(policy, day("2026-11-19")).unwrap();
+    assert!(matches!(
+        headroom
+            .execute_plan(
+                AT + 100,
+                &nifty,
+                &Quote {
+                    bid: price("119.95"),
+                    ask: price("120"),
+                    bid_units: 650,
+                    deeper_bids: Vec::new(),
+                    ask_units: 650,
+                    source: AT + 100,
+                    receipt: AT + 100,
+                },
+                true,
+                130,
+                price("121"),
+                ExitIntent {
+                    target: Some(price("150")),
+                    stop: Some(price("90")),
+                    time: None,
+                },
+                "opt-oversized",
+            )
+            .unwrap(),
+        Err(Refused {
+            reason: Refusal::RiskExposure(RiskRefusal::OrderNotional),
+            ..
+        })
+    ));
+}

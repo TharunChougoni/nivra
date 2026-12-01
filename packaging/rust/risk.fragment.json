@@ -1,0 +1,20 @@
+{
+  "risk": {
+    "max_quote_age_ms": 2000,
+    "daily_loss_bps": 1200,
+    "drawdown_bps": 2000,
+    "sleeve_loss_bps": 2000,
+    "max_order_rupees": "15000",
+    "max_position_bps": 6000,
+    "max_group_bps": 6000,
+    "buys": {
+      "actions": 6,
+      "window_ms": 300000
+    },
+    "revisions": {
+      "actions": 6,
+      "window_ms": 300000
+    },
+    "reset_drawdown_on_open": false
+  }
+}
