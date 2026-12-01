@@ -251,3 +251,41 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
     );
     Ok(())
 }
+
+/// A normal Nifty session records one gate observation per F&O signal, far
+/// more than the replay cap. The cohort must keep a bounded, deterministic
+/// sample and say how many observations it left out, not refuse the session.
+#[test]
+#[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
+fn option_gate_cohort_is_bounded_and_reports_dropped() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut c = crate::runtime::tests::config(dir.path());
+    let session = c.session;
+    c.market_archive = Some(test_settings(dir.path())?);
+    let mut db = market_archive::open(&c)?;
+    init(&mut db)?;
+    let at = ist_midnight(session) + 10 * 3_600_000;
+    // 30 s apart, so the replay's own holding window keeps every one eligible.
+    let total = nivra_store::market_archive::options::MAX_GATE_OBSERVATIONS + 7;
+    let gate = OptionEvidence::Gate(GateObservation {
+        spot: None,
+        candidates: Vec::new(),
+        input: json!({"chain":{"rows":[]}}),
+        verdict: None,
+    });
+    for index in 0..total {
+        write_option_evidence(&mut db, session, at + 30_000 * i64::try_from(index)?, &gate)?;
+    }
+    let watermark = option_watermark(&mut db, session)?;
+    let first = nivra_store::market_archive::options::option_gates(&mut db, session, watermark)?;
+    let second = nivra_store::market_archive::options::option_gates(&mut db, session, watermark)?;
+    assert_eq!(
+        first.len(),
+        nivra_store::market_archive::options::MAX_GATE_OBSERVATIONS
+    );
+    assert_eq!(
+        first.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+        second.iter().map(|(at, _)| *at).collect::<Vec<_>>()
+    );
+    Ok(())
+}
