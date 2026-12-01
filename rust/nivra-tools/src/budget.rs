@@ -4,15 +4,15 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 445 is the counted total: 442 after the Stage 3 risk wiring (#67), plus
-//! three bug-first tests for close-time option settlement and a held strike
-//! that survives a spot move and a restart (#62).
+//! 454 is the counted total: 445 after option settlement (#62), plus nine for
+//! the rotation rule, the switch-waits-for-replays refusal and the strategy
+//! replay queue (#73).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 446;
+pub const LIMIT: usize = 455;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
