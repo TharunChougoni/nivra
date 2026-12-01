@@ -49,7 +49,9 @@
   fill or denominator. `coverage.rejected` counts the rows. `coverage` also
   names missing and partial days for an explicit instrument list and counts
   market-closed weekdays apart, so incomplete history is visible instead of
-  looking like a flat session (#72).
+  looking like a flat session. Quote-derived minute display bars ignore a
+  zero last-traded print too, so a zero quote cannot become a zero low or
+  close (#72).
 - A minute candle only marks its day as observed history when it printed in
   the cash session. A lone overnight print no longer hides a missing day from
   a later download (#72).
