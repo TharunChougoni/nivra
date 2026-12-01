@@ -501,27 +501,32 @@ fn replay(
             .iter()
             .filter_map(|key| fresh_quote(key).map(|quote| (key.clone(), quote.clone())))
             .collect();
-        // Held exits, exactly as the paper controller's quote commit runs them.
-        let held = portfolio.positions.clone();
-        let before = portfolio.fills.len();
-        portfolio.apply_at(day, now, &fresh, &[])?;
-        for fill in &portfolio.fills[before..] {
-            let position = &held[&fill.instrument.key];
-            let quote = &fresh[&fill.instrument.key];
-            trades.push(Trade {
-                key: fill.instrument.key.clone(),
-                exit_at_ms: now,
-                units: fill.units,
-                entry_price: position.entry,
-                exit_price: fill.price,
-                exit_reason: exit_reason(position.exit_intent.as_ref(), quote, now),
-                net_pnl: Amount::ZERO,
-            });
-        }
-        for fill in &portfolio.fills[before..] {
-            let quote = fresh.get_mut(&fill.instrument.key).expect("exit quote");
-            quote.bid_units -= fill.units;
-            depth.insert(fill.instrument.key.clone(), quote.clone());
+        // Held exits, exactly as the paper controller's quote commit runs
+        // them. Every exit sells into a fresh held quote; without one the
+        // commit only restates health and the high-water mark, which the
+        // replay never reads.
+        if !fresh.is_empty() {
+            let held = portfolio.positions.clone();
+            let before = portfolio.fills.len();
+            portfolio.apply_at(day, now, &fresh, &[])?;
+            for fill in &portfolio.fills[before..] {
+                let position = &held[&fill.instrument.key];
+                let quote = &fresh[&fill.instrument.key];
+                trades.push(Trade {
+                    key: fill.instrument.key.clone(),
+                    exit_at_ms: now,
+                    units: fill.units,
+                    entry_price: position.entry,
+                    exit_price: fill.price,
+                    exit_reason: exit_reason(position.exit_intent.as_ref(), quote, now),
+                    net_pnl: Amount::ZERO,
+                });
+            }
+            for fill in &portfolio.fills[before..] {
+                let quote = fresh.get_mut(&fill.instrument.key).expect("exit quote");
+                quote.bid_units -= fill.units;
+                depth.insert(fill.instrument.key.clone(), quote.clone());
+            }
         }
         let minute = local(now)?.hour() * 60 + local(now)?.minute();
         let in_session = (portfolio.settings.session_start_minute
