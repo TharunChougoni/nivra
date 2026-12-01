@@ -12,7 +12,8 @@ use nivra_core::{
 use nivra_store::market_archive::{
     ArchiveClient,
     options::{
-        GateCandidate, GateObservation, OptionSpot, option_gates, option_master, option_window,
+        GateCandidate, GateObservation, OptionSpot, option_gate_cohort, option_master,
+        option_window,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -50,11 +51,17 @@ pub struct Policy {
 pub struct Cohort {
     session: NaiveDate,
     observations: Vec<Opportunity>,
+    /// Eligible gate observations the cohort cap left out.
+    dropped: usize,
 }
 
 impl Cohort {
     pub fn observations(&self) -> usize {
         self.observations.len()
+    }
+
+    pub fn dropped(&self) -> usize {
+        self.dropped
     }
 }
 
@@ -66,9 +73,12 @@ struct Opportunity {
     exits: BTreeMap<String, Option<Vec<Quote>>>,
 }
 
-/// Freeze the first non-overlapping gate observations in a single IST
-/// session. The poll following the holding deadline is shared by both arms.
-/// No filter here depends on a proposed ranking or a subsequent return.
+/// Freeze a bounded, deterministic sample of non-overlapping gate observations
+/// in a single IST session. The cohort keeps one observation per holding
+/// window and then at most the archive cap, evenly spaced so the sample reaches
+/// from the first signal to the last; the count left out travels with the
+/// cohort. The poll following the holding deadline is shared by both arms. No
+/// filter here depends on a proposed ranking or a subsequent return.
 pub fn read(
     db: &mut ArchiveClient,
     session: NaiveDate,
@@ -76,15 +86,25 @@ pub fn read(
     stop: &dyn Fn() -> bool,
 ) -> Result<Cohort> {
     let mut observations = Vec::new();
-    let mut next = 0;
-    for (at, gate) in option_gates(db, session, watermark)? {
+    let cohort = option_gate_cohort(db, session, watermark, HOLD_MS + MAX_POLL_GAP_MS + 1)?;
+    let dropped = cohort.dropped;
+    // The gate already records only the near-money call and put strikes for the
+    // session's one expiry, so the cap never has to choose a contract. When no
+    // chosen observation carries a spot and a candidate, the input itself is
+    // unusable and the reason says so instead of scoring an empty tape.
+    if !cohort.observations.is_empty()
+        && !cohort
+            .observations
+            .iter()
+            .any(|(_, gate)| gate.spot.is_some() && !gate.candidates.is_empty())
+    {
+        return Err("option_cohort_input_missing".into());
+    }
+    for (at, gate) in cohort.observations {
         if stop() {
             return Err("decision_preempted".into());
         }
-        if at < next {
-            continue;
-        }
-        next = at.saturating_add(HOLD_MS + MAX_POLL_GAP_MS + 1);
+        let next = at.saturating_add(HOLD_MS + MAX_POLL_GAP_MS + 1);
         let contracts = option_master(db, session, at, watermark)?
             .into_iter()
             .flat_map(|master| master.contracts)
@@ -148,6 +168,7 @@ pub fn read(
     Ok(Cohort {
         session,
         observations,
+        dropped,
     })
 }
 
@@ -175,6 +196,8 @@ pub struct Comparison {
     pub ranking: Ranking,
     pub reason: Option<&'static str>,
     pub observations: usize,
+    /// Gate observations the cohort cap left out of both arms.
+    pub cohort_dropped: usize,
     pub starting_options_cash: Amount,
     pub proposed: Arm,
     pub frozen_gate: Arm,
@@ -455,6 +478,7 @@ pub fn compare(policy: &Policy, cohort: &Cohort, ranking: Ranking) -> Result<Com
         ranking,
         reason,
         observations: cohort.observations(),
+        cohort_dropped: cohort.dropped(),
         starting_options_cash: policy.capital,
         proposed,
         frozen_gate,

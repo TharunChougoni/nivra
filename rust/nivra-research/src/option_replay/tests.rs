@@ -76,6 +76,7 @@ fn fixture(ask: &str, age: i64, expiry: &str) -> (Policy, Cohort) {
         Cohort {
             session,
             observations: vec![opportunity],
+            dropped: 0,
         },
     )
 }

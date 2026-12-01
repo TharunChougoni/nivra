@@ -1039,44 +1039,49 @@ impl LaneService {
         } else {
             None
         };
-        let option_gate = (lane == Lane::Gate).then(|| {
-            let settings = &self.engine.settings().fo;
-            let candidates = brief
-                .fo
-                .iter()
-                .flat_map(|chain| &chain.rows)
-                .filter_map(|row| {
-                    let quote = cycle
-                        .scanner
-                        .samples
-                        .get(&row.instrument_key)?
-                        .executable
-                        .clone()?;
-                    Some(GateCandidate {
-                        instrument_key: row.instrument_key.clone(),
-                        quote,
-                        offset: row.offset,
-                        spread_ticks: row.spread_ticks,
-                        depth_lots: row.depth_lots,
-                        round_trip_cost_bps: row.round_trip_cost_bps,
-                        tradable: settings.tradable(row),
+        let option_gate = (lane == Lane::Gate)
+            .then(|| {
+                // A gate turn without a chain or a fresh spot has no input to
+                // replay. Record a refusal instead of an empty observation.
+                let chain = brief.fo.as_ref().filter(|chain| !chain.rows.is_empty())?;
+                let spot = cycle.spot.as_ref()?;
+                let settings = &self.engine.settings().fo;
+                let candidates = chain
+                    .rows
+                    .iter()
+                    .filter_map(|row| {
+                        let quote = cycle
+                            .scanner
+                            .samples
+                            .get(&row.instrument_key)?
+                            .executable
+                            .clone()?;
+                        Some(GateCandidate {
+                            instrument_key: row.instrument_key.clone(),
+                            quote,
+                            offset: row.offset,
+                            spread_ticks: row.spread_ticks,
+                            depth_lots: row.depth_lots,
+                            round_trip_cost_bps: row.round_trip_cost_bps,
+                            tradable: settings.tradable(row),
+                        })
                     })
-                })
-                .collect();
-            let fno_spent = self.fraction(Lane::Fno, spent);
-            (
-                cycle.now,
-                GateObservation {
-                    spot: cycle.spot.as_ref().map(archive_spot),
-                    candidates,
-                    input: json!({
-                        "chain":brief.fo,"triggers":triggers,"settings":settings,
-                        "fno_spent":fno_spent,"thresholds":settings.bar(fno_spent),
-                    }),
-                    verdict: None,
-                },
-            )
-        });
+                    .collect();
+                let fno_spent = self.fraction(Lane::Fno, spent);
+                Some((
+                    cycle.now,
+                    GateObservation {
+                        spot: Some(archive_spot(spot)),
+                        candidates,
+                        input: json!({
+                            "chain":brief.fo,"triggers":triggers,"settings":settings,
+                            "fno_spent":fno_spent,"thresholds":settings.bar(fno_spent),
+                        }),
+                        verdict: None,
+                    },
+                ))
+            })
+            .flatten();
         Ok(Some(Prepared {
             job: Job {
                 c: c.clone(),
@@ -1168,6 +1173,17 @@ impl LaneService {
             && let Some(writer) = cycle.option_archive
         {
             writer.offer(c.session, at_ms, OptionEvidence::Gate(observation));
+        } else if done.lane == Lane::Gate
+            && c.nifty_options.enabled
+            && let Some(writer) = cycle.option_archive
+        {
+            // No chain or no fresh spot: say so instead of archiving a gate
+            // row the replay can only treat as an empty tape.
+            writer.offer(
+                c.session,
+                cycle.now,
+                crate::runtime::market_archive::options::gap("option_gate_input_missing"),
+            );
         }
         if done.loop_report.is_some() || (done.triggers.is_empty() && done.error.is_some()) {
             // Back to back while it progresses; otherwise wait as it asked.

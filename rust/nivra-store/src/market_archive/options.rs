@@ -129,7 +129,49 @@ pub fn write_option_evidence(
     Ok(())
 }
 
+/// The most gate observations one replay cohort holds. A normal session
+/// records one gate turn per F&O signal, far more than this, so the reader
+/// keeps a deterministic sample rather than refusing the session. The bound
+/// keeps a replay's gate, contract and exit reads proportional to the cap and
+/// not to the session's signal count.
 pub const MAX_GATE_OBSERVATIONS: usize = 128;
+
+/// One bounded gate cohort: the chosen observations in time order and how many
+/// eligible observations the cap left out.
+pub struct GateCohort {
+    pub observations: Vec<(i64, GateObservation)>,
+    pub dropped: usize,
+}
+
+/// Keep one observation per holding window, then at most `cap` of those,
+/// evenly spaced from the first to the last so the sample covers the session.
+/// An input already inside the cap keeps every observation.
+fn select_cohort_times(times: &[i64], min_gap_ms: i64, cap: usize) -> (Vec<i64>, usize) {
+    let mut eligible = Vec::new();
+    let mut next = 0;
+    for at in times {
+        if *at < next {
+            continue;
+        }
+        next = at.saturating_add(min_gap_ms);
+        eligible.push(*at);
+    }
+    if eligible.len() <= cap {
+        return (eligible, 0);
+    }
+    let dropped = eligible.len() - cap;
+    if cap == 0 {
+        return (Vec::new(), eligible.len());
+    }
+    if cap == 1 {
+        return (vec![eligible[0]], dropped);
+    }
+    let last = eligible.len() - 1;
+    let kept = (0..cap)
+        .map(|index| eligible[index * last / (cap - 1)])
+        .collect();
+    (kept, dropped)
+}
 
 #[derive(Debug, Serialize)]
 pub struct OptionCoverage {
@@ -173,23 +215,48 @@ pub fn option_watermark(db: &mut Client, session: NaiveDate) -> Result<i64> {
         .get(0))
 }
 
-/// One sealed session. Never silently truncate a cohort.
-pub fn option_gates(
+/// One sealed session's gate cohort, bounded by `MAX_GATE_OBSERVATIONS`.
+/// Only the chosen bodies are read, so memory follows the cap rather than the
+/// session. The selection is pure and deterministic: a replay and its later
+/// verification choose the same observations from the same rows.
+pub fn option_gate_cohort(
     db: &mut Client,
     session: NaiveDate,
     watermark: i64,
-) -> Result<Vec<(i64, GateObservation)>> {
-    let rows = db.query(
-        "SELECT at_ms,body FROM option_evidence WHERE session=$1 AND kind='gate' AND id <= $2
-         ORDER BY at_ms LIMIT $3",
-        &[&session, &watermark, &((MAX_GATE_OBSERVATIONS + 1) as i64)],
+    min_gap_ms: i64,
+) -> Result<GateCohort> {
+    let times = db.query(
+        "SELECT at_ms FROM option_evidence WHERE session=$1 AND kind='gate' AND id <= $2
+         ORDER BY at_ms",
+        &[&session, &watermark],
     )?;
-    if rows.len() > MAX_GATE_OBSERVATIONS {
-        return Err("option_gate_cohort_too_large".into());
+    let times = times
+        .into_iter()
+        .map(|row| row.get::<_, i64>(0))
+        .collect::<Vec<_>>();
+    let (kept, dropped) = select_cohort_times(&times, min_gap_ms, MAX_GATE_OBSERVATIONS);
+    if kept.is_empty() {
+        return Ok(GateCohort {
+            observations: Vec::new(),
+            dropped,
+        });
     }
-    rows.into_iter()
-        .map(|row| Ok((row.get(0), serde_json::from_value(row.get(1))?)))
-        .collect()
+    let rows = db.query(
+        "SELECT at_ms,body FROM option_evidence
+         WHERE session=$1 AND kind='gate' AND id <= $2 AND at_ms = ANY($3)
+         ORDER BY at_ms",
+        &[&session, &watermark, &kept],
+    )?;
+    if rows.len() != kept.len() {
+        return Err("option_gate_cohort_incomplete".into());
+    }
+    Ok(GateCohort {
+        observations: rows
+            .into_iter()
+            .map(|row| Ok((row.get(0), serde_json::from_value(row.get(1))?)))
+            .collect::<Result<_>>()?,
+        dropped,
+    })
 }
 
 pub fn option_master(
@@ -230,4 +297,33 @@ pub fn option_window(
             .map(|row| Ok((row.get(0), serde_json::from_value(row.get(2))?)))
             .collect::<Result<_>>()?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_cohort_times;
+
+    /// The cohort rule a replay and its later verification share: one
+    /// observation per holding window, then an evenly spaced sample from the
+    /// first to the last, with the dropped count kept.
+    #[test]
+    fn gate_cohort_selection_is_bounded_deterministic_and_spread() {
+        let gap = 14_001;
+        let times: Vec<i64> = (0..300).map(|index| 1_000 + 30_000 * index).collect();
+        let (kept, dropped) = select_cohort_times(&times, gap, 128);
+        assert_eq!(kept.len(), 128);
+        assert_eq!(dropped, 300 - 128);
+        assert_eq!(kept[0], times[0]);
+        assert_eq!(kept[127], times[299]);
+        assert!(kept.windows(2).all(|pair| pair[1] - pair[0] >= gap));
+        assert_eq!(select_cohort_times(&times, gap, 128), (kept, dropped));
+
+        // Overlapping observations are not eligible, and a session already
+        // inside the cap keeps every eligible observation.
+        let sparse = select_cohort_times(&[1_000, 2_000, 20_000], gap, 8);
+        assert_eq!(sparse, (vec![1_000, 20_000], 0));
+        let exact = select_cohort_times(&times[..128], gap, 128);
+        assert_eq!(exact.0.len(), 128);
+        assert_eq!(exact.1, 0);
+    }
 }

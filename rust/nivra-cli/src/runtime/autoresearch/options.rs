@@ -73,6 +73,10 @@ pub(super) fn refresh(
         let policy = policy(c)?;
         let watermark = option_watermark(&mut archive, session)?;
         let cohort = replay::read(&mut archive, session, watermark, stop)?;
+        stage.body["cohort_observations"] = json!(cohort.observations());
+        stage.body["cohort_dropped"] = json!(cohort.dropped());
+        stage.body["cohort_cap"] =
+            json!(nivra_store::market_archive::options::MAX_GATE_OBSERVATIONS);
         let baseline = replay::compare(&policy, &cohort, Ranking::Gate)?;
         stage.body["observations"] = json!(baseline.observations);
         if baseline.reason.is_none() {

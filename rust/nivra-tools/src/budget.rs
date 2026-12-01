@@ -6,13 +6,14 @@
 //!
 //! 466 is the counted total: 454 after the rotation work (#73), plus twelve for
 //! protection through an archive outage, the preflight scope and the controller
-//! watchdog (#63).
+//! watchdog (#63). Two more cover the bounded option gate cohort (#81): the
+//! pure selection rule in the fast gate and its archive replay fixture.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 467;
+pub const LIMIT: usize = 468;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

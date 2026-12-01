@@ -197,10 +197,12 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
     write_option_evidence(&mut db, session, at, &gate)?;
     write_option_evidence(&mut db, session, at, &gate)?;
     let watermark = option_watermark(&mut db, session)?;
-    let (gate_at, gate) =
-        nivra_store::market_archive::options::option_gates(&mut db, session, watermark)?
-            .pop()
-            .unwrap();
+    let (gate_at, gate) = nivra_store::market_archive::options::option_gate_cohort(
+        &mut db, session, watermark, 14_001,
+    )?
+    .observations
+    .pop()
+    .unwrap();
     assert_eq!(gate_at, at);
     assert_eq!(
         gate.verdict.unwrap()["dropped"][0]["reason"],
@@ -208,6 +210,8 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
     );
     refresh(&c, &store, session, at + 600_000, &|| false)?;
     assert_eq!(status(&c, &store)?["status"], "ready");
+    assert_eq!(status(&c, &store)?["cohort_dropped"], 0);
+    assert_eq!(status(&c, &store)?["cohort_cap"], 128);
     // An observation that arrived after sealing cannot change which tape either arm sees.
     write_option_evidence(
         &mut db,
@@ -227,6 +231,7 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
     assert_eq!(result["proposed"]["trades"], 1);
     assert_eq!(result["proposed"]["equity_sleeve_cash"], "0");
     assert_eq!(result["execution_authorized"], false);
+    assert_eq!(result["cohort_dropped"], 0);
     assert_eq!(compare(&c, &store, &args, at + 600_020, &|| false)?, result);
     let alternative = CompareArgs {
         ranking: Ranking::TightestSpread,
@@ -253,8 +258,9 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
 }
 
 /// A normal Nifty session records one gate observation per F&O signal, far
-/// more than the replay cap. The cohort must keep a bounded, deterministic
-/// sample and say how many observations it left out, not refuse the session.
+/// more than the replay cap. The cohort keeps a bounded, deterministic sample,
+/// reports what it left out, stays small with a full shortlist, and refuses
+/// only input that carries no spot or chain.
 #[test]
 #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
 fn option_gate_cohort_is_bounded_and_reports_dropped() -> Result<()> {
@@ -265,27 +271,136 @@ fn option_gate_cohort_is_bounded_and_reports_dropped() -> Result<()> {
     let mut db = market_archive::open(&c)?;
     init(&mut db)?;
     let at = ist_midnight(session) + 10 * 3_600_000;
-    // 30 s apart, so the replay's own holding window keeps every one eligible.
-    let total = nivra_store::market_archive::options::MAX_GATE_OBSERVATIONS + 7;
+    let spot = OptionSpot {
+        key: "NSE_INDEX|Nifty 50".into(),
+        price: Price::parse("26000")?,
+        source_ms: at - 10,
+        receipt_ms: at,
+    };
+    // The same 80 CE/PE rows the live shortlist can hold.
+    let catalog = catalog("26000");
+    let contracts = (0..8)
+        .flat_map(|index| {
+            catalog
+                .contracts
+                .values()
+                .cloned()
+                .map(move |mut contract| {
+                    contract.key.push_str(&format!("-{index}"));
+                    contract.strike = Price::try_from(
+                        contract
+                            .strike
+                            .amount()
+                            .checked_add(Amount::from_integer(index * 1_000))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    contract
+                })
+        })
+        .collect::<Vec<_>>();
+    write_option_evidence(
+        &mut db,
+        session,
+        at - 10_000,
+        &OptionEvidence::Master(ContractMaster {
+            contracts: contracts.clone(),
+            spot: spot.clone(),
+            contract_sha256: "a".repeat(64),
+            bod_sha256: "b".repeat(64),
+        }),
+    )?;
+    let quote = Quote {
+        bid: Price::parse("50")?,
+        ask: Price::parse("50.05")?,
+        bid_units: 65,
+        deeper_bids: Vec::new(),
+        ask_units: 65,
+        source: at - 5,
+        receipt: at,
+    };
     let gate = OptionEvidence::Gate(GateObservation {
-        spot: None,
-        candidates: Vec::new(),
+        spot: Some(spot),
+        candidates: contracts
+            .iter()
+            .map(|contract| GateCandidate {
+                instrument_key: contract.key.clone(),
+                quote: quote.clone(),
+                offset: 0,
+                spread_ticks: 1,
+                depth_lots: 1,
+                round_trip_cost_bps: 100.0,
+                tradable: true,
+            })
+            .collect(),
         input: json!({"chain":{"rows":[]}}),
         verdict: None,
     });
+    // 30 s apart, so the replay's own holding window keeps every one eligible.
+    let total = nivra_store::market_archive::options::MAX_GATE_OBSERVATIONS + 7;
     for index in 0..total {
         write_option_evidence(&mut db, session, at + 30_000 * i64::try_from(index)?, &gate)?;
     }
     let watermark = option_watermark(&mut db, session)?;
-    let first = nivra_store::market_archive::options::option_gates(&mut db, session, watermark)?;
-    let second = nivra_store::market_archive::options::option_gates(&mut db, session, watermark)?;
+    // 14_001 ms is the replay's own holding window: 10 s hold plus one 4 s gap.
+    let first = nivra_store::market_archive::options::option_gate_cohort(
+        &mut db, session, watermark, 14_001,
+    )?;
+    let second = nivra_store::market_archive::options::option_gate_cohort(
+        &mut db, session, watermark, 14_001,
+    )?;
     assert_eq!(
-        first.len(),
+        first.observations.len(),
         nivra_store::market_archive::options::MAX_GATE_OBSERVATIONS
     );
     assert_eq!(
-        first.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
-        second.iter().map(|(at, _)| *at).collect::<Vec<_>>()
+        first.dropped,
+        total - nivra_store::market_archive::options::MAX_GATE_OBSERVATIONS
+    );
+    assert_eq!(
+        first
+            .observations
+            .iter()
+            .map(|(at, _)| *at)
+            .collect::<Vec<_>>(),
+        second
+            .observations
+            .iter()
+            .map(|(at, _)| *at)
+            .collect::<Vec<_>>()
+    );
+    let cohort = replay::read(&mut db, session, watermark, &|| false)?;
+    assert_eq!(cohort.observations(), first.observations.len());
+    assert_eq!(cohort.dropped(), first.dropped);
+    let bytes = serde_json::to_vec(&cohort)?.len();
+    println!(
+        "bounded option cohort: {} observations x {} candidates x {} contracts, {bytes} bytes",
+        cohort.observations(),
+        contracts.len(),
+        contracts.len()
+    );
+    assert!(bytes < 32 * 1024 * 1024, "cohort {bytes} bytes");
+
+    // A gate turn with no chain and no spot is unusable input, not a large
+    // cohort. The replay refuses with one code instead of scoring an empty tape.
+    let empty = session.succ_opt().unwrap();
+    write_option_evidence(
+        &mut db,
+        empty,
+        at,
+        &OptionEvidence::Gate(GateObservation {
+            spot: None,
+            candidates: Vec::new(),
+            input: json!({"chain":null}),
+            verdict: None,
+        }),
+    )?;
+    let watermark = option_watermark(&mut db, empty)?;
+    assert_eq!(
+        replay::read(&mut db, empty, watermark, &|| false)
+            .unwrap_err()
+            .to_string(),
+        "option_cohort_input_missing"
     );
     Ok(())
 }
