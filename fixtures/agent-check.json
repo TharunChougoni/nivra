@@ -175,9 +175,48 @@
       "closed": false
     },
     "decision_history": {
-      "luna": null,
-      "grok": [],
-      "advisory_memory": null
+      "session": "2026-10-16",
+      "session_open_ms": 1792122300000,
+      "now_ms": 1792123000000,
+      "accounting": "net P&L after fees and slippage, marked for open lots, FIFO attributed to the decision that opened each entry since this session opened",
+      "unavailable_reason": null,
+      "decisions": [
+        {
+          "kind": "strategy_select",
+          "at_ms": 1792122500000,
+          "decision_id": "fallback:momentum",
+          "basis": "fallback",
+          "reason": "The accepted version stopped filling after the open",
+          "fills": 1,
+          "net_pnl_after_costs": "12.50"
+        },
+        {
+          "kind": "plan",
+          "at_ms": 1792122600000,
+          "decision_id": "owner-decision-fixture",
+          "basis": "planned",
+          "reason": "filled",
+          "fills": 1,
+          "net_pnl_after_costs": "0.00"
+        }
+      ],
+      "strategies": [
+        {
+          "strategy_id": "fallback:momentum",
+          "selected_at_ms": 1792122500000,
+          "selected_reason": "The accepted version stopped filling after the open",
+          "outcomes": {
+            "filled": 1
+          },
+          "evaluations": 1,
+          "applied_actions": 1,
+          "refused_actions": 0,
+          "fills": 1,
+          "net_pnl_after_costs": "12.50",
+          "ran": true,
+          "lost_this_session": false
+        }
+      ]
     },
     "trigger": {
       "kind": "schedule",

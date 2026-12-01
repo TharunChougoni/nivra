@@ -38,12 +38,18 @@
   warning when the research loop waits across two eligible nights. The outbox
   deduplicates by incident. Pending notices survive research recovery, and the
   timer retries due messages when the controller is down (#79).
+- The `decisions` tool reads the session's recorded strategy choices and plan
+  attempts. Equity briefs include each strategy's after-cost session result
+  across strategy switches and controller restarts (#82).
 
 ### Changed
 
 - The archive database configuration raises `max_connections` to 16. The
   operations guide covers boot checks, webhook tests, and separate resource
   limits for heavy jobs (#80).
+- Read recorded entry decisions in `decisions`. It replaces the empty
+  `entry_rationale`, `entry_thesis`, and `last_review` fields in `get_portfolio`
+  (#82).
 - The release manifest (`release.json`) now binds the paths and SHA-256 hashes
   of both `nivra` and `nivra-analysis` assets (`assets`), and `nivra update`
   requires a valid `SSHSIG` detached signature (`release.json.sig`, namespace

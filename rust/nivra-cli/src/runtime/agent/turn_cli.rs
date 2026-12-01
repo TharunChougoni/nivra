@@ -133,7 +133,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
     };
     let mut brief = Brief::build(&facts, budget, task, &triggers)?;
     if lane == Lane::Equity {
-        brief.strategies = brief::strategy_facts(&db, &c, &cfg);
+        brief.strategies = brief::strategy_facts(&db, &c, &cfg, &portfolio, now)?;
         brief.execution_refusals = wide::recent_refusals(&db, brief::MAX_REFUSALS)?;
     }
     if args.dry {
@@ -171,7 +171,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
     {
         return Err("agent_review_requires_sealed_report".into());
     }
-    let (bundle, _) = planner::call_time_input(&c, &cfg, &portfolio, &instruments, &|| now)?;
+    let (bundle, _) = planner::call_time_input(&c, &cfg, &portfolio, &instruments, &db, &|| now)?;
     let mut context = TurnContext {
         bundle,
         backend: Box::new(LaneBackend(None)),

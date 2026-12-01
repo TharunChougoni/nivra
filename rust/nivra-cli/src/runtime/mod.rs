@@ -7,6 +7,7 @@ mod controller_events;
 mod data;
 mod decision;
 mod decision_evidence;
+mod decision_journal;
 mod diagnostics;
 mod discovery;
 pub mod exit_backtest;

@@ -7,7 +7,7 @@ Goal: keep the right cash strategy running. The trigger reason says when:
 - `strategy_search_done`: research finished a strategy search. Check `strategies.eligible` for new accepted versions.
 
 Check:
-- `strategies`: `active_strategy_id`, `active_basis`, `eligible`, `active_live_outcomes` and `fallback`.
+- `strategies`: `active_strategy_id`, `active_basis`, `eligible`, `active_live_outcomes`, `fallback` and `session_results`, what each strategy that ran today did after costs.
 - `regime` and `strategy_health`: fills, net result, idle time, failures.
 - `execution_refusals` for actions the gate refused.
 

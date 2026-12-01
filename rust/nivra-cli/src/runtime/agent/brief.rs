@@ -72,6 +72,10 @@ pub(crate) struct StrategyLibraryFacts {
     pub active_live_outcomes: BTreeMap<String, u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forward_shadow: Option<Value>,
+    /// What each strategy that ran this session did, after costs, and which
+    /// already lost. Read from the book, so switching strategy, disabling a
+    /// library entry or restarting does not reset it mid-session.
+    pub session_results: Vec<crate::runtime::decision_journal::StrategySessionResult>,
     pub eligible: Vec<EligibleStrategyFacts>,
 }
 
@@ -375,16 +379,19 @@ impl Brief {
     }
 }
 
-/// Factual library summary and today's live outcome counts for equity turns.
+/// Factual library summary, today's live outcome counts and per-strategy
+/// session results for equity turns.
 pub(crate) fn strategy_facts(
     db: &crate::runtime::Connection,
     c: &crate::runtime::Config,
     cfg: &crate::runtime::planner::PlannerConfig,
-) -> Option<StrategyLibraryFacts> {
+    p: &Portfolio,
+    now: i64,
+) -> Result<Option<StrategyLibraryFacts>> {
     if !cfg.runs_strategies() {
-        return None;
+        return Ok(None);
     }
-    let root = crate::runtime::strategy_library::root(c).ok()?;
+    let root = crate::runtime::strategy_library::root(c)?;
     let library = crate::runtime::strategy_library::Library::at(root);
     let fallback = cfg.strategy_fallback().to_vec();
     let choice = match cfg
@@ -393,7 +400,7 @@ pub(crate) fn strategy_facts(
     {
         Ok(choice) => choice,
         Err(_) => {
-            return Some(StrategyLibraryFacts {
+            return Ok(Some(StrategyLibraryFacts {
                 execution_enabled: true,
                 active_strategy_id: None,
                 active_basis: None,
@@ -403,8 +410,11 @@ pub(crate) fn strategy_facts(
                 lane_selection: None,
                 active_live_outcomes: BTreeMap::new(),
                 forward_shadow: None,
+                session_results: crate::runtime::decision_journal::strategy_results(
+                    db, c, p, None, now,
+                )?,
                 eligible: Vec::new(),
-            });
+            }));
         }
     };
     let resolved = &choice.resolved;
@@ -434,7 +444,14 @@ pub(crate) fn strategy_facts(
         .as_deref()
         .map(|id| crate::runtime::wide::strategy_run::outcome_counts(db, id))
         .unwrap_or_default();
-    Some(StrategyLibraryFacts {
+    let session_results = crate::runtime::decision_journal::strategy_results(
+        db,
+        c,
+        p,
+        active_strategy_id.as_deref(),
+        now,
+    )?;
+    Ok(Some(StrategyLibraryFacts {
         execution_enabled: true,
         active_basis: running.map(|r| match r {
             crate::runtime::strategy_library::choice::Running::Accepted { .. } => "accepted",
@@ -450,8 +467,9 @@ pub(crate) fn strategy_facts(
             crate::runtime::wide::strategy_run::shadow::status(c, None)
                 .unwrap_or_else(|_| serde_json::json!({"state":"unavailable","reason":"strategy_shadow_status_unavailable"}))
         }),
+        session_results,
         eligible,
-    })
+    }))
 }
 
 pub(crate) fn budget(lane: Lane, spent: &Usage, calls: u64, cost_usd: f64) -> BudgetFacts {

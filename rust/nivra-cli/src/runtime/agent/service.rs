@@ -599,15 +599,20 @@ impl LaneService {
             && self.settings.lanes.contains_key(&Lane::Research)
             && crate::runtime::autoresearch::enabled(cycle.cfg).is_some()
         {
-            self.dispatch_loop(cycle, phase)?;
+            self.dispatch_loop(cycle, db, phase)?;
         }
         Ok(())
     }
 
     /// Hand the worker one research-loop step.
-    fn dispatch_loop(&mut self, cycle: &Cycle<'_>, phase: Phase) -> Result<()> {
+    fn dispatch_loop(
+        &mut self,
+        cycle: &Cycle<'_>,
+        db: &mut Connection,
+        phase: Phase,
+    ) -> Result<()> {
         let c = cycle.c;
-        let context = match self.context(cycle) {
+        let context = match self.context(cycle, db) {
             Ok(context) => context,
             Err(_) => {
                 self.loop_next_ms = cycle.now.saturating_add(CONTEXT_RETRY_MS);
@@ -831,7 +836,7 @@ impl LaneService {
                 .skip(c, lane, &triggers, "agent_worker_unavailable")
                 .map(|()| None);
         }
-        let context = match self.context(cycle) {
+        let context = match self.context(cycle, db) {
             Ok(context) => context,
             Err(error) => {
                 self.hold_until_ms = cycle.now.saturating_add(CONTEXT_RETRY_MS);
@@ -918,7 +923,8 @@ impl LaneService {
         }
         match lane {
             Lane::Equity => {
-                brief.strategies = brief::strategy_facts(db, c, cycle.cfg);
+                brief.strategies =
+                    brief::strategy_facts(db, c, cycle.cfg, cycle.portfolio, cycle.now)?;
                 brief.strategy_health = cycle.strategy_health.cloned();
                 brief.execution_refusals =
                     crate::runtime::wide::recent_refusals(db, brief::MAX_REFUSALS)?;
@@ -1032,12 +1038,13 @@ impl LaneService {
         Ok(Lane::Gate)
     }
 
-    fn context(&self, cycle: &Cycle<'_>) -> Result<TurnContext> {
+    fn context(&self, cycle: &Cycle<'_>, db: &Connection) -> Result<TurnContext> {
         let (bundle, _) = planner::call_time_input(
             cycle.c,
             cycle.cfg,
             cycle.portfolio,
             cycle.instruments,
+            db,
             &|| cycle.now,
         )?;
         let snapshot = cycle

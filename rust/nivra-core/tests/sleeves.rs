@@ -228,3 +228,113 @@ fn a_stale_mark_in_its_sleeve_blocks_an_entry_with_that_instrument_in_the_facts(
     assert_eq!(refused.facts.sleeve.as_deref(), Some("cash"));
     assert!(!p.positions.contains_key(&i.key));
 }
+
+#[test]
+fn session_decision_pnl_attributes_an_option_decision_across_its_own_lots() {
+    use nivra_core::sleeve::session_decision_pnl;
+
+    let mut p = book();
+    p.costs = Some(
+        serde_json::from_value::<FeeArithmetic>(serde_json::json!({
+            "per_order": "1", "buy_bps": "0", "sell_bps": "0",
+            "slippage_bps": "0", "rounding_increment": null
+        }))
+        .unwrap(),
+    );
+    let price = Price::parse("100").unwrap();
+    let contract = Instrument {
+        key: "NSE_FO|26000CE".into(),
+        symbol: "NIFTY 26000 CE".into(),
+        series: "FO".into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    let quote = |at, price: Price| Quote {
+        bid: price,
+        ask: price,
+        bid_units: 1000,
+        deeper_bids: Vec::new(),
+        ask_units: 1000,
+        source: at,
+        receipt: at,
+    };
+    // Option execution needs the bounded catalog contract it trades.
+    use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract};
+    use nivra_core::time::ExchangeDate;
+    let expiry = ExchangeDate::parse("2026-11-26").unwrap();
+    p.options = Some(
+        OptionCatalog::try_new(
+            ExchangeDate::parse("2026-11-19").unwrap(),
+            "NSE_INDEX|Nifty 50",
+            "NIFTY",
+            expiry,
+            Price::parse("26000").unwrap(),
+            [OptionContract {
+                key: contract.key.clone(),
+                symbol: "NIFTY 26000 CE".into(),
+                underlying_key: "NSE_INDEX|Nifty 50".into(),
+                underlying_symbol: "NIFTY".into(),
+                expiry,
+                strike: Price::parse("26000").unwrap(),
+                option: InstrumentKind::Call,
+                lot_size: 2,
+                tick: Price::parse("0.05").unwrap(),
+                freeze_quantity: None,
+                weekly: false,
+            }],
+        )
+        .unwrap(),
+    );
+    // An option decision spends the options sleeve, not the cash sleeve.
+    p.execute_plan(
+        AT,
+        &contract,
+        &quote(AT, price),
+        true,
+        4,
+        price,
+        ExitIntent::default(),
+        "owner-decision-option",
+    )
+    .unwrap()
+    .unwrap();
+    let higher = Price::parse("110").unwrap();
+    p.execute_plan(
+        AT + 1,
+        &contract,
+        &quote(AT + 1, higher),
+        false,
+        2,
+        higher,
+        ExitIntent::default(),
+        "expiry",
+    )
+    .unwrap()
+    .unwrap();
+    p.protect(
+        AT + 1,
+        &std::collections::BTreeMap::from([(contract.key.clone(), quote(AT + 1, higher))]),
+    )
+    .unwrap();
+
+    // One fee per fill: two exit units at 110 net of their own entry cost and
+    // fee, plus two units still marked at 110.
+    assert_eq!(
+        session_decision_pnl(&p, AT, "owner-decision-option").unwrap(),
+        Some(a("38.00000000"))
+    );
+    assert_eq!(
+        session_decision_pnl(&p, AT, "expiry").unwrap(),
+        None,
+        "the exit's own decision opened no lot"
+    );
+    assert_eq!(
+        session_decision_pnl(&p, AT + 1, "owner-decision-option").unwrap(),
+        None,
+        "entries before the window are outside the session result"
+    );
+    // The cash-only helper never reports an options result.
+    assert_eq!(
+        nivra_core::sleeve::session_strategy_pnl(&p, AT, "owner-decision-option").unwrap(),
+        None
+    );
+}

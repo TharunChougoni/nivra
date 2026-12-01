@@ -6,7 +6,7 @@ Check:
 - `strategy_health`: whether prospects are fresh, whether the strategy produced actions and whether the gate refused them.
 - `execution_refusals` for the reasons in plain words.
 - `regime`: a flat or narrow session can be a correct reason to stay idle.
-- `strategies.eligible` and `strategies.fallback` for a version that suits this session.
+- `strategies.eligible`, `strategies.fallback` and `strategies.session_results` for a version that suits this session and for what one that already ran did after costs.
 
 Tools: `prospects`, `decisions`, `session`.
 

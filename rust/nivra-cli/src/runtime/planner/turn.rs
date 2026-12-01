@@ -4,13 +4,15 @@ use super::*;
 /// Feature rows ranked into the brief before tools answer the rest.
 const SHORTLIST_N: usize = 200;
 /// The evidence every decision tool reads: features, discovery, mandate,
-/// book state, recent fills and session performance. Shared by the harness
-/// and the pi lanes so both serve the same facts.
+/// book state, recent fills, session performance and the book's own decision
+/// journal. Shared by the harness and the pi lanes so both serve the same
+/// facts.
 pub(in crate::runtime) fn call_time_input(
     c: &Config,
     cfg: &PlannerConfig,
     p: &Portfolio,
     instruments: &[Instrument],
+    db: &Connection,
     clock: &dyn Fn() -> i64,
 ) -> Result<(Value, Value)> {
     let (mut input, references) = bundle_with_references(c, p, instruments, SHORTLIST_N)?;
@@ -51,5 +53,8 @@ pub(in crate::runtime) fn call_time_input(
         "session_realized_pnl_net":session_realized.map(|value| value.to_string()),
         "fees_paid_session":session_fees.to_string(),
     });
+    // The choices the book recorded this session and what each one did after
+    // costs. One read for every lane's `decisions` tool.
+    input["decision_history"] = crate::runtime::decision_journal::history(db, c, p, clock())?;
     Ok((input, references))
 }

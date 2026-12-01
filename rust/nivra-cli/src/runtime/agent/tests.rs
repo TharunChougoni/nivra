@@ -247,7 +247,13 @@ pub(crate) fn context(cash: &str) -> TurnContext {
         "historical_features":[{"instrument":instrument("NSE_EQ|A"),"history_as_of":"2026-10-15","history_current":true,"return_20d":0.1,"liquidity":"100000"}],
         "cash":cash,"positions":{},
         "book_state":{"halted":false,"stopped":false,"closed":false},
-        "decision_history":{"luna":null,"grok":[],"advisory_memory":null},
+        "decision_history":{"session":"2026-10-16","session_open_ms":0,"now_ms":123,
+            "accounting":"fixture","unavailable_reason":null,"decisions":[
+                {"kind":"strategy_select","at_ms":100,"decision_id":"fallback:momentum","basis":"fallback",
+                 "reason":"fixture choice","fills":0}],
+            "strategies":[{"strategy_id":"fallback:momentum","outcomes":{"filled":1},
+                "evaluations":1,"applied_actions":1,"refused_actions":0,"fills":0,
+                "ran":true,"lost_this_session":false}]},
         "trigger":{"kind":"schedule","reason":"test","observed_ms":123}
     });
     let mut portfolio = crate::runtime::tests::test_portfolio();
@@ -1380,7 +1386,8 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
     });
 
     let mut brief = fixture_brief(&context, 1_760_600_000_000);
-    brief.strategies = brief::strategy_facts(&db, &c, &cfg);
+    brief.strategies =
+        brief::strategy_facts(&db, &c, &cfg, &context.portfolio, 1_760_600_000_000).unwrap();
     let facts = brief.strategies.as_ref().unwrap();
     assert_eq!(facts.active_strategy_id.as_deref(), Some(s2.as_str()));
     assert_eq!(facts.eligible.len(), 2);

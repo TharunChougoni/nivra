@@ -211,4 +211,6 @@ impl AgentSettings {
 }
 
 #[cfg(test)]
+mod decision_journal_tests;
+#[cfg(test)]
 pub(crate) mod tests;

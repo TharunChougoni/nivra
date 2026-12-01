@@ -353,54 +353,6 @@ fn open_lots(bundle: &Value, key: &str) -> std::result::Result<Vec<Value>, ()> {
         })
         .collect())
 }
-fn plan_action(bundle: &Value, key: &str, decision_id: Option<&str>) -> Option<Value> {
-    let mut plans = Vec::new();
-    if let Some(rows) = bundle["decision_history"]["grok"].as_array() {
-        plans.extend(rows.iter());
-    }
-    if bundle["previous_grok_decision"].is_object() {
-        plans.push(&bundle["previous_grok_decision"]);
-    }
-    for plan in plans {
-        if decision_id.is_some_and(|id| plan["decision_id"] != id) {
-            continue;
-        }
-        let parsed = plan
-            .get("parsed_plan")
-            .or_else(|| plan.get("plan"))
-            .unwrap_or(plan);
-        if let Some(action) = parsed["actions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|action| action["instrument_key"] == key && action["side"] == "buy")
-        {
-            return Some(action.clone());
-        }
-    }
-    None
-}
-fn prior_thesis(bundle: &Value) -> Value {
-    let luna = &bundle["previous_luna"];
-    luna["digest"]["handoff"]["thesis"]
-        .as_object()
-        .map(|_| luna["digest"]["handoff"]["thesis"].clone())
-        .or_else(|| {
-            luna["digest"]["thesis"]
-                .as_object()
-                .map(|_| luna["digest"]["thesis"].clone())
-        })
-        .unwrap_or(Value::Null)
-}
-fn last_review(bundle: &Value, key: &str) -> Value {
-    bundle["previous_luna"]["digest"]["positions_review"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|review| review["instrument_key"] == key)
-        .cloned()
-        .unwrap_or(Value::Null)
-}
 pub(super) fn portfolio_view(bundle: &Value, now: i64, fill_limit: usize) -> Value {
     let positions = bundle["positions"]
         .as_object()
@@ -491,7 +443,6 @@ pub(super) fn portfolio_view(bundle: &Value, now: i64, fill_limit: usize) -> Val
                                 Value::Null,
                             )
                         };
-                    let action = plan_action(bundle, key, position["decision_id"].as_str());
                     json!({
                         "instrument_key":key,
                         "instrument":position["instrument"],
@@ -513,9 +464,6 @@ pub(super) fn portfolio_view(bundle: &Value, now: i64, fill_limit: usize) -> Val
                         }),
                         "high_bid_since_entry":Value::Null,
                         "low_bid_since_entry":Value::Null,
-                        "entry_rationale":action.as_ref().and_then(|a| a["rationale"].as_str()),
-                        "entry_thesis":prior_thesis(bundle),
-                        "last_review":last_review(bundle, key),
                     })
                 })
                 .collect::<Vec<_>>()
@@ -560,31 +508,36 @@ pub(super) fn portfolio_view(bundle: &Value, now: i64, fill_limit: usize) -> Val
 }
 pub(super) fn recent_decisions(bundle: &Value, limit: usize) -> Value {
     let history = &bundle["decision_history"];
-    let luna = if history["luna"].is_null() {
-        bundle["previous_luna"].clone()
-    } else {
-        history["luna"].clone()
+    let rows = |key: &str| -> Vec<Value> {
+        history[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(limit)
+            .cloned()
+            .collect()
     };
-    let mut grok = if let Some(rows) = history["grok"].as_array() {
-        rows.clone()
-    } else if bundle["previous_grok_decision"].is_null() {
-        Vec::new()
-    } else {
-        vec![bundle["previous_grok_decision"].clone()]
-    };
-    grok.truncate(limit);
-    let advisory = if history["advisory_memory"].is_null() {
-        bundle["advisory_memory"].clone()
-    } else {
-        history["advisory_memory"].clone()
-    };
-    let available = !luna.is_null() || !grok.is_empty() || !advisory.is_null();
+    let decisions = rows("decisions");
+    // `limit` bounds the decisions; the strategy results are already bounded
+    // and every one is rotation evidence.
+    let strategies: Vec<Value> = history["strategies"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let available = !decisions.is_empty() || !strategies.is_empty();
     json!({
-        "status":if available {"available_untrusted_prior_observations"} else {"no_prior_decisions"},
-        "reason":if available {Value::Null} else {json!("no_prior_decision_history")},
-        "luna":luna,
-        "grok":grok,
-        "advisory_memory":advisory,
+        "status":if available {"available"} else {"no_prior_decisions"},
+        "reason":if available {Value::Null} else if history["unavailable_reason"].is_null() {
+            json!("no_recorded_decisions")
+        } else {
+            history["unavailable_reason"].clone()
+        },
+        "session":history["session"],
+        "session_open_ms":history["session_open_ms"],
+        "decisions":decisions,
+        "strategies":strategies,
+        "accounting":history["accounting"],
+        "limit":limit,
         "execution_authorized":false
     })
 }

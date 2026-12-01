@@ -520,6 +520,38 @@ impl Library {
         Ok(log.controls)
     }
 
+    /// Every lane choice recorded at or after `since_ms`, oldest first, keeping
+    /// the newest `limit`. The fold above keeps only the effective one; the
+    /// lanes' rotation evidence needs the session's whole sequence.
+    pub(crate) fn lane_selections_since(
+        &self,
+        since_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<LaneSelection>> {
+        let mut selections: Vec<LaneSelection> = self
+            .controls()?
+            .into_iter()
+            .filter(|record| record.at_ms >= since_ms)
+            .filter_map(|record| match record.control {
+                Control::LaneSelect {
+                    strategy_id,
+                    reason,
+                    turn_id,
+                    policy_sha256,
+                } => Some(LaneSelection {
+                    strategy_id,
+                    reason,
+                    at_ms: record.at_ms,
+                    turn_id,
+                    policy_sha256,
+                }),
+                _ => None,
+            })
+            .collect();
+        let skip = selections.len().saturating_sub(limit);
+        Ok(selections.split_off(skip))
+    }
+
     pub(crate) fn choice_revision(&self) -> Result<ChoiceRevision> {
         let identity = |name| match fs::metadata(self.root.join(name)) {
             Ok(metadata) => Ok(Some(PublishedFile {

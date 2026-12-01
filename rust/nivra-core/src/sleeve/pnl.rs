@@ -11,11 +11,33 @@ pub fn session_strategy_pnl(
     session_open_ms: i64,
     strategy_id: &str,
 ) -> Result<Option<Amount>> {
+    attributed_pnl(book, session_open_ms, strategy_id, Some(Sleeve::Cash))
+}
+
+/// Net marked P&L of every entry one decision opened since `since_ms`, after
+/// fees and slippage, across every sleeve that decision bought. FIFO
+/// attributes each exit to its own entry, so a protective, manual or expiry
+/// exit counts against the decision that opened the lot. A decision that
+/// opened nothing has no result yet.
+pub fn session_decision_pnl(
+    book: &Portfolio,
+    since_ms: i64,
+    decision_id: &str,
+) -> Result<Option<Amount>> {
+    attributed_pnl(book, since_ms, decision_id, None)
+}
+
+fn attributed_pnl(
+    book: &Portfolio,
+    since_ms: i64,
+    decision_id: &str,
+    sleeve: Option<Sleeve>,
+) -> Result<Option<Amount>> {
     let owned_entry = |fill: &crate::execution::Fill| {
         fill.buy
-            && fill.at >= session_open_ms
-            && fill.decision_id.as_deref() == Some(strategy_id)
-            && Sleeve::of_key(&fill.instrument.key) == Sleeve::Cash
+            && fill.at >= since_ms
+            && fill.decision_id.as_deref() == Some(decision_id)
+            && sleeve.is_none_or(|sleeve| Sleeve::of_key(&fill.instrument.key) == sleeve)
     };
     let mut lots: BTreeMap<&str, VecDeque<(u64, bool)>> = book
         .fills

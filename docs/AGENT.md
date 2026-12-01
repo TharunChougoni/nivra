@@ -38,6 +38,11 @@ the near-the-money option chain, and fno briefs the gate's
 `gate_prospects` and undelivered `research_updates`. Research briefs carry
 `research`, the research loop's state and budget.
 
+The `decisions` tool reads the book's own decision journal for the session:
+the strategy choices the equity lane recorded, the fno lane's plan attempts,
+and each record's fills and net result after fees. Equity briefs carry the
+same per-strategy results as `strategies.session_results`.
+
 ## Configure the lanes
 
 The lanes live in the planner's `agent` block. The paper controller needs
@@ -128,6 +133,16 @@ strategy opened today. Sell proceeds follow the opening lot, including when
 protection sells the position. P&L and replay comparison are unavailable
 until the strategy opens a lot. The call and idle windows reset on switch or
 restart. Tune thresholds in the [planner configuration](../packaging/rust/CONFIGURATION.md#strategy-execution-settings).
+
+`strategies.session_results` lists every strategy that ran this session, with
+the evaluations and action outcomes the executor journaled, its fills, its
+`net_pnl_after_costs` and whether it `lost_this_session`. Net P&L is marked
+after fees and slippage and FIFO attributed to the decision that opened each
+entry, so a protection or manual exit counts against the strategy that
+entered. The list is built from the book's `strategy_actions` journal, the
+library's `controls.json` choices and the book's fills, so a switch of
+strategy, a disabled library entry or a restart does not erase the day's
+rotation evidence. The call and idle windows above still reset on switch.
 
 ### F&O triggers
 
@@ -225,7 +240,7 @@ config enables. A call to a tool outside the lane fails with
 | --- | --- | --- |
 | `evidence`, `snapshot`, `prospects`, `rank`, `features`, `portfolio`, `session` | All | Frozen evidence, fresh quotes, scanner rows, ranking, features, cash and holdings, clock and trigger |
 | `intraday` | All | Minute bars from the scanner store; only with `planner.decision_evidence` |
-| `decisions` | Fno, equity, research, review | Recent decisions |
+| `decisions` | Fno, equity, research, review | This session's recorded decisions: strategy choices, plan attempts, each one's fills and net result after costs, and what each strategy that ran did |
 | `analysis`, `research_status`, `research_result` | Fno, equity, research, review | Queue and read registered analysis tasks and research answers |
 | `list`, `read` | Fno, equity, research, review | Read the workspace. Equity reads the research workspace (strategy documents, references and notes) |
 | `plan` | Fno | Submit the paper plan (cash buys refused with `agent_fno_options_only`) |
