@@ -337,7 +337,8 @@ export function orderTracks(
 
 // ---------------------------------------------------------- lane stats
 export const LANE_ORDER = ["equity", "fno", "gate", "review", "research"];
-/** Lanes the Model lanes page shows; research has its own page. */
+/** Lanes the Model lanes page always shows, even before they run. Research
+ * joins them once it has a turn; it also has its own page for the loop. */
 export const MODEL_LANES = ["equity", "fno", "gate", "review"];
 export interface LaneStats {
   lane: string;

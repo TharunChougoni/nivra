@@ -13,11 +13,9 @@ import { LaneCard, LiveNow, TurnRow } from "./parts";
 export function LanesPage() {
   const [state] = useWorkspace();
   const agent = state.agent;
-  // Research has its own page; this one shows the trading and review lanes.
-  const turns = useMemo(
-    () => (agent?.turns ?? []).filter((t) => t.lane !== "research"),
-    [agent],
-  );
+  // Every lane that ran is model activity the owner should see; research keeps
+  // its own page for the loop, budget and record.
+  const turns = useMemo(() => agent?.turns ?? [], [agent]);
   const stats = useMemo(
     () =>
       laneStats(turns, agent?.usage).filter(

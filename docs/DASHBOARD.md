@@ -73,7 +73,7 @@ A missing or contradictory report shows **Mode unknown**.
 | Trade | Overview | `#/overview` | Equity, day P&L net of fees, fees, cash, exposure, drawdown, fills and model spend. Equity chart, lane activity, positions and alerts. |
 | Trade | Portfolio & fills | `#/portfolio` | Positions, order lifecycle, fills and plans with their validation verdicts. |
 | Trade | Instruments & F&O | `#/instruments` | The verified cash catalog, captured instrument metadata and option chains. |
-| Agents | Model lanes | `#/lanes` | Cards for the equity, fno, gate and review lanes, a timeline of turns, why lanes woke up and recent turns. Choosing a lane or turn opens `#/lanes/<lane>`: a full-height reader of that lane's conversation (the brief as labelled rows when it is JSON, with the raw JSON one toggle away; reasoning; grouped tool calls; the answer as formatted text; and turn details). Close, Escape or Back return to the overview. |
+| Agents | Model lanes | `#/lanes` | Cards for every lane that ran (equity, fno, gate, review and research, with the trading and review lanes always shown), a timeline of turns, why lanes woke up and recent turns. Choosing a lane or turn opens `#/lanes/<lane>`: a full-height reader of that lane's conversation (the brief as labelled rows when it is JSON, with the raw JSON one toggle away; reasoning; grouped tool calls; the answer as formatted text; and turn details). Close, Escape or Back return to the overview. |
 | Agents | Research | `#/research` | The research loop with its step, today's budget, campaign and latest experiment; research turns, each opening the research conversation; ideas with their experiments and findings from the research record; a read-only browser over the research workspace that lists folders and renders Markdown files (strategy documents, notes, journals); and the trigger journal, newest first. |
 | Market | Scanner | `#/scanner` | The current prospects, missing or stale instruments and screen totals for NSE cash equities. |
 | Research | Strategies | `#/strategies` | The strategy run on each scan: its author, accepted result, recent actions, gate refusals and fills. A forward test beside it, with coverage, skipped scans and the two books' outcomes side by side. Also strategy references from the scanner and the registered research library. The research loop moved to `#/research`. |
@@ -82,7 +82,9 @@ A missing or contradictory report shows **Mode unknown**.
 | System | Health | `#/health` | Feed (both sockets: the price stream and the depth stream with its fresh quotes), history, controller, research, calendar and alert status. |
 
 The old routes `#/models` and `#/runs/*` open `#/lanes`. The pi lanes are
-equity, fno, gate, research and review; research has its own page. See [agent lanes](AGENT.md) and
+equity, fno, gate, research and review. Model lanes lists every turn the journal
+holds, research included; `#/research` holds that lane's loop, budget and
+record. See [agent lanes](AGENT.md) and
 [direction](DIRECTION.md).
 
 The Research loop and record mark failed, invalid, and abandoned experiments

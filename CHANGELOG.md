@@ -53,6 +53,9 @@
 
 ### Changed
 
+- The Model lanes page lists every lane that ran, including research, so a
+  session where only research worked no longer looks empty. Research keeps its
+  own page for the loop, budget and record.
 - The archive database configuration raises `max_connections` to 16. The
   operations guide covers boot checks, webhook tests, and separate resource
   limits for heavy jobs (#80).

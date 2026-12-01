@@ -56,10 +56,10 @@ test("every route shows its recorded data from the fixture day", async () => {
   assert.ok(
     screen.getByRole("link", { name: "Read the conversation: Equity" }),
   );
-  // Research has its own page, not a card among the model lanes.
-  assert.equal(
-    screen.queryByRole("link", { name: "Read the conversation: Research" }),
-    null,
+  // A session where only the research lane ran still shows model activity
+  // here, beside the research page that holds the loop and its record.
+  assert.ok(
+    screen.getByRole("link", { name: "Read the conversation: Research" }),
   );
 });
 
