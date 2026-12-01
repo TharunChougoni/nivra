@@ -78,7 +78,12 @@ fn is_executable(name: &std::ffi::OsStr) -> bool {
     name == "nivra" || name == ANALYSIS_NAME
 }
 const ANALYSIS_NAME: &str = "nivra-analysis";
-pub(crate) fn release_metadata(dir: &Path, m: &Manifest) -> Result<()> {
+pub(crate) fn release_metadata(
+    dir: &Path,
+    tag: &str,
+    source_commit: &str,
+    sha256: &str,
+) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let owner = fs::metadata("/proc/self")
         .map_err(|_| "update_owner_unavailable")?
@@ -90,9 +95,9 @@ pub(crate) fn release_metadata(dir: &Path, m: &Manifest) -> Result<()> {
         return Err("release_directory_owner_mismatch");
     }
     for (name, bytes) in [
-        ("VERSION", m.tag.as_bytes().to_vec()),
-        ("SOURCE_COMMIT", m.source_commit.as_bytes().to_vec()),
-        ("SHA256SUMS", format!("{}  nivra\n", m.sha256).into_bytes()),
+        ("VERSION", tag.as_bytes().to_vec()),
+        ("SOURCE_COMMIT", source_commit.as_bytes().to_vec()),
+        ("SHA256SUMS", format!("{sha256}  nivra\n").into_bytes()),
     ] {
         let path = dir.join(name);
         if exists(&path) {
@@ -101,8 +106,7 @@ pub(crate) fn release_metadata(dir: &Path, m: &Manifest) -> Result<()> {
             // Bootstrap bundles retain newline-terminated identities and a
             // checksum list covering additional files. Preserve those bytes.
             let matches = if name == "SHA256SUMS" {
-                text.lines()
-                    .any(|line| line == format!("{}  nivra", m.sha256))
+                text.lines().any(|line| line == format!("{sha256}  nivra"))
             } else {
                 text.trim().as_bytes() == bytes
             };
@@ -136,15 +140,18 @@ pub(crate) fn release_metadata(dir: &Path, m: &Manifest) -> Result<()> {
         .map_err(|_| "update_permissions_failed")?;
     sync(dir)
 }
+struct VerifiedRelease<'a> {
+    manifest: &'a Manifest,
+    manifest_bytes: &'a [u8],
+    signature_bytes: &'a [u8],
+    binary: &'a [u8],
+    analysis: Option<&'a [u8]>,
+}
 /// `analysis` is the verified worker a new release must hold. `None` accepts a
 /// legacy directory staged before the updater installed the worker.
-fn release_complete(
-    dir: &Path,
-    m: &Manifest,
-    manifest_bytes: &[u8],
-    analysis: Option<&[u8]>,
-) -> Result<()> {
+fn release_complete(dir: &Path, release: &VerifiedRelease<'_>) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
+    let m = release.manifest;
     let owner = fs::metadata("/proc/self")
         .map_err(|_| "update_owner_unavailable")?
         .uid();
@@ -168,12 +175,13 @@ fn release_complete(
             return Err("release_regular_owned_files_required");
         }
     }
-    if read(&dir.join("release.json"), 16384)? != manifest_bytes
+    if read(&dir.join("release.json"), 16384)? != release.manifest_bytes
+        || read(&dir.join(SIGNATURE_ASSET), 16384)? != release.signature_bytes
         || digest(&read(&dir.join("nivra"), 64 * 1024 * 1024)?) != m.sha256
     {
         return Err("installed_artifact_mismatch");
     }
-    if let Some(expected) = analysis
+    if let Some(expected) = release.analysis
         && read(&dir.join(ANALYSIS_NAME), 64 * 1024 * 1024)? != expected
     {
         return Err("installed_artifact_mismatch");
@@ -196,7 +204,7 @@ fn release_complete(
     {
         return Err("installed_metadata_mismatch");
     }
-    if let Some(analysis) = analysis
+    if let Some(analysis) = release.analysis
         && !checksums_list(
             &checksums,
             &format!("{}  {ANALYSIS_NAME}", digest(analysis)),
@@ -211,16 +219,11 @@ fn checksums_list(checksums: &[u8], line: &str) -> bool {
 }
 /// Write a verified release into its immutable `RELEASES/<tag>-<commit>`
 /// directory, or prove an existing one holds exactly these bytes.
-pub(crate) fn stage_release(
-    releases: &Path,
-    m: &Manifest,
-    manifest_bytes: &[u8],
-    binary: &[u8],
-    analysis: Option<&[u8]>,
-) -> Result<PathBuf> {
+fn stage_release(releases: &Path, release: &VerifiedRelease<'_>) -> Result<PathBuf> {
+    let m = release.manifest;
     let stage = releases.join(format!("{}-{}", m.tag, m.source_commit));
     if exists(&stage) {
-        release_complete(&stage, m, manifest_bytes, analysis)?;
+        release_complete(&stage, release)?;
         sync(releases)?;
         return Ok(stage);
     }
@@ -249,36 +252,37 @@ pub(crate) fn stage_release(
     }
     let pending = pending.ok_or("update_stage_failed")?;
     for (name, data, exec) in [
-        ("nivra", binary, true),
-        ("release.json", manifest_bytes, false),
+        ("nivra", release.binary, true),
+        ("release.json", release.manifest_bytes, false),
+        (SIGNATURE_ASSET, release.signature_bytes, false),
         ("SOURCE_COMMIT", m.source_commit.as_bytes(), false),
         ("VERSION", m.tag.as_bytes(), false),
     ] {
         write_new(&pending.join(name), data, exec)?;
     }
     let mut sums = format!("{}  nivra\n", m.sha256);
-    if let Some(analysis) = analysis {
+    if let Some(analysis) = release.analysis {
         write_new(&pending.join(ANALYSIS_NAME), analysis, true)?;
         sums.push_str(&format!("{}  {ANALYSIS_NAME}\n", digest(analysis)));
     }
     write_new(&pending.join("SHA256SUMS"), sums.as_bytes(), false)?;
-    release_complete(&pending, m, manifest_bytes, analysis)?;
+    release_complete(&pending, release)?;
     sync(&pending)?;
     sync(releases)?;
     if let Err(error) = publish_noreplace(&pending, &stage) {
         if !exists(&pending) || !exists(&stage) {
             return Err(error);
         }
-        release_complete(&stage, m, manifest_bytes, analysis)?;
+        release_complete(&stage, release)?;
         sync(releases)?;
     }
     Ok(stage)
 }
-pub(crate) fn installed_manifest(dir: &Path) -> Result<Option<Manifest>> {
+pub(crate) fn installed_manifest(dir: &Path) -> Result<Option<InstalledManifest>> {
     if !exists(&dir.join("release.json")) {
         return Ok(None);
     }
-    let m: Manifest = serde_json::from_slice(&read(&dir.join("release.json"), 16384)?)
+    let m: InstalledManifest = serde_json::from_slice(&read(&dir.join("release.json"), 16384)?)
         .map_err(|_| "invalid_installed_manifest")?;
     Version::parse(&m.tag)?;
     if !hash(&m.source_commit, 40)
@@ -752,7 +756,7 @@ pub(crate) fn apply_selected(
             return Err("installed_release_identity_mismatch");
         }
         if !check && !dry {
-            release_metadata(&old, m)?;
+            release_metadata(&old, &m.tag, &m.source_commit, &m.sha256)?;
         }
     }
     let Some((tag, commit)) = select_target(catalog, &running, target)? else {
@@ -760,7 +764,7 @@ pub(crate) fn apply_selected(
             && !dry
             && let Some(m) = &installed
         {
-            release_metadata(&old, m)?;
+            release_metadata(&old, &m.tag, &m.source_commit, &m.sha256)?;
         }
         return Ok("already_current");
     };
@@ -778,19 +782,27 @@ pub(crate) fn apply_selected(
         }
         other => other?,
     };
+    let signature_bytes = host.fetch(&format!("{tag}/{SIGNATURE_ASSET}"), 16384)?;
+    verify_manifest_signature(host.trusted_signers(), &manifest_bytes, &signature_bytes)?;
     let m: Manifest =
         serde_json::from_slice(&manifest_bytes).map_err(|_| "invalid_release_manifest")?;
-    if m.tag != tag || m.source_commit != commit || m.target != TARGET || !hash(&m.sha256, 64) {
+    if let Some(fetched_commit) = host.fetched_tag_commit(&tag)?
+        && fetched_commit != m.source_commit
+    {
         return Err("release_identity_mismatch");
     }
-    let checksum = host.fetch(&format!("{tag}/{ASSET}.sha256"), 256)?;
+    validate_release_manifest(&m, &tag, &commit)?;
+    let checksum = host.fetch(&format!("{tag}/{BINARY_SHA256_ASSET}"), 256)?;
     let binary = host.fetch(&format!("{tag}/{ASSET}"), 64 * 1024 * 1024)?;
-    if checksum != format!("{}  {ASSET}\n", m.sha256).as_bytes() || digest(&binary) != m.sha256 {
+    if Some(&digest(&checksum)) != m.assets.get(BINARY_SHA256_ASSET)
+        || checksum != format!("{}  {ASSET}\n", m.sha256).as_bytes()
+        || digest(&binary) != m.sha256
+    {
         return Err("release_checksum_mismatch");
     }
     if running == m.tag && digest(&read(&old.join("nivra"), 64 * 1024 * 1024)?) == m.sha256 {
         if !check && !dry {
-            release_metadata(&old, &m)?;
+            release_metadata(&old, &m.tag, &m.source_commit, &m.sha256)?;
         }
         return Ok("already_current");
     }
@@ -800,9 +812,13 @@ pub(crate) fn apply_selected(
     let analysis = if exists(&staged) && !exists(&staged.join(ANALYSIS_NAME)) {
         None
     } else {
-        let checksum = host.fetch(&format!("{tag}/{ANALYSIS_ASSET}.sha256"), 256)?;
+        let checksum = host.fetch(&format!("{tag}/{ANALYSIS_SHA256_ASSET}"), 256)?;
         let worker = host.fetch(&format!("{tag}/{ANALYSIS_ASSET}"), 64 * 1024 * 1024)?;
-        if checksum != format!("{}  {ANALYSIS_ASSET}\n", digest(&worker)).as_bytes() {
+        let worker_digest = digest(&worker);
+        if Some(&digest(&checksum)) != m.assets.get(ANALYSIS_SHA256_ASSET)
+            || Some(&worker_digest) != m.assets.get(ANALYSIS_ASSET)
+            || checksum != format!("{worker_digest}  {ANALYSIS_ASSET}\n").as_bytes()
+        {
             return Err("release_checksum_mismatch");
         }
         Some(worker)
@@ -814,8 +830,15 @@ pub(crate) fn apply_selected(
             Admission::Deferred(reason) => reason,
         });
     }
-    let stage = stage_release(&releases, &m, &manifest_bytes, &binary, analysis.as_deref())?;
-    release_metadata(&stage, &m)?;
+    let verified = VerifiedRelease {
+        manifest: &m,
+        manifest_bytes: &manifest_bytes,
+        signature_bytes: &signature_bytes,
+        binary: &binary,
+        analysis: analysis.as_deref(),
+    };
+    let stage = stage_release(&releases, &verified)?;
+    release_metadata(&stage, &m.tag, &m.source_commit, &m.sha256)?;
     if exists(&stage.join("failed-update.json")) {
         return Err("failed_release_requires_review");
     }

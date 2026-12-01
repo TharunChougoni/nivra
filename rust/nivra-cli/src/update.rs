@@ -2,13 +2,17 @@
 use chrono::{Datelike, Timelike, Utc};
 use fs2::FileExt;
 use nivra_cli::lock::AdvisoryLock;
+use nivra_cli::release_signature::{read_trusted_signers, verify_manifest_signature};
 use nivra_core::release::{
-    MUSL_ANALYSIS_ASSET as ANALYSIS_ASSET, MUSL_BINARY_ASSET as ASSET, MUSL_TARGET as TARGET,
-    ReleaseManifest as Manifest,
+    InstalledReleaseManifest as InstalledManifest, MUSL_ANALYSIS_ASSET as ANALYSIS_ASSET,
+    MUSL_ANALYSIS_SHA256_ASSET as ANALYSIS_SHA256_ASSET, MUSL_BINARY_ASSET as ASSET,
+    MUSL_BINARY_SHA256_ASSET as BINARY_SHA256_ASSET, MUSL_TARGET as TARGET,
+    RELEASE_SIGNATURE_ASSET as SIGNATURE_ASSET, ReleaseManifest as Manifest, is_hex_hash as hash,
+    sha256_hex as digest, validate_release_manifest,
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{Read, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -27,6 +31,8 @@ struct Config {
     alert_webhook_file: Option<PathBuf>,
     remote: String,
     paper_config: PathBuf,
+    #[serde(default)]
+    trusted_signers_file: Option<PathBuf>,
 }
 fn valid_remote(remote: &str) -> bool {
     remote.starts_with(REMOTE_ALIAS) && !remote.contains(char::is_whitespace)
@@ -141,6 +147,12 @@ pub(crate) enum HealthCheck {
     RollbackAfterHalt,
 }
 pub(crate) trait Host {
+    fn trusted_signers(&self) -> Option<&Path> {
+        None
+    }
+    fn fetched_tag_commit(&mut self, _tag: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
     fn fetch(&mut self, name: &str, limit: usize) -> Result<Vec<u8>>;
     fn version(&mut self, binary: &Path) -> Result<String>;
     fn stop(&mut self) -> Result<()>;
@@ -168,11 +180,6 @@ pub(crate) trait Host {
 fn now_utc() -> chrono::DateTime<Utc> {
     chrono::DateTime::from_timestamp_millis(crate::runtime::millis()).expect("system clock range")
 }
-fn hash(s: &str, n: usize) -> bool {
-    s.len() == n
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
 /// Weekday 09:00–15:45:59 IST activation blackout.
 pub(crate) fn market_open(now: chrono::DateTime<chrono::FixedOffset>) -> bool {
     now.weekday().number_from_monday() <= 5
@@ -181,12 +188,6 @@ pub(crate) fn market_open(now: chrono::DateTime<chrono::FixedOffset>) -> bool {
 #[cfg(test)]
 fn window(now: chrono::DateTime<chrono::FixedOffset>, session_safe: bool) -> bool {
     session_safe && !market_open(now)
-}
-fn digest(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 mod apply;
@@ -308,6 +309,11 @@ pub fn entry(args: Args) -> ExitCode {
         if !valid_remote(&config.remote) {
             return Err("update_ssh_alias_required");
         }
+        let trusted_signers = config
+            .trusted_signers_file
+            .as_deref()
+            .ok_or("release_trust_missing")?;
+        read_trusted_signers(trusted_signers)?;
         let home = PathBuf::from(std::env::var("HOME").map_err(|_| "home_unavailable")?);
         if !home.is_absolute() {
             return Err("update_absolute_home_required");
@@ -346,6 +352,8 @@ pub fn entry(args: Args) -> ExitCode {
                 remote: config.remote,
                 cache: state.join("assets.git"),
                 paper: config.paper_config,
+                trusted_signers: Some(trusted_signers.to_path_buf()),
+                verified_tag_commits: BTreeMap::new(),
                 now,
                 operator_stopped,
                 halted_before: false,

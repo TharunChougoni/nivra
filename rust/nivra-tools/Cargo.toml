@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+nivra-cli = { path = "../nivra-cli" }
 nivra-core = { path = "../nivra-core" }
 nivra-research = { path = "../nivra-research" }
 nivra-sandbox = { path = "../nivra-sandbox" }
@@ -16,9 +17,9 @@ sha2.workspace = true
 clap.workspace = true
 chrono.workspace = true
 libc.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

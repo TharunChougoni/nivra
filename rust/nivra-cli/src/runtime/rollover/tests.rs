@@ -688,6 +688,8 @@ fn updater_adopts_closed_carried_book_only_outside_market_hours() {
         remote: String::new(),
         cache: PathBuf::new(),
         paper: path.clone(),
+        trusted_signers: None,
+        verified_tag_commits: std::collections::BTreeMap::new(),
         now: Some(DateTime::parse_from_rfc3339("2026-10-19T09:05:00+05:30").unwrap()),
         operator_stopped: false,
         halted_before: false,

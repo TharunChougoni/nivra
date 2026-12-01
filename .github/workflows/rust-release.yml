@@ -8,6 +8,10 @@ on:
         description: Annotated version tag on the commit tested by the calling CI run
         required: true
         type: string
+    secrets:
+      RELEASE_ALLOWED_SIGNERS:
+        description: Owner-provisioned OpenSSH allowed_signers content if stored as a repository secret
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -130,7 +134,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
-      - name: Build musl binaries and assemble immutable assets
+      - name: Build musl binaries and assemble unsigned staging assets
         if: steps.publication.outputs.resume_assets != 'true'
         shell: bash
         run: |
@@ -138,45 +142,53 @@ jobs:
           cargo build --release --locked --target x86_64-unknown-linux-musl -p nivra-cli --bin nivra --bin nivra-analysis
           target/x86_64-unknown-linux-musl/release/nivra self-check --expected-version "$RELEASE_TAG"
           chmod +x "$RUNNER_TEMP/release-tools/nivra-tools"
-          "$RUNNER_TEMP/release-tools/nivra-tools" release-artifact --tag "$RELEASE_TAG" --binary target/x86_64-unknown-linux-musl/release/nivra --output "$RUNNER_TEMP/release-dist"
-          install -m755 target/x86_64-unknown-linux-musl/release/nivra-analysis "$RUNNER_TEMP/release-dist/nivra-analysis-x86_64-unknown-linux-musl"
-          (cd "$RUNNER_TEMP/release-dist" && sha256sum nivra-analysis-x86_64-unknown-linux-musl > nivra-analysis-x86_64-unknown-linux-musl.sha256)
-      - name: Publish deploy-key-readable immutable asset ref
+          "$RUNNER_TEMP/release-tools/nivra-tools" release-artifact \
+            --tag "$RELEASE_TAG" \
+            --binary target/x86_64-unknown-linux-musl/release/nivra \
+            --analysis target/x86_64-unknown-linux-musl/release/nivra-analysis \
+            --output "$RUNNER_TEMP/release-dist"
+      - name: Upload unsigned staging bundle for offline signing
         if: steps.publication.outputs.resume_assets != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          remote_tag=$(git ls-remote origin "refs/tags/$RELEASE_TAG")
-          test "${remote_tag%%$'\t'*}" = "$(git rev-parse "refs/tags/$RELEASE_TAG")"
-          asset_ref="refs/release-assets/$RELEASE_TAG"
-          test -z "$(git ls-remote origin "$asset_ref")"
-          index="$RUNNER_TEMP/release-assets.index"
-          test ! -e "$index"
-          export GIT_INDEX_FILE="$index"
-          git read-tree --empty
-          for file in nivra-x86_64-unknown-linux-musl nivra-x86_64-unknown-linux-musl.sha256 release.json nivra-analysis-x86_64-unknown-linux-musl nivra-analysis-x86_64-unknown-linux-musl.sha256; do
-            blob=$(git hash-object -w "$RUNNER_TEMP/release-dist/$file")
-            git update-index --add --cacheinfo "100644,$blob,$file"
-          done
-          tree=$(git write-tree)
-          export GIT_AUTHOR_NAME=nivra-release GIT_COMMITTER_NAME=nivra-release
-          export GIT_AUTHOR_EMAIL=release@users.noreply.github.com GIT_COMMITTER_EMAIL=release@users.noreply.github.com
-          commit=$(git commit-tree "$tree" -m "Assets for $RELEASE_TAG")
-          git push --force-with-lease="$asset_ref:" origin "$commit:$asset_ref"
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist-${{ inputs.tag || github.ref_name }}
+          path: ${{ runner.temp }}/release-dist
+          if-no-files-found: error
+          retention-days: 30
+      - name: Instruct offline signing before publication
+        if: steps.publication.outputs.resume_assets != 'true'
+        uses: actions/github-script@v8
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        with:
+          script: |
+            const tag = process.env.RELEASE_TAG;
+            core.notice(`Unsigned staging bundle uploaded as release-dist-${tag}. Download it on the offline signing host, verify release.json, sign with nivra-tools release-sign (or ssh-keygen -Y sign -n nivra-release), push refs/release-assets/${tag}, then rerun rust-release.yml for tag ${tag}.`);
 
-      - name: Fetch and verify immutable release assets
+      - name: Fetch and verify immutable signed release assets
+        if: steps.publication.outputs.resume_assets == 'true'
         id: verified-assets
         shell: bash
+        env:
+          RELEASE_ALLOWED_SIGNERS: ${{ vars.RELEASE_ALLOWED_SIGNERS || secrets.RELEASE_ALLOWED_SIGNERS }}
         run: |
           set -euo pipefail
+          trust_dir="$RUNNER_TEMP/release-trust"
+          test ! -e "$trust_dir"
+          mkdir -m 700 "$trust_dir"
+          trust_file="$trust_dir/allowed_signers"
+          if test -z "${RELEASE_ALLOWED_SIGNERS:-}"; then
+            echo "release_trust_missing" >&2
+            exit 1
+          fi
+          (umask 077 && printf '%s\n' "$RELEASE_ALLOWED_SIGNERS" > "$trust_file")
+
           asset_ref="refs/release-assets/$RELEASE_TAG"
           remote_asset=$(git ls-remote origin "$asset_ref")
           test -n "$remote_asset"
           test "$(wc -l <<< "$remote_asset")" -eq 1
           asset_ref_oid=${remote_asset%%$'\t'*}
-          if test "${{ steps.publication.outputs.resume_assets }}" = true; then
-            test "$asset_ref_oid" = "${{ steps.publication.outputs.asset_ref_oid }}"
-          fi
+          test "$asset_ref_oid" = "${{ steps.publication.outputs.asset_ref_oid }}"
           git fetch --atomic --no-tags --no-auto-maintenance origin \
             "$asset_ref:refs/assets/$RELEASE_TAG"
           test "$(git rev-parse "refs/assets/$RELEASE_TAG")" = "$asset_ref_oid"
@@ -187,7 +199,9 @@ jobs:
             expected=$(printf '%s\n' \
               nivra-x86_64-unknown-linux-musl \
               nivra-x86_64-unknown-linux-musl.sha256 \
-              release.json default-prompts.json default-prompts.sha256 \
+              release.json \
+              release.json.sig \
+              default-prompts.json default-prompts.sha256 \
               nivra-analysis-x86_64-unknown-linux-musl \
               nivra-analysis-x86_64-unknown-linux-musl.sha256 | sort)
           else
@@ -195,6 +209,7 @@ jobs:
               nivra-x86_64-unknown-linux-musl \
               nivra-x86_64-unknown-linux-musl.sha256 \
               release.json \
+              release.json.sig \
               nivra-analysis-x86_64-unknown-linux-musl \
               nivra-analysis-x86_64-unknown-linux-musl.sha256 | sort)
           fi
@@ -206,11 +221,11 @@ jobs:
           node "$RUNNER_TEMP/release-tooling/release-recovery.mjs" verify \
             --tag "$RELEASE_TAG" \
             --source-commit "$(git rev-parse HEAD)" \
-            --directory "$out"
-          chmod 755 "$out/nivra-x86_64-unknown-linux-musl"
-          "$out/nivra-x86_64-unknown-linux-musl" self-check --expected-version "$RELEASE_TAG"
+            --directory "$out" \
+            --allowed-signers "$trust_file"
 
       - name: Create release or append only verified missing attachments
+        if: steps.publication.outputs.resume_assets == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -220,6 +235,7 @@ jobs:
             nivra-x86_64-unknown-linux-musl
             nivra-x86_64-unknown-linux-musl.sha256
             release.json
+            release.json.sig
             default-prompts.json
             default-prompts.sha256
             nivra-analysis-x86_64-unknown-linux-musl
@@ -231,6 +247,7 @@ jobs:
               nivra-x86_64-unknown-linux-musl
               nivra-x86_64-unknown-linux-musl.sha256
               release.json
+              release.json.sig
               nivra-analysis-x86_64-unknown-linux-musl
               nivra-analysis-x86_64-unknown-linux-musl.sha256
             )
@@ -259,6 +276,7 @@ jobs:
             --tag "$RELEASE_TAG" \
             --source-commit "$(git rev-parse HEAD)" \
             --directory "$assets_dir" \
+            --allowed-signers "$RUNNER_TEMP/release-trust/allowed_signers" \
             --release-json "$release_json" \
             --existing-directory "$existing_dir" > "$missing_file"
           mapfile -t missing < "$missing_file"

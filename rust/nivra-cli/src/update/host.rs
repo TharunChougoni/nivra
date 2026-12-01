@@ -276,6 +276,8 @@ pub(crate) struct RealHost {
     pub(crate) remote: String,
     pub(crate) cache: PathBuf,
     pub(crate) paper: PathBuf,
+    pub(crate) trusted_signers: Option<PathBuf>,
+    pub(crate) verified_tag_commits: BTreeMap<String, String>,
     pub(crate) now: Option<chrono::DateTime<chrono::FixedOffset>>,
     pub(crate) operator_stopped: bool,
     /// The book's halt state as the guard read it, before the release stopped
@@ -297,6 +299,14 @@ impl RealHost {
 }
 
 impl Host for RealHost {
+    fn trusted_signers(&self) -> Option<&Path> {
+        self.trusted_signers.as_deref()
+    }
+
+    fn fetched_tag_commit(&mut self, tag: &str) -> Result<Option<String>> {
+        Ok(self.verified_tag_commits.get(tag).cloned())
+    }
+
     fn keep_stopped(&self) -> bool {
         self.operator_stopped
     }
@@ -359,20 +369,31 @@ impl Host for RealHost {
                 {
                     return Err("annotated_tag_required");
                 }
-                let m = git(
-                    &self.cache,
-                    &["show", &format!("refs/assets/{tag}:release.json")],
-                )?;
-                let manifest: Manifest =
-                    serde_json::from_slice(&m).map_err(|_| "invalid_release_manifest")?;
                 let commit = git(
                     &self.cache,
                     &["rev-parse", &format!("refs/tags/{tag}^{{commit}}")],
                 )?;
-                if String::from_utf8_lossy(&commit).trim() != manifest.source_commit {
-                    return Err("release_identity_mismatch");
+                self.verified_tag_commits.insert(
+                    tag.to_owned(),
+                    String::from_utf8_lossy(&commit).trim().to_owned(),
+                );
+                // Return raw bytes; signature verification runs before JSON parsing.
+                git(
+                    &self.cache,
+                    &["show", &format!("refs/assets/{tag}:release.json")],
+                )?
+            } else if file == SIGNATURE_ASSET {
+                let directory = self.cache.parent().ok_or("invalid_cache_path")?;
+                let cache_str = self.cache.to_str().ok_or("invalid_cache_path")?;
+                let spec = format!("refs/assets/{tag}:{file}");
+                let (code, _, _) = capture(&mut git_command(
+                    &["--git-dir", cache_str, "cat-file", "-e", &spec],
+                    directory,
+                ))?;
+                if code != 0 {
+                    return Err("release_signature_missing");
                 }
-                m
+                git(&self.cache, &["show", &spec])?
             } else {
                 git(&self.cache, &["show", &format!("refs/assets/{tag}:{file}")])?
             }

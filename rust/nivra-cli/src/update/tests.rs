@@ -1,4 +1,101 @@
 use super::*;
+use nivra_cli::release_signature::sign_manifest_file;
+use std::sync::OnceLock;
+
+struct TestReleaseKeys {
+    _dir: tempfile::TempDir,
+    key_path: PathBuf,
+    allowed_signers_bytes: Vec<u8>,
+    wrong_allowed_signers_bytes: Vec<u8>,
+    default_manifest_bytes: Vec<u8>,
+    default_signature_bytes: Vec<u8>,
+}
+
+fn default_manifest_json(tag: &str, sha: &str, binary: &[u8], analysis: &[u8]) -> Vec<u8> {
+    let bin_sum = digest(binary);
+    let bin_sha_file = format!("{bin_sum}  {ASSET}\n");
+    let ana_sum = digest(analysis);
+    let ana_sha_file = format!("{ana_sum}  {ANALYSIS_ASSET}\n");
+    let mut assets = BTreeMap::new();
+    assets.insert(ASSET.to_owned(), bin_sum.clone());
+    assets.insert(
+        BINARY_SHA256_ASSET.to_owned(),
+        digest(bin_sha_file.as_bytes()),
+    );
+    assets.insert(ANALYSIS_ASSET.to_owned(), ana_sum);
+    assets.insert(
+        ANALYSIS_SHA256_ASSET.to_owned(),
+        digest(ana_sha_file.as_bytes()),
+    );
+    serde_json::to_vec(&Manifest {
+        sha256: bin_sum,
+        source_commit: sha.to_owned(),
+        tag: tag.to_owned(),
+        target: TARGET.to_owned(),
+        assets,
+    })
+    .unwrap()
+}
+
+fn test_keys() -> &'static TestReleaseKeys {
+    static KEYS: OnceLock<TestReleaseKeys> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("release_signing_key");
+        let wrong_key = dir.path().join("wrong_signing_key");
+        for (path, comment) in [(&key_path, "test-signer"), (&wrong_key, "wrong-signer")] {
+            let status = Command::new("ssh-keygen")
+                .args([
+                    "-q",
+                    "-t",
+                    "ed25519",
+                    "-N",
+                    "",
+                    "-C",
+                    comment,
+                    "-f",
+                    path.to_str().unwrap(),
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let pub_key = fs::read_to_string(dir.path().join("release_signing_key.pub")).unwrap();
+        let wrong_pub = fs::read_to_string(dir.path().join("wrong_signing_key.pub")).unwrap();
+        let allowed_signers_bytes = format!(
+            "nivra-release namespaces=\"nivra-release\" {}",
+            pub_key.trim()
+        )
+        .into_bytes();
+        let wrong_allowed_signers_bytes = format!(
+            "nivra-release namespaces=\"nivra-release\" {}",
+            wrong_pub.trim()
+        )
+        .into_bytes();
+        let default_manifest_bytes =
+            default_manifest_json("v0.6.0", &"a".repeat(40), b"candidate", b"analysis");
+        let manifest_path = dir.path().join("release.json");
+        fs::write(&manifest_path, &default_manifest_bytes).unwrap();
+        sign_manifest_file(&key_path, &manifest_path, false).unwrap();
+        let default_signature_bytes = fs::read(dir.path().join("release.json.sig")).unwrap();
+        TestReleaseKeys {
+            _dir: dir,
+            key_path,
+            allowed_signers_bytes,
+            wrong_allowed_signers_bytes,
+            default_manifest_bytes,
+            default_signature_bytes,
+        }
+    })
+}
+
+fn sign_bytes(key_path: &Path, manifest_bytes: &[u8]) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("release.json");
+    fs::write(&manifest, manifest_bytes).unwrap();
+    sign_manifest_file(key_path, &manifest, false).unwrap();
+    fs::read(dir.path().join("release.json.sig")).unwrap()
+}
 
 #[test]
 fn real_updater_keeps_the_controller_stopped_when_requested() {
@@ -9,6 +106,8 @@ fn real_updater_keeps_the_controller_stopped_when_requested() {
         remote: String::new(),
         cache: PathBuf::new(),
         paper: PathBuf::new(),
+        trusted_signers: None,
+        verified_tag_commits: BTreeMap::new(),
         now: None,
         operator_stopped: false,
         halted_before: false,
@@ -20,6 +119,10 @@ fn real_updater_keeps_the_controller_stopped_when_requested() {
 
 struct Fake {
     home: PathBuf,
+    trusted_signers: Option<PathBuf>,
+    manifest_override: Option<Vec<u8>>,
+    signature_override: Option<Vec<u8>>,
+    missing_signature: bool,
     now: chrono::DateTime<chrono::FixedOffset>,
     session_safe: bool,
     corrupt: bool,
@@ -43,11 +146,21 @@ struct Fake {
     swap_before_failure: bool,
     fail_restart: bool,
     installed_version: Option<String>,
+    tags_override: Option<String>,
 }
 impl Fake {
     fn new(home: &Path) -> Self {
+        let trust = home.join("test-allowed-signers");
+        if !trust.exists() {
+            fs::write(&trust, &test_keys().allowed_signers_bytes).unwrap();
+            fs::set_permissions(&trust, fs::Permissions::from_mode(0o600)).unwrap();
+        }
         Self {
             home: home.into(),
+            trusted_signers: Some(trust),
+            manifest_override: None,
+            signature_override: None,
+            missing_signature: false,
             now: "2026-10-17T12:00:00+05:30".parse().unwrap(),
             session_safe: true,
             corrupt: false,
@@ -71,10 +184,14 @@ impl Fake {
             swap_before_failure: false,
             fail_restart: false,
             installed_version: None,
+            tags_override: None,
         }
     }
 }
 impl Host for Fake {
+    fn trusted_signers(&self) -> Option<&Path> {
+        self.trusted_signers.as_deref()
+    }
     fn keep_stopped(&self) -> bool {
         self.keep_stopped
     }
@@ -82,19 +199,28 @@ impl Host for Fake {
         if self.assets_pending && name.ends_with("release.json") {
             return Err("release_assets_pending");
         }
+        if self.missing_signature && name.ends_with(SIGNATURE_ASSET) {
+            return Err("release_signature_missing");
+        }
         let sha = "a".repeat(40);
         let sum = digest(b"candidate");
         Ok(if name == "tags" {
-            format!(
-                "{}\trefs/tags/v0.6.0\n{sha}\trefs/tags/v0.6.0^{{}}\n{}\trefs/tags/v99.0.0-rc1\n",
-                "b".repeat(40),
-                "c".repeat(40)
-            )
+            self.tags_override.clone().unwrap_or_else(|| {
+                format!(
+                    "{}\trefs/tags/v0.6.0\n{sha}\trefs/tags/v0.6.0^{{}}\n{}\trefs/tags/v99.0.0-rc1\n",
+                    "b".repeat(40),
+                    "c".repeat(40)
+                )
+            })
             .into_bytes()
         } else if name.ends_with("release.json") {
-            serde_json::json!({"tag":"v0.6.0","source_commit":sha,"target":TARGET,"sha256":sum})
-                .to_string()
-                .into_bytes()
+            self.manifest_override
+                .clone()
+                .unwrap_or_else(|| test_keys().default_manifest_bytes.clone())
+        } else if name.ends_with(SIGNATURE_ASSET) {
+            self.signature_override
+                .clone()
+                .unwrap_or_else(|| test_keys().default_signature_bytes.clone())
         } else if name.ends_with(&format!("{ANALYSIS_ASSET}.sha256")) {
             format!("{}  {ANALYSIS_ASSET}\n", digest(b"analysis")).into_bytes()
         } else if name.ends_with(ANALYSIS_ASSET) {
@@ -1421,4 +1547,481 @@ fn failed_stop_swap_and_rollback_restart_are_recovered_with_evidence() {
         Err("interrupted_update_evidence_invalid_requires_review")
     );
     assert!(state(h).join("pending.json").exists());
+}
+
+fn commit_release_assets_ref(remote: &Path, tag: &str, files: &[(&str, &[u8])]) {
+    let work = tempfile::tempdir().unwrap();
+    let index = work.path().join("index");
+    let run = |args: &[&str], envs: &[(&str, &str)]| {
+        let mut cmd = Command::new("git");
+        cmd.args(args)
+            .current_dir(remote)
+            .env("GIT_INDEX_FILE", &index);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    run(&["read-tree", "--empty"], &[]);
+    for (name, bytes) in files {
+        let blob_path = work.path().join(name);
+        fs::write(&blob_path, bytes).unwrap();
+        let oid = run(&["hash-object", "-w", blob_path.to_str().unwrap()], &[]);
+        run(
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{oid},{name}"),
+            ],
+            &[],
+        );
+    }
+    let tree = run(&["write-tree"], &[]);
+    let commit = run(
+        &["commit-tree", &tree, "-m", &format!("Assets for {tag}")],
+        &[
+            ("GIT_AUTHOR_NAME", "test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_NAME", "test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+        ],
+    );
+    run(
+        &["update-ref", &format!("refs/release-assets/{tag}"), &commit],
+        &[],
+    );
+}
+
+#[test]
+fn release_signature_enforces_trust_manifest_and_real_git_verification() {
+    let keys = test_keys();
+    let old = |h: &Path| h.join("nivra-releases/old");
+    let stage = |h: &Path| h.join(format!("nivra-releases/v0.6.0-{}", "a".repeat(40)));
+
+    // Missing trust (`None`), missing file, comments-only file, bad perms, symlink.
+    {
+        let home = fixture();
+        let h = home.path();
+        let mut host = Fake::new(h);
+        host.trusted_signers = None;
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_trust_missing")
+        );
+        unchanged(h, &host);
+        assert!(!stage(h).exists());
+
+        let missing = h.join("no-such-signers");
+        host.trusted_signers = Some(missing);
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_trust_missing")
+        );
+        unchanged(h, &host);
+
+        let empty = h.join("empty-signers");
+        fs::write(&empty, b"# only comments\n\n").unwrap();
+        fs::set_permissions(&empty, fs::Permissions::from_mode(0o600)).unwrap();
+        host.trusted_signers = Some(empty);
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_trust_missing")
+        );
+
+        let writable = h.join("writable-signers");
+        fs::write(&writable, &keys.allowed_signers_bytes).unwrap();
+        fs::set_permissions(&writable, fs::Permissions::from_mode(0o660)).unwrap();
+        host.trusted_signers = Some(writable);
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_trust_invalid")
+        );
+
+        let link = h.join("link-signers");
+        std::os::unix::fs::symlink(h.join("test-allowed-signers"), &link).unwrap();
+        host.trusted_signers = Some(link);
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_trust_invalid")
+        );
+        unchanged(h, &host);
+    }
+
+    // Wrong trust key, wrong namespace, expired key, missing/malformed signature, modified manifest.
+    {
+        let home = fixture();
+        let h = home.path();
+        let mut host = Fake::new(h);
+        let wrong_trust = h.join("wrong-signers");
+        fs::write(&wrong_trust, &keys.wrong_allowed_signers_bytes).unwrap();
+        fs::set_permissions(&wrong_trust, fs::Permissions::from_mode(0o600)).unwrap();
+        host.trusted_signers = Some(wrong_trust);
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_signature_invalid")
+        );
+        unchanged(h, &host);
+        assert!(!stage(h).exists());
+
+        let wrong_ns = h.join("wrong-ns-signers");
+        let ns_bytes = String::from_utf8_lossy(&keys.allowed_signers_bytes)
+            .replace("namespaces=\"nivra-release\"", "namespaces=\"other\"");
+        fs::write(&wrong_ns, ns_bytes.as_bytes()).unwrap();
+        fs::set_permissions(&wrong_ns, fs::Permissions::from_mode(0o600)).unwrap();
+        host.trusted_signers = Some(wrong_ns);
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_signature_invalid")
+        );
+
+        let expired = h.join("expired-signers");
+        let exp_bytes = String::from_utf8_lossy(&keys.allowed_signers_bytes).replace(
+            "namespaces=\"nivra-release\"",
+            "namespaces=\"nivra-release\",valid-before=\"20200101\"",
+        );
+        fs::write(&expired, exp_bytes.as_bytes()).unwrap();
+        fs::set_permissions(&expired, fs::Permissions::from_mode(0o600)).unwrap();
+        host.trusted_signers = Some(expired);
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_signature_invalid")
+        );
+
+        // Restore valid trust, test missing/malformed signature and modified manifest bytes.
+        host = Fake::new(h);
+        host.missing_signature = true;
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_signature_missing")
+        );
+        unchanged(h, &host);
+
+        host.missing_signature = false;
+        host.signature_override = Some(b"not an ssh signature".to_vec());
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_signature_invalid")
+        );
+
+        host.signature_override = None;
+        let mut altered = keys.default_manifest_bytes.clone();
+        altered.push(b' ');
+        host.manifest_override = Some(altered);
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_signature_invalid")
+        );
+        unchanged(h, &host);
+
+        // Signed manifest whose asset hashes don't match fetched binary/worker still fails closed.
+        let bad_manifest = default_manifest_json("v0.6.0", &"a".repeat(40), b"other", b"analysis");
+        host.manifest_override = Some(bad_manifest.clone());
+        host.signature_override = Some(sign_bytes(&keys.key_path, &bad_manifest));
+        assert_eq!(
+            apply(h, &mut host, false, false),
+            Err("release_checksum_mismatch")
+        );
+        unchanged(h, &host);
+    }
+
+    // Successful verification stores release.json.sig and activates cleanly.
+    {
+        let home = fixture();
+        let h = home.path();
+        let mut host = Fake::new(h);
+        assert_eq!(apply(h, &mut host, false, false), Ok("updated"));
+        assert_eq!(
+            fs::read(stage(h).join(SIGNATURE_ASSET)).unwrap(),
+            keys.default_signature_bytes
+        );
+        assert_eq!(fs::canonicalize(h.join("nivra-current")).unwrap(), stage(h));
+        assert_eq!(fs::canonicalize(h.join("nivra-previous")).unwrap(), old(h));
+    }
+
+    // Bootstrap compatibility with installed 0.25.0: legacy release.json without `assets`
+    // or `.sig` activates to v0.26.0, preserves 0.25.0 as nivra-previous, and rolls back cleanly.
+    {
+        let old_commit = "d".repeat(40);
+        let new_commit = "a".repeat(40);
+        let old_bin = b"0.25.0-nivra";
+        let old_ana = b"0.25.0-analysis";
+        let manifest_026 = default_manifest_json("v0.26.0", &new_commit, b"candidate", b"analysis");
+        let sig_026 = sign_bytes(&keys.key_path, &manifest_026);
+        let tags_026 = format!(
+            "{}\trefs/tags/v0.25.0\n{old_commit}\trefs/tags/v0.25.0^{{}}\n{}\trefs/tags/v0.26.0\n{new_commit}\trefs/tags/v0.26.0^{{}}\n",
+            "b".repeat(40),
+            "e".repeat(40),
+        );
+        let setup_025 = |h: &Path| {
+            fs::write(old(h).join("nivra"), old_bin).unwrap();
+            fs::write(old(h).join("nivra-analysis"), old_ana).unwrap();
+            fs::write(old(h).join("VERSION"), b"v0.25.0\n").unwrap();
+            fs::write(old(h).join("SOURCE_COMMIT"), format!("{old_commit}\n")).unwrap();
+            fs::write(
+                old(h).join("SHA256SUMS"),
+                format!(
+                    "{}  nivra\n{}  nivra-analysis\n",
+                    digest(old_bin),
+                    digest(old_ana)
+                ),
+            )
+            .unwrap();
+            fs::write(
+                old(h).join("release.json"),
+                serde_json::json!({
+                    "tag": "v0.25.0",
+                    "source_commit": old_commit,
+                    "target": TARGET,
+                    "sha256": digest(old_bin),
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let parsed = installed_manifest(&old(h)).unwrap().unwrap();
+            assert_eq!(parsed.tag, "v0.25.0");
+            assert!(parsed.assets.is_none());
+        };
+
+        let home = fixture();
+        let h = home.path();
+        setup_025(h);
+        let mut host = Fake::new(h);
+        host.installed_version = Some("v0.25.0".into());
+        host.tags_override = Some(tags_026.clone());
+        host.manifest_override = Some(manifest_026.clone());
+        host.signature_override = Some(sig_026.clone());
+        assert_eq!(apply(h, &mut host, false, false), Ok("updated"));
+        let stage_026 = h.join(format!("nivra-releases/v0.26.0-{new_commit}"));
+        assert_eq!(
+            fs::canonicalize(h.join("nivra-current")).unwrap(),
+            stage_026
+        );
+        assert_eq!(fs::canonicalize(h.join("nivra-previous")).unwrap(), old(h));
+        let sums = fs::read_to_string(old(h).join("SHA256SUMS")).unwrap();
+        assert!(sums.contains(&format!("{}  nivra-analysis", digest(old_ana))));
+
+        let rb_home = fixture();
+        let rb_h = rb_home.path();
+        setup_025(rb_h);
+        let mut rb_host = Fake::new(rb_h);
+        rb_host.installed_version = Some("v0.25.0".into());
+        rb_host.tags_override = Some(tags_026);
+        rb_host.manifest_override = Some(manifest_026);
+        rb_host.signature_override = Some(sig_026);
+        rb_host.fail_next_health = true;
+        assert_eq!(
+            apply(rb_h, &mut rb_host, false, false),
+            Err("update_rolled_back")
+        );
+        assert_eq!(
+            fs::canonicalize(rb_h.join("nivra-current")).unwrap(),
+            old(rb_h)
+        );
+    }
+
+    // RealHost end-to-end against a bare git remote: preserves legacy installed release,
+    // verifies real signed release, and fails closed on missing sig, tampered manifest, or wrong trust.
+    {
+        let home = fixture();
+        let h = home.path();
+        let remote = h.join("remote.git");
+        let work = h.join("work");
+        let git_in = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{:?}: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        assert!(
+            Command::new("git")
+                .args(["init", "--bare", remote.to_str().unwrap()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args(["clone", remote.to_str().unwrap(), work.to_str().unwrap()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(work.join("README"), b"v0.5.46").unwrap();
+        git_in(&work, &["add", "README"]);
+        git_in(&work, &["commit", "-m", "v0.5.46"]);
+        let old_commit = git_in(&work, &["rev-parse", "HEAD"]);
+        git_in(&work, &["tag", "-a", "v0.5.46", "-m", "v0.5.46"]);
+
+        fs::write(work.join("README"), b"v0.6.0").unwrap();
+        git_in(&work, &["add", "README"]);
+        git_in(&work, &["commit", "-m", "v0.6.0"]);
+        let new_commit = git_in(&work, &["rev-parse", "HEAD"]);
+        git_in(&work, &["tag", "-a", "v0.6.0", "-m", "v0.6.0"]);
+        git_in(&work, &["push", "origin", "HEAD:main", "v0.5.46", "v0.6.0"]);
+
+        // Existing active release uses legacy pre-signature release.json (no `assets`, no `.sig`).
+        fs::write(
+            old(h).join("release.json"),
+            serde_json::json!({
+                "tag": "v0.5.46",
+                "source_commit": old_commit,
+                "target": TARGET,
+                "sha256": digest(b"active binary"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let bin = b"candidate";
+        let ana = b"analysis";
+        let manifest = default_manifest_json("v0.6.0", &new_commit, bin, ana);
+        let sig = sign_bytes(&keys.key_path, &manifest);
+        let bin_sum = format!("{}  {ASSET}\n", digest(bin));
+        let ana_sum = format!("{}  {ANALYSIS_ASSET}\n", digest(ana));
+        commit_release_assets_ref(
+            &remote,
+            "v0.6.0",
+            &[
+                (ASSET, bin),
+                (BINARY_SHA256_ASSET, bin_sum.as_bytes()),
+                (ANALYSIS_ASSET, ana),
+                (ANALYSIS_SHA256_ASSET, ana_sum.as_bytes()),
+                ("release.json", &manifest),
+                (SIGNATURE_ASSET, &sig),
+            ],
+        );
+
+        let paper = h.join("paper.json");
+        fs::write(&paper, b"{}").unwrap();
+
+        let trust = h.join("real-allowed-signers");
+        fs::write(&trust, &keys.allowed_signers_bytes).unwrap();
+        fs::set_permissions(&trust, fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Missing or invalid trust in updater Config fails closed.
+        let cfg_missing: Config = serde_json::from_value(serde_json::json!({
+            "remote": "github-nivra:owner/repo.git",
+            "paper_config": paper,
+        }))
+        .unwrap();
+        assert!(cfg_missing.trusted_signers_file.is_none());
+        let cfg_with_trust: Config = serde_json::from_value(serde_json::json!({
+            "remote": "github-nivra:owner/repo.git",
+            "paper_config": paper,
+            "trusted_signers_file": trust,
+        }))
+        .unwrap();
+        assert!(
+            read_trusted_signers(cfg_with_trust.trusted_signers_file.as_deref().unwrap()).is_ok()
+        );
+
+        let state_dir = h.join(".local/state/nivra");
+        let make_real_host = |trust_path: Option<PathBuf>, cache_name: &str| RealHost {
+            agent: ureq::Agent::new_with_defaults(),
+            current: h.join("nivra-current"),
+            token_file: h.join("token"),
+            remote: remote.to_str().unwrap().to_owned(),
+            cache: state_dir.join(cache_name),
+            paper: paper.clone(),
+            trusted_signers: trust_path,
+            verified_tag_commits: BTreeMap::new(),
+            now: Some("2026-10-17T12:00:00+05:30".parse().unwrap()),
+            operator_stopped: false,
+            halted_before: false,
+        };
+
+        // Make old/nivra executable outputting `nivra-cli 0.5.46` matching legacy `sha256`.
+        let fake_old = b"#!/bin/sh\necho 'nivra-cli 0.5.46'\n";
+        fs::write(old(h).join("nivra"), fake_old).unwrap();
+        fs::set_permissions(old(h).join("nivra"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            old(h).join("release.json"),
+            serde_json::json!({
+                "tag": "v0.5.46",
+                "source_commit": old_commit,
+                "target": TARGET,
+                "sha256": digest(fake_old),
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Successful dry-run passes fetch, signature, manifest, and asset verification,
+        // reaching host.guard() with the verified tag commit recorded.
+        let mut real = make_real_host(Some(trust.clone()), "assets-valid.git");
+        assert_eq!(
+            apply(h, &mut real, false, true),
+            Ok("deferred_book_unreadable")
+        );
+        assert_eq!(real.verified_tag_commits.get("v0.6.0"), Some(&new_commit));
+
+        // Wrong trust on RealHost fails closed.
+        let wrong_trust = h.join("real-wrong-signers");
+        fs::write(&wrong_trust, &keys.wrong_allowed_signers_bytes).unwrap();
+        fs::set_permissions(&wrong_trust, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut real_wrong = make_real_host(Some(wrong_trust), "assets-wrong.git");
+        assert_eq!(
+            apply(h, &mut real_wrong, false, true),
+            Err("release_signature_invalid")
+        );
+
+        // Tampered manifest on remote fails closed before parsing/activation.
+        let mut tampered = manifest.clone();
+        tampered.push(b'\n');
+        commit_release_assets_ref(
+            &remote,
+            "v0.6.0",
+            &[
+                (ASSET, bin),
+                (BINARY_SHA256_ASSET, bin_sum.as_bytes()),
+                (ANALYSIS_ASSET, ana),
+                (ANALYSIS_SHA256_ASSET, ana_sum.as_bytes()),
+                ("release.json", &tampered),
+                (SIGNATURE_ASSET, &sig),
+            ],
+        );
+        let mut real_tampered = make_real_host(Some(trust.clone()), "assets-tampered.git");
+        assert_eq!(
+            apply(h, &mut real_tampered, false, true),
+            Err("release_signature_invalid")
+        );
+
+        // Missing release.json.sig on remote fails closed.
+        commit_release_assets_ref(
+            &remote,
+            "v0.6.0",
+            &[
+                (ASSET, bin),
+                (BINARY_SHA256_ASSET, bin_sum.as_bytes()),
+                (ANALYSIS_ASSET, ana),
+                (ANALYSIS_SHA256_ASSET, ana_sum.as_bytes()),
+                ("release.json", &manifest),
+            ],
+        );
+        let mut real_unsigned = make_real_host(Some(trust), "assets-unsigned.git");
+        assert_eq!(
+            apply(h, &mut real_unsigned, false, true),
+            Err("release_signature_missing")
+        );
+    }
 }

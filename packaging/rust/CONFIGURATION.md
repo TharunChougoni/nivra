@@ -8,11 +8,29 @@ never in a template.
 | --- | --- |
 | `paper-current.example.json` | Runtime paper config: account, session, paths, quota journal, capital, `sleeves`, `paper_costs` and the `NSE_FO` costs from [F&O paper costs](../../docs/reference/NSE_FO_PAPER_COSTS.md) |
 | `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane (`fno`, `equity`, `research`, `review`, `gate`) |
-| `updater.example.json` | Updater remote and paper config path |
+| `updater.example.json` | Updater remote, paper config path, and `trusted_signers_file` |
 | `*.fragment.json` | Optional blocks to merge into a reviewed config |
 
 See [agent](../../docs/AGENT.md) for the lane keys and
 [operations](../../docs/OPERATIONS.md) for how to apply a config change.
+
+## Updater configuration
+
+The updater config (`updater.example.json`) takes:
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `remote` | yes | Git remote using the `github-nivra:` SSH host alias |
+| `paper_config` | yes | Absolute path to the runtime `paper.json` |
+| `trusted_signers_file` | yes | Absolute path to an owner-provisioned OpenSSH `allowed_signers` file (`0600`, regular non-symlink file owned by the service user or root) used to verify `release.json.sig` in the `nivra-release` namespace |
+| `alert_webhook_file` | no | Optional path to the alert webhook file |
+
+`nivra update` fails closed before staging or activating a release if
+`trusted_signers_file` is missing, unreadable, writable by group/others, empty,
+or does not verify `release.json.sig` (`release_trust_missing`,
+`release_trust_invalid`, `release_signature_missing`,
+`release_signature_invalid`). See
+[releases and updates](../../docs/OPERATIONS.md#releases-and-updates).
 
 ## Agent lanes and triggers
 

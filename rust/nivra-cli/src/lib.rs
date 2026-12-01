@@ -3,6 +3,7 @@
 pub mod dashboard_host;
 pub mod event_feed;
 pub mod lock;
+pub mod release_signature;
 
 pub mod archive_reconcile;
 pub mod canonical_json;

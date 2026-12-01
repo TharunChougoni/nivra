@@ -103,10 +103,20 @@ the annotated tag `vX.Y.Z` must match on the same commit.
    required jobs pass: **Dashboard JS tests**, **pi agent tests**,
    **Rust fmt + clippy** and **Rust tests**. It reuses the tested
    `release-tools` artifact, builds the musl `nivra` and `nivra-analysis`,
-   runs `self-check` and publishes. It does not rerun tests. A missing or older
-   tag skips publication. A matching lightweight tag fails the run.
-4. If the tag was added after CI finished, or publication failed, run
-   **Fast musl release** on `main`:
+   runs `self-check`, assembles the unsigned staging directory with
+   `nivra-tools release-artifact`, and uploads `release-dist-vX.Y.Z` as a
+   workflow artifact. CI holds no private signing keys and never pushes an
+   unsigned `refs/release-assets/vX.Y.Z`.
+4. Download `release-dist-vX.Y.Z` onto the owner's offline signing machine (or
+   build locally from the clean tagged commit), confirm `release.json` binds the
+   expected tag, source commit, and asset hashes, sign `release.json` with the
+   offline key (`nivra-tools release-sign --directory DIST --key SIGNING_KEY`),
+   verify locally (`nivra-tools release-verify`), and push
+   `refs/release-assets/vX.Y.Z` to `origin`.
+5. Run **Fast musl release** on `main` to verify the signed asset ref against the
+   owner-provisioned `RELEASE_ALLOWED_SIGNERS` repository variable (or secret)
+   and publish the GitHub Release (without executing fetched asset-ref
+   binaries):
 
    ```sh
    gh workflow run rust-release.yml --ref main -f tag=vX.Y.Z
@@ -115,9 +125,9 @@ the annotated tag `vX.Y.Z` must match on the same commit.
    It reuses the latest push-main CI run for that exact commit if the four
    required jobs passed. The `release-tools` artifact expires after 30 days.
    After that, rerun CI on the commit.
-5. Check the five published files: the musl `nivra` and `nivra-analysis`,
-   `release.json` and both SHA-256 files. Check that `refs/release-assets/vX.Y.Z`
-   points at the tagged source.
+6. Check the six published files: the musl `nivra` and `nivra-analysis`,
+   `release.json`, `release.json.sig`, and both `.sha256` files. Check that
+   `refs/release-assets/vX.Y.Z` points at the signed asset tree.
 
 ### Immutable tags and assets
 
@@ -139,7 +149,9 @@ the annotated tag `vX.Y.Z` must match on the same commit.
 | `nivra-tools test-budget` | Count Rust tests against the 400 limit |
 | `nivra-tools golden-check` | Verify frozen fixture bytes |
 | `nivra-tools bar-bench` | Leaderboard of every bar strategy over an archive ([research](RESEARCH.md#benchmark-the-bar-strategy-library)) |
-| `nivra-tools release-artifact` | Assemble release assets |
+| `nivra-tools release-artifact` | Assemble unsigned release assets and `release.json` |
+| `nivra-tools release-sign` | Sign `release.json` in a verified release directory (`release.json.sig`) |
+| `nivra-tools release-verify` | Verify `release.json.sig`, manifest bindings, and asset hashes |
 | `nivra-tools replay`, `replay-fingerprint` | Offline shared replay ([reference](reference/SHARED_REPLAY.md)) |
 | `nivra self-check --expected-version vX.Y.Z` | Offline check of a built binary |
 | `nivra backtest` | Offline quote backtest |

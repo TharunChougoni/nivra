@@ -1,4 +1,5 @@
 {
   "remote": "github-nivra:OWNER/REPOSITORY.git",
-  "paper_config": "/absolute/path/to/paper.json"
+  "paper_config": "/absolute/path/to/paper.json",
+  "trusted_signers_file": "/absolute/path/to/release-allowed-signers"
 }

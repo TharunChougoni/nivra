@@ -1106,6 +1106,7 @@ dependencies = [
  "chrono",
  "clap",
  "libc",
+ "nivra-cli",
  "nivra-core",
  "nivra-research",
  "nivra-sandbox",

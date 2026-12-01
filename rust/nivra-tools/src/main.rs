@@ -55,7 +55,27 @@ enum Task {
         #[arg(long)]
         binary: PathBuf,
         #[arg(long)]
+        analysis: PathBuf,
+        #[arg(long)]
         output: PathBuf,
+    },
+    /// Sign `release.json` inside an assembled release directory using an offline SSH key.
+    ReleaseSign {
+        #[arg(long)]
+        directory: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+    },
+    /// Verify `release.json.sig`, manifest bindings, and asset hashes in a release directory.
+    ReleaseVerify {
+        #[arg(long)]
+        directory: PathBuf,
+        #[arg(long)]
+        allowed_signers: PathBuf,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long)]
+        source_commit: Option<String>,
     },
     GoldenCheck {
         #[arg(default_value = ".")]
@@ -187,11 +207,49 @@ fn main() -> ExitCode {
             root,
             tag,
             binary,
+            analysis,
             output,
         } => {
-            return match release::assemble(&root, &tag, &binary, &output) {
+            return match release::assemble(&root, &tag, &binary, &analysis, &output) {
                 Ok(()) => {
                     println!("release_artifact_assembled");
+                    ExitCode::SUCCESS
+                }
+                Err(code) => {
+                    eprintln!("{code}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Task::ReleaseSign { directory, key } => {
+            return match release::sign_directory(&directory, &key, true) {
+                Ok(()) => {
+                    println!("release_manifest_signed");
+                    ExitCode::SUCCESS
+                }
+                Err(code) => {
+                    eprintln!("{code}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Task::ReleaseVerify {
+            directory,
+            allowed_signers,
+            tag,
+            source_commit,
+        } => {
+            return match release::verify_directory(
+                &directory,
+                &allowed_signers,
+                tag.as_deref(),
+                source_commit.as_deref(),
+            ) {
+                Ok(manifest) => {
+                    println!(
+                        "release_signature_verified tag={} commit={}",
+                        manifest.tag, manifest.source_commit
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(code) => {

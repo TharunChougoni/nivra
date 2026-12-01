@@ -32,6 +32,17 @@
 - The archive database configuration raises `max_connections` to 16. The
   operations guide covers boot checks, webhook tests, and separate resource
   limits for heavy jobs (#80).
+- The release manifest (`release.json`) now binds the paths and SHA-256 hashes
+  of both `nivra` and `nivra-analysis` assets (`assets`), and `nivra update`
+  requires a valid `SSHSIG` detached signature (`release.json.sig`, namespace
+  `nivra-release`) verified against an independently provisioned
+  `trusted_signers_file` in `updater.json` before staging or changing the
+  active version (#85).
+- `rust-release.yml` uploads unsigned staging artifacts instead of publishing
+  unsigned asset refs; releases are signed offline with `nivra-tools release-sign`
+  (`ssh-keygen -Y sign`) so private keys never touch CI or build hosts, and
+  publication verifies `release.json.sig` against owner-provisioned
+  `RELEASE_ALLOWED_SIGNERS` without executing fetched asset-ref binaries (#85).
 
 ### Upgrade
 
@@ -48,6 +59,15 @@
   interrupted, repeat the [reviewed advance](docs/OPERATIONS.md#rollover).
 - Replay affected strategies again because the updated engine can produce
   different fills and fees.
+- Provision `~/.config/nivra/release-allowed-signers` (`0600`) with the owner's
+  offline release public key (`nivra-release namespaces="nivra-release" <pubkey>`)
+  and set the same content in GitHub Actions `RELEASE_ALLOWED_SIGNERS`. When
+  bootstrapping from `0.25.0`, pause `nivra-update.timer`, verify `release.json.sig`
+  with `ssh-keygen -Y verify` and match the downloaded executable's basename and
+  SHA-256 directly to `release.json` before backing up `UPDATER_CONFIG`, adding
+  `"trusted_signers_file"`, running that verified binary's
+  `update --tag vX.Y.Z --config UPDATER_CONFIG` (preserving `0.25.0` as
+  `~/nivra-previous`), and restarting `nivra-update.timer` (#85).
 
 ## 0.25.0 — 2026-12-01
 

@@ -122,3 +122,5 @@ jobs:
     uses: ./.github/workflows/rust-release.yml
     with:
       tag: ${{ needs.release-selection.outputs.tag }}
+    secrets:
+      RELEASE_ALLOWED_SIGNERS: ${{ secrets.RELEASE_ALLOWED_SIGNERS }}
