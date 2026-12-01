@@ -232,12 +232,14 @@ impl Controller {
         if updates.reconnected {
             self.strategy_inputs.pushed.clear();
         }
-        if updates.held_gap {
+        if updates.held_dropped > 0 {
             if let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot()) {
                 slot.receipt_gap();
             }
+            // The queue kept the newest frames; this forces a full held read so
+            // protection still sees a complete, current quote set.
             self.last_protection_read = 0;
-            self.tape_gap(millis(), "held_depth_queue_full", 0)?;
+            self.tape_gap(millis(), "held_depth_queue_full", updates.held_dropped)?;
         }
         let mut changed = false;
         if !updates.held.is_empty() {

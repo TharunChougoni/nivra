@@ -16,6 +16,7 @@ fn a_nominee_is_covered_only_by_a_fresh_valid_full_touch() {
         price: Price::parse("100").unwrap(),
         source: at,
         receipt: at,
+        sequence: 0,
         last_trade: at,
         prior_close: None,
         depth: None,
@@ -31,10 +32,7 @@ fn a_nominee_is_covered_only_by_a_fresh_valid_full_touch() {
 
     let depth = |ask: &str, receipt: i64| {
         Features::reduce(Receipt {
-            clock: Clock {
-                source: at,
-                receipt,
-            },
+            clock: Clock::at(at, receipt),
             touch: Some(Quote {
                 source: at,
                 receipt,

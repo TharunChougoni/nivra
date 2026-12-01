@@ -210,13 +210,18 @@ impl Link {
     }
 
     pub fn ingest(&mut self, transport: &mut impl Transport, bytes: &[u8], receipt: i64) {
+        // Frames are stamped in the order this process read them. Both sockets
+        // draw from one counter, so a key they share still orders.
+        static FRAME_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = FRAME_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         match decode(
             bytes,
             receipt,
             self.settings.source_clock_skew_ms,
             &self.current,
         ) {
-            Ok(Decoded { points, invalid }) => {
+            Ok(decoded) => {
+                let Decoded { points, invalid } = decoded.sequenced(sequence);
                 if let Ok(mut c) = self.cache.lock() {
                     let socket = c.socket(self.mode);
                     socket.last_activity = Some(receipt);
@@ -231,11 +236,13 @@ impl Link {
                             point.depth = None;
                         }
                         let socket = c.socket(self.mode);
-                        // Delayed messages never replace a newer source/receipt.
+                        // A delayed frame never replaces newer price evidence;
+                        // frames that share a millisecond stay in arrival order.
                         if receipt - point.source > self.settings.stale_age_ms
-                            || socket.points.get(&key).is_some_and(|old| {
-                                point.source < old.source || point.receipt < old.receipt
-                            })
+                            || socket
+                                .points
+                                .get(&key)
+                                .is_some_and(|old| !point.clock().replaces(old.clock()))
                         {
                             continue;
                         }

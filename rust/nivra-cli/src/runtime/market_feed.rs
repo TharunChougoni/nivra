@@ -441,6 +441,8 @@ pub(super) fn observe_point(
 }
 
 /// Pushed depth uses the instrument's tick grid and keeps the receipt clock.
+/// Ordering is `Sample::observe_intraday`'s job: one rule covers a pushed
+/// frame, a REST row and a replayed one.
 pub(super) fn observe_depth(
     sample: &mut nivra_core::execution::Sample,
     instrument: &Instrument,
@@ -449,31 +451,18 @@ pub(super) fn observe_depth(
     let Some(mut data) = point.depth.clone() else {
         return Ok(false);
     };
-    let clock = data.clock;
-    if sample
-        .intraday
-        .as_ref()
-        .is_some_and(|old| clock.source < old.clock.source || clock.receipt <= old.clock.receipt)
-    {
-        return Ok(false);
-    }
     if let Some(touch) = &data.touch {
         let grid = CashOrderGrid::new(1, instrument.tick)?;
         if grid.validate(1, touch.bid).is_err() || grid.validate(1, touch.ask).is_err() {
             data.touch = None;
         }
     }
-    sample.observe_intraday(data);
-    if sample
-        .intraday
-        .as_ref()
-        .is_some_and(|depth| depth.clock == clock)
-    {
-        // Open interest follows the Full frame that carried this touch.
-        sample.open_interest = point.open_interest;
-        return Ok(true);
+    if !sample.observe_intraday(data) {
+        return Ok(false);
     }
-    Ok(false)
+    // Open interest follows the Full frame that carried this touch.
+    sample.open_interest = point.open_interest;
+    Ok(true)
 }
 
 #[cfg(test)]

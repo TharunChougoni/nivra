@@ -8,11 +8,14 @@ use super::*;
 pub(in crate::runtime) struct DepthUpdates {
     pub prospects: BTreeMap<String, Point>,
     pub held: VecDeque<(String, Point)>,
-    pub held_gap: bool,
+    /// Frames dropped because the held queue was full. The newest frames stay:
+    /// protection needs the current touch, not the oldest one, and the count
+    /// exposes the gap a bounded queue leaves.
+    pub held_dropped: usize,
     pub reconnected: bool,
 }
 
-const HELD_QUEUE_LIMIT: usize = 256;
+pub(super) const HELD_QUEUE_LIMIT: usize = 256;
 
 /// One socket's prices and connection telemetry.
 #[derive(Default)]
@@ -138,8 +141,8 @@ impl Cache {
 
     pub fn queue_held(&mut self, key: String, point: Point) {
         if self.depth_updates.held.len() == HELD_QUEUE_LIMIT {
-            self.depth_updates.held.pop_back();
-            self.depth_updates.held_gap = true;
+            self.depth_updates.held.pop_front();
+            self.depth_updates.held_dropped = self.depth_updates.held_dropped.saturating_add(1);
         }
         self.depth_updates.held.push_back((key, point));
     }

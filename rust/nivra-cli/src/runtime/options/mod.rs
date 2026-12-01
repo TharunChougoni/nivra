@@ -210,6 +210,7 @@ mod tests {
                 price: Price::parse("26000").unwrap(),
                 source,
                 receipt,
+                sequence: 0,
                 last_trade: source,
                 prior_close: None,
                 depth: None,

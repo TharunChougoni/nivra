@@ -426,11 +426,14 @@ fn replay(
             let executable = !screening || o.archive_sha256.is_some();
             let newer = executable
                 && match depth.get_mut(&o.key) {
-                    Some(old) if o.quote.receipt > old.receipt && o.quote.source >= old.source => {
-                        old.clone_from(&o.quote);
-                        true
+                    Some(old) => {
+                        // One ordering rule for live samples and replayed depth.
+                        let replaces = o.quote.clock().replaces(old.clock());
+                        if replaces {
+                            old.clone_from(&o.quote);
+                        }
+                        replaces
                     }
-                    Some(_) => false,
                     None => {
                         depth.insert(o.key.clone(), o.quote.clone());
                         true

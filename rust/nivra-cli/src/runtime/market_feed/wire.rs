@@ -133,17 +133,45 @@ pub(in crate::runtime) struct Point {
     pub price: Price,
     pub source: i64,
     pub receipt: i64,
+    /// Arrival order inside one receipt millisecond. The socket worker stamps
+    /// it on the frame it read; nothing invents one.
+    pub sequence: u64,
     pub last_trade: i64,
     pub prior_close: Option<Price>,
     pub depth: Option<Features>,
     /// Open interest from the same Full frame as `depth`.
     pub open_interest: Option<u64>,
 }
+impl Point {
+    /// This point's typed clocks, for the one ordering rule every sample and
+    /// cache uses.
+    pub(in crate::runtime) fn clock(&self) -> Clock {
+        Clock {
+            source: self.source,
+            receipt: self.receipt,
+            sequence: self.sequence,
+        }
+    }
+}
 /// Decoded frame: accepted points plus instruments skipped for an invalid LTPC.
 /// One bad instrument (e.g. no trade yet at the open) never rejects the frame.
 pub(super) struct Decoded {
     pub(super) points: BTreeMap<String, Point>,
     pub(super) invalid: u64,
+}
+impl Decoded {
+    /// Stamp the frame's arrival order on every clock it carries. Both clocks
+    /// have millisecond resolution, so two frames can share them, and the
+    /// sequence is what keeps their updates apart.
+    pub(super) fn sequenced(mut self, sequence: u64) -> Self {
+        for point in self.points.values_mut() {
+            point.sequence = sequence;
+            if let Some(depth) = &mut point.depth {
+                depth.clock.sequence = sequence;
+            }
+        }
+        self
+    }
 }
 pub(super) fn decode(
     bytes: &[u8],
@@ -177,6 +205,7 @@ pub(super) fn decode(
         let clock = Clock {
             source: response.current_ts,
             receipt,
+            sequence: 0,
         };
         let (ltpc, depth, oi) = match feed.kind {
             Some(FeedKind::Ltpc(ltpc)) => (Some(ltpc), None, None),
@@ -266,6 +295,7 @@ pub(super) fn decode(
                 // Never let a skewed source time sit ahead of its own receipt.
                 source: response.current_ts.min(receipt),
                 receipt,
+                sequence: 0,
                 last_trade: ltpc.ltt,
                 prior_close,
                 depth: depth
@@ -289,7 +319,7 @@ pub(in crate::runtime) mod tests {
     pub(in crate::runtime) fn option_point(receipt: i64) -> Point {
         let key = "NSE_FO|26000CE";
         decode(
-            &option_frame(key, receipt - 1),
+            &option_frame(key, receipt - 1, 119.95, 120.05),
             receipt,
             0,
             &BTreeSet::from([key.to_owned()]),
@@ -300,7 +330,8 @@ pub(in crate::runtime) mod tests {
         .unwrap()
     }
 
-    fn option_frame(key: &str, source: i64) -> Vec<u8> {
+    /// One Full frame for a single option touch, at an explicit source time.
+    pub(in crate::runtime) fn option_frame(key: &str, source: i64, bid: f64, ask: f64) -> Vec<u8> {
         Response {
             kind: 1,
             current_ts: source,
@@ -318,9 +349,9 @@ pub(in crate::runtime) mod tests {
                             levels: Some(MarketLevel {
                                 levels: vec![BookLevel {
                                     bid_units: 650,
-                                    bid: 119.95,
+                                    bid,
                                     ask_units: 325,
-                                    ask: 120.05,
+                                    ask,
                                 }],
                             }),
                             atp: 118.0,

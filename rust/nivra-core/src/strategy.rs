@@ -884,11 +884,7 @@ fn extract_rows<'a>(
                 && (legacy_screening
                     || intraday.is_some_and(|_| {
                         s.market_fields_receipt.is_some_and(|receipt| {
-                            crate::intraday::Clock {
-                                source: receipt,
-                                receipt,
-                            }
-                            .same_session(now)
+                            crate::intraday::Clock::at(receipt, receipt).same_session(now)
                         })
                     })
                     || s.market_fields_receipt.is_some_and(|t| {

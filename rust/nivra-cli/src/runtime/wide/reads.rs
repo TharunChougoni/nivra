@@ -57,7 +57,7 @@ pub(super) fn scan_rest_rows(
                 )
                 .ok();
                 sample.observe_intraday(Features::reduce(Receipt::from_fields(
-                    Clock { source, receipt },
+                    Clock::at(source, receipt),
                     fields,
                     touch,
                 )));
@@ -298,22 +298,15 @@ pub(super) fn attach_depth(
                 sample.market_fields_receipt = Some(quote.receipt);
             }
             sample.observe_intraday(Features::reduce(Receipt::from_fields(
-                Clock {
-                    source: quote.source,
-                    receipt: quote.receipt,
-                },
+                quote.clock(),
                 &fields,
                 Some(quote.clone()),
             )));
-        } else if sample.intraday.as_ref().is_none_or(|previous| {
-            quote.source >= previous.clock.source && quote.receipt > previous.clock.receipt
-        }) {
+        } else {
             // Options or incomplete rows can still carry valid executable depth.
+            // The sample decides whether this quote is newer than the one it holds.
             sample.observe_intraday(Features::reduce(Receipt {
-                clock: Clock {
-                    source: quote.source,
-                    receipt: quote.receipt,
-                },
+                clock: quote.clock(),
                 vwap: None,
                 volume: None,
                 buy_quantity: None,

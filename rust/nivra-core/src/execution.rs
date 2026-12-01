@@ -83,6 +83,18 @@ impl Quote {
         debug_assert_eq!(remaining, 0);
     }
 
+    /// The quote's own clocks. A REST row or an archived row carries no frame
+    /// arrival order, so those compare on the two clocks alone.
+    pub fn clock(&self) -> crate::intraday::Clock {
+        crate::intraday::Clock::at(self.source, self.receipt)
+    }
+
+    /// The older of the quote's two clocks. A held mark records the same
+    /// value, so comparing the two compares like with like.
+    pub fn oldest_clock(&self) -> i64 {
+        self.source.min(self.receipt)
+    }
+
     pub fn fresh(&self, now: i64, limit: i64) -> bool {
         now.checked_sub(self.source)
             .is_some_and(|age| (0..=limit).contains(&age))
@@ -337,6 +349,15 @@ pub struct Position {
     /// Run that opened the position. Exit revisions and add-ons preserve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_origin: Option<String>,
+}
+impl Position {
+    /// A quote may move this mark or trigger protection only when it is not
+    /// older than the clock the mark already holds. A delayed REST read, or an
+    /// update the provider sent before a price the book already has, would
+    /// otherwise price a stop the newer quote had already superseded.
+    fn accepts_mark(&self, quote: &Quote) -> bool {
+        quote.oldest_clock() >= self.marked_at
+    }
 }
 /// A held mark older than the executable freshness bound. A decision that
 /// sizes, prices or risks this sleeve reads that mark, so entries wait for it;
@@ -803,7 +824,7 @@ impl Portfolio {
                 units,
                 entry,
                 mark: q.bid,
-                marked_at: q.source.min(q.receipt),
+                marked_at: q.oldest_clock(),
                 ..p.clone()
             }
         } else {
@@ -812,7 +833,7 @@ impl Portfolio {
                 units,
                 entry: fill.price,
                 mark: q.bid,
-                marked_at: q.source.min(q.receipt),
+                marked_at: q.oldest_clock(),
                 exit_intent: None,
                 exit_trigger: None,
                 decision_id: None,
@@ -830,12 +851,13 @@ impl Portfolio {
         }
         self.exit_reviews.clear();
         for (key, p) in &mut self.positions {
-            if let Some(q) = quotes
+            let current = quotes
                 .get(key)
                 .filter(|q| q.fresh(now, MAX_FINANCIAL_AGE_MS) && q.bid <= q.ask)
-            {
+                .filter(|q| p.accepts_mark(q));
+            if let Some(q) = current {
                 p.mark = q.bid;
-                p.marked_at = q.source.min(q.receipt);
+                p.marked_at = q.oldest_clock();
             }
         }
         match self.equity() {
@@ -847,7 +869,8 @@ impl Portfolio {
         for (key, p) in positions {
             let quote = quotes
                 .get(&key)
-                .filter(|q| q.fresh(now, MAX_FINANCIAL_AGE_MS) && q.bid <= q.ask);
+                .filter(|q| q.fresh(now, MAX_FINANCIAL_AGE_MS) && q.bid <= q.ask)
+                .filter(|q| p.accepts_mark(q));
             let intent = p.exit_intent.as_ref();
             let target_hit = quote
                 .zip(intent.and_then(|intent| intent.target))
@@ -1475,19 +1498,23 @@ pub struct Sample {
     pub reason: String,
 }
 impl Sample {
-    pub fn observe_intraday(&mut self, features: crate::intraday::Features) {
+    /// Keep the newest receipt this sample has seen and report whether it
+    /// replaced the previous one.
+    pub fn observe_intraday(&mut self, features: crate::intraday::Features) -> bool {
         let clock = features.clock;
         if !clock.same_session(clock.receipt)
             || clock.source <= 0
             || clock.source > clock.receipt
-            || self.intraday.as_ref().is_some_and(|old| {
-                clock.source < old.clock.source || clock.receipt <= old.clock.receipt
-            })
+            || self
+                .intraday
+                .as_ref()
+                .is_some_and(|old| !clock.replaces(old.clock))
         {
-            return;
+            return false;
         }
         self.executable.clone_from(&features.touch);
         self.intraday = Some(features);
+        true
     }
 }
 
@@ -1540,10 +1567,7 @@ impl Scanner {
         s.market_fields_receipt = Some(q.receipt);
         s.observe_intraday(crate::intraday::Features::reduce(
             crate::intraday::Receipt::from_fields(
-                crate::intraday::Clock {
-                    source: q.source,
-                    receipt: q.receipt,
-                },
+                crate::intraday::Clock::at(q.source, q.receipt),
                 fields,
                 Some(q.clone()),
             ),
@@ -2340,5 +2364,141 @@ mod stale_mark_scope_tests {
             !own.enter(now, &cash, &quote).unwrap(),
             "an old mark in the same sleeve still waits for a fresh quote"
         );
+    }
+}
+
+#[cfg(test)]
+mod quote_order_tests {
+    use super::*;
+    use crate::intraday::{Clock, Levels, Receipt};
+    fn price(v: &str) -> Price {
+        Price::try_from(a(v)).unwrap()
+    }
+    fn quote(bid: &str, source: i64, receipt: i64) -> Quote {
+        Quote {
+            bid: price(bid),
+            ask: price(bid),
+            bid_units: 10,
+            deeper_bids: Vec::new(),
+            ask_units: 10,
+            source,
+            receipt,
+        }
+    }
+    /// The provider can stamp two updates in one millisecond. The book must
+    /// keep the later frame, and it must still ignore one that is older.
+    #[test]
+    fn an_intraday_sample_keeps_arrival_order_within_one_millisecond() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-01T10:00:00+05:30")
+            .unwrap()
+            .timestamp_millis();
+        let receipt = at + 1;
+        let mut sample = Sample::default();
+        let observe = |sample: &mut Sample, bid: &str, clock: Clock| {
+            let touch = quote(bid, clock.source, clock.receipt);
+            sample.observe_intraday(crate::intraday::Features::reduce(Receipt {
+                clock,
+                vwap: None,
+                volume: None,
+                buy_quantity: None,
+                sell_quantity: None,
+                touch: Some(touch),
+                levels: Levels::default(),
+            }));
+        };
+        let frame = |source: i64, receipt: i64, sequence: u64| Clock {
+            source,
+            receipt,
+            sequence,
+        };
+        observe(&mut sample, "120", frame(at, receipt, 1));
+        observe(&mut sample, "90", frame(at, receipt, 2));
+        assert_eq!(
+            sample.executable.as_ref().unwrap().bid,
+            price("90"),
+            "a later frame in the same millisecond is a distinct update"
+        );
+        observe(&mut sample, "120", frame(at, receipt, 1));
+        assert_eq!(
+            sample.executable.as_ref().unwrap().bid,
+            price("90"),
+            "a repeat of the same frame never brings back consumed depth"
+        );
+        observe(&mut sample, "80", frame(at, receipt, 3));
+        assert_eq!(
+            sample.executable.as_ref().unwrap().bid,
+            price("80"),
+            "a frame that advances the same source time replaces the touch"
+        );
+        observe(&mut sample, "90", frame(at - 1, receipt, 9));
+        assert_eq!(
+            sample.executable.as_ref().unwrap().bid,
+            price("80"),
+            "an older source time never replaces a newer touch"
+        );
+        observe(&mut sample, "90", frame(at, receipt - 1, 9));
+        assert_eq!(
+            sample.executable.as_ref().unwrap().bid,
+            price("80"),
+            "an older receipt never replaces a newer touch"
+        );
+    }
+    /// A delayed REST read can still be inside the two-second window after a
+    /// newer pushed quote superseded it. It must not price a stop.
+    #[test]
+    fn a_quote_older_than_the_held_mark_cannot_execute_a_stop() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-01T10:00:00+05:30")
+            .unwrap()
+            .timestamp_millis();
+        let instrument = Instrument {
+            key: "NSE_EQ|INE000000001".into(),
+            symbol: "FIXTURE".into(),
+            series: "EQ".into(),
+            tick: price("0.05"),
+        };
+        let mut book = Portfolio::with_capital(a("5000"));
+        book.model_led = true;
+        book.costs = Some(
+            serde_json::from_str(include_str!(
+                "../../../fixtures/test-legacy-paper-costs.json"
+            ))
+            .unwrap(),
+        );
+        book.execute_plan(
+            now - 1_000,
+            &instrument,
+            &quote("100", now - 1_000, now - 1_000),
+            true,
+            2,
+            price("101"),
+            ExitIntent {
+                stop: Some(price("95")),
+                ..ExitIntent::default()
+            },
+            "d1",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(book.positions[&instrument.key].marked_at, now - 1_000);
+        let newer = quote("120", now - 100, now - 100);
+        book.protect(now, &BTreeMap::from([(instrument.key.clone(), newer)]))
+            .unwrap();
+        assert_eq!(book.positions[&instrument.key].mark, price("120"));
+        let delayed = quote("90", now - 900, now - 400);
+        book.protect(now, &BTreeMap::from([(instrument.key.clone(), delayed)]))
+            .unwrap();
+        assert!(
+            book.positions.contains_key(&instrument.key),
+            "a quote older than the mark must not execute the stop"
+        );
+        assert_eq!(book.positions[&instrument.key].mark, price("120"));
+        let crossing = quote("90", now - 50, now - 50);
+        book.protect(now, &BTreeMap::from([(instrument.key.clone(), crossing)]))
+            .unwrap();
+        assert!(
+            !book.positions.contains_key(&instrument.key),
+            "a fresh later quote still executes the latched stop"
+        );
+        book.reconcile().unwrap();
     }
 }

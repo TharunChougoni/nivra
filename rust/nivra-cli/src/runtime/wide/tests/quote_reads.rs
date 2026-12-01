@@ -44,6 +44,7 @@ fn restart_metadata_uses_original_receipt_and_configured_age() {
                 price: Price::parse("100").unwrap(),
                 source: now,
                 receipt: now,
+                sequence: 0,
                 last_trade: now,
                 prior_close: None,
                 depth: None,

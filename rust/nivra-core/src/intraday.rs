@@ -8,9 +8,36 @@ use crate::{
 pub struct Clock {
     pub source: i64,
     pub receipt: i64,
+    /// Arrival order inside one receipt millisecond. The socket worker stamps
+    /// it on every frame it reads; a REST row or an archived row has none.
+    pub sequence: u64,
 }
 
 impl Clock {
+    /// A clock for data that carries no frame order: a REST row, an archived
+    /// receipt or an observation rebuilt from a stored quote.
+    pub fn at(source: i64, receipt: i64) -> Self {
+        Self {
+            source,
+            receipt,
+            sequence: 0,
+        }
+    }
+
+    /// True when this observation may replace one that carries `older`.
+    ///
+    /// The receipt is when this process read the data, so a later receipt is
+    /// newer data. The provider's source time has millisecond resolution too,
+    /// so two frames can share both clocks; the transport's sequence settles
+    /// those in arrival order. A frame older than what the sample holds in
+    /// either clock never replaces it, and a repeat of the same frame changes
+    /// nothing, so consumed depth never comes back.
+    pub fn replaces(self, older: Clock) -> bool {
+        self.source >= older.source
+            && (self.receipt, self.source, self.sequence)
+                > (older.receipt, older.source, older.sequence)
+    }
+
     pub fn fresh(self, now: i64, limit: i64) -> bool {
         [self.source, self.receipt].into_iter().all(|at| {
             now.checked_sub(at)
@@ -166,10 +193,7 @@ mod tests {
             .unwrap()
             .timestamp_millis();
         let features = Features::reduce(Receipt {
-            clock: Clock {
-                source: midnight - 10,
-                receipt: midnight - 5,
-            },
+            clock: Clock::at(midnight - 10, midnight - 5),
             vwap: Some(99.5),
             volume: Some(15_000),
             buy_quantity: Some(300),

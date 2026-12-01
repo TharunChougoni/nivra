@@ -3,7 +3,7 @@ use cache::Socket;
 use nivra_core::finance::Price;
 use prost::Message;
 use std::collections::VecDeque;
-use wire::{Feed, FeedKind, Ltpc, Response};
+use wire::{Feed, FeedKind, Ltpc, Response, tests::option_frame};
 struct Mock {
     revision: String,
     polls: VecDeque<std::result::Result<Poll, &'static str>>,
@@ -406,6 +406,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
             price: Price::parse("24500").unwrap(),
             source: 1000,
             receipt: 1001,
+            sequence: 0,
             last_trade: 1000,
             prior_close: None,
             depth: None,
@@ -419,6 +420,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
             price: Price::parse("100").unwrap(),
             source: 1000,
             receipt: 1001,
+            sequence: 0,
             last_trade: 1000,
             prior_close: None,
             depth: None,
@@ -1228,5 +1230,94 @@ fn a_dropped_socket_falls_back_to_rest_for_its_own_keys_only() {
     assert_eq!(
         snapshot.health["sockets"]["full"]["reason"],
         "feed_full_needs_two_connections"
+    );
+}
+
+#[test]
+fn held_frames_in_one_receipt_millisecond_keep_their_arrival_order() {
+    let key = "NSE_FO|26000CE".to_string();
+    let cache = Arc::new(Mutex::new(Cache::default()));
+    let settings = Settings::default();
+    let (mut link, _) = full_link(&settings, &cache);
+    link.current = BTreeSet::from([key.clone()]);
+    cache.lock().unwrap().held.insert(key.clone());
+    let mut mock = Mock {
+        revision: "fixture".into(),
+        polls: VecDeque::new(),
+        subscriptions: Vec::new(),
+        changes: Vec::new(),
+        active: false,
+    };
+    // Three frames inside one receipt millisecond. The second shares both
+    // clocks with the first, so only arrival order separates them; the third
+    // advances the provider's source time.
+    link.ingest(&mut mock, &option_frame(&key, 1_000, 119.95, 120.05), 1_001);
+    link.ingest(&mut mock, &option_frame(&key, 1_000, 89.95, 90.05), 1_001);
+    link.ingest(&mut mock, &option_frame(&key, 1_001, 79.95, 80.05), 1_001);
+    let updates: Vec<_> = link
+        .cache
+        .lock()
+        .unwrap()
+        .depth_updates
+        .held
+        .iter()
+        .cloned()
+        .collect();
+    assert_eq!(updates.len(), 3, "every same-millisecond frame is queued");
+    let instrument = Instrument {
+        key: key.clone(),
+        symbol: "NIFTY 26000 CE".into(),
+        series: "CE".into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    let mut sample = nivra_core::execution::Sample::default();
+    let mut bids = Vec::new();
+    for (_, point) in updates {
+        observe_depth(&mut sample, &instrument, &point).unwrap();
+        bids.push(sample.executable.as_ref().map(|quote| quote.bid));
+    }
+    let price = |v: &str| Price::parse(v).unwrap();
+    assert_eq!(
+        bids,
+        [
+            Some(price("119.95")),
+            Some(price("89.95")),
+            Some(price("79.95"))
+        ],
+        "each frame moves the touch, so a stop-crossing frame is not lost"
+    );
+}
+
+#[test]
+fn a_full_held_queue_keeps_the_newest_frames_and_exposes_the_gap() {
+    let key = "NSE_EQ|A".to_string();
+    let mut queue = Cache {
+        held: BTreeSet::from([key.clone()]),
+        ..Cache::default()
+    };
+    let point = |receipt: i64| Point {
+        price: Price::parse("100").unwrap(),
+        source: receipt,
+        receipt,
+        sequence: 0,
+        last_trade: receipt,
+        prior_close: None,
+        depth: None,
+        open_interest: None,
+    };
+    for receipt in 1..=cache::HELD_QUEUE_LIMIT as i64 + 1 {
+        queue.queue_held(key.clone(), point(receipt));
+    }
+    assert_eq!(queue.depth_updates.held.len(), cache::HELD_QUEUE_LIMIT);
+    assert_eq!(queue.depth_updates.held_dropped, 1);
+    assert_eq!(
+        queue.depth_updates.held.front().unwrap().1.receipt,
+        2,
+        "the oldest frame gives way, so protection sees the current touch"
+    );
+    assert_eq!(
+        queue.depth_updates.held.back().unwrap().1.receipt,
+        cache::HELD_QUEUE_LIMIT as i64 + 1,
+        "the newest frame stays"
     );
 }

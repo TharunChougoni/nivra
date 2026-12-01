@@ -65,6 +65,7 @@ fn sample(loaded: bool) {
         price: Price::parse("100").unwrap(),
         source: now - 10,
         receipt: now - 10,
+        sequence: 0,
         last_trade: now - 10,
         prior_close: None,
         depth: None,
