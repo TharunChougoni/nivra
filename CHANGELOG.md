@@ -193,6 +193,15 @@
 
 ### Changed
 
+- The autonomous research loop waits `autoresearch.delay_after_close_minutes`
+  (300, five hours, by default) after a session's own close from the calendar
+  before its first step, so the overnight data and the day's books settle
+  before research reads them. The wait comes from the calendar and the clock on
+  every step, so a controller restart keeps it, a half day uses its earlier
+  close and a day without a session never waits. The off-hours timer exits
+  before the night opens without opening a book, spawning the agent or queueing
+  an alert, and `research-loop status`, `/api/v1/summary` and the `#/research`
+  page name the next work time in plain words (#56).
 - `paper_costs` is now the cash-equity statutory cost stack instead of a flat
   per-side bps assumption: brokerage per order and in bps, the exchange
   transaction charge and IPFT, the SEBI fee, stamp duty on the buy, GST on
@@ -277,6 +286,12 @@
 
 ### Upgrade
 
+- No host step for the research loop's close delay (#56): the key defaults to
+  300 minutes, so an upgraded host keeps the loop waiting five hours after the
+  close. To start it at the close again, set
+  `autoresearch.delay_after_close_minutes` to 0 in `PLANNER_JSON`, validate it
+  with `nivra planner config-check`, and apply it to the stopped book with
+  `nivra config-apply --config PAPER_JSON --confirm-paper-review`.
 - The cash and `NSE_FO` cost blocks changed shape, so a stored paper book and
   a recorded replay manifest from before this release no longer parse
   (`#69`). To move an installed host forward:

@@ -28,7 +28,7 @@ Every command that changes a book needs `--confirm-paper-review`.
 | --- | --- |
 | `nivra-paper.service` | Runs `nivra preflight`, then `nivra paper --config PAPER_CONFIG` |
 | `nivra-update.timer` | Starts `nivra-update.service` (`nivra update`) at :00 and :30 |
-| `nivra-research-loop.timer` | Starts `nivra-research-loop.service` (`nivra research-loop tick`) at :05 and :35; it exits while the controller runs the loop and reports a loop stall when it runs the step |
+| `nivra-research-loop.timer` | Starts `nivra-research-loop.service` (`nivra research-loop tick`) at :05 and :35; it exits while the controller runs the loop, exits without a step until the loop's night opens (`delay_after_close_minutes` after the session close), and reports a loop stall when it runs the step |
 | `SESSIONS_ROOT/research/` | Research record (`research.sqlite`, `objects/`), the loop's job queue and the persistent research workspace |
 | `nivra-dashboard.service` | Optional research-only dashboard for when the paper service is stopped |
 | `~/nivra-current` | Symlink to the installed release; only the updater moves it |
@@ -161,6 +161,7 @@ outside that calendar refuses at startup with `calendar_coverage_missing`.
 | 09:15–15:30 | Protects holdings, scans, runs pi decision turns on triggers and validates paper fills |
 | Close | Seals the report with actual cash, fees and carried holdings |
 | After the seal | Runs the pi review lane once |
+| Close plus `delay_after_close_minutes` | Starts the research loop's first step, five hours after the close by default |
 
 A controller that first starts after 09:15 still adopts the day's session
 until 15:00. Carried holdings get protection at once, and new entries wait for

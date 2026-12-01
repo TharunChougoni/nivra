@@ -320,6 +320,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `turn.max_tool_calls` | 8 | 1 to 40 | Tool calls per autonomous turn |
 | `turn.timeout_ms` | 120000 | 10000 to 900000 | Wall time per autonomous turn |
 | `stop_minute` | 510 (08:30 IST) | 0 to 1439 | On a trading day the loop stops here and waits for the seal |
+| `delay_after_close_minutes` | 300 (five hours) | 0 to 510 | On a session day the loop's first step waits this long after that session's own close from the calendar, so the overnight data and the day's books settle. A day without a session never waits |
 | `max_drawdown_bps` | absent | 1 to 10000 | Keep-rule drawdown limit; absent uses `strategy_acceptance.max_drawdown_bps` |
 | `max_consecutive_failures` | 2 | 1 to 10 | Infrastructure failures in an IST day that pause the loop |
 | `max_attempts` | 3 | 1 to 10 | Attempts of one frozen experiment before it is abandoned |

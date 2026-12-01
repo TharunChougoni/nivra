@@ -125,14 +125,21 @@ unattached findings in their brief; submitting an unassigned idea or recording
 a matching mechanism adopts it into the active campaign.
 
 **When it runs.** From the seal until 08:30 IST (`stop_minute`), and all day on
-weekends and exchange holidays, one step after another while there is work.
+weekends and exchange holidays, one step after another while there is work. On
+a session day the first step also waits `delay_after_close_minutes` (five hours
+by default) after that session's own close from the calendar, so the overnight
+data and the day's books settle first; a half day uses its earlier close, and a
+day without a session never waits. The wait needs no state of its own: every
+step derives it from the calendar and the clock, so a restart keeps it.
 The paper controller steps it on its lane worker after lane turns, and yields
 to decision work and memory pressure. When no controller runs,
 `nivra-research-loop.timer` starts `nivra research-loop tick` every 30 minutes;
 while the controller is up it reports
-`{"status":"skipped","reason":"controller_running"}` and exits 0. Both entry
-points take the same SQLite lease, and only the lease's current generation may
-publish a result.
+`{"status":"skipped","reason":"controller_running"}` and exits 0, and before
+the night opens it reports
+`{"status":"waiting","reason":"waiting_for_close_delay"}` without opening a
+book or spawning the agent. Both entry points take the same SQLite lease, and
+only the lease's current generation may publish a result.
 
 **One step.** Each step makes one durable transition:
 
@@ -249,9 +256,11 @@ USD 8. Each turn still reserves its configured worst case first.
 
 Inspect the loop with `nivra research-loop --config PAPER_CONFIG status`, or in
 `/api/v1/summary` under `research_loop`. Both show only the latest step and its
-reason detail; the API also carries the durable `stall` wait. Each change of
-state or reason is also appended to `SESSIONS_ROOT/research/loop.ndjson`, so
-you can read why the loop waited or failed overnight.
+reason detail, when the loop next works (`next_work_ms`) and the configured
+`close_delay_minutes`; the API also carries the durable `stall` wait. Each
+change of state or reason is also appended to
+`SESSIONS_ROOT/research/loop.ndjson`, so you can read why the loop waited or
+failed overnight.
 
 **Stall notice.** An enabled loop that waits through two eligible nights
 without advancing sends one `research_loop_stall` alert through the same
@@ -261,9 +270,10 @@ off-hours timer. It names the first night of the wait, the reason and the
 reason's detail, such as the missing and extra calendar days. An eligible night
 is one post-seal working window, from a session's close to the next pre-open,
 so a weekend is one night. A disabled loop is never reported, and neither is a
-wait the schedule or the owner explains: after 08:30, a lease the other entry
-point holds, a preempted step, the day ceilings in `autoresearch.day`, a spent
-trial allowance or a completed holdout. A step that advances ends the wait and
+wait the schedule or the owner explains: after 08:30, the hours between a close
+and `delay_after_close_minutes`, a lease the other entry point holds, a
+preempted step, the day ceilings in `autoresearch.day`, a spent trial allowance
+or a completed holdout. A step that advances ends the wait and
 starts a fresh count, and a night the loop was not observed in is not counted.
 The alert store remembers the incident, so a later tick, a restarted controller
 or the other entry point does not repeat it. A failed enqueue is retried on the
