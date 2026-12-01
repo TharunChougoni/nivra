@@ -46,7 +46,7 @@ pub enum QuotePurpose {
     ResearchObservation = 4,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct QuoteObservation {
     pub instrument_key: String,
     pub source_ms: i64,
@@ -58,6 +58,8 @@ pub struct QuoteObservation {
     pub volume: i64,
     pub lower_circuit: i64,
     pub upper_circuit: i64,
+    #[serde(flatten)]
+    pub replay: super::ReplayQuoteFields,
 }
 
 pub struct QuoteBatch<'a> {
@@ -216,12 +218,13 @@ fn insert_quotes(
     tx.execute_typed(
         "INSERT INTO quote_obs
             (instrument_id, receipt_ms, source_ms, purpose, ltp, bid, ask, bid_qty, ask_qty,
-             volume, lower_circuit, upper_circuit, receipt_id)
+             volume, lower_circuit, upper_circuit, receipt_id, session_vwap, total_buy_qty, total_sell_qty)
          SELECT i.id, $2, q.source_ms, $3, q.ltp, q.bid, q.ask, q.bid_qty, q.ask_qty,
-                q.volume, q.lower_circuit, q.upper_circuit, $4
+                q.volume, q.lower_circuit, q.upper_circuit, $4, q.session_vwap, q.total_buy_qty, q.total_sell_qty
          FROM jsonb_to_recordset($1) AS q(
             instrument_key text, source_ms bigint, ltp bigint, bid bigint, ask bigint,
-            bid_qty bigint, ask_qty bigint, volume bigint, lower_circuit bigint, upper_circuit bigint
+            bid_qty bigint, ask_qty bigint, volume bigint, lower_circuit bigint, upper_circuit bigint,
+            session_vwap double precision, total_buy_qty bigint, total_sell_qty bigint
          )
          JOIN instruments i ON i.key = q.instrument_key",
         &[

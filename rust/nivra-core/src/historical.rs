@@ -4,6 +4,7 @@ use crate::{
     execution::{Instrument, POLICY, Portfolio, Quote, Scanner},
     finance::{Amount, CashOrderGrid},
 };
+mod event_encoding;
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

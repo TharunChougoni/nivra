@@ -393,7 +393,7 @@ print(json.dumps({k: numpy.score(v["move_bps"]) for k, v in rows.items()}))
         b"import numpy\ndef on_observation(obs):\n    return {'actions': []}\n",
         &params,
         manifest,
-        &mut crate::runtime::strategy::replay::tape_lines(events),
+        crate::runtime::strategy::replay::EventSource::journal(events),
         &|| None,
     )
     .unwrap()

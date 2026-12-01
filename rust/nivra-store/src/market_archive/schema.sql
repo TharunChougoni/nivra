@@ -28,6 +28,9 @@ CREATE TABLE quote_obs (
     lower_circuit bigint NOT NULL CHECK (lower_circuit >= 0),
     upper_circuit bigint NOT NULL CHECK (upper_circuit >= lower_circuit),
     receipt_id bigint NOT NULL REFERENCES receipts(id),
+    session_vwap double precision,
+    total_buy_qty bigint,
+    total_sell_qty bigint,
     PRIMARY KEY (instrument_id, receipt_ms, receipt_id),
     CHECK ((bid IS NULL) = (bid_qty IS NULL)),
     CHECK ((ask IS NULL) = (ask_qty IS NULL)),
@@ -99,8 +102,6 @@ END;
 $$;
 
 CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON receipts
-    FOR EACH ROW EXECUTE FUNCTION market_archive_reject_mutation();
-CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON quote_obs
     FOR EACH ROW EXECUTE FUNCTION market_archive_reject_mutation();
 CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON daily_bars
     FOR EACH ROW EXECUTE FUNCTION market_archive_reject_mutation();

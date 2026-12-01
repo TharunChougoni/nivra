@@ -64,6 +64,14 @@ impl Amount {
         Self(Decimal::from(value))
     }
 
+    pub fn from_paise(value: i64) -> Self {
+        Self(Decimal::new(value, 2))
+    }
+
+    pub(crate) fn canonical_bytes(self) -> [u8; 16] {
+        self.0.normalize().serialize()
+    }
+
     pub fn from_unsigned(value: u64) -> Self {
         Self(Decimal::from(value))
     }

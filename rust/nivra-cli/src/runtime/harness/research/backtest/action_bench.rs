@@ -393,13 +393,13 @@ pub(super) fn run_plan(
                         to_ms: Some(window.to_ms),
                     };
                     let started = std::time::Instant::now();
-                    let replayed = tape.lines().map_err(Into::into).and_then(|mut lines| {
+                    let replayed = tape.events().map_err(Into::into).and_then(|events| {
                         replay::run(
                             &worker,
                             source,
                             &parameters,
                             &tape.manifest,
-                            &mut lines,
+                            replay::EventSource::archive(events),
                             &|| None,
                         )
                     });

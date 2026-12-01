@@ -27,8 +27,18 @@ to see its version and row counts as JSON. You can repeat either command.
 
 TimescaleDB partitions quote observations by receipt time and minute bars by
 bar time. The compression policies group rows by instrument and compress
-chunks older than one day. Backfill commits each successful receipt, its bars,
-and its coverage in one transaction.
+chunks older than one day. History backfill commits each successful receipt,
+its bars, and its coverage in one transaction.
+
+Archive schema 4 adds nullable session VWAP and total buy and sell quantity
+to quote observations. To upgrade an existing archive, stop the paper
+controller and update Nivra. If the planner config changes, run
+`nivra planner config-check` and apply it with `nivra config-apply`. Run
+`nivra archive backfill-quotes --config PAPER_JSON` as the archive owner,
+then start the controller. The command applies the schema upgrade, runs the
+client at reduced CPU priority, and commits each chunk's quote fields and
+progress together. Rerun the command after an interruption to finish
+pending chunks. New captures write the fields when the broker supplies them.
 
 Use a disposable TimescaleDB database to run the archive integration tests.
 They write synthetic rows.

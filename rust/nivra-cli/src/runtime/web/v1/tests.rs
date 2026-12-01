@@ -1429,6 +1429,7 @@ fn archive_series_reads_five_day_minute_chart_under_200ms() -> crate::runtime::R
                         volume: 1_000,
                         lower_circuit: 8_000,
                         upper_circuit: 12_000,
+                        replay: Default::default(),
                     },
                     QuoteObservation {
                         instrument_key: other.clone(),
@@ -1441,6 +1442,7 @@ fn archive_series_reads_five_day_minute_chart_under_200ms() -> crate::runtime::R
                         volume: 500,
                         lower_circuit: 8_000,
                         upper_circuit: 12_000,
+                        replay: Default::default(),
                     },
                 ],
             };

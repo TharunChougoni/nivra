@@ -183,6 +183,8 @@ pub(crate) fn adapter_sha256() -> String {
         [
             include_str!("mod.rs"),
             include_str!("replay.rs"),
+            include_str!("../../../../nivra-core/src/historical/event_encoding.rs"),
+            include_str!("../paper_replay/archive_window.rs"),
             include_str!("selection.rs"),
             include_str!("../../../../nivra-core/src/strategy.rs"),
             include_str!("../../../../nivra-core/src/sleeve.rs"),
@@ -205,16 +207,31 @@ pub(crate) struct Stopped {
 mod translation;
 pub(crate) use translation::TranslationParity;
 
-/// A tape's events, one line at a time and in time order: split from an
-/// in-memory tape or streamed from the market archive.
-pub(crate) type EventLines<'a> = &'a mut dyn Iterator<Item = Result<Vec<u8>>>;
+/// Journal bytes are verified and decoded at the input boundary. The archive
+/// supplies the same event type directly.
+pub(crate) struct EventSource<'a> {
+    events: Box<dyn Iterator<Item = Result<Event>> + 'a>,
+    journal_sha256: Option<String>,
+}
 
-/// The lines of an in-memory tape.
-pub(crate) fn tape_lines(events: &[u8]) -> impl Iterator<Item = Result<Vec<u8>>> + '_ {
-    events
-        .split(|b| *b == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| Ok(line.to_vec()))
+impl<'a> EventSource<'a> {
+    pub(crate) fn journal(bytes: &'a [u8]) -> Self {
+        let events = bytes
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| nivra_cli::strategy_actions::parse_event_line(line).map_err(Into::into));
+        Self {
+            events: Box::new(events),
+            journal_sha256: Some(digest(bytes)),
+        }
+    }
+
+    pub(crate) fn archive(events: impl Iterator<Item = Result<Event>> + 'a) -> Self {
+        Self {
+            events: Box::new(events),
+            journal_sha256: None,
+        }
+    }
 }
 
 pub(crate) fn run(
@@ -222,7 +239,7 @@ pub(crate) fn run(
     source: &[u8],
     parameters: &Parameters,
     manifest: &[u8],
-    events: EventLines<'_>,
+    events: EventSource<'_>,
     stop: &dyn Fn() -> Option<&'static str>,
 ) -> Result<std::result::Result<Value, Stopped>> {
     run_with_parity(
@@ -245,7 +262,7 @@ pub(crate) fn run_with_parity(
     source: &[u8],
     parameters: &Parameters,
     manifest: &[u8],
-    events: EventLines<'_>,
+    events: EventSource<'_>,
     stop: &dyn Fn() -> Option<&'static str>,
     mut parity: Option<&mut TranslationParity>,
 ) -> Result<std::result::Result<Value, Stopped>> {
@@ -272,13 +289,20 @@ pub(crate) fn run_with_parity(
         identity.last_day,
         &universe,
     );
+    if identity.events_sha256.is_some() && identity.events_sha256 != events.journal_sha256 {
+        return Err("strategy_archive_binding_mismatch".into());
+    }
     let mut events_digest = Sha256::new();
+    events_digest.update(b"nivra-replay-events-v1\0");
+    let mut encoding = Vec::new();
     let mut tape = events
-        .map(|line| {
-            let line = line?;
-            let event = check.event(&line)?;
-            events_digest.update(&line);
-            events_digest.update(b"\n");
+        .events
+        .map(|event| {
+            let event = event?;
+            check.event(&event)?;
+            encoding.clear();
+            event.encode(&mut encoding);
+            events_digest.update(&encoding);
             Ok(event)
         })
         .peekable();
@@ -619,13 +643,6 @@ pub(crate) fn run_with_parity(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if identity
-        .events_sha256
-        .as_ref()
-        .is_some_and(|pinned| *pinned != events_sha256)
-    {
-        return Err("strategy_archive_binding_mismatch".into());
-    }
     let as_of = last_at_ms;
     let unmarked: Vec<&String> = portfolio
         .positions

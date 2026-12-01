@@ -20,7 +20,7 @@ fn fixture_strategy_replays_with_hand_checked_fills_and_fees() {
         SOURCE,
         &parameters,
         MANIFEST,
-        &mut replay::tape_lines(EVENTS),
+        replay::EventSource::journal(EVENTS),
         &|| None,
     )
     .unwrap()
@@ -91,7 +91,7 @@ fn fixture_strategy_replays_with_hand_checked_fills_and_fees() {
         SOURCE,
         &parameters,
         MANIFEST,
-        &mut replay::tape_lines(EVENTS),
+        replay::EventSource::journal(EVENTS),
         &|| None,
     )
     .unwrap()
@@ -216,7 +216,7 @@ fn tape_dates_count_only_sessions_the_strategy_ran_on() {
         SOURCE,
         &parameters,
         MANIFEST,
-        &mut replay::tape_lines(EVENTS),
+        replay::EventSource::journal(EVENTS),
         &|| None,
     )
     .unwrap()

@@ -193,7 +193,7 @@ pub(crate) fn strategy_backtest(
         args.source.as_bytes(),
         &parameters,
         tape.manifest(),
-        &mut tape.lines()?,
+        tape.events()?,
         &stop,
         gate.as_mut().and_then(|g| g.parity.as_mut()),
     ) {
@@ -249,7 +249,7 @@ pub(crate) fn strategy_backtest(
                 source,
                 &options,
                 tape.manifest(),
-                &mut tape.lines()?,
+                tape.events()?,
                 &stop,
             )? {
                 Ok(baseline)
@@ -339,7 +339,7 @@ fn stopped_replay(reason: &str, strategy_calls: usize, last_at_ms: Option<i64>) 
 }
 
 /// What a replay runs over: a book journal's in-memory tape, or an archive
-/// window streamed page by page.
+/// window streamed from a database cursor.
 enum Tape {
     Journal(ExecutionTape),
     Archive(ArchiveTape),
@@ -354,10 +354,10 @@ impl Tape {
     }
 
     /// A fresh pass over the events; the gate replays the parent on another.
-    fn lines(&self) -> Result<Box<dyn Iterator<Item = Result<Vec<u8>>> + '_>> {
+    fn events(&self) -> Result<replay::EventSource<'_>> {
         Ok(match self {
-            Tape::Journal(tape) => Box::new(replay::tape_lines(&tape.events)),
-            Tape::Archive(tape) => Box::new(tape.lines()?),
+            Tape::Journal(tape) => replay::EventSource::journal(&tape.events),
+            Tape::Archive(tape) => replay::EventSource::archive(tape.events()?),
         })
     }
 }

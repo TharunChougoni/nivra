@@ -392,7 +392,9 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         market_archive,
         paper_replay::{ArchiveWindow, DailyWindow, TapeLimits, archive_window_tape},
     };
-    use nivra_store::market_archive::{init, write_quotes, write_session_universe};
+    use nivra_store::market_archive::{
+        backfill_quotes, init, write_quotes, write_session_universe,
+    };
     use std::time::{Duration, Instant};
 
     let tmp = tempfile::tempdir()?;
@@ -474,6 +476,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
                 let row = json!({
                     "instrument_token":key,"timestamp":at-100,"last_price":price("bid"),
                     "volume":o["volume"],"lower_circuit_limit":10,"upper_circuit_limit":1000,
+                    "average_price":99.2345,"total_buy_quantity":501.0,"total_sell_quantity":0,
                     "depth":{
                         "buy":[{"price":price("bid"),"quantity":o["quote"]["bid_units"]}],
                         "sell":[{"price":price("ask"),"quantity":o["quote"]["ask_units"]}]
@@ -520,6 +523,72 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         assert!(!c.sessions_root.as_ref().unwrap().join(day).exists());
         write_session_universe(&mut writer, day.parse()?, &universe)?;
     }
+    market_archive::restore_legacy_schema(&mut writer, 3)?;
+    writer.query("SELECT compress_chunk(show_chunks('quote_obs'))", &[])?;
+    init(&mut writer)?;
+    assert_eq!(
+        archive_window_tape(&c, &check_window, c.allocation()?)
+            .err()
+            .as_deref(),
+        Some("archive_quote_backfill_required")
+    );
+    let mut decoded = 0;
+    let interrupted = backfill_quotes(&mut writer, |raw| {
+        decoded += 1;
+        if decoded > events.len() {
+            return Err("fixture_backfill_interrupted".into());
+        }
+        market_archive::normalize::backfill_fields(raw)
+    });
+    assert_eq!(
+        interrupted.unwrap_err().to_string(),
+        "archive_quote_backfill_receipt_invalid"
+    );
+    assert_eq!(
+        backfill_quotes(&mut writer, market_archive::normalize::backfill_fields)?,
+        2
+    );
+    assert_eq!(
+        backfill_quotes(&mut writer, market_archive::normalize::backfill_fields)?,
+        0
+    );
+    let compressed: i64 = writer
+        .query_one(
+            "SELECT count(*) FROM timescaledb_information.chunks
+         WHERE hypertable_name = 'quote_obs' AND is_compressed",
+            &[],
+        )?
+        .get(0);
+    assert_eq!(compressed, 3);
+
+    let (tape, _) = archive_window_tape(&c, &check_window, c.allocation()?)?;
+    let tape = tape.unwrap();
+    let mut typed = tape.events()?;
+    let first_event = typed.next().unwrap()?;
+    assert_eq!((first_event.at, first_event.available_at), (start, start));
+    assert_eq!(
+        first_event.observations.len(),
+        events[0]["observations"].as_array().unwrap().len()
+    );
+    assert!(
+        first_event
+            .observations
+            .windows(2)
+            .all(|pair| pair[0].key < pair[1].key)
+    );
+    for quote in first_event.observations {
+        assert_eq!(
+            (quote.quote.source, quote.quote.receipt),
+            (start - 100, start)
+        );
+        assert_eq!(quote.session_vwap, Some(99.2345));
+        assert_eq!(quote.total_buy_quantity, Some(501));
+        assert_eq!(quote.total_sell_quantity, Some(0));
+        assert_eq!(quote.archive_sha256.as_deref().map(str::len), Some(64));
+    }
+    assert_eq!(typed.next().unwrap()?.at, start + 1_000);
+    drop(typed);
+
     let submit = |receipt_id| {
         let mut args = candidate_submit_args("archive-strategy", SOURCE);
         args.params = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"].clone();
@@ -625,15 +694,16 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         let budget = Duration::from_millis(max_wall_ms);
         let (tape, coverage) = archive_window_tape(&c, &window, c.allocation()?)?;
         let tape = tape.expect("five sessions of quote tape");
-        let lines = tape.lines()?.collect::<Result<Vec<_>>>()?;
+        let events = tape
+            .events()?
+            .try_fold(0, |n, event| event.map(|_| n + 1))?;
         let elapsed = started.elapsed();
         assert_eq!(coverage.sessions.len(), 5);
         assert!(coverage.missing_sessions.is_empty());
         assert!(elapsed < budget);
         eprintln!(
-            "archive_window_stream_ms={:.1} max_wall_ms={max_wall_ms} stored_batches=22000 lines={}",
-            elapsed.as_secs_f64() * 1_000.0,
-            lines.len()
+            "archive_window_stream_ms={:.1} max_wall_ms={max_wall_ms} stored_batches=22000 events={events}",
+            elapsed.as_secs_f64() * 1_000.0
         );
     } else {
         // Changing an instrument's metadata across sessions still refuses the tape.

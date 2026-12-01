@@ -4,15 +4,8 @@
 
 ### Fixed
 
-- Strategy replays over an archive window stream the quotes instead of
-  building the whole window in memory. Since the feed streams every cash
-  name, one session holds up to 1.4 million quotes, and every replay was
-  refused with `candidate_execution_tape_too_large` (#57). Three full
-  sessions now replay in 73 MB instead of 2.2 GB, with the same events
-  digest and the same report apart from `manifest_sha256` and
-  `adapter_sha256`. The replay parser no longer caps events at 10,000 and
-  observations at 100,000, and no longer reports that cap as
-  `action_replay_chronology_invalid`.
+- Strategy replays stream full-universe session windows. The quote-event,
+  observation, and byte caps apply to book-journal tapes (#57).
 
 ### Changed
 
@@ -24,18 +17,24 @@
   and `backtest_cancel` refuses it. Lane prompts and playbooks read finished
   replays in a later turn.
 - `candidate_compute.strategy.max_wall_ms` accepts up to 1,800,000 (30
-  minutes). A three-session full-universe replay takes about two minutes on
-  a fast host.
-- A streamed tape's manifest pins no `events_sha256`. The replay report
-  carries the digest of the lines it read, and a manifest that pins one is
-  checked when the stream ends.
+  minutes).
+- Archive-window replays stream typed quote rows instead of decoding broker
+  receipts. The v4 archive records session VWAP and total buy and sell
+  quantity. Reports hash typed events, so `events_sha256` changes. A window
+  with pending legacy quote rows returns `archive_quote_backfill_required`.
 
 ### Upgrade
 
-Raise `research_tools.candidate_compute.strategy.max_wall_ms` in the planner
-config so a background replay can finish, for example to 900000, then run
-`nivra planner config-check` and apply it. Replace the agent runtime's
-prompts with this release's `agent/prompts`.
+1. Stop the paper controller and update Nivra. Replace the agent runtime's
+   prompts with this release's `agent/prompts`.
+2. If background replay needs more time, raise
+   `research_tools.candidate_compute.strategy.max_wall_ms` in the planner
+   config, for example to 900000. Validate with `nivra planner config-check`
+   and apply with `nivra config-apply`.
+3. Run `nivra archive backfill-quotes --config PAPER_JSON` to upgrade the
+   archive to schema 4 and fill the replay fields. If interrupted, rerun the
+   command to resume.
+4. Start the controller.
 
 ## 0.24.1 — 2026-12-01
 

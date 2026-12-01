@@ -40,9 +40,10 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
 
     let mut db = market_archive::open(&c)?;
     init(&mut db)?;
-    // Exercise the version-one upgrade in an isolated fixture database.
-    db.batch_execute("DROP TABLE option_evidence; UPDATE schema_version SET version=1")?;
-    init(&mut db)?;
+    for version in [1, 2] {
+        market_archive::restore_legacy_schema(&mut db, version)?;
+        init(&mut db)?;
+    }
     init(&mut db)?;
     let store = Store::open(&dir.path().join("research"))?;
     let at = ist_midnight(session) + 10 * 3_600_000;

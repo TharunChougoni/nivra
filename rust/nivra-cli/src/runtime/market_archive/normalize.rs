@@ -3,6 +3,7 @@ use chrono::DateTime;
 use nivra_core::finance::{Amount, Price};
 use nivra_store::market_archive::{
     CandleBar, CandleBatch, CandleUnit, QuoteBatch, QuoteObservation, QuotePurpose, Receipt,
+    ReplayQuoteFields,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -41,6 +42,18 @@ fn positive_paise(amount: Amount) -> Result<i64> {
         return Err("archive_price_below_one_paisa".into());
     }
     Ok(value)
+}
+
+fn quote_quantity(field: &Value) -> Option<i64> {
+    i64::try_from(nivra_core::intraday::json_quantity(field)?).ok()
+}
+
+fn replay_fields(row: &Value) -> ReplayQuoteFields {
+    ReplayQuoteFields {
+        session_vwap: nivra_core::execution::session_vwap(row),
+        total_buy_qty: quote_quantity(&row["total_buy_quantity"]),
+        total_sell_qty: quote_quantity(&row["total_sell_quantity"]),
+    }
 }
 
 fn quantity(field: &Value) -> Result<i64> {
@@ -82,6 +95,19 @@ pub(in crate::runtime) fn capture_quotes(raw: &str) -> Result<QuoteBatch<'_>> {
         _ => return Err("archive_quote_purpose_invalid".into()),
     };
     let body: Value = serde_json::from_str(&archive.body)?;
+    let unique = quote_rows(&body)?;
+    let observations = unique
+        .into_iter()
+        .filter_map(|(key, row)| quote_observation(key, row?, archive.received_ms).ok())
+        .collect();
+    Ok(QuoteBatch {
+        receipt: Receipt::new(archive.requested_ms, archive.received_ms, raw.as_bytes()),
+        purpose,
+        observations,
+    })
+}
+
+fn quote_rows(body: &Value) -> Result<BTreeMap<&str, Option<&Value>>> {
     if body["status"] != "success" {
         return Err("quote_status".into());
     }
@@ -99,15 +125,16 @@ pub(in crate::runtime) fn capture_quotes(raw: &str) -> Result<QuoteBatch<'_>> {
             .and_modify(|row| *row = None)
             .or_insert(Some(row));
     }
-    let observations = unique
+    Ok(unique)
+}
+
+pub(in crate::runtime) fn backfill_fields(raw: &str) -> Result<Vec<(String, ReplayQuoteFields)>> {
+    let archive: ArchivedQuote = serde_json::from_str(raw)?;
+    let body: Value = serde_json::from_str(&archive.body)?;
+    Ok(quote_rows(&body)?
         .into_iter()
-        .filter_map(|(key, row)| quote_observation(key, row?, archive.received_ms).ok())
-        .collect();
-    Ok(QuoteBatch {
-        receipt: Receipt::new(archive.requested_ms, archive.received_ms, raw.as_bytes()),
-        purpose,
-        observations,
-    })
+        .filter_map(|(key, row)| Some((key.to_owned(), replay_fields(row?))))
+        .collect())
 }
 
 fn quote_observation(key: &str, row: &Value, received_ms: i64) -> Result<QuoteObservation> {
@@ -134,9 +161,10 @@ fn quote_observation(key: &str, row: &Value, received_ms: i64) -> Result<QuoteOb
         ask,
         bid_qty,
         ask_qty,
-        volume: quantity(&row["volume"])?,
+        volume: quote_quantity(&row["volume"]).ok_or("archive_quantity_invalid")?,
         lower_circuit,
         upper_circuit,
+        replay: replay_fields(row),
     })
 }
 
@@ -215,6 +243,11 @@ mod tests {
                 volume: 24123697,
                 lower_circuit: 4250,
                 upper_circuit: 6370,
+                replay: ReplayQuoteFields {
+                    session_vwap: Some(52.56),
+                    total_buy_qty: Some(6917),
+                    total_sell_qty: Some(0),
+                },
             }]
         );
 

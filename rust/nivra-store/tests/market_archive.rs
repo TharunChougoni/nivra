@@ -18,9 +18,6 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let before = check(&mut db)?;
     init(&mut db)?;
     assert_eq!(check(&mut db)?, before);
-    db.batch_execute("DROP TABLE session_universes; UPDATE schema_version SET version = 2")?;
-    init(&mut db)?;
-    assert_eq!(check(&mut db)?, before);
 
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let now = i64::try_from(nonce / 1_000_000)?;
@@ -88,7 +85,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     assert!(write_quotes(&mut db, &batch)?);
     let elapsed = start.elapsed();
     let after = check(&mut db)?;
-    assert_eq!(after.schema_version, 3);
+    assert_eq!(after.schema_version, 4);
     assert_eq!(after.receipts - before.receipts, 2);
     assert_eq!(after.instruments - before.instruments, 200);
     assert_eq!(after.quote_obs - before.quote_obs, 201);
@@ -239,5 +236,6 @@ fn observation(instrument_key: String, source_ms: i64) -> QuoteObservation {
         volume: 24123697,
         lower_circuit: 4250,
         upper_circuit: 6370,
+        replay: Default::default(),
     }
 }

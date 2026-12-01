@@ -85,7 +85,7 @@ struct Outcome {
     exit_at_ms: Option<i64>,
 }
 
-/// Checks tape lines one at a time, in order: each event lies inside the
+/// Checks typed events one at a time, in order: each event lies inside the
 /// tape's dates, after the previous one, and quotes only known instruments
 /// with valid prices. Memory does not grow with the tape, so a caller can
 /// stream a window of any length.
@@ -110,12 +110,7 @@ impl<'a> EventCheck<'a> {
         }
     }
 
-    pub fn event(&mut self, line: &[u8]) -> Result<Event, String> {
-        if line.len() > 2_000_000 {
-            return Err("action_replay_input_limit".into());
-        }
-        let event: Event =
-            serde_json::from_slice(line).map_err(|_| "action_replay_event_invalid")?;
+    pub fn event(&mut self, event: &Event) -> Result<(), String> {
         let day = chrono::DateTime::from_timestamp_millis(event.at)
             .ok_or("action_replay_clock_invalid")?
             .with_timezone(&chrono::FixedOffset::east_opt(19800).expect("IST"))
@@ -146,8 +141,15 @@ impl<'a> EventCheck<'a> {
             }
         }
         self.last_at = Some(event.at);
-        Ok(event)
+        Ok(())
     }
+}
+
+pub fn parse_event_line(line: &[u8]) -> Result<Event, String> {
+    if line.len() > 2_000_000 {
+        return Err("action_replay_input_limit".into());
+    }
+    serde_json::from_slice(line).map_err(|_| "action_replay_event_invalid".into())
 }
 
 /// Every event of an in-memory tape, checked. The tape's byte cap bounds it.
@@ -161,8 +163,12 @@ pub fn parse_archive_events(
     let tape = events
         .split(|b| *b == b'\n')
         .filter(|line| !line.is_empty())
-        .map(|line| check.event(line))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|line| {
+            let event = parse_event_line(line)?;
+            check.event(&event)?;
+            Ok(event)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     if tape.is_empty() {
         return Err("action_replay_empty_tape".into());
     }

@@ -1,6 +1,13 @@
 use super::*;
-use nivra_core::time::ExchangeDate;
-use nivra_store::market_archive::{quote_receipt_bodies, quote_receipt_ids, quote_watermark};
+use nivra_core::{
+    execution::Quote,
+    finance::{CashOrderGrid, Price},
+    historical::{Event, EventKind, Observation},
+    time::ExchangeDate,
+};
+use nivra_store::market_archive::{
+    QuoteReplayRows, ReplayQuote, quote_replay_coverage, quote_watermark,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -130,30 +137,19 @@ pub(super) fn prepared_daily_volumes(
         .collect())
 }
 
-fn retain_pinned_receipts(ids: &mut Vec<(i64, i64)>, from: i64, to: i64, watermark: i64) {
-    ids.retain(|&(received, id)| (from..=to).contains(&received) && id <= watermark);
-}
-
-/// One session of an archive window: its receipts in order and the
-/// instruments its quotes resolve against.
-struct SessionReceipts {
+struct SessionQuotes {
+    from: i64,
     to: i64,
-    ids: Vec<(i64, i64)>,
-    instruments: Vec<Instrument>,
+    instruments: BTreeMap<String, Instrument>,
 }
 
-/// An archive window ready to replay. Holds only receipt ids, the universe
-/// and the manifest; quote bodies are read page by page by [`ArchiveLines`],
-/// so memory does not grow with the window. The manifest pins no events
-/// digest: the replay computes and reports it.
+/// A pinned archive window. The iterator holds one SQL page and one receipt.
 pub(crate) struct ArchiveTape {
     pub manifest: Vec<u8>,
     settings: crate::runtime::MarketArchiveSettings,
-    sessions: Vec<SessionReceipts>,
+    sessions: Vec<SessionQuotes>,
+    watermark: i64,
 }
-
-/// Receipts read per archive query while streaming.
-const PAGE: usize = 64;
 
 pub(crate) fn archive_window_tape(
     c: &Config,
@@ -204,13 +200,14 @@ fn archive_window_tape_with(
     let (mut max_gap_ms, mut previous_ms) = (0i64, None::<i64>);
     for (day, from, to) in window.sessions(c)? {
         report.sessions.push(day);
-        let mut ids = quote_receipt_ids(&mut db, from, to, watermark, i64::MAX)
-            .map_err(|_| "archive_quote_read_failed")?;
-        // Keep the replay boundary local as well as in the archive query.
-        retain_pinned_receipts(&mut ids, from, to, watermark);
-        if ids.is_empty() {
+        let Some(coverage) = quote_replay_coverage(&mut db, from, to, watermark)
+            .map_err(|_| "archive_quote_read_failed")?
+        else {
             report.missing_sessions.push(day);
             continue;
+        };
+        if coverage.backfill_required {
+            return Err("archive_quote_backfill_required".into());
         }
         let instruments = resolve_universe(&mut db, day)?;
         if instruments.is_empty() {
@@ -224,16 +221,18 @@ fn archive_window_tape_with(
                 return Err("candidate_archive_instrument_changed".into());
             }
         }
-        for &(received, _) in &ids {
-            if let Some(previous) = previous_ms {
-                max_gap_ms = max_gap_ms.max(received.saturating_sub(previous));
-            }
-            previous_ms = Some(received);
+        if let Some(previous) = previous_ms {
+            max_gap_ms = max_gap_ms.max(coverage.first_ms.saturating_sub(previous));
         }
-        sessions.push(SessionReceipts {
+        max_gap_ms = max_gap_ms.max(coverage.max_gap_ms);
+        previous_ms = Some(coverage.last_ms);
+        sessions.push(SessionQuotes {
+            from,
             to,
-            ids,
-            instruments,
+            instruments: instruments
+                .into_iter()
+                .map(|i| (i.key.clone(), i))
+                .collect(),
         });
     }
     if sessions.is_empty() {
@@ -278,143 +277,143 @@ fn archive_window_tape_with(
             manifest,
             settings: settings.clone(),
             sessions,
+            watermark,
         }),
         report,
     ))
 }
 
 impl ArchiveTape {
-    /// A fresh pass over the window's tape lines, on its own connection.
-    pub(crate) fn lines(&self) -> std::result::Result<ArchiveLines<'_>, String> {
+    pub(crate) fn events(&self) -> std::result::Result<ArchiveEvents<'_>, String> {
         let db = super::super::market_archive::connect(&self.settings)
             .map_err(|_| "archive_connection_failed")?;
-        Ok(ArchiveLines {
+        Ok(ArchiveEvents {
             tape: self,
-            db,
+            rows: QuoteReplayRows::new(db),
             session: 0,
-            next: 0,
-            index: None,
-            pending: std::collections::VecDeque::new(),
+            started: false,
+            next: None,
         })
     }
 }
 
-/// The tape lines of an [`ArchiveTape`], read [`PAGE`] receipts at a time.
-/// A receipt whose observations all postdate it yields no line, as before.
-pub(crate) struct ArchiveLines<'a> {
+pub(crate) struct ArchiveEvents<'a> {
     tape: &'a ArchiveTape,
-    db: nivra_store::market_archive::ArchiveClient,
+    rows: QuoteReplayRows,
     session: usize,
-    next: usize,
-    index: Option<BTreeMap<&'a str, &'a Instrument>>,
-    pending: std::collections::VecDeque<Vec<u8>>,
+    started: bool,
+    next: Option<ReplayQuote>,
 }
 
-impl ArchiveLines<'_> {
-    fn fill(&mut self) -> std::result::Result<(), String> {
-        while self.pending.is_empty() {
-            let Some(session) = self.tape.sessions.get(self.session) else {
-                return Ok(());
-            };
-            if self.next >= session.ids.len() {
-                (self.session, self.next, self.index) = (self.session + 1, 0, None);
-                continue;
+impl ArchiveEvents<'_> {
+    fn read_event(&mut self) -> std::result::Result<Option<Event>, &'static str> {
+        let failed = |_| "archive_quote_read_failed";
+        while let Some(session) = self.tape.sessions.get(self.session) {
+            if !self.started {
+                self.rows
+                    .start_session(session.from, session.to, self.tape.watermark)
+                    .map_err(failed)?;
+                self.started = true;
             }
-            let index = self.index.get_or_insert_with(|| {
-                session
-                    .instruments
-                    .iter()
-                    .map(|i| (i.key.as_str(), i))
-                    .collect()
-            });
-            let page = &session.ids[self.next..(self.next + PAGE).min(session.ids.len())];
-            self.next += page.len();
-            let bodies = quote_receipt_bodies(&mut self.db, page)
-                .map_err(|_| "archive_quote_read_failed")?;
-            for (&(received, _), raw) in page.iter().zip(bodies) {
-                let mut receipt =
-                    archived_receipt(index, received, Some(received), &raw, session.to)?;
-                receipt.observations.retain(|o| {
-                    o["quote"]["source"]
-                        .as_i64()
-                        .is_some_and(|source| source <= received)
-                });
-                if !receipt.observations.is_empty() {
-                    let mut line = receipt_line(&receipt)?;
-                    line.pop();
-                    self.pending.push_back(line);
+            let first = match self.next.take() {
+                Some(row) => Some(row),
+                None => self.rows.next_row().map_err(failed)?,
+            };
+            let Some(mut row) = first else {
+                self.session += 1;
+                self.started = false;
+                continue;
+            };
+            let receipt_id = row.receipt_id;
+            let sha256: String = row
+                .receipt_sha256
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let mut event = Event {
+                at: row.receipt_ms,
+                available_at: row.receipt_ms,
+                kind: if row.screening {
+                    EventKind::Screen
+                } else {
+                    EventKind::Protection
+                },
+                observations: Vec::new(),
+            };
+            loop {
+                if let Some(i) = session.instruments.get(&row.key)
+                    && let Some(observation) = replay_observation(row, i, &sha256)
+                {
+                    event.observations.push(observation);
+                }
+                match self.rows.next_row().map_err(failed)? {
+                    Some(next) if next.receipt_id == receipt_id && next.receipt_ms == event.at => {
+                        row = next;
+                    }
+                    next => {
+                        self.next = next;
+                        break;
+                    }
                 }
             }
+            if !event.observations.is_empty() {
+                return Ok(Some(event));
+            }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
-impl Iterator for ArchiveLines<'_> {
-    type Item = crate::runtime::Result<Vec<u8>>;
+impl Iterator for ArchiveEvents<'_> {
+    type Item = Result<Event>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Err(error) = self.fill() {
-            // Stop after the first failure: a later page would skip receipts.
-            self.session = self.tape.sessions.len();
-            self.pending.clear();
-            return Some(Err(error.into()));
+        match self.read_event() {
+            Ok(event) => event.map(Ok),
+            Err(error) => {
+                self.session = self.tape.sessions.len();
+                Some(Err(error.into()))
+            }
         }
-        self.pending.pop_front().map(Ok)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pinned_receipts_reproduce_the_tape_after_appends() {
-        let fixture = include_str!("../../../../../fixtures/strategy/events.jsonl");
-        let rows = fixture
-            .lines()
-            .enumerate()
-            .map(|(i, line)| {
-                let event: Value = serde_json::from_str(line).unwrap();
-                ((event["at"].as_i64().unwrap(), i as i64 + 1), event)
-            })
-            .collect::<BTreeMap<_, _>>();
-        let from = rows.keys().next().unwrap().0;
-        let tape_hash = |mut ids| {
-            retain_pinned_receipts(&mut ids, from, from + 3_000, 3);
-            let mut tape = ExecutionTapeBuilder::new(
-                Amount::from_integer(5000),
-                TapeLimits {
-                    max_quote_events: 5,
-                    max_observations: 100,
-                    max_tape_bytes: 64_000,
-                },
-            )
-            .unwrap();
-            for id in ids {
-                let event = &rows[&id];
-                tape.push(QuoteReceipt {
-                    at_ms: id.0,
-                    receipt_ms: event["available_at"].as_i64().unwrap(),
-                    kind: QuotePurposeV1::Protection,
-                    observations: event["observations"].as_array().unwrap().clone(),
-                })
-                .unwrap();
-            }
-            let manifest: Value = serde_json::from_str(include_str!(
-                "../../../../../fixtures/strategy/manifest.json"
-            ))
-            .unwrap();
-            let universe = serde_json::from_value(manifest["universe"].clone()).unwrap();
-            let day = manifest["session"].as_str().unwrap().parse().unwrap();
-            tape.finish(day, None, universe, BTreeMap::new(), json!({}), true)
-                .map(|tape| nivra_core::replay::digest(&tape.events))
-                .unwrap()
-        };
-        let initial: Vec<_> = rows.keys().take(3).copied().collect();
-        let hash = tape_hash(initial.clone());
-        assert_ne!(hash, tape_hash(initial[..2].to_vec()));
-        // The fourth receipt is inside the time window but its ID follows the pin.
-        assert_eq!(hash, tape_hash(rows.keys().copied().collect()));
+fn replay_observation(row: ReplayQuote, i: &Instrument, sha256: &str) -> Option<Observation> {
+    let bid = Price::try_from(Amount::from_paise(row.bid)).ok()?;
+    let ask = Price::try_from(Amount::from_paise(row.ask)).ok()?;
+    let grid = CashOrderGrid::new(1, i.tick).ok()?;
+    if bid > ask || grid.validate(1, bid).is_err() || grid.validate(1, ask).is_err() {
+        return None;
     }
+    Some(Observation {
+        key: row.key,
+        quote: Quote {
+            bid,
+            ask,
+            bid_units: u64::try_from(row.bid_qty).ok()?,
+            ask_units: u64::try_from(row.ask_qty).ok()?,
+            source: row.source_ms,
+            receipt: row.receipt_ms,
+        },
+        lower_circuit_limit: Amount::from_paise(row.lower_circuit),
+        upper_circuit_limit: Amount::from_paise(row.upper_circuit),
+        volume: u64::try_from(row.volume).ok()?,
+        session_vwap: row.fields.session_vwap,
+        total_buy_quantity: row.fields.total_buy_qty.and_then(|qty| qty.try_into().ok()),
+        total_sell_quantity: row
+            .fields
+            .total_sell_qty
+            .and_then(|qty| qty.try_into().ok()),
+        archive_sha256: Some(sha256.to_owned()),
+        event_at_ms: None,
+        available_at_ms: None,
+        purpose: Some(
+            if row.screening {
+                "scanner"
+            } else {
+                "execution_or_protection"
+            }
+            .into(),
+        ),
+    })
 }

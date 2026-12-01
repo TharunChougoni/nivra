@@ -7,6 +7,7 @@ pub use backtest::{
     bar_snapshot_with_prefix, ist_midnight, read_bar_batches,
 };
 pub mod options;
+mod quote_replay;
 mod reader;
 mod universes;
 mod writer;
@@ -17,6 +18,10 @@ pub use history::{
     last_daily_bar_day, latest_daily_bars, lock_history_download,
 };
 pub use postgres::Client as ArchiveClient;
+pub use quote_replay::{
+    QuoteReplayCoverage, QuoteReplayRows, ReplayQuote, ReplayQuoteFields, backfill_quotes,
+    quote_replay_coverage,
+};
 pub use reader::{
     MAX_QUOTE_BODY_BYTES, QuoteBodies, quote_receipt_bodies, quote_receipt_ids, quote_reference,
     quote_watermark,
@@ -35,7 +40,7 @@ use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 /// Advisory lock keys. Each guards one thing, so a long holder of one never
 /// blocks another: schema init, a history download pass, quote id ordering.
@@ -111,13 +116,30 @@ pub fn init(db: &mut Client) -> Result<()> {
     let version = tx.query_opt("SELECT version FROM schema_version WHERE singleton", &[])?;
     match version.as_ref().map(|row| row.get::<_, i32>(0)) {
         Some(SCHEMA_VERSION) => {}
-        Some(1) => {
-            tx.batch_execute(include_str!("options.sql"))?;
-            tx.batch_execute(include_str!("universes.sql"))?;
-            tx.execute("UPDATE schema_version SET version = $1", &[&SCHEMA_VERSION])?;
-        }
-        Some(2) => {
-            tx.batch_execute(include_str!("universes.sql"))?;
+        Some(version @ 1..=3) => {
+            tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&QUOTE_ORDER_LOCK])?;
+            if version == 1 {
+                tx.batch_execute(include_str!("options.sql"))?;
+            }
+            if version <= 2 {
+                tx.batch_execute(include_str!("universes.sql"))?;
+            }
+            tx.batch_execute(
+                "ALTER TABLE quote_obs
+                    ADD COLUMN session_vwap double precision,
+                    ADD COLUMN total_buy_qty bigint,
+                    ADD COLUMN total_sell_qty bigint;
+                 DROP TRIGGER append_only ON quote_obs",
+            )?;
+            tx.batch_execute(include_str!("quote_replay.sql"))?;
+            tx.execute(
+                "INSERT INTO quote_replay_backfill
+                 SELECT range_start_integer, range_end_integer, watermark.id
+                 FROM timescaledb_information.chunks,
+                      (SELECT COALESCE(max(id), 0) AS id FROM receipts WHERE kind = 1) watermark
+                 WHERE hypertable_schema = current_schema() AND hypertable_name = 'quote_obs'",
+                &[],
+            )?;
             tx.execute("UPDATE schema_version SET version = $1", &[&SCHEMA_VERSION])?;
         }
         Some(_) => return Err("archive_schema_version_unsupported".into()),
@@ -125,6 +147,7 @@ pub fn init(db: &mut Client) -> Result<()> {
             tx.batch_execute(include_str!("schema.sql"))?;
             tx.batch_execute(include_str!("options.sql"))?;
             tx.batch_execute(include_str!("universes.sql"))?;
+            tx.batch_execute(include_str!("quote_replay.sql"))?;
             tx.execute(
                 "INSERT INTO schema_version (version) VALUES ($1)",
                 &[&SCHEMA_VERSION],

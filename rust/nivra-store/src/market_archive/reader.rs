@@ -75,7 +75,7 @@ fn fetch(db: &mut ArchiveClient, keys: &[ReceiptKey]) -> Result<Bodies> {
     .collect()
 }
 
-fn decode((hash, _): ReceiptKey, compressed: &[u8]) -> Result<String> {
+pub(super) fn decode((hash, _): ReceiptKey, compressed: &[u8]) -> Result<String> {
     let body = zstd::bulk::decompress(compressed, MAX_QUOTE_BODY_BYTES)?;
     if <[u8; 32]>::from(Sha256::digest(&body)) != hash {
         return Err("archive_receipt_conflict".into());

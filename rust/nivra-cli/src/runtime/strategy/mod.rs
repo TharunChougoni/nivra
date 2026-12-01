@@ -476,7 +476,7 @@ pub(crate) fn replay_entry(
             &read(source, 262_144)?,
             &parameters,
             &read(manifest, 512 * 1024)?,
-            &mut replay::tape_lines(&events),
+            replay::EventSource::journal(&events),
             &|| None,
         )?
         .map_err(|stopped| stopped.reason)?;

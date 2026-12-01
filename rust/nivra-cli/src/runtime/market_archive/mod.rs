@@ -31,6 +31,8 @@ pub(crate) enum Command {
     Init(Options),
     /// Print the schema version and table counts.
     Check(Options),
+    /// Fill the replay fields of archived quotes after a schema upgrade.
+    BackfillQuotes(Options),
     /// Print dated Nifty option tape coverage.
     OptionCoverage {
         #[command(flatten)]
@@ -108,6 +110,14 @@ fn run(command: Command) -> Result<()> {
                 serde_json::to_string(&market_archive::check(&mut db)?)?
             );
         }
+        Command::BackfillQuotes(options) => {
+            nivra_sandbox::hardening::lower_worker_priority()
+                .map_err(|_| "archive_quote_backfill_priority_failed")?;
+            let mut db = connect_from_config(&options.config)?;
+            market_archive::init(&mut db)?;
+            let chunks = market_archive::backfill_quotes(&mut db, normalize::backfill_fields)?;
+            println!("archive_quote_backfill_complete chunks={chunks}");
+        }
         Command::OptionCoverage { options, session } => {
             let mut db = connect_from_config(&options.config)?;
             println!(
@@ -169,6 +179,29 @@ pub(crate) fn entry(command: Command) -> ExitCode {
 pub(crate) fn from_paise(paise: i64) -> Result<nivra_core::finance::Amount> {
     use nivra_core::finance::Amount;
     Ok(Amount::from_integer(paise).checked_div(Amount::from_integer(100))?)
+}
+
+/// Re-create an older schema in an isolated archive test database.
+#[cfg(test)]
+pub(crate) fn restore_legacy_schema(db: &mut ArchiveClient, version: i32) -> Result<()> {
+    let mut tx = db.transaction()?;
+    tx.batch_execute(
+        "DROP TABLE quote_replay_backfill;
+         ALTER TABLE quote_obs DROP COLUMN session_vwap, DROP COLUMN total_buy_qty,
+                               DROP COLUMN total_sell_qty;
+         DROP FUNCTION market_archive_guard_quote_mutation() CASCADE;
+         CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON quote_obs
+             FOR EACH ROW EXECUTE FUNCTION market_archive_reject_mutation()",
+    )?;
+    if version <= 2 {
+        tx.batch_execute("DROP TABLE session_universes")?;
+    }
+    if version == 1 {
+        tx.batch_execute("DROP TABLE option_evidence")?;
+    }
+    tx.execute("UPDATE schema_version SET version = $1", &[&version])?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Settings for a new, empty database on the disposable TimescaleDB that

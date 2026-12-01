@@ -556,19 +556,38 @@ Use an archive window for recent intraday fill realism. Set
 inclusive span. The default is 14 calendar days and the allowed range is 1
 through 60.
 
-An archive window streams. The replay lists the window's receipt IDs, then
-reads and checks quote bodies 64 receipts at a time while the strategy runs,
-so memory stays flat however long the window is. The receipt, observation and
-byte limits apply only to a book-journal tape. `max_wall_ms` (1 ms to 30
-minutes) still bounds every replay. The manifest of a streamed tape pins no `events_sha256`; the report
-carries the digest of the streamed lines, which equals the digest of the same
-tape built in memory.
+The replay reads typed quote observations through one database cursor per
+session. It keeps one page of rows and one receipt in memory. The receipt,
+observation, and byte limits apply to book-journal tapes. `max_wall_ms` (1 ms
+to 30 minutes) bounds every replay.
 
-On 26, 27 and 30 November 2026 (23,314 receipts, 2.6 million quotes, 2,873
-names), a replay of `bollinger_reversion` peaked at 73 MB and took 94 s on the
-local archive copy: 48 s decoding receipt bodies, 11 s in 19,575 strategy
-calls, 4 s reading the archive and the rest in the engine. Building the same
-tape in memory peaked at 2.2 GB.
+Each event groups rows from the same receipt. Events are ordered by receipt
+time and ID, and observations by instrument key. The source keeps the
+archive's existing normalization rules. Capture drops rows without a valid
+last price and drops all rows for duplicate instrument tokens in a receipt.
+Prices and circuit limits use the archive's paise precision. Replay requires
+both sides of the book, an uncrossed bid and ask on the instrument's tick
+grid, circuit limits, and volume. A receipt without usable observations
+produces no event.
+
+The report's `events_sha256` hashes the canonical binary encoding of the
+typed events, including their original receipt provenance. Journal
+manifests still verify the original tape bytes before replay. Report
+digests from earlier releases use a different encoding.
+
+After upgrading a schema v3 archive, run
+`nivra archive backfill-quotes --config PAPER_JSON`. A window that includes
+pending quote data fails with `archive_quote_backfill_required`. The command
+reads the preserved receipts and fills session VWAP and total buy and sell
+quantity. It commits one TimescaleDB chunk at a time, with pages of 16
+receipts and a disk-backed staging table. Since the update covers the
+whole chunk, the command uses `decompress_chunk` before writing a
+compressed chunk and `compress_chunk` before committing it. Rerun the
+command after an interruption to resume at the first unfinished chunk.
+Run it outside market hours when the current chunk has legacy data, since
+the rewrite can lock that chunk. See the
+[archive upgrade procedure](MARKET_DATA.md#shared-market-archive) and
+[TimescaleDB rowstore conversion](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/convert_to_rowstore).
 
 The paper config must set `market_archive`. The market archive stores each
 session's frozen cash instrument universe (`session_universes`), written when
@@ -598,12 +617,10 @@ archived `session_universes` unchanged when reproducing a tape.
 The result includes the after-cost summary and acceptance verdict. The report
 is kept as `model/strategy-replays/<sha256>.json` in the book.
 
-The replay shares a worker with fno and equity turns. Tape construction and
-strategy calls share `max_wall_ms` (default 20,000, maximum 120,000). A budget
-stop returns `strategy_replay_wall_budget`. A waiting fno or equity turn returns
-`strategy_replay_preempted`. Both return progress without a report. If the
-request exceeds the quote-event, observation or byte cap, narrow the daily
-slice or selection window and retry.
+Tape construction and strategy calls share `max_wall_ms`. The default
+is 20,000 ms. A budget stop returns `strategy_replay_wall_budget` and
+progress without a report. To reduce the work, narrow the daily slice
+or selection window.
 
 ### Backtest years of archived bars
 
