@@ -426,3 +426,26 @@ test("a partial price batch merges per instrument and reads price_kind from the 
   assert.equal(second.gap, false);
   assert.equal(second.matched, false);
 });
+test("an equity checkpoint says when its valuation used older marks", () => {
+  const projected = projectSeries(
+    {
+      points: [
+        { at: 1000, equity: "5000", cash: "5000", marks_stale: false },
+        {
+          at: 2000,
+          equity: "5100",
+          cash: "5000",
+          marks_stale: true,
+          stale_mark_count: 2,
+        },
+        { at: 3000, equity: "5200", marks_stale: null, stale_mark_count: null },
+      ],
+    },
+    "account-equity",
+  );
+  assert.equal(projected.points[0].marksStale, false);
+  assert.equal(projected.points[1].marksStale, true);
+  assert.equal(projected.points[1].staleMarkCount, 2);
+  assert.equal(projected.points[2].marksStale, undefined);
+  assert.equal(projected.points[2].staleMarkCount, undefined);
+});

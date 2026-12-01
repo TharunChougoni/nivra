@@ -26,6 +26,11 @@
   price. Each sell order pays one fee across its fills (#59, #61).
 - Exit revisions preserve omitted fields. A wider stop or add-on rechecks risk
   against the entire holding (#60).
+- A stale held mark blocks new entries only in the sleeve that uses it for
+  sizing. Protective exits still require fresh executable quotes (#66).
+- The summary flags stale held marks by instrument, and the equity chart
+  labels checkpoints based on older marks. The controller sends a
+  `held_quote_stale` warning when a held mark stays stale (#66).
 
 ### Changed
 
@@ -59,6 +64,9 @@
   interrupted, repeat the [reviewed advance](docs/OPERATIONS.md#rollover).
 - Replay affected strategies again because the updated engine can produce
   different fills and fees.
+- The book adds checkpoint freshness metadata on upgrade. Checkpoints from
+  before the change have unknown freshness. If the alert receiver filters
+  event names, allow `held_quote_stale`.
 - Provision `~/.config/nivra/release-allowed-signers` (`0600`) with the owner's
   offline release public key (`nivra-release namespaces="nivra-release" <pubkey>`)
   and set the same content in GitHub Actions `RELEASE_ALLOWED_SIGNERS`. When

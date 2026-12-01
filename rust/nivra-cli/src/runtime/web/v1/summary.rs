@@ -6,6 +6,33 @@ pub(crate) fn portfolio_equity(portfolio: &serde_json::Value) -> Option<String> 
         .and_then(|p| p.equity().ok())
         .map(|equity| equity.to_string())
 }
+/// Held marks the view records as older than the executable bound. The view's
+/// `as_of_ms` is the only clock used; a view without one proves nothing stale.
+pub(crate) fn stale_held_marks(view: &serde_json::Value) -> Vec<nivra_core::execution::StaleMark> {
+    let at = view["as_of_ms"].as_i64().unwrap_or(0);
+    if at <= 0 {
+        return Vec::new();
+    }
+    serde_json::from_value::<Portfolio>(view["portfolio"].clone())
+        .map(|portfolio| portfolio.stale_marks(at))
+        .unwrap_or_default()
+}
+
+/// How much of the reported equity rests on older marks. The equity keeps the
+/// recorded marks; this only says whether they are inside the bound.
+pub(crate) fn portfolio_valuation(view: &serde_json::Value) -> serde_json::Value {
+    use serde_json::json;
+    let stale = stale_held_marks(view);
+    json!({
+        "basis": "recorded_position_marks",
+        "marks_fresh": stale.is_empty(),
+        "stale_mark_count": stale.len(),
+        "stale_instruments": stale.iter().map(|mark| mark.instrument_key.clone()).collect::<Vec<_>>(),
+        "oldest_mark_age_ms": stale.iter().map(|mark| mark.age_ms).max(),
+        "max_age_ms": nivra_core::market::MAX_FINANCIAL_AGE_MS,
+    })
+}
+
 pub(crate) fn portfolio_positions(portfolio: &serde_json::Value) -> Vec<serde_json::Value> {
     portfolio["positions"]
         .as_object()
@@ -116,6 +143,19 @@ pub(crate) fn derived_alerts(view: &serde_json::Value) -> Vec<serde_json::Value>
             "History preparation is incomplete; gaps stay explicit.",
             "history_preparation",
         );
+    }
+    for mark in stale_held_marks(view) {
+        alerts.push(json!({
+            "id":format!("held_quote_stale:{}", mark.instrument_key),
+            "severity":"warning",
+            "message":format!(
+                "{} has no executable quote; entries in the {} sleeve wait for a fresh mark.",
+                mark.instrument_key,
+                mark.sleeve.as_str()
+            ),
+            "source":"portfolio","observed_at_ms":at,
+            "delivery":"workspace_only","execution_authority":false
+        }));
     }
     alerts
 }
@@ -277,6 +317,7 @@ pub(crate) fn build_summary_envelope(view: &serde_json::Value) -> serde_json::Va
     body["equity"] = portfolio_equity(portfolio)
         .map(serde_json::Value::String)
         .unwrap_or(serde_json::Value::Null);
+    body["valuation"] = portfolio_valuation(view);
     body["counts"] = serde_json::json!({
         "positions":portfolio["positions"].as_object().map_or(0,|v|v.len()),
         "fills":portfolio["fills"].as_array().map_or(0,|v|v.len()),

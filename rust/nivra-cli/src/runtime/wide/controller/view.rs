@@ -1,6 +1,9 @@
 //! Alerts, planner status and the published dashboard view.
 use super::*;
 
+/// Least time a held mark stays stale before the operator hears about it.
+const HELD_STALE_ALERT_MS: i64 = 30_000;
+
 impl Controller {
     pub(super) fn emit_transitions(&mut self, t: Now, active: bool) -> Result<()> {
         let Now { now, day, m } = t;
@@ -55,11 +58,45 @@ impl Controller {
                 );
                 self.stale_seen = true;
             }
+            self.alert_stale_held_marks(now);
         } else {
             self.stale_since = None;
             self.stale_seen = false;
         }
         Ok(())
+    }
+
+    /// One notice per held instrument per stale episode. An illiquid name on
+    /// the LTPC stream goes stale for seconds at a time all session, so the
+    /// notice waits for a mark that stays old and clears when it ticks again.
+    fn alert_stale_held_marks(&mut self, now: i64) {
+        if self.p.stopped || self.p.closed {
+            return;
+        }
+        let stale = self.p.stale_marks(now);
+        let stale_keys = stale
+            .iter()
+            .map(|mark| mark.instrument_key.as_str())
+            .collect::<BTreeSet<_>>();
+        self.stale_mark_alerted
+            .retain(|key| stale_keys.contains(key.as_str()));
+        for mark in stale {
+            if mark.age_ms < HELD_STALE_ALERT_MS
+                || !self.stale_mark_alerted.insert(mark.instrument_key.clone())
+            {
+                continue;
+            }
+            self.alerts.emit(
+                Event::HeldQuoteStale,
+                self.config.session,
+                serde_json::json!({
+                    "instrument_key":mark.instrument_key,
+                    "sleeve":mark.sleeve.as_str(),
+                    "mark_age_ms":mark.age_ms,
+                    "max_age_ms":nivra_core::market::MAX_FINANCIAL_AGE_MS,
+                }),
+            );
+        }
     }
 
     pub(super) fn refresh_planner_status(&mut self) -> Result<()> {
@@ -183,9 +220,13 @@ impl Controller {
                 &self.db,
                 self.config.session,
                 &mut series,
-                now,
-                &self.p.cash.to_string(),
-                &equity.to_string(),
+                web::EquityCheckpoint {
+                    at: now,
+                    cash: &self.p.cash.to_string(),
+                    equity: &equity.to_string(),
+                    // The valuation is only as fresh as its oldest mark.
+                    stale_marks: Some(self.p.stale_marks(now).len()),
+                },
             )
         {
             eprintln!("{error}");

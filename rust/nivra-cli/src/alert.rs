@@ -37,6 +37,7 @@ pub enum Event {
     RolloverBlocked,
     MissedPreopen,
     StaleFeed,
+    HeldQuoteStale,
     MarketFeedFallback,
     MarketFeedRecovered,
     ScannerFreshDrop,
@@ -51,7 +52,7 @@ pub enum Event {
     ModelFallback,
 }
 impl Event {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::Test,
         Self::Halt,
         Self::Stop,
@@ -61,6 +62,7 @@ impl Event {
         Self::RolloverBlocked,
         Self::MissedPreopen,
         Self::StaleFeed,
+        Self::HeldQuoteStale,
         Self::MarketFeedFallback,
         Self::MarketFeedRecovered,
         Self::ScannerFreshDrop,
@@ -85,6 +87,7 @@ impl Event {
             Self::RolloverBlocked => "rollover_blocked",
             Self::MissedPreopen => "missed_preopen",
             Self::StaleFeed => "stale_feed",
+            Self::HeldQuoteStale => "held_quote_stale",
             Self::MarketFeedFallback => "market_feed_fallback",
             Self::MarketFeedRecovered => "market_feed_recovered",
             Self::ScannerFreshDrop => "scanner_fresh_drop",
@@ -125,6 +128,7 @@ impl Event {
             Self::RolloverBlocked
             | Self::MissedPreopen
             | Self::StaleFeed
+            | Self::HeldQuoteStale
             | Self::MarketFeedFallback
             | Self::ScannerFreshDrop
             | Self::ReadinessBlocked
@@ -577,6 +581,13 @@ impl Payload {
                 details["model"].as_str().unwrap_or("configuration"),
                 details["reason"].as_str().unwrap_or("unspecified")
             )
+        } else if matches!(event, Event::HeldQuoteStale) {
+            // One notice per held instrument per session; the delivery policy
+            // still bounds the whole receiver and counts what it suppressed.
+            format!(
+                ":{}",
+                details["instrument_key"].as_str().unwrap_or("unknown")
+            )
         } else if matches!(
             event,
             Event::MarketFeedFallback | Event::MarketFeedRecovered
@@ -633,6 +644,10 @@ impl Payload {
                     Event::UpdaterFailure => format!(
                         "Updater failure: {}",
                         details["reason"].as_str().unwrap_or("update_failed")
+                    ),
+                    Event::HeldQuoteStale => format!(
+                        "No fresh quote for a held instrument ({}); entries in its sleeve wait",
+                        details["instrument_key"].as_str().unwrap_or("unknown")
                     ),
                     _ => event.name().into(),
                 }

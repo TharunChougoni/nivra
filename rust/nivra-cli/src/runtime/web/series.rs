@@ -3,6 +3,17 @@
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
+/// One recorded equity checkpoint. Cash and equity are exact decimal strings;
+/// `stale_marks` counts held marks that were already older than the executable
+/// bound. Old rows without freshness metadata carry no count.
+#[derive(Clone, Copy)]
+pub(crate) struct EquityCheckpoint<'a> {
+    pub(crate) at: i64,
+    pub(crate) cash: &'a str,
+    pub(crate) equity: &'a str,
+    pub(crate) stale_marks: Option<usize>,
+}
+
 pub(crate) struct EquitySeries {
     points: VecDeque<Value>,
     last_at: i64,
@@ -25,11 +36,17 @@ impl EquitySeries {
         self.last_at = 0;
     }
 
-    /// Append one recorded checkpoint. Cash and equity are exact decimal strings.
-    /// A repeated checkpoint replaces only the tail; an older one is ignored and
-    /// never rewrites earlier observations. True when the tail changed, so the
-    /// caller can record the same checkpoint in the book.
-    pub(crate) fn observe(&mut self, at: i64, cash: &str, equity: &str) -> bool {
+    /// Append one recorded checkpoint. A repeated checkpoint replaces only the
+    /// tail; an older one is ignored and never rewrites earlier observations.
+    /// True when the tail changed, so the caller can record the same checkpoint
+    /// in the book.
+    pub(crate) fn observe(&mut self, checkpoint: EquityCheckpoint<'_>) -> bool {
+        let EquityCheckpoint {
+            at,
+            cash,
+            equity,
+            stale_marks,
+        } = checkpoint;
         if at <= 0 || cash.is_empty() || equity.is_empty() {
             return false;
         }
@@ -37,6 +54,8 @@ impl EquitySeries {
             "at": at,
             "cash": cash,
             "equity": equity,
+            "marks_stale": stale_marks.map(|count| count > 0),
+            "stale_mark_count": stale_marks,
             "mark_basis": "recorded_position_marks",
             "execution_authority": false,
         });

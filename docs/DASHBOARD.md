@@ -143,7 +143,7 @@ All routes live in `rust/nivra-cli/src/runtime/web/` and return JSON with
 | Route | Returns |
 |---|---|
 | `GET /api/v1/meta` | Version, paper or live mode, account alias, broker roles, dashboard limits and capability names. |
-| `GET /api/v1/summary` | Session phase, identities, readiness, equity, cash, `sleeves`, counts, feed and alerts, plus `revisions`. Built once per trading loop. |
+| `GET /api/v1/summary` | Session phase, identities, readiness, equity, `valuation`, cash, `sleeves`, counts, feed and alerts, plus `revisions`. Built once per trading loop. |
 | `GET /api/v1/portfolio` | Cash, capital, the allocation ledger, `sleeves`, marks, positions, fees and book state. |
 | `GET /api/v1/fills` | Simulated fills, newest first. |
 | `GET /api/v1/plans?date=` | Recorded plan actions, execution verdicts and planner status for the loaded session. |
@@ -156,7 +156,7 @@ All routes live in `rust/nivra-cli/src/runtime/web/` and return JSON with
 | `GET /api/v1/series?kind=receipt-minute-bar&instrument=&from=&to=` | Minute bars from quote receipts, with classified gaps and `watermark_ms`. |
 | `GET /api/v1/series?kind=archive-minute-bar&instrument=&from=&to=&limit=` | Paged minute bars from the market archive (`minute_bars` where present or `quote_obs` bucketed by minute). Max range 14 days; max `limit` is `series_max_points`. |
 | `GET /api/v1/series?kind=archive-daily-bar&instrument=&from=&to=&limit=` | Paged daily bars from `daily_bars` in the market archive. Max range 366 days; max `limit` is `series_max_points`. |
-| `GET /api/v1/series?kind=account-equity&from=&to=` | The current session's recorded cash, equity, and mark basis. The controller restores checkpoints from the paper book on restart. |
+| `GET /api/v1/series?kind=account-equity&from=&to=` | The current session's recorded cash, equity, mark basis and whether that checkpoint used older held marks. The controller restores checkpoints from the paper book on restart. Freshness is unknown for older checkpoints that lack the metadata. |
 | `GET /api/v1/agent` | pi lane turns, newest first, with tool calls, usage, trigger counts and per-lane totals. `limit` is 1 to 200, default 50. |
 | `GET /api/v1/research` | Research-lane turns (newest 50), the trigger journal (newest 100 rows: event, lane, time and the trigger kinds and reasons), and the research record's newest 30 ideas with their experiments and findings, read from `research.sqlite` opened read only. `memory.unavailable` with a reason when the record does not exist. |
 | `GET /api/v1/research/files?path=` | One folder listing or one text file under `<sessions_root>/research/workspace`. The path is relative; hidden names, `..` and symbolic links are refused. Folders list up to 500 entries, folders first. Text files (`.md`, `.txt`, `.json`, `.py`, `.csv`, `.yaml`, `.yml`, `.toml`, `.ndjson`) return up to 512 KiB; other files return no text. |
@@ -169,6 +169,14 @@ All routes live in `rust/nivra-cli/src/runtime/web/` and return JSON with
 `capital`, `cash`, marked `equity`, `pnl` and `open_positions`. The Paper
 account panel on the overview shows them as "Stock strategies" and "Nifty
 options".
+
+`valuation` says whether the reported equity is a fresh valuation. Its
+`marks_fresh` is false when a held mark sits outside the two-second executable
+bound, and it lists the `stale_instruments`, `stale_mark_count`,
+`oldest_mark_age_ms` and `max_age_ms`. The equity itself stays the recorded
+mark, never a guess. Each stale held instrument also appears as a warning alert
+in the summary's `alerts`, and the equity chart labels a checkpoint taken from
+older marks as an older valuation instead of drawing it as fresh.
 
 `meta`, `health` and the lane routes support ETag revalidation. Financial
 projections are `no-store` or `private, no-cache`.

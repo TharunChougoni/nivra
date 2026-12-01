@@ -26,6 +26,10 @@ An action executes only when all of these hold:
 - A sell is against held units of the same key. There is no shorting or leverage.
 - The original quote receipt is no more than **2 seconds** old at execution.
   Scanner or history age never substitutes for this check.
+- A held mark in the sleeve the order spends from is no more than **2 seconds**
+  old, because that sleeve's equity and risk sizing read it. A stale mark in
+  the other sleeve never refuses the order. A protective exit still runs on the
+  last recorded mark and keeps its original receipt time.
 - Operator controls allow trading.
 
 A model, data or validation failure blocks new trades but does not halt the

@@ -549,6 +549,8 @@ export function projectSeries(
         at,
         value,
         cash: numeric(row?.cash),
+        marksStale: row?.marks_stale ?? undefined,
+        staleMarkCount: numeric(row?.stale_mark_count) ?? undefined,
         markBasis: row?.mark_basis || null,
         source: "portfolio_checkpoint",
       });

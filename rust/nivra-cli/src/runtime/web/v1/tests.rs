@@ -409,10 +409,19 @@ fn series_projects_receipt_bars_and_equity_without_volume() {
     let equity = Arc::new(Mutex::new(EquitySeries::new(15_000, 100)));
     {
         let mut series = equity.lock().unwrap();
-        series.observe(1_000_000, "5000", "5000");
-        series.observe(1_020_000, "5000", "5010.25");
-        series.observe(1_020_000, "5000", "5011.25");
-        series.observe(900_000, "4000", "4000");
+        for (at, cash, equity) in [
+            (1_000_000, "5000", "5000"),
+            (1_020_000, "5000", "5010.25"),
+            (1_020_000, "5000", "5011.25"),
+            (900_000, "4000", "4000"),
+        ] {
+            series.observe(EquityCheckpoint {
+                at,
+                cash,
+                equity,
+                stale_marks: Some(0),
+            });
+        }
     }
     let view = Arc::new(Mutex::new(serde_json::json!({
         "paper_only":true,"live_enabled":false,"account":"fixture-alias",
@@ -1604,4 +1613,64 @@ fn session_routes_follow_the_controller_to_the_next_session() {
     // The controller adopts the next dated session without restarting.
     session.set(root.path().join("2026-12-01"));
     assert_eq!(turns(), "equity-1");
+}
+
+#[test]
+fn a_stale_held_mark_is_flagged_in_the_summary_and_alerted_by_instrument() {
+    let at = 1_800_000_000_000_i64;
+    let held = |key: &str, marked_at: i64| {
+        serde_json::json!({"instrument":{"key":key,"symbol":"FIXTURE","series":"EQ","tick":"0.05"},
+            "units":2,"entry":"100","mark":"100","marked_at":marked_at})
+    };
+    let portfolio = serde_json::json!({
+        "policy":"paper","cash":"5000","allocations":[],"high_water":"5000",
+        "halted":false,"stopped":false,"closed":false,"health":"scanning","fills":[],
+        "positions":{
+            "NSE_EQ|INE000000001":held("NSE_EQ|INE000000001", at - 600_000),
+            "NSE_EQ|INE000000002":held("NSE_EQ|INE000000002", at - 100),
+        }
+    });
+    let view = serde_json::json!({"as_of_ms":at,"portfolio":portfolio});
+
+    let body = super::build_summary_envelope(&view);
+    // The stale mark is still the recorded valuation, never a guess.
+    assert_eq!(body["equity"], "5400");
+    assert_eq!(body["valuation"]["marks_fresh"], false);
+    assert_eq!(body["valuation"]["stale_mark_count"], 1);
+    assert_eq!(
+        body["valuation"]["stale_instruments"],
+        serde_json::json!(["NSE_EQ|INE000000001"])
+    );
+    assert_eq!(body["valuation"]["oldest_mark_age_ms"], 600_000);
+    assert_eq!(body["valuation"]["max_age_ms"], 2_000);
+    assert_eq!(body["valuation"]["basis"], "recorded_position_marks");
+
+    let alerts = super::derived_alerts(&view);
+    let stale = alerts
+        .iter()
+        .find(|row| row["id"] == "held_quote_stale:NSE_EQ|INE000000001")
+        .unwrap();
+    assert_eq!(stale["severity"], "warning");
+    assert_eq!(stale["source"], "portfolio");
+    assert!(
+        alerts
+            .iter()
+            .all(|row| { row["id"] != "held_quote_stale:NSE_EQ|INE000000002" })
+    );
+
+    // A book whose marks are inside the bound reports nothing stale.
+    let fresh = serde_json::json!({"as_of_ms":at,"portfolio":{
+        "policy":"paper","cash":"5000","allocations":[],"high_water":"5000",
+        "halted":false,"stopped":false,"closed":false,"health":"scanning","fills":[],
+        "positions":{"NSE_EQ|INE000000002":held("NSE_EQ|INE000000002", at - 100)}}});
+    let body = super::build_summary_envelope(&fresh);
+    assert_eq!(body["valuation"]["marks_fresh"], true);
+    assert_eq!(body["valuation"]["stale_mark_count"], 0);
+    assert!(body["valuation"]["oldest_mark_age_ms"].is_null());
+    assert!(super::derived_alerts(&fresh).iter().all(|row| {
+        !row["id"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("held_quote_stale")
+    }));
 }

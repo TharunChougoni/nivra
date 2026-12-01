@@ -64,6 +64,10 @@ export function OverviewPage() {
     equity !== null && capital !== null ? equity - capital : null;
   const series = current ? state.series.equity : [];
   const stats = useMemo(() => equityStats(series), [series]);
+  // The latest recorded checkpoint says whether its equity used older marks.
+  const latest = series.at(-1);
+  const marksStale = latest?.marksStale === true;
+  const staleMarks = latest?.staleMarkCount ?? 0;
   const lanes = useMemo(
     () => laneStats(state.agent?.turns, state.agent?.usage),
     [state.agent],
@@ -103,6 +107,7 @@ export function OverviewPage() {
             <Stat
               size="hero"
               label={OVERVIEW.equity}
+              hint={marksStale ? OVERVIEW.staleValuationHint : undefined}
               value={<Tween value={equity} format={amount} />}
               sub={
                 vsCapital === null ? (
@@ -166,21 +171,28 @@ export function OverviewPage() {
             bodyClassName="flex flex-col"
             title={OVERVIEW.equityChart}
             actions={
-              capital !== null && (
-                <span className="text-caption text-text-3 max-sm:hidden">
-                  {CHART_TEXT.baseline}
-                </span>
-              )
+              <>
+                {marksStale && (
+                  <Chip tone="warn" title={OVERVIEW.staleValuationHint}>
+                    {CHART_TEXT.staleValuation}
+                  </Chip>
+                )}
+                {capital !== null && (
+                  <span className="text-caption text-text-3 max-sm:hidden">
+                    {CHART_TEXT.baseline}
+                  </span>
+                )}
+              </>
             }
           >
             <TimeChart
               points={series}
               label={OVERVIEW.equityChart}
-              summary={OVERVIEW.equitySummary(
+              summary={`${OVERVIEW.equitySummary(
                 stats.count,
                 clock(stats.first?.at),
                 clock(stats.last?.at),
-              )}
+              )}${marksStale ? ` ${OVERVIEW.staleValuation(staleMarks)}` : ""}`}
               format={compactInr}
               baseline={capital}
               height={240}

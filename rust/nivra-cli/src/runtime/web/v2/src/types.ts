@@ -404,6 +404,16 @@ export interface SummaryResponse extends Envelope {
   alerts?: Alert[];
   alert_count?: number;
   history_preparation?: HistoryPreparation | null;
+  valuation?: Valuation | null;
+}
+/** How much of a reported equity rests on recorded marks inside the bound. */
+export interface Valuation {
+  basis?: string;
+  marks_fresh?: boolean;
+  stale_mark_count?: number;
+  stale_instruments?: string[];
+  oldest_mark_age_ms?: number | null;
+  max_age_ms?: number;
 }
 export interface Page<T> extends Envelope {
   items?: T[];
@@ -721,6 +731,8 @@ export interface SeriesRow {
   day?: string;
   equity?: Decimal | null;
   cash?: Decimal;
+  marks_stale?: boolean | null;
+  stale_mark_count?: number | null;
   mark_basis?: string;
   open?: Decimal;
   high?: Decimal;
@@ -766,6 +778,9 @@ export interface Point {
   source?: string | number | null;
   kind?: string;
   cash?: number | null;
+  /** The checkpoint's equity used held marks older than the freshness bound. */
+  marksStale?: boolean;
+  staleMarkCount?: number;
   markBasis?: string | null;
   carried?: boolean;
   gap?: boolean;

@@ -661,3 +661,25 @@ test("API ETag cache is bounded to prevent unbounded browser memory growth", asy
   assert.equal(seenIfNoneMatch[0], null);
   assert.equal(seenIfNoneMatch[1], '"etag-sym-79"');
 });
+test("a snapshot with older held marks records an older-valuation point", async () => {
+  const dom = new JSDOM("", { url: "http://localhost" });
+  const app = createController(dom.window, {
+    connect: false,
+    fetch: async (url) => {
+      if (url === "/api/v1/meta") return json({ mode: "paper" });
+      if (url.includes("kind=account-equity")) return json({ points: [] });
+      return json(
+        projections({
+          valuation: { marks_fresh: false, stale_mark_count: 1 },
+        })[url.split("?")[0]] || {},
+      );
+    },
+  });
+  await app.authenticate("fixture");
+  await wait(() => app.getSnapshot().series.equity.length === 1);
+  const [point] = app.getSnapshot().series.equity;
+  assert.equal(point.marksStale, true);
+  assert.equal(point.staleMarkCount, 1);
+  app.stop();
+  dom.window.close();
+});

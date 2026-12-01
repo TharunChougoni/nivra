@@ -274,8 +274,17 @@ export function createController(
     const equity = finance(record).equity;
     const at = numeric(summary?.as_of_ms) ?? numeric(portfolio?.as_of_ms);
     const valid = at !== null && at > 0 && equity !== null;
+    // A snapshot taken while a held mark is old still reports the recorded
+    // equity; the point says so instead of looking like a fresh valuation.
+    const valuation = summary?.valuation;
+    const marksStale = valuation?.marks_fresh === false;
+    const staleMarkCount = numeric(valuation?.stale_mark_count) ?? 0;
     const equityPoints = valid
-      ? appendPoint(state.equityPoints, { at, value: equity }, gap)
+      ? appendPoint(
+          state.equityPoints,
+          { at, value: equity, marksStale, staleMarkCount },
+          gap,
+        )
       : state.equityPoints;
     const equitySeries = valid
       ? appendPoint(
@@ -284,6 +293,8 @@ export function createController(
             at,
             value: equity,
             cash: numeric(record?.portfolio?.cash),
+            marksStale,
+            staleMarkCount,
             source: "snapshot_checkpoint",
           },
           gap,

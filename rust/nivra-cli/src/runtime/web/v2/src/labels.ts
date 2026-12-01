@@ -24,6 +24,7 @@ export const LABELS: Record<string, string> = {
   http_503: "HTTP 503",
   read_failure: "Read failed",
   partial_read: "Partly read",
+  held_quote_stale: "A held instrument has no fresh quote; its sleeve waits for entries",
   held_exit_execution_failed: "A protective sale could not fill",
   held_exit_depth_insufficient: "A protective sale is waiting for more bids",
   held_mark_value_invalid: "A held position could not be valued",
@@ -667,6 +668,8 @@ export const CHART_TEXT = {
   empty: "No points recorded yet.",
   gap: "Shaded spans had no market data.",
   baseline: "Dashed line: starting capital.",
+  staleValuation: "older valuation",
+  staleNote: "Dashed marks used older held prices, not a fresh quote.",
 };
 
 export const LANE_LABELS: Record<string, string> = {
@@ -702,6 +705,10 @@ export const OVERVIEW = {
   equityChart: "Equity through the session",
   equitySummary: (points: number, first: string, last: string) =>
     `${points} recorded checkpoints, from ${first} to ${last}.`,
+  staleValuation: (count: number) =>
+    `${count} ${count === 1 ? "holding has" : "holdings have"} no fresh quote, so this equity uses an older price.`,
+  staleValuationHint:
+    "A held instrument has not ticked inside the freshness bound. The book keeps its last recorded mark and entries wait in that sleeve.",
   priceChart: "Watched instrument",
   priceSummary: (name: string, points: number) =>
     `${name}: ${points} minute bars from quote receipts.`,

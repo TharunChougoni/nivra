@@ -121,6 +121,8 @@ struct Controller {
     rollover_seen: bool,
     stale_seen: bool,
     stale_since: Option<i64>,
+    /// Held instruments already alerted for their current stale episode.
+    stale_mark_alerted: BTreeSet<String>,
     stop_seen: bool,
     halt_seen: bool,
     /// The last health snapshot written to `diagnostics.ndjson`.
@@ -659,6 +661,7 @@ impl Controller {
             rollover_seen: false,
             stale_seen: false,
             stale_since: None,
+            stale_mark_alerted: BTreeSet::new(),
             stop_seen: false,
             halt_seen: false,
             diagnosed_health: serde_json::Value::Null,

@@ -77,6 +77,7 @@ export function TimeChart({
   const [readout, setReadout] = useState<{
     at: number;
     value: number | null;
+    stale: boolean;
   } | null>(null);
   const shown = useMemo(() => downsamplePoints(points, 1600), [points]);
   const gaps = useMemo(
@@ -91,8 +92,9 @@ export function TimeChart({
     [shown],
   );
   const hasData = shown.some((p) => p.value !== null);
-  const latest = useRef({ data, gaps, baseline, format });
-  latest.current = { data, gaps, baseline, format };
+  const stale = useMemo(() => shown.map((p) => p.marksStale === true), [shown]);
+  const latest = useRef({ data, gaps, baseline, format, stale });
+  latest.current = { data, gaps, baseline, format, stale };
 
   // Create once per mount and colour; later data only calls setData.
   useEffect(() => {
@@ -221,7 +223,11 @@ export function TimeChart({
                 else {
                   const at = u.data[0][i];
                   const value = u.data[1][i];
-                  setReadout({ at: at * 1000, value: value ?? null });
+                  setReadout({
+                    at: at * 1000,
+                    value: value ?? null,
+                    stale: latest.current.stale[i] === true,
+                  });
                 }
               },
             ],
@@ -275,7 +281,10 @@ export function TimeChart({
         aria-live="off"
         className="num pointer-events-none absolute top-0 right-0 z-[1] h-4 text-caption text-text-3"
       >
-        {readout && `${clock(readout.at)} · ${format(readout.value)}`}
+        {readout &&
+          `${clock(readout.at)} · ${format(readout.value)}${
+            readout.stale ? ` · ${CHART_TEXT.staleValuation}` : ""
+          }`}
       </div>
       {failed ? (
         <p className="py-8 text-center text-dense text-text-3">{summary}</p>

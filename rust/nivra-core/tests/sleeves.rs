@@ -152,3 +152,79 @@ fn session_strategy_pnl_marks_its_own_lots_and_prorates_the_partial_exit_fee() {
     );
     assert_eq!(session_strategy_pnl(&p, AT, "protection").unwrap(), None);
 }
+
+/// A held lot bought through the legacy path, so the ledger stays consistent.
+fn hold(p: &mut Portfolio, key: &str, series: &str) {
+    let instrument = Instrument {
+        key: key.into(),
+        symbol: "FIXTURE".into(),
+        series: series.into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    let price = Price::parse("100").unwrap();
+    let quote = Quote {
+        bid: price,
+        ask: price,
+        bid_units: 1000,
+        deeper_bids: Vec::new(),
+        ask_units: 1000,
+        source: AT - 100,
+        receipt: AT - 100,
+    };
+    if key.starts_with("NSE_FO|") {
+        // The legacy path sizes the options sleeve; no catalog is needed.
+        assert!(p.enter(AT, &instrument, &quote).unwrap());
+    } else {
+        p.execute_plan(
+            AT,
+            &instrument,
+            &quote,
+            true,
+            1,
+            price,
+            ExitIntent::default(),
+            "seed",
+        )
+        .unwrap()
+        .unwrap();
+    }
+    // The name has not ticked since, so its mark is minutes old.
+    p.positions.get_mut(key).unwrap().marked_at = AT - 600_000;
+    p.reconcile().unwrap();
+}
+
+#[test]
+fn a_stale_mark_in_another_sleeve_does_not_block_an_entry() {
+    let mut p = book();
+    // The options sleeve holds an illiquid contract whose mark is minutes old.
+    hold(&mut p, "NSE_FO|NIFTY26DEC25000CE", "OPT");
+    let (i, q) = stock();
+    let max = Price::parse("100").unwrap();
+    let refused = p
+        .execute_plan(AT, &i, &q, true, 10, max, ExitIntent::default(), "d")
+        .unwrap()
+        .err();
+    assert_eq!(refused, None);
+    assert_eq!(p.positions[&i.key].units, 10);
+}
+
+#[test]
+fn a_stale_mark_in_its_sleeve_blocks_an_entry_with_that_instrument_in_the_facts() {
+    let mut p = book();
+    hold(&mut p, "NSE_EQ|INE000000009", "EQ");
+    let (i, q) = stock();
+    let max = Price::parse("100").unwrap();
+    let refused = p
+        .execute_plan(AT, &i, &q, true, 10, max, ExitIntent::default(), "d")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refused.reason, Refusal::StalePositionMark);
+    assert_eq!(refused.facts.max_age_ms, Some(2_000));
+    assert_eq!(refused.facts.mark_age_ms, Some(600_000));
+    assert_eq!(
+        refused.facts.stale_instrument_key.as_deref(),
+        Some("NSE_EQ|INE000000009")
+    );
+    assert_eq!(refused.facts.sleeve.as_deref(), Some("cash"));
+    assert!(!p.positions.contains_key(&i.key));
+}

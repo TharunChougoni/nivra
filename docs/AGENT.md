@@ -383,6 +383,10 @@ mark age against `max_age_ms`; `ask` and `price_with_costs` against
 or `held_units`; the minute against the session window. It never holds a
 quote payload, a credential or model text.
 
+A `stale_position_mark` refusal names the held instrument in
+`stale_instrument_key` and its `sleeve`. Only a stale mark in the order's own
+sleeve refuses it; a stale mark in the other sleeve does not (#66).
+
 ## Failures
 
 A provider, schema or timeout failure means no trade for that trigger and

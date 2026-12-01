@@ -822,9 +822,14 @@ and restart the service. Without `--token`, it generates a random token.
 
 Alerts go to the HTTPS receiver in the private file that `alert_webhook_file`
 names. Without the key, no alert is sent. Events include halt, stop, restart
-loop, rollover blocked, missed pre-open, stale feed, readiness blocked, model
-credential unavailable and updater failure. Alerts wait in a local outbox of up
-to 64 messages and retry with backoff, so a receiver can get a duplicate.
+loop, rollover blocked, missed pre-open, stale feed, a held instrument with no
+fresh quote, readiness blocked, model credential unavailable and updater
+failure. The held-quote notice fires once per instrument per stale episode,
+after its mark has been old for 30 seconds. It clears when the instrument
+ticks again, and the delivery policy also deduplicates and rate-limits each
+instrument, so an illiquid name cannot flood the receiver. Alerts wait in a
+local outbox of up to 64 messages and retry with backoff, so a receiver can get
+a duplicate.
 
 Prove delivery end to end after every install and after any change to the
 webhook file. The test event bypasses event dedupe and sends one notification

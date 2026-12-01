@@ -842,3 +842,21 @@ fn a_crash_leftover_temporary_marker_does_not_block_the_planned_restart_notice()
     plan_restart(state.path(), "v0.5.13", 1000).unwrap();
     assert!(planned_restart(state.path(), 1001).is_some());
 }
+
+#[test]
+fn a_held_quote_alert_is_one_per_instrument_and_session() {
+    let alert = |key: &str| {
+        Payload::new(
+            Event::HeldQuoteStale,
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 1),
+            json!({"instrument_key":key,"sleeve":"cash","mark_age_ms":4200,"max_age_ms":2000}),
+        )
+    };
+    let one = alert("NSE_EQ|INE000000001");
+    assert_eq!(one.event, "held_quote_stale");
+    assert_eq!(one.severity, "warning");
+    assert!(one.valid());
+    assert_eq!(one.dedupe_key, alert("NSE_EQ|INE000000001").dedupe_key);
+    assert_ne!(one.dedupe_key, alert("NSE_EQ|INE000000002").dedupe_key);
+    assert!(Event::from_recorded_name("held_quote_stale").is_some());
+}

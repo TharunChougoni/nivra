@@ -338,6 +338,16 @@ pub struct Position {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_origin: Option<String>,
 }
+/// A held mark older than the executable freshness bound. A decision that
+/// sizes, prices or risks this sleeve reads that mark, so entries wait for it;
+/// a mark in the other sleeve never blocks them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StaleMark {
+    pub instrument_key: String,
+    pub sleeve: Sleeve,
+    pub age_ms: i64,
+}
 /// A sell that fills across several displayed bid levels is one order: the
 /// fixed per-order charge and the upward rounding step apply once, to the
 /// order's whole executed turnover.
@@ -560,6 +570,28 @@ impl Portfolio {
                         .checked_mul(Amount::from_unsigned(p.units))?,
                 )?)
             })
+    }
+    /// Held marks older than the executable freshness bound, in key order.
+    pub fn stale_marks(&self, now: i64) -> Vec<StaleMark> {
+        self.positions
+            .values()
+            .filter_map(|p| Self::stale_mark(p, now))
+            .collect()
+    }
+    /// The subset of [`Self::stale_marks`] that a decision for `sleeve` reads.
+    pub fn stale_marks_in(&self, now: i64, sleeve: Sleeve) -> Vec<StaleMark> {
+        self.stale_marks(now)
+            .into_iter()
+            .filter(|mark| mark.sleeve == sleeve)
+            .collect()
+    }
+    fn stale_mark(position: &Position, now: i64) -> Option<StaleMark> {
+        let age_ms = now.saturating_sub(position.marked_at);
+        (now < position.marked_at || age_ms > MAX_FINANCIAL_AGE_MS).then(|| StaleMark {
+            instrument_key: position.instrument.key.clone(),
+            sleeve: Sleeve::of_key(&position.instrument.key),
+            age_ms,
+        })
     }
     pub fn sleeve_positions(&self, sleeve: Sleeve) -> usize {
         self.positions
@@ -904,7 +936,9 @@ impl Portfolio {
                     .exit_trigger = Some(reason);
             }
             let Some(q) = quote else {
-                self.health = "held_quote_stale_entries_blocked".into();
+                // The mark keeps its original receipt time; only this sleeve's
+                // entries wait, so the health names the quote, not the entries.
+                self.health = "held_quote_stale".into();
                 continue;
             };
             if let Some(reason) = reason {
@@ -1166,14 +1200,17 @@ impl Portfolio {
             };
             return refuse(InsufficientCash, facts);
         }
+        // Only the sleeve this order spends from reads these marks.
         if let Some(stale) = self
-            .positions
-            .values()
-            .find(|p| now < p.marked_at || now - p.marked_at > MAX_FINANCIAL_AGE_MS)
+            .stale_marks_in(now, Sleeve::of_key(&i.key))
+            .into_iter()
+            .next()
         {
             let facts = RefusalFacts {
-                mark_age_ms: Some(now.saturating_sub(stale.marked_at)),
+                mark_age_ms: Some(stale.age_ms),
                 max_age_ms: Some(MAX_FINANCIAL_AGE_MS),
+                stale_instrument_key: Some(stale.instrument_key),
+                sleeve: Some(stale.sleeve.as_str().to_owned()),
                 ..RefusalFacts::default()
             };
             return refuse(StalePositionMark, facts);
@@ -1224,10 +1261,7 @@ impl Portfolio {
             || self.positions.contains_key(&i.key)
             || q.ask < q.bid
             || !q.fresh(now, MAX_FINANCIAL_AGE_MS)
-            || self
-                .positions
-                .values()
-                .any(|p| now - p.marked_at > MAX_FINANCIAL_AGE_MS || now < p.marked_at)
+            || !self.stale_marks_in(now, Sleeve::of_key(&i.key)).is_empty()
         {
             return Ok(false);
         }
@@ -1309,7 +1343,7 @@ impl Refusal {
             ),
             Self::StalePositionMark => (
                 "stale_position_mark",
-                "a held position's mark was older than the freshness bound",
+                "a held mark in this sleeve was older than the freshness bound",
             ),
             Self::NoHeldUnits => (
                 "no_held_units",
@@ -1365,6 +1399,11 @@ pub struct RefusalFacts {
     pub mark_age_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_age_ms: Option<i64>,
+    /// The held instrument whose stale mark refused the order, and its sleeve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_instrument_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleeve: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2227,5 +2266,79 @@ mod execution_settings_tests {
         assert!(!book.positions.contains_key("NSE_EQ|B"));
         assert_eq!(book.cash, a("175"));
         book.reconcile().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stale_mark_scope_tests {
+    use super::*;
+    /// The legacy `enter` path must wait only for marks in its own sleeve.
+    #[test]
+    fn legacy_entries_wait_only_for_their_own_sleeve() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-01T10:00:00+05:30")
+            .unwrap()
+            .timestamp_millis();
+        let price = |v: &str| Price::try_from(a(v)).unwrap();
+        let held = |key: &str, marked_at: i64| Position {
+            instrument: Instrument {
+                key: key.into(),
+                symbol: "FIXTURE".into(),
+                series: if key.starts_with("NSE_FO|") {
+                    "OPT"
+                } else {
+                    "EQ"
+                }
+                .into(),
+                tick: price("0.05"),
+            },
+            units: 1,
+            entry: price("100"),
+            mark: price("100"),
+            marked_at,
+            exit_intent: None,
+            exit_trigger: None,
+            decision_id: None,
+            strategy_origin: None,
+        };
+        let cash = Instrument {
+            key: "NSE_EQ|INE000000001".into(),
+            symbol: "FIXTURE".into(),
+            series: "EQ".into(),
+            tick: price("0.05"),
+        };
+        let quote = Quote {
+            bid: price("100"),
+            ask: price("100"),
+            bid_units: 10,
+            deeper_bids: Vec::new(),
+            ask_units: 10,
+            source: now - 100,
+            receipt: now - 100,
+        };
+        let mut book = Portfolio::with_capital(a("5000"));
+        book.costs = Some(
+            serde_json::from_str(include_str!(
+                "../../../fixtures/test-legacy-paper-costs.json"
+            ))
+            .unwrap(),
+        );
+        book.positions.insert(
+            "NSE_FO|NIFTY26DEC25000CE".into(),
+            held("NSE_FO|NIFTY26DEC25000CE", now - 600_000),
+        );
+        assert!(
+            book.enter(now, &cash, &quote).unwrap(),
+            "an old options mark must not block a cash entry"
+        );
+        let mut own = Portfolio::with_capital(a("5000"));
+        own.costs = book.costs.clone();
+        own.positions.insert(
+            "NSE_EQ|INE000000009".into(),
+            held("NSE_EQ|INE000000009", now - 600_000),
+        );
+        assert!(
+            !own.enter(now, &cash, &quote).unwrap(),
+            "an old mark in the same sleeve still waits for a fresh quote"
+        );
     }
 }
