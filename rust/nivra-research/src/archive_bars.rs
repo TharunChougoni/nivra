@@ -168,7 +168,6 @@ struct Position {
 struct BookReset {
     at_ms: i64,
     split: Split,
-    fold: usize,
 }
 
 #[derive(Serialize)]
@@ -721,11 +720,7 @@ fn run_with_trace(
                     let reset = !training_started;
                     training_started = true;
                     if reset {
-                        book_resets.push(BookReset {
-                            at_ms: at,
-                            split,
-                            fold: 0,
-                        });
+                        book_resets.push(BookReset { at_ms: at, split });
                     }
                     training.on_open(at, keys, bars)?;
                     reset
@@ -734,11 +729,7 @@ fn run_with_trace(
                     let reset = !test_started;
                     test_started = true;
                     if reset {
-                        book_resets.push(BookReset {
-                            at_ms: at,
-                            split,
-                            fold: 0,
-                        });
+                        book_resets.push(BookReset { at_ms: at, split });
                     }
                     if last_fold.is_none() && fold != 0 {
                         return Err("archive_bars_split_empty".into());

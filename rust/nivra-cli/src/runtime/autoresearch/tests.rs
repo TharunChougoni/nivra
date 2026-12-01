@@ -279,7 +279,6 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
     assert_eq!(resets.len(), 2, "{result}");
     assert_eq!(resets[0]["split"], "training", "{result}");
     assert_eq!(resets[1]["split"], "test", "{result}");
-    assert_eq!(resets[1]["fold"], json!(0), "{result}");
     assert_eq!(result["test"]["signals"], 1, "{result}");
     assert_eq!(result["test"]["fills"], 0, "{result}");
     assert_eq!(result["test"]["unfilled_signals"], 1, "{result}");
