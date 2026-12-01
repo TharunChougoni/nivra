@@ -49,6 +49,12 @@
 - A REST quote whose provider source time is later than its receipt is dropped
   at parse, matching the typed archive, so a live decision cannot depend on a
   row that replay refuses (#65).
+- The equity lane's `strategy_select` takes effect only after the turn that
+  made it completes ok. A failed, aborted or cut-off turn leaves the running
+  strategy alone, and the turn journal records the choice as `discarded`. A
+  switch is refused with `agent_strategy_select_comparison_pending` while a
+  replay the lane started for the session is still queued or running; the error
+  names the task IDs and the lane chooses again next turn (#73).
 
 ### Added
 
@@ -56,6 +62,21 @@
   warning when the research loop waits across two eligible nights. The outbox
   deduplicates by incident. Pending notices survive research recovery, and the
   timer retries due messages when the controller is down (#79).
+- A strategy that ran and lost this session rotates in code. When `losing`
+  fires and the book's own `session_results` say the running strategy opened a
+  lot and lost it, the host records the rotation itself: the first alternative that
+  has not lost today, else the smallest session loss, even after the
+  equity lane's daily calls or cost are spent. The health trigger is
+  deterministic code, so a spent model budget no longer suppresses it.
+  `triggers.ndjson` records `rotation` and `rotation_deferred` (#73).
+- A strategy replay queues behind the running job instead of ending
+  `research_compute_busy` after one attempt. One worker thread per process runs
+  queued replays in order, waits for the research compute slot to free and
+  starts there; the status reports `queued` until it does. A queue holds the
+  running replay plus seven waiting ones per book and refuses more with
+  `strategy_replay_queue_full`, and a replay that never gets the slot ends
+  `research_compute_busy` after 15 minutes. A queued record no live process
+  works on reads as `abandoned`, like a running one (#73).
 - The `decisions` tool reads the session's recorded strategy choices and plan
   attempts. Equity briefs include each strategy's after-cost session result
   across strategy switches and controller restarts (#82).

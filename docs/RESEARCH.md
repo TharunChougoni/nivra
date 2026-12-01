@@ -918,11 +918,16 @@ null.
 
 - A `current_session_features`, `archive_window` or `recent_archive` dataset
   starts a [strategy replay](#strategy-replay) as a background job and answers
-  with a `task_id`. Check it with `backtest_status` (`running`, `finished`, or
-  `abandoned` when the controller stopped before it finished) and read the
-  report with `backtest_result`. The job holds the research compute slot, runs
-  at a lower CPU priority than the controller, and records itself in the
-  research workspace when it finishes. `backtest_cancel` refuses a replay.
+  with a `task_id`. Check it with `backtest_status` (`queued`, `running`,
+  `finished`, or `abandoned` when the controller stopped before it finished)
+  and read the report with `backtest_result`. One worker thread per process
+  runs the replays in order: a request queues behind the running job, waits for
+  the research compute slot to free and then runs at a lower CPU priority than
+  the controller. A queue holds the running replay plus seven waiting ones per
+  book and refuses more with `strategy_replay_queue_full`; a replay that never
+  gets the slot ends `research_compute_busy` after 15 minutes. The job records
+  itself in the research workspace when it finishes. `backtest_cancel` refuses
+  a replay.
 - `recent_archive` is a rolling archive window over the most recent
   `candidate_compute.strategy.recent_archive_sessions` (3, at most 20) closed
   trading sessions within `max_archive_window_days`. It needs no dated
