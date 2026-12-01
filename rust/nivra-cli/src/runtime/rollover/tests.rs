@@ -1584,3 +1584,182 @@ fn overnight_rollover_carries_account_and_preserves_original_and_terminal_books(
         .is_err()
     );
 }
+
+#[test]
+fn overnight_rollover_attaches_risk_policy_and_carries_drawdown_latch() {
+    use nivra_core::{
+        execution::{ExitIntent, Instrument, Quote},
+        finance::Price,
+        risk::{RiskMode, RiskPolicy, RiskReason},
+    };
+
+    let d = tempfile::tempdir().unwrap();
+    let mut c = super::super::tests::config(d.path());
+    c.sessions_root = Some(d.path().join("sessions"));
+    c.directory = c
+        .sessions_root
+        .as_ref()
+        .unwrap()
+        .join(c.session.to_string());
+    fs::create_dir_all(&c.directory).unwrap();
+    let mut cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({
+        "enabled": true,
+        "agent": {
+            "mode": "paper",
+            "node": "/usr/bin/node",
+            "entry": "/opt/nivra/agent/dist/src/main.js",
+            "agent_dir": "/var/lib/nivra/pi",
+            "lanes": {
+                "fno": {
+                    "model": {"provider": "openai-codex", "id": "gpt-6.1-sol"},
+                    "daily_calls": 10,
+                    "daily_cost_usd": 10.0,
+                    "turn_timeout_ms": 10000,
+                    "max_tool_calls": 40
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let fragment: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../packaging/rust/risk.fragment.json"
+    ))
+    .unwrap();
+    let mut policy: RiskPolicy = serde_json::from_value(fragment["risk"].clone()).unwrap();
+    policy.drawdown_bps = 100;
+    policy.daily_loss_bps = 500;
+    policy.reset_drawdown_on_open = false;
+    cfg.risk = Some(policy);
+    let planner_path = d.path().join("planner.json");
+    fs::write(&planner_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    c.planner_config = Some(planner_path);
+
+    let at = DateTime::parse_from_rfc3339("2026-10-16T09:15:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let mut db = open_book(&c).unwrap();
+    let mut p = wide::load_wide(&mut db, &c).unwrap();
+    let i = Instrument {
+        key: "NSE_EQ|SYNTHETIC".into(),
+        symbol: "SYNTHETIC".into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    let q_buy = Quote {
+        bid: Price::parse("100").unwrap(),
+        ask: Price::parse("100").unwrap(),
+        bid_units: 100,
+        deeper_bids: Vec::new(),
+        ask_units: 100,
+        source: at,
+        receipt: at,
+    };
+    assert!(
+        p.execute_plan(
+            at,
+            &i,
+            &q_buy,
+            true,
+            20,
+            Price::parse("101").unwrap(),
+            ExitIntent {
+                stop: Some(Price::parse("80").unwrap()),
+                target: None,
+                time: None,
+            },
+            "overnight-risk"
+        )
+        .unwrap()
+        .is_ok()
+    );
+    // Mark equity down by ₹200 (2% > 1% drawdown_bps, < 5% daily_loss_bps) to latch Drawdown.
+    let drop_at = at + 500;
+    let q_drop = Quote {
+        bid: Price::parse("90").unwrap(),
+        ask: Price::parse("90").unwrap(),
+        bid_units: 100,
+        deeper_bids: Vec::new(),
+        ask_units: 100,
+        source: drop_at,
+        receipt: drop_at,
+    };
+    p.protect(
+        drop_at,
+        &std::collections::BTreeMap::from([(i.key.clone(), q_drop)]),
+    )
+    .unwrap();
+    assert_eq!(p.risk_mode(), RiskMode::Reducing);
+    assert_eq!(
+        p.risk.as_ref().unwrap().latch.unwrap().reason,
+        RiskReason::Drawdown
+    );
+    p.closed = true;
+    db.execute(
+        "INSERT INTO state VALUES(1,?,?)",
+        rusqlite::params![
+            book_binding(&c).unwrap(),
+            serde_json::to_string(&p).unwrap()
+        ],
+    )
+    .unwrap();
+    fs::write(
+        c.directory.join("report.json"),
+        serde_json::to_vec(&json!({"session":c.session,"portfolio":p})).unwrap(),
+    )
+    .unwrap();
+    drop(db);
+
+    let monday = DateTime::parse_from_rfc3339("2026-10-19T10:30:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let next = advance(&c, monday).unwrap().unwrap();
+    let mut carried = wide::load_wide(&mut open_book(&next).unwrap(), &next).unwrap();
+    assert_eq!(
+        carried.risk.as_ref().unwrap().session,
+        nivra_core::time::ExchangeDate::parse("2026-10-19").unwrap()
+    );
+    assert_eq!(carried.risk_mode(), RiskMode::Reducing);
+    assert_eq!(
+        carried.risk.as_ref().unwrap().latch.unwrap().reason,
+        RiskReason::Drawdown
+    );
+    // Carried drawdown latch continues blocking buys while allowing protective stop exits.
+    let buy_outcome = carried
+        .execute_plan(
+            monday,
+            &Instrument {
+                key: "NSE_EQ|OTHER".into(),
+                ..i.clone()
+            },
+            &Quote {
+                source: monday,
+                receipt: monday,
+                ..q_buy
+            },
+            true,
+            1,
+            Price::parse("101").unwrap(),
+            ExitIntent::default(),
+            "blocked-by-carried-latch",
+        )
+        .unwrap();
+    assert!(buy_outcome.is_err());
+    carried
+        .protect(
+            monday,
+            &std::collections::BTreeMap::from([(
+                i.key.clone(),
+                Quote {
+                    bid: Price::parse("75").unwrap(),
+                    ask: Price::parse("75").unwrap(),
+                    bid_units: 100,
+                    deeper_bids: Vec::new(),
+                    ask_units: 100,
+                    source: monday,
+                    receipt: monday,
+                },
+            )]),
+        )
+        .unwrap();
+    assert!(carried.positions.is_empty());
+}

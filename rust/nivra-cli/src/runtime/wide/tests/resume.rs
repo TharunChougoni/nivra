@@ -612,3 +612,233 @@ fn resume_resolves_active_session_book_and_keeps_safety_checks() {
     assert!(predecessor.stopped);
     assert!(predecessor.closed);
 }
+
+#[test]
+fn risk_policy_attaches_new_adopted_and_reconfigured_books_and_respects_closed_seal() {
+    use nivra_core::{
+        execution::ExitIntent,
+        finance::{Amount, Price},
+        risk::{Equity, RiskLatch, RiskMode, RiskReason},
+    };
+
+    let mut cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({
+        "enabled": true,
+        "agent": {
+            "mode": "paper",
+            "node": "/usr/bin/node",
+            "entry": "/opt/nivra/agent/dist/src/main.js",
+            "agent_dir": "/var/lib/nivra/pi",
+            "lanes": {
+                "fno": {
+                    "model": {"provider": "openai-codex", "id": "gpt-6.1-sol"},
+                    "daily_calls": 10,
+                    "daily_cost_usd": 10.0,
+                    "turn_timeout_ms": 10000,
+                    "max_tool_calls": 40
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let fragment: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../packaging/rust/risk.fragment.json"
+    ))
+    .unwrap();
+    let policy: nivra_core::risk::RiskPolicy =
+        serde_json::from_value(fragment["risk"].clone()).unwrap();
+    policy.validate().unwrap();
+    let session = nivra_core::time::ExchangeDate::parse("2026-10-16").unwrap();
+
+    // 1. Fresh never-traded book uses RiskState::new (opening allocations baseline).
+    let fresh_dir = tempfile::tempdir().unwrap();
+    let mut fresh_c = super::super::super::tests::config(fresh_dir.path());
+    let fresh_planner = fresh_dir.path().join("planner.json");
+    cfg.risk = Some(policy.clone());
+    fs::write(&fresh_planner, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    fresh_c.planner_config = Some(fresh_planner);
+    let mut fresh_db = open_book(&fresh_c).unwrap();
+    let mut fresh = load_wide(&mut fresh_db, &fresh_c).unwrap();
+    assert_eq!(fresh.risk_mode(), RiskMode::Active);
+    let initial = fresh.risk.as_ref().expect("fresh risk state");
+    assert_eq!(initial.session, session);
+    assert_eq!(
+        initial.baseline,
+        Equity::settled(fresh_c.allocation().unwrap())
+    );
+    assert_eq!(initial.high_water, fresh_c.allocation().unwrap());
+    assert_eq!(initial.buys.len(), 0);
+    // Attached policy enforces limits at the execution gate.
+    assert!(
+        fresh
+            .execute_plan(
+                start(),
+                &instrument(1),
+                &quote(start(), 100),
+                true,
+                1,
+                Price::parse("101").unwrap(),
+                ExitIntent::default(),
+                "small-entry"
+            )
+            .unwrap()
+            .is_ok()
+    );
+    persist(
+        &mut fresh_db,
+        &fresh_c,
+        &fresh,
+        start(),
+        None,
+        None,
+        "test_persist",
+    )
+    .unwrap();
+    let restored = stored_portfolio(&fresh_db, &fresh_c).unwrap().unwrap();
+    assert!(restored.risk_policy.is_some());
+    assert_eq!(restored.risk.as_ref().unwrap().buys, vec![start()]);
+    assert_eq!(
+        restored.risk_snapshot(start()).unwrap().unwrap().mode,
+        RiskMode::Active
+    );
+
+    // 2. Existing traded book without risk adopts via RiskState::adopted so past P&L is not counted.
+    let run_dir = tempfile::tempdir().unwrap();
+    let mut run_c = super::super::super::tests::config(run_dir.path());
+    let run_planner = run_dir.path().join("planner.json");
+    cfg.risk = None;
+    fs::write(&run_planner, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    run_c.planner_config = Some(run_planner.clone());
+    let mut run_db = open_book(&run_c).unwrap();
+    let mut traded = load_wide(&mut run_db, &run_c).unwrap();
+    assert!(traded.risk.is_none());
+    let entry_at = start();
+    assert!(
+        traded
+            .execute_plan(
+                entry_at,
+                &instrument(1),
+                &quote(entry_at, 100),
+                true,
+                10,
+                Price::parse("101").unwrap(),
+                ExitIntent {
+                    stop: Some(Price::parse("80").unwrap()),
+                    target: None,
+                    time: None,
+                },
+                "pre-risk-entry"
+            )
+            .unwrap()
+            .is_ok()
+    );
+    // Stop out for a ₹200+ loss before enabling risk.
+    let stop_at = entry_at + 1000;
+    traded
+        .protect(
+            stop_at,
+            &std::collections::BTreeMap::from([(instrument(1).key, quote(stop_at, 75))]),
+        )
+        .unwrap();
+    assert!(traded.positions.is_empty());
+    assert!(!traded.fills.is_empty());
+    assert!(traded.cash < run_c.allocation().unwrap());
+    traded.stopped = true;
+    traded.health = "operator_stopped".into();
+    persist(
+        &mut run_db,
+        &run_c,
+        &traded,
+        stop_at,
+        None,
+        None,
+        "operator_stopped",
+    )
+    .unwrap();
+    redecision::initialize(&mut run_db, &run_c, &traded, Some(&cfg), stop_at).unwrap();
+    drop(run_db);
+
+    // Tight 100 bps (1% ~ ₹98) daily loss limit: if RiskState::new were mistakenly used,
+    // the ₹250 prior loss would immediately breach; RiskState::adopted keeps daily_loss == 0.
+    let mut tight = policy.clone();
+    tight.daily_loss_bps = 100;
+    cfg.risk = Some(tight);
+    fs::write(&run_planner, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    config_apply(&run_c, true).unwrap();
+    let run_db = open_book(&run_c).unwrap();
+    let mut adopted = stored_portfolio(&run_db, &run_c).unwrap().unwrap();
+    let state = adopted.risk.as_ref().expect("adopted risk state");
+    assert_eq!(state.baseline, Equity::settled(traded.cash));
+    let report = adopted.risk_snapshot(stop_at).unwrap().unwrap();
+    assert_eq!(report.daily_loss, Amount::ZERO);
+    assert_eq!(report.mode, RiskMode::Active);
+    drop(run_db);
+
+    // Removing risk when unlatched clears state; an active latch is preserved.
+    cfg.risk = None;
+    fs::write(&run_planner, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    config_apply(&run_c, true).unwrap();
+    let mut run_db = open_book(&run_c).unwrap();
+    assert!(
+        stored_portfolio(&run_db, &run_c)
+            .unwrap()
+            .unwrap()
+            .risk
+            .is_none()
+    );
+    adopted.stopped = true;
+    adopted.risk.as_mut().unwrap().latch = Some(RiskLatch {
+        reason: RiskReason::DailyLoss,
+        at_ms: stop_at,
+        loss: Amount::parse("200").unwrap(),
+        limit: Amount::parse("100").unwrap(),
+    });
+    persist(
+        &mut run_db,
+        &run_c,
+        &adopted,
+        stop_at,
+        None,
+        None,
+        "operator_stopped",
+    )
+    .unwrap();
+    drop(run_db);
+    config_apply(&run_c, true).unwrap();
+    let run_db = open_book(&run_c).unwrap();
+    let kept = stored_portfolio(&run_db, &run_c).unwrap().unwrap();
+    assert_eq!(kept.risk_mode(), RiskMode::Reducing);
+    drop(run_db);
+
+    // 3. Closed books never mutate risk state (sealed state_hash remains intact).
+    let mut sealed_none = traded;
+    sealed_none.risk = None;
+    sealed_none.closed = true;
+    let sealed_bytes = serde_json::to_string(&sealed_none).unwrap();
+    let sealed_db = open_book(&fresh_c).unwrap();
+    sealed_db
+        .execute(
+            "INSERT OR REPLACE INTO state VALUES(1,?,?)",
+            rusqlite::params![book_binding(&fresh_c).unwrap(), sealed_bytes],
+        )
+        .unwrap();
+    let loaded_none = stored_portfolio(&sealed_db, &fresh_c).unwrap().unwrap();
+    assert!(loaded_none.risk.is_none());
+    assert!(loaded_none.risk_policy.is_none());
+
+    let mut sealed_some = adopted;
+    sealed_some.closed = true;
+    let sealed_some_risk = sealed_some.risk.clone();
+    sealed_db
+        .execute(
+            "INSERT OR REPLACE INTO state VALUES(1,?,?)",
+            rusqlite::params![
+                book_binding(&fresh_c).unwrap(),
+                serde_json::to_string(&sealed_some).unwrap()
+            ],
+        )
+        .unwrap();
+    let loaded_some = stored_portfolio(&sealed_db, &fresh_c).unwrap().unwrap();
+    assert!(loaded_some.risk_policy.is_some());
+    assert_eq!(loaded_some.risk, sealed_some_risk);
+    assert!(loaded_some.risk_snapshot(stop_at).unwrap().is_some());
+}

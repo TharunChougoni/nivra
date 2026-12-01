@@ -544,6 +544,9 @@ impl Controller {
         let strategy = strategy_runner(c, event_config.as_ref(), events.notify())?;
         let choice_watch = watch_strategy_choices(c, &strategy, events.notify());
         let quote_reads = quotes::QuoteReads::start(c, events.notify())?;
+        if !p.closed {
+            p.risk_evaluate(millis())?;
+        }
         persist(&mut db, c, &p, millis(), None, None, "wide_reconciled")?;
         let token = dashboard_token(c)?;
         let view = Arc::new(Mutex::new(serde_json::json!({"status":"starting"})));

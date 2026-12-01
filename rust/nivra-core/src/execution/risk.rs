@@ -11,8 +11,8 @@
 use super::{ExitIntent, Portfolio, Quote, Result};
 use crate::finance::{Amount, Price};
 use crate::risk::{
-    Equity, Revision, RiskAction, RiskBook, RiskMode, RiskPolicy, RiskRefusal, RiskState, revision,
-    trailed_stop,
+    Equity, Revision, RiskAction, RiskBook, RiskMode, RiskPolicy, RiskRefusal, RiskReport,
+    RiskState, revision, trailed_stop,
 };
 use crate::sleeve::{Allocation, Sleeve};
 use crate::time::ExchangeDate;
@@ -178,7 +178,7 @@ impl Portfolio {
     }
 
     /// Refresh the durable high-water mark and latch from the book at `now`.
-    pub(super) fn risk_evaluate(&mut self, now: i64) -> Result<()> {
+    pub fn risk_evaluate(&mut self, now: i64) -> Result<()> {
         let Some(policy) = self.risk_policy.clone() else {
             return Ok(());
         };
@@ -189,6 +189,32 @@ impl Portfolio {
         let report = state.evaluate(&policy, halted, equity, &sleeves, now)?;
         self.risk_report = Some(report);
         Ok(())
+    }
+
+    /// Read-only risk report at `now` from `Portfolio::risk_mode()`,
+    /// `Portfolio::risk_equity()`, and `Coverage`, never mutating state or
+    /// fabricating a new latch. Returns `None` when risk is not attached.
+    pub fn risk_snapshot(&self, now: i64) -> Result<Option<RiskReport>> {
+        let Some(state) = self.risk.as_ref() else {
+            return Ok(self.risk_report.map(|report| RiskReport {
+                mode: self.risk_mode(),
+                ..report
+            }));
+        };
+        let equity = match self.risk_policy.as_ref() {
+            Some(policy) => self.risk_equity(policy, now)?,
+            None => Equity {
+                realised: self.cash.checked_add(self.exposure()?)?,
+                marked: self
+                    .positions
+                    .is_empty()
+                    .then(|| self.equity())
+                    .transpose()?,
+            },
+        };
+        let report = state.report(self.halted, equity)?;
+        debug_assert_eq!(report.mode, self.risk_mode());
+        Ok(Some(report))
     }
 
     /// Ratchet each held stop to the policy's trail from a fresh bid. A stop

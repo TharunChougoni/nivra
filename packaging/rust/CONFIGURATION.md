@@ -352,7 +352,7 @@ Add `risk` to `planner.json` (the file named by `planner_config` in
 `paper-current.example.json`; runtime `paper.json` uses strict field checking
 and rejects unknown keys). Merge [`risk.fragment.json`](risk.fragment.json),
 validate with `nivra planner config-check --planner PLANNER_JSON --session YYYY-MM-DD`,
-and apply to a stopped book with `nivra planner config-apply --config PAPER_JSON --confirm-paper-review`.
+and apply to a stopped book with `nivra config-apply --config PAPER_JSON --confirm-paper-review`.
 Editing any `risk` field changes `planner::policy_bytes`, rebinding reserved
 plans cleanly. Omitting `risk` keeps risk gates disabled.
 

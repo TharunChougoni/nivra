@@ -883,6 +883,9 @@ impl StrategyRun {
                 record_refusal(&tx, at, source, *index, &action, refused)?;
             }
         }
+        if !next.closed {
+            next.risk_evaluate(clock())?;
+        }
         next.reconcile()?;
         tx.execute(
             "INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'strategy_actions')",

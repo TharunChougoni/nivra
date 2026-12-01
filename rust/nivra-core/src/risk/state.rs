@@ -289,21 +289,46 @@ impl RiskState {
         if let Some(marked) = book.marked {
             self.high_water = self.high_water.max(marked);
         }
+        let report = self.report_at(halted, book, self.high_water)?;
+        if self.latch.is_none() {
+            self.latch = self.breach(
+                policy,
+                book,
+                sleeves,
+                now,
+                report.daily_loss,
+                report.drawdown,
+            )?;
+        }
+        Ok(RiskReport {
+            mode: RiskMode::of(halted, self.latch.as_ref()),
+            latch: self.latch,
+            ..report
+        })
+    }
+
+    /// Read-only risk telemetry at `book` without mutating baselines or
+    /// inventing a new latch.
+    pub fn report(&self, halted: bool, book: Equity) -> Result<RiskReport> {
+        let high_water = book
+            .marked
+            .map_or(self.high_water, |marked| self.high_water.max(marked));
+        self.report_at(halted, book, high_water)
+    }
+
+    fn report_at(&self, halted: bool, book: Equity, high_water: Amount) -> Result<RiskReport> {
         let daily_loss = measured(self.baseline, book)?.1.max(Amount::ZERO);
         let drawdown = book
             .marked
-            .map(|marked| self.high_water.checked_sub(marked))
+            .map(|marked| high_water.checked_sub(marked))
             .transpose()?
             .unwrap_or(Amount::ZERO)
             .max(Amount::ZERO);
-        if self.latch.is_none() {
-            self.latch = self.breach(policy, book, sleeves, now, daily_loss, drawdown)?;
-        }
         Ok(RiskReport {
             mode: RiskMode::of(halted, self.latch.as_ref()),
             coverage: Coverage::of(book),
             baseline: self.baseline,
-            high_water: self.high_water,
+            high_water,
             daily_loss,
             drawdown,
             latch: self.latch,

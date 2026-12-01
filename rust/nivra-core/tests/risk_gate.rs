@@ -743,6 +743,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
     headroom.costs = Some(cash_costs.clone());
     headroom.fee_schedule =
         Some(FeeSchedule::new(cash_costs).with_segment(Segment::NseFo, fo_costs));
+    headroom.options = Some(catalog);
     headroom.attach_risk(policy, day("2026-11-19")).unwrap();
     assert!(matches!(
         headroom

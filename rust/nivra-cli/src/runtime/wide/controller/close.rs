@@ -149,6 +149,9 @@ impl Controller {
         if action_fault {
             planner_incident(&mut self.db, &next, &mut self.p, millis())?;
         }
+        if !self.p.closed {
+            self.p.risk_evaluate(now)?;
+        }
         persist(
             &mut self.db,
             &next,

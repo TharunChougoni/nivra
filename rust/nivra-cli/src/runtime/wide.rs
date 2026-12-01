@@ -297,6 +297,40 @@ pub(super) fn checkpoint_scanner(db: &Connection, s: &Scanner) -> Result<()> {
     Ok(())
 }
 /// The book's persisted portfolio, reconciled; `None` before the first persist.
+fn load_planner_config(c: &Config) -> Result<Option<planner::PlannerConfig>> {
+    c.planner_config
+        .as_deref()
+        .map(|path| planner::PlannerConfig::load_for_session(path, c.session))
+        .transpose()
+}
+
+pub(super) fn attach_risk_policy(
+    c: &Config,
+    p: &mut Portfolio,
+    cfg: Option<&planner::PlannerConfig>,
+) -> Result<()> {
+    let Some(policy) = cfg.and_then(|cfg| cfg.risk.clone()) else {
+        return Ok(());
+    };
+    let session = nivra_core::time::ExchangeDate::parse(&c.session.to_string())?;
+    if p.closed {
+        if p.risk
+            .as_ref()
+            .is_some_and(|state| state.session == session)
+        {
+            policy.validate()?;
+            p.risk_policy = Some(policy);
+        }
+        return Ok(());
+    }
+    // Only a book that has never traded starts from its allocation baseline;
+    // a running book adopts the policy from its current state.
+    if p.risk.is_none() && p.fills.is_empty() && p.positions.is_empty() {
+        p.risk = Some(nivra_core::risk::RiskState::new(session, &p.allocations)?);
+    }
+    p.attach_risk(policy, session)
+}
+
 /// Reads only, so a read-only view of the live book can use it.
 pub(super) fn stored_portfolio(db: &Connection, c: &Config) -> Result<Option<Portfolio>> {
     let record: Option<(String, String)> = db
@@ -320,6 +354,8 @@ pub(super) fn stored_portfolio(db: &Connection, c: &Config) -> Result<Option<Por
     if c.paper_costs.is_none() || c.paper_costs != p.costs {
         return Err("paper_cost_policy_changed".into());
     }
+    let planner_cfg = load_planner_config(c)?;
+    attach_risk_policy(c, &mut p, planner_cfg.as_ref())?;
     Ok(Some(p))
 }
 
@@ -330,13 +366,13 @@ pub(super) fn pending_fresh_portfolio(c: &Config, now: i64) -> Result<Portfolio>
     p.settings = c.execution.clone();
     p.sizing = Some(c.sleeves.policies());
     p.costs = Some(schedule.cash().clone());
+    let planner_cfg = load_planner_config(c)?;
     // Runtime authority comes from the explicit selector, not the offline legacy constructor.
     p.model_led = c.strategy == "model_planner_v1"
-        && c.planner_config
-            .as_deref()
-            .map(|path| planner::PlannerConfig::load_for_session(path, c.session))
-            .transpose()?
+        && planner_cfg
+            .as_ref()
             .is_none_or(|cfg| cfg.model_led != Some(false));
+    attach_risk_policy(c, &mut p, planner_cfg.as_ref())?;
     Ok(p)
 }
 
@@ -374,6 +410,8 @@ pub(super) fn load_wide(db: &mut Connection, c: &Config) -> Result<Portfolio> {
         p.reconcile()?;
         // Cash keeps `paper_costs`; the schedule lookup is the single fee source.
         p.costs = Some(c.fee_schedule()?.cash().clone());
+        let planner_cfg = load_planner_config(c)?;
+        attach_risk_policy(c, &mut p, planner_cfg.as_ref())?;
         return Ok(p);
     }
     if rollover::published_decision(c)["carry_required"] == true {
@@ -537,6 +575,9 @@ fn commit_quotes_screened(
     if held_positions && next.options.is_some() {
         let cutoff = c.execution.session_end_minute.saturating_sub(30);
         super::options::expiry::flatten_expiring(&mut next, &mut remaining_quotes, now, cutoff)?;
+    }
+    if !next.closed {
+        next.risk_evaluate(now)?;
     }
     let protected = next.clone();
     tx.execute_batch("SAVEPOINT planner_decision")?;
@@ -710,6 +751,9 @@ fn commit_quotes_screened(
         }
     };
     record_halt_transition(&tx, &next, now)?;
+    if !next.closed {
+        next.risk_evaluate(now)?;
+    }
     tx.execute(
         "INSERT INTO ticks(at,receipt,body,event) VALUES(?,?,?,'wide_quotes')",
         rusqlite::params![now, receipt, body],

@@ -310,6 +310,12 @@ pub(in crate::runtime) fn config_apply(c: &Config, confirm: bool) -> Result<()> 
     }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     redecision::apply_config(&tx, c, &cfg)?;
+    if cfg.risk.is_some() {
+        attach_risk_policy(c, &mut p, Some(&cfg))?;
+    } else if p.risk.as_ref().is_some_and(|state| state.latch.is_none()) {
+        p.risk = None;
+        p.risk_report = None;
+    }
     p.model_led = desired;
     p.stopped = true;
     p.health = "operator_stopped".into();
