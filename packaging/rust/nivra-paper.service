@@ -6,7 +6,14 @@ OnFailure=nivra-alert@%n.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 [Service]
-Type=simple
+# `Type=notify` admits the unit when `nivra paper` has the book open and every
+# worker up. `WatchdogSec` restarts a controller that is alive but no longer
+# passing; the loop pings four times per period, including while idle, so a
+# stuck pass cannot leave open positions unguarded indefinitely.
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=300
+WatchdogSec=120
 # The preflight admits the controller whenever the book and the ledger can be
 # written. A missing install, prompt, model or credential only degrades the
 # lanes that need it and is reported as `preflight_degraded` in the journal,

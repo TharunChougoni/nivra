@@ -1146,50 +1146,6 @@ pub(super) use history::{
     HistoryAttempts, history_attempt_window, history_recover, late_preparation_due,
 };
 
-/// Returns each name's mean daily traded value for ranking the live stream.
-fn load_daily_volumes(c: &Config, instruments: &[Instrument], now: i64, scan: &mut Scanner) {
-    // Persisted scanner values may belong to an older session; always clear them.
-    for sample in scan.samples.values_mut() {
-        sample.avg_daily_volume = None;
-        sample.avg_daily_volume_sessions = None;
-    }
-    let Ok(request) =
-        preparation_request(c, instruments, now, preparation::PreparationWindow::PreOpen)
-    else {
-        return;
-    };
-    let report = preparation::coverage_report(
-        &request.config,
-        instruments,
-        &request.required_sessions,
-        request.target_session,
-        request.previous_session,
-    );
-    for (key, (average, sessions)) in report.daily_volumes {
-        if sessions >= c.history_avg_daily_volume_min_sessions.max(1) {
-            let sample = scan.samples.entry(key).or_default();
-            sample.avg_daily_volume = Some(average);
-            sample.avg_daily_volume_sessions = Some(sessions);
-        }
-    }
-}
-
-fn recovered_history_status(c: &Config, instruments: &[Instrument], now: i64) -> serde_json::Value {
-    match preparation_request(c, instruments, now, preparation::PreparationWindow::PreOpen) {
-        Ok(request) => serde_json::to_value(preparation::coverage_report(
-            &request.config,
-            instruments,
-            &request.required_sessions,
-            request.target_session,
-            request.previous_session,
-        ))
-        .unwrap_or_else(|_| serde_json::json!({"status":"UNKNOWN"})),
-        Err(_) => {
-            serde_json::json!({"status":"UNKNOWN","target_session":c.session,"reason":"history_recovery_coverage_unavailable"})
-        }
-    }
-}
-
 pub(super) fn preparation_request(
     c: &Config,
     instruments: &[Instrument],

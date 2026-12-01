@@ -16,6 +16,25 @@ pub(super) struct Universe {
     received_ms: i64,
 }
 impl Universe {
+    /// A frozen universe for a controller pass that must not touch the network.
+    #[cfg(test)]
+    pub(in crate::runtime::wide) fn test_fixture(
+        session: NaiveDate,
+        instruments: Vec<Instrument>,
+        received_ms: i64,
+    ) -> Self {
+        Self {
+            instruments,
+            exclusions: BTreeMap::new(),
+            file_date: session,
+            session,
+            security_sha256: "fixture".into(),
+            broker_sha256: "fixture".into(),
+            suspended_sha256: "fixture".into(),
+            received_ms,
+        }
+    }
+
     pub(super) fn dashboard_projection(&self) -> serde_json::Value {
         let items = self
             .instruments

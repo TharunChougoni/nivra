@@ -1,4 +1,4 @@
-//! Pre-open universe, option and history preparation.
+/// Pre-open universe, option and history preparation.
 use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
@@ -30,6 +30,54 @@ impl<T: Send + 'static> Preparation<T> {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err("instrument_preparation_exited".into()),
+        };
+        *pending = None;
+        Some(result)
+    }
+}
+
+/// One archive coverage read: the daily bars that qualify readiness and the
+/// mean traded value the scanner ranks with. It runs on its own thread because
+/// the archive connects with a timeout longer than an executable quote's two
+/// second window; the controller thread never waits on it.
+pub(in crate::runtime::wide) struct Sweep(Receiver<std::result::Result<Covered, String>>);
+
+/// A finished coverage read. A recovery recheck also refreshes the dashboard
+/// status; a volume load only feeds the scanner's ranking.
+struct Covered {
+    recovery: bool,
+    report: preparation::CoverageReport,
+}
+
+impl Sweep {
+    fn spawn(
+        request: preparation::PreparationRequest,
+        recovery: bool,
+        notify: Notify,
+    ) -> Result<Self> {
+        let (tx, rx) = sync_channel(1);
+        thread::Builder::new()
+            .name("archive-coverage".into())
+            .spawn(move || {
+                let report = preparation::coverage_report(
+                    &request.config,
+                    &request.instruments,
+                    &request.required_sessions,
+                    request.target_session,
+                    request.previous_session,
+                );
+                if tx.send(Ok(Covered { recovery, report })).is_ok() {
+                    notify.signal(ControllerEvent::Preparation);
+                }
+            })?;
+        Ok(Self(rx))
+    }
+
+    fn take(pending: &mut Option<Self>) -> Option<std::result::Result<Covered, String>> {
+        let result = match pending.as_ref()?.0.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("archive_coverage_exited".into()),
         };
         *pending = None;
         Some(result)
@@ -194,8 +242,13 @@ impl Controller {
         Ok(())
     }
 
-    pub(super) fn prepare_history(&mut self, t: Now) -> Result<()> {
+    pub(in crate::runtime::wide) fn prepare_history(&mut self, t: Now) -> Result<()> {
         let Now { now, day, m } = t;
+        // A finished archive read touches only in-memory state and is applied
+        // before this pass plans the next one.
+        if let Some(finished) = Sweep::take(&mut self.pending_coverage) {
+            self.apply_coverage(now, finished)?;
+        }
         let c = &self.config;
         if let Some(worker) = self.history_worker.as_mut() {
             if now >= worker.deadline_ms() || day != c.session {
@@ -240,25 +293,82 @@ impl Controller {
         }
         // Restart after the acquisition cutoff must revalidate original receipts.
         // Never restart downloads or infer readiness from a stale projection.
-        if c.history_preparation_enabled
+        // The read connects to the archive with a three second timeout, longer
+        // than the two second executable-quote window, so it runs on its own
+        // thread and the loop keeps evaluating protective exits.
+        let recovery = c.history_preparation_enabled
             && day == c.session
             && (c.history_preparation_cutoff_minute..c.execution.session_end_minute).contains(&m)
             && self.history_worker.is_none()
             && (self.last_history_check == 0
-                || now - self.last_history_check >= c.history_preparation_check_interval_ms)
-            && let Some(u) = &self.universe
+                || now - self.last_history_check >= c.history_preparation_check_interval_ms);
+        let instruments = self.universe.as_ref().map(|u| u.instruments.clone());
+        if (recovery || !self.volume_history_loaded)
+            && self.pending_coverage.is_none()
+            && now >= self.coverage_retry_at
+            && let Some(instruments) = instruments
         {
-            self.history_status = recovered_history_status(c, &u.instruments, now);
-            self.last_history_check = now;
-        }
-        if !self.volume_history_loaded
-            && let Some(u) = &self.universe
-        {
-            load_daily_volumes(c, &u.instruments, now, &mut self.scan);
-            self.volume_history_loaded = true;
+            match preparation_request(c, &instruments, now, preparation::PreparationWindow::PreOpen)
+                .and_then(|request| Sweep::spawn(request, recovery, self.events.notify()))
+            {
+                Ok(sweep) => {
+                    self.pending_coverage = Some(sweep);
+                    if recovery {
+                        self.last_history_check = now;
+                    }
+                }
+                Err(error) => {
+                    // No calendar window or archive configuration: record it and
+                    // try again later instead of reading on the controller thread.
+                    let code = failure_code(error.as_ref());
+                    eprintln!("archive_coverage_unavailable reason={code}");
+                    self.coverage_retry_at = now.saturating_add(COVERAGE_RETRY_MS);
+                    if recovery {
+                        self.history_status = serde_json::json!({
+                            "status":"UNKNOWN",
+                            "target_session":c.session,
+                            "reason":code,
+                        });
+                        self.last_history_check = now;
+                    }
+                }
+            }
         }
         self.history_status["last_attempt"] = self.history_attempt.last_report();
         self.history_status["attempts"] = serde_json::json!(self.history_attempt.count);
+        Ok(())
+    }
+
+    /// Apply a finished coverage read on the controller thread. It touches only
+    /// in-memory state and the JSON the dashboard reads.
+    fn apply_coverage(
+        &mut self,
+        now: i64,
+        finished: std::result::Result<Covered, String>,
+    ) -> Result<()> {
+        let Covered { recovery, report } = match finished {
+            Ok(report) => report,
+            Err(code) => {
+                // The worker exited or would not start. Nothing was read, so the
+                // session keeps the status it had and the next read waits.
+                eprintln!("archive_coverage_unavailable reason={code}");
+                self.coverage_retry_at = now.saturating_add(COVERAGE_RETRY_MS);
+                return Ok(());
+            }
+        };
+        let minimum = self.config.history_avg_daily_volume_min_sessions.max(1);
+        for (key, (average, sessions)) in &report.daily_volumes {
+            if *sessions >= minimum {
+                let sample = self.scan.samples.entry(key.clone()).or_default();
+                sample.avg_daily_volume = Some(*average);
+                sample.avg_daily_volume_sessions = Some(*sessions);
+            }
+        }
+        self.volume_history_loaded = true;
+        if recovery {
+            self.history_status = serde_json::to_value(&report).map_err(|_| "archive_coverage_serialize")?;
+            self.history_status["universe_session"] = self.history_status["target_session"].clone();
+        }
         Ok(())
     }
 

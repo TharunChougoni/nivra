@@ -54,6 +54,18 @@ lower limit fails to spawn them. `systemctl --user set-property --runtime` only
 lasts until the next boot, so keep a changed value in a drop-in, not on the
 running unit.
 
+The paper unit is `Type=notify` with `WatchdogSec=120`. `nivra paper` sends
+`READY=1` once the book is open and every worker is up, then `WATCHDOG=1` after
+each pass and at least every 30 seconds while idle. A controller that is alive
+but no longer passing is restarted by systemd instead of holding open
+positions; `TimeoutStartSec=300` covers a slow book open. If the notify socket
+is unusable the log shows `systemd_notify_degraded reason=<code>` once and the
+loop keeps running, but the unit cannot become active: fix the socket before
+trusting the watchdog. Archive coverage and daily-volume reads run on their own
+thread because the archive connects with a three second timeout, longer than
+the two second executable-quote window; a slow or missing archive never delays
+a protective exit.
+
 The unit can write only to `~/nivra-data`, `~/.config/nivra` and
 `~/.local/state/nivra`. Keep the pi `agent_dir` under `~/.local/state/nivra`.
 A custom path needs a `ReadWritePaths` drop-in and `systemctl --user

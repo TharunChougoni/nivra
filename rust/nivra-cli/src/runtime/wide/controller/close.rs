@@ -265,6 +265,8 @@ impl Controller {
         self.universe = None;
         self.pending_universe = None;
         self.pending_options = None;
+        self.pending_coverage = None;
+        self.coverage_retry_at = 0;
         self.tradable.clear();
         self.tradable_by_key.clear();
         if let Ok(mut catalog) = self.instrument_catalog.lock() {

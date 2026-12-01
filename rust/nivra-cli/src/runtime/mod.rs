@@ -37,6 +37,7 @@ pub(crate) mod strategy_library;
 mod strategy_results;
 mod strategy_rotation;
 pub mod subscription_plan;
+pub(crate) mod systemd;
 mod transcript;
 mod web;
 mod web_tools;

@@ -38,6 +38,11 @@ pub(crate) fn research_context_status(unavailable: bool) -> serde_json::Value {
 pub(in crate::runtime) fn run(c: &Config) -> Result<()> {
     let mut controller = Controller::start(c)?;
     controller.note_session("startup");
+    // The book is open and every worker is up: the unit may be admitted. From
+    // here each finished pass proves the loop is not stuck.
+    let mut notify = super::super::systemd::LoopNotify::start();
+    notify.ready();
+    notify.pass();
     let mut events = Events::default();
     loop {
         match controller.tick(&events) {
@@ -48,11 +53,20 @@ pub(in crate::runtime) fn run(c: &Config) -> Result<()> {
                 return Err(error);
             }
         }
-        events = controller.events.wait(controller.time_until_due());
+        notify.pass();
+        // Wake at least once per ping even when the next deadline is hours
+        // away, so an idle controller still reports that it is alive.
+        let due = controller
+            .time_until_due()
+            .min(super::super::systemd::PING);
+        events = controller.events.wait(due);
     }
 }
 
 const HISTORY_CANCEL_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a failed archive coverage read waits before it is tried again.
+const COVERAGE_RETRY_MS: i64 = 60_000;
 
 /// How long a degraded archive waits before it tries to open its spool again.
 /// Protection never waits on this; the gap only records evidence debt.
@@ -80,10 +94,10 @@ pub(super) struct ArchiveDegraded {
 
 /// The clock sample one loop pass is decided against.
 #[derive(Clone, Copy)]
-struct Now {
-    now: i64,
-    day: NaiveDate,
-    m: u32,
+pub(super) struct Now {
+    pub(super) now: i64,
+    pub(super) day: NaiveDate,
+    pub(super) m: u32,
 }
 
 /// State the paper loop carries across passes. Fields are declared in reverse
@@ -92,6 +106,10 @@ struct Now {
 pub(super) struct Controller {
     pending_universe: Option<prepare::Preparation<Universe>>,
     pending_options: Option<prepare::Preparation<options::OptionUniverse>>,
+    /// The archive coverage read, off this thread so a slow archive can never
+    /// delay a protective exit.
+    pub(super) pending_coverage: Option<prepare::Sweep>,
+    coverage_retry_at: i64,
     events: Inbox,
     next_maintenance: i64,
     active: bool,
@@ -103,7 +121,7 @@ pub(super) struct Controller {
     last_history_check: i64,
     last_readiness: i64,
     readiness_status: serde_json::Value,
-    history_status: serde_json::Value,
+    pub(super) history_status: serde_json::Value,
     history_attempt: HistoryAttempts,
     history_worker: Option<preparation::PreparationWorker>,
     planner_status: serde_json::Value,
@@ -204,7 +222,7 @@ fn session_end_ms(c: &Config) -> Option<i64> {
     session_minute_ms(c, c.execution.session_end_minute)
 }
 
-fn session_minute_ms(c: &Config, minute: u32) -> Option<i64> {
+pub(super) fn session_minute_ms(c: &Config, minute: u32) -> Option<i64> {
     chrono::NaiveTime::from_num_seconds_from_midnight_opt(minute.saturating_mul(60), 0)
         .and_then(|time| {
             c.session
@@ -664,6 +682,8 @@ impl Controller {
         let mut controller = Self {
             pending_universe: None,
             pending_options: None,
+            pending_coverage: None,
+            coverage_retry_at: 0,
             events,
             next_maintenance: 0,
             active: false,
@@ -759,6 +779,15 @@ impl Controller {
             controller.archive_retry_at = millis().saturating_add(ARCHIVE_RESTART_MS);
         }
         Ok(controller)
+    }
+
+    /// Admit a frozen universe without the network, so a test can drive a
+    /// preparation pass the way a running controller does.
+    #[cfg(test)]
+    pub(super) fn admit_universe_for_test(&mut self, universe: Universe) {
+        self.tradable = universe.instruments.clone();
+        self.tradable_by_key = instrument_index(&self.tradable);
+        self.universe = Some(Rc::new(universe));
     }
 
     /// Feed this pass to the pi lanes. A lane failure is reported and never

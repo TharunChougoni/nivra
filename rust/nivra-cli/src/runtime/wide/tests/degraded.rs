@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::wide::controller::{
-    ARCHIVE_RESTART_MS, Controller,
+    ARCHIVE_RESTART_MS, Controller, Now, session_minute_ms,
     quotes::{Completed, ReadKind, Request},
 };
 use std::os::unix::fs::PermissionsExt;
@@ -430,5 +430,114 @@ fn controller_ends_the_archive_gap_when_the_spool_returns() {
         )
         .unwrap();
     assert_eq!(gaps_after, gaps, "no new gap after recovery");
+    controller.stop_archive().unwrap();
+}
+
+/// A controller whose session is a fixed trading date, so a preparation pass
+/// can be driven without the wall clock deciding whether the exchange is open.
+fn fixed_session_controller(dir: &Path, at: i64) -> Config {
+    let (mut c, _) = setup_controller_config(dir);
+    let day = local(at).date_naive();
+    c.session = day;
+    c.previous_session = day.pred_opt().unwrap();
+    c.history_preparation_enabled = true;
+    c.history_preparation_check_interval_ms = 60_000;
+    c
+}
+
+/// T1.10: the archive connects with a three second timeout, longer than the two
+/// second executable-quote window. Coverage and volume reads therefore run on
+/// their own thread; the pass that starts one returns at once and keeps
+/// evaluating protective exits.
+#[test]
+fn an_archive_coverage_read_never_waits_on_the_controller_thread() {
+    let d = tempfile::tempdir().unwrap();
+    let at = start();
+    let mut c = fixed_session_controller(d.path(), at);
+    // A peer that accepts the connection and never speaks. A read on this
+    // thread could not finish, so a pass that returns is a pass that did not
+    // wait for the archive.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            std::thread::sleep(Duration::from_secs(30));
+            drop(stream);
+        }
+    });
+    c.market_archive.as_mut().unwrap().url =
+        format!("postgresql://nivra@127.0.0.1:{port}/nivra_market");
+
+    let mut controller = Controller::start_for_test(&c).unwrap();
+    controller.admit_universe_for_test(universe::Universe::test_fixture(
+        c.session,
+        vec![instrument(1)],
+        at,
+    ));
+    // 16:00 exchange time: inside the recovery window, after the late-start
+    // window, so this pass reads coverage and starts no download.
+    let now = session_minute_ms(&c, 960).unwrap();
+    let t = Now {
+        now,
+        day: c.session,
+        m: 960,
+    };
+    let passed = std::time::Instant::now();
+    controller.prepare_history(t).unwrap();
+    let spent = passed.elapsed();
+    assert!(
+        controller.pending_coverage.is_some(),
+        "the read runs on its own thread"
+    );
+    assert!(
+        spent < Duration::from_millis(750),
+        "the pass waited {spent:?} on the archive"
+    );
+    // The next pass does not wait for the pending read either.
+    controller.prepare_history(t).unwrap();
+    assert!(controller.pending_coverage.is_some());
+    controller.stop_archive().unwrap();
+}
+
+/// T1.10: the finished read lands in the dashboard status on a later pass, so a
+/// failed archive read still reports coverage instead of stalling the loop.
+#[test]
+fn a_finished_coverage_read_updates_the_status_on_a_later_pass() {
+    let d = tempfile::tempdir().unwrap();
+    let at = start();
+    let c = fixed_session_controller(d.path(), at);
+    let mut controller = Controller::start_for_test(&c).unwrap();
+    controller.admit_universe_for_test(universe::Universe::test_fixture(
+        c.session,
+        vec![instrument(1)],
+        at,
+    ));
+    let now = session_minute_ms(&c, 960).unwrap();
+    let t = Now {
+        now,
+        day: c.session,
+        m: 960,
+    };
+    controller.prepare_history(t).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        // The archive in this fixture refuses the connection at once, so the
+        // report is ready after a few passes.
+        controller.prepare_history(t).unwrap();
+        if controller.history_status["target_session"] == c.session.to_string() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the coverage read never reached the status: {}",
+            controller.history_status
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        controller.history_status["failure"], "history_coverage_unreadable",
+        "the report names the unreadable archive"
+    );
+    assert_eq!(controller.history_status["status"], "UNKNOWN");
     controller.stop_archive().unwrap();
 }
