@@ -557,7 +557,9 @@ inclusive span. The default is 14 calendar days and the allowed range is 1
 through 60.
 
 The replay reads typed quote observations through one database cursor per
-session. It keeps one page of rows and one receipt in memory. The receipt,
+session. The cursor sorts only quote rows; instrument keys and receipt
+hashes come from small per-session lookups, which keeps the database sort
+narrow on a small host. It keeps one page of rows and one receipt in memory. The receipt,
 observation, and byte limits apply to book-journal tapes. `max_wall_ms` (1 ms
 to 30 minutes) bounds every replay.
 

@@ -357,6 +357,8 @@ impl ArchiveEvents<'_> {
                 }
             }
             if !event.observations.is_empty() {
+                // Rows arrive in receipt order; keys order them within one.
+                event.observations.sort_by(|a, b| a.key.cmp(&b.key));
                 return Ok(Some(event));
             }
         }

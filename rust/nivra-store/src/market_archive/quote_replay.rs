@@ -1,6 +1,7 @@
 use super::{ArchiveClient, Result, reader::decode};
 use postgres::{Row, binary_copy::BinaryCopyInWriter, types::Type};
 use serde::Serialize;
+use std::collections::HashMap;
 
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct ReplayQuoteFields {
@@ -24,33 +25,6 @@ pub struct ReplayQuote {
     pub upper_circuit: i64,
     pub fields: ReplayQuoteFields,
     pub receipt_sha256: [u8; 32],
-}
-
-impl TryFrom<Row> for ReplayQuote {
-    type Error = Box<dyn std::error::Error>;
-
-    fn try_from(row: Row) -> Result<Self> {
-        Ok(Self {
-            receipt_ms: row.get(0),
-            receipt_id: row.get(1),
-            key: row.get(2),
-            source_ms: row.get(3),
-            screening: row.get(4),
-            bid: row.get(5),
-            ask: row.get(6),
-            bid_qty: row.get(7),
-            ask_qty: row.get(8),
-            volume: row.get(9),
-            lower_circuit: row.get(10),
-            upper_circuit: row.get(11),
-            fields: ReplayQuoteFields {
-                session_vwap: row.get(12),
-                total_buy_qty: row.get(13),
-                total_sell_qty: row.get(14),
-            },
-            receipt_sha256: row.get::<_, &[u8]>(15).try_into()?,
-        })
-    }
 }
 
 pub struct QuoteReplayCoverage {
@@ -103,6 +77,8 @@ pub struct QuoteReplayRows {
     db: ArchiveClient,
     page: std::vec::IntoIter<Row>,
     more: bool,
+    keys: HashMap<i32, String>,
+    receipts: HashMap<i64, [u8; 32]>,
 }
 
 impl QuoteReplayRows {
@@ -111,28 +87,49 @@ impl QuoteReplayRows {
             db,
             page: Vec::new().into_iter(),
             more: false,
+            keys: HashMap::new(),
+            receipts: HashMap::new(),
         }
     }
 
+    /// The cursor sorts only the quote rows themselves. Instrument keys and
+    /// receipt hashes come from small per-session maps instead of per-row
+    /// joins, which keeps the sort narrow on a small host.
     pub fn start_session(&mut self, from: i64, to: i64, watermark: i64) -> Result<()> {
         self.db.batch_execute(
             "BEGIN READ ONLY;
              SET LOCAL work_mem = '8MB';
              SET LOCAL max_parallel_workers_per_gather = 0;
-             SET LOCAL statement_timeout = '15s'",
+             SET LOCAL statement_timeout = '5min'",
         )?;
+        if self.keys.is_empty() {
+            self.keys = self
+                .db
+                .query("SELECT id, key FROM instruments", &[])?
+                .into_iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect();
+        }
+        self.receipts = self
+            .db
+            .query(
+                "SELECT id, sha256 FROM receipts
+                 WHERE kind = 1 AND received_ms BETWEEN $1 AND $2 AND id <= $3",
+                &[&from, &to, &watermark],
+            )?
+            .into_iter()
+            .map(|row| Ok((row.get(0), row.get::<_, &[u8]>(1).try_into()?)))
+            .collect::<Result<_>>()?;
         self.db.query_typed(
             "DECLARE nivra_quote_replay NO SCROLL CURSOR FOR
-             SELECT q.receipt_ms, q.receipt_id, i.key, q.source_ms, q.purpose <> 2,
+             SELECT q.receipt_ms, q.receipt_id, q.instrument_id, q.source_ms, q.purpose <> 2,
                     q.bid, q.ask, q.bid_qty, q.ask_qty, q.volume, q.lower_circuit, q.upper_circuit,
-                    q.session_vwap, q.total_buy_qty, q.total_sell_qty, r.sha256
+                    q.session_vwap, q.total_buy_qty, q.total_sell_qty
              FROM quote_obs q
-             JOIN instruments i ON i.id = q.instrument_id
-             JOIN receipts r ON r.id = q.receipt_id
              WHERE q.receipt_ms BETWEEN $1 AND $2 AND q.receipt_id <= $3
                AND q.purpose IN (1, 2, 3) AND q.source_ms <= q.receipt_ms
                AND q.bid IS NOT NULL AND q.ask IS NOT NULL
-             ORDER BY q.receipt_ms, q.receipt_id, i.key COLLATE \"C\"",
+             ORDER BY q.receipt_ms, q.receipt_id",
             &[
                 (&from, Type::INT8),
                 (&to, Type::INT8),
@@ -143,9 +140,41 @@ impl QuoteReplayRows {
         Ok(())
     }
 
+    fn quote(&self, row: Row) -> Result<ReplayQuote> {
+        let instrument: i32 = row.get(2);
+        let receipt_id: i64 = row.get(1);
+        Ok(ReplayQuote {
+            receipt_ms: row.get(0),
+            receipt_id,
+            key: self
+                .keys
+                .get(&instrument)
+                .ok_or("archive_quote_instrument_missing")?
+                .clone(),
+            source_ms: row.get(3),
+            screening: row.get(4),
+            bid: row.get(5),
+            ask: row.get(6),
+            bid_qty: row.get(7),
+            ask_qty: row.get(8),
+            volume: row.get(9),
+            lower_circuit: row.get(10),
+            upper_circuit: row.get(11),
+            fields: ReplayQuoteFields {
+                session_vwap: row.get(12),
+                total_buy_qty: row.get(13),
+                total_sell_qty: row.get(14),
+            },
+            receipt_sha256: *self
+                .receipts
+                .get(&receipt_id)
+                .ok_or("archive_quote_receipt_missing")?,
+        })
+    }
+
     pub fn next_row(&mut self) -> Result<Option<ReplayQuote>> {
         if let Some(row) = self.page.next() {
-            return Ok(Some(row.try_into()?));
+            return self.quote(row).map(Some);
         }
         if !self.more {
             return Ok(None);
@@ -158,7 +187,10 @@ impl QuoteReplayRows {
         if !self.more {
             self.db.batch_execute("COMMIT")?;
         }
-        self.page.next().map(ReplayQuote::try_from).transpose()
+        match self.page.next() {
+            Some(row) => self.quote(row).map(Some),
+            None => Ok(None),
+        }
     }
 }
 
