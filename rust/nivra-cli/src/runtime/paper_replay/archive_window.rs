@@ -507,8 +507,8 @@ fn replay_observation(
         .transpose()?;
     // A pushed frame carries no circuit bands; it reuses the last REST read's,
     // which a split must restate the same way as a price.
-    let band = |raw: i64, fallback: i64| -> std::result::Result<Amount, &'static str> {
-        price(if raw > 0 { raw } else { fallback })
+    let band = |raw: Option<i64>, fallback: i64| -> std::result::Result<Amount, &'static str> {
+        price(raw.filter(|value| *value > 0).unwrap_or(fallback))
     };
     Ok(Some(Observation {
         key: row.key,

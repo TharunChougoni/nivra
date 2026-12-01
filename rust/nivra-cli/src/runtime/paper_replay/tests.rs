@@ -112,6 +112,7 @@ fn window(from_ms: i64, to_ms: i64, session: NaiveDate) -> ArchiveWindow {
         to_ms,
         daily: None,
         receipt_id: None,
+        price_basis: Default::default(),
     }
 }
 

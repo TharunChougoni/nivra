@@ -206,7 +206,6 @@ pub(crate) fn from_paise(paise: i64) -> Result<nivra_core::finance::Amount> {
 pub(crate) fn restore_legacy_schema(db: &mut ArchiveClient, version: i32) -> Result<()> {
     let mut tx = db.transaction()?;
     if version <= 4 {
-    if version <= 4 {
         tx.batch_execute(
             "DROP TABLE feed_obs;
              DROP TABLE corporate_actions;
