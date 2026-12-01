@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::wide::controller::{
-    Controller,
+    ARCHIVE_RESTART_MS, Controller,
     quotes::{Completed, ReadKind, Request},
 };
 use std::os::unix::fs::PermissionsExt;
@@ -355,4 +355,80 @@ fn controller_starts_and_protects_when_archive_spool_fails_at_startup() {
         )
         .unwrap();
     assert_eq!(verdict, "archive_unavailable");
+}
+
+/// T1.6: the gap the controller raised ends when the spool can be opened
+/// again. Until then the book keeps protecting and refuses new risk.
+#[test]
+fn controller_ends_the_archive_gap_when_the_spool_returns() {
+    let d = tempfile::tempdir().unwrap();
+    let (c, cfg) = setup_controller_config(d.path());
+    let held = instrument(1);
+    let seed_at = millis() - 10_000;
+    seed_open_position(&c, &cfg, &held, seed_at);
+    let spool = c.directory.join("archive-spool.sqlite");
+    fs::create_dir_all(&spool).unwrap();
+
+    let mut controller = Controller::start_for_test(&c).unwrap();
+    assert!(controller.archive.is_none());
+    assert!(controller.archive_degraded.is_some());
+    assert_eq!(controller.buy_gate(), Some("archive_unavailable"));
+
+    // The gap is raised once, not once per read.
+    let first = millis();
+    controller
+        .commit_read(held_read(&held, 100.0, 100.2, first))
+        .unwrap();
+    controller
+        .commit_read(held_read(&held, 100.0, 100.2, millis()))
+        .unwrap();
+    let gaps: i64 = controller
+        .db
+        .query_row(
+            "SELECT count(*) FROM ticks WHERE event='archive_quote_gap'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gaps, 2, "each unstageable receipt is its own gap");
+
+    // Storage is usable again, but the retry waits for its own deadline.
+    fs::remove_dir(&spool).unwrap();
+    controller.record_archive_gaps(millis()).unwrap();
+    assert!(
+        controller.archive.is_none(),
+        "the retry is bounded so a broken disk is not retried every pass"
+    );
+
+    controller
+        .record_archive_gaps(millis() + ARCHIVE_RESTART_MS)
+        .unwrap();
+    assert!(controller.archive.is_some(), "the spool came back");
+    assert_eq!(controller.buy_gate(), None);
+
+    // The next receipt is durable evidence again: a reference, not a gap.
+    let receipt = millis();
+    controller
+        .commit_read(held_read(&held, 105.0, 105.2, receipt))
+        .unwrap();
+    let reference: i64 = controller
+        .db
+        .query_row(
+            "SELECT count(*) FROM ticks WHERE event='wide_quotes'
+             AND json_extract(body,'$.kind')='market_archive_quote'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reference, 1);
+    let gaps_after: i64 = controller
+        .db
+        .query_row(
+            "SELECT count(*) FROM ticks WHERE event='archive_quote_gap'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gaps_after, gaps, "no new gap after recovery");
+    controller.stop_archive().unwrap();
 }

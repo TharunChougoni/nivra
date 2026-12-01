@@ -50,7 +50,7 @@ impl Controller {
         if active {
             self.trade_session(t, self.history_admitted(), events, true)?;
         }
-        self.record_archive_gaps()?;
+        self.record_archive_gaps(now)?;
         self.shadow_scorer.poll();
         let session_end_ms = session_end_ms(&self.config);
         let research_context_unavailable = self.event_config.is_some() && session_end_ms.is_none();

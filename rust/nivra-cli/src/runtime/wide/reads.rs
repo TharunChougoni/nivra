@@ -152,17 +152,12 @@ pub(super) fn stage_quote(
     raw: &str,
 ) -> QuoteEvidence {
     let Some(writer) = writer else {
-        return QuoteEvidence::gap(
-            purpose,
-            receipt,
-            "archive_capture_unavailable".into(),
-            raw,
-        );
+        return QuoteEvidence::gap(purpose, receipt, "archive_capture_unavailable".into(), raw);
     };
     match writer.stage(raw) {
-        Ok(()) => QuoteEvidence::recorded(nivra_store::market_archive::quote_reference(
-            purpose, raw,
-        )),
+        Ok(()) => {
+            QuoteEvidence::recorded(nivra_store::market_archive::quote_reference(purpose, raw))
+        }
         Err(error) => QuoteEvidence::gap(purpose, receipt, failure_code(error.as_ref()), raw),
     }
 }

@@ -195,7 +195,7 @@ impl Tape {
             &|| at,
             None,
         )
-            .unwrap();
+        .unwrap();
     }
     fn failures(&self) -> Vec<String> {
         self.db
@@ -365,7 +365,7 @@ fn worker_reply_applies_fixture_on_one_notification() {
         &millis,
         None,
     )
-        .unwrap();
+    .unwrap();
 
     let actions = recent_actions(&tape.db).unwrap();
     assert_eq!(actions[0]["outcome"], "price_above_max");
@@ -469,7 +469,14 @@ fn failed_strategy_calls_trade_nothing_and_protection_continues() {
             .contains(ControllerEvent::Strategy)
     );
     timeout
-        .poll(&mut tape.db, &tape.c, &mut tape.p, &mut tape.scan, &|| at, None)
+        .poll(
+            &mut tape.db,
+            &tape.c,
+            &mut tape.p,
+            &mut tape.scan,
+            &|| at,
+            None,
+        )
         .unwrap();
     assert_eq!(timeout.status(&tape.db, &tape.p)["skipped"], 1);
     let health = timeout.health(&tape.p, at, at..at + 60_000);
@@ -645,9 +652,14 @@ fn busy_updates_request_one_call_with_the_latest_receipt() {
 
     let latest = tape.events[3]["at"].as_i64().unwrap();
     run.wait();
-    run.poll(&mut tape.db, &tape.c, &mut tape.p, &mut tape.scan, &|| {
-        latest
-    }, None)
+    run.poll(
+        &mut tape.db,
+        &tape.c,
+        &mut tape.p,
+        &mut tape.scan,
+        &|| latest,
+        None,
+    )
     .unwrap();
     assert!(
         tape.p.fills.is_empty(),
@@ -661,9 +673,14 @@ fn busy_updates_request_one_call_with_the_latest_receipt() {
     );
     run.start(tape.frozen(latest), &tape.p, &|| latest);
     run.wait();
-    run.poll(&mut tape.db, &tape.c, &mut tape.p, &mut tape.scan, &|| {
-        latest
-    }, None)
+    run.poll(
+        &mut tape.db,
+        &tape.c,
+        &mut tape.p,
+        &mut tape.scan,
+        &|| latest,
+        None,
+    )
     .unwrap();
     assert_eq!(
         run.take_observation(&tape.db, &tape.c, latest).unwrap(),
@@ -696,8 +713,15 @@ fn a_published_stand_down_fences_a_reply_before_notification_dispatch() {
     library
         .select_by_lane(None, &policy, "stand down", None, now)
         .unwrap();
-    run.poll(&mut tape.db, &tape.c, &mut tape.p, &mut tape.scan, &|| now, None)
-        .unwrap();
+    run.poll(
+        &mut tape.db,
+        &tape.c,
+        &mut tape.p,
+        &mut tape.scan,
+        &|| now,
+        None,
+    )
+    .unwrap();
     assert!(tape.p.fills.is_empty());
     assert!(recent_actions(&tape.db).unwrap().is_empty());
     assert_eq!(tape.failures(), ["\"strategy_activation_stale\""]);

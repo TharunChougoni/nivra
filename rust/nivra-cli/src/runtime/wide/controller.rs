@@ -1,10 +1,10 @@
 //! Dated paper loop and worker orchestration; financial helpers remain in wide.
+use super::reads::ReadOutcome;
 use super::*;
 use crate::runtime::{
     controller_events::{Event as ControllerEvent, Events, Inbox, Notify},
     market_archive::capture,
 };
-use super::reads::ReadOutcome;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -53,6 +53,10 @@ pub(in crate::runtime) fn run(c: &Config) -> Result<()> {
 }
 
 const HISTORY_CANCEL_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a degraded archive waits before it tries to open its spool again.
+/// Protection never waits on this; the gap only records evidence debt.
+pub(super) const ARCHIVE_RESTART_MS: i64 = 60_000;
 
 enum Flow {
     Continue,
@@ -145,6 +149,8 @@ pub(super) struct Controller {
     pub(super) archive: Option<capture::Writer>,
     /// Why the archive is not taking receipts, until one is staged again.
     pub(super) archive_degraded: Option<ArchiveDegraded>,
+    /// When a degraded archive may try to open its spool again.
+    archive_retry_at: i64,
     alerts: Alerts,
     option_retry: i64,
     /// Archive cadence for the pushed chain.
@@ -709,6 +715,7 @@ impl Controller {
             last_fresh_receipt: None,
             archive,
             archive_degraded: None,
+            archive_retry_at: 0,
             alerts,
             option_retry: 0,
             last_option_depth: 0,
@@ -747,6 +754,9 @@ impl Controller {
         };
         if let Some(reason) = archive_failure {
             controller.note_archive_gap(reason);
+            // A degraded start waits one interval before it reopens the spool,
+            // so a missing disk does not cost a syscall on every pass.
+            controller.archive_retry_at = millis().saturating_add(ARCHIVE_RESTART_MS);
         }
         Ok(controller)
     }
@@ -917,10 +927,7 @@ impl Controller {
             self.config.session,
             serde_json::json!({"reason":diagnostics::code(&reason)}),
         );
-        self.archive_degraded = Some(ArchiveDegraded {
-            since: at,
-            reason,
-        });
+        self.archive_degraded = Some(ArchiveDegraded { since: at, reason });
     }
 
     /// A receipt reached the archive again, so its evidence is durable and new
@@ -944,7 +951,43 @@ impl Controller {
         }
     }
 
-    fn record_archive_gaps(&self) -> Result<()> {
+    /// A receipt reached the archive through a writer this pass started. The
+    /// gap ends here, not when a spool merely exists.
+    fn note_archive_restarted(&mut self, writer: capture::Writer) {
+        if let Some(u) = &self.universe {
+            writer.offer_universe(u.session, u.instruments.clone());
+        }
+        self.archive = Some(writer);
+        if self.archive_degraded.take().is_some() {
+            diagnostics::note(
+                &self.config.directory,
+                millis(),
+                "archive_spool_restored",
+                serde_json::json!({}),
+            );
+        }
+    }
+
+    /// Open the spool again after the storage problem that stopped it. The book
+    /// keeps protecting without a writer; this only restores evidence capture.
+    fn retry_archive(&mut self, now: i64) {
+        if self.archive.is_some() || now < self.archive_retry_at {
+            return;
+        }
+        self.archive_retry_at = now.saturating_add(ARCHIVE_RESTART_MS);
+        match start_archive(&self.config) {
+            Ok(writer) => self.note_archive_restarted(writer),
+            Err(error) => {
+                eprintln!(
+                    "archive_spool_retry_failed reason={}",
+                    failure_code(error.as_ref())
+                )
+            }
+        }
+    }
+
+    pub(super) fn record_archive_gaps(&mut self, now: i64) -> Result<()> {
+        self.retry_archive(now);
         let Some(writer) = &self.archive else {
             return Ok(());
         };
@@ -974,7 +1017,7 @@ impl Controller {
         if let Some(writer) = &mut self.archive {
             writer.stop();
         }
-        self.record_archive_gaps()?;
+        self.record_archive_gaps(millis())?;
         self.archive = None;
         Ok(())
     }

@@ -133,7 +133,12 @@ impl Controller {
         let gate = self.buy_gate();
         let cfg = self.event_config.as_ref();
         if matches!(kind, ReadKind::ShadowHeld) {
-            if self.strategy.as_ref().and_then(|run| run.shadow_slot()).is_none() {
+            if self
+                .strategy
+                .as_ref()
+                .and_then(|run| run.shadow_slot())
+                .is_none()
+            {
                 return Ok(());
             }
             let outcome = match completed.rows {
@@ -156,9 +161,7 @@ impl Controller {
             let ok = outcome
                 .as_ref()
                 .is_some_and(|result| result.as_ref().is_ok_and(|o| o.failure.is_none()));
-            if !ok
-                && let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot())
-            {
+            if !ok && let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot()) {
                 slot.receipt_gap();
             }
             if let Some(outcome) = outcome {
