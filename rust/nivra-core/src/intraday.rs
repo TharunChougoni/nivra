@@ -65,20 +65,8 @@ impl Receipt {
                 ask: fields.best_ask.zip(fields.best_ask_qty),
             },
             |quote| Levels {
-                bid: quote
-                    .bid
-                    .amount()
-                    .to_string()
-                    .parse()
-                    .ok()
-                    .zip(Some(quote.bid_units)),
-                ask: quote
-                    .ask
-                    .amount()
-                    .to_string()
-                    .parse()
-                    .ok()
-                    .zip(Some(quote.ask_units)),
+                bid: Some((quote.bid.amount().to_f64(), quote.bid_units)),
+                ask: Some((quote.ask.amount().to_f64(), quote.ask_units)),
             },
         );
         Self {

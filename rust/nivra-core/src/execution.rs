@@ -1314,7 +1314,9 @@ impl Scanner {
         let s = self.samples.entry(i.key.clone()).or_default();
         s.scan_activity = None;
         s.seen = q.receipt;
-        s.price_kind = Some("bid".into());
+        if s.price_kind.as_deref() != Some("bid") {
+            s.price_kind = Some("bid".into());
+        }
         s.current = Some(q.bid);
         s.source = Some(q.source);
         s.fresh_for_ms = Some(MAX_FINANCIAL_AGE_MS);
@@ -1331,17 +1333,17 @@ impl Scanner {
                 Some(q.clone()),
             ),
         ));
-        s.reason = "warming".into();
+        replace_text(&mut s.reason, "warming");
         if !q.fresh(now, MAX_FINANCIAL_AGE_MS) {
-            s.reason = "stale".into();
+            replace_text(&mut s.reason, "stale");
             return Ok(());
         }
-        s.reason = self
+        let reason = self
             .screens
             .as_ref()
             .unwrap_or(&ScreenPolicy::default())
-            .reason(q.bid.amount(), fields)?
-            .into();
+            .reason(q.bid.amount(), fields)?;
+        replace_text(&mut s.reason, reason);
         self.ranking.retain(|(_, key, _)| key != &i.key);
         if now - s.last < self.settings.history_sample_interval_ms {
             return Ok(());
@@ -1352,6 +1354,14 @@ impl Scanner {
             s.history.remove(0);
         }
         Ok(())
+    }
+}
+
+/// Overwrite `text` in its own buffer; a per-quote scan state allocates nothing.
+fn replace_text(text: &mut String, value: &str) {
+    if text != value {
+        text.clear();
+        text.push_str(value);
     }
 }
 

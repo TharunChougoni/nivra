@@ -459,15 +459,20 @@ fn replay(
                     )?;
                 }
             }
-            if executable
-                && depth
-                    .get(&o.key)
-                    .is_none_or(|old| o.quote.receipt > old.receipt && o.quote.source >= old.source)
-            {
-                depth.insert(o.key.clone(), o.quote.clone());
-                if o.quote.fresh(now, MAX_FINANCIAL_AGE_MS) {
-                    changed.insert(o.key.as_str());
-                }
+            let newer = executable
+                && match depth.get_mut(&o.key) {
+                    Some(old) if o.quote.receipt > old.receipt && o.quote.source >= old.source => {
+                        old.clone_from(&o.quote);
+                        true
+                    }
+                    Some(_) => false,
+                    None => {
+                        depth.insert(o.key.clone(), o.quote.clone());
+                        true
+                    }
+                };
+            if newer && o.quote.fresh(now, MAX_FINANCIAL_AGE_MS) {
+                changed.insert(o.key.as_str());
             }
         }
         let fresh_quote = |key: &str| {

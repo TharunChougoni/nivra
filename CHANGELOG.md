@@ -17,8 +17,9 @@
   and `backtest_cancel` refuses it. Lane prompts and playbooks read finished
   replays in a later turn.
 - Strategy replays run faster with identical fills and reports. Feature
-  extraction converts decimals to `f64` without formatting text, and the
-  per-second universe ranking no longer hashes a scan identity it discards.
+  extraction and quote reduction convert decimals to `f64` without
+  formatting text, the per-second universe ranking no longer clones rows or
+  hashes a scan identity it discards, and scan state reuses its buffers.
   A second thread reads, checks and hashes tape events ahead of the replay.
 - `candidate_compute.strategy.max_wall_ms` accepts up to 1,800,000 (30
   minutes).

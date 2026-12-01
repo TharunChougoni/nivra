@@ -54,7 +54,7 @@ pub(crate) fn prospects(scanner: &Scanner, now: i64, top_n: usize) -> Result<Vec
         MAX_FINANCIAL_AGE_MS,
         spec.lookback_samples,
     )?;
-    Ok(rank(&spec, &snapshot)?
+    Ok(rank(&spec, snapshot)?
         .into_iter()
         .filter_map(|row| row.score.map(|score| (row.key, score, row.features)))
         .take(top_n)

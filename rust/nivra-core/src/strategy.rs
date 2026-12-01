@@ -399,13 +399,13 @@ pub fn evaluate(spec: &StrategySpec, snapshot: &FeatureSnapshot) -> Result<ScanS
         spec_id: spec.id.clone(),
         spec_version: spec.version,
         observed_ms: snapshot.observed_ms,
-        rows: rank(spec, snapshot)?,
+        rows: rank(spec, snapshot.clone())?,
     };
     result.seal()?;
     Ok(result)
 }
 /// The rows `evaluate` ranks, best first, without the snapshot's identity.
-pub fn rank(spec: &StrategySpec, snapshot: &FeatureSnapshot) -> Result<Vec<ScanRow>, String> {
+pub fn rank(spec: &StrategySpec, snapshot: FeatureSnapshot) -> Result<Vec<ScanRow>, String> {
     spec.validate()?;
     if snapshot.lookback_samples != spec.lookback_samples {
         return Err("strategy_feature_window_mismatch".into());
@@ -430,7 +430,7 @@ pub fn rank(spec: &StrategySpec, snapshot: &FeatureSnapshot) -> Result<Vec<ScanR
         ranks.insert(w.feature, values);
     }
     let mut rows = Vec::new();
-    for input in &snapshot.rows {
+    for input in snapshot.rows {
         let mut reason = "ranked".to_string();
         let mut score = 0.0;
         for f in &spec.filters {
@@ -470,8 +470,8 @@ pub fn rank(spec: &StrategySpec, snapshot: &FeatureSnapshot) -> Result<Vec<ScanR
             reason = "nonfinite_score".into();
         }
         rows.push(ScanRow {
-            key: input.key.clone(),
-            features: input.features.clone(),
+            key: input.key,
+            features: input.features,
             score: (reason == "ranked").then_some(score),
             reason,
             selected: false,
