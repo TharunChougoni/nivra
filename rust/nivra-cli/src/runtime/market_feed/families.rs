@@ -183,6 +183,83 @@ pub(crate) fn read_bod(
     Ok(rows)
 }
 
+/// The most bytes one session manifest may hold.
+const MAX_MANIFEST_BYTES: u64 = 8_000_000;
+/// The most suspended rows one master may list.
+const MAX_SUSPENDED_ROWS: usize = 300_000;
+
+/// The session manifest that dates and hashes the instrument master. A file
+/// prepared for another day, or one that changed after preparation, cannot
+/// speak for this session's ticks, lots or suspensions.
+fn session_manifest(c: &Config, bod: &[u8]) -> Result<Value> {
+    let path = c.directory.join("wide-universe.json");
+    let bytes =
+        crate::read_bounded(&path, MAX_MANIFEST_BYTES).map_err(|_| "feed_bod_unavailable")?;
+    let manifest: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "feed_bod_master_unrecorded")?;
+    if manifest["session"].as_str() != Some(&c.session.to_string()) {
+        return Err("feed_bod_session_mismatch".into());
+    }
+    if manifest["source_hashes"]["upstox_nse_bod_sha256"].as_str() != Some(&digest(bod)) {
+        return Err("feed_bod_master_changed".into());
+    }
+    Ok(manifest)
+}
+
+/// The contracts the session's suspended list blocks. The list is dated and
+/// hashed with the same manifest as the BOD.
+fn suspended_contracts(c: &Config, manifest: &Value) -> Result<BTreeSet<String>> {
+    let bytes = fs::read(c.directory.join("upstox-suspended.json.gz"))
+        .map_err(|_| "feed_suspended_unavailable")?;
+    if bytes.len() as u64 > MAX_BOD_BYTES {
+        return Err("feed_suspended_size".into());
+    }
+    if manifest["source_hashes"]["upstox_suspended_bod_sha256"].as_str() != Some(&digest(&bytes)) {
+        return Err("feed_suspended_master_changed".into());
+    }
+    struct Rows {
+        keys: BTreeSet<String>,
+        seen: usize,
+    }
+    impl<'de> serde::de::Visitor<'de> for Rows {
+        type Value = BTreeSet<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("suspended instrument array")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            mut self,
+            mut seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            while let Some(row) = seq.next_element::<Value>()? {
+                self.seen += 1;
+                if self.seen > MAX_SUSPENDED_ROWS {
+                    return Err(serde::de::Error::custom("feed_suspended_rows"));
+                }
+                if row["segment"] != "NSE_FO" {
+                    continue;
+                }
+                let Some(key) = row["instrument_key"].as_str() else {
+                    continue;
+                };
+                self.keys.insert(key.to_owned());
+            }
+            Ok(self.keys)
+        }
+    }
+    let decoder = flate2::read::MultiGzDecoder::new(bytes.as_slice());
+    let mut de = serde_json::Deserializer::from_reader(decoder);
+    let keys = serde::de::Deserializer::deserialize_seq(
+        &mut de,
+        Rows {
+            keys: BTreeSet::new(),
+            seen: 0,
+        },
+    )
+    .map_err(|_| "feed_suspended_invalid")?;
+    de.end().map_err(|_| "feed_suspended_invalid")?;
+    Ok(keys)
+}
+
 /// One underlying's contracts, grouped for selection.
 #[derive(Default)]
 struct Family {
@@ -197,6 +274,10 @@ pub(crate) struct Families {
     families: BTreeMap<String, Family>,
     by_key: Arc<BTreeMap<String, Contract>>,
     centres: BTreeMap<(String, ExchangeDate), Price>,
+    /// The session whose dated master supplied every key, lot and tick.
+    session: ExchangeDate,
+    /// Suspended contracts the master listed and this load refused.
+    suspended_contracts: usize,
 }
 
 /// The keys one family streams after a selection.
@@ -219,7 +300,12 @@ fn distance(a: Price, b: Price) -> Amount {
 }
 
 impl Families {
-    pub(crate) fn new(settings: &Derivatives, contracts: Vec<Contract>) -> Self {
+    /// A family set can never exist without the session its terms came from.
+    pub(crate) fn new(
+        settings: &Derivatives,
+        contracts: Vec<Contract>,
+        session: ExchangeDate,
+    ) -> Self {
         let mut families: BTreeMap<String, Family> = settings
             .underlyings
             .iter()
@@ -260,18 +346,36 @@ impl Families {
             families,
             by_key: Arc::new(by_key),
             centres: BTreeMap::new(),
+            session,
+            suspended_contracts: 0,
         }
     }
 
-    /// Read the BOD the universe preparation saved for this session.
+    /// The session whose master supplied the contracts.
+    pub(crate) fn session(&self) -> ExchangeDate {
+        self.session
+    }
+
+    pub(crate) fn suspended_contracts(&self) -> usize {
+        self.suspended_contracts
+    }
+
+    /// Read the BOD the universe preparation saved for this session. The
+    /// session manifest dates it: a file from another day, or one that changed
+    /// after preparation, never supplies a tick, lot or suspended status.
     pub(crate) fn load(c: &Config, settings: &Derivatives) -> Result<Self> {
         let bod =
             fs::read(c.directory.join("upstox-NSE.json.gz")).map_err(|_| "feed_bod_unavailable")?;
         let session = ExchangeDate::parse(&c.session.to_string())?;
-        Ok(Self::new(
-            settings,
-            read_bod(&bod, &settings.underlyings, session)?,
-        ))
+        let manifest = session_manifest(c, &bod)?;
+        let suspended = suspended_contracts(c, &manifest)?;
+        let contracts = read_bod(&bod, &settings.underlyings, session)?
+            .into_iter()
+            .filter(|contract| !suspended.contains(&contract.key))
+            .collect::<Vec<_>>();
+        let mut families = Self::new(settings, contracts, session);
+        families.suspended_contracts = suspended.len();
+        Ok(families)
     }
 
     /// Every kept contract by key, shared with health and the context view.
@@ -361,6 +465,8 @@ pub(crate) fn context(
     selected: &[Selected],
     points: &BTreeMap<String, Point>,
     now: i64,
+    session: ExchangeDate,
+    suspended_contracts: usize,
 ) -> Value {
     let ltp = |key: &str| points.get(key).map(|point| point.price);
     let oi = |key: &str| points.get(key).and_then(|point| point.open_interest);
@@ -440,6 +546,8 @@ pub(crate) fn context(
     json!({
         "paper_only": true,
         "tradeable": false,
+        "master_session": session,
+        "suspended_contracts": suspended_contracts,
         "option_columns": [
             "strike", "call_ltp", "call_bid", "call_ask", "call_oi",
             "put_ltp", "put_bid", "put_ask", "put_oi"

@@ -1,4 +1,5 @@
 use super::*;
+use nivra_core::instruments::{SessionMaster, Terms};
 use serde::de::{SeqAccess, Visitor};
 const BOD: &str = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz";
 const SUSPENDED: &str =
@@ -14,6 +15,11 @@ pub(super) struct Universe {
     broker_sha256: String,
     suspended_sha256: String,
     received_ms: i64,
+    /// The dated master every instrument's tick, lot and suspension came
+    /// from. A manifest prepared before this field existed is filled from the
+    /// hash-verified rebuild, never from a default.
+    #[serde(default)]
+    authority: Option<SessionMaster>,
 }
 impl Universe {
     /// A frozen universe for a controller pass that must not touch the network.
@@ -32,7 +38,27 @@ impl Universe {
             broker_sha256: "fixture".into(),
             suspended_sha256: "fixture".into(),
             received_ms,
+            authority: None,
         }
+    }
+
+    /// A frozen universe whose dated master a test can drive directly.
+    #[cfg(test)]
+    pub(in crate::runtime::wide) fn test_fixture_with_authority(
+        session: NaiveDate,
+        instruments: Vec<Instrument>,
+        authority: SessionMaster,
+        received_ms: i64,
+    ) -> Self {
+        Self {
+            authority: Some(authority),
+            ..Self::test_fixture(session, instruments, received_ms)
+        }
+    }
+
+    /// The session's dated instrument master, when one was recorded.
+    pub(super) fn authority(&self) -> Option<&SessionMaster> {
+        self.authority.as_ref()
     }
 
     pub(super) fn dashboard_projection(&self) -> serde_json::Value {
@@ -50,8 +76,20 @@ impl Universe {
                 })
             })
             .collect::<Vec<_>>();
+        let authority = self.authority.as_ref().map(|master| {
+            serde_json::json!({
+                "session":master.session(),
+                "source":master.source(),
+                "sha256":master.sha256(),
+                "received_at_ms":master.received_ms(),
+                "keys":master.len(),
+                "suspended":master.suspended_count(),
+                "suspended_keys":master.suspended().take(8).collect::<Vec<_>>()
+            })
+        });
         serde_json::json!({
             "source":"validated_nse_eq_universe",
+            "authority":authority,
             "segment":"NSE_EQ",
             "series":"EQ",
             "file_date":self.file_date,
@@ -140,6 +178,9 @@ fn build(c: &Config, security: &[u8], broker: &[u8], suspended: &[u8]) -> Result
     let mut exclusions = BTreeMap::<String, usize>::new();
     let mut keys = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
+    // Every normal-market EQ row keeps its dated terms, including the
+    // suspended ones: a suspended key is refused by name, not by absence.
+    let mut terms = BTreeMap::<String, Terms>::new();
     for r in reader.records() {
         let r = r?;
         let s = r.get(symbol).unwrap_or("");
@@ -175,11 +216,8 @@ fn build(c: &Config, security: &[u8], broker: &[u8], suspended: &[u8]) -> Result
             || key != format!("NSE_EQ|{id}")
             || b["lot_size"] != 1
             || b["security_type"] != "NORMAL"
-            || blocked.contains(&(key.to_owned(), kind.to_owned()))
         {
-            *exclusions
-                .entry("identity_kind_status_or_suspended".into())
-                .or_default() += 1;
+            *exclusions.entry("identity_kind_status".into()).or_default() += 1;
             continue;
         }
         // Upstox JSON tick_size is paise, converted explicitly once to INR.
@@ -192,6 +230,14 @@ fn build(c: &Config, security: &[u8], broker: &[u8], suspended: &[u8]) -> Result
                 continue;
             }
         };
+        let suspended = blocked.contains(&(key.to_owned(), kind.to_owned()));
+        terms.insert(key.to_owned(), Terms::new(tick, 1, suspended));
+        if suspended {
+            *exclusions
+                .entry("suspended_by_session_master".into())
+                .or_default() += 1;
+            continue;
+        }
         if !keys.insert(key.to_owned()) {
             conflicts.insert(key.to_owned());
             *exclusions.entry("duplicate_ISIN".into()).or_default() += 1;
@@ -209,15 +255,26 @@ fn build(c: &Config, security: &[u8], broker: &[u8], suspended: &[u8]) -> Result
     if out.is_empty() || out.len() > 20000 {
         return Err("empty_validated_universe".into());
     }
+    let (security_sha256, broker_sha256, suspended_sha256) =
+        (digest(security), digest(broker), digest(suspended));
+    let received_ms = millis();
     Ok(Universe {
         instruments: out,
         exclusions,
         file_date: c.previous_session,
         session: c.session,
-        security_sha256: digest(security),
-        broker_sha256: digest(broker),
-        suspended_sha256: digest(suspended),
-        received_ms: millis(),
+        security_sha256: security_sha256.clone(),
+        broker_sha256: broker_sha256.clone(),
+        suspended_sha256: suspended_sha256.clone(),
+        received_ms,
+        authority: Some(SessionMaster::new(
+            c.session,
+            "nse_cm_security+upstox_bod+upstox_suspended",
+            // The three source digests, in read order.
+            format!("{security_sha256}{broker_sha256}{suspended_sha256}"),
+            received_ms,
+            terms,
+        )),
     })
 }
 fn security_path(c: &Config) -> PathBuf {
@@ -257,6 +314,17 @@ pub(super) fn cached(c: &Config) -> Result<Universe> {
     let rebuilt = build(c, &security, &broker, &suspended)?;
     if rebuilt.instruments != manifest.instruments {
         return Err("universe_mapping_changed".into());
+    }
+    let mut manifest = manifest;
+    if let Some(authority) = &manifest.authority
+        && authority.session() != c.session
+    {
+        return Err(nivra_core::instruments::SESSION_MISMATCH.into());
+    }
+    // A manifest prepared before the master was recorded is filled from the
+    // hash-verified rebuild: the same source files, dated by this session.
+    if manifest.authority.is_none() {
+        manifest.authority = rebuilt.authority;
     }
     Ok(manifest)
 }
@@ -364,6 +432,95 @@ mod tests {
         assert!(build(&c, &duplicate, &broker, &zip("[]")).is_err());
     }
 
+    /// #76: a suspended key is recorded with its date and refused by name,
+    /// and a master for another session never speaks for this one.
+    #[test]
+    fn the_master_is_dated_and_a_suspended_key_is_never_tradeable() {
+        let d = tempfile::tempdir().unwrap();
+        let c = super::super::super::tests::config(d.path());
+        let h = "TckrSymb,SctySrs,ISIN,NewBrdLotQty,ElgbltyNrmlMkt\n";
+        let s = zip(&format!(
+            "{h}AAA,EQ,INE000000001,1,1\nBBB,EQ,INF000000002,1,1\n"
+        ));
+        let broker = zip(
+            &serde_json::json!([
+                {"segment":"NSE_EQ","exchange":"NSE","trading_symbol":"AAA","instrument_type":"EQ","isin":"INE000000001","instrument_key":"NSE_EQ|INE000000001","lot_size":1,"tick_size":5,"security_type":"NORMAL"},
+                {"segment":"NSE_EQ","exchange":"NSE","trading_symbol":"BBB","instrument_type":"EQ","isin":"INF000000002","instrument_key":"NSE_EQ|INF000000002","lot_size":1,"tick_size":1,"security_type":"NORMAL"}
+            ])
+            .to_string(),
+        );
+        let blocked = zip(
+            &serde_json::json!([{"segment":"NSE_EQ","instrument_type":"EQ","instrument_key":"NSE_EQ|INE000000001"}])
+                .to_string(),
+        );
+        let u = build(&c, &s, &broker, &blocked).unwrap();
+        assert_eq!(
+            u.instruments.len(),
+            1,
+            "the suspended key never enters the tradeable universe"
+        );
+        let authority = u.authority().expect("the universe records its master");
+        assert_eq!(authority.session(), c.session);
+        assert_eq!(authority.len(), 2);
+        assert_eq!(
+            authority.suspended().collect::<Vec<_>>(),
+            ["NSE_EQ|INE000000001"]
+        );
+        assert_eq!(
+            authority.tradeable(c.session, "NSE_EQ|INE000000001"),
+            Err(nivra_core::instruments::SUSPENDED)
+        );
+        assert_eq!(
+            authority.tick(c.session, "NSE_EQ|INF000000002"),
+            Ok(Price::parse("0.01").unwrap())
+        );
+        assert_eq!(
+            authority.tradeable(c.session.succ_opt().unwrap(), "NSE_EQ|INF000000002"),
+            Err(nivra_core::instruments::SESSION_MISMATCH)
+        );
+        assert_eq!(
+            authority.tradeable(c.session, "NSE_EQ|UNKNOWN"),
+            Err(nivra_core::instruments::MISSING)
+        );
+        let projection = u.dashboard_projection();
+        assert_eq!(projection["authority"]["session"], c.session.to_string());
+        assert_eq!(projection["authority"]["keys"], 2);
+        assert_eq!(projection["authority"]["suspended"], 1);
+        assert_eq!(
+            projection["authority"]["suspended_keys"],
+            serde_json::json!(["NSE_EQ|INE000000001"])
+        );
+        assert_eq!(projection["authority"]["received_at_ms"], u.received_ms);
+        // A manifest whose recorded master is for another session is refused
+        // instead of trading an older day's ticks.
+        let received = u.received_ms;
+        let mut stale = u;
+        stale.authority = Some(nivra_core::instruments::SessionMaster::new(
+            c.session.succ_opt().unwrap(),
+            "nse_cm_security+upstox_bod+upstox_suspended",
+            "fixture",
+            received,
+            BTreeMap::new(),
+        ));
+        fs::create_dir_all(&c.directory).unwrap();
+        for (path, bytes) in [
+            (security_path(&c), s),
+            (c.directory.join("upstox-NSE.json.gz"), broker),
+            (c.directory.join("upstox-suspended.json.gz"), blocked),
+        ] {
+            fs::write(path, bytes).unwrap();
+        }
+        fs::write(
+            c.directory.join("wide-universe.json"),
+            serde_json::to_vec(&stale).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cached(&c).err().map(|e| failure_code(e.as_ref())),
+            Some(nivra_core::instruments::SESSION_MISMATCH.into())
+        );
+    }
+
     #[test]
     #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
     fn store_in_archive_and_capture_writer_persist_prepared_session_universe() -> Result<()> {
@@ -393,6 +550,7 @@ mod tests {
             broker_sha256: "b".repeat(64),
             suspended_sha256: "c".repeat(64),
             received_ms: 1,
+            authority: None,
         };
         store_in_archive(&c, &u)?;
         assert_eq!(

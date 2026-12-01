@@ -595,6 +595,37 @@ pub(super) enum BuyPolicy<'a> {
     Refuse(&'static str),
 }
 
+/// Why a saved plan action may not trade the session's dated instrument
+/// master, if it may not. The date comes first: a plan sized on another day's
+/// file is refused before the key is looked up, and a key the master lists as
+/// suspended is refused by name instead of being skipped for want of a quote.
+pub(super) fn authority_refusal(
+    authority: Option<&nivra_core::instruments::SessionMaster>,
+    session: NaiveDate,
+    plan: &serde_json::Value,
+    key: &str,
+) -> Option<&'static str> {
+    // The cash master authorises cash keys. An F&O key's date, lot and tick
+    // come from the dated option catalogue the book itself checks.
+    if nivra_core::market::Segment::from_key(key) != Some(nivra_core::market::Segment::NseEq) {
+        return None;
+    }
+    let master = authority?;
+    match master.tradeable(session, key) {
+        Err(code) => Some(code),
+        Ok(terms) => {
+            // The plan's own snapshot holds the tick its sizing used.
+            let recorded = plan["input"]["allowlist"]
+                .as_array()?
+                .iter()
+                .find(|row| row["key"] == key)
+                .and_then(|row| row["tick"].as_str())
+                .and_then(|tick| Price::parse(tick).ok())?;
+            (recorded != terms.tick).then_some("instrument_tick_authority_changed")
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)] // Explicit transaction inputs, including the injectable post-lock clock.
 pub(super) fn commit_quotes(

@@ -460,7 +460,11 @@ impl Controller {
         Ok(())
     }
 
-    pub(super) fn plan_read(&mut self, history_admitted: bool, now: i64) -> Result<()> {
+    pub(in crate::runtime::wide) fn plan_read(
+        &mut self,
+        history_admitted: bool,
+        now: i64,
+    ) -> Result<()> {
         let c = &self.config;
         if history_admitted
             && self.read_failure.is_none()
@@ -472,24 +476,53 @@ impl Controller {
             let Some(plan) = redecision::active_plan(&self.db, c)? else {
                 return Ok(());
             };
+            let decision = plan["decision_id"]
+                .as_str()
+                .ok_or("planner_saved_plan_invalid")?
+                .to_owned();
             let actions: Vec<planner::Verdict> = serde_json::from_value(plan["verdicts"].clone())?;
             let mut pending = Vec::new();
             for a in actions {
                 let done: bool = self.db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM planner_action WHERE decision=? AND idx=?)",
-                    rusqlite::params![
-                        plan["decision_id"]
-                            .as_str()
-                            .ok_or("planner_saved_plan_invalid")?,
-                        a.index as i64
-                    ],
+                    rusqlite::params![decision, a.index as i64],
                     |r| r.get(0),
                 )?;
                 if !done {
                     pending.push(a);
                 }
             }
-            let actions = pending;
+            // A saved action trades only on the session's dated master. A
+            // suspended key, a key with no terms, or a plan sized on another
+            // day's tick is refused by name here, before a quote is read.
+            ensure_actions(&self.db)?;
+            let authority = self.universe.as_deref().and_then(Universe::authority);
+            let mut actionable = Vec::new();
+            for verdict in pending {
+                let Some(action) = &verdict.action else {
+                    actionable.push(verdict);
+                    continue;
+                };
+                let refusal = crate::runtime::wide::authority_refusal(
+                    authority,
+                    c.session,
+                    &plan,
+                    &action.instrument_key,
+                );
+                let Some(code) = refusal else {
+                    actionable.push(verdict);
+                    continue;
+                };
+                self.db.execute(
+                    "INSERT INTO planner_action VALUES(?,?,?)",
+                    rusqlite::params![decision, verdict.index as i64, code],
+                )?;
+                self.db.execute(
+                    "INSERT INTO planner_refusal VALUES(?,?,?)",
+                    rusqlite::params![decision, verdict.index as i64, code],
+                )?;
+            }
+            let actions = actionable;
             let planned: Vec<_> = self
                 .tradable
                 .iter()

@@ -12,6 +12,20 @@
   records `option_gate_spot_missing`, instead of an empty observation. A cohort
   where no observation carries a spot and a candidate refuses with
   `option_cohort_input_missing` (#81).
+- An instrument's tick size, lot size and suspension status come only from the
+  dated instrument master prepared for the session being traded. The cash
+  master records every normal-market `NSE_EQ` key with its date, source hashes
+  and suspension, and the instrument catalogue reports it under `authority`.
+  A saved cash plan action is refused by name before its quote read:
+  `instrument_suspended`, `instrument_authority_missing`,
+  `instrument_authority_session_mismatch` or
+  `instrument_tick_authority_changed`. An installed session whose manifest
+  predates the master is filled from the hash-verified rebuild on start, so no
+  manual step is needed (#76).
+- The derivative families read the BOD only when the session manifest dates it
+  and its hash matches the prepared one (`feed_bod_session_mismatch`,
+  `feed_bod_master_changed`, `feed_suspended_master_changed`), and a suspended
+  contract is counted and never streamed as live context (#76).
 - Feed health reports per-key freshness, so a key that silently stops ticking
   is no longer indistinguishable from a quiet market while the socket is
   alive. `market_feed.key_health` and each socket's `key_health` count

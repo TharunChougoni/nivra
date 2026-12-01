@@ -1,6 +1,7 @@
 //! What both sockets share with the book writer.
 use super::families::{Contract, Selected};
 use super::*;
+use nivra_core::time::ExchangeDate;
 
 /// Prospects can coalesce to the latest receipt. Held depth preserves
 /// crosses that would disappear if the book only saw the latest touch.
@@ -193,7 +194,11 @@ pub(super) struct FullMix {
     pub families: Vec<Selected>,
     pub contracts: Arc<BTreeMap<String, Contract>>,
     /// Why the families do not stream, when they were configured.
-    pub families_reason: Option<&'static str>,
+    pub families_reason: Option<String>,
+    /// The session whose dated master supplied the contracts.
+    pub master_session: Option<ExchangeDate>,
+    /// Suspended contracts the master listed and the load refused.
+    pub suspended_contracts: usize,
 }
 
 #[derive(Default)]

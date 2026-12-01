@@ -235,6 +235,45 @@ family set plus `shortlist_size` within the 2,000-key Full limit. It needs
 (`market_feed_derivatives_need_full_socket`). At its default it is not
 serialized, so it does not change a policy digest.
 
+### Instrument authority
+
+Every tick size, lot size and suspension status comes from the instrument
+master prepared for the session being traded, and the date travels with the
+values. Nothing is defaulted, and an older day's file never speaks for today.
+
+- **The cash master.** `wide-universe.json` records a dated master next to the
+  tradeable instruments. It holds the tick, lot and suspension of every normal
+  market `NSE_EQ` row, including the keys the session's suspended list blocks.
+  Those keys stay out of the tradeable universe, so socket A never subscribes
+  them and no quote is read for them. The instrument catalogue reports the
+  master under `authority`: `session`, `source`, `sha256`, `received_at_ms`,
+  `keys`, `suspended` and a sample of up to eight `suspended_keys`. A manifest
+  written before the master was recorded is filled from the hash-verified
+  rebuild of the same source files, so an installed host needs no migration.
+- **The derivative master.** The BOD a family streams is read only when the
+  session manifest dates it and its hash matches the one recorded at
+  preparation. A file from another session fails with
+  `feed_bod_session_mismatch`; one that changed after preparation fails with
+  `feed_bod_master_changed`; a suspended list that changed fails with
+  `feed_suspended_master_changed`. The shipped code appears in
+  `market_feed.sockets.full.families_reason`, and no family context is
+  published without it. Contracts on the session's suspended list are counted
+  in that context as `suspended_contracts` and never streamed. The context
+  carries the master's `master_session`.
+
+A saved cash plan action trades only on the session's dated master. Before a
+quote is read for it, the lane refuses a key the master lists as suspended
+(`instrument_suspended`), a key with no terms
+(`instrument_authority_missing`), an action whose terms are for another session
+(`instrument_authority_session_mismatch`) and an action sized on another day's
+tick (`instrument_tick_authority_changed`). Each refusal is recorded in
+`planner_action` and `planner_refusal`, so the plans view names the reason
+instead of leaving the action silently unexecuted. A suspended key is never
+traded, sized or quoted as if live; a held one keeps its older mark, which the
+dashboard reports as a stale mark until it ticks again. An `NSE_FO` key is
+authorised by the dated option catalogue the book already checks, so the cash
+master's date never refuses an option.
+
 ### Feed health
 
 `/api/v1/summary` reports `market_feed`. The top-level fields describe

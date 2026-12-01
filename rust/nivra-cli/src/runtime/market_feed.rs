@@ -185,17 +185,15 @@ impl Worker {
                             let loaded = Families::load(&config, &derivatives);
                             if let Ok(mut cache) = link.cache.lock() {
                                 match &loaded {
-                                    Ok(families) => cache.mix.contracts = families.contracts(),
+                                    Ok(families) => {
+                                        cache.mix.contracts = families.contracts();
+                                        cache.mix.master_session = Some(families.session());
+                                        cache.mix.suspended_contracts =
+                                            families.suspended_contracts();
+                                    }
                                     Err(error) => {
-                                        cache.mix.families_reason = Some(
-                                            if failure_code(error.as_ref())
-                                                == "feed_bod_unavailable"
-                                            {
-                                                "feed_bod_unavailable"
-                                            } else {
-                                                "feed_bod_invalid"
-                                            },
-                                        )
+                                        cache.mix.families_reason =
+                                            Some(failure_code(error.as_ref()));
                                     }
                                 }
                             }
@@ -331,8 +329,25 @@ impl Worker {
                 })
                 .collect()
         };
-        let derivatives = (!self.settings.derivatives.underlyings.is_empty())
-            .then(|| families::context(&cache.mix.contracts, &cache.mix.families, &full, now));
+        // Without the session's dated master there is no context to show: an
+        // undated family must not be read as live.
+        let derivatives = cache
+            .mix
+            .master_session
+            .filter(|_| {
+                !self.settings.derivatives.underlyings.is_empty()
+                    && cache.mix.families_reason.is_none()
+            })
+            .map(|session| {
+                families::context(
+                    &cache.mix.contracts,
+                    &cache.mix.families,
+                    &full,
+                    now,
+                    session,
+                    cache.mix.suspended_contracts,
+                )
+            });
         let chain_silent = if full_live {
             cache.silent_chain(now)
         } else {

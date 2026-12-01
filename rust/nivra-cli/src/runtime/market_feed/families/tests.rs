@@ -122,7 +122,7 @@ fn families_take_bod_keys_near_the_money_for_the_nearest_expiries() {
     assert_eq!(fixture.tick, Price::parse("0.05").unwrap());
     assert_eq!(fixture.lot_size, 65);
 
-    let mut families = Families::new(&settings, contracts);
+    let mut families = Families::new(&settings, contracts, session);
     let selected = families.select(&spots("26010", "60040"));
     let nifty = &selected[0];
     assert_eq!(nifty.underlying, "NSE_INDEX|Nifty 50");
@@ -176,7 +176,14 @@ fn families_take_bod_keys_near_the_money_for_the_nearest_expiries() {
         ("NSE_FO|NFUT1".to_owned(), pushed(receipt)),
         ("NSE_FO|26000PE".to_owned(), pushed(receipt - 10_000)),
     ]);
-    let context = context(&families.contracts(), &selected, &points, receipt);
+    let context = context(
+        &families.contracts(),
+        &selected,
+        &points,
+        receipt,
+        session,
+        0,
+    );
     assert_eq!(context["tradeable"], false);
     let future = &context["families"][0]["futures"][0];
     assert_eq!(future["symbol"], "NSE_FO|NFUT1 FUT");
@@ -215,4 +222,87 @@ fn a_missing_or_oversized_bod_never_invents_contracts() {
             .map(|e| failure_code(e.as_ref())),
         Some("feed_bod_unavailable".into())
     );
+}
+
+fn gzip(text: &str) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, text.as_bytes()).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// A derivative contract's tick, lot and suspension come from the session's
+/// dated master, never from whatever file is lying in the directory. The
+/// manifest records the session and the file hashes; a BOD for another day,
+/// a BOD that changed after preparation and a suspended contract are all
+/// refused instead of being streamed as live context (#76).
+#[test]
+fn a_bod_that_is_not_the_sessions_master_never_supplies_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = crate::runtime::tests::config(dir.path());
+    c.session = "2026-10-16".parse().unwrap();
+    let bod = bod();
+    let suspended = gzip("[]");
+    fs::write(c.directory.join("upstox-NSE.json.gz"), &bod).unwrap();
+    fs::write(c.directory.join("upstox-suspended.json.gz"), &suspended).unwrap();
+    let manifest = |session: &str, bod_hash: &str, suspended_hash: &str| {
+        json!({
+            "session":session,"file_date":session,
+            "source_hashes":{
+                "upstox_nse_bod_sha256":bod_hash,
+                "upstox_suspended_bod_sha256":suspended_hash
+            }
+        })
+        .to_string()
+    };
+    // A master prepared for another session cannot date today's ticks.
+    fs::write(
+        c.directory.join("wide-universe.json"),
+        manifest("2026-10-15", &digest(&bod), &digest(&suspended)),
+    )
+    .unwrap();
+    assert_eq!(
+        Families::load(&c, &settings())
+            .err()
+            .map(|e| failure_code(e.as_ref())),
+        Some("feed_bod_session_mismatch".into())
+    );
+    // A file that changed after the session recorded it is not the master.
+    fs::write(
+        c.directory.join("wide-universe.json"),
+        manifest("2026-10-16", &"0".repeat(64), &digest(&suspended)),
+    )
+    .unwrap();
+    assert_eq!(
+        Families::load(&c, &settings())
+            .err()
+            .map(|e| failure_code(e.as_ref())),
+        Some("feed_bod_master_changed".into())
+    );
+    // The session's own master always carries its date.
+    fs::write(
+        c.directory.join("wide-universe.json"),
+        manifest("2026-10-16", &digest(&bod), &digest(&suspended)),
+    )
+    .unwrap();
+    let families = Families::load(&c, &settings()).unwrap();
+    assert_eq!(
+        families.session(),
+        ExchangeDate::parse("2026-10-16").unwrap()
+    );
+    assert_eq!(families.suspended_contracts(), 0);
+    assert!(families.contracts().contains_key("NSE_FO|NFUT1"));
+    // A suspended contract is recorded and never streamed, sized or traded.
+    let blocked = gzip(
+        &json!([{"segment":"NSE_FO","instrument_type":"FUT","instrument_key":"NSE_FO|NFUT1"}])
+            .to_string(),
+    );
+    fs::write(c.directory.join("upstox-suspended.json.gz"), &blocked).unwrap();
+    fs::write(
+        c.directory.join("wide-universe.json"),
+        manifest("2026-10-16", &digest(&bod), &digest(&blocked)),
+    )
+    .unwrap();
+    let families = Families::load(&c, &settings()).unwrap();
+    assert_eq!(families.suspended_contracts(), 1);
+    assert!(!families.contracts().contains_key("NSE_FO|NFUT1"));
 }
