@@ -11,7 +11,7 @@
 //! holds the command and the results.
 use super::*;
 use crate::runtime::MarketArchiveSettings;
-use crate::runtime::paper_replay::{ArchiveWindow, TapeLimits, archive_window_tape_with_universe};
+use crate::runtime::paper_replay::{ArchiveWindow, archive_window_tape_with_universe};
 use crate::runtime::strategy::replay;
 use crate::runtime::strategy_library::acceptance::{self, Thresholds};
 use chrono::NaiveDate;
@@ -38,8 +38,7 @@ pub(super) struct Plan {
     #[serde(default)]
     pub sizing: Option<nivra_core::sleeve::SizingPolicy>,
     /// Keep the N most liquid names by 20-session traded value before
-    /// `universe_before`, or every name seen when 0. The tape builder caps a
-    /// replay at 100,000 observations and 32 MiB, so a full session needs this.
+    /// `universe_before`, or every name seen when 0.
     pub universe_size: usize,
     pub universe_before: Option<NaiveDate>,
     pub tapes: Vec<TapePlan>,
@@ -90,6 +89,10 @@ pub(super) struct Metrics {
     pub verdict: String,
     pub reasons: Vec<String>,
     pub report_sha256: String,
+    pub events: u64,
+    pub events_sha256: String,
+    /// Wall time of the replay, reading the archive included.
+    pub replay_ms: u128,
 }
 
 pub(super) struct RunResult {
@@ -100,12 +103,10 @@ pub(super) struct RunResult {
 
 pub(super) struct TapeInfo {
     pub name: String,
-    pub events: usize,
-    pub observations: usize,
-    pub bytes: usize,
-    pub events_sha256: String,
     pub sessions: Vec<NaiveDate>,
     pub missing: Vec<NaiveDate>,
+    /// Wall time to list the window's receipts and build its manifest.
+    pub setup_ms: u128,
 }
 
 pub(super) struct Results {
@@ -229,7 +230,7 @@ fn outcomes(report: &Value, keep: impl Fn(&str) -> bool) -> u64 {
         .sum()
 }
 
-fn metrics(report: &Value, bytes: &[u8], source: &[u8]) -> Metrics {
+fn metrics(report: &Value, bytes: &[u8], source: &[u8], replay_ms: u128) -> Metrics {
     let summary = &report["summary"];
     let entry_notional = report["trades"]
         .as_array()
@@ -271,6 +272,12 @@ fn metrics(report: &Value, bytes: &[u8], source: &[u8]) -> Metrics {
         verdict,
         reasons,
         report_sha256: sha,
+        events: report["tape"]["events"].as_u64().unwrap_or(0),
+        events_sha256: report["events_sha256"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        replay_ms,
     }
 }
 
@@ -281,6 +288,7 @@ pub(super) fn run_plan(
     archive: &MarketArchiveSettings,
     work: &Path,
     jobs: usize,
+    reports: Option<&Path>,
 ) -> Res<Results> {
     let costs = costs_file(&root.join(&plan.costs))?;
     let mut c = crate::runtime::tests::config(work);
@@ -315,12 +323,6 @@ pub(super) fn run_plan(
         ist_ms(last, true),
         keep.as_ref(),
     )?;
-    let limits = TapeLimits {
-        max_quote_events: 10_000,
-        max_observations: 100_000,
-        max_tape_bytes: nivra_cli::strategy_archive::MAX_EXECUTION_TAPE_BYTES as u64,
-    };
-    let no_stop = || None;
     let mut tapes = Vec::new();
     let mut infos = Vec::new();
     for plan_tape in &plan.tapes {
@@ -333,24 +335,15 @@ pub(super) fn run_plan(
             daily: None,
             receipt_id: None,
         };
-        let (tape, coverage) = archive_window_tape_with_universe(
-            &c,
-            &window,
-            plan.capital,
-            limits,
-            &instruments,
-            &no_stop,
-        )?;
+        let started = std::time::Instant::now();
+        let (tape, coverage) =
+            archive_window_tape_with_universe(&c, &window, plan.capital, &instruments)?;
         let tape = tape.ok_or_else(|| format!("tape {} has no quotes", plan_tape.name))?;
-        let text = String::from_utf8_lossy(&tape.events);
         infos.push(TapeInfo {
             name: plan_tape.name.clone(),
-            events: text.lines().count(),
-            observations: text.matches("\"archive_sha256\"").count(),
-            bytes: tape.events.len(),
-            events_sha256: tape.events_sha256.clone(),
             sessions: coverage.sessions,
             missing: coverage.missing_sessions,
+            setup_ms: started.elapsed().as_millis(),
         });
         tapes.push((plan_tape, window, tape));
     }
@@ -399,16 +392,28 @@ pub(super) fn run_plan(
                         from_ms: Some(window.from_ms),
                         to_ms: Some(window.to_ms),
                     };
-                    let outcome = match replay::run(
-                        &worker,
-                        source,
-                        &parameters,
-                        &tape.manifest,
-                        &tape.events,
-                        &|| None,
-                    ) {
+                    let started = std::time::Instant::now();
+                    let replayed = tape.lines().map_err(Into::into).and_then(|mut lines| {
+                        replay::run(
+                            &worker,
+                            source,
+                            &parameters,
+                            &tape.manifest,
+                            &mut lines,
+                            &|| None,
+                        )
+                    });
+                    let outcome = match replayed {
                         Ok(Ok(report)) => nivra_cli::canonical_json::bytes(&report)
-                            .map(|bytes| metrics(&report, &bytes, source))
+                            .map(|bytes| {
+                                let replay_ms = started.elapsed().as_millis();
+                                if let Some(dir) = reports {
+                                    let name = format!("{}--{}.json", variant.name, plan_tape.name);
+                                    let _ =
+                                        std::fs::write(dir.join(name.replace('/', "_")), &bytes);
+                                }
+                                metrics(&report, &bytes, source, replay_ms)
+                            })
                             .map_err(|e| e.to_string()),
                         Ok(Err(stopped)) => Err(stopped.reason.to_owned()),
                         Err(error) => Err(crate::runtime::failure_code(error.as_ref())),
@@ -564,7 +569,7 @@ pub(super) fn render(plan: &Plan, results: &Results) -> String {
         out.push('\n');
     }
     let _ = writeln!(out, "Universe: {} instruments.\n", results.universe);
-    out.push_str("| Tape | Sessions | Missing | Events | Observations | Bytes | `events_sha256` |\n| --- | --- | --- | ---: | ---: | ---: | --- |\n");
+    out.push_str("| Tape | Sessions | Missing | Setup s |\n| --- | --- | --- | ---: |\n");
     for tape in &results.tapes {
         let days = |d: &[NaiveDate]| {
             d.iter()
@@ -574,14 +579,11 @@ pub(super) fn render(plan: &Plan, results: &Results) -> String {
         };
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} | {} | `{}` |",
+            "| {} | {} | {} | {:.1} |",
             tape.name,
             days(&tape.sessions),
             days(&tape.missing),
-            tape.events,
-            tape.observations,
-            tape.bytes,
-            &tape.events_sha256[..16]
+            tape.setup_ms as f64 / 1000.0
         );
     }
     out
@@ -590,9 +592,9 @@ pub(super) fn render(plan: &Plan, results: &Results) -> String {
 fn json_report(results: &Results) -> Value {
     json!({
         "universe": results.universe,
-        "tapes": results.tapes.iter().map(|t| json!({"name":t.name,"events":t.events,"observations":t.observations,"bytes":t.bytes,"events_sha256":t.events_sha256,"sessions":t.sessions,"missing":t.missing})).collect::<Vec<_>>(),
+        "tapes": results.tapes.iter().map(|t| json!({"name":t.name,"sessions":t.sessions,"missing":t.missing,"setup_ms":t.setup_ms})).collect::<Vec<_>>(),
         "runs": results.runs.iter().map(|r| match &r.outcome {
-            Ok(m) => json!({"variant":r.variant,"tape":r.tape,"trades":m.trades,"wins":m.wins,"net_pnl":m.net_pnl,"fees":m.fees,"entry_notional":m.entry_notional,"worst_drawdown":m.worst_drawdown,"calls":m.calls,"observation_coverage":m.observation_coverage,"failures":m.failures,"open_positions":m.open_positions,"filled":m.filled,"refused":m.refused,"verdict":m.verdict,"reasons":m.reasons,"report_sha256":m.report_sha256}),
+            Ok(m) => json!({"variant":r.variant,"tape":r.tape,"trades":m.trades,"wins":m.wins,"net_pnl":m.net_pnl,"fees":m.fees,"entry_notional":m.entry_notional,"worst_drawdown":m.worst_drawdown,"calls":m.calls,"observation_coverage":m.observation_coverage,"failures":m.failures,"open_positions":m.open_positions,"filled":m.filled,"refused":m.refused,"verdict":m.verdict,"reasons":m.reasons,"report_sha256":m.report_sha256,"events":m.events,"events_sha256":m.events_sha256,"replay_ms":m.replay_ms}),
             Err(e) => json!({"variant":r.variant,"tape":r.tape,"error":e}),
         }).collect::<Vec<_>>(),
     })
@@ -621,7 +623,9 @@ fn action_bench() -> Res<()> {
     std::fs::create_dir_all(&out)?;
     let work = tempfile::tempdir()?;
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let results = run_plan(&plan, &root, &archive, work.path(), jobs)?;
+    let reports = out.join("reports");
+    std::fs::create_dir_all(&reports)?;
+    let results = run_plan(&plan, &root, &archive, work.path(), jobs, Some(&reports))?;
     std::fs::write(out.join("leaderboard.md"), render(&plan, &results))?;
     std::fs::write(
         out.join("results.json"),
@@ -709,7 +713,7 @@ fn action_bench_runs_a_strategy_over_a_fixture_archive() -> Res<()> {
         "leaderboards":[{"title":"Fixture","tapes":["fixture-day"]}]
     }))?;
     let work = tempfile::tempdir()?;
-    let results = run_plan(&plan, dir, &archive, work.path(), 2)?;
+    let results = run_plan(&plan, dir, &archive, work.path(), 2, None)?;
     assert_eq!(results.universe, 2);
     assert_eq!(results.tapes[0].sessions, vec![day]);
     assert!(results.tapes[0].missing.is_empty());

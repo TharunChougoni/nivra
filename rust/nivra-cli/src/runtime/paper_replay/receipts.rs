@@ -355,7 +355,6 @@ fn archived_receipt_filtered(
 pub(crate) struct ExecutionTape {
     pub manifest: Vec<u8>,
     pub events: Vec<u8>,
-    pub events_sha256: String,
 }
 
 #[derive(Clone, Copy)]
@@ -411,6 +410,19 @@ pub(crate) fn execution_tape_bounded_with_stop(
     )
 }
 
+/// One tape line: a receipt as the replay reads it, newline included.
+pub(super) fn receipt_line(receipt: &QuoteReceipt) -> std::result::Result<Vec<u8>, String> {
+    let mut line = serde_json::to_vec(&json!({
+        "at":receipt.at_ms,
+        "available_at":receipt.receipt_ms,
+        "kind":receipt.kind.as_str(),
+        "observations":receipt.observations
+    }))
+    .map_err(|_| "candidate_execution_tape_invalid".to_string())?;
+    line.push(b'\n');
+    Ok(line)
+}
+
 pub(super) struct ExecutionTapeBuilder {
     capital: Amount,
     limits: TapeLimits,
@@ -460,17 +472,7 @@ impl ExecutionTapeBuilder {
         } else {
             self.screen_receipts += 1;
         }
-        serde_json::to_writer(
-            &mut self.events,
-            &json!({
-                "at":receipt.at_ms,
-                "available_at":receipt.receipt_ms,
-                "kind":receipt.kind.as_str(),
-                "observations":receipt.observations
-            }),
-        )
-        .map_err(|_| "candidate_execution_tape_invalid".to_string())?;
-        self.events.push(b'\n');
+        self.events.extend(receipt_line(&receipt)?);
         if self.events.len() as u64 > self.limits.max_tape_bytes {
             return Err("candidate_execution_tape_too_large".into());
         }
@@ -528,7 +530,6 @@ impl ExecutionTapeBuilder {
         }
         nivra_cli::strategy_archive::validate_archive(&manifest, &self.events)?;
         Ok(ExecutionTape {
-            events_sha256,
             manifest,
             events: self.events,
         })

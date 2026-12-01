@@ -1,5 +1,25 @@
 # Source snapshot
 
+## Unreleased
+
+### Fixed
+
+- Strategy replays over an archive window stream the quotes instead of
+  building the whole window in memory. Since the feed streams every cash
+  name, one session holds up to 1.4 million quotes, and every replay was
+  refused with `candidate_execution_tape_too_large` (#57). Three full
+  sessions now replay in 73 MB instead of 2.2 GB, with the same events
+  digest and the same report apart from `manifest_sha256` and
+  `adapter_sha256`. The replay parser no longer caps events at 10,000 and
+  observations at 100,000, and no longer reports that cap as
+  `action_replay_chronology_invalid`.
+
+### Changed
+
+- A streamed tape's manifest pins no `events_sha256`. The replay report
+  carries the digest of the lines it read, and a manifest that pins one is
+  checked when the stream ends.
+
 ## 0.24.1 — 2026-12-01
 
 ### Fixed

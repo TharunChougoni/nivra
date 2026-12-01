@@ -538,6 +538,10 @@ In the research lane, enable `candidate_compute.strategy`:
   "max_quote_events": 10000, "max_observations": 100000, "max_tape_bytes": 33554432}
 ```
 
+`max_quote_events`, `max_observations` and `max_tape_bytes` bound a
+book-journal tape, which is built in memory. An archive window streams and
+ignores them.
+
 Register an archive window in `candidate_compute.datasets`. This example spans
 five trading sessions in the reviewed NSE calendar.
 
@@ -550,10 +554,21 @@ five trading sessions in the reviewed NSE calendar.
 Use an archive window for recent intraday fill realism. Set
 `candidate_compute.strategy.max_archive_window_days` to change the maximum
 inclusive span. The default is 14 calendar days and the allowed range is 1
-through 60. In the local TimescaleDB fixture, tape construction took 1.22 s
-across five one-hour slices with 720 receipts per session, or 0.24 s per
-session. A 60-calendar-day cap leaves room for sparse selections across more
-sessions. Receipt, observation, byte, and wall limits still apply.
+through 60.
+
+An archive window streams. The replay lists the window's receipt IDs, then
+reads and checks quote bodies 64 receipts at a time while the strategy runs,
+so memory stays flat however long the window is. The receipt, observation and
+byte limits apply only to a book-journal tape. `max_wall_ms` still bounds every
+replay. The manifest of a streamed tape pins no `events_sha256`; the report
+carries the digest of the streamed lines, which equals the digest of the same
+tape built in memory.
+
+On 26, 27 and 30 November 2026 (23,314 receipts, 2.6 million quotes, 2,873
+names), a replay of `bollinger_reversion` peaked at 73 MB and took 94 s on the
+local archive copy: 48 s decoding receipt bodies, 11 s in 19,575 strategy
+calls, 4 s reading the archive and the rest in the engine. Building the same
+tape in memory peaked at 2.2 GB.
 
 The paper config must set `market_archive`. The market archive stores each
 session's frozen cash instrument universe (`session_universes`), written when

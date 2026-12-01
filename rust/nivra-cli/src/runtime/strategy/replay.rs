@@ -13,7 +13,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate, Timelike};
 use nivra_core::{
     execution::{ExitIntent, ExitPolicy, Instrument, Portfolio, Quote, Scanner},
     finance::{Amount, FeeArithmetic},
-    historical::EventKind,
+    historical::{Event, EventKind},
     market::MAX_FINANCIAL_AGE_MS,
     replay::digest,
     sleeve::{SizingPolicy, SleevePolicies},
@@ -21,6 +21,7 @@ use nivra_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Replay options. `capital` and `costs` default to the tape manifest's.
@@ -204,12 +205,24 @@ pub(crate) struct Stopped {
 mod translation;
 pub(crate) use translation::TranslationParity;
 
+/// A tape's events, one line at a time and in time order: split from an
+/// in-memory tape or streamed from the market archive.
+pub(crate) type EventLines<'a> = &'a mut dyn Iterator<Item = Result<Vec<u8>>>;
+
+/// The lines of an in-memory tape.
+pub(crate) fn tape_lines(events: &[u8]) -> impl Iterator<Item = Result<Vec<u8>>> + '_ {
+    events
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| Ok(line.to_vec()))
+}
+
 pub(crate) fn run(
     worker_config: &WorkerConfig,
     source: &[u8],
     parameters: &Parameters,
     manifest: &[u8],
-    events: &[u8],
+    events: EventLines<'_>,
     stop: &dyn Fn() -> Option<&'static str>,
 ) -> Result<std::result::Result<Value, Stopped>> {
     run_with_parity(
@@ -232,17 +245,13 @@ pub(crate) fn run_with_parity(
     source: &[u8],
     parameters: &Parameters,
     manifest: &[u8],
-    events: &[u8],
+    events: EventLines<'_>,
     stop: &dyn Fn() -> Option<&'static str>,
     mut parity: Option<&mut TranslationParity>,
 ) -> Result<std::result::Result<Value, Stopped>> {
     parameters.validate()?;
     let screen = Screen::parse(&parameters.params)?;
-    if source.is_empty()
-        || source.len() > 262_144
-        || manifest.len() > 512 * 1024
-        || events.len() > nivra_cli::strategy_archive::MAX_EXECUTION_TAPE_BYTES
-    {
+    if source.is_empty() || source.len() > 262_144 || manifest.len() > 512 * 1024 {
         return Err("strategy_replay_input_limit".into());
     }
     if let Err(reasons) = review::static_check(
@@ -252,12 +261,32 @@ pub(crate) fn run_with_parity(
     ) {
         return Err(format!("strategy_review_unsafe: {}", reasons.join(",")).into());
     }
-    let (first_day, last_day, universe) =
-        nivra_cli::strategy_archive::archive_identity(manifest, events)?;
-    let universe: BTreeMap<String, Instrument> =
-        universe.into_iter().map(|i| (i.key.clone(), i)).collect();
-    let tape =
-        nivra_cli::strategy_actions::parse_archive_events(events, first_day, last_day, &universe)?;
+    let identity = nivra_cli::strategy_archive::manifest_identity(manifest)?;
+    let universe: BTreeMap<String, Instrument> = identity
+        .universe
+        .into_iter()
+        .map(|i| (i.key.clone(), i))
+        .collect();
+    let mut check = nivra_cli::strategy_actions::EventCheck::new(
+        identity.first_day,
+        identity.last_day,
+        &universe,
+    );
+    let mut events_digest = Sha256::new();
+    let mut tape = events
+        .map(|line| {
+            let line = line?;
+            let event = check.event(&line)?;
+            events_digest.update(&line);
+            events_digest.update(b"\n");
+            Ok(event)
+        })
+        .peekable();
+    let first_at_ms = match tape.peek() {
+        Some(Ok(event)) => event.at,
+        Some(Err(_)) => return Err(tape.next().expect("peeked").expect_err("peeked error")),
+        None => return Err("action_replay_empty_tape".into()),
+    };
     let manifest_value: Value =
         serde_json::from_slice(manifest).map_err(|_| "strategy_replay_manifest_invalid")?;
     let capital = match parameters.capital {
@@ -292,7 +321,7 @@ pub(crate) fn run_with_parity(
         source.to_vec(),
         parameters.params.clone(),
         replay_worker_cfg,
-        tape.first().map(|e| e.at).unwrap_or(0),
+        first_at_ms,
         None,
     )?;
     let mut portfolio = Portfolio::with_capital(capital);
@@ -326,8 +355,13 @@ pub(crate) fn run_with_parity(
     let mut first_failures = Vec::<CallFailure>::new();
     let mut high_water = capital;
     let mut worst_drawdown = Amount::ZERO;
-    for event in &tape {
+    let (mut last_at_ms, mut event_count) = (first_at_ms, 0usize);
+    for event in tape.by_ref() {
+        let event: Event = event?;
+        let event = &event;
         let now = event.at;
+        last_at_ms = now;
+        event_count += 1;
         let day = local(now)?.date_naive();
         if let Some(reason) = stop() {
             return Ok(Err(Stopped {
@@ -580,7 +614,19 @@ pub(crate) fn run_with_parity(
             Amount::from_unsigned(wins).checked_div(Amount::from_unsigned(realised.len() as u64)),
         )?)
     };
-    let as_of = tape.last().map(|e| e.at).unwrap_or_default();
+    let events_sha256: String = events_digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if identity
+        .events_sha256
+        .as_ref()
+        .is_some_and(|pinned| *pinned != events_sha256)
+    {
+        return Err("strategy_archive_binding_mismatch".into());
+    }
+    let as_of = last_at_ms;
     let unmarked: Vec<&String> = portfolio
         .positions
         .iter()
@@ -600,7 +646,7 @@ pub(crate) fn run_with_parity(
         "source_sha256": source_sha256,
         "parameters": parameters,
         "manifest_sha256": digest(manifest),
-        "events_sha256": digest(events),
+        "events_sha256": events_sha256,
         "engine_sha256": nivra_core::replay::engine_fingerprint(),
         "adapter_sha256": adapter_sha256(),
         "worker": {
@@ -615,9 +661,9 @@ pub(crate) fn run_with_parity(
         "costs": costs,
         "tape": {
             "dates": dates,
-            "first_at_ms": tape.first().map(|e| e.at),
+            "first_at_ms": Some(first_at_ms),
             "last_at_ms": as_of,
-            "events": tape.len(),
+            "events": event_count,
             "depth_events": depth_events,
             "strategy_calls": calls,
             "observation_coverage": coverage,

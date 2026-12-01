@@ -493,7 +493,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         receipt_id: None,
     };
     assert_eq!(
-        archive_window_tape(&c, &check_window, c.allocation()?, limits, &|| None)
+        archive_window_tape(&c, &check_window, c.allocation()?)
             .err()
             .as_deref(),
         Some("candidate_archive_universe_unavailable")
@@ -613,18 +613,17 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         };
         let started = Instant::now();
         let budget = Duration::from_millis(max_wall_ms);
-        let (tape, coverage) = archive_window_tape(&c, &window, c.allocation()?, limits, &|| {
-            (started.elapsed() >= budget).then_some("strategy_replay_wall_budget")
-        })?;
-        let elapsed = started.elapsed();
+        let (tape, coverage) = archive_window_tape(&c, &window, c.allocation()?)?;
         let tape = tape.expect("five sessions of quote tape");
+        let lines = tape.lines()?.collect::<Result<Vec<_>>>()?;
+        let elapsed = started.elapsed();
         assert_eq!(coverage.sessions.len(), 5);
         assert!(coverage.missing_sessions.is_empty());
         assert!(elapsed < budget);
         eprintln!(
-            "archive_window_tape_ms={:.1} max_wall_ms={max_wall_ms} stored_batches=22000 tape_bytes={}",
+            "archive_window_stream_ms={:.1} max_wall_ms={max_wall_ms} stored_batches=22000 lines={}",
             elapsed.as_secs_f64() * 1_000.0,
-            tape.events.len()
+            lines.len()
         );
     } else {
         // Changing an instrument's metadata across sessions still refuses the tape.
@@ -643,7 +642,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
             receipt_id: None,
         };
         assert_eq!(
-            archive_window_tape(&c, &changed_window, c.allocation()?, limits, &|| None)
+            archive_window_tape(&c, &changed_window, c.allocation()?)
                 .err()
                 .as_deref(),
             Some("candidate_archive_instrument_changed")

@@ -15,9 +15,16 @@ fn worker_config() -> Option<WorkerConfig> {
 fn fixture_strategy_replays_with_hand_checked_fills_and_fees() {
     let Some(c) = worker_config() else { return };
     let parameters: replay::Parameters = serde_json::from_slice(PARAMETERS).unwrap();
-    let report = replay::run(&c, SOURCE, &parameters, MANIFEST, EVENTS, &|| None)
-        .unwrap()
-        .unwrap();
+    let report = replay::run(
+        &c,
+        SOURCE,
+        &parameters,
+        MANIFEST,
+        &mut replay::tape_lines(EVENTS),
+        &|| None,
+    )
+    .unwrap()
+    .unwrap();
     // Costs: 10 bps each side, fees rounded up to 0.01, no slippage. Sizing
     // risks 15 bps of sleeve equity to a stop 0.50 under the ask.
     // T0 budget 7.50: 10 A @ 100.00 risk 5.00 + fees 1.00 + 1.00 = 7.00, 11 would
@@ -79,9 +86,16 @@ fn fixture_strategy_replays_with_hand_checked_fills_and_fees() {
     // Fills carry the strategy hash where model fills carry a decision id.
     assert_eq!(report["fills"][0]["decision_id"], report["source_sha256"]);
     // Stable and hashable: the same inputs give the same canonical bytes.
-    let again = replay::run(&c, SOURCE, &parameters, MANIFEST, EVENTS, &|| None)
-        .unwrap()
-        .unwrap();
+    let again = replay::run(
+        &c,
+        SOURCE,
+        &parameters,
+        MANIFEST,
+        &mut replay::tape_lines(EVENTS),
+        &|| None,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         nivra_cli::canonical_json::bytes(&report).unwrap(),
         nivra_cli::canonical_json::bytes(&again).unwrap()
@@ -197,9 +211,16 @@ fn tape_dates_count_only_sessions_the_strategy_ran_on() {
     // The window opens after the last receipt, so the strategy never runs.
     parameters.from_ms = Some(1_795_578_700_000);
     parameters.to_ms = Some(1_795_578_800_000);
-    let report = replay::run(&c, SOURCE, &parameters, MANIFEST, EVENTS, &|| None)
-        .unwrap()
-        .unwrap();
+    let report = replay::run(
+        &c,
+        SOURCE,
+        &parameters,
+        MANIFEST,
+        &mut replay::tape_lines(EVENTS),
+        &|| None,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(report["tape"]["strategy_calls"], 0);
     assert_eq!(report["tape"]["dates"], json!([]));
 }

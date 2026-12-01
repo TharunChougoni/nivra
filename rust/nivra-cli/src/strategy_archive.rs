@@ -40,7 +40,10 @@ struct PaperManifest {
     previous_session: chrono::NaiveDate,
     capital: nivra_core::finance::Amount,
     universe: Vec<nivra_core::execution::Instrument>,
-    events_sha256: String,
+    /// Absent for a tape streamed from the market archive: its digest is
+    /// known only after the last event, and the replay reports it.
+    #[serde(default)]
+    events_sha256: Option<String>,
     #[serde(rename = "synthetic")]
     _synthetic: bool,
     max_observation_gap_ms: i64,
@@ -54,7 +57,25 @@ pub type ArchiveIdentity = (
     chrono::NaiveDate,
     Vec<nivra_core::execution::Instrument>,
 );
+/// What a manifest binds before any event is read: the tape's first and last
+/// dates, its universe and, unless the tape is streamed, its events digest.
+pub struct TapeIdentity {
+    pub first_day: chrono::NaiveDate,
+    pub last_day: chrono::NaiveDate,
+    pub universe: Vec<nivra_core::execution::Instrument>,
+    pub events_sha256: Option<String>,
+}
+
+/// An in-memory tape: the manifest must pin the digest of exactly these bytes.
 pub fn archive_identity(manifest: &[u8], events: &[u8]) -> Result<ArchiveIdentity, String> {
+    let identity = manifest_identity(manifest)?;
+    if identity.events_sha256.as_deref() != Some(nivra_core::replay::digest(events).as_str()) {
+        return Err("strategy_archive_binding_mismatch".into());
+    }
+    Ok((identity.first_day, identity.last_day, identity.universe))
+}
+
+pub fn manifest_identity(manifest: &[u8]) -> Result<TapeIdentity, String> {
     let value: Value = serde_json::from_slice(manifest).map_err(|_| rejected())?;
     if value.get("schema").is_some() {
         let paper: PaperManifest = serde_json::from_value(value).map_err(|_| rejected())?;
@@ -71,9 +92,6 @@ pub fn archive_identity(manifest: &[u8], events: &[u8]) -> Result<ArchiveIdentit
             || !paper.provenance.is_object()
         {
             return Err(rejected());
-        }
-        if paper.events_sha256 != nivra_core::replay::digest(events) {
-            return Err("strategy_archive_binding_mismatch".into());
         }
         if paper
             .provenance
@@ -102,20 +120,24 @@ pub fn archive_identity(manifest: &[u8], events: &[u8]) -> Result<ArchiveIdentit
         }) {
             return Err(rejected());
         }
-        Ok((paper.previous_session, paper.session, paper.universe))
+        Ok(TapeIdentity {
+            first_day: paper.previous_session,
+            last_day: paper.session,
+            universe: paper.universe,
+            events_sha256: paper.events_sha256,
+        })
     } else {
         let historical: Manifest = serde_json::from_value(value).map_err(|_| rejected())?;
-        if historical.bindings.data != nivra_core::replay::digest(events)
-            || historical.bindings.engine != nivra_core::replay::engine_fingerprint()
-        {
+        if historical.bindings.engine != nivra_core::replay::engine_fingerprint() {
             return Err("strategy_archive_binding_mismatch".into());
         }
         nivra_core::historical::Runner::new(historical.clone()).map_err(|_| rejected())?;
-        Ok((
-            historical.warmup_start,
-            historical.session,
-            historical.universe,
-        ))
+        Ok(TapeIdentity {
+            first_day: historical.warmup_start,
+            last_day: historical.session,
+            events_sha256: Some(historical.bindings.data),
+            universe: historical.universe,
+        })
     }
 }
 

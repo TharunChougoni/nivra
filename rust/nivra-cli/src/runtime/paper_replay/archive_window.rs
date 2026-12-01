@@ -134,14 +134,33 @@ fn retain_pinned_receipts(ids: &mut Vec<(i64, i64)>, from: i64, to: i64, waterma
     ids.retain(|&(received, id)| (from..=to).contains(&received) && id <= watermark);
 }
 
+/// One session of an archive window: its receipts in order and the
+/// instruments its quotes resolve against.
+struct SessionReceipts {
+    to: i64,
+    ids: Vec<(i64, i64)>,
+    instruments: Vec<Instrument>,
+}
+
+/// An archive window ready to replay. Holds only receipt ids, the universe
+/// and the manifest; quote bodies are read page by page by [`ArchiveLines`],
+/// so memory does not grow with the window. The manifest pins no events
+/// digest: the replay computes and reports it.
+pub(crate) struct ArchiveTape {
+    pub manifest: Vec<u8>,
+    settings: crate::runtime::MarketArchiveSettings,
+    sessions: Vec<SessionReceipts>,
+}
+
+/// Receipts read per archive query while streaming.
+const PAGE: usize = 64;
+
 pub(crate) fn archive_window_tape(
     c: &Config,
     window: &ArchiveWindow,
     capital: Amount,
-    limits: TapeLimits,
-    stop: &dyn Fn() -> Option<&'static str>,
-) -> std::result::Result<(Option<ExecutionTape>, ArchiveWindowReport), String> {
-    archive_window_tape_with(c, window, capital, limits, stop, |db, day| {
+) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), String> {
+    archive_window_tape_with(c, window, capital, |db, day| {
         nivra_store::market_archive::session_universe(db, day)
             .map_err(|_| "archive_quote_read_failed".to_string())?
             .ok_or_else(|| "candidate_archive_universe_unavailable".to_string())
@@ -153,56 +172,42 @@ pub(crate) fn archive_window_tape_with_universe(
     c: &Config,
     window: &ArchiveWindow,
     capital: Amount,
-    limits: TapeLimits,
     instruments: &[Instrument],
-    stop: &dyn Fn() -> Option<&'static str>,
-) -> std::result::Result<(Option<ExecutionTape>, ArchiveWindowReport), String> {
-    archive_window_tape_with(c, window, capital, limits, stop, |_, _| {
-        Ok(instruments.to_vec())
-    })
+) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), String> {
+    archive_window_tape_with(c, window, capital, |_, _| Ok(instruments.to_vec()))
 }
 
 fn archive_window_tape_with(
     c: &Config,
     window: &ArchiveWindow,
     capital: Amount,
-    limits: TapeLimits,
-    stop: &dyn Fn() -> Option<&'static str>,
     mut resolve_universe: impl FnMut(
         &mut nivra_store::market_archive::ArchiveClient,
         NaiveDate,
     ) -> std::result::Result<Vec<Instrument>, String>,
-) -> std::result::Result<(Option<ExecutionTape>, ArchiveWindowReport), String> {
-    check_tape_stop(stop)?;
+) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), String> {
     let settings = c.market_archive.as_ref().ok_or("archive_config_missing")?;
     let mut db =
         super::super::market_archive::connect(settings).map_err(|_| "archive_connection_failed")?;
-    check_tape_stop(stop)?;
     let latest = quote_watermark(&mut db).map_err(|_| "archive_quote_read_failed")?;
     let watermark = window.receipt_id.unwrap_or(latest);
     if !(0..=latest).contains(&watermark) {
         return Err("candidate_archive_watermark_invalid".into());
     }
-    let sessions = window.sessions(c)?;
     let mut report = ArchiveWindowReport {
         as_of_receipt_id: watermark,
-        sessions: sessions.iter().map(|&(day, _, _)| day).collect(),
+        sessions: Vec::new(),
         missing_sessions: Vec::new(),
     };
+    let mut sessions = Vec::new();
     let mut universe = BTreeMap::<String, Instrument>::new();
-    let mut builder = ExecutionTapeBuilder::new(capital, limits)?;
-    let mut remaining = limits.max_quote_events;
-    let mut has_observations = false;
-    for (day, from, to) in sessions {
-        check_tape_stop(stop)?;
-        let mut ids = quote_receipt_ids(&mut db, from, to, watermark, remaining as i64 + 1)
+    let (mut max_gap_ms, mut previous_ms) = (0i64, None::<i64>);
+    for (day, from, to) in window.sessions(c)? {
+        report.sessions.push(day);
+        let mut ids = quote_receipt_ids(&mut db, from, to, watermark, i64::MAX)
             .map_err(|_| "archive_quote_read_failed")?;
         // Keep the replay boundary local as well as in the archive query.
         retain_pinned_receipts(&mut ids, from, to, watermark);
-        if ids.len() > remaining {
-            return Err("candidate_execution_tape_too_large".into());
-        }
-        remaining -= ids.len();
         if ids.is_empty() {
             report.missing_sessions.push(day);
             continue;
@@ -211,40 +216,29 @@ fn archive_window_tape_with(
         if instruments.is_empty() {
             return Err("candidate_archive_universe_unavailable".into());
         }
-        let index = instruments.iter().map(|i| (i.key.as_str(), i)).collect();
-        for page in ids.chunks(8) {
-            check_tape_stop(stop)?;
-            let bodies =
-                quote_receipt_bodies(&mut db, page).map_err(|_| "archive_quote_read_failed")?;
-            for ((received, _), raw) in page.iter().zip(bodies) {
-                check_tape_stop(stop)?;
-                let mut receipt = archived_receipt(&index, *received, Some(*received), &raw, to)?;
-                receipt.observations.retain(|o| {
-                    o["quote"]["source"]
-                        .as_i64()
-                        .is_some_and(|source| source <= *received)
-                });
-                for observation in &receipt.observations {
-                    let key = observation["key"].as_str().expect("normalized quote key");
-                    let instrument = index[key];
-                    let prior = universe
-                        .entry(key.to_owned())
-                        .or_insert_with(|| instrument.clone());
-                    if prior != instrument {
-                        return Err("candidate_archive_instrument_changed".into());
-                    }
-                }
-                if !receipt.observations.is_empty() {
-                    has_observations = true;
-                    builder.push(receipt)?;
-                }
+        for instrument in &instruments {
+            let prior = universe
+                .entry(instrument.key.clone())
+                .or_insert_with(|| instrument.clone());
+            if prior != instrument {
+                return Err("candidate_archive_instrument_changed".into());
             }
         }
+        for &(received, _) in &ids {
+            if let Some(previous) = previous_ms {
+                max_gap_ms = max_gap_ms.max(received.saturating_sub(previous));
+            }
+            previous_ms = Some(received);
+        }
+        sessions.push(SessionReceipts {
+            to,
+            ids,
+            instruments,
+        });
     }
-    if !has_observations {
+    if sessions.is_empty() {
         return Ok((None, report));
     }
-    check_tape_stop(stop)?;
     let first = report.sessions[0];
     let last = *report.sessions.last().expect("nonempty sessions");
     // Prepared average volumes feed `rel_volume_tod` as the live history
@@ -252,19 +246,122 @@ fn archive_window_tape_with(
     let keys = universe.keys().map(String::as_str).collect::<Vec<_>>();
     let avg_daily_volumes = prepared_daily_volumes(&mut db, &keys, first)?;
     // Paper manifests use previous_session as the lower bound for event dates.
-    let tape = builder.finish(
-        last,
-        (first < last).then_some(first),
-        universe.into_values().collect(),
-        avg_daily_volumes,
-        json!({
+    let previous_session = if first < last {
+        first
+    } else {
+        last.pred_opt().ok_or("candidate_execution_tape_invalid")?
+    };
+    let manifest = serde_json::to_vec(&json!({
+        "schema":1,
+        "session":last,
+        "previous_session":previous_session,
+        "capital":capital,
+        "universe":universe.into_values().collect::<Vec<_>>(),
+        "avg_daily_volumes":avg_daily_volumes,
+        "synthetic":false,
+        "max_observation_gap_ms":max_gap_ms.max(1),
+        "paper_costs":null,
+        "provenance":{
             "source":"market_archive_read_only",
             "archive_window":report,
+            "research_capital_assumption":true,
+            "research_costs_assumption":true,
+            "account_funds_claim":false,
+            "legacy_quote_purpose_unknown":0,
+            "max_observation_gap_ms_semantics":"observed_max_receipt_gap_not_an_engine_tolerance"
+        }
+    }))
+    .map_err(|_| "candidate_execution_tape_invalid".to_string())?;
+    nivra_cli::strategy_archive::manifest_identity(&manifest)?;
+    Ok((
+        Some(ArchiveTape {
+            manifest,
+            settings: settings.clone(),
+            sessions,
         }),
-        false,
-    )?;
-    check_tape_stop(stop)?;
-    Ok((Some(tape), report))
+        report,
+    ))
+}
+
+impl ArchiveTape {
+    /// A fresh pass over the window's tape lines, on its own connection.
+    pub(crate) fn lines(&self) -> std::result::Result<ArchiveLines<'_>, String> {
+        let db = super::super::market_archive::connect(&self.settings)
+            .map_err(|_| "archive_connection_failed")?;
+        Ok(ArchiveLines {
+            tape: self,
+            db,
+            session: 0,
+            next: 0,
+            index: None,
+            pending: std::collections::VecDeque::new(),
+        })
+    }
+}
+
+/// The tape lines of an [`ArchiveTape`], read [`PAGE`] receipts at a time.
+/// A receipt whose observations all postdate it yields no line, as before.
+pub(crate) struct ArchiveLines<'a> {
+    tape: &'a ArchiveTape,
+    db: nivra_store::market_archive::ArchiveClient,
+    session: usize,
+    next: usize,
+    index: Option<BTreeMap<&'a str, &'a Instrument>>,
+    pending: std::collections::VecDeque<Vec<u8>>,
+}
+
+impl ArchiveLines<'_> {
+    fn fill(&mut self) -> std::result::Result<(), String> {
+        while self.pending.is_empty() {
+            let Some(session) = self.tape.sessions.get(self.session) else {
+                return Ok(());
+            };
+            if self.next >= session.ids.len() {
+                (self.session, self.next, self.index) = (self.session + 1, 0, None);
+                continue;
+            }
+            let index = self.index.get_or_insert_with(|| {
+                session
+                    .instruments
+                    .iter()
+                    .map(|i| (i.key.as_str(), i))
+                    .collect()
+            });
+            let page = &session.ids[self.next..(self.next + PAGE).min(session.ids.len())];
+            self.next += page.len();
+            let bodies = quote_receipt_bodies(&mut self.db, page)
+                .map_err(|_| "archive_quote_read_failed")?;
+            for (&(received, _), raw) in page.iter().zip(bodies) {
+                let mut receipt =
+                    archived_receipt(index, received, Some(received), &raw, session.to)?;
+                receipt.observations.retain(|o| {
+                    o["quote"]["source"]
+                        .as_i64()
+                        .is_some_and(|source| source <= received)
+                });
+                if !receipt.observations.is_empty() {
+                    let mut line = receipt_line(&receipt)?;
+                    line.pop();
+                    self.pending.push_back(line);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Iterator for ArchiveLines<'_> {
+    type Item = crate::runtime::Result<Vec<u8>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Err(error) = self.fill() {
+            // Stop after the first failure: a later page would skip receipts.
+            self.session = self.tape.sessions.len();
+            self.pending.clear();
+            return Some(Err(error.into()));
+        }
+        self.pending.pop_front().map(Ok)
+    }
 }
 
 #[cfg(test)]
@@ -311,8 +408,8 @@ mod tests {
             let universe = serde_json::from_value(manifest["universe"].clone()).unwrap();
             let day = manifest["session"].as_str().unwrap().parse().unwrap();
             tape.finish(day, None, universe, BTreeMap::new(), json!({}), true)
+                .map(|tape| nivra_core::replay::digest(&tape.events))
                 .unwrap()
-                .events_sha256
         };
         let initial: Vec<_> = rows.keys().take(3).copied().collect();
         let hash = tape_hash(initial.clone());

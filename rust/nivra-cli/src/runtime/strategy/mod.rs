@@ -467,15 +467,16 @@ pub(crate) fn replay_entry(
         };
         let parameters: replay::Parameters = serde_json::from_slice(&read(parameters, 65_536)?)
             .map_err(|_| "strategy_replay_parameters_invalid")?;
+        let events = read(
+            events,
+            nivra_cli::strategy_archive::MAX_EXECUTION_TAPE_BYTES as u64,
+        )?;
         let report = replay::run(
             &WorkerConfig::default(),
             &read(source, 262_144)?,
             &parameters,
             &read(manifest, 512 * 1024)?,
-            &read(
-                events,
-                nivra_cli::strategy_archive::MAX_EXECUTION_TAPE_BYTES as u64,
-            )?,
+            &mut replay::tape_lines(&events),
             &|| None,
         )?
         .map_err(|stopped| stopped.reason)?;

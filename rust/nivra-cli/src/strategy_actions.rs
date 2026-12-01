@@ -85,41 +85,52 @@ struct Outcome {
     exit_at_ms: Option<i64>,
 }
 
-pub fn parse_archive_events(
-    events: &[u8],
+/// Checks tape lines one at a time, in order: each event lies inside the
+/// tape's dates, after the previous one, and quotes only known instruments
+/// with valid prices. Memory does not grow with the tape, so a caller can
+/// stream a window of any length.
+pub struct EventCheck<'a> {
     first_day: chrono::NaiveDate,
     last_day: chrono::NaiveDate,
-    instruments: &BTreeMap<String, Instrument>,
-) -> Result<Vec<Event>, String> {
-    let mut tape = Vec::<Event>::new();
-    let mut count = 0usize;
-    for line in events
-        .split(|b| *b == b'\n')
-        .filter(|line| !line.is_empty())
-    {
-        if line.len() > 2_000_000 || tape.len() >= 10_000 {
+    instruments: &'a BTreeMap<String, Instrument>,
+    last_at: Option<i64>,
+}
+
+impl<'a> EventCheck<'a> {
+    pub fn new(
+        first_day: chrono::NaiveDate,
+        last_day: chrono::NaiveDate,
+        instruments: &'a BTreeMap<String, Instrument>,
+    ) -> Self {
+        Self {
+            first_day,
+            last_day,
+            instruments,
+            last_at: None,
+        }
+    }
+
+    pub fn event(&mut self, line: &[u8]) -> Result<Event, String> {
+        if line.len() > 2_000_000 {
             return Err("action_replay_input_limit".into());
         }
         let event: Event =
             serde_json::from_slice(line).map_err(|_| "action_replay_event_invalid")?;
-        count = count
-            .checked_add(event.observations.len())
-            .ok_or("action_replay_input_limit")?;
         let day = chrono::DateTime::from_timestamp_millis(event.at)
             .ok_or("action_replay_clock_invalid")?
             .with_timezone(&chrono::FixedOffset::east_opt(19800).expect("IST"))
             .date_naive();
-        if count > 100_000
-            || day < first_day
-            || day > last_day
-            || tape.last().is_some_and(|previous| previous.at > event.at)
+        if day < self.first_day
+            || day > self.last_day
+            || self.last_at.is_some_and(|previous| previous > event.at)
             || event.available_at > event.at
         {
             return Err("action_replay_chronology_invalid".into());
         }
         let mut seen = BTreeSet::new();
         for o in &event.observations {
-            let i = instruments
+            let i = self
+                .instruments
                 .get(&o.key)
                 .ok_or("action_replay_quote_identity")?;
             let q = &o.quote;
@@ -134,8 +145,24 @@ pub fn parse_archive_events(
                 return Err("action_replay_quote_invalid".into());
             }
         }
-        tape.push(event);
+        self.last_at = Some(event.at);
+        Ok(event)
     }
+}
+
+/// Every event of an in-memory tape, checked. The tape's byte cap bounds it.
+pub fn parse_archive_events(
+    events: &[u8],
+    first_day: chrono::NaiveDate,
+    last_day: chrono::NaiveDate,
+    instruments: &BTreeMap<String, Instrument>,
+) -> Result<Vec<Event>, String> {
+    let mut check = EventCheck::new(first_day, last_day, instruments);
+    let tape = events
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| check.event(line))
+        .collect::<Result<Vec<_>, _>>()?;
     if tape.is_empty() {
         return Err("action_replay_empty_tape".into());
     }
@@ -515,4 +542,43 @@ pub(crate) fn verify_action_replay() {
         evaluate(&source, &params, &manifest(&events), &events).unwrap_err(),
         "action_replay_quote_receipt_changed"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A full-universe session holds far more than 10,000 receipts and 100,000
+    /// quotes. The replay reads such a tape instead of refusing it.
+    #[test]
+    fn a_tape_past_ten_thousand_receipts_and_100k_quotes_parses() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-10-16T09:15:00+05:30")
+            .unwrap()
+            .timestamp_millis();
+        let instruments: BTreeMap<String, Instrument> = (0..20)
+            .map(|i| {
+                let key = format!("SYNTHETIC|{i}");
+                let instrument =
+                    json!({"key":key,"symbol":format!("S{i}"),"series":"EQ","tick":"0.05"});
+                (key, serde_json::from_value(instrument).unwrap())
+            })
+            .collect();
+        let events: String = (0..10_001i64)
+            .map(|n| {
+                let now = at + n;
+                let observations: Vec<Value> = instruments
+                    .keys()
+                    .map(|key| json!({"key":key,"quote":{"bid":"99","ask":"100","bid_units":10,"ask_units":10,"source":now,"receipt":now},"lower_circuit_limit":"50","upper_circuit_limit":"200","volume":1}))
+                    .collect();
+                format!("{}\n", json!({"at":now,"available_at":now,"kind":"screen","observations":observations}))
+            })
+            .collect();
+        let day = "2026-10-16".parse().unwrap();
+        let tape = parse_archive_events(events.as_bytes(), day, day, &instruments).unwrap();
+        assert_eq!(tape.len(), 10_001);
+        assert_eq!(
+            tape.iter().map(|e| e.observations.len()).sum::<usize>(),
+            200_020
+        );
+    }
 }

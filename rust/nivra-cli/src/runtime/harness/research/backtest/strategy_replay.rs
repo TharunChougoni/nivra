@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime::paper_replay::{
-    ArchiveWindow, ArchiveWindowReport, ExecutionTape, TapeLimits, archive_window_tape,
-    execution_tape_bounded_with_stop,
+    ArchiveTape, ArchiveWindow, ArchiveWindowReport, ExecutionTape, TapeLimits,
+    archive_window_tape, execution_tape_bounded_with_stop,
 };
 use crate::runtime::strategy::{self, replay};
 use crate::runtime::strategy_library::{self, Author, Library, acceptance, review};
@@ -192,8 +192,8 @@ pub(crate) fn strategy_backtest(
         &worker,
         args.source.as_bytes(),
         &parameters,
-        &tape.manifest,
-        &tape.events,
+        tape.manifest(),
+        &mut tape.lines()?,
         &stop,
         gate.as_mut().and_then(|g| g.parity.as_mut()),
     ) {
@@ -248,8 +248,8 @@ pub(crate) fn strategy_backtest(
                 &worker,
                 source,
                 &options,
-                &tape.manifest,
-                &tape.events,
+                tape.manifest(),
+                &mut tape.lines()?,
                 &stop,
             )? {
                 Ok(baseline)
@@ -281,7 +281,7 @@ pub(crate) fn strategy_backtest(
     };
     if let Some(archive) = archive {
         report["tape"]["archive_window"] = json!(archive);
-        report["tape"]["events_sha256"] = json!(tape.events_sha256);
+        report["tape"]["events_sha256"] = report["events_sha256"].clone();
     }
     let bytes = nivra_cli::canonical_json::bytes(&report)?;
     let report_sha256 = digest(&bytes);
@@ -338,7 +338,31 @@ fn stopped_replay(reason: &str, strategy_calls: usize, last_at_ms: Option<i64>) 
     })
 }
 
-type BuiltTape = std::result::Result<(Option<ExecutionTape>, Option<ArchiveWindowReport>), String>;
+/// What a replay runs over: a book journal's in-memory tape, or an archive
+/// window streamed page by page.
+enum Tape {
+    Journal(ExecutionTape),
+    Archive(ArchiveTape),
+}
+
+impl Tape {
+    fn manifest(&self) -> &[u8] {
+        match self {
+            Tape::Journal(tape) => &tape.manifest,
+            Tape::Archive(tape) => &tape.manifest,
+        }
+    }
+
+    /// A fresh pass over the events; the gate replays the parent on another.
+    fn lines(&self) -> Result<Box<dyn Iterator<Item = Result<Vec<u8>>> + '_>> {
+        Ok(match self {
+            Tape::Journal(tape) => Box::new(replay::tape_lines(&tape.events)),
+            Tape::Archive(tape) => Box::new(tape.lines()?),
+        })
+    }
+}
+
+type BuiltTape = std::result::Result<(Option<Tape>, Option<ArchiveWindowReport>), String>;
 
 fn build_tape(
     c: Config,
@@ -366,8 +390,8 @@ fn build_tape(
                     .then_some("strategy_replay_cancelled")
             };
             let result = match window {
-                Some(window) => archive_window_tape(&c, &window, capital, limits, &stop)
-                    .map(|(tape, archive)| (tape, Some(archive))),
+                Some(window) => archive_window_tape(&c, &window, capital)
+                    .map(|(tape, archive)| (tape.map(Tape::Archive), Some(archive))),
                 None => execution_tape_bounded_with_stop(
                     c.quote_source(),
                     c.session,
@@ -377,7 +401,7 @@ fn build_tape(
                     now,
                     &stop,
                 )
-                .map(|tape| (Some(tape), None)),
+                .map(|tape| (Some(Tape::Journal(tape)), None)),
             };
             let _ = send.send(result);
         })
