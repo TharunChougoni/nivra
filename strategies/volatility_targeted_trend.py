@@ -52,6 +52,14 @@ class Book:
         else:
             book['cash'] += book['incoming']
             book['incoming'] = 0.0
+        execution = state.get('execution')
+        if execution is not None:
+            book['cash'] = float(execution['cash_paise'])
+            book['incoming'] = 0.0
+            book['held'] = {key: int(units) for key, units in execution['held'].items()}
+            book['entry'] = {key: int(price) for key, price in execution['entry_paise'].items()}
+            book['exits'] = {key for key in book.get('exits', ()) if key in book['held']}
+            book['age'] = {key: age for key, age in book.get('age', {}).items() if key in book['held']}
         book['bar'] += 1
         self.b = book
         self.hist = hist

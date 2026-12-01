@@ -288,6 +288,17 @@ pub fn write_candles(db: &mut Client, batch: &CandleBatch<'_>) -> Result<bool> {
     Ok(inserted)
 }
 
+/// A minute print only proves its day observed when it printed in the cash
+/// session. A lone overnight or off-grid row is not a day of history.
+fn in_cash_session(bar_ms: i64) -> bool {
+    const IST_OFFSET_MS: i64 = 19_800_000;
+    const DAY_MS: i64 = 86_400_000;
+    const OPEN_MINUTE: i64 = 540;
+    const CLOSE_MINUTE: i64 = 960;
+    (OPEN_MINUTE..CLOSE_MINUTE)
+        .contains(&(bar_ms.saturating_add(IST_OFFSET_MS).rem_euclid(DAY_MS) / 60_000))
+}
+
 fn insert_candles(tx: &mut Transaction<'_>, batch: &CandleBatch<'_>) -> Result<bool> {
     let days = batch.end.signed_duration_since(batch.start).num_days();
     if !(0..3660).contains(&days)
@@ -311,7 +322,12 @@ fn insert_candles(tx: &mut Transaction<'_>, batch: &CandleBatch<'_>) -> Result<b
         )?
         .get(0);
     insert_bars(tx, batch, instrument_id, receipt_id)?;
-    let mut observed: Vec<NaiveDate> = batch.bars.iter().map(|bar| bar.day).collect();
+    let mut observed: Vec<NaiveDate> = batch
+        .bars
+        .iter()
+        .filter(|bar| batch.unit == CandleUnit::Daily || in_cash_session(bar.bar_ms))
+        .map(|bar| bar.day)
+        .collect();
     observed.sort_unstable();
     observed.dedup();
     tx.execute(

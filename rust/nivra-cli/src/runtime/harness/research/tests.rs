@@ -973,6 +973,7 @@ fn archive_bar_job_replays_closed_splits() -> Result<()> {
         let last = nivra_store::market_archive::last_daily_bar_day(&mut db)?;
         assert!(last.is_some_and(|last| last >= window.to), "{last:?}");
     }
+    let key_count = keys.len();
     let mut window = window;
     window.instruments = Some(keys);
     let base = settings(dir, &dir.join("unused-runtime"));
@@ -1061,8 +1062,37 @@ def on_bars(at, split, bars, params, state):
         let total =
             report["training"]["bars"].as_u64().unwrap() + report["test"]["bars"].as_u64().unwrap();
         assert_eq!(total, expected_bar_fixture_rows(&window, counts));
+        let coverage = &report["coverage"];
+        assert_eq!(coverage["complete"], true, "{report}");
+        let bars_per_session = match unit {
+            nivra_store::market_archive::BarUnit::Day => 1,
+            nivra_store::market_archive::BarUnit::Minute => 375,
+        };
+        assert_eq!(
+            coverage["observed_days"].as_u64().unwrap(),
+            total / (counts * bars_per_session),
+            "{report}"
+        );
+        assert_eq!(coverage["bars"].as_u64().unwrap(), total, "{report}");
+        assert_eq!(coverage["rejected"], json!({}), "{report}");
+        assert_eq!(coverage["requested_instruments"], json!(key_count));
+        assert_eq!(
+            report["book_resets"].as_array().unwrap().len(),
+            2,
+            "{report}"
+        );
         for part in ["training", "test"] {
             assert_eq!(report[part]["closed_trades"], 1, "{report}");
+            assert_eq!(
+                report[part]["reconciliation"]["unmatched_fills"],
+                json!(0),
+                "{report}"
+            );
+            assert_eq!(
+                report[part]["holdings_total"].as_u64().unwrap() as u64,
+                report[part]["open_positions"].as_u64().unwrap(),
+                "{report}"
+            );
             let fills = report[part]["fill_sample"].as_array().unwrap();
             assert_eq!(fills.len(), 2);
             for fill in fills {

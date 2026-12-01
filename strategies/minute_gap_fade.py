@@ -57,6 +57,13 @@ class Book:
         else:
             book['cash'] += book['incoming']
             book['incoming'] = 0.0
+        execution = state.get('execution')
+        if execution is not None:
+            book['cash'] = float(execution['cash_paise'])
+            book['incoming'] = 0.0
+            book['held'] = {key: int(units) for key, units in execution['held'].items()}
+            book['entry'] = {key: int(price) for key, price in execution['entry_paise'].items()}
+            book['exits'] = {key for key in book.get('exits', ()) if key in book['held']}
         self.b = book
         self.cost = params['cost_bps'] / 10000.0
         self.rows = {row[0]: (i, row) for i, row in enumerate(bars)}

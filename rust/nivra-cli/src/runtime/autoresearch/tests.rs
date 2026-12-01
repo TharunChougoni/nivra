@@ -224,8 +224,8 @@ fn coverage_names_the_missing_and_extra_days() {
 
 #[test]
 #[ignore = "requires NIVRA_ARCHIVE_TEST_URL and bubblewrap"]
-fn revised_archive_changes_identity_and_future_only_signal_cannot_fill()
--> crate::runtime::Result<()> {
+fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate::runtime::Result<()>
+{
     use nivra_core::autoresearch::{ExperimentIdentity, qualification};
     use nivra_store::market_archive::ist_midnight;
     use sha2::{Digest, Sha256};
@@ -250,7 +250,7 @@ fn revised_archive_changes_identity_and_future_only_signal_cannot_fill()
         },
         c.sleeves.cash.capital,
         c.paper_costs.clone().unwrap(),
-        json!({"last":last}),
+        json!({"last":last,"first":date("2025-12-01")}),
         &candidate,
     )
     .unwrap();
@@ -260,7 +260,8 @@ fn revised_archive_changes_identity_and_future_only_signal_cannot_fill()
         embargo_sessions: 0,
     });
     // The terminal high looks profitable only if a fill can use the same
-    // bar or cross into the next fold. Both paths must leave zero fills.
+    // bar. A signal on the fold's last bar fills at the next observed open in
+    // the shared test book, never on the signal bar itself.
     let source = r#"def on_bars(at, split, rows, params, state):
     return [[0, 1]] if at in params['last'] and rows[0][2] > rows[0][1] else []
 "#;
@@ -274,25 +275,91 @@ fn revised_archive_changes_identity_and_future_only_signal_cannot_fill()
             )?)?)
         };
     let result = run(&mut db)?;
+    let resets = result["book_resets"].as_array().unwrap();
+    assert_eq!(resets.len(), 2, "{result}");
+    assert_eq!(resets[0]["split"], "training", "{result}");
+    assert_eq!(resets[1]["split"], "test", "{result}");
+    assert_eq!(resets[1]["fold"], json!(0), "{result}");
+    assert_eq!(result["test"]["signals"], 1, "{result}");
+    assert_eq!(result["test"]["fills"], 0, "{result}");
+    assert_eq!(result["test"]["unfilled_signals"], 1, "{result}");
+    let fold_results = result["folds"].as_array().unwrap();
+    // The August signal fills at the first September open. The September
+    // signal is refused because that carried position is still held.
+    assert_eq!(fold_results[0]["signals"], 1, "{result}");
+    assert_eq!(fold_results[0]["fills"], 1, "{result}");
+    assert_eq!(fold_results[0]["unfilled_signals"], 1, "{result}");
+    assert_eq!(fold_results[1]["signals"], 1, "{result}");
+    assert_eq!(fold_results[1]["fills"], 0, "{result}");
+    assert_eq!(fold_results[1]["rejected_signals"], 1, "{result}");
+    assert_eq!(fold_results[1]["unfilled_signals"], 1, "{result}");
+    // The strategy must receive the same boundary. It signals once per
+    // reset, which is impossible when the runtime keeps its holdings to
+    // itself or carries the strategy book across a fresh Rust book.
+    let reset_source = r#"def on_bars(at, split, rows, params, state):
+    return [[0, 1]] if (state.get('execution') or {}).get('reset') else []
+"#;
+    let reset_report: Value = serde_json::from_slice(&nivra_research::archive_bars::run(
+        &request,
+        reset_source,
+        &mut db,
+        std::time::Duration::from_secs(30),
+    )?)?;
+    assert_eq!(reset_report["training"]["signals"], 1, "{reset_report}");
+    assert_eq!(reset_report["test"]["signals"], 1, "{reset_report}");
+    assert!(
+        reset_report["folds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|fold| fold["signals"] == 0),
+        "{reset_report}"
+    );
+    // A strategy that believes its refused buy filled must not keep the
+    // phantom. Without the trusted book it never retries; with it, the empty
+    // held set at the next batch prompts one affordable buy.
+    let phantom_source = r#"def on_bars(at, split, rows, params, state):
+    if at == params['first']:
+        state['phantom'] = True
+        return [[0, 1000000]]
+    if 'execution' not in state or state.get('retried'):
+        return []
+    if state.get('phantom') and not state['execution']['held']:
+        state['retried'] = True
+        return [[0, 1]]
+    return []
+"#;
+    let phantom_report: Value = serde_json::from_slice(&nivra_research::archive_bars::run(
+        &request,
+        phantom_source,
+        &mut db,
+        std::time::Duration::from_secs(30),
+    )?)?;
+    assert_eq!(
+        phantom_report["training"]["fills"],
+        json!(1),
+        "{phantom_report}"
+    );
+    assert_eq!(
+        phantom_report["training"]["holdings_total"],
+        json!(1),
+        "{phantom_report}"
+    );
+    assert_eq!(
+        phantom_report["training"]["reconciliation"]["unmatched_fills"],
+        json!(0),
+        "{phantom_report}"
+    );
     let mut parts = vec![result["test"].clone()];
     parts.extend(result["folds"].as_array().unwrap().clone());
-    assert!(
-        parts
-            .iter()
-            .all(|f| f["signals"] == 1 && f["fills"] == 0 && f["unfilled_signals"] == 1)
-    );
     let folds: Vec<qualification::Fold> = parts
         .into_iter()
         .map(serde_json::from_value)
         .collect::<std::result::Result<_, _>>()?;
     let score = qualification::pooled(&folds)?;
+    assert!(score.net_pnl > Amount::ZERO, "{result}");
     let paired = qualification::paired(&folds, None, request.capital)?;
-    assert_eq!(
-        qualification::verdict(&score, paired.as_ref(), 300)
-            .verdict
-            .as_str(),
-        "reject"
-    );
+    assert_eq!(paired.expect("three folds").wins, 1, "{result}");
     // The archive is append-only, so a correction is a new observation row.
     // A later backfill inside the frozen window changes the input digest.
     let key = window.instruments.as_ref().unwrap()[0].clone();

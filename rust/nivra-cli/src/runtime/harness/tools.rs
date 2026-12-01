@@ -106,7 +106,7 @@ pub(super) fn backtest_tool_definitions(
         "selection_to_ms":{"type":"integer","minimum":0},
         "archive_bars":{
             "type":["object","null"],"additionalProperties":false,
-            "description":"With dataset_id=archive_bars, choose a closed historical date range. Use day bars for years or minute bars for intraday patterns across many sessions. Returns a job. Implement on_bars(at_ms, split, bars, params, state); each row is [key, open_paise, high_paise, low_paise, close_paise, volume]. Return [row_index, units] pairs (positive units enter long, zero exits). Fills use the next observed open plus costs. Train/test boundaries use the training and selection timestamps.",
+            "description":"With dataset_id=archive_bars, choose a closed historical date range. Use day bars for years or minute bars for intraday patterns across many sessions. Returns a job. Implement on_bars(at_ms, split, bars, params, state); each row is [key, open_paise, high_paise, low_paise, close_paise, volume]. state.execution carries the trusted cash_paise, filled held units, entry_paise and reset flag; reconcile any simulated book from it. Return [row_index, units] pairs (positive units enter long, zero exits). Fills use the next observed open plus costs. Train/test boundaries use the training and selection timestamps.",
             "properties":{
                 "unit":{"type":"string","enum":["day","minute"]},
                 "from":{"type":"string","description":"First IST session date, YYYY-MM-DD, inclusive."},

@@ -10,6 +10,12 @@ params = initialization["params"]
 state = {}
 print("ready", flush=True)
 for line in sys.stdin.buffer:
-    at_ms, split, bars = json.loads(line)
+    request = json.loads(line)
+    at_ms, split, bars = request[0], request[1], request[2]
+    execution = request[3] if len(request) > 3 else None
+    if execution is not None:
+        if execution.get("reset"):
+            state.pop("book", None)
+        state["execution"] = execution
     actions = on_bars(at_ms, split, bars, params, state)
     print(json.dumps([at_ms, actions], separators=(",", ":"), allow_nan=False), flush=True)

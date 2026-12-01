@@ -1,13 +1,13 @@
 use chrono::NaiveDate;
 use nivra_core::{execution::Instrument, finance::Price};
 use nivra_store::market_archive::{
-    CandleBar, CandleBatch, CandleUnit, FailedAttempt, QuoteBatch, QuoteObservation, QuotePurpose,
-    Receipt, check, init, session_universe, write_candles, write_failed_attempt, write_quotes,
-    write_session_universe,
+    BarUnit, BarWindow, CandleBar, CandleBatch, CandleUnit, FailedAttempt, QuoteBatch,
+    QuoteObservation, QuotePurpose, Receipt, check, init, read_bar_batches, session_universe,
+    write_candles, write_failed_attempt, write_quotes, write_session_universe,
 };
 use postgres::{Client, NoTls, error::SqlState};
 use serde_json::{Value, json};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[test]
 #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
@@ -21,7 +21,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
 
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let now = i64::try_from(nonce / 1_000_000)?;
-    let instrument = format!("SYNTHETIC|{nonce}-0");
+    let instrument = format!("NSE_EQ|SYNTHETIC-{nonce}-0");
     let before_body = format!("synthetic receipt {nonce}");
     let mut single = QuoteBatch {
         receipt: Receipt::new(now - 10, now, before_body.as_bytes()),
@@ -54,7 +54,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     println!("init x2, verified retry, and receipt conflict passed");
 
     let observations: Vec<_> = (0..200)
-        .map(|i| observation(format!("SYNTHETIC|{nonce}-{i}"), now))
+        .map(|i| observation(format!("NSE_EQ|SYNTHETIC-{nonce}-{i}"), now))
         .collect();
     let example: Value = serde_json::from_str(include_str!(
         "../../../fixtures/upstox_full_quote_doc_example.json"
@@ -169,10 +169,32 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         [
             ("observed".into(), None),
             ("empty".into(), None),
-            ("observed".into(), None),
+            // The minute print is at midnight, outside the cash session, so it
+            // cannot claim the day as observed history.
+            ("empty".into(), None),
             ("empty".into(), Some(now + 10)),
         ]
     );
+
+    // The reader must name the missing weekday instead of treating it as a
+    // flat session. Monday follows the Friday bar, so it is a weekday with no
+    // bar for this instrument, and the archive has no other instrument either.
+    let monday = day.checked_add_days(chrono::Days::new(3)).unwrap();
+    for unit in [BarUnit::Day, BarUnit::Minute] {
+        let window = BarWindow {
+            unit,
+            from: day,
+            to: monday,
+            instruments: Some(vec![instrument.clone()]),
+        };
+        let read = read_bar_batches(&mut db, &window, Duration::from_secs(5), |_, _, _| Ok(()))?;
+        assert_eq!(read.observed_days, 1, "{unit:?}");
+        assert_eq!(read.bars, 1, "{unit:?}");
+        assert_eq!(read.closed_weekdays, 1, "{unit:?}");
+        assert_eq!(read.missing_days_total, 0, "{unit:?}");
+        assert_eq!(read.partial_days_total, 0, "{unit:?}");
+        assert!(read.complete, "{unit:?}");
+    }
 
     let universe_day = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();
     let universe = vec![Instrument {

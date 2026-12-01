@@ -149,10 +149,45 @@ struct Pending {
     units: u64,
 }
 
+#[derive(Clone)]
 struct Position {
+    key: String,
     units: u64,
     paid: Amount,
     mark: i64,
+    /// The fill that created this holding. A position cannot exist without
+    /// one; the report repeats this evidence per holding.
+    entry_paise: i64,
+    fill_bar_ms: i64,
+}
+
+/// One requested start of a fresh execution book. The strategy is told to
+/// drop its simulated book at the same boundary, so neither side carries a
+/// position the other has reset.
+#[derive(Serialize)]
+struct BookReset {
+    at_ms: i64,
+    split: Split,
+    fold: usize,
+}
+
+#[derive(Serialize)]
+struct Holding {
+    key: String,
+    units: u64,
+    entry_paise: i64,
+    mark_paise: i64,
+    fill_bar_ms: i64,
+}
+
+/// Book-wide fills reconcile to round trips and still-open holdings. A
+/// non-zero `unmatched_fills` would mean a holding without a recorded fill.
+#[derive(Serialize)]
+struct Reconciliation {
+    book_fills: u64,
+    book_round_trip_fills: u64,
+    open_position_fills: usize,
+    unmatched_fills: i64,
 }
 
 #[derive(Serialize)]
@@ -191,6 +226,11 @@ struct Summary {
     /// Change in marked equity per IST date, flat dates included.
     daily_net_pnl: Vec<(chrono::NaiveDate, Amount)>,
     fill_sample: Vec<Fill>,
+    /// Every open holding carries the fill that created it. A bounded sample
+    /// keeps a wide book inside the report limit; `holdings_total` counts all.
+    holdings: Vec<Holding>,
+    holdings_total: usize,
+    reconciliation: Reconciliation,
 }
 
 /// Per-split series kept beside the report for offline benches. It is not
@@ -205,10 +245,15 @@ pub struct Trace {
 struct Book<'a> {
     costs: &'a CostStack,
     capital: Amount,
+    /// Marked equity at the start of this reporting interval. It equals
+    /// `capital` at a split start and the carried equity at a fold boundary.
+    opening_equity: Amount,
     cash: Amount,
     peak_equity: Amount,
     pending: BTreeMap<usize, Pending>,
     held: BTreeMap<usize, Position>,
+    total_fills: u64,
+    total_closed_trades: u64,
     summary: Summary,
     trace: Trace,
 }
@@ -222,10 +267,13 @@ impl<'a> Book<'a> {
         Self {
             costs,
             capital,
+            opening_equity: capital,
             cash: capital,
             peak_equity: capital,
             pending: BTreeMap::new(),
             held: BTreeMap::new(),
+            total_fills: 0,
+            total_closed_trades: 0,
             summary: Summary {
                 bars: 0,
                 batches: 0,
@@ -247,6 +295,14 @@ impl<'a> Book<'a> {
                 peak_exposure_bps: 0,
                 daily_net_pnl: Vec::new(),
                 fill_sample: Vec::new(),
+                holdings: Vec::new(),
+                holdings_total: 0,
+                reconciliation: Reconciliation {
+                    book_fills: 0,
+                    book_round_trip_fills: 0,
+                    open_position_fills: 0,
+                    unmatched_fills: 0,
+                },
             },
             trace: Trace {
                 daily_equity: Vec::new(),
@@ -264,6 +320,12 @@ impl<'a> Book<'a> {
     fn fill(&mut self, key: &str, bar: &Bar, at: i64, order: Pending) -> Result<()> {
         if order.at >= at {
             return Err("archive_bars_noncausal_fill".into());
+        }
+        if [bar.open, bar.high, bar.low, bar.close]
+            .iter()
+            .any(|price| *price <= 0)
+        {
+            return Err(market_archive::ZERO_PRICE_BAR.into());
         }
         let buy = order.units != 0;
         let side = if buy { Side::Buy } else { Side::Sell };
@@ -310,12 +372,17 @@ impl<'a> Book<'a> {
                 return Ok(());
             }
             self.cash = self.cash.checked_sub(paid)?;
+            let entry_paise =
+                i64::try_from(price.amount().checked_floor_ratio(Amount::from_paise(1))?)?;
             self.held.insert(
                 bar.instrument,
                 Position {
+                    key: key.to_owned(),
                     units,
                     paid,
                     mark: bar.close,
+                    entry_paise,
+                    fill_bar_ms: at,
                 },
             );
         } else {
@@ -330,6 +397,7 @@ impl<'a> Book<'a> {
                 .ok_or("archive_bars_position_missing")?;
             self.cash = self.cash.checked_add(proceeds)?;
             self.summary.closed_trades += 1;
+            self.total_closed_trades += 1;
             self.summary.realized_net_pnl = self
                 .summary
                 .realized_net_pnl
@@ -337,6 +405,7 @@ impl<'a> Book<'a> {
         }
         self.trace.traded_notional = self.trace.traded_notional.checked_add(notional.amount())?;
         self.summary.fills += 1;
+        self.total_fills += 1;
         self.summary.fees = self.summary.fees.checked_add(fee.amount())?;
         if self.summary.fill_sample.len() < 8 {
             self.summary.fill_sample.push(Fill {
@@ -353,7 +422,36 @@ impl<'a> Book<'a> {
         Ok(())
     }
 
+    /// The trusted book the strategy sizes against. Every holding names the
+    /// fill that opened it; a refused buy never appears here.
+    fn execution(&self, reset: bool, keys: &[String]) -> Result<Value> {
+        let cash_paise = i64::try_from(self.cash.checked_floor_ratio(Amount::from_paise(1))?)
+            .map_err(|_| "archive_bars_cash_out_of_range")?;
+        let mut held = BTreeMap::new();
+        let mut entry = BTreeMap::new();
+        for (instrument, position) in &self.held {
+            let key = keys
+                .get(*instrument)
+                .ok_or("archive_bars_instrument_missing")?;
+            held.insert(key.clone(), position.units);
+            entry.insert(key.clone(), position.entry_paise);
+        }
+        Ok(json!({
+            "reset": reset,
+            "cash_paise": cash_paise,
+            "held": held,
+            "entry_paise": entry,
+        }))
+    }
+
     fn on_open(&mut self, at: i64, keys: &[String], bars: &[Bar]) -> Result<()> {
+        if bars.iter().any(|bar| {
+            [bar.open, bar.high, bar.low, bar.close]
+                .iter()
+                .any(|price| *price <= 0)
+        }) {
+            return Err(market_archive::ZERO_PRICE_BAR.into());
+        }
         if self.summary.batches == 0 {
             self.summary.first_bar_ms = at;
         }
@@ -410,11 +508,54 @@ impl<'a> Book<'a> {
         Ok(())
     }
 
+    /// Continue the book in a new reporting interval without resetting cash,
+    /// holdings or pending orders. The prior interval ends where this one
+    /// starts, so its P&L is the equity change over its own dates.
+    fn carry(&mut self) -> Result<Book<'a>> {
+        let opening_equity = self.equity()?;
+        let mut next = Book::new(self.capital, self.costs);
+        next.opening_equity = opening_equity;
+        next.cash = self.cash;
+        next.peak_equity = self.peak_equity;
+        next.pending = self.pending.clone();
+        next.held = self
+            .held
+            .iter()
+            .map(|(instrument, position)| (*instrument, position.clone()))
+            .collect();
+        next.total_fills = self.total_fills;
+        next.total_closed_trades = self.total_closed_trades;
+        Ok(next)
+    }
+
     fn finish(mut self) -> Result<(Summary, Trace)> {
         self.summary.unfilled_signals = self.pending.len();
         self.summary.open_positions = self.held.len();
-        self.summary.mark_to_market_pnl = self.equity()?.checked_sub(self.capital)?;
-        let mut previous = self.capital;
+        self.summary.holdings_total = self.held.len();
+        self.summary.holdings = self
+            .held
+            .values()
+            .take(32)
+            .map(|position| Holding {
+                key: position.key.clone(),
+                units: position.units,
+                entry_paise: position.entry_paise,
+                mark_paise: position.mark,
+                fill_bar_ms: position.fill_bar_ms,
+            })
+            .collect();
+        let round_trip_fills = self.total_closed_trades.saturating_mul(2);
+        let open_position_fills = self.held.len();
+        self.summary.reconciliation = Reconciliation {
+            book_fills: self.total_fills,
+            book_round_trip_fills: round_trip_fills,
+            open_position_fills,
+            unmatched_fills: self.total_fills as i64
+                - round_trip_fills as i64
+                - open_position_fills as i64,
+        };
+        self.summary.mark_to_market_pnl = self.equity()?.checked_sub(self.opening_equity)?;
+        let mut previous = self.opening_equity;
         for &(day, equity) in &self.trace.daily_equity {
             self.summary
                 .daily_net_pnl
@@ -449,6 +590,10 @@ struct Report<'a> {
     params_sha256: String,
     input_bars_sha256: String,
     bar_snapshot: BarSnapshot,
+    /// What the read used, what it rejected and which days it could not use.
+    coverage: market_archive::BarCoverage,
+    book_policy: &'static str,
+    book_resets: Vec<BookReset>,
     terminal_policy: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     folds: Vec<Summary>,
@@ -520,10 +665,6 @@ fn run_with_trace(
     .map_err(|_| "archive_bars_strategy_start_failed")?;
     let mut training = Book::new(request.capital, &request.costs);
     let mut test = Book::new(request.capital, &request.costs);
-    let mut extra_folds = [
-        Book::new(request.capital, &request.costs),
-        Book::new(request.capital, &request.costs),
-    ];
     let boundaries = request
         .qualification
         .as_ref()
@@ -543,77 +684,139 @@ fn run_with_trace(
             .min(Amount::parse("9999.99")?)
             .max(request.costs.slippage_bps.amount()),
     )?;
-    let mut stress = boundaries
-        .map(|_| std::array::from_fn::<_, 3, _>(|_| Book::new(request.capital, &stress_costs)));
+    let mut stress = boundaries.map(|_| Book::new(request.capital, &stress_costs));
+    let mut stress_folds = Vec::new();
     let mut snapshot = BarSnapshotBuilder::default();
     let mut input = Vec::new();
     let mut response = Vec::new();
-    market_archive::read_bar_batches(db, &request.window, budget, |at, keys, bars| {
-        if stop() {
-            return Err("decision_preempted".into());
-        }
-        if started.elapsed() >= budget {
-            return Err("archive_bars_wall_budget".into());
-        }
-        snapshot.push(at, keys, bars);
-        let Some(split) = request.split(at) else {
-            return Ok(());
-        };
-        let fold = match boundaries {
-            Some([_, third]) if at >= third => 2,
-            Some([second, _]) if at >= second => 1,
-            _ => 0,
-        };
-        let book = match split {
-            Split::Training => &mut training,
-            Split::Test if fold == 0 => &mut test,
-            Split::Test => &mut extra_folds[fold - 1],
-        };
-        book.on_open(at, keys, bars)?;
-        let mut stress = stress
-            .as_mut()
-            .filter(|_| split == Split::Test)
-            .map(|books| &mut books[fold]);
-        if let Some(book) = stress.as_mut() {
-            book.on_open(at, keys, bars)?;
-        }
-        if embargoed.contains(&nivra_core::autoresearch::ist_day(at)) {
-            return Ok(());
-        }
-        input.clear();
-        let batch: Vec<_> = bars
-            .iter()
-            .map(|bar| {
-                (
-                    keys[bar.instrument].as_str(),
-                    bar.open,
-                    bar.high,
-                    bar.low,
-                    bar.close,
-                    bar.volume,
+    let mut book_resets = Vec::new();
+    let mut training_started = false;
+    let mut test_started = false;
+    let mut last_fold: Option<usize> = None;
+    let mut test_first: Option<Summary> = None;
+    let mut folds = Vec::new();
+    let mut test_trace = Trace {
+        daily_equity: Vec::new(),
+        traded_notional: Amount::ZERO,
+    };
+    let coverage =
+        market_archive::read_bar_batches(db, &request.window, budget, |at, keys, bars| {
+            if stop() {
+                return Err("decision_preempted".into());
+            }
+            if started.elapsed() >= budget {
+                return Err("archive_bars_wall_budget".into());
+            }
+            snapshot.push(at, keys, bars);
+            let Some(split) = request.split(at) else {
+                return Ok(());
+            };
+            let fold = match boundaries {
+                Some([_, third]) if at >= third => 2,
+                Some([second, _]) if at >= second => 1,
+                _ => 0,
+            };
+            let reset = match split {
+                Split::Training => {
+                    let reset = !training_started;
+                    training_started = true;
+                    if reset {
+                        book_resets.push(BookReset {
+                            at_ms: at,
+                            split,
+                            fold: 0,
+                        });
+                    }
+                    training.on_open(at, keys, bars)?;
+                    reset
+                }
+                Split::Test => {
+                    let reset = !test_started;
+                    test_started = true;
+                    if reset {
+                        book_resets.push(BookReset {
+                            at_ms: at,
+                            split,
+                            fold: 0,
+                        });
+                    }
+                    if last_fold.is_none() && fold != 0 {
+                        return Err("archive_bars_split_empty".into());
+                    }
+                    if let Some(previous) = last_fold.filter(|previous| *previous != fold) {
+                        let next = test.carry()?;
+                        let (summary, trace) = std::mem::replace(&mut test, next).finish()?;
+                        test_trace.daily_equity.extend(trace.daily_equity);
+                        test_trace.traded_notional = test_trace
+                            .traded_notional
+                            .checked_add(trace.traded_notional)?;
+                        if previous == 0 {
+                            test_first = Some(summary);
+                        } else {
+                            folds.push(summary);
+                        }
+                        if let Some(mut book) = stress.take() {
+                            let next = book.carry()?;
+                            let (summary, _) = std::mem::replace(&mut book, next).finish()?;
+                            stress_folds.push(StressFold {
+                                net_pnl: summary.qualification_net_pnl,
+                                max_drawdown_bps: summary.max_drawdown_bps,
+                                open_positions: summary.open_positions,
+                            });
+                            stress = Some(book);
+                        }
+                    }
+                    last_fold = Some(fold);
+                    test.on_open(at, keys, bars)?;
+                    if let Some(book) = stress.as_mut() {
+                        book.on_open(at, keys, bars)?;
+                    }
+                    reset
+                }
+            };
+            let book = match split {
+                Split::Training => &mut training,
+                Split::Test => &mut test,
+            };
+            if embargoed.contains(&nivra_core::autoresearch::ist_day(at)) {
+                return Ok(());
+            }
+            input.clear();
+            let batch: Vec<_> = bars
+                .iter()
+                .map(|bar| {
+                    (
+                        keys[bar.instrument].as_str(),
+                        bar.open,
+                        bar.high,
+                        bar.low,
+                        bar.close,
+                        bar.volume,
+                    )
+                })
+                .collect();
+            let execution = book.execution(reset, keys)?;
+            serde_json::to_writer(&mut input, &(at, split, batch, execution))?;
+            input.push(b'\n');
+            stream
+                .exchange_within(
+                    &input,
+                    &mut response,
+                    budget
+                        .saturating_sub(started.elapsed())
+                        .min(Duration::from_millis(request.sandbox.wall_ms)),
                 )
-            })
-            .collect();
-        serde_json::to_writer(&mut input, &(at, split, batch))?;
-        input.push(b'\n');
-        stream
-            .exchange_within(
-                &input,
-                &mut response,
-                budget
-                    .saturating_sub(started.elapsed())
-                    .min(Duration::from_millis(request.sandbox.wall_ms)),
-            )
-            .map_err(|_| "archive_bars_strategy_exchange_failed")?;
-        let (reported_at, orders): (i64, Vec<(usize, u64)>) = serde_json::from_slice(&response)?;
-        if reported_at != at {
-            return Err("archive_bars_actions_invalid".into());
-        }
-        if let Some(book) = stress {
-            book.orders(at, bars, orders.clone())?;
-        }
-        book.orders(at, bars, orders)
-    })?;
+                .map_err(|_| "archive_bars_strategy_exchange_failed")?;
+            let (reported_at, orders): (i64, Vec<(usize, u64)>) =
+                serde_json::from_slice(&response)?;
+            if reported_at != at {
+                return Err("archive_bars_actions_invalid".into());
+            }
+            if let Some(book) = stress.as_mut() {
+                book.orders(at, bars, orders.clone())?;
+            }
+            book.orders(at, bars, orders)
+        })?;
     stream
         .finish()
         .map_err(|_| "archive_bars_strategy_exit_failed")?;
@@ -638,33 +841,39 @@ fn run_with_trace(
             ],
         ));
     }
-    if training.summary.batches == 0 || test.summary.batches == 0 {
+    if training.summary.batches == 0 {
         return Err("archive_bars_split_empty".into());
     }
     if started.elapsed() >= budget {
         return Err("archive_bars_wall_budget".into());
     }
     let (training, training_trace) = training.finish()?;
-    let (test, test_trace) = test.finish()?;
-    let mut folds = Vec::new();
-    if boundaries.is_some() {
-        for fold in extra_folds {
-            if fold.summary.batches == 0 {
-                return Err("archive_bars_split_empty".into());
-            }
-            folds.push(fold.finish()?.0);
+    let (last_test, last_trace) = test.finish()?;
+    test_trace.daily_equity.extend(last_trace.daily_equity);
+    test_trace.traded_notional = test_trace
+        .traded_notional
+        .checked_add(last_trace.traded_notional)?;
+    let (test, test_trace) = if boundaries.is_some() {
+        let first = test_first.ok_or("archive_bars_split_empty")?;
+        if first.batches == 0 {
+            return Err("archive_bars_split_empty".into());
         }
-    }
-    let mut adverse_slippage_folds = Vec::new();
-    if let Some(stress) = stress {
-        for book in stress {
-            let (fold, _) = book.finish()?;
-            adverse_slippage_folds.push(StressFold {
-                net_pnl: fold.qualification_net_pnl,
-                max_drawdown_bps: fold.max_drawdown_bps,
-                open_positions: fold.open_positions,
-            });
+        folds.push(last_test);
+        if folds.len() != 2 || folds.iter().any(|fold| fold.batches == 0) {
+            return Err("archive_bars_split_empty".into());
         }
+        (first, test_trace)
+    } else {
+        (last_test, test_trace)
+    };
+    let mut adverse_slippage_folds = stress_folds;
+    if let Some(book) = stress {
+        let (fold, _) = book.finish()?;
+        adverse_slippage_folds.push(StressFold {
+            net_pnl: fold.qualification_net_pnl,
+            max_drawdown_bps: fold.max_drawdown_bps,
+            open_positions: fold.open_positions,
+        });
     }
     let report = serde_json::to_vec(&Report {
         abi: ABI,
@@ -681,7 +890,10 @@ fn run_with_trace(
         params_sha256: sha256(&serde_json::to_vec(&request.params)?),
         input_bars_sha256: snapshot.ordered_sha256.clone(),
         bar_snapshot: snapshot,
-        terminal_policy: "mark_open_positions_at_final_close_discard_cross_boundary_orders",
+        coverage,
+        book_policy: "fresh_book_per_split; folds_share_one_test_book; strategy_book_replaced_by_trusted_fills_each_batch",
+        book_resets,
+        terminal_policy: "mark_open_positions_at_final_close_discard_terminal_orders",
         folds,
         adverse_slippage_folds,
         adverse_slippage_bps: boundaries.map(|_| stress_costs.slippage_bps.amount()),
@@ -765,16 +977,50 @@ mod tests {
             volume: 100,
         };
         book.on_open(1, &keys, &[bar])?;
+        assert_eq!(book.execution(true, &keys)?["held"], json!({}));
         book.orders(1, &[bar], vec![(0, 1)])?;
         book.on_open(2, &keys, &[bar])?;
+        let execution = book.execution(false, &keys)?;
+        assert_eq!(execution["held"], json!({"NSE_EQ|fixture": 1}));
+        assert_eq!(execution["entry_paise"], json!({"NSE_EQ|fixture": 10_001}));
+        assert_eq!(execution["cash_paise"], json!(489_799));
         let (summary, _) = book.finish()?;
         assert!(summary.mark_to_market_pnl > Amount::ZERO);
         assert!(summary.realized_net_pnl < Amount::ZERO || summary.open_positions > 0);
         assert_eq!(summary.open_positions, 1);
+        assert_eq!(summary.holdings_total, 1);
+        assert_eq!(summary.holdings[0].fill_bar_ms, 2);
+        assert_eq!(summary.holdings[0].mark_paise, 29_000);
+        assert_eq!(summary.reconciliation.unmatched_fills, 0);
         assert_eq!(
             summary.qualification_net_pnl,
             Some(summary.mark_to_market_pnl)
         );
+
+        // A fold boundary continues the same book: the prior interval reports
+        // its ending holding, and the carried book starts with it instead of
+        // a fresh portfolio.
+        let mut continued = Book::new(Amount::from_integer(5000), &costs);
+        continued.on_open(1, &keys, &[bar])?;
+        continued.orders(1, &[bar], vec![(0, 1)])?;
+        continued.on_open(2, &keys, &[bar])?;
+        let mut carried = continued.carry()?;
+        let (first, _) = continued.finish()?;
+        assert_eq!(first.open_positions, 1);
+        assert_eq!(first.holdings_total, 1);
+        assert_eq!(
+            carried.execution(false, &keys)?["held"],
+            json!({"NSE_EQ|fixture": 1})
+        );
+        let mut next_bar = bar;
+        next_bar.close = 30_000;
+        carried.on_open(3, &keys, &[next_bar])?;
+        let (second, _) = carried.finish()?;
+        assert_eq!(second.fills, 0);
+        assert_eq!(second.open_positions, 1);
+        assert!(second.mark_to_market_pnl > Amount::ZERO);
+        assert_eq!(second.reconciliation.book_fills, 1);
+        assert_eq!(second.reconciliation.unmatched_fills, 0);
         Ok(())
     }
 
@@ -823,6 +1069,48 @@ mod tests {
             summary.fill_sample[1].price.amount(),
             Amount::parse("118.8")?
         );
+
+        // A buy the book cannot afford never becomes a holding or a mark.
+        let mut refused = Book::new(Amount::from_paise(5_000), &costs);
+        refused.on_open(1, &keys, &[bar])?;
+        refused.orders(1, &[bar], vec![(0, 1)])?;
+        refused.on_open(2, &keys, &[bar])?;
+        let (refused, _) = refused.finish()?;
+        assert_eq!(refused.rejected_signals, 1);
+        assert_eq!(refused.fills, 0);
+        assert_eq!(refused.holdings_total, 0);
+        assert_eq!(refused.mark_to_market_pnl, Amount::ZERO);
+
+        // A sell of a position that never filled is refused, not invented.
+        let mut phantom = Book::new(Amount::from_paise(50_000), &costs);
+        phantom.on_open(1, &keys, &[bar])?;
+        phantom.orders(1, &[bar], vec![(0, 0)])?;
+        phantom.on_open(2, &keys, &[bar])?;
+        let (phantom, _) = phantom.finish()?;
+        assert_eq!(phantom.rejected_signals, 1);
+        assert_eq!(phantom.fills, 0);
+        assert_eq!(phantom.holdings_total, 0);
+
+        // A zero-price row cannot fill or mark even if it reaches the book.
+        let zero = Bar {
+            instrument: 0,
+            open: 0,
+            high: 0,
+            low: 0,
+            close: 0,
+            volume: 1,
+        };
+        let mut guarded = Book::new(Amount::from_paise(50_000), &costs);
+        let error = guarded
+            .fill("NSE_EQ|fixture", &zero, 2, Pending { at: 1, units: 1 })
+            .unwrap_err();
+        assert_eq!(error.to_string(), market_archive::ZERO_PRICE_BAR);
+        assert!(guarded.held.is_empty());
+        let error = guarded
+            .on_open(2, &keys, &[zero])
+            .expect_err("a zero bar cannot be a mark");
+        assert_eq!(error.to_string(), market_archive::ZERO_PRICE_BAR);
+        assert!(guarded.held.is_empty());
         Ok(())
     }
 }

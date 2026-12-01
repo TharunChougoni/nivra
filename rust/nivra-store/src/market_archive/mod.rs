@@ -3,8 +3,8 @@
 mod backtest;
 mod history;
 pub use backtest::{
-    Bar, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, bar_snapshot,
-    bar_snapshot_with_prefix, ist_midnight, read_bar_batches,
+    Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ZERO_PRICE_BAR,
+    bar_snapshot, bar_snapshot_with_prefix, ist_midnight, read_bar_batches,
 };
 pub mod options;
 mod quote_replay;
