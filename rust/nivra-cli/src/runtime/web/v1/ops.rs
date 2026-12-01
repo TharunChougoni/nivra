@@ -160,6 +160,9 @@ pub(super) fn health_body(view: &serde_json::Value, now_ms: i64) -> serde_json::
         body["research_tasks"] = value.clone();
     }
     body["retention"] = view["retention"].clone();
+    if let Some(risk) = view.get("risk").filter(|value| !value.is_null()) {
+        body["risk"] = risk.clone();
+    }
     body["planner"] = serde_json::json!({
         "status":view["planner"]["status"],"budget_used":view["planner"]["budget_used"],
         "budgets":view["planner"]["budgets"],"pending_attempt":view["planner"]["pending_attempt"]

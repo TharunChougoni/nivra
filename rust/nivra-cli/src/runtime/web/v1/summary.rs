@@ -61,6 +61,17 @@ pub(crate) fn stop_classification(portfolio: &serde_json::Value) -> Option<&'sta
         }
     })
 }
+fn risk_reason_code(value: &serde_json::Value) -> Option<String> {
+    if let Some(code) = value.as_str() {
+        return Some(code.to_string());
+    }
+    value
+        .as_object()
+        .and_then(|map| map.get("sleeve_loss"))
+        .and_then(|sleeve| sleeve.as_str())
+        .map(|sleeve| format!("sleeve_loss:{sleeve}"))
+}
+
 pub(crate) fn derived_alerts(view: &serde_json::Value) -> Vec<serde_json::Value> {
     use serde_json::json;
     let at = view["as_of_ms"].as_i64().unwrap_or(0);
@@ -77,6 +88,17 @@ pub(crate) fn derived_alerts(view: &serde_json::Value) -> Vec<serde_json::Value>
             "critical",
             "The paper book is halted; protective exits only.",
             "portfolio",
+        );
+    }
+    if view["risk"]["mode"] == "reducing" {
+        let detail = risk_reason_code(&view["risk"]["latch"]["reason"])
+            .map(|code| format!(" ({code})"))
+            .unwrap_or_default();
+        push(
+            "risk_reducing",
+            "warning",
+            &format!("Risk latch active{detail}; new entries blocked while exits continue."),
+            "risk",
         );
     }
     if view["portfolio"]["stopped"] == true {
@@ -354,6 +376,9 @@ pub(crate) fn build_summary_envelope(view: &serde_json::Value) -> serde_json::Va
     }
     if let Some(strategy) = view.get("strategy_execution") {
         body["strategy_execution"] = strategy.clone();
+    }
+    if let Some(risk) = view.get("risk").filter(|value| !value.is_null()) {
+        body["risk"] = risk.clone();
     }
     body["oldest_scan_age_ms"] = view["oldest_scan_age_ms"].clone();
     let alerts = derived_alerts(view);

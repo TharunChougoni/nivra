@@ -31,6 +31,9 @@ pub(crate) fn portfolio(head: &str, view: &Arc<Mutex<serde_json::Value>>) -> Res
         .unwrap_or(serde_json::Value::Null);
     body["realised_net_pnl_by_fill"] = view["realised_net_pnl_by_fill"].clone();
     body["fee_policy"] = view["fee_policy"].clone();
+    if let Some(risk) = view.get("risk").filter(|value| !value.is_null()) {
+        body["risk"] = risk.clone();
+    }
     drop(view);
     json_reply(head, body)
 }

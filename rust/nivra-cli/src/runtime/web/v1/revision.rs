@@ -140,6 +140,7 @@ pub(crate) fn revisions(view: &Value, root: Option<&Path>) -> Value {
             p,
             &view["realised_net_pnl_by_fill"],
             &view["fee_policy"],
+            &view["risk"],
         ]),
         "fills": with_identity(&[&p["fills"]]),
         "plans": with_identity(&[&view["planner"]]),

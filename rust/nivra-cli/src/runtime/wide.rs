@@ -6,7 +6,7 @@ use nivra_cli::lock::AdvisoryLock;
 use nivra_core::finance::{Amount, Price};
 use std::collections::{BTreeMap, BTreeSet};
 mod alerts;
-mod controller;
+pub(in crate::runtime) mod controller;
 mod equity;
 pub(super) use controller::run;
 mod operator;

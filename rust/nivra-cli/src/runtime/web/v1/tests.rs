@@ -1674,3 +1674,172 @@ fn a_stale_held_mark_is_flagged_in_the_summary_and_alerted_by_instrument() {
             .starts_with("held_quote_stale")
     }));
 }
+
+#[test]
+fn risk_projection_feeds_summary_book_ops_revisions_and_alerts() {
+    use nivra_core::{
+        execution::{ExitIntent, Instrument, Portfolio, Quote},
+        finance::Price,
+        risk::RiskPolicy,
+        time::ExchangeDate,
+    };
+
+    let fragment: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../packaging/rust/risk.fragment.json"
+    ))
+    .unwrap();
+    let mut policy: RiskPolicy = serde_json::from_value(fragment["risk"].clone()).unwrap();
+    policy.daily_loss_bps = 200;
+    policy.sleeve_loss_bps = 1000;
+    policy.drawdown_bps = 1000;
+
+    let session = ExchangeDate::parse("2026-10-29").unwrap();
+    let at = chrono::DateTime::parse_from_rfc3339("2026-10-29T09:15:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let mut p = crate::runtime::tests::test_portfolio();
+    let eq_key = "NSE_EQ|INE000000001";
+    let inst = Instrument {
+        key: eq_key.into(),
+        symbol: "SYN".into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    p.attach_risk(policy, session).unwrap();
+    assert!(
+        p.execute_plan(
+            at,
+            &inst,
+            &Quote {
+                bid: Price::parse("100").unwrap(),
+                ask: Price::parse("100").unwrap(),
+                bid_units: 100,
+                deeper_bids: Vec::new(),
+                ask_units: 100,
+                source: at,
+                receipt: at,
+            },
+            true,
+            10,
+            Price::parse("101").unwrap(),
+            ExitIntent {
+                stop: Some(Price::parse("70").unwrap()),
+                target: None,
+                time: None,
+            },
+            "risk-v1",
+        )
+        .unwrap()
+        .is_ok()
+    );
+    let active_risk = crate::runtime::wide::controller::view::risk_status(&p, at + 500).unwrap();
+    assert_eq!(active_risk["enabled"], true);
+    assert_eq!(active_risk["mode"], "active");
+    assert_eq!(active_risk["coverage"], "complete");
+    assert_eq!(active_risk["daily_loss"], "26.51");
+    assert_eq!(active_risk["drawdown"], "26.51");
+    assert!(active_risk["latch"].is_null());
+
+    // Advancing past the 2 s quote bound degrades coverage without altering mode or fabricating a latch.
+    let degraded_risk =
+        crate::runtime::wide::controller::view::risk_status(&p, at + 2_500).unwrap();
+    assert_eq!(degraded_risk["mode"], "active");
+    assert_eq!(degraded_risk["coverage"], "degraded");
+    assert_eq!(degraded_risk["daily_loss"], "26.01");
+    assert_eq!(degraded_risk["drawdown"], "0");
+    assert!(degraded_risk["latch"].is_null());
+
+    // Closing below the daily cap (₹200 on ₹10,000) latches Reducing.
+    p.protect(
+        at + 600,
+        &std::collections::BTreeMap::from([(
+            eq_key.into(),
+            Quote {
+                bid: Price::parse("70").unwrap(),
+                ask: Price::parse("70").unwrap(),
+                bid_units: 100,
+                deeper_bids: Vec::new(),
+                ask_units: 100,
+                source: at + 600,
+                receipt: at + 600,
+            },
+        )]),
+    )
+    .unwrap();
+    let reducing_risk = crate::runtime::wide::controller::view::risk_status(&p, at + 700).unwrap();
+    assert_eq!(reducing_risk["enabled"], true);
+    assert_eq!(reducing_risk["mode"], "reducing");
+    assert_eq!(reducing_risk["coverage"], "complete");
+    assert_eq!(reducing_risk["latch"]["reason"], "daily_loss");
+
+    let build_view = |portfolio: &Portfolio, risk: &serde_json::Value, ts: i64| {
+        serde_json::json!({
+            "paper_only": true,
+            "live_enabled": false,
+            "account": "fixture-alias",
+            "authorized_session": "2026-10-29",
+            "status": "scanning",
+            "as_of_ms": ts,
+            "capital": portfolio.allocation().unwrap(),
+            "sleeves": portfolio.sleeve_views().unwrap(),
+            "portfolio": portfolio,
+            "risk": risk,
+            "realised_net_pnl_by_fill": portfolio.realised_net_pnl(),
+            "fee_policy": "SIMULATION_ONLY: {}",
+            "market_feed": {"state": "fresh"},
+            "instrument_display": {},
+            "readiness": {"status": "ready", "lifecycle": {"reason": "ok"}, "history": {}},
+            "planner": {"status": "ready"},
+            "research_library": null,
+            "retention": {},
+            "updater": {},
+            "history_preparation": {"status": "READY"},
+            "model_status": "model-led",
+            "entry_status": "waiting_for_model_plan",
+            "model_initialization": {"stage": "waiting"},
+            "universe_size": 1,
+            "scanned_count": 1,
+            "pending_count": 0,
+            "oldest_scan_age_ms": 0,
+        })
+    };
+
+    let active_view = build_view(&p, &active_risk, at + 500);
+    let reducing_view = build_view(&p, &reducing_risk, at + 700);
+    let rev_active = super::revision::revisions(&active_view, None);
+    let rev_reducing = super::revision::revisions(&reducing_view, None);
+    assert_ne!(rev_active["portfolio"], rev_reducing["portfolio"]);
+    assert_ne!(rev_active["alerts"], rev_reducing["alerts"]);
+
+    let summary_active = super::build_summary_envelope(&active_view);
+    assert_eq!(summary_active["risk"], active_risk);
+    assert!(
+        super::derived_alerts(&active_view)
+            .iter()
+            .all(|row| row["id"] != "risk_reducing")
+    );
+
+    let summary = super::build_summary_envelope(&reducing_view);
+    assert_eq!(summary["risk"], reducing_risk);
+    let alert = summary["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "risk_reducing")
+        .unwrap();
+    assert_eq!(alert["severity"], "warning");
+    assert_eq!(alert["source"], "risk");
+
+    let view = Arc::new(Mutex::new(reducing_view));
+    let ctx = Ctx::new("fixture".into(), None, view, DashboardSettings::default());
+    let get = |path: &str| -> serde_json::Value {
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:8771\r\nAuthorization: Bearer fixture\r\n\r\n"
+        );
+        let reply = ctx.respond(&req, b"");
+        assert_eq!(reply.code, "200 OK", "{path}");
+        serde_json::from_slice(&reply.body).unwrap()
+    };
+    assert_eq!(get("/api/v1/portfolio")["risk"], reducing_risk);
+    assert_eq!(get("/api/v1/health")["risk"], reducing_risk);
+}

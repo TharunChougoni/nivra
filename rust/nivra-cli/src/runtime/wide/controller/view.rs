@@ -281,6 +281,7 @@ impl Controller {
             }
             None => serde_json::json!({"enabled":false}),
         };
+        v_json["risk"] = risk_status(&self.p, completed_at_ms)?;
         v_json["research_context"] = research_context_status;
         v_json["controller_heartbeat"] = super::super::super::operational_health::heartbeat(
             completed_at_ms,
@@ -318,4 +319,24 @@ impl Controller {
         );
         Ok(serde_json::to_value(operational_health)?)
     }
+}
+
+pub(in crate::runtime) fn risk_status(p: &Portfolio, now: i64) -> Result<serde_json::Value> {
+    let mode = p.risk_mode().as_str();
+    let Some(report) = p.risk_snapshot(now)?.or(p.risk_report) else {
+        return Ok(serde_json::json!({
+            "enabled": false,
+            "mode": mode,
+        }));
+    };
+    Ok(serde_json::json!({
+        "enabled": true,
+        "mode": report.mode.as_str(),
+        "coverage": report.coverage.as_str(),
+        "baseline": report.baseline,
+        "high_water": report.high_water,
+        "daily_loss": report.daily_loss,
+        "drawdown": report.drawdown,
+        "latch": report.latch,
+    }))
 }

@@ -14,7 +14,7 @@ mod prepare;
 mod quotes;
 mod strategy_inputs;
 mod trading;
-mod view;
+pub(in crate::runtime) mod view;
 
 /// Explicit research-context availability, independent of the research worker
 /// status. A missing session end is reported as unavailable, never replaced by
