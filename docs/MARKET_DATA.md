@@ -503,7 +503,15 @@ Each gate turn records the exact option chain and triggers, the screen
 thresholds, the original quotes for the displayed candidates, the ranked
 verdict, and the keys and reason codes for dropped prospects. A failed gate
 turn has no verdict. A completed gate turn's time identifies its input here.
-The fno lane's choices continue to appear in the paper decision journal.
+A turn with no option chain or no fresh spot records an
+`option_gate_input_missing` gap instead of an empty gate observation. The fno
+lane's choices continue to appear in the paper decision journal.
+
+The research replay reads a bounded gate cohort, not every gate row. It keeps
+one observation per holding window, samples at most 128 evenly from the first
+signal to the last, and reports the dropped count with the cohort. Only the
+chosen bodies are read, so the read follows the cap and not the session's
+signal count.
 
 The controller puts structured evidence on a bounded queue. The existing
 archive worker encodes it and writes one row per poll, with one observation

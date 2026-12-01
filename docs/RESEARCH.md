@@ -284,6 +284,18 @@ touches needed for replay. Once ready, the loop freezes the archive watermark,
 the cohort digest, and the fee and sizing policies. It schedules one ranking
 proposal turn per sealed session within the existing research turn budget.
 
+The cohort is bounded instead of refused. A session can record one gate
+observation per F&O signal, far more than a replay should read, so the reader
+keeps one observation per holding window and then an evenly spaced sample of
+at most 128 from the first signal to the last. Every observation already holds
+only the near-money call and put strikes for the session's one expiry, so the
+cap never drops a far strike or another expiry. The seal records the kept and
+dropped counts, `cohort_observations` and `cohort_dropped`, and both arms of
+the comparison replay the same cohort. A gate turn with no chain or fresh spot
+records an `option_gate_input_missing` gap instead of an unusable observation,
+and a cohort where no observation carries a spot and a candidate refuses with
+`option_cohort_input_missing`. A merely large session never refuses.
+
 The research-only `option_compare` tool takes a hypothesis and a ranking.
 Choose `tightest_spread`, `lowest_cost`, or `deepest_touch` to rank candidates
 that passed the frozen screen, or `gate` to repeat the control. The host stores
