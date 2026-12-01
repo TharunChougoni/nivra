@@ -17,7 +17,7 @@ pub(crate) use archive_bars::{
     ARCHIVE_BARS_DATASET_ID, Admit, Admitted, admit, bar_request, bar_worker_run, runtime_sha256,
 };
 pub(crate) use recent_archive::{RECENT_ARCHIVE_DATASET_ID, RecentArchiveWindow};
-pub(crate) use replay_jobs::is_replay_job;
+pub(crate) use replay_jobs::{is_replay_job, pending};
 pub(crate) use strategy_replay::{ReplayGate, strategy_backtest};
 
 fn deserialize_params<'de, D>(deserializer: D) -> std::result::Result<Value, D::Error>
@@ -89,6 +89,7 @@ fn text_ok(text: &str, max: usize) -> bool {
 pub(crate) fn backtest_submit(
     c: &Config,
     cfg: &PlannerConfig,
+    lane: crate::runtime::agent::Lane,
     model_id: &str,
     parent_turn_id: &str,
     args: BacktestArgs,
@@ -189,7 +190,7 @@ pub(crate) fn backtest_submit(
             cfg,
             backtest,
             crate::runtime::strategy_library::Author {
-                lane: "research".into(),
+                lane: lane.as_str().to_owned(),
                 model: Some(model_id.to_owned()),
                 model_revision: Some(0),
                 turn_id: Some(parent_turn_id.to_owned()),

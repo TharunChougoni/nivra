@@ -139,6 +139,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
             slot: &slot,
             parity,
         }),
+        None,
     )?;
     let reason = || {
         value["reason"]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::agent::Lane;
 
 fn registration(root: &Path, runtime: &Path) -> Registration {
     let code = root.join("analysis.py");
@@ -60,10 +61,14 @@ fn finished(c: &Config, cfg: &PlannerConfig, submitted: Value) -> Value {
     };
     assert_eq!(submitted["status"], "pending", "{submitted}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while backtest_status(c, cfg, task, 1).unwrap()["status"] == "running" {
+    loop {
+        let status = backtest_status(c, cfg, task, 1).unwrap();
+        if !matches!(status["status"].as_str(), Some("queued" | "running")) {
+            break;
+        }
         assert!(
             std::time::Instant::now() < deadline,
-            "replay did not finish"
+            "replay did not finish: {status}"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -282,6 +287,7 @@ fn candidate_strategy_contract(
         let submitted = backtest_submit(
             &c,
             cfg,
+            Lane::Research,
             "grok-4.7",
             "turn-candidate",
             args,
@@ -307,6 +313,7 @@ fn candidate_strategy_contract(
     let pending = backtest_submit(
         &c,
         &cfg,
+        Lane::Research,
         "grok-4.7",
         "turn-candidate",
         args,
@@ -383,6 +390,117 @@ fn run_contracts(cases: &[(&str, Contract)], sandboxed: bool) {
 #[test]
 fn strategy_replay_contracts() {
     run_contracts(&[("strategy", candidate_strategy_contract)], true);
+}
+
+/// Session fixtures for the replay queue: the strategy settings on, nothing
+/// else. A replay over an empty book never reaches the worker, so these tests
+/// only need a book and a compute slot.
+fn queue_fixture(root: &Path, source: &ResearchSettings) -> (Config, PlannerConfig) {
+    let mut settings = candidate_settings(root, source);
+    settings.candidate_compute.as_mut().unwrap().strategy = Some(CandidateStrategySettings {
+        max_archive_window_days: default_archive_window_days(),
+        recent_archive_sessions: 3,
+        enabled: true,
+        abi: "strategy_actions_v1".into(),
+        max_quote_events: 100,
+        max_observations: 1_000,
+        max_tape_bytes: 1_048_576,
+        max_wall_ms: 20_000,
+    });
+    let owner_dir = root.join("owner");
+    fs::create_dir_all(&owner_dir).unwrap();
+    let (_owner, policy) = owner_fixture(&owner_dir, source);
+    candidate_config(root, &policy, settings)
+}
+
+const EMPTY_SOURCE: &str = r#"def on_observation(o):
+    return {"actions": []}
+"#;
+
+#[test]
+fn a_replay_queues_behind_the_compute_slot_and_starts_when_it_frees() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("nivra-analysis");
+    fs::write(&runtime, b"nivra-analysis-fixture").unwrap();
+    let (c, cfg) = queue_fixture(root.path(), &settings(root.path(), &runtime));
+
+    // The research loop holds the only compute slot.
+    let held = crate::runtime::harness::research::compute_slot(&c)
+        .unwrap()
+        .expect("the slot is free");
+    let submitted = backtest_submit(
+        &c,
+        &cfg,
+        Lane::Equity,
+        "fixture-model",
+        "equity-health",
+        candidate_submit_args("queued-strategy", EMPTY_SOURCE),
+        candidate_at(9, 23),
+    )
+    .unwrap();
+    assert_eq!(submitted["status"], "pending", "{submitted}");
+    let task = submitted["task_id"].as_str().unwrap().to_owned();
+    // The request waits for the slot instead of ending `research_compute_busy`.
+    assert_eq!(
+        backtest_status(&c, &cfg, &task, 1).unwrap()["status"],
+        "queued"
+    );
+    // Its lane owns it as an unfinished comparison; another lane's jobs are
+    // not that lane's work.
+    assert_eq!(pending(&c, c.session, "equity").unwrap(), [task.clone()]);
+    assert!(pending(&c, c.session, "research").unwrap().is_empty());
+
+    drop(held);
+    let result = finished(&c, &cfg, submitted);
+    assert_ne!(result["status"], "queued", "{result}");
+    assert_eq!(
+        backtest_status(&c, &cfg, &task, 1).unwrap()["status"],
+        "finished"
+    );
+    assert!(pending(&c, c.session, "equity").unwrap().is_empty());
+}
+
+#[test]
+fn the_replay_queue_is_bounded_and_refuses_past_it() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("nivra-analysis");
+    fs::write(&runtime, b"nivra-analysis-fixture").unwrap();
+    let (c, cfg) = queue_fixture(root.path(), &settings(root.path(), &runtime));
+    let held = crate::runtime::harness::research::compute_slot(&c)
+        .unwrap()
+        .expect("the slot is free");
+    let submit = |key: &str| {
+        backtest_submit(
+            &c,
+            &cfg,
+            Lane::Research,
+            "fixture-model",
+            "turn-queue",
+            candidate_submit_args(key, EMPTY_SOURCE),
+            candidate_at(9, 23),
+        )
+        .unwrap()
+    };
+    for index in 0..8 {
+        let submitted = submit(&format!("queued-{index}"));
+        assert_eq!(submitted["status"], "pending", "{submitted}");
+    }
+    // The queue holds the running replay and its waiting depth, no more.
+    let refused = submit("queued-overflow");
+    assert_eq!(refused["status"], "not_dispatched", "{refused}");
+    assert_eq!(refused["reason"], "strategy_replay_queue_full");
+
+    // Once the slot frees the queue drains and accepts new work again.
+    drop(held);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !pending(&c, c.session, "research").unwrap().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the queue did not drain"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(submit("queued-again")["status"], "pending");
 }
 
 #[test]
@@ -599,8 +717,16 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         args.selection_from_ms = start;
         args.selection_to_ms = end;
         args.as_of_receipt_id = receipt_id;
-        backtest_submit(&c, &cfg, "fixture-model", "turn-archive", args, end)
-            .map(|submitted| finished(&c, &cfg, submitted))
+        backtest_submit(
+            &c,
+            &cfg,
+            Lane::Research,
+            "fixture-model",
+            "turn-archive",
+            args,
+            end,
+        )
+        .map(|submitted| finished(&c, &cfg, submitted))
     };
     let mut rolling = candidate_submit_args("rolling-strategy", SOURCE);
     rolling.params = serde_json::from_str::<Value>(PARAMETERS)?["params"].clone();
@@ -614,6 +740,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         backtest_submit(
             &c,
             &cfg,
+            Lane::Research,
             "fixture-model",
             "turn-archive",
             rolling.clone(),
@@ -856,7 +983,15 @@ def on_bars(at, split, bars, params, state):
     args.selection_to_ms = ist_midnight(window.to.succ_opt().unwrap()) - 1;
     let run = |args: BacktestArgs| -> Result<Value> {
         let start = Instant::now();
-        let queued = backtest_submit(&c, &cfg, "fixture-model", "bar-test-turn", args, millis())?;
+        let queued = backtest_submit(
+            &c,
+            &cfg,
+            Lane::Research,
+            "fixture-model",
+            "bar-test-turn",
+            args,
+            millis(),
+        )?;
         assert_eq!(queued["status"], "pending", "{queued}");
         let task = queued["task_id"].as_str().unwrap();
         let revision = queued["revision"].as_u64().unwrap() as u32;

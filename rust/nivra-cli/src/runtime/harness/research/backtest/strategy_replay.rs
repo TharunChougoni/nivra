@@ -35,6 +35,7 @@ pub(crate) fn strategy_backtest(
     now: i64,
     preempted: &dyn Fn() -> bool,
     mut gate: Option<ReplayGate<'_>>,
+    held: Option<&AdvisoryLock>,
 ) -> Result<Value> {
     let started = Instant::now();
     let Some(settings) = candidate.strategy.as_ref().filter(|s| s.enabled) else {
@@ -88,12 +89,18 @@ pub(crate) fn strategy_backtest(
     if bounds.is_some() && args.selection_to_ms > now {
         return Ok(not_dispatched("candidate_archive_window_in_future"));
     }
-    let owned_slot = if gate.is_none() {
-        super::super::compute_slot(c)?
-    } else {
-        None
+    // A gate holds the slot itself; a queued replay arrives with it held; a
+    // direct call takes the slot for its own run.
+    let owned_slot = match (gate.is_none(), held) {
+        (true, None) => super::super::compute_slot(c)?,
+        _ => None,
     };
-    let Some(_slot) = gate.as_ref().map(|g| g.slot).or(owned_slot.as_ref()) else {
+    let Some(_slot) = gate
+        .as_ref()
+        .map(|g| g.slot)
+        .or(held)
+        .or(owned_slot.as_ref())
+    else {
         return Ok(not_dispatched("research_compute_busy"));
     };
     if gate.is_none()

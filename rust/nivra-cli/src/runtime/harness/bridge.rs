@@ -22,6 +22,8 @@ pub(crate) trait LaneRequests: Send + Sync {
 /// harness's role-and-bundle bindings for every tool whose authority they gate.
 pub(crate) struct LaneGrant<'a> {
     pub workspace: super::workspace::WorkspaceScope,
+    /// The lane that owns the turn, recorded on the research tasks it starts.
+    pub lane: crate::runtime::agent::Lane,
     /// Model identity recorded on the research tasks this turn starts.
     pub model_id: &'a str,
     pub requests: &'a dyn LaneRequests,
@@ -181,8 +183,15 @@ impl<'a> Bridge<'a> {
                     .clone()
                     .unwrap_or_else(|| args.task_key.clone());
                 let (source, params) = (args.source.clone(), args.params.clone());
-                let mut result =
-                    candidate(research::backtest_submit(c, cfg, model, turn, args, now))?;
+                let mut result = candidate(research::backtest_submit(
+                    c,
+                    cfg,
+                    self.grant.lane,
+                    model,
+                    turn,
+                    args,
+                    now,
+                ))?;
                 let replay = super::workspace::research::Replay {
                     strategy: &strategy,
                     source: source.as_bytes(),

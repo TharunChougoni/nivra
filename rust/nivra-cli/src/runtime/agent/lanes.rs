@@ -507,6 +507,7 @@ impl<'a> LaneRunner<'a> {
                         Lane::Fno | Lane::Review | Lane::Gate => WorkspaceScope::Decision,
                     },
                     model_id: &model_id,
+                    lane,
                     requests: &self.requests,
                     preempt: &self.preempt,
                     autoresearch: auto.map(|plan| plan.grant),
