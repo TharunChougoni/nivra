@@ -77,12 +77,18 @@ cargo fmt --all
 cargo build --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+target/debug/nivra-tools test-budget
+target/debug/nivra-tools check-release
 ```
 
-Run `target/debug/nivra-tools test-budget` when you add tests. Raise the
-limit if a change needs more tests. Integration tests may use local services
-such as a Postgres container. Mark them `#[ignore]` so `cargo test` stays fast
-and self-contained, and document how to run them.
+`test-budget` and `check-release` cover what the four cargo commands cannot:
+the test-count ceiling, retired-name allowances and documentation links. CI
+runs both, so a green cargo gate with a stale allowance is still a red build.
+Raise the test limit only when a change needs the tests.
+
+Integration tests may use local services such as a Postgres container. Mark
+them `#[ignore]` so `cargo test` stays fast and self-contained, and document
+how to run them.
 
 Build speed:
 
