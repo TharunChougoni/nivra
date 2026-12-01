@@ -31,6 +31,15 @@
 - The summary flags stale held marks by instrument, and the equity chart
   labels checkpoints based on older marks. The controller sends a
   `held_quote_stale` warning when a held mark stays stale (#66).
+- Pushed held quotes keep their arrival order inside one receipt millisecond,
+  so a stop-crossing frame that shares a millisecond with an earlier frame is
+  no longer dropped. A held-depth queue burst keeps the newest frames, counts
+  what it dropped in `quote_tape_gap`, and requests a full held read. A quote
+  older than the held mark can no longer move the mark or execute protection,
+  so a delayed REST read cannot act after a newer pushed price (#65).
+- A REST quote whose provider source time is later than its receipt is dropped
+  at parse, matching the typed archive, so a live decision cannot depend on a
+  row that replay refuses (#65).
 
 ### Added
 

@@ -87,6 +87,26 @@ replaces it with a later clock reading. LTPC prices, index levels, and candles
 provide screening context. A full-feed touch can pass the gate with valid
 prices and sizes on both sides.
 
+A REST row whose provider source time is later than the receipt sampled after
+the complete response is clock skew, and Nivra drops it at parse. The typed
+archive keeps quote rows only when the source time is not after the receipt, so
+live decisions and replay see the same rows.
+
+## Quote order
+
+One rule orders every observation of an instrument, live or replayed:
+`Clock::replaces` in `rust/nivra-core/src/intraday.rs`. The receipt is when this
+process read the data, the source time is the provider's, and the transport's
+sequence separates two frames that arrive inside one millisecond. A later
+receipt with a source time at or after the one already held replaces it. A
+frame that is older in either clock never does, and a repeat of the same frame
+changes nothing, so depth a fill consumed never comes back.
+
+Protection reads the same rule. A held mark records the older of its quote's two
+clocks, and only a quote at or after that mark may move it or trigger a stop or
+target. A delayed REST read that is still inside the two-second window therefore
+cannot act on a price a newer pushed quote already superseded.
+
 ## The v3 feed
 
 To turn on the feed, merge
@@ -130,10 +150,14 @@ the local receipt time separately. `ltt` describes the last trade.
 
 A pushed Full touch is an executable quote. It feeds:
 
-- **Held protection.** Each held receipt is applied to the book in order.
-  The 2 s REST protection read skips a holding with a fresh pushed quote. An
-  option that expires today keeps the REST read, because only that read may
-  flatten it.
+- **Held protection.** Each held receipt is applied to the book in order, so
+  two frames that share a receipt millisecond keep their arrival order. An
+  older update never replaces a newer touch. The pushed held-depth queue holds
+  256 frames; a burst drops the oldest frames, keeps the newest, records
+  `held_depth_queue_full` with the dropped count, and requests a full held REST
+  read so protection still sees every holding. The 2 s REST protection read
+  skips a holding with a fresh pushed quote. An option that expires today keeps
+  the REST read, because only that read may flatten it.
 - **Strategy observations.** Shortlist receipts reach the strategy inputs as
   they arrive. The shortlist depth read skips names with a fresh pushed quote.
 - **The Nifty chain.** While socket B streams, the pushed chain replaces the
@@ -314,7 +338,7 @@ records one `quote_tape_gap` tick instead, with `reason`, `watched` and
 |---|---|
 | `depth_batch_full` | More watched names than the batch has room for. The most recently ranked names are kept. |
 | `feed_fallback` | The depth read pauses while socket A is in fallback and depth streaming is off. With `depth_mode: "full"` it continues. |
-| `held_depth_queue_full` | A burst filled the pushed held-depth queue. The controller requests another held REST read. |
+| `held_depth_queue_full` | A burst filled the pushed held-depth queue. The newest frames are kept, `dropped` counts the frames that gave way, and the controller requests another held REST read. |
 
 A controller restart forgets names that had already left the top K.
 
