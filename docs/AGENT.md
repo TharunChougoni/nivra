@@ -294,6 +294,29 @@ Per-tool row limits live under `planner.tools`. A `plan` action is `buy`,
 `sell` or `revise_exit`. A buy's time exit is a future Unix epoch millisecond.
 Research results are advisory and never place, size or promote a trade.
 
+### Web fetch targets
+
+The web tools read untrusted public pages, so `fetch` admits only an absolute
+public HTTPS URL with no credentials, no fragment and the default port. It
+resolves the host, refuses the target when **any** resolved address is
+loopback, link-local, private, unique-local, carrier-grade NAT, multicast,
+unspecified or an instance-metadata endpoint (`169.254.169.254`,
+`169.254.170.2`, `100.100.100.200`, `192.0.0.192`, `168.63.129.16`,
+`fd00:ec2::254`), and then connects to exactly the addresses it checked, so a
+host name cannot re-resolve to a private address between the check and the
+connect. `search` and `news` use the same checks for their configured
+endpoints.
+
+A redirect is followed one hop at a time, at most four hops, and every hop is
+checked the same way before the next request. The byte and time caps and the
+redaction of fetched text apply after the last hop. A refusal is a snake_case
+code that names the reason and never repeats the URL or its query string:
+`web_fetch_scheme_unsupported`, `web_fetch_credentials_refused`,
+`web_fetch_fragment_refused`, `web_fetch_host_invalid`,
+`web_fetch_port_refused`, `web_fetch_private_address`,
+`web_fetch_metadata_address`, `web_fetch_dns_failed`,
+`web_fetch_redirect_refused` or `web_fetch_redirect_count_exceeded`.
+
 ### Skills
 
 The agent loads pi `SKILL.md` procedures from two locations: committed defaults

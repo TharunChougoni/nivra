@@ -251,6 +251,17 @@
   (`ssh-keygen -Y sign`) so private keys never touch CI or build hosts, and
   publication verifies `release.json.sig` against owner-provisioned
   `RELEASE_ALLOWED_SIGNERS` without executing fetched asset-ref binaries (#85).
+- `web_fetch` now checks the address it fetches, not only the URL shape: it
+  refuses credentials, fragments, non-HTTPS schemes, non-default ports, and a
+  host name when any address it resolves to is loopback, link-local, private,
+  unique-local, carrier-grade NAT, multicast, unspecified or an
+  instance-metadata endpoint. It connects to exactly the addresses it
+  resolved, so a second DNS answer cannot reach the connection, and it follows
+  at most four redirects with the same check on every hop. A refusal names the
+  reason (`web_fetch_private_address`, `web_fetch_metadata_address`,
+  `web_fetch_redirect_refused`, `web_fetch_redirect_count_exceeded`, and the
+  shape codes) and never repeats the query string. No configuration change is
+  needed (#85).
 - Wired `PlannerConfig.risk` into `planner::policy_bytes`, `wide` restore, carry
   rollover and `config-apply` (`RiskState::new` for never-traded books,
   `RiskState::adopted` for running books without counting prior P&L), with
