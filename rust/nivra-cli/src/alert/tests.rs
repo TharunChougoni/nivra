@@ -861,6 +861,101 @@ fn a_held_quote_alert_is_one_per_instrument_and_session() {
     assert!(Event::from_recorded_name("held_quote_stale").is_some());
 }
 
+fn calendar_details(covered_to: &str, days_remaining: i64, today: &str) -> Value {
+    json!({"source":"NSE/CMTR/71775","covered_from":"2026-01-01","covered_to":covered_to,
+        "current_operational_date":today,"days_remaining":days_remaining,
+        "expiry_warning_days":30,
+        "update_prerequisite":"verified_exchange_calendar_update_required"})
+}
+
+#[test]
+fn calendar_coverage_alerts_once_per_coverage_end() {
+    let notice = |event, covered_to: &str, days: i64, session: &str| {
+        Payload::new(
+            event,
+            Some(session.parse().unwrap()),
+            calendar_details(covered_to, days, session),
+        )
+    };
+    let soon = notice(
+        Event::CalendarCoverageExpiring,
+        "2026-12-31",
+        29,
+        "2026-12-02",
+    );
+    assert_eq!(soon.event, "calendar_coverage_expiring");
+    assert_eq!(soon.severity, "warning");
+    assert!(soon.valid());
+    assert_eq!(
+        soon.summary,
+        "Exchange calendar coverage ends 2026-12-31 (29 days): load the next verified calendar"
+    );
+    // The notice belongs to the calendar's own end, not to the paper session,
+    // so every later night of the same coverage is the same notice.
+    assert_eq!(soon.session, None);
+    assert_eq!(
+        soon.dedupe_key,
+        notice(
+            Event::CalendarCoverageExpiring,
+            "2026-12-31",
+            1,
+            "2026-12-30"
+        )
+        .dedupe_key
+    );
+    // A different coverage end is a different calendar, hence a new notice.
+    assert_ne!(
+        soon.dedupe_key,
+        notice(
+            Event::CalendarCoverageExpiring,
+            "2027-12-31",
+            29,
+            "2027-12-02"
+        )
+        .dedupe_key
+    );
+    // Running out is its own incident even on the same coverage end.
+    let out = notice(
+        Event::CalendarCoverageExpired,
+        "2026-12-31",
+        -1,
+        "2027-01-01",
+    );
+    assert_eq!(out.event, "calendar_coverage_expired");
+    assert_eq!(out.severity, "critical");
+    assert_eq!(
+        out.summary,
+        "Exchange calendar coverage ended 2026-12-31: the controller cannot roll into a session after it"
+    );
+    assert_ne!(out.dedupe_key, soon.dedupe_key);
+    assert_eq!(
+        Event::from_recorded_name("calendar_coverage_expiring").map(RecordedEvent::as_str),
+        Some("calendar_coverage_expiring")
+    );
+    assert_eq!(
+        Event::from_recorded_name("calendar_coverage_expired").map(RecordedEvent::as_str),
+        Some("calendar_coverage_expired")
+    );
+    // A controller pass every loop still queues the notice once.
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = database(dir.path()).unwrap();
+    assert!(enqueue_notice(&mut db, &soon, 1_000).unwrap());
+    assert!(
+        !enqueue_notice(
+            &mut db,
+            &notice(
+                Event::CalendarCoverageExpiring,
+                "2026-12-31",
+                2,
+                "2026-12-29"
+            ),
+            1_001
+        )
+        .unwrap()
+    );
+    assert_eq!(rows(&db, "outbox"), 1);
+}
+
 fn rows(db: &Connection, table: &str) -> i64 {
     db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
         row.get(0)

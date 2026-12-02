@@ -55,6 +55,29 @@ impl Controller {
             );
             self.rollover_seen = true;
         }
+        // The verified calendar's own end, not the session's: the operator gets
+        // one notice per loaded calendar, 30 days before it runs out and again
+        // when it has. Nothing here extends or guesses a holiday.
+        let coverage = c.calendar_coverage_at(day)?;
+        if let Some((event, key)) = super::super::alerts::calendar_coverage_notice(&coverage)
+            && self.calendar_alerted.as_ref() != Some(&key)
+        {
+            self.alerts.emit(
+                event,
+                c.session,
+                serde_json::json!({
+                    "source":coverage.source,
+                    "covered_from":coverage.covered_from,
+                    "covered_to":coverage.covered_to,
+                    "current_operational_date":coverage.current_operational_date,
+                    "days_remaining":coverage.days_remaining,
+                    "expiry_warning_days":coverage.expiry_warning_days,
+                    "expiry_warning_basis":coverage.expiry_warning_basis,
+                    "update_prerequisite":coverage.update_prerequisite,
+                }),
+            );
+            self.calendar_alerted = Some(key);
+        }
         if active {
             let receipt = self.last_fresh_receipt;
             // Start counting at today's configured open (or the first active pass

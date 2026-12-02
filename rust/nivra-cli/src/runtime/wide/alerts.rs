@@ -1,5 +1,25 @@
 //! Pure scanner/feed alert predicates.
 
+use crate::alert::Event;
+use crate::runtime::operational_health::CalendarCoverage;
+
+/// The calendar notice a coverage read calls for, with the key that makes it
+/// one notice per loaded calendar. The coverage end names the calendar, not
+/// the current operational date: a controller pass on every loop and every
+/// later night of the same coverage are the same incident.
+pub(crate) fn calendar_coverage_notice(
+    coverage: &CalendarCoverage,
+) -> Option<(Event, (Event, String))> {
+    let event = if coverage.expired {
+        Event::CalendarCoverageExpired
+    } else if coverage.expiring {
+        Event::CalendarCoverageExpiring
+    } else {
+        return None;
+    };
+    Some((event, (event, coverage.covered_to.clone())))
+}
+
 pub(super) fn scanner_fresh_drop(previous: u64, current: u64, fraction: f64) -> bool {
     previous > 0 && current < previous && (previous - current) as f64 / previous as f64 > fraction
 }

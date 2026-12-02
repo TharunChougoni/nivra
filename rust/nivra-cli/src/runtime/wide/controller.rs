@@ -157,6 +157,9 @@ pub(super) struct Controller {
     scan: Scanner,
     retry: i64,
     rollover_seen: bool,
+    /// The calendar notice already emitted, as (event, coverage end). The
+    /// coverage end names the loaded calendar, so a new file alerts again.
+    calendar_alerted: Option<(Event, String)>,
     stale_seen: bool,
     stale_since: Option<i64>,
     /// Held instruments already alerted for their current stale episode.
@@ -730,6 +733,7 @@ impl Controller {
             scan,
             retry: 0,
             rollover_seen: false,
+            calendar_alerted: None,
             stale_seen: false,
             stale_since: None,
             stale_mark_alerted: BTreeSet::new(),

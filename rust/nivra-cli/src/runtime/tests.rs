@@ -422,6 +422,32 @@ fn runtime_timing_defaults_preserve_binding_and_reject_invalid_bounds() {
 }
 
 #[test]
+fn the_calendar_notice_is_one_incident_per_loaded_calendar() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = config(dir.path());
+    let notice = |today: &str| {
+        wide::alerts::calendar_coverage_notice(
+            &c.calendar_coverage_at(today.parse().unwrap()).unwrap(),
+        )
+    };
+    // A calendar with 47 days left asks for nothing.
+    assert_eq!(notice("2026-11-14"), None);
+    // Inside 30 days the operator is told once, named by the calendar's own
+    // end: the next pass and every later night of the same coverage are the
+    // same incident, because the session date is not part of the key.
+    let (event, key) = notice("2026-12-02").unwrap();
+    assert_eq!(event, crate::alert::Event::CalendarCoverageExpiring);
+    assert_eq!(key.1, "2026-12-31");
+    assert_eq!(notice("2026-12-30"), Some((event, key.clone())));
+    assert_eq!(notice("2026-12-31"), Some((event, key.clone())));
+    // Running out is its own incident on the same coverage end.
+    let (expired, expired_key) = notice("2027-01-01").unwrap();
+    assert_eq!(expired, crate::alert::Event::CalendarCoverageExpired);
+    assert_eq!(expired_key.1, "2026-12-31");
+    assert_ne!(expired_key, key);
+}
+
+#[test]
 fn next_session_monday_and_weekend_idle_calendar() {
     let dir = tempfile::tempdir().unwrap();
     let c = config(dir.path());

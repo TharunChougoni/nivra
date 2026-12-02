@@ -25,7 +25,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, ()>;
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub enum Event {
     Test,
@@ -42,6 +42,8 @@ pub enum Event {
     MarketFeedRecovered,
     ScannerFreshDrop,
     ArchiveGap,
+    CalendarCoverageExpiring,
+    CalendarCoverageExpired,
     ReadinessBlocked,
     SupervisorFailure,
     ModelCredentialUnavailable,
@@ -53,7 +55,7 @@ pub enum Event {
     ResearchLoopStall,
 }
 impl Event {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 25] = [
         Self::Test,
         Self::Halt,
         Self::Stop,
@@ -68,6 +70,8 @@ impl Event {
         Self::MarketFeedRecovered,
         Self::ScannerFreshDrop,
         Self::ArchiveGap,
+        Self::CalendarCoverageExpiring,
+        Self::CalendarCoverageExpired,
         Self::ReadinessBlocked,
         Self::SupervisorFailure,
         Self::ModelCredentialUnavailable,
@@ -94,6 +98,8 @@ impl Event {
             Self::MarketFeedRecovered => "market_feed_recovered",
             Self::ScannerFreshDrop => "scanner_fresh_drop",
             Self::ArchiveGap => "archive_gap",
+            Self::CalendarCoverageExpiring => "calendar_coverage_expiring",
+            Self::CalendarCoverageExpired => "calendar_coverage_expired",
             Self::ReadinessBlocked => "readiness_blocked",
             Self::SupervisorFailure => "supervisor_failure",
             Self::ModelCredentialUnavailable => "model_credential_unavailable",
@@ -137,6 +143,7 @@ impl Event {
             | Self::ReadinessBlocked
             | Self::ModelCredentialUnavailable
             | Self::ModelFallback
+            | Self::CalendarCoverageExpiring
             | Self::ResearchLoopStall => "warning",
             _ => "critical",
         }
@@ -581,7 +588,12 @@ impl Payload {
         // A loop stall is one incident for the whole uninterrupted wait, named
         // by the night it began. The current session changes nightly, so it must
         // not split that incident into a new notice every night.
-        let session = if matches!(event, Event::ResearchLoopStall) {
+        let session = if matches!(
+            event,
+            Event::ResearchLoopStall
+                | Event::CalendarCoverageExpiring
+                | Event::CalendarCoverageExpired
+        ) {
             None
         } else {
             session
@@ -611,6 +623,13 @@ impl Payload {
         } else if matches!(event, Event::ResearchLoopStall) {
             // One notice per uninterrupted wait, whatever night it is seen on.
             format!(":{}", details["since"].as_str().unwrap_or("unknown"))
+        } else if matches!(
+            event,
+            Event::CalendarCoverageExpiring | Event::CalendarCoverageExpired
+        ) {
+            // One notice per loaded calendar: the coverage end names it, so a
+            // new file is a new notice and no pass of the same day repeats it.
+            format!(":{}", details["covered_to"].as_str().unwrap_or("unknown"))
         } else {
             String::new()
         };
@@ -668,6 +687,15 @@ impl Payload {
                         "Research loop waited {} eligible nights without advancing: {}",
                         details["nights_waited"],
                         details["reason"].as_str().unwrap_or("unspecified")
+                    ),
+                    Event::CalendarCoverageExpiring => format!(
+                        "Exchange calendar coverage ends {} ({} days): load the next verified calendar",
+                        details["covered_to"].as_str().unwrap_or("unknown"),
+                        details["days_remaining"].as_i64().unwrap_or(0)
+                    ),
+                    Event::CalendarCoverageExpired => format!(
+                        "Exchange calendar coverage ended {}: the controller cannot roll into a session after it",
+                        details["covered_to"].as_str().unwrap_or("unknown")
                     ),
                     _ => event.name().into(),
                 }

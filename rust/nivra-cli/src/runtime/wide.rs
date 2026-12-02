@@ -5,7 +5,7 @@ use crate::alert::{Alerts, Event};
 use nivra_cli::lock::AdvisoryLock;
 use nivra_core::finance::{Amount, Price};
 use std::collections::{BTreeMap, BTreeSet};
-mod alerts;
+pub(crate) mod alerts;
 pub(in crate::runtime) mod controller;
 mod equity;
 pub(super) use controller::run;
