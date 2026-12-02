@@ -4,6 +4,7 @@ mod backtest;
 mod corporate;
 mod history;
 mod layout;
+mod paise;
 pub use backtest::{
     Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ZERO_PRICE_BAR,
     bar_snapshot, bar_snapshot_with_prefix, ist_midnight, read_bar_batches,
@@ -55,7 +56,7 @@ use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 
 /// Advisory lock keys. Each guards one thing, so a long holder of one never
 /// blocks another: schema init, a history download pass, quote id ordering.
@@ -131,7 +132,7 @@ pub fn init(db: &mut Client) -> Result<()> {
     let version = tx.query_opt("SELECT version FROM schema_version WHERE singleton", &[])?;
     match version.as_ref().map(|row| row.get::<_, i32>(0)) {
         Some(SCHEMA_VERSION) => {}
-        Some(version @ 1..=5) => {
+        Some(version @ 1..=6) => {
             tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&QUOTE_ORDER_LOCK])?;
             if version <= 3 {
                 if version == 1 {
@@ -140,9 +141,13 @@ pub fn init(db: &mut Client) -> Result<()> {
                 if version <= 2 {
                     tx.batch_execute(include_str!("universes.sql"))?;
                 }
+                // The replay fields arrive as schema 7 stores them: whole
+                // paise, like every other price in the table.
                 tx.batch_execute(
                     "ALTER TABLE quote_obs
-                        ADD COLUMN session_vwap double precision,
+                        ADD COLUMN session_vwap bigint
+                            CONSTRAINT quote_obs_session_vwap_check CHECK (session_vwap IS NULL
+                                                                          OR session_vwap >= 0),
                         ADD COLUMN total_buy_qty bigint,
                         ADD COLUMN total_sell_qty bigint;
                      DROP TRIGGER append_only ON quote_obs",
@@ -167,6 +172,9 @@ pub fn init(db: &mut Client) -> Result<()> {
                 tx.batch_execute(include_str!("feed.sql"))?;
                 tx.batch_execute(include_str!("corporate.sql"))?;
             }
+            // Schema 7 reads the session VWAP as paise. A table that already
+            // carries whole paise is left as it is.
+            paise::apply(&mut tx)?;
             tx.execute("UPDATE schema_version SET version = $1", &[&SCHEMA_VERSION])?;
         }
         Some(_) => return Err("archive_schema_version_unsupported".into()),

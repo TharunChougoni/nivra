@@ -254,7 +254,10 @@ pub(super) fn load_scanner(
             if raw.len() > 16_000_000 {
                 return Err("scanner_size".into());
             }
-            let mut s: Scanner = serde_json::from_str(&raw)?;
+            // A checkpoint written by a release that stored market fields as
+            // `f64` cannot restore its prices. Refuse it by code, so the
+            // operator reads a step instead of a serde message.
+            let mut s: Scanner = serde_json::from_str(&raw).map_err(|_| "scanner_state_invalid")?;
             s.settings = settings.clone();
             if s.samples.len() > 20000
                 || s.ranking.len() > 20000

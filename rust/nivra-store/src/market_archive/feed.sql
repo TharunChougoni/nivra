@@ -13,7 +13,10 @@ CREATE TABLE feed_obs (
     ask_qty bigint CHECK (ask_qty > 0),
     volume bigint NOT NULL CHECK (volume >= 0),
     open_interest bigint CHECK (open_interest >= 0),
-    session_vwap double precision,
+    -- The provider average price in paise, like every other price here.
+    session_vwap bigint
+        CONSTRAINT feed_obs_session_vwap_check CHECK (session_vwap IS NULL
+                                                    OR session_vwap >= 0),
     total_buy_qty bigint,
     total_sell_qty bigint,
     -- The deeper bid levels the frame carried, in the order it sent them.

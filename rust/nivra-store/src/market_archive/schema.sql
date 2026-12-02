@@ -31,7 +31,10 @@ CREATE TABLE quote_obs (
     -- one-scan anti-join. A foreign key here would rescan every compressed
     -- chunk for each receipt a bounded retention run releases.
     receipt_id bigint NOT NULL,
-    session_vwap double precision,
+    -- The provider average price in paise, like every other price here.
+    session_vwap bigint
+        CONSTRAINT quote_obs_session_vwap_check CHECK (session_vwap IS NULL
+                                                    OR session_vwap >= 0),
     total_buy_qty bigint,
     total_sell_qty bigint,
     PRIMARY KEY (instrument_id, receipt_ms, receipt_id),

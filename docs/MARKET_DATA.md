@@ -19,8 +19,9 @@ archive. It preserves the original receipt envelopes, including provider bodies,
 as zstd-compressed bytes. A pushed frame's envelope is the decoded touch, the
 deeper bid levels the frame carried and its open interest, so a replay reads
 the depth without a protobuf decoder. It stores prices rounded to the nearest
-paise and leaves missing quote depth null. A candle attempt records coverage
-for each date in its request window.
+paise, including the provider average price a replay hands to a strategy as
+`session_vwap`, and leaves missing quote depth null. A candle attempt records
+coverage for each date in its request window.
 
 Set [`market_archive`](../packaging/rust/CONFIGURATION.md#market-archive) in
 the paper configuration. Run `nivra archive init --config PAPER_JSON` to
@@ -140,6 +141,30 @@ retained quote chunks. Run `nivra archive init --config PAPER_JSON` twice to
 upgrade and verify idempotency, then run `nivra archive maintenance --config
 PAPER_JSON --dry-run` in a transient scope outside the controller cgroup to
 inspect layout status and planned retention before passing `--apply`.
+
+Archive schema 7 stores every price as whole paise. `quote_obs.session_vwap`
+and `feed_obs.session_vwap` were `double precision` while `ltp`, `bid`, `ask`,
+the circuit bands and the deeper bid levels were already `bigint` paise, so the
+session VWAP was the one column a replay had to re-round from binary noise.
+Both columns are `bigint` with a `CHECK (session_vwap IS NULL OR session_vwap
+>= 0)` bound now, the same rows a fresh archive writes.
+
+`nivra archive init --config PAPER_JSON` performs the upgrade once, in one
+transaction: it inspects `pg_attribute`, and for each table still carrying a
+`double precision` column it decompresses that table's compressed chunks,
+rewrites the column with `round(session_vwap::numeric * 100)::bigint` (the
+stored printed decimal multiplied by 100 and rounded half up, never a second
+binary multiplication), adds the bound, and compresses the same chunks again.
+An interrupted run rolls back to the previous version and a repeated run finds
+whole paise and changes nothing. Budget for one full rewrite of `quote_obs` and
+`feed_obs`: stop the paper controller, or run `archive init` outside market
+hours, because the rewrite takes an exclusive lock on both tables and a busy
+archive refuses with a lock timeout rather than stalling capture. `nivra
+archive check` reports the new version, and the upgrade changes no captured
+byte: receipt bodies, `receipt_sha256` and the archive's own digests are
+untouched. Replayed reports do change, because a tape's `session_vwap` is now
+the exact paise the archive stored rather than a re-rounded `f64`; see the
+changelog for the `adapter_sha256` step.
 
 ### Archive layout
 

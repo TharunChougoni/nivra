@@ -293,9 +293,9 @@ mod tests {
                     avg_daily_volume: Some(10_000.0),
                     avg_daily_volume_sessions: Some(21),
                     market_fields: Some(MarketFields {
-                        session_vwap: Some(103.0),
-                        best_bid: Some(106.95),
-                        best_ask: Some(107.0),
+                        session_vwap: Price::parse("103").ok(),
+                        best_bid: Price::parse("106.95").ok(),
+                        best_ask: Price::parse("107").ok(),
                         best_bid_qty: Some(10),
                         best_ask_qty: Some(20),
                         total_buy_quantity: Some(30),

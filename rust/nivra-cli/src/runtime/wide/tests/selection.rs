@@ -23,10 +23,10 @@ fn live_scan(now: i64) -> (Scanner, Vec<Instrument>) {
                 history: vec![Price::parse("100").unwrap(), current],
                 reason: "eligible_no_signal".into(),
                 market_fields: Some(MarketFields {
-                    session_vwap: Some(100.0),
-                    best_bid: Some(99.0),
+                    session_vwap: Price::parse("100").ok(),
+                    best_bid: Price::parse("99").ok(),
                     best_bid_qty: Some(10),
-                    best_ask: Some(101.0),
+                    best_ask: Price::parse("101").ok(),
                     best_ask_qty: Some(20),
                     total_buy_quantity: Some(100),
                     total_sell_quantity: Some(200),

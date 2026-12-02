@@ -1,6 +1,18 @@
 //! Archive schema upgrades against the disposable TimescaleDB.
 use super::*;
 
+/// Compressed chunks of the quote hypertable, so a migration can be shown to
+/// leave compression as it found it.
+fn compressed_chunks(db: &mut ArchiveClient) -> Result<i64> {
+    Ok(db
+        .query_one(
+            "SELECT count(*) FROM timescaledb_information.chunks
+              WHERE hypertable_name = 'quote_obs' AND is_compressed",
+            &[],
+        )?
+        .get(0))
+}
+
 #[test]
 #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
 fn init_upgrades_every_older_archive_and_repeats() -> Result<()> {
@@ -8,7 +20,7 @@ fn init_upgrades_every_older_archive_and_repeats() -> Result<()> {
     let settings = test_settings(dir.path())?;
     let mut db = connect(&settings)?;
     market_archive::init(&mut db)?;
-    for version in [1, 2, 3, 4, 5] {
+    for version in [1, 2, 3, 4, 5, 6] {
         restore_legacy_schema(&mut db, version)?;
         // A version-mismatched archive refuses to start until `archive init` runs.
         assert_eq!(
@@ -17,12 +29,55 @@ fn init_upgrades_every_older_archive_and_repeats() -> Result<()> {
         );
         market_archive::init(&mut db)?;
         let upgraded = market_archive::check(&mut db)?;
-        assert_eq!(upgraded.schema_version, 6, "from version {version}");
+        assert_eq!(upgraded.schema_version, 7, "from version {version}");
         assert_eq!(upgraded.feed_obs, 0, "from version {version}");
         // Repeating the command is a no-op, not a second migration attempt.
         market_archive::init(&mut db)?;
         assert_eq!(market_archive::check(&mut db)?, upgraded);
     }
+
+    // A schema-6 archive stored the session VWAP as `double precision` and its
+    // closed chunks were compressed. The upgrade reads the printed decimal,
+    // writes whole paise, and leaves the chunk compressed.
+    restore_legacy_schema(&mut db, 6)?;
+    db.batch_execute(
+        "INSERT INTO instruments (key) VALUES ('NSE_EQ|PAISE78');
+         INSERT INTO receipts (kind, requested_ms, received_ms, sha256, body)
+             VALUES (1, 1000, 1000, decode(repeat('7a', 32), 'hex'), 'legacy'::bytea);
+         INSERT INTO quote_obs
+             (instrument_id, receipt_ms, source_ms, purpose, ltp, bid, ask, bid_qty,
+              ask_qty, volume, lower_circuit, upper_circuit, receipt_id, session_vwap)
+         SELECT id, 1000, 1000, 1, 9923, 9900, 9950, 10, 10, 500, 5000, 15000,
+                (SELECT max(id) FROM receipts), 99.23
+           FROM instruments WHERE key = 'NSE_EQ|PAISE78'",
+    )?;
+    db.execute(
+        "SELECT compress_chunk(chunk) FROM show_chunks('quote_obs') chunk",
+        &[],
+    )?;
+    assert_eq!(compressed_chunks(&mut db)?, 1);
+    market_archive::init(&mut db)?;
+    assert_eq!(
+        db.query_one("SELECT session_vwap FROM quote_obs", &[])?
+            .get::<_, i64>(0),
+        9_923,
+        "the stored decimal converts to whole paise"
+    );
+    assert!(
+        db.query_one(
+            "SELECT atttypid = 'bigint'::regtype FROM pg_attribute
+              WHERE attrelid = 'quote_obs'::regclass AND attname = 'session_vwap'",
+            &[],
+        )?
+        .get::<_, bool>(0),
+        "the column holds whole paise"
+    );
+    assert_eq!(
+        compressed_chunks(&mut db)?,
+        1,
+        "the chunk is compressed again"
+    );
+    assert_eq!(market_archive::check(&mut db)?.schema_version, 7);
 
     // The upgraded archive accepts a pushed receipt.
     let body = br#"{"source":"upstox-feed-full-v1","purpose":"held"}"#;

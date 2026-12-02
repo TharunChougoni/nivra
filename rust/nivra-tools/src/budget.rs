@@ -4,15 +4,15 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 527 is the counted total: 525 after #75, plus two for the single-pass
-//! multi-strategy replay (#77): its one-pass parity and its candidate
-//! isolation.
+//! 528 is the counted total: 527 after single-pass multi-strategy replay (#77),
+//! plus one for exact paise parity across a live row, its archive row and a
+//! replay (#78).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 527;
+pub const LIMIT: usize = 528;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

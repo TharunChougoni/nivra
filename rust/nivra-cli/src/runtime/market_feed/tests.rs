@@ -126,7 +126,10 @@ fn provider_depth_frame_decodes_touch_and_features() {
             let data = point.depth.as_ref().unwrap();
             assert_eq!((data.clock.source, data.clock.receipt), (1000, 1001));
             assert_eq!(data.volume, Some(15_000));
-            assert_eq!(data.vwap, (index == 0).then_some(99.5));
+            assert_eq!(
+                data.vwap.map(|vwap| vwap.amount().to_f64()),
+                (index == 0).then_some(99.5)
+            );
             assert_eq!(data.imbalance, (index == 0).then_some(0.75));
             let quote = data.touch.as_ref().unwrap();
             assert_eq!((quote.bid_units, quote.ask_units), (11, 7));

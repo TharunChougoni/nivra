@@ -762,8 +762,11 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
             (quote.quote.source, quote.quote.receipt),
             (start - 100, start)
         );
-        // The replay carries archive prices at paise precision.
-        assert_eq!(quote.session_vwap, Some(99.23));
+        // The replay carries archive prices at paise precision, exactly.
+        assert_eq!(
+            quote.session_vwap.map(|vwap| vwap.amount()),
+            Some(nivra_core::finance::Amount::from_paise(9_923))
+        );
         assert_eq!(quote.total_buy_quantity, Some(501));
         assert_eq!(quote.total_sell_quantity, Some(0));
         assert_eq!(quote.archive_sha256.as_deref().map(str::len), Some(64));

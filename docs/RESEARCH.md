@@ -346,7 +346,9 @@ Feature names are the core scanner features: `price`, `move_bps`,
 `traded_value`, `circuit_distance_bps`, `volatility_bps`, `range_position`,
 `best_bid`, `best_ask`, `best_bid_qty`, `best_ask_qty`, `spread_fraction`,
 `book_imbalance`, `session_vwap`, `minutes_since_open` and `rel_volume_tod`. A
-feature with no evidence is absent, never zero.
+feature with no evidence is absent, never zero. Price features are exact
+prices inside core and widen to the nearest `f64` only when they enter this
+feature map, so the mapping is the one place a strategy sees a float.
 
 The key `params` is reserved. When present, it holds the strategy's parameter
 object, not an instrument.
@@ -688,15 +690,19 @@ Each event groups rows from the same receipt. Events are ordered by receipt
 time and ID, and observations by instrument key. The source keeps the
 archive's existing normalization rules. Capture drops rows without a valid
 last price and drops all rows for duplicate instrument tokens in a receipt.
-Prices and circuit limits use the archive's paise precision. Replay requires
-both sides of the book, an uncrossed bid and ask on the instrument's tick
-grid, circuit limits, and volume. A receipt without usable observations
-produces no event.
+Prices, circuit limits and the session VWAP use the archive's paise precision:
+they leave the archive as whole paise and reach the replay as exact prices, so
+a strategy reads the same `session_vwap`, `best_bid` and `best_ask` the live
+controller read from the same provider print. Replay requires both sides of
+the book, an uncrossed bid and ask on the instrument's tick grid, circuit
+limits, and volume. A receipt without usable observations produces no event.
 
 The report's `events_sha256` hashes the canonical binary encoding of the
-typed events, including their original receipt provenance. Journal
-manifests still verify the original tape bytes before replay. Report
-digests from earlier releases use a different encoding.
+typed events, including their original receipt provenance. It is encoding
+version 2 (`nivra-replay-events-v2`), which writes the session VWAP as the
+same exact decimal bytes as every other price instead of as `f64` bits.
+Journal manifests still verify the original tape bytes before replay. Report
+digests from earlier releases use a different encoding and version.
 
 After upgrading a schema v3 archive, run
 `nivra archive backfill-quotes --config PAPER_JSON`. A window that includes

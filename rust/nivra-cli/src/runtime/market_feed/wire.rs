@@ -91,18 +91,16 @@ struct BookLevel {
 }
 
 impl BookLevel {
+    /// The frame's printed prices as exact decimals, so the archived level and
+    /// the executable touch read the same value.
     fn levels(&self) -> Levels {
+        let level = |price: f64, units: i64| {
+            let units: u64 = units.try_into().ok()?;
+            Some((Price::parse(&price.to_string()).ok()?, units))
+        };
         Levels {
-            bid: self
-                .bid_units
-                .try_into()
-                .ok()
-                .map(|units| (self.bid, units)),
-            ask: self
-                .ask_units
-                .try_into()
-                .ok()
-                .map(|units| (self.ask, units)),
+            bid: level(self.bid, self.bid_units),
+            ask: level(self.ask, self.ask_units),
         }
     }
 
@@ -243,7 +241,9 @@ pub(super) fn decode(
                     market.ltpc,
                     Some(Receipt {
                         clock,
-                        vwap: Some(market.atp),
+                        // The provider average price, parsed exactly from the
+                        // decimal the frame printed.
+                        vwap: Price::parse(&market.atp.to_string()).ok(),
                         volume: market.vtt.try_into().ok(),
                         buy_quantity,
                         sell_quantity,

@@ -77,6 +77,21 @@ fn restart_metadata_uses_original_receipt_and_configured_age() {
             }
         );
     }
+    // A checkpoint written by a release that stored market fields as `f64`
+    // cannot restore its prices, and says so by code.
+    let mut legacy = serde_json::to_value(&original).unwrap();
+    legacy["samples"][&instrument.key]["market_fields"]["session_vwap"] = serde_json::json!(100.0);
+    db.execute(
+        "UPDATE scanner SET body = ?1 WHERE id = 1",
+        [legacy.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        load_scanner(&db, 900_000, now, &Default::default())
+            .err()
+            .map(|error| error.to_string()),
+        Some("scanner_state_invalid".into())
+    );
 }
 #[test]
 fn dated_session_evidence_is_built_from_the_successor_policy() {
@@ -237,8 +252,10 @@ fn full_quote_documented_optional_features_and_receipt_minutes() {
         )
         .unwrap();
         let fields = scan.samples[&i.key].market_fields.as_ref().unwrap();
-        assert_eq!(fields.best_bid, expected_bid);
-        assert_eq!(fields.best_ask, expected_ask);
+        // The fixture and the feature map are `f64`; the fields are exact.
+        let as_f64 = |price: Option<Price>| price.map(|price| price.amount().to_f64());
+        assert_eq!(as_f64(fields.best_bid), expected_bid);
+        assert_eq!(as_f64(fields.best_ask), expected_ask);
         assert_eq!(
             fields.best_bid_qty,
             expected_bid.map(|_| if expected_bid == Some(52.05) {
@@ -313,7 +330,10 @@ fn full_quote_documented_optional_features_and_receipt_minutes() {
             )
             .unwrap();
             let fields = scan.samples[&i.key].market_fields.as_ref().unwrap();
-            assert_eq!(fields.session_vwap, expected_vwap);
+            assert_eq!(
+                fields.session_vwap.map(|vwap| vwap.amount().to_f64()),
+                expected_vwap
+            );
             let features = extract_features(&scan, receipt + 1000, 2000);
             assert_eq!(
                 features.rows[0]

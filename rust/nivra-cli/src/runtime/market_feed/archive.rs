@@ -52,7 +52,8 @@ struct Row<'a> {
     volume: i64,
     open_interest: Option<i64>,
     deeper_bids: Vec<Level>,
-    session_vwap: Option<f64>,
+    /// The frame's average price in paise, like the column that stores it.
+    session_vwap: Option<i64>,
     total_buy_qty: Option<i64>,
     total_sell_qty: Option<i64>,
 }
@@ -102,7 +103,10 @@ fn row<'a>(key: &'a str, point: &Point) -> Result<Row<'a>> {
             .map_or(Ok(0), quantity)?,
         open_interest: point.open_interest.map(quantity).transpose()?,
         deeper_bids,
-        session_vwap: depth.and_then(|depth| depth.vwap),
+        session_vwap: depth
+            .and_then(|depth| depth.vwap)
+            .map(|vwap| normalize::positive_paise(vwap.amount()))
+            .transpose()?,
         total_buy_qty: point.buy_quantity.map(quantity).transpose()?,
         total_sell_qty: point.sell_quantity.map(quantity).transpose()?,
     })
@@ -167,7 +171,7 @@ mod tests {
             prior_close: None,
             depth: Some(Features::reduce(Receipt {
                 clock,
-                vwap: Some(118.5),
+                vwap: Price::parse("118.5").ok(),
                 volume: Some(1_000_000),
                 buy_quantity: Some(10_000),
                 sell_quantity: Some(8_000),
@@ -221,7 +225,7 @@ mod tests {
             ),
             (Some(10_000), Some(8_000))
         );
-        assert_eq!(observation.replay.session_vwap, Some(118.5));
+        assert_eq!(observation.replay.session_vwap, Some(11_850));
     }
 
     #[test]

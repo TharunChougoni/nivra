@@ -48,12 +48,16 @@ fn quote_quantity(field: &Value) -> Option<i64> {
     i64::try_from(nivra_core::intraday::json_quantity(field)?).ok()
 }
 
-fn replay_fields(row: &Value) -> ReplayQuoteFields {
-    ReplayQuoteFields {
-        session_vwap: nivra_core::execution::session_vwap(row),
+/// The replay fields of one row, with the session VWAP quantized to paise
+/// here rather than left as the binary noise a `double precision` column kept.
+fn replay_fields(row: &Value) -> Result<ReplayQuoteFields> {
+    Ok(ReplayQuoteFields {
+        session_vwap: nivra_core::execution::session_vwap(row)
+            .map(|vwap| positive_paise(vwap.amount()))
+            .transpose()?,
         total_buy_qty: quote_quantity(&row["total_buy_quantity"]),
         total_sell_qty: quote_quantity(&row["total_sell_quantity"]),
-    }
+    })
 }
 
 fn quantity(field: &Value) -> Result<i64> {
@@ -150,7 +154,7 @@ struct ArchivedFeedRow {
     #[serde(default)]
     deeper_bids: Vec<ArchivedFeedLevel>,
     #[serde(default)]
-    session_vwap: Option<f64>,
+    session_vwap: Option<i64>,
     #[serde(default)]
     total_buy_qty: Option<i64>,
     #[serde(default)]
@@ -207,10 +211,7 @@ fn feed_observation(row: ArchivedFeedRow, received_ms: i64) -> Result<FeedObserv
     if bid.zip(ask).is_some_and(|(bid, ask)| bid > ask) {
         return Err("archive_feed_touch_invalid".into());
     }
-    if row
-        .session_vwap
-        .is_some_and(|vwap| !vwap.is_finite() || vwap < 0.0)
-    {
+    if row.session_vwap.is_some_and(|vwap| vwap < 0) {
         return Err("archive_feed_value_invalid".into());
     }
     let deeper_bids = feed_levels(&row.deeper_bids, bid)?;
@@ -283,10 +284,11 @@ fn quote_rows(body: &Value) -> Result<BTreeMap<&str, Option<&Value>>> {
 pub(in crate::runtime) fn backfill_fields(raw: &str) -> Result<Vec<(String, ReplayQuoteFields)>> {
     let archive: ArchivedQuote = serde_json::from_str(raw)?;
     let body: Value = serde_json::from_str(&archive.body)?;
-    Ok(quote_rows(&body)?
+    quote_rows(&body)?
         .into_iter()
-        .filter_map(|(key, row)| Some((key.to_owned(), replay_fields(row?))))
-        .collect())
+        .filter_map(|(key, row)| row.map(|row| (key.to_owned(), row)))
+        .map(|(key, row)| Ok((key, replay_fields(row)?)))
+        .collect()
 }
 
 fn quote_observation(key: &str, row: &Value, received_ms: i64) -> Result<QuoteObservation> {
@@ -316,7 +318,7 @@ fn quote_observation(key: &str, row: &Value, received_ms: i64) -> Result<QuoteOb
         volume: quote_quantity(&row["volume"]).ok_or("archive_quantity_invalid")?,
         lower_circuit,
         upper_circuit,
-        replay: replay_fields(row),
+        replay: replay_fields(row)?,
     })
 }
 
@@ -396,7 +398,7 @@ mod tests {
                 lower_circuit: 4250,
                 upper_circuit: 6370,
                 replay: ReplayQuoteFields {
-                    session_vwap: Some(52.56),
+                    session_vwap: Some(5_256),
                     total_buy_qty: Some(6917),
                     total_sell_qty: Some(0),
                 },
@@ -501,5 +503,47 @@ mod tests {
         );
         daily["end"] = json!("2026-10-15");
         assert!(candles(&daily.to_string()).is_err());
+    }
+
+    #[test]
+    fn a_market_field_keeps_its_paise_from_the_live_row_to_the_replay() {
+        use nivra_core::execution::MarketFields;
+        // One provider print at paise precision: a two-paise spread around a
+        // 99.23 average price.
+        let row = json!({
+            "instrument_token": "NSE_EQ|PAISE78",
+            "last_price": 99.23,
+            "average_price": 99.23,
+            "volume": 500,
+            "lower_circuit_limit": 80.0,
+            "upper_circuit_limit": 120.0,
+            "total_buy_quantity": 60,
+            "total_sell_quantity": 40,
+            "depth": {
+                "buy": [{"price": 99.22, "quantity": 10}],
+                "sell": [{"price": 99.24, "quantity": 20}],
+            },
+        });
+        let live = MarketFields::from_row(&row).unwrap();
+        // The archive writes whole paise, like every other price in the row.
+        assert_eq!(replay_fields(&row).unwrap().session_vwap, Some(9_923));
+        assert_eq!(
+            depth_columns(data::quote_depth(&row, "buy").unwrap())
+                .unwrap()
+                .0,
+            Some(9_922)
+        );
+        assert_eq!(
+            depth_columns(data::quote_depth(&row, "sell").unwrap())
+                .unwrap()
+                .0,
+            Some(9_924)
+        );
+        // A replay widens the stored paise back to the price it observed, so
+        // the live reading, its receipt and the replay agree exactly.
+        let exact = |price: Option<Price>| price.map(|price| price.amount());
+        assert_eq!(exact(live.session_vwap), Some(Amount::from_paise(9_923)));
+        assert_eq!(exact(live.best_bid), Some(Amount::from_paise(9_922)));
+        assert_eq!(exact(live.best_ask), Some(Amount::from_paise(9_924)));
     }
 }

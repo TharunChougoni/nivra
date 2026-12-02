@@ -312,6 +312,28 @@
 
 ### Changed
 
+- Market fields hold exact prices instead of `f64` (#78). `MarketFields`
+  `session_vwap`, `best_bid` and `best_ask`, the intraday touch and VWAP a
+  sample keeps, and a replayed observation's `session_vwap` are `Price`
+  values now, parsed once at the JSON boundary from the decimal the provider
+  printed rather than from its binary bits. A zero, a negative or a
+  non-decimal is absent instead of zero, so an impossible price can no longer
+  reach a feature, a fill or the archive. The strategy feature map widens each
+  exact price to the nearest `f64` at that one boundary, so feature values a
+  strategy reads are unchanged for provider prices printed at paise.
+- The market archive stores the session VWAP as `bigint` paise in schema 7
+  (#78). `quote_obs.session_vwap` and `feed_obs.session_vwap` carried
+  `double precision` while every other price in both tables was already whole
+  paise, so a replay re-rounded the provider average price from binary noise
+  (`(vwap * 100.0).round()`) on every archived row. Both columns are `bigint`
+  with a non-negative bound, written from the same half-up paise rule as
+  `ltp`, `bid` and `ask`, and a replay reads them as exact prices. A live
+  reading, its archived receipt and the replay of that receipt now carry the
+  same `session_vwap`, `best_bid` and `best_ask`. The replay event encoding is
+  therefore version 2 (`nivra-replay-events-v2`): it writes the session VWAP
+  as the exact canonical decimal every other price already uses, so a tape's
+  `events_sha256` and every strategy report's `report_sha256` rehash, and
+  `adapter_sha256` changes with the code that reads them.
 - One replay pass now compares several strategies at once (#77). The reader
   decodes the tape once and feeds the same typed events to every candidate in
   tape order, and each candidate keeps its own book, selection, depth ledger
@@ -439,6 +461,28 @@ socket that carries several modes, which Nivra never opens.
 
 ### Upgrade
 
+- The exact-price migration (#78) needs one `nivra archive init` and one
+  strategy replay. Stop the paper controller, update Nivra, and run
+  `nivra archive init --config PAPER_JSON` (twice: the second run must report
+  the same version and row counts). The run rewrites `quote_obs` and
+  `feed_obs` once, in one transaction: it decompresses their compressed
+  chunks, converts `session_vwap` from the stored decimal to whole paise
+  (`round(session_vwap::numeric * 100)`), adds the non-negative bound and
+  compresses the same chunks again. Budget for a full rewrite of both tables
+  and run it outside market hours; a busy archive refuses with a lock timeout
+  and leaves the archive on its previous version, so rerun it. The upgrade
+  changes no captured byte — receipt bodies, `receipt_sha256` and existing
+  archive digests are untouched — but every strategy replay now hashes
+  differently, so a registered strategy reports `strategy_adapter_changed`
+  until a replay on this build accepts it again: run the research `backtest`
+  (or `nivra strategy-lab replay-strategy`) for the strategy you want to
+  trade, then start the controller. A market feed spool file written by an
+  earlier build carries its `session_vwap` as a float and is refused with
+  `archive_feed_value_invalid`; let the spool drain before the upgrade, or
+  move the leftover files aside. A paper book's scanner checkpoint written by
+  an earlier build cannot restore its `f64` market fields and refuses with
+  `scanner_state_invalid`; a restart in the same session that reports it
+  starts a fresh paper book for the next session instead.
 - No host step for the single-pass strategy comparison (#77): the pass is the
   only replay path, so `backtest` and the gate use it without a config change.
   Every replay report from an earlier build carries a different

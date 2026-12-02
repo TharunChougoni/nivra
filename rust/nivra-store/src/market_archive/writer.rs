@@ -265,7 +265,7 @@ fn insert_quotes(
          FROM jsonb_to_recordset($1) AS q(
             instrument_key text, source_ms bigint, ltp bigint, bid bigint, ask bigint,
             bid_qty bigint, ask_qty bigint, volume bigint, lower_circuit bigint, upper_circuit bigint,
-            session_vwap double precision, total_buy_qty bigint, total_sell_qty bigint
+            session_vwap bigint, total_buy_qty bigint, total_sell_qty bigint
          )
          JOIN instruments i ON i.key = q.instrument_key",
         &[
@@ -315,7 +315,7 @@ pub fn write_feed_quotes(db: &mut Client, batch: &FeedBatch<'_>) -> Result<bool>
          FROM jsonb_to_recordset($1) AS q(
             instrument_key text, source_ms bigint, ltp bigint, bid bigint, ask bigint,
             bid_qty bigint, ask_qty bigint, volume bigint, open_interest bigint,
-            session_vwap double precision, total_buy_qty bigint, total_sell_qty bigint,
+            session_vwap bigint, total_buy_qty bigint, total_sell_qty bigint,
             deeper_bids jsonb
          )
          JOIN instruments i ON i.key = q.instrument_key",

@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct ReplayQuoteFields {
-    pub session_vwap: Option<f64>,
+    pub session_vwap: Option<i64>,
     pub total_buy_qty: Option<i64>,
     pub total_sell_qty: Option<i64>,
 }
@@ -367,7 +367,7 @@ pub fn backfill_quotes(
                  SET LOCAL statement_timeout = 0;
                  CREATE TEMP TABLE nivra_quote_fields (
                      receipt_ms bigint, receipt_id bigint, key text,
-                     session_vwap double precision, total_buy_qty bigint, total_sell_qty bigint
+                     session_vwap bigint, total_buy_qty bigint, total_sell_qty bigint
                  ) ON COMMIT DROP",
             )?;
             let mut last = 0_i64;
@@ -388,7 +388,7 @@ pub fn backfill_quotes(
                         Type::INT8,
                         Type::INT8,
                         Type::TEXT,
-                        Type::FLOAT8,
+                        Type::INT8,
                         Type::INT8,
                         Type::INT8,
                     ],

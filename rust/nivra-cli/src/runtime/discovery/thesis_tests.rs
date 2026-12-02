@@ -43,9 +43,9 @@ fn default_spec_matches_existing_warmed_scanner_ranking() {
                 reason: "eligible_no_signal".into(),
                 market_fields: Some(MarketFields {
                     session_vwap: None,
-                    best_bid: Some(99.0),
+                    best_bid: Price::parse("99").ok(),
                     best_bid_qty: Some(10),
-                    best_ask: Some(101.0),
+                    best_ask: Price::parse("101").ok(),
                     best_ask_qty: Some(20),
                     total_buy_quantity: Some(100),
                     total_sell_quantity: Some(200),
@@ -207,9 +207,9 @@ fn default_spec_exact_legacy_edges() {
             reason: "eligible_no_signal".into(),
             market_fields: Some(MarketFields {
                 session_vwap: None,
-                best_bid: Some(99.0),
+                best_bid: Price::parse("99").ok(),
                 best_bid_qty: Some(10),
-                best_ask: Some(101.0),
+                best_ask: Price::parse("101").ok(),
                 best_ask_qty: Some(20),
                 total_buy_quantity: Some(100),
                 total_sell_quantity: Some(200),

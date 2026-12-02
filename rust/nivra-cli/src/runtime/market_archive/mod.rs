@@ -263,6 +263,26 @@ pub(crate) fn from_paise(paise: i64) -> Result<nivra_core::finance::Amount> {
 #[cfg(test)]
 pub(crate) fn restore_legacy_schema(db: &mut ArchiveClient, version: i32) -> Result<()> {
     let mut tx = db.transaction()?;
+    // Schema 7 stores the session VWAP in whole paise. Restore the
+    // `double precision` column this version carried, so `archive init` has
+    // to convert it. A compressed chunk is decompressed first: TimescaleDB
+    // cannot retype a column inside one.
+    if version >= 4 {
+        let tables: &[&str] = if version >= 5 {
+            &["quote_obs", "feed_obs"]
+        } else {
+            &["quote_obs"]
+        };
+        for table in tables {
+            tx.batch_execute(&format!(
+                "SELECT decompress_chunk(chunk, true) FROM show_chunks('{table}') chunk;
+                 ALTER TABLE {table}
+                     ALTER COLUMN session_vwap TYPE double precision
+                     USING session_vwap::double precision / 100;
+                 ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {table}_session_vwap_check"
+            ))?;
+        }
+    }
     if version <= 4 {
         tx.batch_execute(
             "DROP TABLE feed_obs;

@@ -792,15 +792,15 @@ fn replay_observation(
     ) else {
         return Ok(None);
     };
+    // The archive stores whole paise, so the restated VWAP never leaves the
+    // exact integer path an archived price already takes.
     let session_vwap = row
         .fields
         .session_vwap
-        .map(|vwap| {
-            let paise = (vwap * 100.0).round();
-            if !(1.0..i64::MAX as f64).contains(&paise) {
-                return Err("corporate_action_price_invalid");
-            }
-            Ok(adjust_paise(paise as i64, day, actions)? as f64 / 100.0)
+        .filter(|paise| *paise > 0)
+        .map(|paise| {
+            Price::try_from(Amount::from_paise(adjust_paise(paise, day, actions)?))
+                .map_err(|_| "corporate_action_price_invalid")
         })
         .transpose()?;
     // A pushed frame carries no circuit bands; it reuses the last REST read's,

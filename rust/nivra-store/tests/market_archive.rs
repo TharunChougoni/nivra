@@ -93,7 +93,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     assert!(write_quotes(&mut db, &batch)?);
     let elapsed = start.elapsed();
     let after = check(&mut db)?;
-    assert_eq!(after.schema_version, 6);
+    assert_eq!(after.schema_version, 7);
     assert_eq!(after.receipts - before.receipts, 2);
     assert_eq!(after.instruments - before.instruments, 200);
     assert_eq!(after.quote_obs - before.quote_obs, 201);
@@ -770,7 +770,7 @@ fn bounded_backfill_resumes_from_its_pending_marker() -> Result<(), Box<dyn std:
         Ok(vec![(
             format!("NSE_EQ|RETENTION-{}", raw.trim_start_matches("quote ")),
             ReplayQuoteFields {
-                session_vwap: Some(9.5),
+                session_vwap: Some(950),
                 total_buy_qty: Some(1),
                 total_sell_qty: Some(2),
             },
@@ -795,7 +795,7 @@ fn bounded_backfill_resumes_from_its_pending_marker() -> Result<(), Box<dyn std:
     );
     let filled: i64 = db
         .query_one(
-            "SELECT count(*) FROM quote_obs WHERE session_vwap = 9.5",
+            "SELECT count(*) FROM quote_obs WHERE session_vwap = 950",
             &[],
         )?
         .get(0);
@@ -818,7 +818,7 @@ fn bounded_backfill_resumes_from_its_pending_marker() -> Result<(), Box<dyn std:
     assert_eq!((finished.completed_chunks, finished.done), (0, true));
     let filled: i64 = db
         .query_one(
-            "SELECT count(*) FROM quote_obs WHERE session_vwap = 9.5",
+            "SELECT count(*) FROM quote_obs WHERE session_vwap = 950",
             &[],
         )?
         .get(0);

@@ -248,7 +248,7 @@ fn a_replayed_protective_exit_walks_archived_pushed_depth() -> Result<()> {
 
     // The archive reports the pushed row it just proved.
     let check = nivra_store::market_archive::check(&mut db)?;
-    assert_eq!((check.schema_version, check.feed_obs), (6, 1));
+    assert_eq!((check.schema_version, check.feed_obs), (7, 1));
     Ok(())
 }
 
