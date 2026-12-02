@@ -80,6 +80,13 @@ pub(crate) fn run_candidates<'a>(
             }
         }
     }
+    // Every candidate refused: nothing is left to read the tape for.
+    if refused.len() == candidates.len() {
+        return Ok(Compared {
+            stopped: None,
+            outcomes: settle_outcomes(candidates.len(), refused, Vec::new()),
+        });
+    }
     std::thread::scope(|scope| {
         pass(
             Prefetch::spawn(scope, events.events, check),
