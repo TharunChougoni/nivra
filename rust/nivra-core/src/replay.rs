@@ -41,24 +41,7 @@ pub fn digest(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-pub fn engine_fingerprint() -> String {
-    let mut hash = Sha256::new();
-    for source in [
-        include_bytes!("execution.rs").as_slice(),
-        include_bytes!("execution/sells.rs").as_slice(),
-        include_bytes!("execution/risk.rs").as_slice(),
-        include_bytes!("historical.rs").as_slice(),
-        include_bytes!("risk.rs").as_slice(),
-        include_bytes!("risk/admit.rs").as_slice(),
-        include_bytes!("risk/state.rs").as_slice(),
-        include_bytes!("risk/trail.rs").as_slice(),
-        include_bytes!("sleeve.rs").as_slice(),
-    ] {
-        hash.update((source.len() as u64).to_be_bytes());
-        hash.update(source);
-    }
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
-}
+pub use crate::rules::engine_fingerprint;
 #[derive(Debug, Serialize)]
 pub struct EquityPoint {
     pub at: i64,

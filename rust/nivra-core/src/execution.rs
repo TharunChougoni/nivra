@@ -13,6 +13,14 @@ pub use settle::intrinsic_value;
 mod risk;
 pub use risk::BookEquity;
 use risk::revision_action;
+
+pub(crate) const SOURCES: &[&[u8]] = &[
+    include_bytes!("execution.rs"),
+    include_bytes!("execution/sells.rs"),
+    include_bytes!("execution/risk.rs"),
+    include_bytes!("execution/settle.rs"),
+];
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn is_zero_u64(value: &u64) -> bool {
     *value == 0

@@ -10,6 +10,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{collections::BTreeMap, error::Error, fmt, str::FromStr};
 
+pub(crate) const SOURCES: &[&[u8]] = &[include_bytes!("finance.rs")];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinancialError {
     InvalidDecimal,

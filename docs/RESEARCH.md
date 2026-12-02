@@ -1060,6 +1060,13 @@ static AST check). Otherwise it reports `strategy_engine_changed`,
 controller to resolve the selection again. A 30-second refresh covers missed
 notifications.
 
+Core modules own the source lists for `engine_sha256`. They cover receipt
+freshness, fills, fees, risk, tape decoding, and sleeve accounting. Changing
+`MAX_FINANCIAL_AGE` alone makes an earlier report ineligible. To requalify a
+strategy, run `backtest` with the current build, the same source and parameters,
+and an eligible held-out window. Acceptance refreshes the report under the
+existing `strategy_id`.
+
 #### Fallback strategies
 
 `strategy_execution.fallback` lists shipped action strategies from

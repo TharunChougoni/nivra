@@ -22,6 +22,7 @@ pub mod discovery;
 
 pub mod redecision;
 pub mod replay;
+pub mod rules;
 
 pub mod risk;
 

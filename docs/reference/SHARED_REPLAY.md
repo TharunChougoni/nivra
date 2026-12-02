@@ -21,6 +21,10 @@ includes fills/fees/turnover, cash, flat realised P&L, drawdown and open exposur
 no missing closing quote is replaced by an invented fill. Engine fingerprints
 are exact. Use the original engine to reproduce an old manifest.
 
+The engine fingerprint covers quote freshness, fills, fees, protection, tape
+decoding, and sleeve accounting. A manifest with a different engine fingerprint
+is rejected with `backtest_engine_binding_mismatch` by `nivra backtest`.
+
 Shared protection walks the bids recorded on each quote. A quote
 with only the best bid supplies one level, as in existing typed archive
 windows. A protective exit can fill over several receipts and keeps its

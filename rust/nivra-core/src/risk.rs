@@ -31,6 +31,13 @@ pub use admit::{BookView, RiskAction, RiskBook, RiskRefusal};
 pub use state::{Coverage, Equity, RiskReport, RiskState};
 pub use trail::trailed_stop;
 
+pub(crate) const SOURCES: &[&[u8]] = &[
+    include_bytes!("risk.rs"),
+    include_bytes!("risk/admit.rs"),
+    include_bytes!("risk/state.rs"),
+    include_bytes!("risk/trail.rs"),
+];
+
 /// The exact basis points of `value` that `points` names, never a float.
 fn bps(value: Amount, points: Amount) -> Result<Amount> {
     Ok(value

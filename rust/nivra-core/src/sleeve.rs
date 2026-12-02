@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 mod pnl;
 pub use pnl::{session_decision_pnl, session_strategy_pnl};
 
+pub(crate) const SOURCES: &[&[u8]] =
+    &[include_bytes!("sleeve.rs"), include_bytes!("sleeve/pnl.rs")];
+
 /// Where an instrument's capital comes from. `NSE_FO` keys trade from the
 /// options sleeve; every other tradeable key is cash equity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

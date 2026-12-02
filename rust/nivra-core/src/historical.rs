@@ -8,6 +8,12 @@ mod event_encoding;
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const SOURCES: &[&[u8]] = &[
+    include_bytes!("historical.rs"),
+    include_bytes!("historical/event_encoding.rs"),
+];
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Split {

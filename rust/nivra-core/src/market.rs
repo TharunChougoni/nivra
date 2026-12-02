@@ -14,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+pub(crate) const SOURCES: &[&[u8]] = &[include_bytes!("market.rs")];
+
 /// Single source for the hard financial quote/receipt age limit.
 pub const MAX_FINANCIAL_AGE: Duration = Duration::from_secs(2);
 pub const MAX_FINANCIAL_AGE_MS: i64 = MAX_FINANCIAL_AGE.as_millis() as i64;

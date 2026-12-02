@@ -115,28 +115,24 @@ fn median(mut values: Vec<Amount>) -> std::result::Result<Option<Amount>, &'stat
 }
 
 /// The hash of the code that turns strategy actions into fills: these files, the
-/// contract beside them, and the Python worker runner. The paper controller runs
-/// an entry only when its report names this build's hash.
+/// Python worker runner, and the digest of the core contracts they read. The paper
+/// controller runs an entry only when its report names this build's hash.
 pub(crate) fn adapter_sha256() -> String {
-    digest(
-        [
-            include_str!("mod.rs"),
-            include_str!("replay.rs"),
-            include_str!("replay/leg.rs"),
-            include_str!("replay/multi.rs"),
-            include_str!("replay/prefetch.rs"),
-            include_str!("replay/scan.rs"),
-            include_str!("../../../../nivra-core/src/historical/event_encoding.rs"),
-            include_str!("../paper_replay/archive_window.rs"),
-            include_str!("selection.rs"),
-            include_str!("../../../../nivra-core/src/strategy.rs"),
-            include_str!("../../../../nivra-core/src/sleeve.rs"),
-            include_str!("../planner/plan.rs"),
-            include_str!("runner.py"),
-        ]
-        .concat()
-        .as_bytes(),
-    )
+    let mut sources = [
+        include_str!("mod.rs"),
+        include_str!("replay.rs"),
+        include_str!("replay/leg.rs"),
+        include_str!("replay/multi.rs"),
+        include_str!("replay/prefetch.rs"),
+        include_str!("replay/scan.rs"),
+        include_str!("../paper_replay/archive_window.rs"),
+        include_str!("selection.rs"),
+        include_str!("../planner/plan.rs"),
+        include_str!("runner.py"),
+    ]
+    .concat();
+    sources.push_str(&nivra_core::rules::contract_fingerprint());
+    digest(sources.as_bytes())
 }
 
 /// A replay that `stop` ended before the tape did. It has no report.

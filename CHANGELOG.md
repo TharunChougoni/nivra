@@ -335,6 +335,11 @@
 
 ### Changed
 
+- The replay engine fingerprint now covers the executable quote freshness limit,
+  fee calculations, settlement, sleeve P&L, and event decoding. Previously, a
+  change to the freshness limit alone left existing reports eligible. Core modules
+  own their source lists, and the strategy replay adapter uses a digest of its
+  core contracts.
 - Market fields hold exact prices instead of `f64` (#78). `MarketFields`
   `session_vwap`, `best_bid` and `best_ask`, the intraday touch and VWAP a
   sample keeps, and a replayed observation's `session_vwap` are `Price`
@@ -484,6 +489,12 @@ socket that carries several modes, which Nivra never opens.
 
 ### Upgrade
 
+- After upgrading, rerun the research lane's `backtest` for each affected
+  strategy with the same source and parameters and an eligible held-out window.
+  An accepted replay refreshes the same `strategy_id`. Until then the old report
+  is ineligible with `strategy_engine_changed`. For historical manifests with
+  an older engine binding, use the original build to reproduce the replay or
+  regenerate the manifest with the upgraded build for a new replay.
 - No host step for the calendar notices (#58): both come from the loaded
   calendar, so an upgraded host reports them without a config change, and
   `calendar_file` is omitted by default. The 2027 NSE trading-holidays circular
