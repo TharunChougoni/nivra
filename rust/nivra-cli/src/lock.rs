@@ -5,7 +5,7 @@
 //! before `exec` keeps the description (and the lock) alive until it exits.
 //! Releasing explicitly when the owning operation ends makes a completed
 //! operation's lock lifetime independent of unrelated process spawns (#122).
-use std::{fs, ops::Deref};
+use std::{fs, io, ops::Deref, os::unix::fs::OpenOptionsExt, path::Path};
 
 /// An advisory-locked file that explicitly unlocks before closing.
 pub struct AdvisoryLock(fs::File);
@@ -14,6 +14,20 @@ impl AdvisoryLock {
     /// Wrap a file whose lock was acquired successfully.
     pub fn new(file: fs::File) -> Self {
         Self(file)
+    }
+
+    /// Open or create `path` without following symlinks and take a nonblocking
+    /// exclusive `flock`.
+    pub fn try_acquire(path: &Path) -> io::Result<Self> {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        fs2::FileExt::try_lock_exclusive(&file)?;
+        Ok(Self(file))
     }
 }
 

@@ -835,6 +835,7 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
         "accepted_state_changed",
         "accepted_attempt_changed",
         "busy",
+        "symlink_lock",
     ] {
         let d = tempfile::tempdir().unwrap();
         let (mut c, now) = stopped_carry_fixture(d.path());
@@ -847,7 +848,7 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
             serde_json::from_slice(&fs::read(c.directory.join("report.json")).unwrap()).unwrap();
         let mut seal: Value =
             serde_json::from_slice(&fs::read(c.directory.join("review.json")).unwrap()).unwrap();
-        let lock = fs::OpenOptions::new()
+        let mut lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
@@ -947,6 +948,12 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
             "busy" => {
                 lock.as_ref().unwrap().try_lock_exclusive().unwrap();
             }
+            "symlink_lock" => {
+                drop(lock.take());
+                let lock_path = c.directory.join("controller.lock");
+                fs::remove_file(&lock_path).unwrap();
+                std::os::unix::fs::symlink(c.directory.join("elsewhere"), &lock_path).unwrap();
+            }
             _ => unreachable!(),
         }
         db.execute(
@@ -998,6 +1005,7 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
         "accepted_state_changed",
         "accepted_attempt_changed",
         "busy",
+        "symlink_lock",
     ] {
         let d = tempfile::tempdir().unwrap();
         let (mut c, at, _cfg) = halted_carry_fixture(d.path());
@@ -1010,7 +1018,7 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
             serde_json::from_slice(&fs::read(c.directory.join("report.json")).unwrap()).unwrap();
         let mut seal: Value =
             serde_json::from_slice(&fs::read(c.directory.join("review.json")).unwrap()).unwrap();
-        let lock = fs::OpenOptions::new()
+        let mut lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
@@ -1054,6 +1062,12 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
             }
             "busy" => {
                 lock.as_ref().unwrap().try_lock_exclusive().unwrap();
+            }
+            "symlink_lock" => {
+                drop(lock.take());
+                let lock_path = c.directory.join("controller.lock");
+                fs::remove_file(&lock_path).unwrap();
+                std::os::unix::fs::symlink(c.directory.join("elsewhere"), &lock_path).unwrap();
             }
             _ => unreachable!(),
         }

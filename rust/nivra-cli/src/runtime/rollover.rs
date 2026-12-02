@@ -288,15 +288,7 @@ fn accept_stopped_carry(c: &Config, confirmed: bool, now: i64) -> Result<Value> 
     c.validate()?;
     let _root_lock = controller_lock(c)?;
     let c = current(c)?;
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(c.directory.join("controller.lock"))?;
-    lock.try_lock_exclusive()?;
-    let _lock = AdvisoryLock::new(lock);
+    let _lock = AdvisoryLock::try_acquire(&c.directory.join("controller.lock"))?;
     let (db, body) = bound_state(&c)?;
     if let Some(previous) = accepted_stopped_carry(&c, &db, &body)? {
         return Ok(previous);
@@ -400,15 +392,7 @@ fn accept_halted_carry(c: &Config, confirmed: bool, now: i64) -> Result<Value> {
     c.validate()?;
     let _root_lock = controller_lock(c)?;
     let c = current(c)?;
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(c.directory.join("controller.lock"))?;
-    lock.try_lock_exclusive()?;
-    let _lock = AdvisoryLock::new(lock);
+    let _lock = AdvisoryLock::try_acquire(&c.directory.join("controller.lock"))?;
     let (db, body) = bound_state(&c)?;
     if let Some(previous) = accepted_halted_carry(&c, &db, &body)? {
         return Ok(previous);
@@ -663,15 +647,7 @@ fn acknowledge(c: &Config, confirmed: bool, now: i64) -> Result<Value> {
     // Serialize with rollover and with writers/resume of the selected original book.
     let _root_lock = controller_lock(c)?;
     let c = current(c)?;
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(c.directory.join("controller.lock"))?;
-    lock.try_lock_exclusive()?;
-    let _lock = AdvisoryLock::new(lock);
+    let _lock = AdvisoryLock::try_acquire(&c.directory.join("controller.lock"))?;
     let (_db, body) = bound_state(&c)?;
     let (open, stopped, halted, closed) = book_flags(&body)?;
     if LIVE_ENABLED {
@@ -1014,15 +990,7 @@ fn advance_offline(c: &Config, now: i64, confirmed: bool) -> Result<Value> {
     }
     let _root_lock = controller_lock(c)?;
     let selected = current(c)?;
-    let source_lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(selected.directory.join("controller.lock"))?;
-    source_lock.try_lock_exclusive()?;
-    let _source_lock = AdvisoryLock::new(source_lock);
+    let _source_lock = AdvisoryLock::try_acquire(&selected.directory.join("controller.lock"))?;
     if selected.session >= local(now).date_naive() {
         // Preserve the first transition. The pointer already contains the
         // requested target (or a stale --now is behind it); change nothing.

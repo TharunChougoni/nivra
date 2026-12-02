@@ -154,15 +154,8 @@ fn open_fresh(c: &Config, confirmed: bool, now: i64) -> Result<Value> {
     if source >= c.session {
         return Err(Fail::new("fresh_book_session_not_after_predecessor").into());
     }
-    let source_lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(root.join(source.to_string()).join("controller.lock"))?;
-    source_lock.try_lock_exclusive()?;
-    let _source_lock = AdvisoryLock::new(source_lock);
+    let _source_lock =
+        AdvisoryLock::try_acquire(&root.join(source.to_string()).join("controller.lock"))?;
     if target.exists() {
         let names: Vec<_> = fs::read_dir(&target)?.collect::<std::io::Result<Vec<_>>>()?;
         if names.iter().any(|e| e.file_name() != RECEIPT) {

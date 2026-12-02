@@ -37,6 +37,28 @@ fn resume_clears_operator_stop_with_audit_when_flat() {
     drop(next);
     drop(inherited);
 
+    let acquired_path = lock_dir.path().join("direct.lock");
+    let owner = nivra_cli::lock::AdvisoryLock::try_acquire(&acquired_path).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &fs::metadata(&acquired_path).unwrap().permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o600);
+    let inherited = owner.try_clone().unwrap();
+    let err = nivra_cli::lock::AdvisoryLock::try_acquire(&acquired_path).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    drop(owner);
+    let next = nivra_cli::lock::AdvisoryLock::try_acquire(&acquired_path).unwrap();
+    drop(next);
+    drop(inherited);
+    fs::write(&acquired_path, b"keep").unwrap();
+    let kept = nivra_cli::lock::AdvisoryLock::try_acquire(&acquired_path).unwrap();
+    drop(kept);
+    assert_eq!(fs::read(&acquired_path).unwrap(), b"keep");
+    let symlink_path = lock_dir.path().join("symlink.lock");
+    std::os::unix::fs::symlink(&acquired_path, &symlink_path).unwrap();
+    let sym_err = nivra_cli::lock::AdvisoryLock::try_acquire(&symlink_path).unwrap_err();
+    assert_eq!(sym_err.raw_os_error(), Some(libc::ELOOP));
+
     let mut sealed = crate::runtime::tests::test_portfolio();
     sealed.closed = true;
     sealed.health = "closed".into();
