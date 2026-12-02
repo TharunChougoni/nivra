@@ -117,7 +117,7 @@ pub(super) struct Controller {
     _choice_watch: Option<choice_watch::ChoiceWatch>,
     quote_reads: quotes::QuoteReads,
     strategy_inputs: strategy_inputs::Inputs,
-    depth_candidates: Vec<(String, Option<f64>)>,
+    pub(in crate::runtime::wide) depth_candidates: Vec<(String, Option<f64>)>,
     volume_history_loaded: bool,
     last_history_check: i64,
     last_readiness: i64,
@@ -132,7 +132,7 @@ pub(super) struct Controller {
     last_plan_read: i64,
     last_protection_read: i64,
     last_shadow_read: i64,
-    last_depth: i64,
+    pub(in crate::runtime::wide) last_depth: i64,
     last_rank: i64,
     prefilter_status: Option<serde_json::Value>,
     prefilter_previous: BTreeSet<String>,
@@ -143,10 +143,11 @@ pub(super) struct Controller {
     index_context: super::IndexContext,
     feed_health: serde_json::Value,
     /// Socket B streams depth; while it does not, its keys use REST.
-    feed_full_live: bool,
-    /// The keys the live Full socket carries. Every other key is the
-    /// unstreamed tail the REST depth read still covers (#53).
-    feed_full_keys: BTreeSet<String>,
+    pub(in crate::runtime::wide) feed_full_live: bool,
+    /// The held, shortlist and research-tape keys the live Full socket
+    /// carries. Every other key of those groups is the unstreamed tail the
+    /// REST depth read still covers (#53).
+    pub(in crate::runtime::wide) feed_carried: BTreeSet<String>,
     /// Derivative families streamed as context, for models and the dashboard.
     derivatives_context: Option<serde_json::Value>,
     scan_telemetry: serde_json::Value,
@@ -210,7 +211,7 @@ pub(super) struct Controller {
     /// The built-in ranking the last rank pass produced, best first.
     live_ranking: Vec<super::super::agent::Ranked>,
     /// Top-K names the depth read keeps on the research quote tape.
-    tape: super::tape::TapeWatch,
+    pub(in crate::runtime::wide) tape: super::tape::TapeWatch,
     event_config_reason: Option<&'static str>,
     event_config: Option<planner::PlannerConfig>,
     pub(super) p: Portfolio,
@@ -720,7 +721,7 @@ impl Controller {
             index_context: super::IndexContext::default(),
             feed_health: serde_json::json!({"mode":"rest","fallback":false}),
             feed_full_live: false,
-            feed_full_keys: BTreeSet::new(),
+            feed_carried: BTreeSet::new(),
             derivatives_context: None,
             scan_telemetry: serde_json::json!({}),
             previous_fresh_count: None,

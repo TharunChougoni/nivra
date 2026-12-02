@@ -1209,7 +1209,20 @@ fn a_dropped_socket_falls_back_to_rest_for_its_own_keys_only() {
     // A strike that never ticks is silent on its own: socket B stays live and
     // only that key belongs to the REST chain read. The fixture's provider
     // clocks are old, so the fresh key carries the reading clock.
+    // `snapshot.carried` names held, shortlist (even with no active strategy)
+    // and tape keys on the live socket, never chain or derivative family keys.
+    let held = "NSE_EQ|HELD".to_owned();
+    let tape = "NSE_EQ|TAPE".to_owned();
+    let family = "NSE_FO|FAM".to_owned();
     let mut cache = both();
+    cache.held = BTreeSet::from([held.clone()]);
+    cache.shortlist_keys = BTreeSet::from([cash.clone()]);
+    cache.tape_keys = BTreeSet::from([tape.clone()]);
+    cache.full.keys.extend(
+        [held, cash.clone(), tape.clone(), family]
+            .into_iter()
+            .map(|k| (k, now)),
+    );
     cache.mix.chain_keys = BTreeSet::from([option.clone(), "NSE_FO|26000PE".to_owned()]);
     if let Some(depth) = cache
         .full
@@ -1222,16 +1235,22 @@ fn a_dropped_socket_falls_back_to_rest_for_its_own_keys_only() {
     let snapshot = worker(cache, settings.clone()).snapshot().unwrap();
     assert!(snapshot.full_live);
     assert_eq!(snapshot.chain_silent, vec!["NSE_FO|26000PE"]);
+    assert_eq!(
+        snapshot.carried,
+        BTreeSet::from(["NSE_EQ|A".to_owned(), "NSE_EQ|HELD".to_owned(), tape])
+    );
     assert_eq!(snapshot.health["sockets"]["full"]["chain_silent"], 1);
     assert_eq!(snapshot.health["sockets"]["full"]["state"], "streaming");
 
     // Socket B down: depth goes to REST, screening keeps streaming.
     let mut cache = both();
+    cache.shortlist_keys = BTreeSet::from([cash.clone()]);
     cache.full.connected = false;
     cache.full.last_error = Some("feed_closed");
     let snapshot = worker(cache, settings.clone()).snapshot().unwrap();
     assert!(!snapshot.fallback);
     assert!(!snapshot.full_live);
+    assert!(snapshot.carried.is_empty());
     assert!(snapshot.full.is_empty());
     assert!(snapshot.points.contains_key(&cash));
     assert_eq!(snapshot.health["state"], "streaming");
@@ -1386,6 +1405,7 @@ fn key_health_names_silent_and_stale_keys_with_their_family_and_since() {
         demand: FullDemand {
             held: BTreeSet::from([moving.clone(), quiet.clone()]),
             chain: vec![chain.clone()],
+            shortlist: vec!["NSE_EQ|SHORT".to_owned()],
             ..FullDemand::default()
         },
         generation: 1,
@@ -1404,19 +1424,23 @@ fn key_health_names_silent_and_stale_keys_with_their_family_and_since() {
     link.step(&mut transport, 1001);
     let health = cache.lock().unwrap().health(1001, &settings);
     let keys = &health["sockets"]["full"]["key_health"];
-    assert_eq!(keys["subscribed"], 3);
+    assert_eq!(keys["subscribed"], 4);
     assert_eq!(keys["live"], 1, "one frame priced NSE_EQ|A");
     assert_eq!(keys["stale"], 0);
-    assert_eq!(keys["silent"], 2);
+    assert_eq!(keys["silent"], 3);
     assert_eq!(keys["state"], "silent");
     assert_eq!(keys["silent_since_ms"], 1000, "since subscription");
     assert_eq!(keys["silent_age_ms"], 1);
     assert_eq!(keys["silent_families"]["held"], 1);
     assert_eq!(keys["silent_families"]["chain"], 1);
-    assert_eq!(keys["silent_keys"], serde_json::json!([quiet, chain]));
+    assert_eq!(keys["silent_families"]["shortlist"], 1);
+    assert_eq!(
+        keys["silent_keys"],
+        serde_json::json!([quiet, "NSE_EQ|SHORT", chain])
+    );
     assert_eq!(keys["stale_keys"], serde_json::json!([]));
     // The top level aggregates both sockets by key without rows per key.
-    assert_eq!(health["key_health"]["silent"], 2);
+    assert_eq!(health["key_health"]["silent"], 3);
     assert_eq!(health["key_health"]["state"], "silent");
 
     // The priced key ages past the executable bound: stale, not live.
@@ -1434,7 +1458,7 @@ fn key_health_names_silent_and_stale_keys_with_their_family_and_since() {
     );
     assert_eq!(keys["state"], "silent");
     assert_eq!(health["key_health"]["stale"], 1);
-    assert_eq!(health["key_health"]["silent"], 2);
+    assert_eq!(health["key_health"]["silent"], 3);
 }
 
 /// A reconnect clears the subscription, so a key that was live before is

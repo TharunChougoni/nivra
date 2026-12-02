@@ -209,6 +209,7 @@ impl Link {
         cache.mix.chain = demand.chain.len();
         cache.mix.chain_keys = demand.chain.iter().cloned().collect();
         cache.mix.shortlist = plan.shortlist.len();
+        cache.shortlist_keys = plan.shortlist;
         cache.mix.tape = plan.tape.len();
         cache.tape_keys = plan.tape;
         if dynamic.families.is_some() {

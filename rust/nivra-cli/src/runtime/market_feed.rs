@@ -92,9 +92,10 @@ pub(super) struct Snapshot {
     /// Chain keys socket B has not touched inside the executable bound. Empty
     /// while the whole socket is down: the caller then reads the whole chain.
     pub chain_silent: Vec<String>,
-    /// Every key the live socket carries. A key it does not carry is the only
-    /// kind a REST depth read still covers (#53).
-    pub full_keys: BTreeSet<String>,
+    /// Held, shortlist and research-tape keys the live socket carries. Every
+    /// other key of those groups is the unstreamed tail the REST depth read
+    /// still covers (#53).
+    pub carried: BTreeSet<String>,
     pub fallback: bool,
     pub full_live: bool,
     pub now: i64,
@@ -378,8 +379,19 @@ impl Worker {
         };
         // A key this socket carries reads depth from its pushed frame. While
         // it is not live it carries nothing, so REST covers all its keys.
-        let full_keys = if full_live {
-            cache.full.keys.keys().cloned().collect()
+        let carried = if full_live {
+            cache
+                .full
+                .keys
+                .keys()
+                .filter(|key| {
+                    cache.held.contains(*key)
+                        || cache.shortlist_keys.contains(*key)
+                        || cache.strategy_keys.contains(*key)
+                        || cache.tape_keys.contains(*key)
+                })
+                .cloned()
+                .collect()
         } else {
             BTreeSet::new()
         };
@@ -388,7 +400,7 @@ impl Worker {
             full,
             health: cache.health(now, &self.settings),
             chain_silent,
-            full_keys,
+            carried,
             fallback,
             full_live,
             now,

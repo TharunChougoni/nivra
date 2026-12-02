@@ -242,6 +242,10 @@ pub(super) struct Cache {
     pub full_off: Option<&'static str>,
     pub mix: FullMix,
     pub held: BTreeSet<String>,
+    /// Shortlist keys socket B currently carries. Kept separate from
+    /// `strategy_keys` so carried shortlist names skip the REST depth read even
+    /// when no strategy observation is active.
+    pub shortlist_keys: BTreeSet<String>,
     pub strategy_keys: BTreeSet<String>,
     /// The research tape's watched names this socket carries. Their frames are
     /// archived as evidence; the book acts only on the shortlist.
@@ -323,7 +327,10 @@ impl Cache {
             "held".into()
         } else if self.mix.chain_keys.contains(key) {
             "chain".into()
-        } else if self.strategy_keys.contains(key) || self.tape_keys.contains(key) {
+        } else if self.shortlist_keys.contains(key)
+            || self.strategy_keys.contains(key)
+            || self.tape_keys.contains(key)
+        {
             // A tape key is the ranking's own evidence for the same candidate
             // set, so it counts under the shortlist family a reader knows.
             "shortlist".into()

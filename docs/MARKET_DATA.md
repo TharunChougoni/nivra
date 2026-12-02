@@ -409,10 +409,11 @@ most 2 s old.
 
 `market_feed.depth` reports where executable depth came from this pass:
 `source` (`pushed`, `mixed` or `rest`), `reason` (`depth_mode_rest`,
-`feed_full_down`, `unstreamed_tail` or `null`), `carried_keys` (keys the live
-socket carries), `rest_keys` (keys the depth poll still covers),
-`dropped_keys`, `rest_poll_ms` and `rest_reads_per_min`. A poll with nothing
-to read reports `rest_keys: 0` and `rest_reads_per_min: 0`.
+`feed_full_down`, `unstreamed_tail` or `null`), `carried_keys` (held,
+shortlist and tape keys the live socket carries), `rest_keys` (keys the depth
+poll still covers), `dropped_keys`, `rest_poll_ms` and `rest_reads_per_min`.
+A poll with nothing to read reports `rest_keys: 0` and
+`rest_reads_per_min: 0`.
 
 `market_feed.key_health` and each socket's `key_health` count keys by their
 own state, so a key that silently stops ticking is not read as a quiet market

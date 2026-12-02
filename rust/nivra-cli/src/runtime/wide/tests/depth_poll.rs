@@ -66,4 +66,110 @@ fn a_promoted_key_reads_depth_from_the_pushed_frame_and_skips_the_rest_poll() {
     // A name the socket does not carry keeps the read: the unstreamed tail.
     let (keys, dropped) = tape.batch(&[&key], &BTreeSet::new(), &BTreeSet::new(), 200);
     assert_eq!((keys, dropped), (vec![key.as_str()], 0));
+
+    // In the controller, a promoted key carried on live socket B is skipped
+    // by the REST depth poll, while an unstreamed tape tail or a down socket
+    // keeps the 8 s read.
+    let d = tempfile::tempdir().unwrap();
+    let (mut c, _) = super::super::super::decision::decision_fixture_config(d.path());
+    let archive_pw = d.path().join("archive.pw");
+    fs::write(&archive_pw, "test-password\n").unwrap();
+    fs::set_permissions(
+        &archive_pw,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
+    c.market_archive = Some(crate::runtime::MarketArchiveSettings {
+        url: "postgresql://nivra@127.0.0.1:1/nivra_market".into(),
+        password_file: archive_pw,
+    });
+    let token_path = d.path().join("dash.token");
+    fs::write(&token_path, "0123456789abcdef0123456789abcdef\n").unwrap();
+    fs::set_permissions(
+        &token_path,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
+    c.dashboard_token_file = token_path;
+    let mut controller = super::super::controller::Controller::start_for_test(&c).unwrap();
+    let tail_inst = super::instrument(2);
+    let tail_key = tail_inst.key.clone();
+    let now = 2_000;
+    controller.depth_candidates = vec![(key.clone(), Some(20.0))];
+    controller.reconcile_strategy_inputs(now, true).unwrap();
+    controller.tape.observe(
+        now,
+        &[super::super::super::agent::Ranked {
+            instrument_key: tail_key.clone(),
+            score: 10.0,
+        }],
+        1,
+    );
+    let feed_settings = market_feed::Settings {
+        mode: market_feed::Mode::Ltpc,
+        depth_mode: "full".into(),
+        max_connections: 2,
+        ..market_feed::Settings::default()
+    };
+
+    controller.feed_full_live = true;
+    controller.feed_carried = BTreeSet::from([key.clone(), tail_key.clone()]);
+    assert!(!controller.depth_rest_wanted());
+    assert_eq!(
+        controller.rest_depth_keys(&feed_settings),
+        (Vec::<&str>::new(), 0)
+    );
+    assert_eq!(
+        controller.depth_health(&feed_settings),
+        serde_json::json!({
+            "source": "pushed",
+            "reason": null,
+            "carried_keys": 2,
+            "rest_keys": 0,
+            "dropped_keys": 0,
+            "rest_poll_ms": 8000,
+            "rest_reads_per_min": 0.0,
+        })
+    );
+
+    // Unstreamed tail: only the uncovered tape key uses REST.
+    controller.feed_carried = BTreeSet::from([key.clone()]);
+    assert!(controller.depth_rest_wanted());
+    assert_eq!(
+        controller.rest_depth_keys(&feed_settings),
+        (vec![tail_key.as_str()], 0)
+    );
+    assert_eq!(
+        controller.depth_health(&feed_settings),
+        serde_json::json!({
+            "source": "mixed",
+            "reason": "unstreamed_tail",
+            "carried_keys": 1,
+            "rest_keys": 1,
+            "dropped_keys": 0,
+            "rest_poll_ms": 8000,
+            "rest_reads_per_min": 7.5,
+        })
+    );
+
+    // Socket B down: every promoted key returns to the 8 s REST depth poll.
+    controller.feed_full_live = false;
+    controller.feed_carried.clear();
+    assert!(controller.depth_rest_wanted());
+    assert_eq!(
+        controller.rest_depth_keys(&feed_settings),
+        (vec![key.as_str(), tail_key.as_str()], 0)
+    );
+    assert_eq!(
+        controller.depth_health(&feed_settings),
+        serde_json::json!({
+            "source": "rest",
+            "reason": "feed_full_down",
+            "carried_keys": 0,
+            "rest_keys": 2,
+            "dropped_keys": 0,
+            "rest_poll_ms": 8000,
+            "rest_reads_per_min": 7.5,
+        })
+    );
 }

@@ -280,7 +280,7 @@ impl Controller {
                 note_feed_health(&self.feature_store, snapshot.now, !snapshot.fallback);
                 self.feed_health = snapshot.health;
                 self.feed_full_live = snapshot.full_live;
-                self.feed_full_keys = snapshot.full_keys;
+                self.feed_carried = snapshot.carried;
                 let depth = self.depth_health(settings);
                 self.feed_health["depth"] = depth;
                 self.feed_chain_silent = snapshot.chain_silent.clone();
@@ -350,7 +350,7 @@ impl Controller {
             }
             self.feed_worker = None;
             self.feed_full_live = false;
-            self.feed_full_keys.clear();
+            self.feed_carried.clear();
             self.feed_chain_silent.clear();
             self.feed_health = serde_json::json!({"mode":"rest","fallback":false});
         }
@@ -795,7 +795,10 @@ impl Controller {
     /// The keys one REST depth read covers: the shortlist first, then the
     /// research tape's watched names, minus every name the book holds or the
     /// live socket carries.
-    fn rest_depth_keys(&self, settings: &market_feed::Settings) -> (Vec<&str>, usize) {
+    pub(in crate::runtime::wide) fn rest_depth_keys(
+        &self,
+        settings: &market_feed::Settings,
+    ) -> (Vec<&str>, usize) {
         let held_keys = self
             .p
             .positions
@@ -816,15 +819,14 @@ impl Controller {
             .min(self.config.quote_keys.max_keys)
             .max(shortlist_keys.len());
         self.tape
-            .batch(&shortlist_keys, &held_keys, &self.feed_full_keys, cap)
+            .batch(&shortlist_keys, &held_keys, &self.feed_carried, cap)
     }
 
     /// True when some key still needs the REST depth read. A key the live
     /// socket carries reads its depth from the pushed frame.
-    fn depth_rest_wanted(&self) -> bool {
-        let uncovered = |key: &String| {
-            !self.p.positions.contains_key(key) && !self.feed_full_keys.contains(key)
-        };
+    pub(in crate::runtime::wide) fn depth_rest_wanted(&self) -> bool {
+        let uncovered =
+            |key: &String| !self.p.positions.contains_key(key) && !self.feed_carried.contains(key);
         self.strategy_inputs.selection().iter().any(uncovered) || self.tape.watched().any(uncovered)
     }
 
@@ -832,7 +834,10 @@ impl Controller {
     /// still covers. A silent carried key is reported by `key_health` under its
     /// family rather than declared a dead market, and a silent chain strike
     /// keeps its own per-key read (`sockets.full.chain_silent`).
-    fn depth_health(&self, settings: &market_feed::Settings) -> serde_json::Value {
+    pub(in crate::runtime::wide) fn depth_health(
+        &self,
+        settings: &market_feed::Settings,
+    ) -> serde_json::Value {
         let (keys, dropped) = self.rest_depth_keys(settings);
         let rest = keys.len();
         let reason = if !settings.full_depth() {
@@ -853,7 +858,7 @@ impl Controller {
                 "mixed"
             },
             "reason": reason,
-            "carried_keys": self.feed_full_keys.len(),
+            "carried_keys": self.feed_carried.len(),
             "rest_keys": rest,
             "dropped_keys": dropped,
             "rest_poll_ms": settings.depth_poll_ms,

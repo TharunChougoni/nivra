@@ -128,7 +128,11 @@ impl Controller {
         self.feed_full_live
     }
 
-    pub(super) fn reconcile_strategy_inputs(&mut self, now: i64, rank_due: bool) -> Result<()> {
+    pub(in crate::runtime::wide) fn reconcile_strategy_inputs(
+        &mut self,
+        now: i64,
+        rank_due: bool,
+    ) -> Result<()> {
         let inputs = &mut self.strategy_inputs;
         let run = self.strategy.as_mut();
         let id = run.as_ref().and_then(|run| run.desired_id());

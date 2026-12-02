@@ -352,7 +352,7 @@ impl Controller {
         self.index_context = super::super::IndexContext::default();
         self.derivatives_context = None;
         self.feed_full_live = false;
-        self.feed_full_keys.clear();
+        self.feed_carried.clear();
         self.note_session("session_adopted");
         Ok(())
     }
