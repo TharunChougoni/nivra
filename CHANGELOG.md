@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Quote-tape replay now reads receipts stored inline in a paper book. It
+  fetches imported receipts from the market archive. If a book contains
+  archive references and the archive is unavailable, replay refuses with
+  `archive_quote_read_failed`.
 - An archive-window strategy replay now tapes only the names a strategy can be
   handed (#57). The tape carries the most liquid prepared cash names by
   average daily traded value over the 35 calendar days before the window,

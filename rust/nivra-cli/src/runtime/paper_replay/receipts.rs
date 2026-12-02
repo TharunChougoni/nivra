@@ -60,15 +60,9 @@ impl<'a> QuoteSource<'a> {
                     }
                 }
             }
-            let resolved = if cfg!(test) && self.archive.is_none() {
-                raw.into_iter().map(|(_, body)| Ok(body)).collect()
-            } else {
-                bodies.resolve_page(raw, || {
-                    super::super::market_archive::connect(
-                        self.archive.ok_or("archive_config_missing")?,
-                    )
-                })
-            };
+            let resolved = bodies.resolve_page(raw, || {
+                super::super::market_archive::connect(self.archive.ok_or("archive_config_missing")?)
+            });
             page = times
                 .into_iter()
                 .zip(resolved)
@@ -722,33 +716,6 @@ pub(crate) fn candidate_quotes(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn explicit_archive_gaps_do_not_poison_the_quote_tape() {
-        // A receipt the archive could not take is written as a gap at its own
-        // time, with no quote body. Replay must skip it, not fail the tape.
-        let rows = vec![
-            Ok((1_000, Some(1_000), "first".into(), "wide_quotes".into())),
-            Ok((
-                1_001,
-                Some(1_001),
-                json!({"kind":"archive_quote_gap","received_ms":1_001}).to_string(),
-                "archive_quote_gap".into(),
-            )),
-            Ok((1_002, Some(1_002), "second".into(), "wide_quotes".into())),
-        ];
-        let rows = QuoteSource::new(Path::new("/"), None)
-            .rows(rows.into_iter())
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(
-            rows,
-            vec![
-                (1_000, Some(1_000), "first".into()),
-                (1_002, Some(1_002), "second".into())
-            ]
-        );
-    }
 
     #[test]
     fn replay_accepts_a_large_envelope_of_a_bounded_provider_body() {

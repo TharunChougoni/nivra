@@ -30,12 +30,19 @@ pub fn quote_reference(purpose: &str, raw: &str) -> String {
 type ReceiptKey = ([u8; 32], i64);
 type Bodies = BTreeMap<ReceiptKey, Vec<u8>>;
 
-fn reference_key(raw: &str, received: Option<i64>) -> Result<ReceiptKey> {
+#[derive(Deserialize)]
+struct JournalKind<'a> {
+    kind: Option<&'a str>,
+}
+
+fn journal_reference(raw: &str, received: Option<i64>) -> Result<Option<ReceiptKey>> {
+    let tag: JournalKind<'_> =
+        serde_json::from_str(raw).map_err(|_| "archive_quote_reference_invalid")?;
+    if tag.kind != Some(REFERENCE_KIND) {
+        return Ok(None);
+    }
     let reference: Reference<'_> =
         serde_json::from_str(raw).map_err(|_| "archive_quote_reference_invalid")?;
-    if reference.kind != REFERENCE_KIND {
-        return Err("archive_quote_reference_invalid".into());
-    }
     let hex = reference.sha256;
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("archive_quote_reference_invalid".into());
@@ -44,12 +51,12 @@ fn reference_key(raw: &str, received: Option<i64>) -> Result<ReceiptKey> {
     for (index, byte) in sha256.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16)?;
     }
-    Ok((
+    Ok(Some((
         sha256,
         received
             .filter(|ms| *ms > 0)
             .ok_or("archive_quote_reference_invalid")?,
-    ))
+    )))
 }
 
 fn fetch(db: &mut ArchiveClient, keys: &[ReceiptKey]) -> Result<Bodies> {
@@ -150,7 +157,9 @@ pub fn quote_receipt_bodies(
         .collect()
 }
 
-/// Resolve paper journal references in bounded pages with the original bytes.
+/// Resolve paper journal bodies in bounded pages with the original bytes. A
+/// body the book still holds inline is returned as it is; a reference is
+/// fetched from the archive, once per page.
 #[derive(Default)]
 pub struct QuoteBodies {
     db: Option<ArchiveClient>,
@@ -164,11 +173,11 @@ impl QuoteBodies {
     ) -> Vec<Result<String>> {
         let refs: Vec<_> = rows
             .iter()
-            .map(|(received, raw)| reference_key(raw, *received))
+            .map(|(received, raw)| journal_reference(raw, *received))
             .collect();
         let keys: Vec<_> = refs
             .iter()
-            .filter_map(|key| key.as_ref().ok().copied())
+            .filter_map(|key| key.as_ref().ok().copied().flatten())
             .collect();
         let bodies = (|| {
             if !keys.is_empty() && self.db.is_none() {
@@ -179,9 +188,12 @@ impl QuoteBodies {
                 None => Ok(BTreeMap::new()),
             }
         })();
-        refs.into_iter()
-            .map(|key| {
-                let key = key?;
+        rows.into_iter()
+            .zip(refs)
+            .map(|((_, raw), reference)| {
+                let Some(key) = reference? else {
+                    return Ok(raw);
+                };
                 let compressed = bodies
                     .as_ref()
                     .map_err(|_| "archive_quote_read_failed")?
@@ -198,18 +210,71 @@ impl QuoteBodies {
         receipt_ms: Option<i64>,
         connect: impl FnOnce() -> Result<ArchiveClient>,
     ) -> Result<String> {
+        journal_reference(&raw, receipt_ms)?.ok_or("archive_quote_reference_invalid")?;
         self.resolve_page(vec![(receipt_ms, raw)], connect)
             .pop()
             .expect("one receipt")
     }
 
     pub fn read(db: &mut ArchiveClient, raw: &str, receipt_ms: Option<i64>) -> Result<String> {
-        let key = reference_key(raw, receipt_ms)?;
+        let key = journal_reference(raw, receipt_ms)?.ok_or("archive_quote_reference_invalid")?;
         decode(
             key,
             fetch(db, &[key])?
                 .get(&key)
                 .ok_or("archive_quote_body_missing")?,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn resolve_page_leaves_inline_receipts_alone_and_fetches_only_references() {
+        let inline = r#"{"source":"upstox-readonly-v1","purpose":"scanner_metadata","received_ms":1000,"body":"{}"}"#
+            .to_string();
+        let reference = quote_reference("scanner_metadata", "{}");
+        let connects = Cell::new(0);
+        let resolved = QuoteBodies::default().resolve_page(
+            vec![
+                (Some(1_000), inline.clone()),
+                (Some(1_001), reference),
+                (Some(1_002), inline.clone()),
+            ],
+            || {
+                connects.set(connects.get() + 1);
+                Err("archive_unreachable".into())
+            },
+        );
+        let text = |body: &Result<String>| body.as_ref().ok().cloned();
+        assert_eq!(resolved.len(), 3);
+        assert_eq!(text(&resolved[0]), Some(inline.clone()));
+        assert_eq!(
+            resolved[1].as_ref().err().map(ToString::to_string),
+            Some("archive_quote_read_failed".to_string())
+        );
+        assert_eq!(text(&resolved[2]), Some(inline.clone()));
+        assert_eq!(connects.get(), 1);
+        let mut bodies = QuoteBodies::default();
+        let inline_only = bodies
+            .resolve_page(vec![(Some(1_000), "{\"received_ms\":1000}".into())], || {
+                Err("archive_unreachable".into())
+            });
+        assert_eq!(
+            text(&inline_only[0]),
+            Some("{\"received_ms\":1000}".to_string())
+        );
+        assert_eq!(
+            bodies
+                .resolve(inline, Some(1_000), || panic!(
+                    "inline receipt opened the archive"
+                ))
+                .unwrap_err()
+                .to_string(),
+            "archive_quote_reference_invalid"
+        );
     }
 }

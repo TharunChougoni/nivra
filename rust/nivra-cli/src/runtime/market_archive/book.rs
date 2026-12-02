@@ -341,11 +341,12 @@ mod tests {
             old_cfg.session,
             100,
             last,
-        );
-        assert_eq!(
-            inline.err().as_deref(),
-            Some("archive_quote_reference_invalid")
-        );
+        )?
+        .receipts
+        .into_iter()
+        .map(|r| (r.at_ms, r.receipt_ms, r.kind, r.observations))
+        .collect::<Vec<_>>();
+        assert_eq!(inline, before_receipts);
 
         let imported = import(&mut archive_db, &old_dir, false)?;
         assert_eq!(imported["inserted"], total_quote_ticks);

@@ -16,9 +16,10 @@ use nivra_core::{
 };
 use nivra_store::market_archive::{
     FeedBatch, FeedBidLevel, FeedObservation, FeedPurpose, QuoteBatch, QuoteObservation,
-    QuotePurpose, Receipt, init, write_feed_quotes, write_quotes,
+    QuotePurpose, Receipt, init, quote_reference, write_feed_quotes, write_quotes,
 };
 use std::collections::BTreeMap;
+use std::fs;
 
 fn price(text: &str) -> Price {
     Price::parse(text).unwrap()
@@ -122,6 +123,120 @@ fn window(from_ms: i64, to_ms: i64, session: NaiveDate) -> ArchiveWindow {
         receipt_id: None,
         price_basis: Default::default(),
     }
+}
+
+fn quote_envelope(received: i64, purpose: &str) -> String {
+    let body = json!({
+        "status": "success",
+        "data": {"NSE_EQ:AAA": {
+            "instrument_token": "NSE_EQ|AAA",
+            "symbol": "AAA",
+            "timestamp": received,
+            "depth": {
+                "buy": [{"price": 100.0, "quantity": 40}],
+                "sell": [{"price": 100.05, "quantity": 100}]
+            },
+            "lower_circuit_limit": 90.0,
+            "upper_circuit_limit": 110.0,
+            "volume": 1_000
+        }}
+    });
+    json!({
+        "source": "upstox-readonly-v1",
+        "purpose": purpose,
+        "requested_ms": received - 1,
+        "received_ms": received,
+        "body": body.to_string()
+    })
+    .to_string()
+}
+
+fn session_book(directory: &Path, session: NaiveDate, rows: &[(i64, &str, String)]) -> Connection {
+    fs::write(
+        directory.join("wide-universe.json"),
+        json!({
+            "session": session,
+            "instruments": [
+                {"key": "NSE_EQ|AAA", "symbol": "AAA", "series": "EQ", "tick": "0.05"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let db = Connection::open(directory.join("paper.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE ticks(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, receipt INTEGER, body TEXT, event TEXT NOT NULL);
+         CREATE INDEX ticks_event_receipt_idx ON ticks(event, receipt, id);",
+    )
+    .unwrap();
+    for (at, event, body) in rows {
+        db.execute(
+            "INSERT INTO ticks(at,receipt,body,event) VALUES(?1,?1,?2,?3)",
+            rusqlite::params![at, body, event],
+        )
+        .unwrap();
+    }
+    db
+}
+
+fn receipt_rows(evidence: &QuoteEvidence) -> Vec<(i64, i64, QuotePurposeV1, Vec<&str>)> {
+    evidence
+        .receipts
+        .iter()
+        .map(|receipt| {
+            let keys = receipt
+                .observations
+                .iter()
+                .filter_map(|observation| observation["key"].as_str())
+                .collect();
+            (receipt.at_ms, receipt.receipt_ms, receipt.kind, keys)
+        })
+        .collect()
+}
+
+#[test]
+fn journal_bodies_read_inline_receipts_and_refuse_archive_references_without_an_archive() {
+    let directory = tempfile::tempdir().unwrap();
+    let session: NaiveDate = "2026-10-16".parse().unwrap();
+    let quoted = quote_envelope(1_002, "scanner_metadata");
+    let db = session_book(
+        directory.path(),
+        session,
+        &[
+            (
+                1_000,
+                "wide_quotes",
+                quote_envelope(1_000, "execution_or_protection"),
+            ),
+            (
+                1_001,
+                "archive_quote_gap",
+                json!({"kind":"archive_quote_gap","received_ms":1_001}).to_string(),
+            ),
+            (1_002, "scanner_metadata", quoted.clone()),
+        ],
+    );
+    let inline =
+        quote_receipts_bounded(QuoteSource::new(directory.path(), None), session, 10, 1_500)
+            .unwrap();
+    assert_eq!(
+        receipt_rows(&inline),
+        [
+            (1_000, 1_000, QuotePurposeV1::Protection, vec!["NSE_EQ|AAA"]),
+            (1_002, 1_002, QuotePurposeV1::Screen, vec!["NSE_EQ|AAA"]),
+        ]
+    );
+
+    db.execute(
+        "UPDATE ticks SET body=?1 WHERE at=1002",
+        [quote_reference("scanner_metadata", &quoted)],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(
+        quote_receipts_bounded(QuoteSource::new(directory.path(), None), session, 10, 1_500).err(),
+        Some("archive_quote_read_failed".to_string())
+    );
 }
 
 #[test]
