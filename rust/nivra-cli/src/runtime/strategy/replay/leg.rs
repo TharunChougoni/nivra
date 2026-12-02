@@ -569,7 +569,7 @@ impl<'a> Leg<'a> {
     }
 
     /// Track the running drawdown after the event's book changes.
-    pub(super) fn drawdown(&mut self) -> Result<()> {
+    fn drawdown(&mut self) -> Result<()> {
         if !self.settle_equity {
             return Ok(());
         }
