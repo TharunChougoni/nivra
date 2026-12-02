@@ -49,7 +49,10 @@ impl ActionKind {
 
     /// Splits and bonuses restate the share count; a dividend pays cash.
     pub fn restates_shares(self) -> bool {
-        !matches!(self, Self::Dividend)
+        match self {
+            Self::Split | Self::Bonus => true,
+            Self::Dividend => false,
+        }
     }
 }
 
@@ -102,10 +105,10 @@ impl RecordedAction {
         if key.is_empty() || key.len() > 160 || key.chars().any(char::is_control) {
             return Err("corporate_action_instrument_invalid");
         }
-        let matched = match (kind, rule) {
-            (ActionKind::Dividend, Rule::Cash { paise }) => paise > 0,
-            (ActionKind::Split | ActionKind::Bonus, Rule::Shares(_)) => true,
-            _ => false,
+        let restates_shares = kind.restates_shares();
+        let matched = match rule {
+            Rule::Shares(_) => restates_shares,
+            Rule::Cash { paise } => !restates_shares && paise > 0,
         };
         if !matched {
             return Err("corporate_action_rule_mismatch");

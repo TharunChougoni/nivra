@@ -31,9 +31,9 @@ pub struct CorporateActionRow {
 impl CorporateActionRow {
     /// The action a read applies, once the row states one kind and one rule.
     pub fn action(&self) -> Result<RecordedAction> {
-        let rule = match (self.kind, self.ratio, self.amount_paise) {
-            (ActionKind::Split | ActionKind::Bonus, Some(ratio), None) => Rule::Shares(ratio),
-            (ActionKind::Dividend, None, Some(paise)) => Rule::Cash { paise },
+        let rule = match (self.ratio, self.amount_paise) {
+            (Some(ratio), None) if self.kind.restates_shares() => Rule::Shares(ratio),
+            (None, Some(paise)) if !self.kind.restates_shares() => Rule::Cash { paise },
             _ => return Err("corporate_action_rule_mismatch".into()),
         };
         Ok(RecordedAction::new(

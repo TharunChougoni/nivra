@@ -86,41 +86,36 @@ fn row(value: &Value, recorded_ms: i64) -> Result<CorporateActionRow> {
         _ => return Err("corporate_action_kind_invalid".into()),
     };
     let source = text(object, "source", "corporate_action_source_missing")?.to_owned();
-    let (ratio, amount_paise) = match kind {
-        ActionKind::Split | ActionKind::Bonus => {
-            if object.contains_key("amount_paise") {
-                return Err("corporate_action_rule_mismatch".into());
-            }
-            // The share restatement the source states: `shares_before`
-            // existing shares became `shares_after`. Nothing is derived.
-            let before = integer(
-                object,
-                "shares_before",
-                "corporate_action_ratio_missing",
-                "corporate_action_ratio_invalid",
-            )?;
-            let after = integer(
-                object,
-                "shares_after",
-                "corporate_action_ratio_missing",
-                "corporate_action_ratio_invalid",
-            )?;
-            let before = u32::try_from(before).map_err(|_| "corporate_action_ratio_invalid")?;
-            let after = u32::try_from(after).map_err(|_| "corporate_action_ratio_invalid")?;
-            (Some(ShareRatio::new(before, after)?), None)
+    let (ratio, amount_paise) = if kind.restates_shares() {
+        if object.contains_key("amount_paise") {
+            return Err("corporate_action_rule_mismatch".into());
         }
-        ActionKind::Dividend => {
-            if object.contains_key("shares_before") || object.contains_key("shares_after") {
-                return Err("corporate_action_rule_mismatch".into());
-            }
-            let paise = integer(
-                object,
-                "amount_paise",
-                "corporate_action_amount_missing",
-                "corporate_action_amount_invalid",
-            )?;
-            (None, Some(paise))
+        let before = integer(
+            object,
+            "shares_before",
+            "corporate_action_ratio_missing",
+            "corporate_action_ratio_invalid",
+        )?;
+        let after = integer(
+            object,
+            "shares_after",
+            "corporate_action_ratio_missing",
+            "corporate_action_ratio_invalid",
+        )?;
+        let before = u32::try_from(before).map_err(|_| "corporate_action_ratio_invalid")?;
+        let after = u32::try_from(after).map_err(|_| "corporate_action_ratio_invalid")?;
+        (Some(ShareRatio::new(before, after)?), None)
+    } else {
+        if object.contains_key("shares_before") || object.contains_key("shares_after") {
+            return Err("corporate_action_rule_mismatch".into());
         }
+        let paise = integer(
+            object,
+            "amount_paise",
+            "corporate_action_amount_missing",
+            "corporate_action_amount_invalid",
+        )?;
+        (None, Some(paise))
     };
     let recorded = CorporateActionRow {
         instrument_key: instrument_key.to_owned(),
@@ -386,6 +381,14 @@ mod tests {
             ),
             (
                 r#"[{"instrument_key":"NSE_EQ|A","ex_date":"2026-02-10","kind":"split","shares_before":1,"shares_after":2,"amount_paise":100,"source":"x"}]"#,
+                "corporate_action_rule_mismatch",
+            ),
+            (
+                r#"[{"instrument_key":"NSE_EQ|A","ex_date":"2026-02-10","kind":"bonus","shares_before":1,"shares_after":2,"amount_paise":100,"source":"x"}]"#,
+                "corporate_action_rule_mismatch",
+            ),
+            (
+                r#"[{"instrument_key":"NSE_EQ|A","ex_date":"2026-02-10","kind":"dividend","shares_before":1,"shares_after":2,"source":"x"}]"#,
                 "corporate_action_rule_mismatch",
             ),
             (
