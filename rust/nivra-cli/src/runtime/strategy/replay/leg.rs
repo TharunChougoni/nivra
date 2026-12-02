@@ -499,26 +499,20 @@ impl<'a> Leg<'a> {
         else {
             return self.drawdown();
         };
-        for late in ahead {
-            let Ok(late) = late else { continue };
-            // Only a receipt the controller committed before the actions apply
-            // can replace the quote they observed.
-            if late.event.at > gate_at {
-                continue;
-            }
-            let screening = matches!(late.event.kind, EventKind::Screen);
-            for o in &late.event.observations {
-                if (screening && o.archive_sha256.is_none())
-                    || exec
-                        .get(&o.key)
-                        .is_none_or(|observed| !o.quote.clock().replaces(observed.clock()))
-                {
-                    continue;
-                }
-                exec.remove(&o.key);
-            }
-        }
-        exec.retain(|_, quote| quote.fresh(gate_at, MAX_FINANCIAL_AGE_MS));
+        let current = current_receipts_at(&exec, ahead, gate_at);
+        nivra_core::decision::revalidate_quotes(
+            &mut exec,
+            |key| {
+                current.get(key).map(|(quote, available_at_ms)| {
+                    nivra_core::decision::CurrentReceipt {
+                        quote,
+                        available_at_ms: *available_at_ms,
+                    }
+                })
+            },
+            gate_at,
+            nivra_core::decision::ReceiptPolicy::replay(),
+        );
         let called = seq
             .and_then(|seq| self.worker.reply(seq, at))
             .and_then(|bytes| parse_actions(&bytes, &instruments));
@@ -560,7 +554,11 @@ impl<'a> Leg<'a> {
                     });
                 }
                 for (key, quote) in &exec {
-                    self.depth.insert(key.clone(), quote.clone());
+                    if let Some(target) = self.depth.get_mut(key) {
+                        nivra_core::decision::sync_remaining_depth(target, quote);
+                    } else {
+                        self.depth.insert(key.clone(), quote.clone());
+                    }
                 }
                 record(gate_at, results, &mut self.outcomes, &mut self.refusals);
             }
@@ -694,6 +692,37 @@ impl<'a> Leg<'a> {
             "first_strategy_failures": self.first_failures,
         }))
     }
+}
+
+fn current_receipts_at(
+    observed: &BTreeMap<String, Quote>,
+    ahead: &VecDeque<Result<Scanned>>,
+    gate_at: i64,
+) -> BTreeMap<String, (Quote, i64)> {
+    let mut current: BTreeMap<String, (Quote, i64)> = observed
+        .iter()
+        .map(|(key, quote)| (key.clone(), (quote.clone(), quote.receipt)))
+        .collect();
+    for late in ahead {
+        let Ok(late) = late else { continue };
+        // Only a receipt the controller committed before the actions apply
+        // can replace the quote they observed.
+        if late.event.at > gate_at {
+            continue;
+        }
+        let screening = matches!(late.event.kind, EventKind::Screen);
+        for o in &late.event.observations {
+            if screening && o.archive_sha256.is_none() {
+                continue;
+            }
+            if let Some(entry) = current.get_mut(&o.key)
+                && o.quote.clock().replaces(entry.0.clock())
+            {
+                *entry = (o.quote.clone(), late.event.available_at);
+            }
+        }
+    }
+    current
 }
 
 fn record(

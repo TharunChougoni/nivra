@@ -121,8 +121,13 @@ impl Session<'_> {
                 self.quotes.insert(key, q);
             }
         }
-        self.quotes
-            .retain(|_, quote| quote.fresh(now, MAX_FINANCIAL_AGE_MS));
+        self.quotes.retain(|key, quote| {
+            quote.fresh(now, MAX_FINANCIAL_AGE_MS)
+                || self
+                    .flight
+                    .as_ref()
+                    .is_some_and(|flight| flight.quotes.contains_key(key))
+        });
         if !self
             .ledger
             .book
@@ -141,6 +146,7 @@ impl Session<'_> {
             .filter_map(|key| {
                 self.quotes
                     .get(key)
+                    .filter(|quote| quote.fresh(now, MAX_FINANCIAL_AGE_MS))
                     .map(|quote| (key.clone(), quote.clone()))
             })
             .collect();
@@ -187,7 +193,7 @@ impl Session<'_> {
             if let Some(raw) = self
                 .quotes
                 .get(&key)
-                .filter(|q| (q.receipt, q.source) == (original.receipt, original.source))
+                .filter(|q| q.clock() == original.clock())
             {
                 quotes.insert(key, raw.clone());
             }
@@ -270,17 +276,20 @@ impl Session<'_> {
                 return;
             }
         };
-        flight.quotes.retain(|key, frozen| {
-            if let Some(latest) = self.quotes.get(key)
-                && (latest.receipt, latest.source) == (frozen.receipt, frozen.source)
-            {
-                frozen.bid_units = frozen.bid_units.min(latest.bid_units);
-                frozen.ask_units = frozen.ask_units.min(latest.ask_units);
-                true
-            } else {
-                false
-            }
-        });
+        let decision_at = clock();
+        nivra_core::decision::revalidate_quotes(
+            &mut flight.quotes,
+            |key| {
+                self.quotes
+                    .get(key)
+                    .map(|quote| nivra_core::decision::CurrentReceipt {
+                        quote,
+                        available_at_ms: quote.receipt,
+                    })
+            },
+            decision_at,
+            nivra_core::decision::ReceiptPolicy::paper(),
+        );
         let mut next = self.ledger.book.clone();
         let results = match strategy::apply(
             &mut next,
@@ -297,7 +306,13 @@ impl Session<'_> {
                 return;
             }
         };
-        self.quotes.extend(flight.quotes);
+        for (key, quote) in flight.quotes {
+            if let Some(target) = self.quotes.get_mut(&key) {
+                nivra_core::decision::sync_remaining_depth(target, &quote);
+            } else {
+                self.quotes.insert(key, quote);
+            }
+        }
         self.ledger.book = next;
         self.ledger.counts.evaluated += 1;
         self.ledger.counts.paired += u64::from(flight.comparator);

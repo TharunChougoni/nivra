@@ -16,6 +16,8 @@ pub mod book_phase;
 
 pub mod corporate;
 
+pub mod decision;
+
 pub mod execution;
 
 pub mod discovery;

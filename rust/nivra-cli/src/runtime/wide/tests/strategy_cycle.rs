@@ -980,6 +980,367 @@ fn shadow_and_live_reconcile_identical_stream_and_seal_one_session() {
 }
 
 #[test]
+fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
+    use crate::runtime::strategy::replay;
+    use crate::runtime::strategy_library::{Control, ControlRecord};
+
+    let Some(worker) = worker_config() else {
+        return;
+    };
+    let worker = WorkerConfig {
+        call_deadline_ms: 5_000,
+        ..worker
+    };
+    let mut tape = Tape::new();
+    let base = tape.events[0]["at"].as_i64().unwrap();
+    let synthetic_event = |at: i64, bid: &str, ask: &str, units: u64, source: i64, receipt: i64| {
+        json!({
+            "at": at,
+            "available_at": at,
+            "kind": "protection",
+            "observations": [{
+                "key": "NSE_EQ|TESTA",
+                "quote": {
+                    "bid": bid,
+                    "ask": ask,
+                    "bid_units": units,
+                    "ask_units": units,
+                    "source": source,
+                    "receipt": receipt
+                },
+                "lower_circuit_limit": "50.00",
+                "upper_circuit_limit": "150.00",
+                "volume": 100000
+            }]
+        })
+    };
+    // Frozen synthetic sequence:
+    // 0: base         -> quote fresh, strategy buys TESTA (paused during call)
+    // 1: base + 200   -> newer receipt arrives before +500 decision time -> invalidates step 0
+    // 2: base + 1000  -> same receipt with ask_units=6; 3 buys -> 4 + 2 filled, 3rd refused (0 left)
+    // 3: base + 2000  -> bid hits stop 99.50 -> protection sells 6 @ 99.45
+    // 4: base + 10000 -> quote 1600 ms old at observe, 2100 ms old at +500 decision -> stale refused
+    let events = vec![
+        synthetic_event(base, "99.95", "100.00", 500, base - 100, base - 50),
+        synthetic_event(base + 200, "100.00", "100.05", 500, base + 150, base + 190),
+        synthetic_event(base + 1_000, "99.95", "100.00", 6, base + 900, base + 950),
+        synthetic_event(
+            base + 2_000,
+            "99.45",
+            "99.50",
+            500,
+            base + 1_900,
+            base + 1_950,
+        ),
+        synthetic_event(
+            base + 10_000,
+            "99.95",
+            "100.00",
+            500,
+            base + 8_400,
+            base + 8_450,
+        ),
+    ];
+    let events_jsonl: String = events.iter().map(|e| format!("{e}\n")).collect();
+    let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["events_sha256"] = json!(digest(events_jsonl.as_bytes()));
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+
+    let source = b"def on_observation(obs):
+    at = obs['at_ms']
+    base = obs['params']['base_ms']
+    key = 'NSE_EQ|TESTA'
+    if at == base:
+        for _ in range(15000000):
+            pass
+        return {'actions': [{'instrument_key': key, 'side': 'buy', 'max_price': '100.00',
+            'rationale': 'superseded', 'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
+    if at == base + 1000:
+        return {'actions': [
+            {'instrument_key': key, 'side': 'buy', 'max_price': '100.00', 'conviction': '0.4',
+                'rationale': 'slice 1', 'exit_intent': {'stop': '99.50', 'target': '101.00'}},
+            {'instrument_key': key, 'side': 'buy', 'max_price': '100.00', 'conviction': '0.6',
+                'rationale': 'slice 2', 'exit_intent': {'stop': '99.50', 'target': '101.00'}},
+            {'instrument_key': key, 'side': 'buy', 'max_price': '100.00', 'conviction': '0.9',
+                'rationale': 'exhausted', 'exit_intent': {'stop': '99.50', 'target': '101.00'}},
+        ]}
+    if at == base + 10000:
+        for _ in range(15000000):
+            pass
+        return {'actions': [{'instrument_key': key, 'side': 'buy', 'max_price': '100.00',
+            'rationale': 'stale', 'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
+    return {'actions': []}
+";
+    let mut shadow_source = source.to_vec();
+    shadow_source.extend_from_slice(b"\n# Independent shadow candidate\n");
+    let params = json!({"base_ms": base});
+    let mut parameters: replay::Parameters = serde_json::from_str(PARAMETERS).unwrap();
+    parameters.params = params.clone();
+    parameters.decision_latency_ms = Some(500);
+
+    // 1. Historical replay adapter
+    let replay_report = replay::run(
+        &worker,
+        source,
+        &parameters,
+        &manifest_bytes,
+        replay::EventSource::journal(events_jsonl.as_bytes()),
+        &|| None,
+    )
+    .unwrap()
+    .unwrap();
+
+    // 2 & 3. Paper controller and paper shadow adapters over the identical tape
+    tape.events = events;
+    let library_root = crate::runtime::strategy_library::root(&tape.c).unwrap();
+    let library = Library::at(library_root.clone());
+    let live_id = register(&library, source, params.clone(), |_| {});
+    let candidate_id = register(&library, &shadow_source, params, |_| {});
+    library
+        .append(ControlRecord {
+            at_ms: 1,
+            control: Control::Pin {
+                strategy_id: live_id,
+            },
+        })
+        .unwrap();
+    let setup = super::super::strategy_run::shadow::Setup {
+        config: tape.c.clone(),
+        choice: Default::default(),
+        worker: worker.clone(),
+        settings: tape.p.settings.clone(),
+        sessions: 1,
+        open_ms: base - 5 * 60_000,
+        end_ms: base + 300_000,
+        notify: None,
+    };
+    let mut run = StrategyRun::new(Library::at(library_root), worker, Default::default(), None);
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(setup.open_ms - 1));
+    let time = clock.clone();
+    run.host_shadow_fixture(
+        super::super::strategy_run::shadow::ShadowSlot::start_with_clock(
+            setup.clone(),
+            move || time.load(std::sync::atomic::Ordering::Relaxed),
+        )
+        .unwrap(),
+    );
+    wait_for(|| run.shadow_slot().is_some());
+    run.settle_startup(&tape.db, &tape.c, setup.open_ms - 1)
+        .unwrap();
+    wait_for(|| run.shadow_slot().is_some_and(|slot| slot.ready()));
+
+    let set_clock = |at: i64| clock.store(at, std::sync::atomic::Ordering::Relaxed);
+    let capture = super::super::strategy_run::Capture {
+        top_n: 20,
+        live: true,
+        shadow: true,
+    };
+
+    // Step 0: observe at `base`, then deliver Step 1 (`base + 200`) while workers run
+    set_clock(base);
+    tape.protect_at(0, base);
+    run.shadow_slot().unwrap().receipts(tape.fresh(base));
+    run.start_shared(
+        tape.frozen(base),
+        &tape.p,
+        super::super::strategy_run::Capture { ..capture },
+        &|| base,
+    );
+    wait_for(|| run.shadow_slot().is_some_and(|slot| !slot.ready()));
+    set_clock(base + 200);
+    tape.protect_at(1, base + 200);
+    run.shadow_slot().unwrap().receipts(tape.fresh(base + 200));
+    set_clock(base + 500);
+    run.wait();
+    run.poll(
+        &mut tape.db,
+        &tape.c,
+        &mut tape.p,
+        &mut tape.scan,
+        &|| base + 500,
+        None,
+    )
+    .unwrap();
+    wait_for(|| run.shadow_slot().is_some_and(|slot| !slot.busy()));
+    wait_for(|| run.shadow_slot().is_some_and(|slot| slot.ready()));
+
+    // Step 2: same receipt consumes 4 + 2 = 6 ask_units, 3rd buy refused (`insufficient_depth`)
+    set_clock(base + 1_000);
+    tape.protect_at(2, base + 1_000);
+    run.shadow_slot()
+        .unwrap()
+        .receipts(tape.fresh(base + 1_000));
+    run.start_shared(
+        tape.frozen(base + 1_000),
+        &tape.p,
+        super::super::strategy_run::Capture { ..capture },
+        &|| base + 1_000,
+    );
+    run.wait();
+    run.poll(
+        &mut tape.db,
+        &tape.c,
+        &mut tape.p,
+        &mut tape.scan,
+        &|| base + 1_500,
+        None,
+    )
+    .unwrap();
+    wait_for(|| run.shadow_slot().is_some_and(|slot| !slot.busy()));
+    wait_for(|| run.shadow_slot().is_some_and(|slot| slot.ready()));
+    assert_eq!(
+        tape.scan.samples["NSE_EQ|TESTA"]
+            .executable
+            .as_ref()
+            .unwrap()
+            .ask_units,
+        0
+    );
+
+    // Step 3: protective stop closes 6 units @ 99.45 on both books
+    set_clock(base + 2_000);
+    tape.protect_at(3, base + 2_000);
+    run.shadow_slot()
+        .unwrap()
+        .receipts(tape.fresh(base + 2_000));
+    run.start_shared(
+        tape.frozen(base + 2_000),
+        &tape.p,
+        super::super::strategy_run::Capture { ..capture },
+        &|| base + 2_000,
+    );
+    run.wait();
+    run.poll(
+        &mut tape.db,
+        &tape.c,
+        &mut tape.p,
+        &mut tape.scan,
+        &|| base + 2_500,
+        None,
+    )
+    .unwrap();
+    wait_for(|| run.shadow_slot().is_some_and(|slot| !slot.busy()));
+    wait_for(|| run.shadow_slot().is_some_and(|slot| slot.ready()));
+
+    // Step 4: quote is 1600 ms old at observe (`base + 10_000`), 2100 ms old at decision (`base + 10_500`)
+    set_clock(base + 10_000);
+    tape.protect_at(4, base + 10_000);
+    run.shadow_slot()
+        .unwrap()
+        .receipts(tape.fresh(base + 10_000));
+    run.start_shared(
+        tape.frozen(base + 10_000),
+        &tape.p,
+        super::super::strategy_run::Capture { ..capture },
+        &|| base + 10_000,
+    );
+    wait_for(|| run.shadow_slot().is_some_and(|slot| !slot.ready()));
+    set_clock(base + 10_500);
+    run.wait();
+    run.poll(
+        &mut tape.db,
+        &tape.c,
+        &mut tape.p,
+        &mut tape.scan,
+        &|| base + 10_500,
+        None,
+    )
+    .unwrap();
+    wait_for(|| run.shadow_slot().is_some_and(|slot| !slot.busy()));
+
+    set_clock(setup.end_ms);
+    run.finish_shadow(&tape.db, &tape.p);
+    let status =
+        || super::super::strategy_run::shadow::status(&tape.c, Some(&candidate_id)).unwrap();
+    wait_for(|| status()["state"] == "completed");
+    let shadow_report = status();
+    assert_eq!(
+        shadow_report["summary"]["comparable"], true,
+        "{shadow_report}"
+    );
+
+    let store = crate::runtime::autoresearch::open(&tape.c).unwrap();
+    let window = store.shadow_window(Some(&candidate_id)).unwrap().unwrap();
+    let ledger: Value = serde_json::from_slice(
+        &store
+            .shadow_ledger(window.id, tape.c.session)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let shadow_book: Portfolio = serde_json::from_value(ledger["book"].clone()).unwrap();
+
+    // Exact fill, fee, and cash parity across replay, paper controller, and paper shadow.
+    let expected_fills = vec![
+        (true, 4_u64, "100".to_owned(), "0.4".to_owned()),
+        (true, 2_u64, "100".to_owned(), "0.2".to_owned()),
+        (false, 6_u64, "99.45".to_owned(), "0.6".to_owned()),
+    ];
+    let summarize_fills = |fills: &[nivra_core::execution::Fill]| -> Vec<_> {
+        fills
+            .iter()
+            .map(|f| {
+                (
+                    f.buy,
+                    f.units,
+                    f.price.amount().to_string(),
+                    f.fee.to_string(),
+                )
+            })
+            .collect()
+    };
+    let replay_fills: Vec<_> = replay_report["fills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["buy"].as_bool().unwrap(),
+                f["units"].as_u64().unwrap(),
+                f["price"].as_str().unwrap().to_owned(),
+                f["fee"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(replay_fills, expected_fills);
+    assert_eq!(summarize_fills(&tape.p.fills), expected_fills);
+    assert_eq!(summarize_fills(&shadow_book.fills), expected_fills);
+
+    assert_eq!(replay_report["summary"]["ending_cash"], json!(tape.p.cash));
+    assert_eq!(shadow_book.cash, tape.p.cash);
+    assert_eq!(replay_report["summary"]["open_positions"], json!(0));
+    assert!(tape.p.positions.is_empty());
+    assert!(shadow_book.positions.is_empty());
+
+    // Explicit adapter policy outcomes:
+    // - Replay (DropUnavailable): superseded + stale -> quote_unavailable: 2
+    // - Controller & Shadow (DeferToGate): superseded -> quote_unavailable: 1, stale -> stale_quote: 1
+    assert_eq!(
+        replay_report["action_outcomes"],
+        json!({"filled": 2, "insufficient_depth": 1, "quote_unavailable": 2})
+    );
+    let controller_outcomes: Vec<_> = recent_actions(&tape.db)
+        .unwrap()
+        .into_iter()
+        .map(|row| row["outcome"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        controller_outcomes,
+        [
+            "stale_quote",
+            "insufficient_depth",
+            "filled",
+            "filled",
+            "quote_unavailable",
+        ]
+    );
+    assert_eq!(
+        shadow_report["summary"]["shadow"]["outcomes"],
+        json!({"filled": 2, "insufficient_depth": 1, "quote_unavailable": 1, "stale_quote": 1})
+    );
+}
+
+#[test]
 fn slow_shadow_skips_a_scan_and_disable_leaves_live_protection_running() {
     use crate::runtime::strategy_library::{Control, ControlRecord};
     let Some(worker) = worker_config() else {
