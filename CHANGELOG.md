@@ -312,6 +312,19 @@
 
 ### Changed
 
+- One replay pass now compares several strategies at once (#77). The reader
+  decodes the tape once and feeds the same typed events to every candidate in
+  tape order, and each candidate keeps its own book, selection, depth ledger
+  and Python worker, so its canonical report is byte-identical to the report of
+  replaying it alone. Three strategies cost one archive read instead of three,
+  and they finish together, so a comparison never decides on partial evidence.
+  A candidate whose source fails the review gate or whose parameters are
+  invalid is refused on its own; a pass the host stops on budget or preemption
+  returns no report for any candidate. A gated replay's parent comparator is
+  one such candidate and is graded on the same held-out dates from the same
+  read, so a gate over an archive window now reads the window once instead of
+  twice. `adapter_sha256` covers the new files, so every replay report from an
+  earlier build hashes differently.
 - Depth for a key socket B carries now comes from its pushed Full frame, and
 the REST depth poll no longer runs for it (#53). The research tape's watched
 names join the Full demand after the live demand, so their frames are pushed
@@ -426,6 +439,12 @@ socket that carries several modes, which Nivra never opens.
 
 ### Upgrade
 
+- No host step for the single-pass strategy comparison (#77): the pass is the
+  only replay path, so `backtest` and the gate use it without a config change.
+  Every replay report from an earlier build carries a different
+  `adapter_sha256` and no longer matches this build, so a strategy whose
+  library entry was accepted before the upgrade is re-reviewed when it is next
+  submitted; re-run the replay to record a report the paper controller accepts.
 - No host step for the bounded replay universe (#57): the key defaults to 100
   and the tape is built from the archive, so an upgraded host uses the new
   shape without a config change. To widen or narrow it, set

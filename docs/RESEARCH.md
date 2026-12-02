@@ -600,6 +600,18 @@ time, so it is bounded by its receipt and observation counts instead. A window
 with no prepared daily bars before it cannot rank a universe and refuses with
 `candidate_archive_replay_universe_unavailable`.
 
+One pass can compare several strategies (#77). The reader decodes the tape once
+and feeds the same typed events to every candidate in tape order, so a
+comparison of N strategies costs one read of the window instead of N, and all
+of them finish together. Each candidate owns its book, selection, depth ledger
+and Python worker, so its report is byte-identical to the report of replaying
+it alone on the same window. A candidate whose source fails the review gate, or
+whose parameters are invalid, is refused with its own reason and does not stop
+its siblings. A pass the host stops on budget or preemption returns no report
+for any candidate: a comparison never decides on partial evidence. A gated
+replay's parent comparator is one such candidate, graded on the same held-out
+dates from the same read.
+
 The report is canonical JSON with no floats, so its SHA-256 identifies it. It
 holds the input hashes, the session dates the strategy ran on, every fill, every trade with its exit
 reason and net P&L, and every refusal code. Its `summary` gives the trade
