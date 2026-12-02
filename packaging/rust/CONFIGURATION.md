@@ -382,6 +382,13 @@ compression settings across every hypertable on `nivra archive init`, and
 prepares the archive for bounded maintenance via `nivra archive maintenance
 --config PAPER_JSON [--dry-run | --apply]`.
 
+Archive schema 7 stores `session_vwap` in `quote_obs` and `feed_obs` as whole
+paise instead of `double precision`. `nivra archive init` performs that
+conversion once, decompressing and recompressing the affected chunks in the
+same transaction, so budget one rewrite of both tables for the upgrade and run
+it outside market hours. See
+[market data](../docs/MARKET_DATA.md#shared-market-archive).
+
 Optional `market_archive.retention` keys configure how many days each table
 retains before `nivra archive maintenance --apply` may release older chunks or
 rows (`1..=36500` days; defaults are starting points, not an automatic policy,

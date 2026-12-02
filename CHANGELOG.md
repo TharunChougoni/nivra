@@ -479,10 +479,13 @@ socket that carries several modes, which Nivra never opens.
   trade, then start the controller. A market feed spool file written by an
   earlier build carries its `session_vwap` as a float and is refused with
   `archive_feed_value_invalid`; let the spool drain before the upgrade, or
-  move the leftover files aside. A paper book's scanner checkpoint written by
-  an earlier build cannot restore its `f64` market fields and refuses with
-  `scanner_state_invalid`; a restart in the same session that reports it
-  starts a fresh paper book for the next session instead.
+  move the leftover files aside. A journal or a scanner checkpoint written by
+  an earlier build records its market fields as floats, so it cannot restore
+  exact prices: the journal's events refuse with `action_replay_event_invalid`
+  and the scanner checkpoint with `scanner_state_invalid`. A restart in the
+  same session that reports either starts a fresh paper book for the next
+  session. An older journal stays on disk as history and its recorded
+  `report_sha256` stays what it was, but this build does not replay it.
 - No host step for the single-pass strategy comparison (#77): the pass is the
   only replay path, so `backtest` and the gate use it without a config change.
   Every replay report from an earlier build carries a different

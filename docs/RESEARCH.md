@@ -707,8 +707,9 @@ digests from earlier releases use a different encoding and version.
 After upgrading a schema v3 archive, run
 `nivra archive backfill-quotes --config PAPER_JSON`. A window that includes
 pending quote data fails with `archive_quote_backfill_required`. The command
-reads the preserved receipts and fills session VWAP and total buy and sell
-quantity. It commits one TimescaleDB chunk at a time, with pages of 16
+reads the preserved receipts and fills the session VWAP as whole paise,
+which is how schema 7 stores it, and the total buy and sell quantity. It
+commits one TimescaleDB chunk at a time, with pages of 16
 receipts and a disk-backed staging table. Since the update covers the
 whole chunk, the command uses `decompress_chunk` before writing a
 compressed chunk and `compress_chunk` before committing it. Rerun the
