@@ -20,6 +20,7 @@ const ENGINE: &[Owned] = &[
 /// The core contracts the CLI's strategy adapter reads. The adapter mixes this one
 /// digest into its own, so it never names a core path.
 const CONTRACT: &[Owned] = &[
+    crate::decision::SOURCES,
     crate::historical::SOURCES,
     crate::sleeve::SOURCES,
     crate::strategy::SOURCES,

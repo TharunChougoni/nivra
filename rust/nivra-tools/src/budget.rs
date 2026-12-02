@@ -4,14 +4,16 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 545 includes ten tests for diagnostic comparisons and receipt bounds (#77)
-//! on top of the previous 535-test limit.
+//! 547 includes ten tests for diagnostic comparisons and receipt bounds (#77)
+//! plus two for shared cash receipt revalidation (`nivra-core::decision` unit
+//! test and three-adapter replay/shadow/controller parity test) on top of the
+//! previous 535-test limit.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 545;
+pub const LIMIT: usize = 547;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

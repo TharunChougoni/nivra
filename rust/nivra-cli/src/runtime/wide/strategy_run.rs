@@ -822,7 +822,8 @@ impl StrategyRun {
         let strategy_id = &flight.strategy_id;
         let observed_at = flight.observed_at;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        flight.timing.book_locked_at_ms = Some(clock());
+        let lock_at = clock();
+        flight.timing.book_locked_at_ms = Some(lock_at);
         if flight.activation_generation != self.host.activation_generation() {
             return Err("strategy_activation_stale".into());
         }
@@ -831,22 +832,20 @@ impl StrategyRun {
         {
             return Err("strategy_activation_stale".into());
         }
-        flight.quotes.retain(|key, frozen| {
-            let Some(current) = scan
-                .samples
-                .get(key)
-                .and_then(|sample| sample.executable.as_ref())
-            else {
-                return false;
-            };
-            if (current.receipt, current.source) != (frozen.receipt, frozen.source) {
-                return false;
-            }
-            // Use only the units left on this receipt after earlier actions.
-            frozen.bid_units = frozen.bid_units.min(current.bid_units);
-            frozen.ask_units = frozen.ask_units.min(current.ask_units);
-            true
-        });
+        nivra_core::decision::revalidate_quotes(
+            &mut flight.quotes,
+            |key| {
+                scan.samples
+                    .get(key)
+                    .and_then(|sample| sample.executable.as_ref())
+                    .map(|quote| nivra_core::decision::CurrentReceipt {
+                        quote,
+                        available_at_ms: quote.receipt,
+                    })
+            },
+            lock_at,
+            nivra_core::decision::ReceiptPolicy::paper(),
+        );
         let now = clock();
         ensure_actions(&tx)?;
         tx.execute_batch(ACTION_TABLE)?;
@@ -930,9 +929,7 @@ impl StrategyRun {
                 .get_mut(key)
                 .and_then(|sample| sample.executable.as_mut())
             {
-                current.bid_units = quote.bid_units;
-                current.ask_units = quote.ask_units;
-                current.deeper_bids.clone_from(&quote.deeper_bids);
+                nivra_core::decision::sync_remaining_depth(current, quote);
             }
         }
         *p = next;
