@@ -47,7 +47,7 @@ pub(super) fn run(config: &Config, now_ms: i64, apply: bool) -> Result<Maintenan
     settings.retention.validate()?;
     let (floor_ms, floor_session) = retention_floor(config, now_ms)?;
     let mut db = connect(settings)?;
-    Ok(maintenance(
+    maintenance(
         &mut db,
         &MaintenanceRequest {
             windows: &settings.retention,
@@ -56,5 +56,5 @@ pub(super) fn run(config: &Config, now_ms: i64, apply: bool) -> Result<Maintenan
             floor_session,
             apply,
         },
-    )?)
+    )
 }

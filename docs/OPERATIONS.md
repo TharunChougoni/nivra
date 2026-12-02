@@ -130,10 +130,13 @@ jobs in a separate transient scope with their own limits:
 systemd-run --user --scope --unit=nivra-backfill --nice=10 \
 	-p MemoryHigh=512M -p MemoryMax=768M -p MemorySwapMax=0 \
 	-p TasksMax=64 \
-	-- nivra archive backfill-quotes --config PAPER_CONFIG
+	-- nivra archive backfill-quotes --config PAPER_CONFIG --max-chunks 4
 ```
 
 Use the same wrapper for
+`nivra archive maintenance --config PAPER_CONFIG --dry-run` (and `--apply`; both
+`backfill-quotes` and `maintenance` refuse to start inside `nivra-paper.service`
+with `archive_inside_controller_cgroup`),
 `nivra archive import-history --config PAPER_CONFIG HISTORY_DIR`,
 `nivra history-backfill --config PAPER_CONFIG` and a strategy replay or
 `strategy-lab` run on a large tape. The scope is a sibling of

@@ -131,6 +131,78 @@ its compression policy and the fourth receipt kind, and `nivra archive check`
 reports the new `feed_obs` row count. Repeating either command is safe; no
 backfill is needed because the new rows start with the next captured frame.
 
+Archive schema 6 applies the measured hypertable layout below (`option_evidence`
+becomes a compressed one-day hypertable segmented by `session,kind`), installs
+the session-scoped retention trigger (`nivra.archive_retention = 'on'`) on
+`receipts` and `session_universes`, and removes per-row receipt foreign keys
+from `quote_obs` and `feed_obs` so compressed-chunk retention never rescans
+retained quote chunks. Run `nivra archive init --config PAPER_JSON` twice to
+upgrade and verify idempotency, then run `nivra archive maintenance --config
+PAPER_JSON --dry-run` in a transient scope outside the controller cgroup to
+inspect layout status and planned retention before passing `--apply`.
+
+### Archive layout
+
+Every hypertable uses a one-UTC-day (`86400000` ms) chunk interval and a
+one-day compression policy (`compress_after = 86400000` ms), applied on every
+`nivra archive init` run (`layout::apply`):
+
+| Table | Chunk interval | Segment by | Order by | Measured row / chunk size |
+| --- | --- | --- | --- | --- |
+| `quote_obs` | 1 UTC day (`86400000` ms) | `instrument_id` | `receipt_ms DESC, receipt_id` | 120–152 B/row; 229,376 B raw / 57,344 B compressed fixture chunk |
+| `feed_obs` | 1 UTC day (`86400000` ms) | `instrument_id` | `receipt_ms DESC, receipt_id` | 136–184 B/row (includes `deeper_bids` JSONB) |
+| `minute_bars` | 1 UTC day (`86400000` ms) | `instrument_id` | `bar_ms DESC` | 93 B/row |
+| `option_evidence` | 1 UTC day (`86400000` ms) | `session,kind` | `at_ms` | ~94 B gap row; poll rows carry the requested contract set as JSONB |
+
+Because NSE cash hours (09:15–15:30 IST) run 03:45–10:00 UTC, one UTC day per
+chunk keeps an entire session in a single chunk. A session replay window on
+`quote_obs`, `feed_obs` or `minute_bars` therefore prunes to the single chunk
+covering that session without scanning other chunks, and `option_evidence`
+decompresses only the requested `(session, kind)` segments.
+
+### Archive maintenance and retention
+
+Configured windows live under [`market_archive.retention`](../packaging/rust/CONFIGURATION.md#market-archive).
+Defaults are a starting point, not an imposed policy: how long each table keeps
+evidence is the owner's call, and nothing is deleted automatically or on a dry
+run. Every configured window is clamped to `ist_midnight(previous_session)`
+from the reviewed calendar so the current and previous trading sessions (across
+weekends and holidays) are never deleted.
+
+Run maintenance outside the paper controller cgroup (see
+[operations](OPERATIONS.md#run-a-heavy-job-beside-the-controller)); running inside
+`nivra-paper.service` refuses with `archive_inside_controller_cgroup`:
+
+```sh
+systemd-run --user --scope --unit=nivra-archive-maintenance --nice=10 \
+	-p MemoryHigh=512M -p MemoryMax=768M -p MemorySwapMax=0 \
+	-- nivra archive maintenance --config PAPER_JSON --dry-run
+```
+
+`--dry-run` is the default and prints a JSON report (`dry_run`, `floor_ms`,
+`floor_session`, `layout`, `tables`, `freed_bytes`) showing which layout
+updates, whole-chunk drops (`quote_obs`, `feed_obs`, `minute_bars`,
+`option_evidence`), or batched row deletes (`coverage`, `session_universes`,
+and `receipts` with `kind IN (1, 4)` older than the oldest remaining
+`quote_obs`/`feed_obs` chunk and unreferenced by `book_quote_imports`) would
+run. Pass `--apply` instead of `--dry-run` to execute them; repeating an
+applied pass is a no-op (`freed_bytes: 0`).
+
+To backfill replay fields on legacy `quote_obs` rows without monopolizing host
+memory, run `backfill-quotes` in its own scope with a chunk bound (default
+`--max-chunks 4`):
+
+```sh
+systemd-run --user --scope --unit=nivra-backfill --nice=10 \
+	-p MemoryHigh=512M -p MemoryMax=768M -p MemorySwapMax=0 \
+	-- nivra archive backfill-quotes --config PAPER_JSON --max-chunks 4
+```
+
+Each chunk commits its updated rows and deletes its `quote_replay_backfill`
+marker together, then prints `{completed_chunks, remaining_chunks,
+remaining_rows, done}` so an interrupted or bounded run resumes from the next
+unfinished marker.
+
 Use a disposable TimescaleDB database to run the archive integration tests.
 They write synthetic rows.
 

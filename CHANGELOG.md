@@ -211,6 +211,37 @@
 
 ### Added
 
+- Market archive schema 6, measured hypertable layout, bounded maintenance, and
+  resumable quote backfill (#75):
+  - `layout::apply` runs on every `nivra archive init` to convert
+    `option_evidence` into a one-UTC-day (`86400000` ms) compressed hypertable
+    segmented by `session,kind` (`orderby at_ms`) and set the measured 1-day
+    chunk width and 1-day compression policy across `quote_obs`, `feed_obs`,
+    `minute_bars`, and `option_evidence` so a single-session replay reads one
+    chunk.
+  - `market_archive.retention` adds per-table retention windows (`quote_obs_days`
+    90, `feed_obs_days` 90, `minute_bars_days` 730, `option_evidence_days` 180,
+    `coverage_days` 400, `session_universes_days` 730, `receipt_days` 90; valid
+    `1..=36500`). Defaults are starting points for the owner to adjust; nothing
+    is deleted automatically.
+  - `nivra archive maintenance --config PAPER_JSON [--dry-run | --apply]`
+    defaults to `--dry-run`, reports layout status and planned chunk/row
+    deletions with byte estimates as JSON, clamps every cutoff to the previous
+    trading session from the reviewed calendar so the current and previous
+    sessions are never deleted, and drops per-row receipt FKs on `quote_obs`
+    and `feed_obs` in favor of a chunk-boundary anti-join check on `receipts`.
+  - `nivra archive backfill-quotes --config PAPER_JSON [--max-chunks N]`
+    (default `4`) processes at most `N` chunks per run, keeps unfinished
+    `quote_replay_backfill` markers for deterministic resume, and prints
+    `{completed_chunks, remaining_chunks, remaining_rows, done}`. Both
+    `maintenance` and `backfill-quotes` refuse to run inside
+    `nivra-paper.service` (`archive_inside_controller_cgroup`).
+  - Upgrade an installed host: stop the paper controller, update Nivra, run
+    `nivra archive init --config PAPER_JSON` twice (idempotent upgrade to
+    schema 6), start the controller, and run `nivra archive maintenance` or
+    `nivra archive backfill-quotes` from a separate `systemd-run --user --scope`
+    unit.
+
 - `nivra risk-reset --config PAPER_CONFIG --confirm-paper-review` is the
   reviewed control that clears a `REDUCING` risk latch and moves the session,
   sleeve and high-water baselines to the book as it stands, so a later loss is

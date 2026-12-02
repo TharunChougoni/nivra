@@ -82,6 +82,7 @@ fn a_promoted_key_reads_depth_from_the_pushed_frame_and_skips_the_rest_poll() {
     c.market_archive = Some(crate::runtime::MarketArchiveSettings {
         url: "postgresql://nivra@127.0.0.1:1/nivra_market".into(),
         password_file: archive_pw,
+        retention: Default::default(),
     });
     let token_path = d.path().join("dash.token");
     fs::write(&token_path, "0123456789abcdef0123456789abcdef\n").unwrap();

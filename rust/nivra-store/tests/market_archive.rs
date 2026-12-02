@@ -630,9 +630,33 @@ fn retention_drops_only_old_chunks_keeps_two_sessions_and_repeats()
         count(&mut db, "session_universes")?,
         count(&mut db, "receipts")?,
     );
+    // A single-session replay window prunes to the one UTC-day chunk holding that session.
+    let session_start = session_at("2026-11-18");
+    let session_end = session_start + 6 * 3_600_000;
+    let plan: Value = db
+        .query_one(
+            "EXPLAIN (FORMAT JSON)
+             SELECT receipt_ms FROM quote_obs WHERE receipt_ms BETWEEN $1 AND $2",
+            &[&session_start, &session_end],
+        )?
+        .get::<_, postgres::types::Json<Value>>(0)
+        .0;
+    let plan_text = plan.to_string();
+    let chunk_scans = plan_text.matches("\"Relation Name\":\"_hyper_").count();
+    assert_eq!(
+        chunk_scans, 1,
+        "expected 1 chunk in replay plan: {plan_text}"
+    );
+    assert!(!plan_text.contains("\"Append\""), "{plan_text}");
+
     let dry = maintenance(&mut db, &request(false))?;
     assert!(dry.dry_run);
     assert_eq!(dry.floor_session, "2026-11-20");
+    assert!(
+        dry.layout.iter().all(|table| table.action == "none"),
+        "{:?}",
+        dry.layout
+    );
     fn table<'a>(
         report: &'a nivra_store::market_archive::MaintenanceReport,
         name: &str,
@@ -642,6 +666,7 @@ fn retention_drops_only_old_chunks_keeps_two_sessions_and_repeats()
     assert_eq!(table(&dry, "quote_obs").chunks, 3);
     assert_eq!(table(&dry, "feed_obs").chunks, 3);
     assert_eq!(table(&dry, "minute_bars").chunks, 3);
+    assert_eq!(table(&dry, "option_evidence").chunks, 3);
     assert!(table(&dry, "quote_obs").chunk_bytes > 0);
     assert!(dry.freed_bytes > 0);
     assert_eq!(
@@ -672,6 +697,7 @@ fn retention_drops_only_old_chunks_keeps_two_sessions_and_repeats()
     assert_eq!(count(&mut db, "quote_obs")?, 2);
     assert_eq!(count(&mut db, "feed_obs")?, 2);
     assert_eq!(count(&mut db, "minute_bars")?, 2);
+    assert_eq!(count(&mut db, "option_evidence")?, 2);
     assert_eq!(count(&mut db, "coverage")?, 2);
     assert_eq!(count(&mut db, "session_universes")?, 1);
     // The quote and feed receipt bodies of the three dropped chunks are gone.

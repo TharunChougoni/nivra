@@ -376,6 +376,28 @@ the role lacks permission to create it. Run
 `nivra archive check --config PAPER_JSON` to print the schema version and
 counts of instruments, receipts, observations, bars, and coverage.
 
+Archive schema 6 converts `option_evidence` into a one-day compressed
+hypertable segmented by `(session, kind)`, applies the measured chunk width and
+compression settings across every hypertable on `nivra archive init`, and
+prepares the archive for bounded maintenance via `nivra archive maintenance
+--config PAPER_JSON [--dry-run | --apply]`.
+
+Optional `market_archive.retention` keys configure how many days each table
+retains before `nivra archive maintenance --apply` may release older chunks or
+rows (`1..=36500` days; defaults are starting points, not an automatic policy,
+and `--apply` always clamps every cutoff to the start of the previous trading
+session so the current and previous sessions survive):
+
+| Key | Default (days) | Applies to |
+| --- | ---: | --- |
+| `quote_obs_days` | `90` | Whole `quote_obs` chunks |
+| `feed_obs_days` | `90` | Whole `feed_obs` chunks |
+| `minute_bars_days` | `730` | Whole `minute_bars` chunks |
+| `option_evidence_days` | `180` | Whole `option_evidence` chunks |
+| `coverage_days` | `400` | `coverage` rows by `day` |
+| `session_universes_days` | `730` | `session_universes` rows by `session` |
+| `receipt_days` | `90` | `receipts` (`kind IN (1, 4)`) older than the oldest retained `quote_obs`/`feed_obs` chunk and unreferenced by `book_quote_imports` |
+
 Archive schema 5 adds recorded corporate actions (`nivra archive
 import-corporate-actions`). Run `archive init` after updating Nivra to create
 or upgrade the schema; the command is idempotent. A replay or dashboard bar
