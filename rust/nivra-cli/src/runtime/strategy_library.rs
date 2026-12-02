@@ -360,6 +360,20 @@ impl Library {
         }))
     }
 
+    /// Every held-out date this library has spent, whoever spent it. A
+    /// diagnostic reads the dates alone: it compares strategies, it does not
+    /// grade, so the per-strategy rule above would let it reach a spent date.
+    pub(crate) fn spent_holdout_dates(&self) -> Result<Vec<NaiveDate>> {
+        let mut days: Vec<NaiveDate> = self
+            .holdouts()?
+            .into_iter()
+            .flat_map(|used| used.sessions)
+            .collect();
+        days.sort_unstable();
+        days.dedup();
+        Ok(days)
+    }
+
     /// Record that `used` was graded on these held-out dates. Later attempts
     /// by another strategy are refused, accepted or not.
     pub(crate) fn record_holdout(&self, used: HoldoutUse) -> Result<()> {
@@ -389,8 +403,10 @@ impl Library {
 
     fn holdouts(&self) -> Result<Vec<HoldoutUse>> {
         let path = self.root.join("holdouts.json");
-        if !path.exists() {
-            return Ok(Vec::new());
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err("strategy_holdouts_unreadable".into()),
         }
         let log: HoldoutLog = serde_json::from_slice(
             &crate::read_bounded(&path, MAX_HOLDOUTS_BYTES)

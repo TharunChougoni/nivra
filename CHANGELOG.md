@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- `strategy_compare` runs a diagnostic batch for the equity lane (#77). The
+  host freezes up to four cash strategies, starting with the incumbent, then
+  configured fallbacks and runnable accepted versions. It also freezes paper
+  sleeve capital, costs, execution rules, worker settings, and the journal's
+  clock and receipt watermark. `strategy_comparison` returns the plan hash
+  and all leg results or refusals together. A stopped job reads `abandoned`.
+- Diagnostics use receipts from the current and previous paper sessions. The
+  host excludes dates reserved in research or spent in the strategy library,
+  including reservations left behind when autoresearch is off. `backtest`
+  continues to qualify candidates through its single-use ledger.
+- After a diagnostic request, automatic rotation and `strategy_select` keep
+  the incumbent until a comparable batch names a challenger. Pending,
+  refused, abandoned, stale, and inconclusive evidence leaves a durable
+  reason. Owner pins and disables still apply.
+- Restart the agent host with `systemctl restart nivra-paper` to publish the
+  current tool schemas. The comparison uses the existing
+  `research_tools.candidate_compute.strategy` settings.
+
 ### Fixed
 
 - Quote-tape replay now reads receipts stored inline in a paper book. It

@@ -170,7 +170,13 @@ fn losing_fallback_book(open: i64) -> Portfolio {
 }
 
 #[test]
-fn a_losing_strategy_rotates_in_code_when_the_equity_budget_is_spent() {
+fn host_rotates_on_loss_with_spent_lane_budget_and_holds_on_refused_comparison() {
+    for refused in [false, true] {
+        assert_host_rotation(refused);
+    }
+}
+
+fn assert_host_rotation(refused: bool) {
     use crate::runtime::wide::strategy_run::{HealthBasis, StrategyHealth};
 
     let dir = tempfile::tempdir().unwrap();
@@ -214,6 +220,23 @@ fn a_losing_strategy_rotates_in_code_when_the_equity_budget_is_spent() {
         ..StrategyHealth::default()
     };
     let now = OPEN + 10 * 60_000;
+    if refused {
+        let jobs = crate::runtime::rollover::root(&c)
+            .unwrap()
+            .join("strategy-comparison-jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        std::fs::write(
+            jobs.join("0123456789abcdef.json"),
+            json!({
+                "task_id":"compare-0123456789abcdef",
+                "status":"finished","submitted_ms":now-1,
+                "requested_by":{"lane":"equity","session":c.session},
+                "result":{"status":"not_dispatched","reason":"comparison_window_protected"},
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
     let cycle = Cycle {
         c: &c,
         cfg: &cfg,
@@ -244,21 +267,27 @@ fn a_losing_strategy_rotates_in_code_when_the_equity_budget_is_spent() {
             .unwrap()
             .running
             .map(|running| running.run_id());
-    assert_eq!(
-        running.as_deref(),
-        Some("fallback:vwap_reversion"),
-        "a spent budget must not leave a lost strategy running"
-    );
     let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
-    assert!(journal.contains(r#""event":"rotation""#), "{journal}");
-    assert!(
-        journal.contains(r#""from":"fallback:vwap_trend""#),
-        "{journal}"
-    );
-    assert!(
-        journal.contains(r#""to":"fallback:vwap_reversion""#),
-        "{journal}"
-    );
+    if refused {
+        assert_eq!(running.as_deref(), Some("fallback:vwap_trend"));
+        assert!(journal.contains(r#""event":"rotation_held""#), "{journal}");
+        let hold = strategy_rotation::Hold::read(&c, c.session)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hold.running, "fallback:vwap_trend");
+        assert_eq!(hold.reason, "comparison_window_protected");
+    } else {
+        assert_eq!(running.as_deref(), Some("fallback:vwap_reversion"));
+        assert!(journal.contains(r#""event":"rotation""#), "{journal}");
+        assert!(
+            journal.contains(r#""from":"fallback:vwap_trend""#),
+            "{journal}"
+        );
+        assert!(
+            journal.contains(r#""to":"fallback:vwap_reversion""#),
+            "{journal}"
+        );
+    }
     // The skipped turn is journalled too, so the record shows why no model ran.
     assert!(
         journal.contains(r#""event":"skipped""#) && journal.contains("agent_budget_exhausted"),

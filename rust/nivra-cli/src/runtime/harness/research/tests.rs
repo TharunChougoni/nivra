@@ -1555,3 +1555,176 @@ fn a_split_replay_report_carries_both_parts_of_the_window() -> Result<()> {
     );
     Ok(())
 }
+
+/// #77: a comparison publishes one batch. A task a stopped process left behind
+/// has no batch and keeps the incumbent; a finished one answers with its legs.
+#[test]
+fn a_comparison_publishes_one_batch_or_none() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (c, _cfg) = owner_fixture(root, &settings(root, &root.join("nivra-analysis")));
+    let jobs = crate::runtime::rollover::root(&c)?.join("strategy-comparison-jobs");
+    fs::create_dir_all(&jobs)?;
+    // What a controller that stopped inside the pass leaves on disk: no legs,
+    // no result, and the status the restart rule has to read.
+    fs::write(
+        jobs.join("0123456789abcdef.json"),
+        json!({"task_id":"compare-0123456789abcdef","revision":1,"job":"comparison",
+            "status":"running","pid":1,"incumbent":"fallback:first"})
+        .to_string(),
+    )?;
+    let stopped = comparison_result(&c, "compare-0123456789abcdef")?;
+    assert_eq!(stopped["status"], "abandoned", "{stopped}");
+    assert_eq!(stopped["retention"]["keep"], "fallback:first");
+    assert_eq!(
+        stopped["retention"]["reason"],
+        "strategy_replay_process_stopped"
+    );
+    assert!(
+        stopped["legs"].is_null(),
+        "a partial batch must not publish"
+    );
+    // A graded replay's task is not a comparison, so this reader refuses it
+    // instead of answering with someone else's record.
+    assert!(comparison_result(&c, "replay-0123456789abcdef").is_err());
+    // A finished comparison answers with the batch it recorded, leg by leg,
+    // and records no acceptance or registration of its own.
+    let batch = json!({"status":"completed","evidence":"forward_session_tape","graded":false,
+        "registered":false,"incumbent":"fallback:second",
+        "data":{"session":c.session,"previous_session":c.previous_session,"cutoff_ms":1,"max_tick_id":10},
+        "legs":[{"run_id":"fallback:second","status":"reported","summary":{"net_pnl":"2.49"}},
+            {"run_id":"fallback:first","status":"refused","reason":"strategy_review_unsafe"}],
+        "retention":{"keep":"fallback:second","reason":"comparison_incomplete"}});
+    fs::write(
+        jobs.join("fedcba9876543210.json"),
+        json!({"task_id":"compare-fedcba9876543210","revision":1,"job":"comparison",
+            "status":"finished","pid":1,"incumbent":"fallback:second","result":batch})
+        .to_string(),
+    )?;
+    let answer = comparison_result(&c, "compare-fedcba9876543210")?;
+    assert_eq!(answer, batch);
+    assert_eq!(answer["legs"][1]["reason"], "strategy_review_unsafe");
+    assert_eq!(answer["graded"], false);
+    let at = nivra_store::market_archive::ist_midnight(c.previous_session);
+    let library =
+        crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(&c)?);
+    library.record_holdout(crate::runtime::strategy_library::HoldoutUse {
+        strategy_id: "a".repeat(64),
+        source_sha256: "b".repeat(64),
+        report_sha256: "c".repeat(64),
+        sessions: vec![c.previous_session],
+        from_ms: at,
+        to_ms: at + 86_399_999,
+        verdict: "accepted".into(),
+        at_ms: 1,
+    })?;
+    let protected = comparison_result(&c, "compare-fedcba9876543210")?;
+    assert_eq!(protected["reason"], "comparison_window_protected");
+    assert!(protected["legs"].is_null(), "{protected}");
+    Ok(())
+}
+
+/// #77: a holdout the library already graded seals its dates for a diagnostic.
+/// The check is by date, so a second caller with its own arguments is refused
+/// too, and nothing is spent by asking.
+#[test]
+fn a_spent_holdout_date_seals_a_comparison_window() -> Result<()> {
+    use crate::runtime::harness::research::backtest::comparison::{Protection, Window};
+    use crate::runtime::planner::StrategyExecution;
+    use crate::runtime::strategy_library::{HoldoutUse, Library};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let base = settings(root, &root.join("nivra-analysis"));
+    let (c, mut cfg) = owner_fixture(root, &base);
+    let mut research = candidate_settings(root, &base);
+    research.candidate_compute.as_mut().unwrap().strategy = Some(serde_json::from_value(json!({
+        "enabled":true,"abi":"strategy_actions_v1","max_quote_events":100,
+        "max_observations":1000,"max_tape_bytes":1048576
+    }))?);
+    cfg.research_tools = Some(research);
+    cfg.strategy_execution = Some(StrategyExecution {
+        enabled: true,
+        fallback: vec!["vwap_trend".into(), "vwap_reversion".into()],
+        ..Default::default()
+    });
+    candidate_execution_book(&c);
+    let library = Library::at(crate::runtime::strategy_library::root(&c)?);
+    let sealed: chrono::NaiveDate = "2026-10-14".parse()?;
+    let at = nivra_store::market_archive::ist_midnight;
+    library.record_holdout(HoldoutUse {
+        strategy_id: "a".repeat(64),
+        source_sha256: "b".repeat(64),
+        report_sha256: "c".repeat(64),
+        sessions: vec![sealed],
+        from_ms: at(sealed),
+        to_ms: at(sealed) + 23 * 3_600_000,
+        verdict: "accepted".into(),
+        at_ms: 1,
+    })?;
+    let protection = Protection::load(&c)?;
+    let window = |day: chrono::NaiveDate| Window {
+        from_day: day,
+        to_day: day,
+        from_ms: at(day),
+        to_ms: at(day) + 23 * 3_600_000,
+    };
+    assert_eq!(
+        protection.refuses_cover(&window(sealed)),
+        Some("comparison_window_protected")
+    );
+    // A second caller over a clear tape, naming the spent date itself, is
+    // refused the same way.
+    let clear: chrono::NaiveDate = "2026-11-24".parse()?;
+    assert_eq!(protection.refuses_cover(&window(clear)), None);
+    assert_eq!(
+        protection.refuses_named(Some(at(sealed)), Some(at(clear))),
+        Some("comparison_window_protected")
+    );
+    let earlier: chrono::NaiveDate = "2026-10-13".parse()?;
+    assert_eq!(
+        protection.refuses_named(Some(at(earlier)), Some(at(sealed))),
+        Some("comparison_window_protected")
+    );
+    let compare = |from_ms, to_ms| -> Result<Value> {
+        let submitted = comparison_submit(
+            &c,
+            &cfg,
+            Lane::Equity,
+            "fixture",
+            ComparisonArgs { from_ms, to_ms },
+            candidate_at(9, 23),
+        )?;
+        let task_id = submitted["task_id"].as_str().expect("queued comparison");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let answer = comparison_result(&c, task_id)?;
+            if !matches!(answer["status"].as_str(), Some("queued" | "running")) {
+                return Ok(answer);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "comparison did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let refused = compare(Some(at(earlier)), Some(at(c.session)))?;
+    assert_eq!(
+        refused["reason"], "comparison_window_protected",
+        "{refused}"
+    );
+    assert!(refused["legs"].is_null());
+
+    let allowed = compare(None, None)?;
+    assert_eq!(allowed["status"], "completed", "{allowed}");
+    assert_eq!(allowed["legs"].as_array().unwrap().len(), 2);
+    assert_eq!(allowed["legs"][0]["status"], "reported", "{allowed}");
+    assert_eq!(allowed["legs"][1]["status"], "reported", "{allowed}");
+    assert_eq!(allowed["window"]["from_ms"], candidate_at(9, 20));
+    assert_eq!(allowed["window"]["to_ms"], candidate_at(9, 22) + 500);
+    assert_eq!(allowed["graded"], false);
+    assert_eq!(allowed["registered"], false);
+    // Asking spent nothing: the library still holds exactly the one grade.
+    assert_eq!(library.spent_holdout_dates()?, vec![sealed]);
+    Ok(())
+}

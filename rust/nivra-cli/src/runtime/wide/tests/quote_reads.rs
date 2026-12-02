@@ -745,7 +745,7 @@ fn archive_capture_replays_the_same_session_as_sqlite() -> Result<()> {
                 max_observations: 2_000,
                 max_tape_bytes: 2_000_000,
             },
-            last,
+            paper_replay::TapeBoundary::wall_clock(last),
             &|| None,
         )
     };

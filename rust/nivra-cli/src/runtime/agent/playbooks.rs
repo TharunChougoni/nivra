@@ -98,7 +98,8 @@ playbook!(
         "session",
         "prospects",
         "decisions",
-        "backtest",
+        "strategy_compare",
+        "strategy_comparison",
         "strategy_select"
     ]
 );
@@ -119,8 +120,8 @@ playbook!(
     [
         "decisions",
         "prospects",
-        "backtest",
-        "backtest_result",
+        "strategy_compare",
+        "strategy_comparison",
         "strategy_select"
     ]
 );

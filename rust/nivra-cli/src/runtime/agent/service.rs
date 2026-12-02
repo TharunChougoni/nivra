@@ -699,9 +699,14 @@ impl LaneService {
 
     /// Rotate the running strategy when `losing` fires and the book's own
     /// results say it ran and lost this session. The rule is deterministic, so
-    /// a spent equity call or cost budget (a model limit) cannot stop it, and a
-    /// switch still waits for the lane's unfinished comparison replays, the
-    /// same as the lane's own choice.
+    /// a spent equity call or cost budget (a model limit) cannot stop it.
+    ///
+    /// Once the lane has asked for a diagnostic comparison, that evidence
+    /// governs the rotation instead: a comparison still running, a crash, a
+    /// batch frozen for another strategy, a window that does not cover today or
+    /// a batch that named no challenger keeps this session's incumbent, and the
+    /// reason is recorded durably so the next scan, a restart and the dashboard
+    /// all read the same answer.
     fn rotate_on_loss(
         &mut self,
         cycle: &Cycle<'_>,
@@ -723,41 +728,83 @@ impl LaneService {
             Some(running),
             cycle.now,
         )?;
-        let Some(target) =
-            strategy_rotation::target(running, &results, &rotation_alternatives(cycle.c, &policy)?)
-        else {
-            return Ok(());
-        };
-        let awaiting = crate::runtime::harness::research::pending(
+        let evidence = crate::runtime::harness::research::comparison_evidence(
             cycle.c,
             cycle.c.session,
             Lane::Equity.as_str(),
+        )
+        .unwrap_or_else(|_| {
+            strategy_rotation::Evidence::Refused("strategy_replay_jobs_unreadable".into())
+        });
+        let comparison_policy = crate::runtime::harness::research::comparison::policy_sha256(
+            cycle.c,
+            &policy.policy_sha256,
         )?;
-        if !awaiting.is_empty() {
-            return append(
-                cycle.c,
-                "triggers.ndjson",
-                &json!({"event":"rotation_deferred","lane":Lane::Equity,"at_ms":cycle.now,
-                    "from":running,"to":target,"awaiting":awaiting}),
-            );
-        }
-        let lost = strategy_rotation::lost(&results, &target);
-        let reason = strategy_rotation::reason(running, &target, &results, lost);
-        let library = Library::at(strategy_library::root(cycle.c)?);
-        match library.select_by_lane(Some(&target), &policy, &reason, None, cycle.now) {
-            Ok(resolved) => append(
-                cycle.c,
-                "triggers.ndjson",
-                &json!({"event":"rotation","lane":Lane::Equity,"at_ms":cycle.now,
-                    "from":running,"to":target,"reason":reason,"active":resolved.active}),
-            ),
-            Err(error) => append(
-                cycle.c,
-                "triggers.ndjson",
-                &json!({"event":"rotation_refused","lane":Lane::Equity,"at_ms":cycle.now,
-                    "from":running,"to":target,
-                    "error":crate::runtime::failure_code(error.as_ref())}),
-            ),
+        let step = strategy_rotation::select_on_loss(
+            running,
+            &results,
+            &rotation_alternatives(cycle.c, &policy)?,
+            &evidence,
+            cycle.c.session,
+            &comparison_policy,
+        );
+        match step {
+            strategy_rotation::Step::Keep => {
+                strategy_rotation::Hold::clear(cycle.c, cycle.c.session)
+            }
+            strategy_rotation::Step::Hold { reason, awaiting } => {
+                let hold = strategy_rotation::Hold {
+                    running: running.to_owned(),
+                    reason: reason.clone(),
+                    awaiting: awaiting.clone(),
+                    at_ms: cycle.now,
+                };
+                if !strategy_rotation::Hold::write(cycle.c, cycle.c.session, &hold)? {
+                    return Ok(());
+                }
+                append(
+                    cycle.c,
+                    "triggers.ndjson",
+                    &json!({"event":"rotation_held","lane":Lane::Equity,"at_ms":cycle.now,
+                        "running":running,"reason":reason,"awaiting":awaiting}),
+                )
+            }
+            strategy_rotation::Step::Rotate(target) => {
+                let reason = match &evidence {
+                    strategy_rotation::Evidence::Finished { result, .. } => format!(
+                        "host rotation: {target} led {running} after costs in comparison {}",
+                        result["plan_sha256"].as_str().unwrap_or_default()
+                    ),
+                    _ => strategy_rotation::reason(
+                        running,
+                        &target,
+                        &results,
+                        strategy_rotation::lost(&results, &target),
+                    ),
+                };
+                let library = Library::at(strategy_library::root(cycle.c)?);
+                if library.resolve_for(&policy.policy_sha256)?.pinned.is_some() {
+                    return Ok(());
+                }
+                match library.select_by_lane(Some(&target), &policy, &reason, None, cycle.now) {
+                    Ok(resolved) => {
+                        strategy_rotation::Hold::clear(cycle.c, cycle.c.session)?;
+                        append(
+                            cycle.c,
+                            "triggers.ndjson",
+                            &json!({"event":"rotation","lane":Lane::Equity,"at_ms":cycle.now,
+                            "from":running,"to":target,"reason":reason,"active":resolved.active}),
+                        )
+                    }
+                    Err(error) => append(
+                        cycle.c,
+                        "triggers.ndjson",
+                        &json!({"event":"rotation_refused","lane":Lane::Equity,"at_ms":cycle.now,
+                            "from":running,"to":target,
+                            "error":crate::runtime::failure_code(error.as_ref())}),
+                    ),
+                }
+            }
         }
     }
 

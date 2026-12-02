@@ -160,11 +160,39 @@ The health rule spends no model budget, so it keeps evaluating after the
 equity lane's daily calls or cost are spent: a spent budget suppresses the
 turn, never the trigger or the rotation. The thresholds live in the agent
 settings, so the rotation runs wherever the health trigger does; a book with
-no `agent` block has no health evaluation and keeps the library's choice. A rotation waits for any replay the
-equity lane started for this session that has not finished; while one is
-running the scan logs `rotation_deferred` with the task IDs and the next
-`losing` window retries. The lane turn still runs when it has budget, sees the
-rotated strategy and may choose another one with its own evidence.
+no `agent` block has no health evaluation and keeps the library's choice.
+
+Once the equity lane submits a diagnostic comparison, the host and the lane
+use the latest batch to judge a switch for that session. Both keep the running
+strategy while a comparison is pending or when the batch is refused, abandoned,
+stale, frozen for a different incumbent or policy, or inconclusive. For host
+loss rotation, the next `losing` trigger checks the evidence again. The host
+records the reason once per state in
+`<sessions_root>/strategy-rotation/<session>.json`. A host loss rotation that
+holds the incumbent also records `rotation_held` in `triggers.ndjson`.
+A complete batch can name a challenger only when every leg produced comparable
+evidence. Owner pins and disables remain authoritative.
+
+### Compare the cash strategies
+
+`strategy_compare` returns a task ID and plan hash. The host freezes up to four
+cash strategies in order. It starts with the running strategy, then adds
+configured fallbacks and runnable accepted versions. Each leg starts with the
+configured cash sleeve capital and uses the same costs and execution policy.
+
+The batch uses receipts from the current and previous paper sessions committed
+by the host cutoff. The journal watermark also excludes receipts inserted
+later with an older timestamp. The diagnostic omits prepared daily-volume
+baselines from the market archive. Pass `null` for both time bounds to compare
+the full available tape. A narrowed window is useful for diagnosis and holds
+the incumbent for selection.
+
+Read `strategy_comparison` with the task ID. A finished batch gives the
+observed window, after-cost results, leg refusals, and the host's
+`retention.reason`. A date reserved by a research campaign or spent by the
+strategy library gives `comparison_window_protected`. Research reservations
+remain protected when autoresearch is off. Candidate qualification uses
+`backtest` and its single-use ledger.
 
 ### F&O triggers
 
@@ -251,13 +279,13 @@ The equity lane chooses and supervises them: `pre_open`, `open`,
 `agent_strategy_select_fallback_required`, and an earlier stand-down keeps the
 first fallback running. A choice takes effect only after the turn that made it
 completes ok: a failed, aborted or cut-off turn leaves the running strategy
-alone and the turn journal records what it wanted. A switch (a choice that
-differs from what runs) is refused with
-`agent_strategy_select_comparison_pending` while a replay the equity lane
-started for the session is still queued or running; the error names the task
-IDs, and the lane reads them with `backtest_status` and chooses again next
-turn. Keeping the running strategy needs no comparison. A cash `buy` in an fno
-plan is refused with `agent_fno_options_only`; sells and `revise_exit` on cash
+alone and the turn journal records what it wanted. A switch while a replay or
+comparison is queued or running returns `agent_strategy_select_comparison_pending`
+with the task IDs. Read those jobs with `backtest_status` or
+`strategy_comparison`. Once the diagnostic finishes, the lane can keep the
+incumbent or select its named challenger. Other switches return
+`agent_strategy_select_comparison_held` with the reason. A cash `buy` in an fno
+plan is refused with `agent_fno_options_only`. Sells and `revise_exit` on cash
 holdings still pass.
 
 ## Tools
@@ -274,12 +302,13 @@ config enables. A call to a tool outside the lane fails with
 | `analysis`, `research_status`, `research_result` | Fno, equity, research, review | Queue and read registered analysis tasks and research answers |
 | `list`, `read` | Fno, equity, research, review | Read the workspace. Equity reads the research workspace (strategy documents, references and notes) |
 | `plan` | Fno | Submit the paper plan (cash buys refused with `agent_fno_options_only`) |
-| `strategy_select` | Equity | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. Only with `strategy_execution.enabled`. The choice applies when the turn completes ok, and a switch waits for the lane's unfinished comparison replays (`agent_strategy_select_comparison_pending`). Owner pins and disables always win, and a runnable accepted version wins over a fallback |
+| `strategy_select` | Equity | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. Only with `strategy_execution.enabled`. Applies after a successful turn. A switch follows the session's comparison once requested. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
 | `research` | Fno | Queue a research request with up to eight `refs` |
 | `verdict` | Gate | Escalate the F&O batch with up to five ranked prospects, or drop it |
 | `write`, `install`, `run` | Research | Write workspace files, install an allowlisted, hash-matched file into `tools/`, run a `scratch/<name>.py` ranker in the no-network sandbox |
 | `backtest`, `backtest_status`, `backtest_result` | Equity, research | Strategy backtests: a quote-tape replay queues behind the running replay and answers with a task ID, and an `archive_bars` run queues in the research queue; read the result when the job finishes |
 | `backtest_cancel` | Research | Cancel a queued backtest |
+| `strategy_compare`, `strategy_comparison` | Equity | Run and read the [cash strategy diagnostic](#compare-the-cash-strategies). Available with `research_tools.candidate_compute.strategy.enabled` |
 | `research_history` | Equity, research | Read the persistent research record; only with `planner.autoresearch.enabled` |
 | `idea_record`, `finding_record` | Research | Record an idea or a finding; only with `planner.autoresearch.enabled` |
 | `quotes`, `research_cancel` | Research | Archived quote receipts, cancel a request |

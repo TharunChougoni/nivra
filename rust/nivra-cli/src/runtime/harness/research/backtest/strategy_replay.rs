@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime::paper_replay::{
-    ArchiveTape, ArchiveTapeError, ArchiveWindow, ArchiveWindowReport, ExecutionTape, TapeLimits,
-    archive_window_tape, execution_tape_bounded_with_stop,
+    ArchiveTape, ArchiveTapeError, ArchiveWindow, ArchiveWindowReport, ExecutionTape, TapeBoundary,
+    TapeLimits, archive_window_tape, execution_tape_bounded_with_stop,
 };
 use crate::runtime::strategy::{self, replay};
 use crate::runtime::strategy_library::{self, Author, Library, acceptance, review};
@@ -707,7 +707,7 @@ fn build_tape(
                     previous_trading_session(&c),
                     capital,
                     limits,
-                    now,
+                    TapeBoundary::wall_clock(now),
                     &stop,
                 )
                 .map(|tape| (Some(Tape::Journal(tape)), None))

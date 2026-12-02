@@ -36,12 +36,16 @@ impl Running {
     /// Prospects shown to each call: the accepted replay's, else the default.
     pub(crate) fn top_n(&self) -> Result<usize> {
         match self {
-            Self::Accepted { report, .. } => Ok(report["parameters"]["top_n"]
-                .as_u64()
-                .map_or(Ok(20), usize::try_from)?),
+            Self::Accepted { report, .. } => accepted_top_n(report),
             Self::Fallback(_) => Ok(20),
         }
     }
+}
+
+pub(crate) fn accepted_top_n(report: &Value) -> Result<usize> {
+    Ok(report["parameters"]["top_n"]
+        .as_u64()
+        .map_or(Ok(20), usize::try_from)?)
 }
 
 /// What the planner policy says about strategy choice: the configured

@@ -11,6 +11,6 @@ Check:
 - `regime` and `strategy_health`: fills, net result, idle time, failures.
 - `execution_refusals` for actions the gate refused.
 
-Tools: `session`, `prospects`, `decisions`, `backtest`, `backtest_status`, `backtest_result` (a `recent_archive` replay runs in the background; read its result in a later turn).
+Tools: `session`, `prospects`, `decisions`, `strategy_compare`, `strategy_comparison` (a comparison runs in the background over the session tape; read it in a later turn).
 
 Finish: call `strategy_select` once with the strategy that should run and a short reason. Keep the running one by selecting it again.

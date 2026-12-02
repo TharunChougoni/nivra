@@ -73,6 +73,8 @@ pub(crate) const TOOLS: &[BridgeTool] = &[
     tool("quotes", "research_quote_capture", &[R]),
     tool("run", "workspace_run", &[R]),
     tool("backtest", "candidate_submit", &[E, R]),
+    tool("strategy_compare", "comparison_submit", &[E]),
+    tool("strategy_comparison", "comparison_result", &[E]),
     tool("backtest_status", "candidate_status", &[E, R]),
     tool("backtest_result", "candidate_result", &[E, R]),
     tool("backtest_cancel", "candidate_cancel", &[R]),
@@ -117,7 +119,7 @@ pub(crate) fn autonomous_definitions(cfg: &PlannerConfig, kind: TurnKind) -> Res
 fn strategy_select_definition() -> Value {
     json!({
         "name":"strategy_select",
-        "description":"Select the action strategy the executor runs: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback. strategy_id: null runs no strategy and is refused while fallbacks are configured. The choice takes effect only when this turn completes ok. A switch is refused with agent_strategy_select_comparison_pending while a replay this lane started for the session is still running; the error names the task ids. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
+        "description":"Select the action strategy the executor runs: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback. strategy_id: null runs no strategy and is refused while fallbacks are configured. The choice takes effect only when this turn completes ok. An unfinished replay or comparison in this session holds a switch. When a diagnostic is finished, a switch requires the challenger named by its comparable evidence; refusals name the reason. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
         "parameters":{
             "type":"object",
             "properties":{
@@ -506,23 +508,14 @@ impl LaneHost<'_> {
             .map_err(|e| failure_reason(e.as_ref()))?
             .running
             .map(|running| running.run_id());
-        // A switch waits for the comparisons it needs. While a replay this
-        // lane started for the session is still running, the refusal names the
-        // tasks it awaits so the model can read them and choose next turn.
-        if checked.strategy_id != previous {
-            let awaiting = crate::runtime::harness::research::pending(
-                self.bridge.c,
-                self.bridge.c.session,
-                Lane::Equity.as_str(),
-            )
-            .map_err(|_| "strategy_replay_jobs_unreadable".to_owned())?;
-            if !awaiting.is_empty() {
-                return Err(format!(
-                    "agent_strategy_select_comparison_pending: {}",
-                    awaiting.join(",")
-                ));
-            }
-        }
+        crate::runtime::strategy_rotation::check_lane_switch(
+            self.bridge.c,
+            previous.as_deref(),
+            checked.strategy_id.as_deref(),
+            &policy.policy_sha256,
+            (self.clock)(),
+        )
+        .map_err(|error| error.to_string())?;
         let pinned = checked.resolved.pinned.clone();
         let overridden = pinned.is_some() && pinned != checked.strategy_id;
         let intent = Selection {

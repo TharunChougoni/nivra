@@ -48,6 +48,9 @@ pub(super) fn advance(
             return Ok("qualification_no_finalist");
         };
         let (from, to) = future_months(now)?;
+        let Some(_slot) = harness::compute_slot(c)? else {
+            return Ok("research_compute_busy");
+        };
         return Ok(if store.freeze_finalist(campaign.id, finalist, from, to)? {
             "waiting_for_future_holdout"
         } else {

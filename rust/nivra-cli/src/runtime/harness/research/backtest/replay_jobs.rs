@@ -1,7 +1,9 @@
 //! Strategy replays run in the background. `backtest` starts one and answers
 //! with its task ID at once; `backtest_status` and `backtest_result` read the
 //! job record. A replay over several full sessions takes minutes, longer than
-//! a lane turn should wait.
+//! a lane turn should wait. A diagnostic comparison queues the same way and
+//! shares the one compute slot, but runs the comparison path and publishes one
+//! batch of leg outcomes instead of a grade.
 //!
 //! Replays share the research compute slot with every other compute-heavy job.
 //! A replay request queues behind the running job instead of trying the slot
@@ -11,11 +13,15 @@
 use super::*;
 use crate::runtime::strategy_library::Author;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-/// Task IDs of strategy replays start with this prefix; bar jobs never do.
+/// Task IDs of graded strategy replays start with this prefix; bar jobs never
+/// do. A diagnostic comparison has its own, so a reader never mistakes one for
+/// the other.
 const PREFIX: &str = "replay-";
+const COMPARISON_PREFIX: &str = "compare-";
 
 /// The only revision a replay job has; the tools still pass one.
 const REVISION: u32 = 1;
@@ -31,19 +37,31 @@ const SLOT_WAIT: Duration = Duration::from_secs(15 * 60);
 /// How often a queued replay looks for the compute slot.
 const SLOT_POLL: Duration = Duration::from_secs(1);
 
-/// One replay waiting for the compute slot.
+/// The work one queued job runs: a graded replay, or a diagnostic comparison.
+#[derive(Clone)]
+enum Work {
+    Backtest {
+        candidate: CandidateComputeSettings,
+        author: Author,
+        args: BacktestArgs,
+        strategy: String,
+    },
+    Compare {
+        settings: CandidateStrategySettings,
+        plan: Plan,
+    },
+}
+
+/// One job waiting for the compute slot.
 struct Queued {
     c: Config,
     cfg: PlannerConfig,
-    candidate: CandidateComputeSettings,
-    author: Author,
-    args: BacktestArgs,
-    strategy: String,
+    work: Work,
     task_id: String,
     path: PathBuf,
     now: i64,
     record: Value,
-    /// When the request arrived, so a replay that never gets the slot ends
+    /// When the request arrived, so a job that never gets the slot ends
     /// instead of waiting forever.
     queued_at: Instant,
 }
@@ -75,11 +93,32 @@ pub(crate) fn is_replay_job(task_id: &str) -> bool {
     task_id.starts_with(PREFIX)
 }
 
+/// Whether this task ID names a diagnostic comparison. Only comparisons carry
+/// the diagnostic prefix, so a caller never reads one as a grade.
+pub(crate) fn is_comparison_job(task_id: &str) -> bool {
+    task_id.starts_with(COMPARISON_PREFIX)
+}
+
 fn root(c: &Config) -> Result<PathBuf> {
     Ok(crate::runtime::rollover::root(c)?.join("strategy-replay-jobs"))
 }
 
+fn comparison_root(c: &Config) -> Result<PathBuf> {
+    Ok(crate::runtime::rollover::root(c)?.join("strategy-comparison-jobs"))
+}
+
+fn compare_path(c: &Config, task_id: &str) -> Result<PathBuf> {
+    let id = task_id
+        .strip_prefix(COMPARISON_PREFIX)
+        .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("candidate_task_unavailable")?;
+    Ok(comparison_root(c)?.join(format!("{id}.json")))
+}
+
 fn record_path(c: &Config, task_id: &str) -> Result<PathBuf> {
+    if is_comparison_job(task_id) {
+        return compare_path(c, task_id);
+    }
     let id = task_id
         .strip_prefix(PREFIX)
         .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -88,11 +127,7 @@ fn record_path(c: &Config, task_id: &str) -> Result<PathBuf> {
 }
 
 fn write_record(path: &Path, record: &Value) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, serde_json::to_vec(record)?)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    fs::rename(tmp, path)?;
-    Ok(())
+    crate::runtime::rollover::atomic(path, record)
 }
 
 /// Lower this thread's CPU priority so the paper controller keeps the cores.
@@ -115,16 +150,7 @@ pub(crate) fn start(
     let id = &digest(format!("{}\0{now}\0{}", args.task_key, std::process::id()).as_bytes())[..16];
     let task_id = format!("{PREFIX}{id}");
     let directory = root(c)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)?;
-    let directory_of = directory.clone();
-    let path = record_path(c, &task_id)?;
-    let (lane, session) = (
-        author.lane.clone(),
-        author.session.map(|day| day.to_string()),
-    );
+    let (lane, session) = requester(&author);
     let record = json!({
         "task_id":task_id,"revision":REVISION,"task_key":args.task_key,"strategy":strategy,
         "dataset_id":args.dataset_id,
@@ -134,32 +160,120 @@ pub(crate) fn start(
     let queued = Queued {
         c: c.clone(),
         cfg: cfg.clone(),
-        candidate: candidate.clone(),
-        author,
-        args: args.clone(),
-        strategy,
+        work: Work::Backtest {
+            candidate: candidate.clone(),
+            author,
+            args: args.clone(),
+            strategy,
+        },
         task_id: task_id.clone(),
-        path: path.clone(),
+        path: record_path(c, &task_id)?,
         now,
-        record: record.clone(),
+        record,
         queued_at: Instant::now(),
     };
+    match enqueue(&directory, queued, lane, session)? {
+        Ok(ahead) => Ok(json!({
+            "status":"pending","task_id":task_id,"revision":REVISION,"queued_ahead":ahead,
+            "next_condition":"call backtest_status, then backtest_result once it reports finished"
+        })),
+        Err(reason) => Ok(not_dispatched(reason)),
+    }
+}
+
+/// Start a diagnostic comparison behind any job already running and return its
+/// task ID. The frozen plan is the whole request: nothing else about the
+/// comparison can change once this answers.
+pub(crate) fn compare(
+    c: &Config,
+    cfg: &PlannerConfig,
+    settings: &CandidateStrategySettings,
+    plan: Plan,
+    author: Author,
+    now: i64,
+) -> Result<Value> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let plan_sha256 = plan.sha256(settings)?;
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let id =
+        &digest(format!("{plan_sha256}\0{now}\0{}\0{seq}", std::process::id()).as_bytes())[..16];
+    let task_id = format!("{COMPARISON_PREFIX}{id}");
+    let directory = comparison_root(c)?;
+    let (lane, session) = requester(&author);
+    let legs: Vec<Value> = plan.legs.iter().map(|leg| json!(leg.run_id)).collect();
+    // The frozen inputs go into the record, so a reader sees which rows and
+    // which clock the batch was submitted against.
+    let record = json!({
+        "task_id":task_id,"revision":REVISION,"job":"comparison",
+        "plan_sha256":plan_sha256,"incumbent":plan.incumbent(),"legs":legs,
+        "policy_sha256":plan.policy_sha256,
+        "data":plan.data,
+        "requested_by":{"lane":lane,"turn_id":author.turn_id,"session":session},
+        "status":"queued","submitted_ms":now,"submitted_order":seq,"pid":std::process::id(),
+    });
+    let queued = Queued {
+        c: c.clone(),
+        cfg: cfg.clone(),
+        work: Work::Compare {
+            settings: settings.clone(),
+            plan,
+        },
+        task_id: task_id.clone(),
+        path: record_path(c, &task_id)?,
+        now,
+        record,
+        queued_at: Instant::now(),
+    };
+    match enqueue(&directory, queued, lane, session)? {
+        Ok(ahead) => Ok(json!({
+            "status":"pending","task_id":task_id,"revision":REVISION,"queued_ahead":ahead,
+            "plan_sha256":plan_sha256,"graded":false,"registered":false,
+            "next_condition":"call strategy_comparison once it reports finished"
+        })),
+        Err(reason) => Ok(json!({"status":"not_dispatched","reason":reason,"task_id":task_id})),
+    }
+}
+
+fn requester(author: &Author) -> (String, Option<String>) {
+    (
+        author.lane.clone(),
+        author.session.map(|day| day.to_string()),
+    )
+}
+
+/// Take a job's place in the queue and notify the worker. `Err` is a queue this
+/// book has already filled, which the caller answers as `not_dispatched`.
+fn enqueue(
+    directory: &Path,
+    queued: Queued,
+    lane: String,
+    session: Option<String>,
+) -> Result<std::result::Result<usize, &'static str>> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    let task_id = queued.task_id.clone();
+    let path = queued.path.clone();
     let (lock, ready) = &*QUEUE;
     let ahead = {
         let mut queue = lock.lock().map_err(|_| "replay_jobs_lock")?;
         let held = queue
             .live
             .values()
-            .filter(|live| live.directory == directory_of)
+            .filter(|live| live.directory == directory)
             .count();
         if held >= MAX_JOBS {
-            return Ok(not_dispatched("strategy_replay_queue_full"));
+            if matches!(queued.work, Work::Compare { .. }) {
+                abandon(&queued, "strategy_replay_queue_full")?;
+            }
+            return Ok(Err("strategy_replay_queue_full"));
         }
-        write_record(&path, &record)?;
+        write_record(&path, &queued.record)?;
         queue.live.insert(
             task_id.clone(),
             Live {
-                directory: directory_of.clone(),
+                directory: directory.to_path_buf(),
                 lane,
                 session,
             },
@@ -169,14 +283,17 @@ pub(crate) fn start(
         ahead
     };
     if ensure_worker(lock).is_err() {
-        abandon(&task_id, &path, "strategy_replay_worker_unavailable");
-        return Ok(not_dispatched("strategy_replay_worker_unavailable"));
+        let mut queue = lock.lock().map_err(|_| "replay_jobs_lock")?;
+        if let Some(index) = queue.waiting.iter().position(|job| job.task_id == task_id)
+            && let Some(queued) = queue.waiting.remove(index)
+        {
+            queue.live.remove(&task_id);
+            abandon(&queued, "strategy_replay_worker_unavailable")?;
+        }
+        return Ok(Err("strategy_replay_worker_unavailable"));
     }
     ready.notify_one();
-    Ok(json!({
-        "status":"pending","task_id":task_id,"revision":REVISION,"queued_ahead":ahead,
-        "next_condition":"call backtest_status, then backtest_result once it reports finished"
-    }))
+    Ok(Ok(ahead))
 }
 
 /// Start the queue's worker when it is not running.
@@ -201,9 +318,9 @@ fn ensure_worker(lock: &Mutex<Queue>) -> std::result::Result<(), ()> {
     }
 }
 
-/// The one replay worker: take the oldest queued replay whose compute slot is
-/// free, run it, then take the next. A replay for a book whose slot is busy
-/// never holds up one that can start.
+/// The one worker: take the oldest queued job whose compute slot is free, run
+/// it, then take the next. A job for a book whose slot is busy never holds up
+/// one that can start.
 fn run_queue() {
     yield_cpu();
     let (lock, ready) = &*QUEUE;
@@ -226,7 +343,7 @@ fn run_queue() {
     }
 }
 
-/// Expire replays that waited too long and take the first one the compute slot
+/// Expire jobs that waited too long and take the first one the compute slot
 /// lets through. The caller holds the queue lock.
 fn take_startable(queue: &mut Queue) -> Option<(Queued, AdvisoryLock)> {
     let mut index = 0;
@@ -235,7 +352,10 @@ fn take_startable(queue: &mut Queue) -> Option<(Queued, AdvisoryLock)> {
             let Some(expired) = queue.waiting.remove(index) else {
                 break;
             };
-            abandon(&expired.task_id, &expired.path, "research_compute_busy");
+            queue.live.remove(&expired.task_id);
+            if let Err(error) = abandon(&expired, "research_compute_busy") {
+                note_record_failure(&expired, "expired", error.as_ref());
+            }
             continue;
         }
         let Some(job) = queue.waiting.get(index) else {
@@ -252,40 +372,77 @@ fn take_startable(queue: &mut Queue) -> Option<(Queued, AdvisoryLock)> {
     None
 }
 
-/// Run one queued replay under the compute slot it now holds and keep its
-/// result.
-fn run(mut queued: Queued, slot: AdvisoryLock) {
+/// Run one queued job under the compute slot it now holds and keep its result.
+fn run(queued: Queued, slot: AdvisoryLock) {
     yield_cpu();
-    queued.record["status"] = json!("running");
-    queued.record["started_ms"] = json!(crate::runtime::millis());
-    let _ = write_record(&queued.path, &queued.record);
-    let result = strategy_backtest(
-        &queued.c,
-        &queued.cfg,
-        &queued.candidate,
-        queued.author.clone(),
-        &queued.args,
-        queued.now,
-        &|| false,
-        None,
-        Some(&slot),
-    )
-    .unwrap_or_else(|error| not_dispatched(&crate::runtime::failure_code(error.as_ref())));
+    let mut record = queued.record.clone();
+    record["status"] = json!("running");
+    record["started_ms"] = json!(crate::runtime::millis());
+    if let Err(error) = write_record(&queued.path, &record) {
+        note_record_failure(&queued, "running", error.as_ref());
+        finish(&queued.task_id);
+        return;
+    }
+    // A graded replay and a diagnostic comparison share the slot and the tape
+    // reader; only the diagnostic path skips grading, holdout and registration.
+    let result = match &queued.work {
+        Work::Backtest {
+            candidate,
+            author,
+            args,
+            ..
+        } => strategy_backtest(
+            &queued.c,
+            &queued.cfg,
+            candidate,
+            author.clone(),
+            args,
+            queued.now,
+            &|| false,
+            None,
+            Some(&slot),
+        )
+        .unwrap_or_else(|error| not_dispatched(&crate::runtime::failure_code(error.as_ref()))),
+        // A comparison answers with the host's own record whatever happened, so
+        // the reader never has to guess whether a batch is complete.
+        Work::Compare { settings, plan, .. } => super::comparison::run(
+            &queued.c,
+            settings,
+            plan,
+            queued.record["plan_sha256"].as_str().unwrap_or_default(),
+            &|| false,
+            &slot,
+        )
+        .unwrap_or_else(|error| {
+            super::comparison::refusal(
+                plan.incumbent(),
+                queued.record["plan_sha256"].as_str().unwrap_or_default(),
+                &crate::runtime::failure_code(error.as_ref()),
+            )
+        }),
+    };
     // The slot goes back before the report is written, so the next replay or
     // research job is not held up by this one's bookkeeping.
     drop(slot);
-    mirror(
-        &queued.c,
-        &queued.cfg,
-        &queued.strategy,
-        &queued.args,
-        &result,
-    );
-    queued.record["status"] = json!("finished");
-    queued.record["finished_ms"] = json!(crate::runtime::millis());
-    queued.record["result"] = result;
-    let _ = write_record(&queued.path, &queued.record);
+    if let Work::Backtest { args, strategy, .. } = &queued.work {
+        mirror(&queued.c, &queued.cfg, strategy, args, &result);
+    }
+    record["status"] = json!("finished");
+    record["finished_ms"] = json!(crate::runtime::millis());
+    record["result"] = result;
+    if let Err(error) = write_record(&queued.path, &record) {
+        note_record_failure(&queued, "finished", error.as_ref());
+    }
     finish(&queued.task_id);
+}
+
+fn note_record_failure(job: &Queued, stage: &str, error: &(dyn std::error::Error + 'static)) {
+    crate::runtime::diagnostics::note(
+        &job.c.directory,
+        crate::runtime::millis(),
+        "replay_job_record_failed",
+        json!({"task_id":job.task_id,"stage":stage,"reason":crate::runtime::failure_code(error)}),
+    );
 }
 
 fn finish(task_id: &str) {
@@ -297,13 +454,19 @@ fn finish(task_id: &str) {
 
 /// A replay that never started: its record says what stopped it and no worker
 /// will pick it up.
-fn abandon(task_id: &str, path: &Path, reason: &str) {
-    finish(task_id);
-    let record = json!({
-        "task_id":task_id,"revision":REVISION,"status":"finished","finished_ms":crate::runtime::millis(),
-        "result":not_dispatched(reason),
-    });
-    let _ = write_record(path, &record);
+fn abandon(job: &Queued, reason: &str) -> Result<()> {
+    let mut record = job.record.clone();
+    record["status"] = json!("finished");
+    record["finished_ms"] = json!(crate::runtime::millis());
+    record["result"] = match &job.work {
+        Work::Compare { plan, .. } => super::comparison::refusal(
+            plan.incumbent(),
+            record["plan_sha256"].as_str().unwrap_or_default(),
+            reason,
+        ),
+        Work::Backtest { .. } => not_dispatched(reason),
+    };
+    write_record(&job.path, &record)
 }
 
 /// Keep the finished replay in the research workspace beside its source.
@@ -338,12 +501,58 @@ fn load(c: &Config, task_id: &str) -> Result<Value> {
 
 pub(crate) fn status(c: &Config, task_id: &str) -> Result<Value> {
     let record = load(c, task_id)?;
-    Ok(json!({
+    let mut answer = json!({
         "task_id":record["task_id"],"revision":REVISION,"status":record["status"],
         "strategy":record["strategy"],"submitted_ms":record["submitted_ms"],
         "started_ms":record["started_ms"],"finished_ms":record["finished_ms"],
         "reason":record["reason"],
-    }))
+    });
+    // Only a comparison record carries a job kind; a graded replay's answer
+    // stays byte-identical.
+    if record["job"].is_string() {
+        answer["job"] = record["job"].clone();
+    }
+    Ok(answer)
+}
+
+/// Read one diagnostic comparison. A job that has not finished, or that a
+/// stopped process left behind, has no batch: the answer keeps the incumbent
+/// and says why, and names no challenger.
+pub(crate) fn comparison_result(c: &Config, task_id: &str) -> Result<Value> {
+    if !is_comparison_job(task_id) {
+        return Err("candidate_task_unavailable".into());
+    }
+    let record = load(c, task_id)?;
+    Ok(match record["status"].as_str() {
+        Some("finished") => visible_comparison(c, &record)?,
+        _ => json!({
+            "task_id":record["task_id"],
+            "status":record["status"],
+            "reason":record["reason"],
+            "plan_sha256":record["plan_sha256"],
+            "retention":{"keep":record["incumbent"],"reason":
+                if record["status"] == "abandoned" {"strategy_replay_process_stopped"} else {"comparison_pending"}},
+            "next_condition":"call strategy_comparison again on a later turn"
+        }),
+    })
+}
+
+fn visible_comparison(c: &Config, record: &Value) -> Result<Value> {
+    use super::comparison::{Data, Protection};
+    let result = &record["result"];
+    if result["status"] != "completed" {
+        return Ok(result.clone());
+    }
+    let data: Data = serde_json::from_value(result["data"].clone())
+        .map_err(|_| "comparison_summary_malformed")?;
+    if let Some(reason) = Protection::load(c)?.refuses_sessions(data) {
+        return Ok(super::comparison::refusal(
+            record["incumbent"].as_str().unwrap_or_default(),
+            record["plan_sha256"].as_str().unwrap_or_default(),
+            reason,
+        ));
+    }
+    Ok(result.clone())
 }
 
 pub(crate) fn result(c: &Config, task_id: &str) -> Result<Value> {
@@ -357,12 +566,12 @@ pub(crate) fn result(c: &Config, task_id: &str) -> Result<Value> {
     })
 }
 
-/// The replay jobs `lane` asked this book for in `session` that have not
-/// finished: a switch of strategy waits for its comparisons. A record a stopped
-/// process left `queued` or `running` is abandoned by the restart rule, so only
-/// work this process still holds counts.
+/// The jobs `lane` asked this book for in `session` that have not finished: a
+/// switch of strategy waits for its comparisons, diagnostic or graded, so both
+/// registries are read. A record a stopped process left `queued` or `running` is
+/// abandoned by the restart rule, so only work this process still holds counts.
 pub(crate) fn pending(c: &Config, session: chrono::NaiveDate, lane: &str) -> Result<Vec<String>> {
-    let directory = root(c)?;
+    let directories = [root(c)?, comparison_root(c)?];
     let session = session.to_string();
     let (lock, _) = &*QUEUE;
     let queue = lock.lock().map_err(|_| "replay_jobs_lock")?;
@@ -370,7 +579,7 @@ pub(crate) fn pending(c: &Config, session: chrono::NaiveDate, lane: &str) -> Res
         .live
         .iter()
         .filter(|(_, live)| {
-            live.directory == directory
+            directories.contains(&live.directory)
                 && live.lane == lane
                 && live.session.as_deref() == Some(session.as_str())
         })
@@ -378,4 +587,91 @@ pub(crate) fn pending(c: &Config, session: chrono::NaiveDate, lane: &str) -> Res
         .collect();
     pending.sort();
     Ok(pending)
+}
+
+/// What this session's diagnostic comparisons say about the strategy that ran.
+pub(crate) fn comparison_evidence(
+    c: &Config,
+    session: chrono::NaiveDate,
+    lane: &str,
+) -> Result<crate::runtime::strategy_rotation::Evidence> {
+    use crate::runtime::strategy_rotation::Evidence;
+    let awaiting = pending(c, session, lane)?;
+    if !awaiting.is_empty() {
+        return Ok(Evidence::Pending(awaiting));
+    }
+    let entries = match fs::read_dir(comparison_root(c)?) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Evidence::None),
+        Err(error) => return Err(error.into()),
+    };
+    let session = session.to_string();
+    let mut latest = None::<((i64, u64), String, Value)>;
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let (Some(stem), Some("json")) = (
+            path.file_stem().and_then(|stem| stem.to_str()),
+            path.extension().and_then(|extension| extension.to_str()),
+        ) else {
+            continue;
+        };
+        if stem.len() != 16 || !stem.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let id = format!("{COMPARISON_PREFIX}{stem}");
+        let record = load(c, &id)?;
+        if record["requested_by"]["lane"].as_str() != Some(lane)
+            || record["requested_by"]["session"].as_str() != Some(&session)
+        {
+            continue;
+        }
+        if matches!(record["status"].as_str(), Some("queued" | "running")) {
+            return Ok(Evidence::Pending(vec![id]));
+        }
+        let submitted = (
+            record["submitted_ms"].as_i64().unwrap_or(0),
+            record["submitted_order"].as_u64().unwrap_or(0),
+        );
+        if latest
+            .as_ref()
+            .is_none_or(|(latest_ms, latest_id, _)| (submitted, &id) > (*latest_ms, latest_id))
+        {
+            latest = Some((submitted, id, record));
+        }
+    }
+    let Some((_, _, record)) = latest else {
+        return Ok(Evidence::None);
+    };
+    let result = if record["status"] == "finished" {
+        visible_comparison(c, &record)?
+    } else {
+        Value::Null
+    };
+    Ok(
+        match (record["status"].as_str(), result["status"].as_str()) {
+            (Some("abandoned"), _) => Evidence::Refused("strategy_replay_process_stopped".into()),
+            (Some("finished"), Some("not_dispatched")) => Evidence::Refused(
+                result["reason"]
+                    .as_str()
+                    .unwrap_or("comparison_incomplete")
+                    .into(),
+            ),
+            (Some("finished"), Some("completed"))
+                if record["plan_sha256"]
+                    .as_str()
+                    .is_some_and(|hash| Some(hash) == result["plan_sha256"].as_str()) =>
+            {
+                Evidence::Finished {
+                    incumbent: record["incumbent"].as_str().unwrap_or_default().to_owned(),
+                    policy_sha256: record["policy_sha256"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    result,
+                }
+            }
+            _ => Evidence::Refused("comparison_incomplete".into()),
+        },
+    )
 }

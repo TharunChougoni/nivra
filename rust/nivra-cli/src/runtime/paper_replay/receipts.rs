@@ -153,7 +153,7 @@ pub(crate) fn quote_receipts_bounded(
         source,
         session,
         max_rows,
-        max_source_ms,
+        TapeBoundary::wall_clock(max_source_ms),
         &|| None,
         |receipt| {
             receipts.push(receipt);
@@ -173,12 +173,13 @@ fn visit_quote_receipts(
     source: QuoteSource<'_>,
     session: NaiveDate,
     max_rows: usize,
-    max_source_ms: i64,
+    boundary: TapeBoundary,
     stop: &dyn Fn() -> Option<&'static str>,
     mut visit: impl FnMut(QuoteReceipt) -> std::result::Result<(), String>,
 ) -> std::result::Result<Vec<Instrument>, String> {
     check_tape_stop(stop)?;
-    if !source.directory.is_absolute() || !(1..=10_000).contains(&max_rows) || max_source_ms < 0 {
+    if !source.directory.is_absolute() || !(1..=10_000).contains(&max_rows) || !boundary.validate()
+    {
         return Err(SNAPSHOT_UNAVAILABLE.into());
     }
     let instruments = session_universe(source.directory, session)?;
@@ -187,12 +188,31 @@ fn visit_quote_receipts(
         .prepare(
             "SELECT at,receipt,body,event FROM ticks WHERE id IN (
                 SELECT id FROM ticks WHERE event IN ('wide_quotes','scanner_metadata','archive_quote_gap')
-                AND at<=?2 ORDER BY id DESC LIMIT ?1
+                AND at<=?2 AND id<=?3
+                AND (?4 IS NULL OR
+                    ((at>=?4 AND at<?5 OR at>=?6 AND at<?7)
+                    AND (receipt>=?4 AND receipt<?5 OR receipt>=?6 AND receipt<?7)
+                    AND receipt<=at))
+                ORDER BY id DESC LIMIT ?1
             ) ORDER BY id ASC",
         )
         .map_err(snapshot_unavailable)?;
+    let [prior_open, prior_end, open, end] = boundary
+        .sessions
+        .map_or([None; 4], |bounds| bounds.map(Some));
     let rows = statement
-        .query_map(rusqlite::params![max_rows as i64, max_source_ms], quote_row)
+        .query_map(
+            rusqlite::params![
+                max_rows as i64,
+                boundary.cutoff_ms,
+                boundary.max_tick_id,
+                prior_open,
+                prior_end,
+                open,
+                end
+            ],
+            quote_row,
+        )
         .map_err(snapshot_unavailable)?;
     let index = instruments
         .iter()
@@ -202,7 +222,7 @@ fn visit_quote_receipts(
     for row in source.rows(rows) {
         check_tape_stop(stop)?;
         let (at, receipt, raw) = row?;
-        let receipt = archived_receipt(&index, at, receipt, &raw, max_source_ms)?;
+        let receipt = archived_receipt(&index, at, receipt, &raw, boundary.cutoff_ms)?;
         if previous.is_some_and(|prior| at <= prior) {
             return Err("scorer_snapshots_chronology".into());
         }
@@ -356,6 +376,7 @@ fn archived_receipt_filtered(
 pub(crate) struct ExecutionTape {
     pub manifest: Vec<u8>,
     pub events: Vec<u8>,
+    pub receipt_range: (i64, i64),
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -379,13 +400,70 @@ pub(super) fn check_tape_stop(
     stop().map_or(Ok(()), |reason| Err(reason.into()))
 }
 
+/// The rows a tape may read: committed by `max_tick_id` and stamped no later
+/// than `cutoff_ms`. Bounding the journal by row id rather than by time is what
+/// keeps a receipt's own `at`/`receipt` pair intact: a row written after the
+/// boundary is out of reach whatever timestamp it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct TapeBoundary {
+    cutoff_ms: i64,
+    max_tick_id: i64,
+    sessions: Option<[i64; 4]>,
+}
+
+impl TapeBoundary {
+    /// The boundary of a tape read that starts now and sees every row.
+    pub(crate) fn wall_clock(now: i64) -> Self {
+        Self {
+            cutoff_ms: now,
+            max_tick_id: i64::MAX,
+            sessions: None,
+        }
+    }
+
+    pub(crate) fn frozen(
+        cutoff_ms: i64,
+        max_tick_id: i64,
+        previous: NaiveDate,
+        session: NaiveDate,
+    ) -> Self {
+        use nivra_store::market_archive::ist_midnight;
+        let bounds = |day| {
+            let start = ist_midnight(day);
+            [start, start + 86_400_000]
+        };
+        let [prior_open, prior_end] = bounds(previous);
+        let [open, end] = bounds(session);
+        Self {
+            cutoff_ms,
+            max_tick_id,
+            sessions: Some([prior_open, prior_end, open, end]),
+        }
+    }
+
+    pub(super) fn validate(self) -> bool {
+        self.cutoff_ms >= 0 && self.max_tick_id > 0
+    }
+}
+
+/// The journal's committed watermark: its highest tick id, or `None` for a book
+/// that has no journal yet. Holding this number is what freezes the eligible
+/// rows of a later tape read.
+pub(crate) fn journal_watermark(directory: &Path) -> std::result::Result<Option<i64>, String> {
+    open_quote_journal(directory)?
+        .query_row("SELECT MAX(id) FROM ticks", [], |row| {
+            row.get::<_, Option<i64>>(0)
+        })
+        .map_err(snapshot_unavailable)
+}
+
 pub(crate) fn execution_tape_bounded_with_stop(
     source: QuoteSource<'_>,
     session: NaiveDate,
     previous_session: Option<NaiveDate>,
     capital: Amount,
     limits: TapeLimits,
-    now: i64,
+    boundary: TapeBoundary,
     stop: &dyn Fn() -> Option<&'static str>,
 ) -> std::result::Result<ExecutionTape, String> {
     let mut builder = ExecutionTapeBuilder::new(capital, limits)?;
@@ -393,7 +471,7 @@ pub(crate) fn execution_tape_bounded_with_stop(
         source,
         session,
         limits.max_quote_events,
-        now,
+        boundary,
         stop,
         |receipt| builder.push(receipt),
     )?;
@@ -405,8 +483,11 @@ pub(crate) fn execution_tape_bounded_with_stop(
         .iter()
         .map(|instrument| instrument.key.as_str())
         .collect::<Vec<_>>();
-    let avg_daily_volumes =
-        source.average_daily_volumes(&keys, previous_session.unwrap_or(session))?;
+    let avg_daily_volumes = if boundary.sessions.is_some() {
+        BTreeMap::new()
+    } else {
+        source.average_daily_volumes(&keys, previous_session.unwrap_or(session))?
+    };
     builder.finish(
         session,
         previous_session,
@@ -441,6 +522,7 @@ pub(super) struct ExecutionTapeBuilder {
     protection_observations: usize,
     screen_receipts: usize,
     max_gap_ms: i64,
+    first_receipt_ms: Option<i64>,
     previous_receipt_ms: Option<i64>,
 }
 
@@ -458,11 +540,13 @@ impl ExecutionTapeBuilder {
             protection_observations: 0,
             screen_receipts: 0,
             max_gap_ms: 0,
+            first_receipt_ms: None,
             previous_receipt_ms: None,
         })
     }
 
     pub(super) fn push(&mut self, receipt: QuoteReceipt) -> std::result::Result<(), String> {
+        self.first_receipt_ms.get_or_insert(receipt.at_ms);
         if let Some(previous) = self.previous_receipt_ms {
             self.max_gap_ms = self.max_gap_ms.max(receipt.at_ms.saturating_sub(previous));
         }
@@ -537,6 +621,10 @@ impl ExecutionTapeBuilder {
         Ok(ExecutionTape {
             manifest,
             events: self.events,
+            receipt_range: self
+                .first_receipt_ms
+                .zip(self.previous_receipt_ms)
+                .ok_or("candidate_execution_quotes_unavailable")?,
         })
     }
 }

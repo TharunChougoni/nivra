@@ -325,6 +325,16 @@ fn apply_selection(
     let policy = cfg
         .strategy_policy()
         .map_err(|e| crate::runtime::harness::failure_reason(e.as_ref()))?;
+    let running = crate::runtime::strategy_library::choice::choose(&library, &policy)?
+        .running
+        .map(|running| running.run_id());
+    crate::runtime::strategy_rotation::check_lane_switch(
+        c,
+        running.as_deref(),
+        selection.strategy_id.as_deref(),
+        &policy.policy_sha256,
+        now,
+    )?;
     library.select_by_lane(
         selection.strategy_id.as_deref(),
         &policy,

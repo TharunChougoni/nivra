@@ -334,6 +334,8 @@ fn args(name: &str) -> Value {
             "params":"{}","dataset_id":"current_session_features_v1","training_from_ms":0,"training_to_ms":1,
             "selection_from_ms":2,"selection_to_ms":3})
         }
+        "strategy_compare" => json!({"from_ms":null,"to_ms":null}),
+        "strategy_comparison" => json!({"task_id":"compare-0123456789abcdef"}),
         "list" => json!({"path":null}),
         "read" => json!({"path":"notes/brief.md"}),
         "write" => json!({"path":"notes/brief.md","text":"gap fade notes"}),
@@ -390,6 +392,10 @@ fn every_lane_tool_round_trips_through_the_bridge() {
             "analysis" => Err("research_unregistered_alias"),
             "research_status" | "research_result" | "research_cancel" | "backtest_status"
             | "backtest_result" | "backtest_cancel" => Err("research_queue_unavailable"),
+            // A comparison needs a running strategy to be the incumbent, and
+            // reads only a comparison task this book queued.
+            "strategy_compare" => Err("comparison_incumbent_required"),
+            "strategy_comparison" => Err("candidate_task_unavailable"),
             "run" => Err("workspace_run_not_allowlisted"),
             "quotes" => Err("scorer_snapshots_unavailable"),
             "finding_record" => Err("research_experiment_unknown"),
@@ -1747,6 +1753,128 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
     assert_eq!(
         running_strategy(&c, &cfg).as_deref(),
         Some("fallback:vwap_reversion")
+    );
+}
+
+#[test]
+fn a_refused_diagnostic_keeps_the_incumbent_after_the_queue_empties() {
+    use crate::runtime::{autoresearch, strategy_rotation::Hold};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (c, mut cfg) = all_tools(dir.path());
+    cfg.autoresearch = None;
+    cfg.strategy_execution.as_mut().unwrap().fallback =
+        vec!["vwap_trend".into(), "vwap_reversion".into()];
+    std::fs::write(
+        c.planner_config.as_ref().unwrap(),
+        serde_json::to_vec(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    drop(autoresearch::open(&c).unwrap());
+    let db = rusqlite::Connection::open(
+        autoresearch::research_root(&c)
+            .unwrap()
+            .join("research.sqlite"),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO campaign(name, segment, protocol_version, manifest_digest, development_from,
+            development_to, selection_from, holdout_from, holdout_to, holdout_state,
+            trial_cap, status, created_at_ms)
+         VALUES('fixture','cash',1,'fixture','2026-07-01','2026-07-31','2026-08-01',
+            ?1,?1,'reserved',1,'active',0)",
+        [c.session.to_string()],
+    )
+    .unwrap();
+    let protected_day = nivra_store::market_archive::ist_midnight(c.session);
+    let now = protected_day + 43_200_000;
+    let settings = settings(100, 10.0);
+    let clock = || now;
+    let mut context = context("100000");
+    let (client, peer) = connect(move |peer| {
+        let (id, _) = peer.turn();
+        let first = peer.call(
+            &id,
+            "strategy_compare",
+            json!({"from_ms":null,"to_ms":null}),
+        );
+        let second = peer.call(
+            &id,
+            "strategy_compare",
+            json!({"from_ms":protected_day-86_400_000,"to_ms":protected_day+86_400_000}),
+        );
+        peer.finish(&id, "ok", "waiting for comparison", 2, 0.0);
+        [first, second]
+    });
+    let mut agent = fixture_agent(client);
+    LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock)
+        .turn(
+            Lane::Equity,
+            json!({"kind":"strategy_health","reason":"losing"}),
+            json!({}),
+            &mut context,
+        )
+        .unwrap();
+    let tasks = peer.join().unwrap().map(|reply| {
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["output"]["task_id"].as_str().unwrap().to_owned()
+    });
+    assert_ne!(tasks[0], tasks[1]);
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    while !crate::runtime::harness::research::pending(&c, c.session, "equity")
+        .unwrap()
+        .is_empty()
+    {
+        assert!(Instant::now() < deadline, "comparison did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (client, peer) = connect(move |peer| {
+        let (id, _) = peer.turn();
+        let batches =
+            tasks.map(|task_id| peer.call(&id, "strategy_comparison", json!({"task_id":task_id})));
+        let switch = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id":"fallback:vwap_reversion","reason":"switch anyway"}),
+        );
+        peer.finish(&id, "ok", "kept the incumbent", 3, 0.0);
+        (batches, switch)
+    });
+    let mut agent = fixture_agent(client);
+    let later = || now + 1_000;
+    LaneRunner::new(&mut agent, &settings, &c, &cfg, &later)
+        .turn(
+            Lane::Equity,
+            json!({"kind":"strategy_health","reason":"losing"}),
+            json!({}),
+            &mut context,
+        )
+        .unwrap();
+    let (batches, switch) = peer.join().unwrap();
+    for batch in batches {
+        assert_eq!(batch["ok"], true, "{batch}");
+        let batch = &batch["output"];
+        assert_eq!(batch["status"], "not_dispatched");
+        assert_eq!(batch["reason"], "comparison_window_protected");
+        assert!(batch["legs"].is_null(), "{batch}");
+    }
+    assert_eq!(
+        switch["error"],
+        "agent_strategy_select_comparison_held: comparison_window_protected"
+    );
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_trend")
+    );
+    let hold = Hold::read(&c, c.session).unwrap().unwrap();
+    assert_eq!(hold.running, "fallback:vwap_trend");
+    assert_eq!(hold.reason, "comparison_window_protected");
+    assert_eq!(
+        db.query_row("SELECT holdout_state FROM campaign", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        "reserved"
     );
 }
 

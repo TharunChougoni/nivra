@@ -136,6 +136,26 @@ impl Store {
         Ok(())
     }
 
+    /// Every reserved confirmation window, whichever campaign segment owns it.
+    /// A diagnostic reads these dates as sealed: it checks dates, not
+    /// strategies, so a second caller cannot reach one either.
+    pub fn holdout_windows(&self) -> Result<Vec<(NaiveDate, NaiveDate)>> {
+        self.db
+            .prepare(
+                "SELECT holdout_from, holdout_to FROM campaign WHERE holdout_from IS NOT NULL",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .map(|row| {
+                let (from, to) = row?;
+                let (from, to) = (date(from)?, date(to)?);
+                if from > to {
+                    return Err(Error("research_holdout_window_invalid"));
+                }
+                Ok((from, to))
+            })
+            .collect()
+    }
+
     /// Ordinary research can read older dates, but reserved confirmation
     /// inputs remain sealed (including across campaign aliases).
     pub fn holdout_overlaps(&self, from: NaiveDate, to: NaiveDate) -> Result<bool> {

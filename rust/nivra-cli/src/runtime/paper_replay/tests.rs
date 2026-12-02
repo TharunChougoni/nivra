@@ -240,6 +240,55 @@ fn journal_bodies_read_inline_receipts_and_refuse_archive_references_without_an_
 }
 
 #[test]
+fn frozen_journal_excludes_backdated_inserts_and_guarded_receipt_dates() {
+    let directory = tempfile::tempdir().unwrap();
+    let session: NaiveDate = "2026-10-16".parse().unwrap();
+    let prior: NaiveDate = "2026-10-14".parse().unwrap();
+    let start = nivra_store::market_archive::ist_midnight(session);
+    let at = start + 34_200_000;
+    let protected = at - 86_400_000;
+    let db = session_book(
+        directory.path(),
+        session,
+        &[
+            (protected, "wide_quotes", "unreadable protected body".into()),
+            (
+                at,
+                "wide_quotes",
+                quote_envelope(at, "execution_or_protection"),
+            ),
+        ],
+    );
+    db.execute(
+        "INSERT INTO ticks(at,receipt,body,event) VALUES(?1,?2,'unreadable protected receipt','wide_quotes')",
+        rusqlite::params![at + 1, protected],
+    ).unwrap();
+    let watermark = journal_watermark(directory.path()).unwrap().unwrap();
+    db.execute(
+        "INSERT INTO ticks(at,receipt,body,event) VALUES(?1,?1,'unreadable backfill','wide_quotes')",
+        [at + 2],
+    ).unwrap();
+    let tape = execution_tape_bounded_with_stop(
+        QuoteSource::new(directory.path(), None),
+        session,
+        Some(prior),
+        Amount::from_integer(5000),
+        TapeLimits {
+            max_quote_events: 1,
+            max_observations: 10,
+            max_tape_bytes: 10_000,
+        },
+        TapeBoundary::frozen(at + 3, watermark, prior, session),
+        &|| None,
+    )
+    .unwrap();
+    assert_eq!(tape.receipt_range, (at, at));
+    let event: Value = serde_json::from_slice(&tape.events).unwrap();
+    assert_eq!(event["at"], at);
+    assert_eq!(event["available_at"], at);
+}
+
+#[test]
 #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
 fn a_replayed_protective_exit_walks_archived_pushed_depth() -> Result<()> {
     let dir = tempfile::tempdir()?;

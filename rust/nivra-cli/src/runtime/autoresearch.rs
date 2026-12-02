@@ -39,6 +39,20 @@ pub(crate) fn open(c: &Config) -> Result<Store> {
     Ok(Store::open(&research_root(c)?)?)
 }
 
+/// Every confirmation window a campaign reserved, whichever segment holds it.
+/// A diagnostic seals these dates, so the read happens whether or not the loop
+/// is on: switching the loop off does not unseal a window. A missing record
+/// reserves nothing, and a record this cannot read is an error rather than an
+/// empty answer, so a corrupted store closes the comparison.
+pub(crate) fn sealed_windows(c: &Config) -> Result<Vec<(chrono::NaiveDate, chrono::NaiveDate)>> {
+    let root = research_root(c)?;
+    match std::fs::symlink_metadata(root.join("research.sqlite")) {
+        Ok(_) => Ok(Store::open_read_only(&root)?.holdout_windows()?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err("research_holdout_windows_unreadable".into()),
+    }
+}
+
 /// The loop's settings when the owner switched it on.
 pub(crate) fn enabled(cfg: &PlannerConfig) -> Option<&AutoresearchSettings> {
     cfg.autoresearch
