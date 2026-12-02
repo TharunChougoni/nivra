@@ -211,6 +211,29 @@
 
 ### Added
 
+- The verified exchange calendar now warns before it runs out, can be installed
+  without a release, and is guarded by the feed's own segment status (#58):
+  - The controller queues `calendar_coverage_expiring` once inside the 30-day
+    warning horizon and `calendar_coverage_expired` once after the covered end.
+    Each notice names the loaded circular and its coverage end, and neither
+    repeats for the same calendar, so the deadline arrives as one alert per
+    calendar instead of a refused rollover.
+  - `calendar_file` names an absolute path to a reviewed calendar JSON for a
+    year the binary does not compile in; omitted, the compiled 2026 year
+    applies. `calendar_source` must be an NSE circular number (`NSE/CMTR/` and
+    up to eight digits) and must equal the `source` inside the loaded record,
+    so an installed file can never claim dates under a circular nobody
+    verified. A refused start or apply reports `calendar_file_not_absolute`,
+    `calendar_file_unreadable`, `calendar_file_invalid`,
+    `calendar_file_synthetic`, `calendar_source_invalid` or
+    `calendar_source_mismatch` instead of falling back to 2026.
+  - The v3 feed decoder keeps `FeedResponse.marketInfo` instead of discarding
+    it. Feed health reports the segment phases as `market_feed.market_status`,
+    and the cash segment reporting a phase that contradicts the verified
+    calendar raises one `market_status_mismatch` notice per episode. The feed
+    never edits the calendar: a real schedule change is installed as a new
+    verified file, so archived bars, replays and research keep resolving the
+    same holidays.
 - Market archive schema 6, measured hypertable layout, bounded maintenance, and
   resumable quote backfill (#75):
   - `layout::apply` runs on every `nivra archive init` to convert
@@ -461,6 +484,16 @@ socket that carries several modes, which Nivra never opens.
 
 ### Upgrade
 
+- No host step for the calendar notices (#58): both come from the loaded
+  calendar, so an upgraded host reports them without a config change, and
+  `calendar_file` is omitted by default. The 2027 NSE trading-holidays circular
+  is not issued yet, so no 2027 date ships with this change and none may be
+  guessed. When the circular is published, save its holiday list and special
+  sessions as a calendar JSON whose `source` is that circular's number, set
+  `calendar_source` and `calendar_file` in `PAPER_JSON`, and apply them with
+  `nivra config-apply --config PAPER_JSON --confirm-paper-review` before
+  31 Dec 2026. Until then the controller alerts 30 days before 2026-12-31 and
+  a later date refuses with `calendar_coverage_missing`.
 - The exact-price migration (#78) needs one `nivra archive init` and one
   strategy replay. Stop the paper controller, update Nivra, and run
   `nivra archive init --config PAPER_JSON` (twice: the second run must report
