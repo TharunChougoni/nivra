@@ -72,6 +72,10 @@ pub(super) struct Demand<'a> {
     pub chain: &'a [Instrument],
     /// The strategy and ranking shortlist, best first.
     pub ranked: Vec<String>,
+    /// The research tape's watched names, most recently ranked first. They
+    /// ride this socket so their depth is pushed and archived instead of
+    /// polled by REST (#53); the socket takes the ones it has room for.
+    pub tape: Vec<String>,
     /// Route shortlist depth to the strategy inputs.
     pub notify_strategy: bool,
 }
@@ -88,6 +92,9 @@ pub(super) struct Snapshot {
     /// Chain keys socket B has not touched inside the executable bound. Empty
     /// while the whole socket is down: the caller then reads the whole chain.
     pub chain_silent: Vec<String>,
+    /// Every key the live socket carries. A key it does not carry is the only
+    /// kind a REST depth read still covers (#53).
+    pub full_keys: BTreeSet<String>,
     pub fallback: bool,
     pub full_live: bool,
     pub now: i64,
@@ -237,9 +244,17 @@ impl Worker {
             .filter(|key| self.universe.contains(key) && !held.contains(key))
             .take(slots.saturating_sub(held.len()))
             .collect();
+        let tape: Vec<String> = demand
+            .tape
+            .into_iter()
+            .filter(|key| {
+                self.universe.contains(key) && !held.contains(key) && !shortlist.contains(key)
+            })
+            .collect();
         let next = FullDemand {
             chain: demand.chain.iter().map(|i| i.key.clone()).collect(),
             shortlist: shortlist.clone(),
+            tape,
             held: held.clone(),
             families: Vec::new(),
         };
@@ -361,11 +376,19 @@ impl Worker {
         } else {
             Vec::new()
         };
+        // A key this socket carries reads depth from its pushed frame. While
+        // it is not live it carries nothing, so REST covers all its keys.
+        let full_keys = if full_live {
+            cache.full.keys.keys().cloned().collect()
+        } else {
+            BTreeSet::new()
+        };
         Ok(Snapshot {
             points,
             full,
             health: cache.health(now, &self.settings),
             chain_silent,
+            full_keys,
             fallback,
             full_live,
             now,

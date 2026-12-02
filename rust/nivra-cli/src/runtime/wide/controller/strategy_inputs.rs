@@ -208,6 +208,7 @@ impl Controller {
                 extra_shadow_slots: held.len().saturating_sub(inputs.pinned.len()),
                 chain: &self.option_instruments,
                 ranked: selected.to_vec(),
+                tape: self.tape.watched().cloned().collect(),
                 notify_strategy: id.is_some()
                     || run.as_ref().is_some_and(|run| run.shadow_slot().is_some()),
             })?;

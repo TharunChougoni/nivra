@@ -103,7 +103,7 @@ strategies that a deterministic executor runs on eligible quote updates. See
 | Fills, scanner checkpoints, planner events and plans, halt history, review memory | The original book's SQLite database, in WAL mode with `synchronous=FULL` |
 | Original receipts used for execution or protection | The original book's SQLite database, committed with the portfolio and excluded from quote compaction when the market archive is enabled |
 | Bulk REST quote bodies and normalized observations | TimescaleDB when configured. The book holds ordered receipt hashes and times. Without the archive, the original quote bodies stay in the book. |
-| Pushed Full-socket depth for held and shortlist names | TimescaleDB `feed_obs`, in the same archive as the REST rows |
+| Pushed Full-socket depth for held, shortlist and research-tape names | TimescaleDB `feed_obs`, in the same archive as the REST rows |
 | Quote batches and pushed frames awaiting archive recovery | The session's bounded `archive-spool.sqlite` |
 | Recorded corporate actions: ex-date, kind, share ratio or cash amount, source, payload hash | The archive's `corporate_actions` table, applied to bar and quote reads on the window's last-session scale |
 | REST quote batches awaiting archive recovery | The session's bounded `archive-spool.sqlite` |

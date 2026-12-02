@@ -98,7 +98,7 @@ impl Controller {
                     include(true, at, 0);
                 }
                 include(
-                    !self.quote_reads.pending(ReadKind::Depth),
+                    !self.quote_reads.pending(ReadKind::Depth) && self.depth_rest_wanted(),
                     self.last_depth,
                     settings.depth_poll_ms,
                 );
@@ -216,6 +216,7 @@ impl Controller {
         self.reconcile_strategy_inputs(now, rank_due)?;
         self.observe_strategy()?;
         if let Some(settings) = feed_settings.as_ref()
+            && self.depth_rest_wanted()
             && now - self.last_depth >= settings.depth_poll_ms
             && !self.quote_reads.pending(ReadKind::Depth)
         {
@@ -263,6 +264,7 @@ impl Controller {
                             extra_shadow_slots: 0,
                             chain: &self.option_instruments,
                             ranked: Vec::new(),
+                            tape: Vec::new(),
                             notify_strategy: false,
                         })?;
                         self.feed_worker = Some(worker);
@@ -278,6 +280,9 @@ impl Controller {
                 note_feed_health(&self.feature_store, snapshot.now, !snapshot.fallback);
                 self.feed_health = snapshot.health;
                 self.feed_full_live = snapshot.full_live;
+                self.feed_full_keys = snapshot.full_keys;
+                let depth = self.depth_health(settings);
+                self.feed_health["depth"] = depth;
                 self.feed_chain_silent = snapshot.chain_silent.clone();
                 feed_fallback = snapshot.fallback;
                 if now - self.last_rank >= settings.tick_ms
@@ -345,6 +350,7 @@ impl Controller {
             }
             self.feed_worker = None;
             self.feed_full_live = false;
+            self.feed_full_keys.clear();
             self.feed_chain_silent.clear();
             self.feed_health = serde_json::json!({"mode":"rest","fallback":false});
         }
@@ -541,7 +547,10 @@ impl Controller {
     }
 
     /// Request the next scanner read: the next chunk of the universe walk.
-    /// While the stream is live it reads metadata only.
+    /// While the stream is live it reads metadata only. This read has no
+    /// stream equivalent: socket A is LTPC only, so circuit bands, traded
+    /// volume and the dated instrument master come from REST for every name,
+    /// streamed or not (#53).
     pub(super) fn scan_batch(
         &mut self,
         u: &Universe,
@@ -758,39 +767,14 @@ impl Controller {
         Ok(())
     }
 
-    /// Order-book depth for the leading candidates the book does not hold.
+    /// Order-book depth for the keys no socket carries. Socket B streams Full
+    /// depth for held names, the shortlist, the research tape and the chain,
+    /// so a key it carries is not read here: its depth is the pushed frame,
+    /// with that frame's original receipt (#53). REST covers only the
+    /// unstreamed tail — a key over the socket's budget, or every key while
+    /// the socket is down or not configured.
     fn depth_read(&mut self, now: i64, settings: &market_feed::Settings) -> Result<()> {
-        let held_keys = self
-            .p
-            .positions
-            .keys()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>();
-        let shortlist_keys = self
-            .strategy_inputs
-            .selection()
-            .iter()
-            .map(String::as_str)
-            .filter(|key| !held_keys.contains(key))
-            .filter(|key| {
-                !self.full_strategy_depth()
-                    || !self
-                        .scan
-                        .samples
-                        .get(*key)
-                        .and_then(|sample| sample.executable.as_ref())
-                        .is_some_and(|quote| {
-                            quote.fresh(now, nivra_core::market::MAX_FINANCIAL_AGE_MS)
-                        })
-            })
-            .collect::<Vec<_>>();
-        // The tape shares this read: one request whatever its key count, so
-        // only the batch and request key limits bound it, never the shortlist.
-        let cap = settings
-            .rest_batch_size
-            .min(self.config.quote_keys.max_keys)
-            .max(shortlist_keys.len());
-        let (keys, dropped) = self.tape.batch(&shortlist_keys, &held_keys, cap);
+        let (keys, dropped) = self.rest_depth_keys(settings);
         let shortlist = keys
             .iter()
             .filter_map(|key| {
@@ -806,6 +790,79 @@ impl Controller {
             self.quote_reads.request(ReadKind::Depth, shortlist)?;
         }
         Ok(())
+    }
+
+    /// The keys one REST depth read covers: the shortlist first, then the
+    /// research tape's watched names, minus every name the book holds or the
+    /// live socket carries.
+    fn rest_depth_keys(&self, settings: &market_feed::Settings) -> (Vec<&str>, usize) {
+        let held_keys = self
+            .p
+            .positions
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        let shortlist_keys = self
+            .strategy_inputs
+            .selection()
+            .iter()
+            .map(String::as_str)
+            .filter(|key| !held_keys.contains(key))
+            .collect::<Vec<_>>();
+        // The tape shares this read: one request whatever its key count, so
+        // only the batch and request key limits bound it, never the shortlist.
+        let cap = settings
+            .rest_batch_size
+            .min(self.config.quote_keys.max_keys)
+            .max(shortlist_keys.len());
+        self.tape
+            .batch(&shortlist_keys, &held_keys, &self.feed_full_keys, cap)
+    }
+
+    /// True when some key still needs the REST depth read. A key the live
+    /// socket carries reads its depth from the pushed frame.
+    fn depth_rest_wanted(&self) -> bool {
+        let uncovered = |key: &String| {
+            !self.p.positions.contains_key(key) && !self.feed_full_keys.contains(key)
+        };
+        self.strategy_inputs.selection().iter().any(uncovered) || self.tape.watched().any(uncovered)
+    }
+
+    /// Where executable depth comes from now, and how much of it the REST poll
+    /// still covers. A silent carried key is reported by `key_health` under its
+    /// family rather than declared a dead market, and a silent chain strike
+    /// keeps its own per-key read (`sockets.full.chain_silent`).
+    fn depth_health(&self, settings: &market_feed::Settings) -> serde_json::Value {
+        let (keys, dropped) = self.rest_depth_keys(settings);
+        let rest = keys.len();
+        let reason = if !settings.full_depth() {
+            Some("depth_mode_rest")
+        } else if !self.feed_full_live {
+            Some("feed_full_down")
+        } else if rest > 0 {
+            Some("unstreamed_tail")
+        } else {
+            None
+        };
+        serde_json::json!({
+            "source": if !settings.full_depth() || !self.feed_full_live {
+                "rest"
+            } else if rest == 0 {
+                "pushed"
+            } else {
+                "mixed"
+            },
+            "reason": reason,
+            "carried_keys": self.feed_full_keys.len(),
+            "rest_keys": rest,
+            "dropped_keys": dropped,
+            "rest_poll_ms": settings.depth_poll_ms,
+            "rest_reads_per_min": if rest == 0 {
+                0.0
+            } else {
+                60_000.0 / settings.depth_poll_ms as f64
+            },
+        })
     }
 
     /// Journal a stretch the research tape could not cover.

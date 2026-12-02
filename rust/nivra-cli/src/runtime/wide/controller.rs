@@ -144,6 +144,9 @@ pub(super) struct Controller {
     feed_health: serde_json::Value,
     /// Socket B streams depth; while it does not, its keys use REST.
     feed_full_live: bool,
+    /// The keys the live Full socket carries. Every other key is the
+    /// unstreamed tail the REST depth read still covers (#53).
+    feed_full_keys: BTreeSet<String>,
     /// Derivative families streamed as context, for models and the dashboard.
     derivatives_context: Option<serde_json::Value>,
     scan_telemetry: serde_json::Value,
@@ -717,6 +720,7 @@ impl Controller {
             index_context: super::IndexContext::default(),
             feed_health: serde_json::json!({"mode":"rest","fallback":false}),
             feed_full_live: false,
+            feed_full_keys: BTreeSet::new(),
             derivatives_context: None,
             scan_telemetry: serde_json::json!({}),
             previous_fresh_count: None,

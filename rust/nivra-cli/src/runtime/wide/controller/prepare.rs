@@ -420,6 +420,7 @@ impl Controller {
             self.feed_worker = None;
             self.feed_fallback_seen = false;
             self.feed_full_live = false;
+            self.feed_full_keys.clear();
             self.feed_chain_silent.clear();
             self.derivatives_context = None;
             self.feed_health =

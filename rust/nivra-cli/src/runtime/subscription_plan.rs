@@ -1,5 +1,12 @@
 //! Upstox V3 applies key limits per socket. A socket that carries one mode
 //! gets that mode's individual limit, so Nivra opens one socket per mode.
+//!
+//! The provider also publishes a smaller mixed pool for a socket that carries
+//! several modes (2,000 LTPC, 1,500 Full). Nivra never mixes modes on one
+//! socket, so each socket is planned to the number it can carry (#53):
+//! socket A to LTPC's individual 5,000, and socket B to 1,500 — the smaller
+//! Full pool, taken as the budget because the Full socket always runs beside
+//! the LTPC socket.
 use std::collections::BTreeSet;
 
 const BATCH_SIZE: usize = 100;
@@ -21,11 +28,13 @@ impl SocketMode {
         }
     }
 
-    /// The individual limit of a single-mode socket.
+    /// The keys one socket may carry. LTPC is the individual limit the paper
+    /// host streams 2,766 cash names under; Full is the mixed-layout pool,
+    /// because socket B always runs beside socket A.
     pub(crate) const fn limit(self) -> usize {
         match self {
             Self::Ltpc => 5_000,
-            Self::Full => 2_000,
+            Self::Full => 1_500,
         }
     }
 }
@@ -41,6 +50,10 @@ pub(crate) struct FullDemand {
     pub shortlist: Vec<String>,
     /// Derivative context families in priority order.
     pub families: Vec<String>,
+    /// The research tape's watched names, most recently ranked first. They
+    /// ride the socket for after-close replay evidence instead of an 8 s REST
+    /// depth poll; a watched name the socket has no room for keeps its read.
+    pub tape: Vec<String>,
 }
 
 /// The keys socket B subscribes, and the shortlist keys that made it in.
@@ -48,6 +61,8 @@ pub(crate) struct FullDemand {
 pub(crate) struct FullPlan {
     pub keys: BTreeSet<String>,
     pub shortlist: BTreeSet<String>,
+    /// The tape's watched names the socket carries, for feed health.
+    pub tape: BTreeSet<String>,
 }
 
 pub(crate) fn full_plan(demand: &FullDemand) -> Result<FullPlan, &'static str> {
@@ -58,6 +73,7 @@ pub(crate) fn full_plan(demand: &FullDemand) -> Result<FullPlan, &'static str> {
     let mut plan = FullPlan {
         keys: demand.held.clone(),
         shortlist: BTreeSet::new(),
+        tape: BTreeSet::new(),
     };
     for key in &demand.chain {
         if plan.keys.len() >= limit {
@@ -79,6 +95,16 @@ pub(crate) fn full_plan(demand: &FullDemand) -> Result<FullPlan, &'static str> {
             break;
         }
         plan.keys.insert(key.clone());
+    }
+    // The tape is replay evidence, not live context: it takes the room the
+    // live demand leaves, and a watched name with no room stays on REST.
+    for key in &demand.tape {
+        if plan.keys.len() >= limit {
+            break;
+        }
+        if plan.keys.insert(key.clone()) {
+            plan.tape.insert(key.clone());
+        }
     }
     Ok(plan)
 }
@@ -113,13 +139,14 @@ mod tests {
     #[test]
     fn full_socket_pins_holdings_and_never_exceeds_its_individual_limit() {
         let limit = SocketMode::Full.limit();
-        assert_eq!(limit, 2_000);
+        assert_eq!(limit, 1_500, "the mixed-layout Full pool");
         assert_eq!(SocketMode::Ltpc.limit(), 5_000);
         let demand = FullDemand {
             held: BTreeSet::from(["held".into(), "s0".into()]),
             chain: keys("c", 82),
             shortlist: keys("s", 40),
             families: keys("f", 344),
+            ..FullDemand::default()
         };
         let plan = full_plan(&demand).unwrap();
         assert_eq!(plan.keys.len(), 2 + 82 + 39 + 344);
@@ -127,19 +154,48 @@ mod tests {
         assert_eq!(plan.shortlist.len(), 39, "a held name is not a prospect");
         assert!(!plan.shortlist.contains("s0"));
 
-        // Families give way first, then the shortlist; holdings never do.
+        // The tape rides the socket after the live demand, and a name it
+        // already carries for another reason is not tape evidence.
+        let watched = FullDemand {
+            held: BTreeSet::from(["held".into()]),
+            chain: keys("c", 2),
+            shortlist: keys("s", 3),
+            families: keys("f", 4),
+            tape: [
+                "s0".to_owned(),
+                "t0".to_owned(),
+                "t1".to_owned(),
+                "held".to_owned(),
+            ]
+            .to_vec(),
+        };
+        let plan = full_plan(&watched).unwrap();
+        assert_eq!(
+            plan.tape,
+            BTreeSet::from(["t0".to_owned(), "t1".to_owned()])
+        );
+        assert!(plan.keys.contains("t1"));
+
+        // The tape gives way first, then the families, then the shortlist;
+        // holdings never do.
         let crowded = FullDemand {
-            held: keys("h", 1_990).into_iter().collect(),
+            held: keys("h", limit - 10).into_iter().collect(),
             chain: keys("c", 5),
             shortlist: keys("s", 40),
             families: keys("f", 344),
+            tape: keys("t", 3),
         };
         let plan = full_plan(&crowded).unwrap();
         assert_eq!(plan.keys.len(), limit);
-        assert!(keys("h", 1_990).iter().all(|key| plan.keys.contains(key)));
+        assert!(
+            keys("h", limit - 10)
+                .iter()
+                .all(|key| plan.keys.contains(key))
+        );
         assert!(keys("c", 5).iter().all(|key| plan.keys.contains(key)));
         assert_eq!(plan.shortlist.len(), 5);
         assert!(!plan.keys.iter().any(|key| key.starts_with('f')));
+        assert!(!plan.keys.iter().any(|key| key.starts_with('t')));
 
         let too_many = FullDemand {
             held: keys("h", limit + 1).into_iter().collect(),

@@ -281,6 +281,27 @@
 
 ### Changed
 
+- Depth for a key socket B carries now comes from its pushed Full frame, and
+the REST depth poll no longer runs for it (#53). The research tape's watched
+names join the Full demand after the live demand, so their frames are pushed
+and archived as shortlist evidence instead of being read every
+`depth_poll_ms`; a watched name the socket has no room for, and every
+promoted key while the socket is down or `depth_mode` is `rest`, keep the
+8 s read. With socket B streaming and carrying the whole shortlist and tape,
+that removes 7.5 REST depth requests a minute. A carried key with no fresh
+frame has no executable quote until its next frame — the book never restamps
+an older REST book as fresh — and `key_health` counts it as `stale` or
+`silent` under its `held`, `chain` or `shortlist` family. Held
+protection (2 s, expiring options and a forced read after a full queue) and
+the per-key chain read for a silent strike stay. `market_feed.depth` reports
+`source`, `reason`, `carried_keys`, `rest_keys`, `dropped_keys` and
+`rest_reads_per_min`, and `sockets.full.tape` counts the watched names the
+socket carries.
+- Socket B is planned to 1,500 keys, the smaller of the provider's two Full
+pools, because it always runs beside the LTPC socket. The derivative
+family validation and the docs use that budget instead of 2,000. Socket A
+keeps LTPC's individual 5,000-key limit; the mixed 2,000 applies only to a
+socket that carries several modes, which Nivra never opens.
 - The autonomous research loop waits `autoresearch.delay_after_close_minutes`
   (300, five hours, by default) after a session's own close from the calendar
   before its first step, so the overnight data and the day's books settle

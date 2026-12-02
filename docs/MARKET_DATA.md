@@ -7,8 +7,8 @@ Nivra reads all market data from Upstox with the application's own token.
 | Source | Used for | Can it set a fill price? |
 |---|---|---|
 | Upstox v3 WebSocket, socket A (LTPC mode) | Screening prices for the whole cash universe, index levels and family spots | No |
-| Upstox v3 WebSocket, socket B (Full mode) | Executable quotes with depth for held names, the shortlist, the Nifty chain and the derivative families | Yes, if no more than 2 s old |
-| REST full-market quotes | Screening metadata, plan execution, the research tape, and the fallback for a socket that is down | Yes, if no more than 2 s old |
+| Upstox v3 WebSocket, socket B (Full mode) | Executable quotes with depth for held names, the shortlist, the research tape, the Nifty chain and the derivative families | Yes, if no more than 2 s old |
+| REST full-market quotes | Screening metadata, plan execution, and the fallback for a key a socket is down for or does not carry | Yes, if no more than 2 s old |
 | v3 historical candles | Daily feature history and research shards | No |
 
 ## Shared market archive
@@ -208,7 +208,11 @@ lower combined limits. A user may open 2 sockets.
 | Option Greeks | 3,000 | 2,000 |
 | Full | 2,000 | 1,500 |
 
-Nivra opens one socket per mode:
+Nivra opens one socket per mode, so no socket carries several modes and none
+is planned to the mixed column. Socket A is planned to LTPC's individual
+5,000 keys; the paper host streams 2,766 cash names on it. Socket B is
+planned to 1,500 keys, the smaller Full pool, because it always runs beside
+the LTPC socket.
 
 - **Socket A, LTPC.** The whole validated cash universe, the configured
   index keys and the underlying index of each derivative family. About 2,800
@@ -216,9 +220,10 @@ Nivra opens one socket per mode:
 - **Socket B, Full.** Opens with `depth_mode: "full"` and
   `max_connections: 2`. It carries, in priority order, every held position,
   the tradeable Nifty option chain, the strategy and ranking shortlist
-  (`shortlist_size`), and the derivative families. Holdings are never
-  dropped. If the 2,000 keys run out, the families give way first and then
-  the shortlist.
+  (`shortlist_size`), the derivative families, and the research tape's
+  watched names. Holdings are never dropped. If the 1,500 keys run out, the
+  tape gives way first, then the families and then the shortlist; a name the
+  socket does not carry keeps its REST depth read.
 
 With `depth_mode: "full"` and `max_connections: 1`, socket B stays closed,
 the health reports `feed_full_needs_two_connections`, and depth comes from
@@ -242,7 +247,11 @@ A pushed Full touch is an executable quote. It feeds:
   skips a holding with a fresh pushed quote. An option that expires today keeps
   the REST read, because only that read may flatten it.
 - **Strategy observations.** Shortlist receipts reach the strategy inputs as
-  they arrive. The shortlist depth read skips names with a fresh pushed quote.
+  they arrive. A shortlist name socket B carries is not read by REST: its
+  depth is the pushed frame, with that frame's own receipt.
+- **Replay evidence.** A watched research-tape name's frames are archived as
+  shortlist evidence, so the after-close replay reads the same pushed depth
+  the strategy saw.
 - **The Nifty chain.** While socket B streams, the pushed chain replaces the
   5 s REST chain read. Every 5 s Nivra archives one option poll built from
   the pushed touches, each with its original receipt (see
@@ -257,14 +266,42 @@ REST still covers what the sockets do not:
   not priced takes its price from the same read.
 - **Plan execution.** A pending planner action reads its instruments every
   2 s, and the book settles it against that REST receipt.
-- **The research tape.** Watched names are not on socket B, so they keep
-  their REST depth read.
+- **The unstreamed tail.** A key socket B does not carry is the only key the
+  8 s depth poll still covers: a research-tape name the socket had no room
+  for, and every promoted key while the socket is down or `depth_mode` is
+  `rest`.
 - **Option contract masters.**
 
 The paper archive stores the REST receipts and every pushed Full receipt the
-feed accepted for a held or shortlist key. The option chain reaches the archive
-as option evidence, and the derivative families stay live context, so neither
-is duplicated at frame rate. The socket caches stay in memory.
+feed accepted for a held, shortlist or research-tape key. The option chain
+reaches the archive as option evidence, and the derivative families stay live
+context, so neither is duplicated at frame rate. The socket caches stay in
+memory.
+
+### Depth from the push, not the poll
+
+Socket B carries Full depth for held names, the shortlist, the research tape
+and the chain, so a REST depth poll would only re-read a key the socket
+already streams. Nivra reads depth for a carried key from its pushed frame and
+schedules no depth read for it (#53). The consequence is deliberate: a
+carried key with no fresh frame has no executable quote, and the book waits
+for the next frame instead of reading a possibly stale REST book.
+
+The remaining reads are per key, not per poll:
+
+- **Held protection**, every 2 s, still covers a holding with no fresh pushed
+  quote, an option that expires today, and a read forced by a full held-depth
+  queue.
+- **The Nifty chain**, every 5 s, still covers exactly the strikes socket B
+  has not touched inside the executable bound (`chain_silent`), so one quiet
+  strike is never read as a dead chain (#62).
+- **The unstreamed tail** above: the 8 s `depth_poll_ms` read runs only while
+  it has keys.
+
+A promoted key that never ticks is not a dead market: `key_health` counts it
+as `silent` or `stale` under its family (`held`, `chain` or `shortlist`; a
+research-tape key counts under `shortlist`), names up to eight of those keys,
+and `market_feed.depth` reports how many keys the 8 s read still covers.
 
 An LTPC price remains eligible for screening while socket A has had a
 heartbeat or message within `scan_activity_timeout_ms`. Executable quotes
@@ -314,7 +351,7 @@ never executable by the paper book, so they are not archived.
 The setting is off until `underlyings` names an index. It is validated with
 the planner: at most 8 underlyings, each an `NSE_INDEX|` key, 1 to 50
 strikes each side, at most 4 option and 3 futures expiries, and the largest
-family set plus `shortlist_size` within the 2,000-key Full limit. It needs
+family set plus `shortlist_size` within the 1,500-key Full limit. It needs
 `depth_mode: "full"` and `max_connections: 2`
 (`market_feed_derivatives_need_full_socket`). At its default it is not
 serialized, so it does not change a policy digest.
@@ -365,9 +402,17 @@ socket A, as before: `state`, `connected`, `fallback`, `cached_keys`,
 `ticks_total`, `tick_rate_per_s`, `reconnects` and `reason`. `sockets.ltpc`
 and `sockets.full` report each socket with `keys`, `fresh_keys`,
 `reconnects`, `tick_rate_per_s`, `state` and `reason`. Socket B also reports
-`held`, `chain`, `shortlist` and, per family, `options`, `futures`,
-`fresh_keys` and `spot`. An LTPC key is fresh when it updated within
-`telemetry_window_ms`. A Full key is fresh when its touch is at most 2 s old.
+`held`, `chain`, `shortlist`, `tape`, `chain_silent` and, per family,
+`options`, `futures`, `fresh_keys` and `spot`. An LTPC key is fresh when it
+updated within `telemetry_window_ms`. A Full key is fresh when its touch is at
+most 2 s old.
+
+`market_feed.depth` reports where executable depth came from this pass:
+`source` (`pushed`, `mixed` or `rest`), `reason` (`depth_mode_rest`,
+`feed_full_down`, `unstreamed_tail` or `null`), `carried_keys` (keys the live
+socket carries), `rest_keys` (keys the depth poll still covers),
+`dropped_keys`, `rest_poll_ms` and `rest_reads_per_min`. A poll with nothing
+to read reports `rest_keys: 0` and `rest_reads_per_min: 0`.
 
 `market_feed.key_health` and each socket's `key_health` count keys by their
 own state, so a key that silently stops ticking is not read as a quiet market
@@ -382,7 +427,8 @@ worst of the three). `stale_since_ms`/`stale_age_ms` start at the oldest last
 tick among stale keys; `silent_since_ms`/`silent_age_ms` start at the earliest
 subscription among silent keys. `stale_families` and `silent_families` count
 quiet keys by the group they are streamed for: `held`, `chain`, `shortlist`,
-`universe`, `index`, `derivatives:<underlying>` or `other`. At most eight keys
+`universe`, `index`, `derivatives:<underlying>` or `other`. At most eight
+keys
 are named in `stale_keys` and `silent_keys`; the rest stay counted. A key on
 both sockets counts once at the top level, with the fresher state. The
 dashboard's Health page shows the counts, the families and the start of the
@@ -396,6 +442,7 @@ Main `market_feed` settings:
 | `depth_mode` | `rest` | `full` opens socket B for depth. |
 | `max_connections` | 1 | Sockets Nivra may open, 1 or 2. Socket B needs 2. |
 | `shortlist_size` | 40 | Slots on socket B for holdings and the ranker's shortlist. |
+| `depth_poll_ms` | 8000 | Time between REST depth reads for the keys socket B does not carry. |
 | `derivatives` | off | Derivative context families on socket B. |
 | `tick_ms` | 2000 | Time between scanner ranks. |
 | `scan_activity_timeout_ms` | 30000 | Connection activity window for price eligibility. |
@@ -468,24 +515,27 @@ books. Repeat runs verify matching rows and refuse conflicting universes.
 ### Research quote tape
 
 Each name that enters the top `top_k` of the live ranking (see
-[AGENT](AGENT.md#triggers)) joins the shortlist depth read from that scan
-until 30 minutes after it last ranked there. The names share the existing
-request every `depth_poll_ms` (8 s), after the shortlist names that socket B
-does not cover, so they use no extra reads. Held names are skipped because
-socket B or the protection read covers them. Held and shortlist requests run
-on separate workers. The paper controller commits their results and
-processes held depth first.
-The journal records ordinary `wide_quotes` with the original receipt times
-used by the two-second gate.
+[AGENT](AGENT.md#triggers)) stays on the research tape until 30 minutes after
+it last ranked there. Its depth comes from socket B's pushed Full frames: a
+watched name joins the Full demand after the live demand, so the socket takes
+it as soon as it has room. Its frames are archived as shortlist evidence,
+with the same original receipt, so the after-close replay reads the depth the
+strategy saw. A watched name the socket has no room for falls back to the 8 s
+REST depth read together with the shortlist names socket B does not cover,
+and uses no extra read. Held names are skipped because socket B or the
+protection read covers them. Held and shortlist requests run on separate
+workers; the paper controller commits their results and processes held depth
+first. The journal records ordinary `wide_quotes` with the original receipt
+times used by the two-second gate.
 
 With the default 40-name shortlist, 160 keys are left for watched names
-before the 200-key batch is full. Nivra never adds a read to cover a gap. It
-records one `quote_tape_gap` tick instead, with `reason`, `watched` and
-`dropped`:
+before the 200-key REST batch is full. Nivra never adds a read to cover a
+gap. It records one `quote_tape_gap` tick instead, with `reason`, `watched`
+and `dropped`:
 
 | Reason | When |
 |---|---|
-| `depth_batch_full` | More watched names than the batch has room for. The most recently ranked names are kept. |
+| `depth_batch_full` | More watched names than the REST batch has room for and no socket carries. The most recently ranked names are kept. |
 | `feed_fallback` | The depth read pauses while socket A is in fallback and depth streaming is off. With `depth_mode: "full"` it continues. |
 | `held_depth_queue_full` | A burst filled the pushed held-depth queue. The newest frames are kept, `dropped` counts the frames that gave way, and the controller requests another held REST read. |
 | `archive_push_gap` | Pushed depth kept for the archive gave way: the feed queue or the archive spool could not take the frame. `dropped` counts the receipts, and the book keeps trading because the live quote was already applied. |
@@ -501,12 +551,17 @@ Each socket falls back on its own, and only for its own keys.
   longer than `scan_activity_timeout_ms`. Nivra polls REST batches every
   `fallback_poll_ms`, sends an alert, and sends a recovery notice when
   streaming returns.
-- **Socket B.** A held name, a shortlist name or a chain contract without a
-  fresh pushed quote goes back to its REST read: the 2 s protection read, the
-  shortlist depth read and the 5 s chain read. Screening keeps streaming.
+- **Socket B.** A chain contract without a fresh pushed quote goes back to
+  its 5 s read, and a held name to the 2 s protection read. A shortlist or
+  research-tape name the socket carries stays on the push: its last frame is
+  its depth, `key_health` reports it as `stale` or `silent` under its family,
+  and no REST read restamps an older book as fresh. A key the socket does not
+  carry (its keys ran out, or the socket is down) keeps the 8 s depth read.
+  Screening keeps streaming.
 
 A reconnect or a token change clears that socket's cache, so each key needs
-a new valid price from it. Reconnects use exponential backoff per socket.
+a new valid price from it, and the keys it carried go back to the REST depth
+read until it streams again. Reconnects use exponential backoff per socket.
 Socket A subscribes the whole universe again; socket B subscribes its
 current demand again. The decoder accepts only keys in the current socket's
 subscription set, including when socket B reconnects with an empty demand.

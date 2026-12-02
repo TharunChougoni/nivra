@@ -220,6 +220,8 @@ pub(super) struct FullMix {
     /// The option chain keys socket B was asked to stream.
     pub chain_keys: BTreeSet<String>,
     pub shortlist: usize,
+    /// The research tape's watched names the socket carries.
+    pub tape: usize,
     pub families: Vec<Selected>,
     pub contracts: Arc<BTreeMap<String, Contract>>,
     /// Why the families do not stream, when they were configured.
@@ -241,6 +243,9 @@ pub(super) struct Cache {
     pub mix: FullMix,
     pub held: BTreeSet<String>,
     pub strategy_keys: BTreeSet<String>,
+    /// The research tape's watched names this socket carries. Their frames are
+    /// archived as evidence; the book acts only on the shortlist.
+    pub tape_keys: BTreeSet<String>,
     pub depth_updates: DepthUpdates,
     /// Pushed Full receipts the feed accepted, in arrival order.
     pub archive: PushArchive,
@@ -267,7 +272,9 @@ impl Cache {
     }
 
     /// Queue depth for the book and say which side needed it. A key nobody
-    /// acts on returns `None` and is never archived.
+    /// acts on returns `None` and is never archived. A tape key is archived
+    /// as shortlist evidence but never queued for the book, which holds no
+    /// position or prospect in it.
     pub fn queue_depth(&mut self, key: &str, point: &Point) -> Option<DepthClass> {
         if self.held.contains(key) {
             self.queue_held(key.to_owned(), point.clone());
@@ -276,6 +283,8 @@ impl Cache {
             self.depth_updates
                 .prospects
                 .insert(key.to_owned(), point.clone());
+            Some(DepthClass::Shortlist)
+        } else if self.tape_keys.contains(key) {
             Some(DepthClass::Shortlist)
         } else {
             None
@@ -314,7 +323,9 @@ impl Cache {
             "held".into()
         } else if self.mix.chain_keys.contains(key) {
             "chain".into()
-        } else if self.strategy_keys.contains(key) {
+        } else if self.strategy_keys.contains(key) || self.tape_keys.contains(key) {
+            // A tape key is the ranking's own evidence for the same candidate
+            // set, so it counts under the shortlist family a reader knows.
             "shortlist".into()
         } else if self.screening_keys.contains(key) {
             "universe".into()
@@ -449,6 +460,7 @@ impl Cache {
         full["chain"] = json!(self.mix.chain);
         full["chain_silent"] = json!(self.silent_chain(now).len());
         full["shortlist"] = json!(self.mix.shortlist);
+        full["tape"] = json!(self.mix.tape);
         full["families"] = json!(families);
         full["families_reason"] = json!(self.mix.families_reason);
         full

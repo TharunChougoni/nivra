@@ -209,6 +209,8 @@ impl Link {
         cache.mix.chain = demand.chain.len();
         cache.mix.chain_keys = demand.chain.iter().cloned().collect();
         cache.mix.shortlist = plan.shortlist.len();
+        cache.mix.tape = plan.tape.len();
+        cache.tape_keys = plan.tape;
         if dynamic.families.is_some() {
             cache.mix.families = selected;
         }
@@ -260,7 +262,14 @@ impl Link {
                         accepted += 1;
                         let class = if point.depth.is_some() {
                             let class = c.queue_depth(&key, &point);
-                            depth_changed |= class.is_some();
+                            // A tape frame is evidence the book stages on its
+                            // next pass: it never signals the writer the way a
+                            // held or shortlist frame does (#53).
+                            depth_changed |= match class {
+                                Some(DepthClass::Held) => true,
+                                Some(DepthClass::Shortlist) => c.strategy_keys.contains(&key),
+                                None => false,
+                            };
                             class
                         } else {
                             point.depth = c

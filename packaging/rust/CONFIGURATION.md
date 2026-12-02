@@ -146,7 +146,7 @@ Set these keys under `discovery.market_feed` in the planner file:
 | `mode` | `"ltpc"` | Open socket A |
 | `depth_mode` | `"full"` | Stream depth on socket B |
 | `max_connections` | `2` | Allow the second socket. With `1`, socket B stays closed and depth comes from REST |
-| `shortlist_size` | 1 to 200, default 40 | Socket B slots for holdings and the ranker's shortlist |
+| `shortlist_size` | 1 to 200, default 40 | Socket B slots for holdings and the ranker's shortlist. The research tape rides the same socket after them |
 | `derivatives` | see below | Index options and futures streamed as context |
 
 `derivatives` is off until `underlyings` names an index. It is not
@@ -159,11 +159,18 @@ serialized at its default, so a planner without it keeps its policy digest.
 | `option_expiries` | 2 | 0 to 4 | Option expiries per index, nearest first |
 | `future_expiries` | 2 | 0 to 3 | Futures expiries per index, nearest first |
 
-The largest family set plus `shortlist_size` must fit the 2,000-key Full
+The largest family set plus `shortlist_size` must fit the 1,500-key Full
 limit, and the block needs `depth_mode: "full"` with `max_connections: 2`
 (`market_feed_derivatives_need_full_socket`). The
 [discovery fragment](scanner-discovery.fragment.json) streams Nifty 50,
 Bank Nifty, Fin Nifty and Midcap Nifty: at most 344 keys.
+
+With `depth_mode: "full"` and `max_connections: 2`, no depth REST read runs
+for a key socket B carries: held names, the shortlist, the research tape and
+the chain read depth from their pushed Full frames. `depth_poll_ms` (default
+8000) still paces the read for a key the socket does not carry — a
+research-tape name over the 1,500-key budget, or every key while the socket
+is down. `/api/v1/summary` reports the split under `market_feed.depth`.
 
 Apply the planner file through the reviewed procedure, between sessions or
 with `effective_from`. During the next open session, check `/api/v1/summary`:
