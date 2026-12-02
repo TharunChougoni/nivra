@@ -152,10 +152,20 @@ A fresh account needs an explicit decision by the repository owner. Follow
 
 ## Daily schedule
 
-Times are IST on NSE trading days from the compiled 2026 calendar. That
-calendar includes the Union Budget Sunday (2026-02-01) and Diwali Muhurat
-(2026-11-08) as special sessions and treats 2026-01-15 as a holiday. A date
-outside that calendar refuses at startup with `calendar_coverage_missing`.
+Times are IST on NSE trading days from the verified exchange calendar. The
+compiled calendar is the 2026 circular `NSE/CMTR/71775`; it includes the Union
+Budget Sunday (2026-02-01) and Diwali Muhurat (2026-11-08) as special sessions
+and treats 2026-01-15 as a holiday. A date outside the loaded calendar refuses
+at startup with `calendar_coverage_missing`.
+
+The controller queues `calendar_coverage_expiring` once, 30 days before the
+covered end, and `calendar_coverage_expired` once after it. Both notices name
+the coverage end and the circular, and neither is repeated for the same loaded
+calendar, so the deadline arrives as one alert per calendar instead of a
+refused rollover. A restart after the covered end still refuses until the next
+year is installed. Set `calendar_source` and `calendar_file` to install a
+verified year without a release:
+[configuration](../packaging/rust/CONFIGURATION.md#exchange-calendar).
 
 | Time | What the controller does |
 | --- | --- |

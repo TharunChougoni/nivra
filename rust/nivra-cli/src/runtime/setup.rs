@@ -134,6 +134,7 @@ fn prepare(args: &Args) -> Result<()> {
         "session",
         "previous_session",
         "calendar_source",
+        "calendar_file",
         "token_file",
         "dashboard_token_file",
         "read_journal",

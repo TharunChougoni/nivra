@@ -234,6 +234,38 @@ original book or quota journal, open credential files or start a session.
 Before the first start, sign in to each provider in the application's pi
 directory, then run `preflight` and `readiness`.
 
+## Exchange calendar
+
+Holidays and special sessions come from one reviewed NSE circular. The
+compiled calendar is the 2026 circular `NSE/CMTR/71775`. Install the next year
+as a file instead of waiting for a release.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `calendar_source` | yes | The circular the calendar was verified against: `NSE/CMTR/` and up to eight digits. It must equal the `source` inside the loaded calendar |
+| `calendar_file` | no | Absolute path to that reviewed calendar JSON. Omitted, the compiled year applies |
+
+Install the next year before the current one ends:
+
+1. Save the circular's holiday list and any special session as a calendar JSON
+   whose `source` is that circular's own number. Never guess a date or copy one
+   from a year with no circular.
+2. Set `calendar_source` to the same number, and `calendar_file` to the file's
+   absolute path, in the paper config. Write a new file and keep a backup named
+   `*.pre-<reason>`.
+3. Apply the paper config with `nivra config-apply --confirm-paper-review` on a
+   flat, open book. The apply validates the calendar before it takes effect.
+4. Read the dashboard's operational health: it names the circular, the covered
+   range and the days left.
+
+A refused apply or start names the reason rather than falling back to the
+compiled year: `calendar_source_invalid` (not a circular number),
+`calendar_file_not_absolute`, `calendar_file_unreadable`,
+`calendar_file_invalid` (not a calendar record), `calendar_file_synthetic` and
+`calendar_source_mismatch` (the file's `source` is not the configured
+circular). A date outside the loaded calendar still refuses with
+`calendar_coverage_missing`.
+
 ## History preparation settings
 
 These optional runtime keys control pre-open history preparation.

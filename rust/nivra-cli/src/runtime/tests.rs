@@ -39,6 +39,7 @@ pub(super) fn config(dir: &Path) -> Config {
         session: "2026-10-16".parse().unwrap(),
         previous_session: "2026-10-15".parse().unwrap(),
         calendar_source: "NSE/CMTR/71775".into(),
+        calendar_file: None,
         directory: dir.to_owned(),
         sessions_root: Some(dir.join("sessions")),
         daily_history_sessions: 21,
@@ -419,6 +420,63 @@ fn runtime_timing_defaults_preserve_binding_and_reject_invalid_bounds() {
             }
         }
     }
+}
+
+#[test]
+fn an_installed_calendar_file_carries_a_year_the_binary_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nse-calendar-next.json");
+    // Fixture dates in a temporary file: this is never shipped calendar data
+    // and makes no claim about a real NSE holiday.
+    std::fs::write(
+        &path,
+        br#"{"source":"NSE/CMTR/90001","valid_from":"2027-01-01","valid_to":"2027-12-31",
+            "holidays":["2027-02-15"],"special":{},"synthetic":false}"#,
+    )
+    .unwrap();
+    let mut c = config(dir.path());
+    c.calendar_file = Some(path.clone());
+    // A file can never carry a different circular than the config names.
+    assert_eq!(
+        c.validate().unwrap_err().to_string(),
+        "calendar_source_mismatch"
+    );
+    c.calendar_source = "NSE/CMTR/90001".into();
+    c.validate().unwrap();
+    assert!(c.is_trading_day("2027-02-16".parse().unwrap()).unwrap());
+    assert!(!c.is_trading_day("2027-02-15".parse().unwrap()).unwrap());
+    let coverage = c
+        .calendar_coverage_at("2027-01-04".parse().unwrap())
+        .unwrap();
+    assert_eq!(coverage.source, "NSE/CMTR/90001");
+    assert_eq!(coverage.covered_to, "2027-12-31");
+    assert_eq!(coverage.days_remaining, 361);
+    assert!(!coverage.expiring);
+    // A missing file, a symlink-free relative path and a non-calendar refuse;
+    // none of them falls back to the compiled year.
+    c.calendar_file = Some("nse-calendar-next.json".into());
+    assert_eq!(
+        c.validate().unwrap_err().to_string(),
+        "calendar_file_not_absolute"
+    );
+    c.calendar_file = Some(dir.path().join("absent.json"));
+    assert_eq!(
+        c.validate().unwrap_err().to_string(),
+        "calendar_file_unreadable"
+    );
+    std::fs::write(dir.path().join("not-a-calendar.json"), b"{\"source\":1}").unwrap();
+    c.calendar_file = Some(dir.path().join("not-a-calendar.json"));
+    assert_eq!(
+        c.validate().unwrap_err().to_string(),
+        "calendar_file_invalid"
+    );
+    // A free-form source is not an exchange circular.
+    c.calendar_file = None;
+    c.calendar_source = "2027 holidays from somewhere".into();
+    assert_eq!(
+        c.validate().unwrap_err().to_string(),
+        "calendar_source_invalid"
+    );
 }
 
 #[test]

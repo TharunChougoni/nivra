@@ -5,6 +5,10 @@ use super::*;
 /// not an exchange guarantee, a risk cap or a holiday forecast.
 pub(crate) const CALENDAR_EXPIRY_WARNING_DAYS: i64 = 30;
 
+/// Ceiling for an operator-supplied calendar. A reviewed year of NSE holidays
+/// is about a kilobyte; the bound keeps a mistyped path from reading a journal.
+pub(crate) const CALENDAR_FILE_MAX_BYTES: u64 = 64 * 1024;
+
 pub(crate) fn default_history_preparation_max_fetch_failures() -> usize {
     25
 }
@@ -712,6 +716,10 @@ pub struct Config {
     pub session: NaiveDate,
     pub previous_session: NaiveDate,
     pub calendar_source: String,
+    /// Reviewed calendar file for a year the binary does not compile in.
+    /// Omitted, the compiled year applies.
+    #[serde(default, skip_serializing)]
+    pub calendar_file: Option<PathBuf>,
     pub directory: PathBuf,
     #[serde(default, skip_serializing)]
     pub sessions_root: Option<PathBuf>,
@@ -764,21 +772,28 @@ pub(crate) fn default_stale_minutes() -> u32 {
     5
 }
 impl Config {
-    fn embedded_calendar(&self) -> Result<nivra_core::market::Calendar> {
-        Ok(serde_json::from_str(include_str!(
-            "nse-calendar-2026.json"
-        ))?)
+    /// The verified exchange calendar: the file the operator installed for a
+    /// year this binary does not compile in, otherwise the compiled year.
+    fn verified_calendar(&self) -> Result<nivra_core::market::Calendar> {
+        let Some(path) = &self.calendar_file else {
+            return Ok(serde_json::from_str(include_str!(
+                "nse-calendar-2026.json"
+            ))?);
+        };
+        let bytes = crate::read_bounded(path, CALENDAR_FILE_MAX_BYTES)
+            .map_err(|_| Fail::new("calendar_file_unreadable"))?;
+        Ok(serde_json::from_slice(&bytes).map_err(|_| Fail::new("calendar_file_invalid"))?)
     }
     pub(crate) fn calendar(&self) -> Result<nivra_core::market::Calendar> {
         self.calendar_at(local(millis()).date_naive())
     }
     pub(crate) fn calendar_at(&self, today: NaiveDate) -> Result<nivra_core::market::Calendar> {
-        let calendar = self.embedded_calendar()?;
+        let calendar = self.verified_calendar()?;
         calendar.hours(nivra_core::time::ExchangeDate::parse(&today.to_string())?)?;
         Ok(calendar)
     }
     pub(crate) fn calendar_coverage_at(&self, today: NaiveDate) -> Result<CalendarCoverage> {
-        let calendar = self.embedded_calendar()?;
+        let calendar = self.verified_calendar()?;
         let from = calendar.valid_from();
         let to = calendar.valid_to();
         let today_exchange = nivra_core::time::ExchangeDate::parse(&today.to_string())?;
@@ -915,7 +930,27 @@ impl Config {
         {
             return Err("paper_cost_transition_invalid".into());
         }
-        // Preserve account/source authority while accepting configured session dates.
+        // Holidays come from one reviewed exchange circular and nothing else.
+        // The config names it; the loaded record must be that same circular, so
+        // an installed file can never claim dates nobody verified.
+        if !nse_circular(&self.calendar_source) {
+            return Err(Fail::new("calendar_source_invalid").into());
+        }
+        if self
+            .calendar_file
+            .as_ref()
+            .is_some_and(|file| !file.is_absolute())
+        {
+            return Err(Fail::new("calendar_file_not_absolute").into());
+        }
+        let calendar = self.verified_calendar()?;
+        if calendar.synthetic() {
+            return Err(Fail::new("calendar_file_synthetic").into());
+        }
+        if calendar.source() != self.calendar_source {
+            return Err(Fail::new("calendar_source_mismatch").into());
+        }
+        // Preserve account authority while accepting configured session dates.
         if self.model_readiness_check_interval_ms <= 0
             || self.history_preparation_check_interval_ms <= 0
             || self.history_preparation_retry_ms < 0
@@ -924,7 +959,6 @@ impl Config {
             || self.alert_stale_minutes > 1440
             || self.account != "tharun-upstox"
             || self.previous_session >= self.session
-            || self.calendar_source != "NSE/CMTR/71775"
             || !["model_planner_v1", "model_abstain"].contains(&self.strategy.as_str())
             || self.read_scope != "upstox-market-tharun-upstox"
         {
@@ -932,4 +966,12 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// An NSE circular number: `NSE/CMTR/` and up to eight digits, the form the
+/// exchange publishes. Never a free-form claim, a date or a provider name.
+fn nse_circular(source: &str) -> bool {
+    source.strip_prefix("NSE/CMTR/").is_some_and(|digits| {
+        (1..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+    })
 }
