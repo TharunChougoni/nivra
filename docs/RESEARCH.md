@@ -576,6 +576,30 @@ expected cumulative volume. Quotes must be within two seconds of both their
 source and receipt times. The report includes the number of prospect rows
 with each feature and a fresh quote.
 
+An archive replay ranks a bounded universe instead of the whole streamed cash
+market (#57). The tape carries the most liquid prepared names by average daily
+traded value over the 35 calendar days before the window's first session, each
+with at least ten prepared sessions, capped at
+`candidate_compute.strategy.replay_universe_size` (default 100). Every pass
+starts flat, so the names a strategy holds are ones it bought from this set; a
+name the set leaves out is never a prospect, a holding or a quote. The tape's
+`universe` block in `tape.archive_window` names the rule, the number of names,
+a digest of the keys and the configured cap, so two windows remain comparable
+only when they used the same rule and cap. The ranking domain is the bounded
+set, not the live universe, so a replay is a like-for-like comparison under
+one rule rather than a simulation of the live ranker.
+
+The tape is measured once before the first pass. `max_quote_events` and
+`max_observations` bound that measurement: a tape over either refuses without
+running with `strategy_replay_tape_receipt_limit` or
+`strategy_replay_tape_observation_limit`, and the answer's
+`tape.archive_window.receipts`, `tape.archive_window.observations` and
+`tape.limits` give the exact size and bound. `max_tape_bytes` remains the
+in-memory bound of a book-journal tape; an archive tape streams one event at a
+time, so it is bounded by its receipt and observation counts instead. A window
+with no prepared daily bars before it cannot rank a universe and refuses with
+`candidate_archive_replay_universe_unavailable`.
+
 The report is canonical JSON with no floats, so its SHA-256 identifies it. It
 holds the input hashes, the session dates the strategy ran on, every fill, every trade with its exit
 reason and net P&L, and every refusal code. Its `summary` gives the trade
@@ -622,9 +646,10 @@ receipts that arrive while its call runs. Absent means the replay fills at the
 observed quote, the older and more forgiving model; setting it changes the
 report bytes of that replay.
 
-`max_quote_events`, `max_observations` and `max_tape_bytes` bound a
-book-journal tape, which is built in memory. An archive window streams and
-ignores them.
+`max_quote_events` and `max_observations` bound a book-journal tape and the
+measured size of an archive window; `max_tape_bytes` bounds only a
+book-journal tape, which is built in memory. An archive window streams its
+rows and keeps one event at a time.
 
 Register an archive window in `candidate_compute.datasets`. This example spans
 five trading sessions in the reviewed NSE calendar.
@@ -697,7 +722,11 @@ each date is eligible. Use a configured `current_session_features` dataset ID fo
 a current-session diagnostic.
 
 The result reports the selected trading dates, dates with no archived screen
-or protection quotes, and the tape's `events_sha256`. The
+or protection quotes, the tape's `events_sha256`, and the `universe` block the
+tape ranked. `manifest_sha256` and `events_sha256` both cover that scoped
+universe: a window recorded before the bounded universe rehashes differently,
+and its stored report is the record of the wider tape. Re-run the replay to
+compare a strategy under the current rule. The
 archive reader pins the latest committed quote receipt ID before it reads the
 window. Pass `tape.archive_window.as_of_receipt_id` back as `as_of_receipt_id`
 on the same request to reproduce the tape after new batches arrive. Keep the
@@ -868,9 +897,10 @@ checks the stored report. It refuses a report whose bytes do not hash to
 
 A replay window is split into the part the strategy was built on and a part it
 is graded on. The host cuts the window from the tape's own session coverage,
-never from the strategy's calls: the most recent third of the sessions (integer
-division, at least one) is held out, and the rest is in-sample. A window that
-covers fewer than two sessions has no holdout. The rule is
+never from the strategy's calls: the most recent third of the covered sessions
+(integer division, at least one) is held out, and the rest is in-sample. A date
+with no archived quotes is not covered and is neither held out nor graded. A
+window that covers fewer than two sessions has no holdout. The rule is
 `most_recent_third_v1`; the split dates are IST session dates and the boundary
 is the IST midnight of the first held-out session. Nothing in `backtest` lets a
 caller choose the split, and a report whose split does not match the rule over

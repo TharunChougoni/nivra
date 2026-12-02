@@ -37,11 +37,39 @@ pub(crate) struct ArchiveWindow {
     pub price_basis: PriceBasis,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct ArchiveWindowReport {
     pub as_of_receipt_id: i64,
     pub sessions: Vec<NaiveDate>,
     pub missing_sessions: Vec<NaiveDate>,
+    /// The names the tape carries, so two windows stay comparable.
+    pub universe: ArchiveUniverseReport,
+    /// Exactly what one pass reads, measured before the strategy runs.
+    pub receipts: usize,
+    pub observations: usize,
+}
+
+/// The tape universe a replay used. A replay ranks this set, so a narrower set
+/// is a different experiment even over the same dates.
+#[derive(Debug, Serialize)]
+pub(crate) struct ArchiveUniverseReport {
+    pub names: usize,
+    /// SHA-256 of the keys sorted by key, each followed by a newline.
+    pub keys_sha256: String,
+    /// How the set was chosen; absent for a caller-supplied universe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ranking: Option<UniverseRanking>,
+}
+
+/// The deterministic rule that chose a tape's names.
+#[derive(Debug, Serialize)]
+pub(crate) struct UniverseRanking {
+    pub rule: &'static str,
+    /// The session whose prepared daily bars ranked the names.
+    pub before: NaiveDate,
+    pub lookback_days: i64,
+    pub min_sessions: u32,
+    pub limit: usize,
 }
 
 impl ArchiveWindow {
@@ -147,9 +175,142 @@ struct SessionQuotes {
     instruments: BTreeMap<String, Instrument>,
 }
 
+/// What one pass over a tape reads, counted before the strategy sees it.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub(crate) struct TapeSize {
+    pub receipts: usize,
+    pub observations: usize,
+}
+
+/// A tape the configured bounds refuse. The code names the bound that broke
+/// and the report carries the exact size, so the operator can narrow the
+/// window instead of guessing.
+#[derive(Debug)]
+pub(crate) struct TapeRefusal {
+    pub code: &'static str,
+    pub limits: TapeLimits,
+    pub archive_window: ArchiveWindowReport,
+}
+
+impl TapeRefusal {
+    /// The `tape` block of a refusal answer: the measured report and the bounds.
+    pub(crate) fn answer(&self) -> Value {
+        json!({"archive_window": &self.archive_window, "limits": self.limits})
+    }
+}
+
+/// Why an archive tape cannot be replayed.
+#[derive(Debug)]
+pub(crate) enum ArchiveTapeError {
+    /// A failure with its snake_case code and no size to report.
+    Failed(String),
+    /// The measured tape is over a configured bound.
+    OverLimit(Box<TapeRefusal>),
+}
+
+impl ArchiveTapeError {
+    pub(crate) fn code(&self) -> &str {
+        match self {
+            Self::Failed(code) => code,
+            Self::OverLimit(refusal) => refusal.code,
+        }
+    }
+}
+
+impl From<&'static str> for ArchiveTapeError {
+    fn from(code: &'static str) -> Self {
+        Self::Failed(code.into())
+    }
+}
+
+impl From<String> for ArchiveTapeError {
+    fn from(code: String) -> Self {
+        Self::Failed(code)
+    }
+}
+
+impl std::fmt::Display for ArchiveTapeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for ArchiveTapeError {}
+
+/// Days of prepared daily bars the universe ranking reads before the window.
+const UNIVERSE_LOOKBACK_DAYS: i64 = 35;
+/// Prepared sessions a ranked name needs, as the live volume baseline needs.
+const UNIVERSE_MIN_SESSIONS: u32 = 10;
+/// The rule the tape report names for a ranked universe.
+const UNIVERSE_SELECTION: &str = "most_liquid_archived_cash_names_before_window";
+
+/// The bound a measured tape breaks, if any. A tape exactly at a bound is
+/// inside it.
+pub(crate) fn tape_over_limit(size: TapeSize, limits: TapeLimits) -> Option<&'static str> {
+    if size.observations > limits.max_observations {
+        Some("strategy_replay_tape_observation_limit")
+    } else if size.receipts > limits.max_quote_events {
+        Some("strategy_replay_tape_receipt_limit")
+    } else {
+        None
+    }
+}
+
+/// The most liquid archived cash names before `before`, in rank order. It reads
+/// the same prepared daily bars and ten-session minimum the live volume
+/// baseline uses, so a name without history cannot enter the tape.
+fn ranked_universe(
+    db: &mut nivra_store::market_archive::ArchiveClient,
+    universe: &BTreeMap<String, Instrument>,
+    before: NaiveDate,
+    limit: usize,
+) -> std::result::Result<(Vec<String>, Option<UniverseRanking>), ArchiveTapeError> {
+    let start = before - chrono::Days::new(UNIVERSE_LOOKBACK_DAYS as u64);
+    let keys = universe.keys().map(String::as_str).collect::<Vec<_>>();
+    let rows = db
+        .query(
+            "SELECT i.key FROM instruments i JOIN daily_bars b ON b.instrument_id = i.id
+             WHERE b.day >= $1 AND b.day < $2 AND i.key = ANY($3)
+             GROUP BY i.key HAVING count(*) >= $4
+             ORDER BY avg(b.c::numeric * b.volume::numeric) DESC, i.key ASC LIMIT $5",
+            &[
+                &start,
+                &before,
+                &keys,
+                &(UNIVERSE_MIN_SESSIONS as i64),
+                &(limit as i64),
+            ],
+        )
+        .map_err(|_| "archive_quote_read_failed")?;
+    Ok((
+        rows.iter().map(|row| row.get(0)).collect(),
+        Some(UniverseRanking {
+            rule: UNIVERSE_SELECTION,
+            before,
+            lookback_days: UNIVERSE_LOOKBACK_DAYS,
+            min_sessions: UNIVERSE_MIN_SESSIONS,
+            limit,
+        }),
+    ))
+}
+
+/// SHA-256 of a universe's keys sorted by key, each followed by a newline.
+fn keys_sha256<'a>(keys: impl Iterator<Item = &'a String>) -> String {
+    let mut text = String::new();
+    for key in keys {
+        text.push_str(key);
+        text.push('\n');
+    }
+    nivra_core::replay::digest(text.as_bytes())
+}
+
 /// A pinned archive window. The iterator holds one SQL page and one receipt.
 pub(crate) struct ArchiveTape {
     pub manifest: Vec<u8>,
+    body: TapeBody,
+}
+
+struct TapeBody {
     settings: crate::runtime::MarketArchiveSettings,
     sessions: Vec<SessionQuotes>,
     watermark: i64,
@@ -161,12 +322,21 @@ pub(crate) fn archive_window_tape(
     c: &Config,
     window: &ArchiveWindow,
     capital: Amount,
-) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), String> {
-    archive_window_tape_with(c, window, capital, |db, day| {
-        nivra_store::market_archive::session_universe(db, day)
-            .map_err(|_| "archive_quote_read_failed".to_string())?
-            .ok_or_else(|| "candidate_archive_universe_unavailable".to_string())
-    })
+    limits: TapeLimits,
+    universe_size: usize,
+) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), ArchiveTapeError> {
+    archive_window_tape_with(
+        c,
+        window,
+        capital,
+        limits,
+        |db, day| {
+            nivra_store::market_archive::session_universe(db, day)
+                .map_err(|_| "archive_quote_read_failed".to_string())?
+                .ok_or_else(|| "candidate_archive_universe_unavailable".into())
+        },
+        |db, universe, before| ranked_universe(db, universe, before, universe_size),
+    )
 }
 
 #[cfg(test)]
@@ -174,20 +344,40 @@ pub(crate) fn archive_window_tape_with_universe(
     c: &Config,
     window: &ArchiveWindow,
     capital: Amount,
+    limits: TapeLimits,
     instruments: &[Instrument],
-) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), String> {
-    archive_window_tape_with(c, window, capital, |_, _| Ok(instruments.to_vec()))
+) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), ArchiveTapeError> {
+    archive_window_tape_with(
+        c,
+        window,
+        capital,
+        limits,
+        |_, _| Ok(instruments.to_vec()),
+        |_, universe, _| Ok((universe.keys().cloned().collect(), None)),
+    )
 }
 
 fn archive_window_tape_with(
     c: &Config,
     window: &ArchiveWindow,
     capital: Amount,
+    limits: TapeLimits,
     mut resolve_universe: impl FnMut(
         &mut nivra_store::market_archive::ArchiveClient,
         NaiveDate,
-    ) -> std::result::Result<Vec<Instrument>, String>,
-) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), String> {
+    ) -> std::result::Result<Vec<Instrument>, ArchiveTapeError>,
+    mut scope_universe: impl FnMut(
+        &mut nivra_store::market_archive::ArchiveClient,
+        &BTreeMap<String, Instrument>,
+        NaiveDate,
+    ) -> std::result::Result<
+        (Vec<String>, Option<UniverseRanking>),
+        ArchiveTapeError,
+    >,
+) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), ArchiveTapeError> {
+    if !limits.validate() {
+        return Err("candidate_execution_tape_invalid".into());
+    }
     let settings = c.market_archive.as_ref().ok_or("archive_config_missing")?;
     let mut db =
         super::super::market_archive::connect(settings).map_err(|_| "archive_connection_failed")?;
@@ -200,9 +390,16 @@ fn archive_window_tape_with(
         as_of_receipt_id: watermark,
         sessions: Vec::new(),
         missing_sessions: Vec::new(),
+        universe: ArchiveUniverseReport {
+            names: 0,
+            keys_sha256: String::new(),
+            ranking: None,
+        },
+        receipts: 0,
+        observations: 0,
     };
-    let mut sessions = Vec::new();
-    let mut universe = BTreeMap::<String, Instrument>::new();
+    let mut covered = Vec::new();
+    let mut union = BTreeMap::<String, Instrument>::new();
     let (mut max_gap_ms, mut previous_ms) = (0i64, None::<i64>);
     for (day, from, to) in window.sessions(c)? {
         report.sessions.push(day);
@@ -219,33 +416,55 @@ fn archive_window_tape_with(
         if instruments.is_empty() {
             return Err("candidate_archive_universe_unavailable".into());
         }
-        for instrument in &instruments {
-            let prior = universe
+        let mut per_session = BTreeMap::new();
+        for instrument in instruments {
+            union
                 .entry(instrument.key.clone())
                 .or_insert_with(|| instrument.clone());
-            if prior != instrument {
-                return Err("candidate_archive_instrument_changed".into());
-            }
+            per_session.insert(instrument.key.clone(), instrument);
         }
         if let Some(previous) = previous_ms {
             max_gap_ms = max_gap_ms.max(coverage.first_ms.saturating_sub(previous));
         }
         max_gap_ms = max_gap_ms.max(coverage.max_gap_ms);
         previous_ms = Some(coverage.last_ms);
-        sessions.push(SessionQuotes {
-            from,
-            to,
-            instruments: instruments
-                .into_iter()
-                .map(|i| (i.key.clone(), i))
-                .collect(),
-        });
+        covered.push((from, to, per_session));
     }
-    if sessions.is_empty() {
+    if covered.is_empty() {
         return Ok((None, report));
     }
     let first = report.sessions[0];
     let last = *report.sessions.last().expect("nonempty sessions");
+    // Scope before checking metadata: a name a strategy can never be handed
+    // must not refuse the tape when its metadata changes.
+    let (ranked, ranking) = scope_universe(&mut db, &union, first)?;
+    let mut universe = BTreeMap::<String, Instrument>::new();
+    for key in ranked {
+        if let Some(instrument) = union.get(&key) {
+            universe.insert(key, instrument.clone());
+        }
+    }
+    if universe.is_empty() {
+        return Err("candidate_archive_replay_universe_unavailable".into());
+    }
+    let mut sessions = Vec::with_capacity(covered.len());
+    for (from, to, per_session) in covered {
+        let instruments = per_session
+            .into_iter()
+            .filter(|(key, _)| universe.contains_key(key))
+            .map(|(key, instrument)| {
+                if universe[&key] != instrument {
+                    return Err("candidate_archive_instrument_changed".into());
+                }
+                Ok((key, instrument))
+            })
+            .collect::<std::result::Result<BTreeMap<_, _>, ArchiveTapeError>>()?;
+        sessions.push(SessionQuotes {
+            from,
+            to,
+            instruments,
+        });
+    }
     // The window's recorded actions restate every receipt printed before the
     // ex-date, so a split reads as continuity rather than a 50% drop.
     let keys = universe.keys().map(String::as_str).collect::<Vec<_>>();
@@ -270,58 +489,115 @@ fn archive_window_tape_with(
     // Prepared average volumes feed `rel_volume_tod` as the live history
     // preparation does (#52).
     let avg_daily_volumes = prepared_daily_volumes(&mut db, &keys, first)?;
+    report.universe = ArchiveUniverseReport {
+        names: universe.len(),
+        keys_sha256: keys_sha256(universe.keys()),
+        ranking,
+    };
+    // Measure before building the manifest: a tape over a bound is refused
+    // with the numbers, and the report it names is the one that ran.
+    let body = TapeBody {
+        settings: settings.clone(),
+        sessions,
+        watermark,
+        actions,
+    };
+    let size = body.measure()?;
+    report.receipts = size.receipts;
+    report.observations = size.observations;
+    if let Some(code) = tape_over_limit(size, limits) {
+        return Err(ArchiveTapeError::OverLimit(Box::new(TapeRefusal {
+            code,
+            limits,
+            archive_window: report,
+        })));
+    }
     // Paper manifests use previous_session as the lower bound for event dates.
     let previous_session = if first < last {
         first
     } else {
         last.pred_opt().ok_or("candidate_execution_tape_invalid")?
     };
-    let manifest = serde_json::to_vec(&json!({
-        "schema":1,
-        "session":last,
-        "previous_session":previous_session,
-        "capital":capital,
-        "universe":universe.into_values().collect::<Vec<_>>(),
-        "avg_daily_volumes":avg_daily_volumes,
-        "synthetic":false,
-        "max_observation_gap_ms":max_gap_ms.max(1),
-        "paper_costs":null,
-        "execution":{
-            "session_start_minute":c.execution.session_start_minute,
-            "session_end_minute":c.execution.session_end_minute
+    let manifest = serde_json::to_vec(&ArchiveManifest {
+        schema: 1,
+        session: last,
+        previous_session,
+        capital,
+        universe: universe.values().collect(),
+        avg_daily_volumes: &avg_daily_volumes,
+        synthetic: false,
+        max_observation_gap_ms: max_gap_ms.max(1),
+        paper_costs: None,
+        execution: ArchiveExecution {
+            session_start_minute: c.execution.session_start_minute,
+            session_end_minute: c.execution.session_end_minute,
         },
-        "provenance":{
-            "source":"market_archive_read_only",
-            "archive_window":report,
-            "corporate_actions":{
-                "price_basis":window.price_basis.as_str(),
-                "count":summary.count,
-                "ex_dates":summary.ex_dates,
-                "kinds":summary.kinds
+        provenance: ArchiveProvenance {
+            source: "market_archive_read_only",
+            archive_window: &report,
+            corporate_actions: CorporateActionProvenance {
+                price_basis: window.price_basis.as_str(),
+                count: summary.count,
+                ex_dates: &summary.ex_dates,
+                kinds: &summary.kinds,
             },
-            "research_capital_assumption":true,
-            "research_costs_assumption":true,
-            "account_funds_claim":false,
-            "legacy_quote_purpose_unknown":0,
-            "max_observation_gap_ms_semantics":"observed_max_receipt_gap_not_an_engine_tolerance"
-        }
-    }))
+            research_capital_assumption: true,
+            research_costs_assumption: true,
+            account_funds_claim: false,
+            legacy_quote_purpose_unknown: 0,
+            max_observation_gap_ms_semantics: "observed_max_receipt_gap_not_an_engine_tolerance",
+        },
+    })
     .map_err(|_| "candidate_execution_tape_invalid".to_string())?;
     nivra_cli::strategy_archive::manifest_identity(&manifest)?;
-    Ok((
-        Some(ArchiveTape {
-            manifest,
-            settings: settings.clone(),
-            sessions,
-            watermark,
-            actions,
-        }),
-        report,
-    ))
+    Ok((Some(ArchiveTape { manifest, body }), report))
 }
 
-impl ArchiveTape {
-    pub(crate) fn events(&self) -> std::result::Result<ArchiveEvents<'_>, String> {
+/// A paper tape manifest, typed so the bytes come from the fields rather than
+/// an intermediate JSON tree.
+#[derive(Serialize)]
+struct ArchiveManifest<'a> {
+    schema: u8,
+    session: NaiveDate,
+    previous_session: NaiveDate,
+    capital: Amount,
+    universe: Vec<&'a Instrument>,
+    avg_daily_volumes: &'a BTreeMap<String, nivra_cli::strategy_archive::AverageDailyVolume>,
+    synthetic: bool,
+    max_observation_gap_ms: i64,
+    paper_costs: Option<nivra_core::finance::CostStack>,
+    execution: ArchiveExecution,
+    provenance: ArchiveProvenance<'a>,
+}
+
+#[derive(Serialize)]
+struct ArchiveExecution {
+    session_start_minute: u32,
+    session_end_minute: u32,
+}
+
+#[derive(Serialize)]
+struct ArchiveProvenance<'a> {
+    source: &'static str,
+    archive_window: &'a ArchiveWindowReport,
+    corporate_actions: CorporateActionProvenance<'a>,
+    research_capital_assumption: bool,
+    research_costs_assumption: bool,
+    account_funds_claim: bool,
+    legacy_quote_purpose_unknown: u32,
+    max_observation_gap_ms_semantics: &'static str,
+}
+
+#[derive(Serialize)]
+struct CorporateActionProvenance<'a> {
+    price_basis: &'a str,
+    count: usize,
+    ex_dates: &'a [NaiveDate],
+    kinds: &'a [String],
+}
+
+impl TapeBody {
+    fn events(&self) -> std::result::Result<ArchiveEvents<'_>, String> {
         let db = super::super::market_archive::connect(&self.settings)
             .map_err(|_| "archive_connection_failed")?;
         Ok(ArchiveEvents {
@@ -333,10 +609,28 @@ impl ArchiveTape {
             circuits: BTreeMap::new(),
         })
     }
+
+    /// Count what one pass reads without holding it: the exact size the bounds
+    /// are checked against, measured before the strategy runs.
+    fn measure(&self) -> std::result::Result<TapeSize, String> {
+        let mut size = TapeSize::default();
+        for event in self.events()? {
+            let event = event.map_err(|error| crate::runtime::failure_code(error.as_ref()))?;
+            size.receipts += 1;
+            size.observations += event.observations.len();
+        }
+        Ok(size)
+    }
+}
+
+impl ArchiveTape {
+    pub(crate) fn events(&self) -> std::result::Result<ArchiveEvents<'_>, String> {
+        self.body.events()
+    }
 }
 
 pub(crate) struct ArchiveEvents<'a> {
-    tape: &'a ArchiveTape,
+    tape: &'a TapeBody,
     rows: QuoteReplayRows,
     session: usize,
     started: bool,

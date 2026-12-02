@@ -11,7 +11,7 @@
 //! holds the command and the results.
 use super::*;
 use crate::runtime::MarketArchiveSettings;
-use crate::runtime::paper_replay::{ArchiveWindow, archive_window_tape_with_universe};
+use crate::runtime::paper_replay::{ArchiveWindow, TapeLimits, archive_window_tape_with_universe};
 use crate::runtime::strategy::replay;
 use crate::runtime::strategy_library::acceptance::{self, Thresholds};
 use chrono::NaiveDate;
@@ -24,6 +24,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 
 type Res<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// The tape builder's hard limits. A plan whose tapes exceed them refuses with
+/// the measured size instead of growing the bench's memory.
+const BENCH_TAPE_LIMITS: TapeLimits = TapeLimits {
+    max_quote_events: 10_000,
+    max_observations: 100_000,
+    max_tape_bytes: 32 * 1024 * 1024,
+};
 
 /// What to replay. Strategy files are `<strategies_dir>/<strategy>.py` with
 /// params from `<strategy>.params.json`; a variant's `params` override those.
@@ -339,8 +347,13 @@ pub(super) fn run_plan(
             price_basis: Default::default(),
         };
         let started = std::time::Instant::now();
-        let (tape, coverage) =
-            archive_window_tape_with_universe(&c, &window, plan.capital, &instruments)?;
+        let (tape, coverage) = archive_window_tape_with_universe(
+            &c,
+            &window,
+            plan.capital,
+            BENCH_TAPE_LIMITS,
+            &instruments,
+        )?;
         let tape = tape.ok_or_else(|| format!("tape {} has no quotes", plan_tape.name))?;
         infos.push(TapeInfo {
             name: plan_tape.name.clone(),

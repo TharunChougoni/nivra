@@ -215,6 +215,8 @@ pub(crate) fn all_tools(dir: &std::path::Path) -> (Config, planner::PlannerConfi
                         crate::runtime::harness::research::default_archive_window_days(),
                     recent_archive_sessions: 3,
                     decision_latency_ms: None,
+                    replay_universe_size:
+                        crate::runtime::harness::research::default_replay_universe_size(),
                 },
             ),
         }),

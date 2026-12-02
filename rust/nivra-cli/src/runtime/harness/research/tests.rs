@@ -300,6 +300,7 @@ fn candidate_strategy_contract(
     settings.candidate_compute.as_mut().unwrap().strategy = Some(CandidateStrategySettings {
         max_archive_window_days: default_archive_window_days(),
         recent_archive_sessions: 3,
+        replay_universe_size: 100,
         enabled: true,
         abi: "strategy_actions_v1".into(),
         max_quote_events: 100,
@@ -414,6 +415,7 @@ fn queue_fixture(root: &Path, source: &ResearchSettings) -> (Config, PlannerConf
     settings.candidate_compute.as_mut().unwrap().strategy = Some(CandidateStrategySettings {
         max_archive_window_days: default_archive_window_days(),
         recent_archive_sessions: 3,
+        replay_universe_size: 100,
         enabled: true,
         abi: "strategy_actions_v1".into(),
         max_quote_events: 100,
@@ -529,7 +531,8 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         paper_replay::{ArchiveWindow, DailyWindow, TapeLimits, archive_window_tape},
     };
     use nivra_store::market_archive::{
-        backfill_quotes, init, write_quotes, write_session_universe,
+        CandleBar, CandleBatch, CandleUnit, Receipt, backfill_quotes, init, write_candles,
+        write_quotes, write_session_universe,
     };
     use std::time::{Duration, Instant};
 
@@ -583,6 +586,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         max_observations: limits.max_observations,
         max_tape_bytes: limits.max_tape_bytes,
         decision_latency_ms: None,
+        replay_universe_size: 100,
     });
     assert!(
         crate::runtime::strategy::WorkerConfig::default()
@@ -651,24 +655,53 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         price_basis: Default::default(),
     };
     assert_eq!(
-        archive_window_tape(&c, &check_window, c.allocation()?)
+        archive_window_tape(&c, &check_window, c.allocation()?, limits, 100)
             .err()
-            .as_deref(),
-        Some("candidate_archive_universe_unavailable")
+            .map(|error| error.code().to_owned()),
+        Some("candidate_archive_universe_unavailable".into())
     );
     // Replays must not require dated book directories or wide-universe.json on disk.
     for day in &days[..4] {
         assert!(!c.sessions_root.as_ref().unwrap().join(day).exists());
         write_session_universe(&mut writer, day.parse()?, &universe)?;
     }
+    // The tape ranks names by their prepared daily bars, so every fixture
+    // name needs ten sessions before the window's first date.
+    let first: chrono::NaiveDate = days[0].parse()?;
+    for (index, instrument) in universe.iter().enumerate() {
+        let bars = (1..=10)
+            .map(|back| CandleBar {
+                day: first - chrono::Days::new(back),
+                bar_ms: 0,
+                o: 10_000,
+                h: 10_200,
+                l: 9_900,
+                c: 10_000,
+                volume: 1_000 + index as i64,
+                oi: 0,
+            })
+            .collect();
+        let body = format!("fixture ranking bars {}", instrument.key);
+        write_candles(
+            &mut writer,
+            &CandleBatch {
+                receipt: Receipt::new(0, index as i64 + 1, body.as_bytes()),
+                instrument_key: instrument.key.clone(),
+                unit: CandleUnit::Daily,
+                start: first - chrono::Days::new(10),
+                end: first,
+                bars,
+            },
+        )?;
+    }
     market_archive::restore_legacy_schema(&mut writer, 3)?;
     writer.query("SELECT compress_chunk(show_chunks('quote_obs'))", &[])?;
     init(&mut writer)?;
     assert_eq!(
-        archive_window_tape(&c, &check_window, c.allocation()?)
+        archive_window_tape(&c, &check_window, c.allocation()?, limits, 100)
             .err()
-            .as_deref(),
-        Some("archive_quote_backfill_required")
+            .map(|error| error.code().to_owned()),
+        Some("archive_quote_backfill_required".into())
     );
     let mut decoded = 0;
     let interrupted = backfill_quotes(&mut writer, |raw| {
@@ -699,7 +732,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         .get(0);
     assert_eq!(compressed, 3);
 
-    let (tape, _) = archive_window_tape(&c, &check_window, c.allocation()?)?;
+    let (tape, _) = archive_window_tape(&c, &check_window, c.allocation()?, limits, 100)?;
     let tape = tape.unwrap();
     let mut typed = tape.events()?;
     let first_event = typed.next().unwrap()?;
@@ -719,7 +752,8 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
             (quote.quote.source, quote.quote.receipt),
             (start - 100, start)
         );
-        assert_eq!(quote.session_vwap, Some(99.2345));
+        // The replay carries archive prices at paise precision.
+        assert_eq!(quote.session_vwap, Some(99.23));
         assert_eq!(quote.total_buy_quantity, Some(501));
         assert_eq!(quote.total_sell_quantity, Some(0));
         assert_eq!(quote.archive_sha256.as_deref().map(str::len), Some(64));
@@ -860,7 +894,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         };
         let started = Instant::now();
         let budget = Duration::from_millis(max_wall_ms);
-        let (tape, coverage) = archive_window_tape(&c, &window, c.allocation()?)?;
+        let (tape, coverage) = archive_window_tape(&c, &window, c.allocation()?, limits, 100)?;
         let tape = tape.expect("five sessions of quote tape");
         let events = tape
             .events()?
@@ -891,12 +925,259 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
             price_basis: Default::default(),
         };
         assert_eq!(
-            archive_window_tape(&c, &changed_window, c.allocation()?)
+            archive_window_tape(&c, &changed_window, c.allocation()?, limits, 100)
                 .err()
-                .as_deref(),
-            Some("candidate_archive_instrument_changed")
+                .map(|error| error.code().to_owned()),
+            Some("candidate_archive_instrument_changed".into())
         );
     }
+    Ok(())
+}
+
+/// #57: a replay tape is scoped to the liquid names a strategy can be handed,
+/// so the full streamed universe no longer decides its size. A scoped tape
+/// over the configured bounds refuses with the measured size and the bound.
+#[test]
+#[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
+fn archive_replay_scopes_the_tape_to_the_ranked_universe() -> Result<()> {
+    use crate::runtime::market_archive;
+    use crate::runtime::paper_replay::{
+        ArchiveTapeError, ArchiveWindow, TapeLimits, archive_window_tape,
+    };
+    use nivra_core::execution::Instrument;
+    use nivra_store::market_archive::{
+        CandleBar, CandleBatch, CandleUnit, Receipt, init, write_candles, write_quotes,
+        write_session_universe,
+    };
+
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let archive = crate::runtime::market_archive::test_settings(dir)?;
+    let mut writer = market_archive::connect(&archive)?;
+    init(&mut writer)?;
+
+    let session: chrono::NaiveDate = "2026-11-25".parse()?;
+    let mut names = Vec::with_capacity(20);
+    for index in 0..20 {
+        names.push(Instrument {
+            etf: false,
+            key: format!("NSE_EQ|FIX{index:02}"),
+            symbol: format!("FIX{index:02}"),
+            series: "EQ".into(),
+            tick: nivra_core::finance::Price::parse("0.05")?,
+        });
+    }
+    write_session_universe(&mut writer, session, &names)?;
+    // Ten prepared sessions rank the names by archived traded value; FIX19
+    // trades the most and FIX00 the least.
+    for (index, instrument) in names.iter().enumerate() {
+        let bars = (1..=10)
+            .map(|back| CandleBar {
+                day: session - chrono::Days::new(back),
+                bar_ms: 0,
+                o: 10_000,
+                h: 10_200,
+                l: 9_900,
+                c: 10_000 + index as i64 * 10,
+                volume: 1_000,
+                oi: 0,
+            })
+            .collect();
+        let body = format!("ranking bars {index}");
+        write_candles(
+            &mut writer,
+            &CandleBatch {
+                receipt: Receipt::new(0, index as i64 + 1, body.as_bytes()),
+                instrument_key: instrument.key.clone(),
+                unit: CandleUnit::Daily,
+                start: session - chrono::Days::new(10),
+                end: session,
+                bars,
+            },
+        )?;
+    }
+    // Twenty receipts carry all twenty names: 400 archived observations in
+    // the window, twice the observation bound below.
+    let start = candidate_at_on("2026-11-25", 9, 20);
+    for step in 0..20_i64 {
+        let at = start + step * 1_000;
+        let data: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|instrument| {
+                (
+                    instrument.key.clone(),
+                    json!({
+                        "instrument_token":instrument.key,"timestamp":at-100,"last_price":100.0,
+                        "volume":1_000,"lower_circuit_limit":10,"upper_circuit_limit":1_000,
+                        "average_price":99.2345,"total_buy_quantity":501.0,"total_sell_quantity":0,
+                        "depth":{
+                            "buy":[{"price":100.0,"quantity":100}],
+                            "sell":[{"price":100.05,"quantity":100}]
+                        }
+                    }),
+                )
+            })
+            .collect();
+        let raw = json!({
+            "source":"upstox-readonly-v1","purpose":"execution_or_protection",
+            "requested_ms":at-200,"received_ms":at,
+            "body":json!({"status":"success","data":data}).to_string()
+        })
+        .to_string();
+        let batch = market_archive::normalize::capture_quotes(&raw)?;
+        write_quotes(&mut writer, &batch)?;
+    }
+
+    let limits = TapeLimits {
+        max_quote_events: 1_000,
+        max_observations: 200,
+        max_tape_bytes: 16 * 1024 * 1024,
+    };
+    let mut research = settings(dir, &dir.join("unused-runtime"));
+    let (_, base) = owner_fixture(dir, &research);
+    research = candidate_settings(dir, &research);
+    {
+        let candidate = research.candidate_compute.as_mut().unwrap();
+        candidate.strategy = Some(CandidateStrategySettings {
+            max_archive_window_days: default_archive_window_days(),
+            recent_archive_sessions: 3,
+            replay_universe_size: 20,
+            enabled: true,
+            abi: "strategy_actions_v1".into(),
+            max_wall_ms: 20_000,
+            max_quote_events: limits.max_quote_events,
+            max_observations: limits.max_observations,
+            max_tape_bytes: limits.max_tape_bytes,
+            decision_latency_ms: None,
+        });
+        candidate.datasets.push(CandidateDataset {
+            dataset_id: "scoped-archive".into(),
+            kind: CandidateDatasetKind::ArchiveWindow {
+                from_session: session,
+                to_session: session,
+            },
+        });
+    }
+    let (mut c, cfg) = candidate_config(dir, &base, research);
+    c.session = session;
+    c.market_archive = Some(archive);
+    let window = ArchiveWindow {
+        max_days: default_archive_window_days(),
+        from_session: session,
+        to_session: session,
+        from_ms: start,
+        to_ms: start + 20_000,
+        daily: None,
+        receipt_id: None,
+        price_basis: Default::default(),
+    };
+
+    // The whole archived universe is four times the observation bound, so it
+    // refuses with the exact size instead of running.
+    let Err(error) = archive_window_tape(&c, &window, c.allocation()?, limits, 20) else {
+        panic!("a full-universe tape must refuse");
+    };
+    let ArchiveTapeError::OverLimit(refusal) = error else {
+        panic!(
+            "a full-universe tape must report its size: {}",
+            error.code()
+        );
+    };
+    assert_eq!(refusal.code, "strategy_replay_tape_observation_limit");
+    assert_eq!(refusal.archive_window.universe.names, 20);
+    assert_eq!(refusal.archive_window.receipts, 20);
+    assert_eq!(refusal.archive_window.observations, 400);
+    assert_eq!(refusal.limits.max_observations, 200);
+    assert_eq!(
+        refusal
+            .archive_window
+            .universe
+            .ranking
+            .as_ref()
+            .unwrap()
+            .rule,
+        "most_liquid_archived_cash_names_before_window"
+    );
+
+    // The same window scoped to the five most liquid names is a fifth the
+    // observations and runs.
+    let (tape, report) = archive_window_tape(&c, &window, c.allocation()?, limits, 5)?;
+    let tape = tape.expect("scoped tape");
+    assert_eq!(report.universe.names, 5);
+    assert_eq!(report.universe.ranking.as_ref().unwrap().limit, 5);
+    assert_eq!((report.receipts, report.observations), (20, 100));
+    let identity = nivra_cli::strategy_archive::manifest_identity(&tape.manifest)?;
+    let keys: Vec<&str> = identity.universe.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "NSE_EQ|FIX15",
+            "NSE_EQ|FIX16",
+            "NSE_EQ|FIX17",
+            "NSE_EQ|FIX18",
+            "NSE_EQ|FIX19"
+        ]
+    );
+    let scoped = tape.events()?.collect::<std::result::Result<Vec<_>, _>>()?;
+    assert_eq!(scoped.len(), 20);
+    assert_eq!(
+        scoped
+            .iter()
+            .map(|event| event.observations.len())
+            .sum::<usize>(),
+        100
+    );
+    // The manifest, not just the report, binds the scoped tape.
+    assert!(
+        identity
+            .universe
+            .iter()
+            .all(|instrument| instrument.key.starts_with("NSE_EQ|FIX1"))
+    );
+    drop(tape);
+
+    // The production path runs the scoped tape and reports its universe.
+    assert!(
+        crate::runtime::strategy::WorkerConfig::default()
+            .python_path
+            .is_file(),
+        "fixture needs python3"
+    );
+    let mut scoped_cfg = cfg.clone();
+    scoped_cfg
+        .research_tools
+        .as_mut()
+        .unwrap()
+        .candidate_compute
+        .as_mut()
+        .unwrap()
+        .strategy
+        .as_mut()
+        .unwrap()
+        .replay_universe_size = 5;
+    const SOURCE: &str = include_str!("../../../../../../fixtures/strategy/strategy.py");
+    const PARAMETERS: &str = include_str!("../../../../../../fixtures/strategy/parameters.json");
+    let mut args = candidate_submit_args("scoped-archive", SOURCE);
+    args.params = serde_json::from_str::<Value>(PARAMETERS)?["params"].clone();
+    args.params["start_ms"] = json!(start);
+    args.dataset_id = "scoped-archive".into();
+    args.training_from_ms = start - 1;
+    args.training_to_ms = start - 1;
+    args.selection_from_ms = start;
+    args.selection_to_ms = start + 20_000 - 1;
+    let submitted = backtest_submit(
+        &c,
+        &scoped_cfg,
+        Lane::Research,
+        "fixture-model",
+        "turn-scoped",
+        args,
+        start + 20_000,
+    )?;
+    let result = finished(&c, &scoped_cfg, submitted);
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(result["tape"]["archive_window"]["universe"]["names"], 5);
+    assert_eq!(result["tape"]["archive_window"]["observations"], 100);
     Ok(())
 }
 
@@ -999,6 +1280,7 @@ fn archive_bar_job_replays_closed_splits() -> Result<()> {
         max_archive_window_days: default_archive_window_days(),
         recent_archive_sessions: 3,
         decision_latency_ms: None,
+        replay_universe_size: 100,
     });
     candidate.wall_millis = 360_000;
     if perf.is_none() {

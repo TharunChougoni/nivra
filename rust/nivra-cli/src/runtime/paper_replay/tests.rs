@@ -103,6 +103,14 @@ fn replay_protection(book: &mut Portfolio, session: NaiveDate, tape: &ArchiveTap
     Ok(())
 }
 
+fn tape_limits() -> TapeLimits {
+    TapeLimits {
+        max_quote_events: 10_000,
+        max_observations: 100_000,
+        max_tape_bytes: 16 * 1024 * 1024,
+    }
+}
+
 fn window(from_ms: i64, to_ms: i64, session: NaiveDate) -> ArchiveWindow {
     ArchiveWindow {
         max_days: 5,
@@ -188,6 +196,7 @@ fn a_replayed_protective_exit_walks_archived_pushed_depth() -> Result<()> {
         &c,
         &rest_only,
         Amount::parse("20000")?,
+        tape_limits(),
         std::slice::from_ref(&instrument),
     )?;
     let mut rest_book = held_book(&instrument, entered_at);
@@ -216,6 +225,7 @@ fn a_replayed_protective_exit_walks_archived_pushed_depth() -> Result<()> {
         &c,
         &both,
         Amount::parse("20000")?,
+        tape_limits(),
         std::slice::from_ref(&instrument),
     )?;
     let tape = tape.expect("pushed tape");
@@ -240,4 +250,46 @@ fn a_replayed_protective_exit_walks_archived_pushed_depth() -> Result<()> {
     let check = nivra_store::market_archive::check(&mut db)?;
     assert_eq!((check.schema_version, check.feed_obs), (5, 1));
     Ok(())
+}
+
+#[test]
+fn a_tape_over_a_bound_names_its_measured_size_and_the_bound() {
+    let limits = TapeLimits {
+        max_quote_events: 10_000,
+        max_observations: 100_000,
+        max_tape_bytes: 16 * 1024 * 1024,
+    };
+    // One streamed session of the full universe measured 678,064 quotes and
+    // 5,070 receipts on the paper host (#57).
+    assert_eq!(
+        tape_over_limit(
+            TapeSize {
+                receipts: 5_070,
+                observations: 678_064,
+            },
+            limits
+        ),
+        Some("strategy_replay_tape_observation_limit")
+    );
+    assert_eq!(
+        tape_over_limit(
+            TapeSize {
+                receipts: 10_001,
+                observations: 10,
+            },
+            limits
+        ),
+        Some("strategy_replay_tape_receipt_limit")
+    );
+    // A tape exactly at a bound is inside it.
+    assert_eq!(
+        tape_over_limit(
+            TapeSize {
+                receipts: 10_000,
+                observations: 100_000,
+            },
+            limits
+        ),
+        None
+    );
 }

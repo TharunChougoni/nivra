@@ -4,6 +4,26 @@
 
 ### Fixed
 
+- An archive-window strategy replay now tapes only the names a strategy can be
+  handed (#57). The tape carries the most liquid prepared cash names by
+  average daily traded value over the 35 calendar days before the window,
+  capped at `candidate_compute.strategy.replay_universe_size` (default 100),
+  instead of every archived name the full-universe feed streamed. On the paper
+  host one streamed session held 678,064 observations and 5,070 receipts
+  against a 100,000-observation bound. The rows still stream; the tape is
+  measured once before the first pass, and one over a bound refuses without
+  running with `strategy_replay_tape_observation_limit` or
+  `strategy_replay_tape_receipt_limit`, reporting the exact `receipts`,
+  `observations` and limits. `tape.archive_window.universe` names the selection
+  rule, the name count, a key digest and the cap, so two windows stay
+  comparable. `manifest_sha256` and `events_sha256` now cover the scoped
+  universe: a window recorded before this change rehashes differently. A
+  window with no prepared daily bars before it refuses with
+  `candidate_archive_replay_universe_unavailable`.
+- The held-out split uses the tape's covered sessions, so a date with no
+  archived quotes is neither held out nor graded. Before, the most recent
+  third could hold out a date the tape never reached, which no strategy could
+  pass (#70).
 - A quote-tape replay executes as the paper controller does. Held exits read
   only the executable quotes of the receipt being committed, so a scan receipt
   for another name no longer prices a held exit from an older quote. The tape
@@ -354,6 +374,19 @@
 
 ### Upgrade
 
+- No host step for the bounded replay universe (#57): the key defaults to 100
+  and the tape is built from the archive, so an upgraded host uses the new
+  shape without a config change. To widen or narrow it, set
+  `research_tools.candidate_compute.strategy.replay_universe_size` in
+  `PLANNER_JSON` (1 to 1000), run
+  `nivra planner config-check --planner PLANNER_JSON --session SESSION`, and
+  apply it with `nivra config-apply --config PAPER_JSON --confirm-paper-review`.
+  Every replay recorded before the upgrade used the whole archived universe,
+  so its `manifest_sha256`, `events_sha256` and result are not comparable with
+  a new run; re-run the strategy on the current window to compare it. A tape
+  that still exceeds `max_quote_events` or `max_observations` now refuses with
+  the exact numbers instead of running: narrow the selection window or lower
+  `replay_universe_size`.
 - No host step for the reviewed risk reset (#86): `risk.allow_reset_while_open`
   and `risk.allow_reset_with_positions` default to `false` and are omitted from
   the serialized policy, so an existing `PLANNER_JSON` keeps its policy hash.

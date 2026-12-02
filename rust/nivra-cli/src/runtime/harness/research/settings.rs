@@ -104,6 +104,14 @@ pub(crate) struct CandidateStrategySettings {
     /// the historical model: actions apply on the observed receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_latency_ms: Option<i64>,
+    /// Most liquid archived cash names an archive replay tape carries. It
+    /// bounds the tape by what a strategy can act on, not by the whole
+    /// streamed universe (#57).
+    #[serde(
+        default = "default_replay_universe_size",
+        skip_serializing_if = "is_default_replay_universe_size"
+    )]
+    pub replay_universe_size: usize,
 }
 pub(crate) const fn default_archive_window_days() -> i64 {
     14
@@ -117,6 +125,12 @@ pub(crate) const fn default_recent_archive_sessions() -> usize {
 fn is_default_recent_archive_sessions(sessions: &usize) -> bool {
     *sessions == default_recent_archive_sessions()
 }
+pub(crate) const fn default_replay_universe_size() -> usize {
+    100
+}
+fn is_default_replay_universe_size(size: &usize) -> bool {
+    *size == default_replay_universe_size()
+}
 fn default_strategy_wall_ms() -> u64 {
     20_000
 }
@@ -129,6 +143,7 @@ impl CandidateStrategySettings {
             || self
                 .decision_latency_ms
                 .is_some_and(|latency| !(0..=60_000).contains(&latency))
+            || !(1..=1_000).contains(&self.replay_universe_size)
             || !(1..=10_000).contains(&self.max_quote_events)
             || !(1..=100_000).contains(&self.max_observations)
             || !(1..=nivra_cli::strategy_archive::MAX_EXECUTION_TAPE_BYTES as u64)

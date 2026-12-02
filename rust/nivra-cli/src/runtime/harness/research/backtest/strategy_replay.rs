@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::paper_replay::{
-    ArchiveTape, ArchiveWindow, ArchiveWindowReport, ExecutionTape, TapeLimits,
+    ArchiveTape, ArchiveTapeError, ArchiveWindow, ArchiveWindowReport, ExecutionTape, TapeLimits,
     archive_window_tape, execution_tape_bounded_with_stop,
 };
 use crate::runtime::strategy::{self, replay};
@@ -147,9 +147,17 @@ pub(crate) fn strategy_backtest(
         max_observations: settings.max_observations,
         max_tape_bytes: settings.max_tape_bytes,
     };
-    let (tape, archive) = match build_tape(c.clone(), window, capital, limits, now, &stop) {
+    let (tape, archive) = match build_tape(
+        c.clone(),
+        window,
+        capital,
+        limits,
+        settings.replay_universe_size,
+        now,
+        &stop,
+    ) {
         Ok(result) => result,
-        Err(reason)
+        Err(TapeBuild::Failed(reason))
             if matches!(
                 reason.as_str(),
                 "strategy_replay_preempted" | "strategy_replay_wall_budget"
@@ -157,7 +165,15 @@ pub(crate) fn strategy_backtest(
         {
             return Ok(stopped_replay(&reason, 0, None));
         }
-        Err(reason) => return Ok(not_dispatched(&reason)),
+        Err(TapeBuild::Failed(reason)) => return Ok(not_dispatched(&reason)),
+        Err(TapeBuild::TooLarge(refusal)) => {
+            return Ok(json!({
+                "status":"not_dispatched",
+                "reason":refusal.code,
+                "tape":refusal.answer(),
+                "next_condition":"narrow_the_selection_window_or_lower_replay_universe_size"
+            }));
+        }
     };
     let Some(tape) = tape else {
         return Ok(json!({
@@ -197,11 +213,19 @@ pub(crate) fn strategy_backtest(
             "reasons": reasons,
         }));
     }
-    // The tape's sessions, not the strategy's calls, cut the window: the same
-    // strategy gets the same held-out dates whatever it does.
-    let sessions: Vec<chrono::NaiveDate> = archive
-        .as_ref()
-        .map_or_else(|| vec![c.session], |info| info.sessions.clone());
+    // The tape's covered sessions, not the strategy's calls, cut the window:
+    // the same strategy gets the same held-out dates whatever it does, and a
+    // date the tape never reaches cannot be held out or graded.
+    let sessions: Vec<chrono::NaiveDate> = archive.as_ref().map_or_else(
+        || vec![c.session],
+        |info| {
+            info.sessions
+                .iter()
+                .copied()
+                .filter(|day| !info.missing_sessions.contains(day))
+                .collect()
+        },
+    );
     let split = acceptance::split(&sessions, args.selection_from_ms, args.selection_to_ms);
     let source_sha256 = digest(args.source.as_bytes());
     let strategy_id = strategy_library::strategy_id(&source_sha256, &args.params)?;
@@ -559,18 +583,26 @@ impl Tape {
     }
 }
 
-type BuiltTape = std::result::Result<(Option<Tape>, Option<ArchiveWindowReport>), String>;
+type BuiltTape = (Option<Tape>, Option<ArchiveWindowReport>);
+
+/// A tape the builder could not hand to a replay: a failure code, or a bound
+/// that refused the measured tape with its numbers.
+enum TapeBuild {
+    Failed(String),
+    TooLarge(Box<crate::runtime::paper_replay::TapeRefusal>),
+}
 
 fn build_tape(
     c: Config,
     window: Option<ArchiveWindow>,
     capital: Amount,
     limits: TapeLimits,
+    universe_size: usize,
     now: i64,
     stop: &dyn Fn() -> Option<&'static str>,
-) -> BuiltTape {
+) -> std::result::Result<BuiltTape, TapeBuild> {
     if let Some(reason) = stop() {
-        return Err(reason.into());
+        return Err(TapeBuild::Failed(reason.into()));
     }
     // A synchronous archive query can be waiting on I/O while a decision
     // turn arrives. Release the lane promptly and let only the in-flight
@@ -587,8 +619,12 @@ fn build_tape(
                     .then_some("strategy_replay_cancelled")
             };
             let result = match window {
-                Some(window) => archive_window_tape(&c, &window, capital)
-                    .map(|(tape, archive)| (tape.map(Tape::Archive), Some(archive))),
+                Some(window) => archive_window_tape(&c, &window, capital, limits, universe_size)
+                    .map(|(tape, archive)| (tape.map(Tape::Archive), Some(archive)))
+                    .map_err(|error| match error {
+                        ArchiveTapeError::Failed(code) => TapeBuild::Failed(code),
+                        ArchiveTapeError::OverLimit(refusal) => TapeBuild::TooLarge(refusal),
+                    }),
                 None => execution_tape_bounded_with_stop(
                     c.quote_source(),
                     c.session,
@@ -598,21 +634,26 @@ fn build_tape(
                     now,
                     &stop,
                 )
-                .map(|tape| (Some(Tape::Journal(tape)), None)),
+                .map(|tape| (Some(Tape::Journal(tape)), None))
+                .map_err(TapeBuild::Failed),
             };
             let _ = send.send(result);
         })
-        .map_err(|_| "strategy_replay_tape_worker_failed")?;
+        .map_err(|_| TapeBuild::Failed("strategy_replay_tape_worker_failed".into()))?;
     loop {
         if let Some(reason) = stop() {
             cancel.store(true, Ordering::Relaxed);
-            return Err(reason.into());
+            return Err(TapeBuild::Failed(reason.into()));
         }
         match receive.recv_timeout(Duration::from_millis(10)) {
-            Ok(result) => return stop().map_or(result, |reason| Err(reason.into())),
+            Ok(result) => {
+                return stop().map_or(result, |reason| Err(TapeBuild::Failed(reason.into())));
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("strategy_replay_tape_worker_failed".into());
+                return Err(TapeBuild::Failed(
+                    "strategy_replay_tape_worker_failed".into(),
+                ));
             }
         }
     }

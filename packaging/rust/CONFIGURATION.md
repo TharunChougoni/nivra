@@ -261,6 +261,7 @@ the open.
 | `agent.triggers.equity.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the equity lane, after history preparation |
 | `research_tools.candidate_compute.strategy.recent_archive_sessions` | 3 | Closed sessions in the rolling `recent_archive` replay dataset (3 to 20) |
 | `research_tools.candidate_compute.strategy.decision_latency_ms` | absent | Time between freezing an observation and applying a strategy's actions (`0..=60000`) on a quote-tape replay. A receipt inside the window that replaces a key's quote makes that action `quote_unavailable`, as the paper controller does. Absent fills at the observed quote |
+| `research_tools.candidate_compute.strategy.replay_universe_size` | 100 | Most liquid archived cash names an archive replay tape carries, ranked by prepared daily traded value before the window (1 to 1000). A tape still over the receipt or observation bounds refuses with its measured size |
 
 ```json
 {

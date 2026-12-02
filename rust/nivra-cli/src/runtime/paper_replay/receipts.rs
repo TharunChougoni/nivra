@@ -364,11 +364,19 @@ pub(crate) struct ExecutionTape {
     pub events: Vec<u8>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct TapeLimits {
     pub max_quote_events: usize,
     pub max_observations: usize,
     pub max_tape_bytes: u64,
+}
+
+impl TapeLimits {
+    pub(super) fn validate(self) -> bool {
+        (1..=10_000).contains(&self.max_quote_events)
+            && (1..=100_000).contains(&self.max_observations)
+            && (1..=MAX_EXECUTION_TAPE_BYTES as u64).contains(&self.max_tape_bytes)
+    }
 }
 
 pub(super) fn check_tape_stop(
@@ -444,11 +452,7 @@ pub(super) struct ExecutionTapeBuilder {
 
 impl ExecutionTapeBuilder {
     pub(super) fn new(capital: Amount, limits: TapeLimits) -> std::result::Result<Self, String> {
-        if capital <= Amount::ZERO
-            || !(1..=10_000).contains(&limits.max_quote_events)
-            || !(1..=100_000).contains(&limits.max_observations)
-            || !(1..=MAX_EXECUTION_TAPE_BYTES as u64).contains(&limits.max_tape_bytes)
-        {
+        if capital <= Amount::ZERO || !limits.validate() {
             return Err("candidate_execution_tape_invalid".into());
         }
         Ok(Self {
