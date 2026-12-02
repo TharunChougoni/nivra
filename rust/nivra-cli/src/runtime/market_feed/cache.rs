@@ -255,6 +255,10 @@ pub(super) struct Cache {
     pub archive: PushArchive,
     /// Cash screening keys; index-only points must not mask a cash data gap.
     pub screening_keys: BTreeSet<String>,
+    /// The provider's own segment phases from the last accepted status frame on
+    /// either socket. Cleared on a reconnect, so a guard reads only what the
+    /// live connection reported and never a stale claim.
+    pub market_status: Option<wire::MarketStatus>,
     /// Configured index keys on socket A, named as a family of their own.
     pub index_keys: BTreeSet<String>,
     // Notify the book writer after a decoded batch or connection transition.
@@ -473,6 +477,30 @@ impl Cache {
         full
     }
 
+    /// The provider's own segment phases. `basis` names their role in the same
+    /// report, because this is an operational signal and never exchange
+    /// calendar evidence: it cannot add, remove or move a holiday.
+    fn market_status_json(&self, now: i64) -> Value {
+        let Some(status) = &self.market_status else {
+            return json!({
+                "state": "not_reported",
+                "basis": "provider_segment_status_never_exchange_calendar_evidence",
+            });
+        };
+        json!({
+            "state": "reported",
+            "basis": "provider_segment_status_never_exchange_calendar_evidence",
+            "source_ms": status.source,
+            "received_at_ms": status.receipt,
+            "age_ms": now.checked_sub(status.receipt),
+            "segments": status
+                .segments
+                .iter()
+                .map(|(segment, phase)| (segment.clone(), Value::from(phase.as_str())))
+                .collect::<serde_json::Map<_, _>>(),
+        })
+    }
+
     pub fn health(&self, now: i64, settings: &Settings) -> Value {
         let fallback = self.fallback(now, settings);
         let mut ltpc = self.ltpc.json(now, settings);
@@ -496,6 +524,7 @@ impl Cache {
         let s = &self.ltpc;
         json!({"mode":"ltpc","depth_mode":settings.depth_mode,
             "key_health":self.key_report(now).json(now),
+            "market_status":self.market_status_json(now),
             "full_subscribed_keys":self.full.subscribed(),"full_fresh_keys":full["fresh_keys"].as_u64().unwrap_or(0),
             "connections":usize::from(self.ltpc.connected)+usize::from(self.full.connected),"connection_limit":settings.max_connections,
             "connected":s.connected,"fallback":fallback,"state":if fallback {"rest_fallback"} else {"streaming"},

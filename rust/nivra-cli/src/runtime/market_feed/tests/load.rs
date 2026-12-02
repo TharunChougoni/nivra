@@ -174,6 +174,7 @@ fn sample(loaded: bool) {
                             ltpc.clone()
                         },
                     )]),
+                    market_info: None,
                 };
                 let link = if full_message {
                     &mut full_link

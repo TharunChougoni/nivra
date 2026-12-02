@@ -52,6 +52,9 @@ impl Link {
                 cache.depth_updates.prospects.clear();
                 cache.depth_updates.reconnected = true;
             }
+            // A segment phase belongs to the connection that reported it. A
+            // guard never acts on a claim from a socket that has gone away.
+            cache.market_status = None;
             if let Some(notify) = &cache.controller_notify {
                 notify.signal(super::super::controller_events::Event::FeedState);
             }
@@ -230,8 +233,17 @@ impl Link {
             &self.current,
         ) {
             Ok(decoded) => {
-                let Decoded { points, invalid } = decoded.sequenced(sequence);
+                let Decoded {
+                    points,
+                    invalid,
+                    market_status,
+                } = decoded.sequenced(sequence);
                 if let Ok(mut c) = self.cache.lock() {
+                    // A status frame carries no prices, so this applies before
+                    // the empty-points return below.
+                    if let Some(status) = market_status {
+                        c.market_status = Some(status);
+                    }
                     let socket = c.socket(self.mode);
                     socket.last_activity = Some(receipt);
                     socket.invalid = socket.invalid.saturating_add(invalid);

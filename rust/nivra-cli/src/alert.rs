@@ -44,6 +44,7 @@ pub enum Event {
     ArchiveGap,
     CalendarCoverageExpiring,
     CalendarCoverageExpired,
+    MarketStatusMismatch,
     ReadinessBlocked,
     SupervisorFailure,
     ModelCredentialUnavailable,
@@ -55,7 +56,7 @@ pub enum Event {
     ResearchLoopStall,
 }
 impl Event {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 26] = [
         Self::Test,
         Self::Halt,
         Self::Stop,
@@ -72,6 +73,7 @@ impl Event {
         Self::ArchiveGap,
         Self::CalendarCoverageExpiring,
         Self::CalendarCoverageExpired,
+        Self::MarketStatusMismatch,
         Self::ReadinessBlocked,
         Self::SupervisorFailure,
         Self::ModelCredentialUnavailable,
@@ -100,6 +102,7 @@ impl Event {
             Self::ArchiveGap => "archive_gap",
             Self::CalendarCoverageExpiring => "calendar_coverage_expiring",
             Self::CalendarCoverageExpired => "calendar_coverage_expired",
+            Self::MarketStatusMismatch => "market_status_mismatch",
             Self::ReadinessBlocked => "readiness_blocked",
             Self::SupervisorFailure => "supervisor_failure",
             Self::ModelCredentialUnavailable => "model_credential_unavailable",
@@ -144,6 +147,7 @@ impl Event {
             | Self::ModelCredentialUnavailable
             | Self::ModelFallback
             | Self::CalendarCoverageExpiring
+            | Self::MarketStatusMismatch
             | Self::ResearchLoopStall => "warning",
             _ => "critical",
         }
@@ -630,6 +634,9 @@ impl Payload {
             // One notice per loaded calendar: the coverage end names it, so a
             // new file is a new notice and no pass of the same day repeats it.
             format!(":{}", details["covered_to"].as_str().unwrap_or("unknown"))
+        } else if matches!(event, Event::MarketStatusMismatch) {
+            // The two disagreements are separate incidents in one session.
+            format!(":{}", details["reason"].as_str().unwrap_or("unspecified"))
         } else {
             String::new()
         };
@@ -696,6 +703,17 @@ impl Payload {
                     Event::CalendarCoverageExpired => format!(
                         "Exchange calendar coverage ended {}: the controller cannot roll into a session after it",
                         details["covered_to"].as_str().unwrap_or("unknown")
+                    ),
+                    Event::MarketStatusMismatch => format!(
+                        "Provider says the {} segment is {} while the verified calendar says it is {}: {}",
+                        details["segment"].as_str().unwrap_or("unknown"),
+                        details["provider_status"].as_str().unwrap_or("unspecified"),
+                        if details["calendar_open"].as_bool() == Some(true) {
+                            "open"
+                        } else {
+                            "closed"
+                        },
+                        details["reason"].as_str().unwrap_or("unspecified")
                     ),
                     _ => event.name().into(),
                 }

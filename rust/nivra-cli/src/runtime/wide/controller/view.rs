@@ -78,6 +78,33 @@ impl Controller {
             );
             self.calendar_alerted = Some(key);
         }
+        // The provider's own segment phase is an operational guard, not calendar
+        // evidence. A disagreement is reported once per episode; the reviewed
+        // holiday list is never edited from the feed, because a provider bug
+        // must not create or erase an exchange session.
+        let provider = self.feed_health["market_status"]["segments"]["NSE_EQ"].as_str();
+        let calendar_open = nivra_core::time::Timestamp::from_epoch_millis(now)
+            .ok()
+            .and_then(|at| c.calendar_at(day).ok()?.is_open(at).ok());
+        let mismatch = provider
+            .zip(calendar_open)
+            .and_then(|(phase, open)| super::super::alerts::market_status_mismatch(phase, open));
+        if mismatch != self.market_status_alerted {
+            if let Some(reason) = mismatch {
+                self.alerts.emit(
+                    Event::MarketStatusMismatch,
+                    c.session,
+                    serde_json::json!({
+                        "segment":"NSE_EQ",
+                        "provider_status":provider,
+                        "calendar_open":calendar_open,
+                        "observed_at_ms":now,
+                        "reason":reason,
+                    }),
+                );
+            }
+            self.market_status_alerted = mismatch;
+        }
         if active {
             let receipt = self.last_fresh_receipt;
             // Start counting at today's configured open (or the first active pass

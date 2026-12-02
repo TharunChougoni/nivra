@@ -20,6 +20,21 @@ pub(crate) fn calendar_coverage_notice(
     Some((event, (event, coverage.covered_to.clone())))
 }
 
+/// Whether the provider's own segment phase contradicts the verified calendar.
+/// Only the two unambiguous phases are compared: pre-open and closing states
+/// describe an auction around the continuous session, so they assert nothing
+/// about whether that session should be running. A disagreement is reported to
+/// the operator and never edits the reviewed holiday list.
+pub(crate) fn market_status_mismatch(phase: &str, calendar_open: bool) -> Option<&'static str> {
+    match (phase, calendar_open) {
+        ("normal_open", false) => Some("provider_reports_open_while_calendar_closed"),
+        ("normal_close" | "closing_start" | "closing_end", true) => {
+            Some("provider_reports_closed_while_calendar_open")
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn scanner_fresh_drop(previous: u64, current: u64, fraction: f64) -> bool {
     previous > 0 && current < previous && (previous - current) as f64 / previous as f64 > fraction
 }
@@ -55,5 +70,28 @@ mod tests {
         assert!(scanner_fresh_drop_feed_ready(&streaming));
         assert!(scanner_fresh_drop(2696, 200, 0.5));
         assert!(scanner_fresh_drop_feed_ready(&streaming) && scanner_fresh_drop(2696, 200, 0.5));
+    }
+
+    #[test]
+    fn only_unambiguous_provider_phases_disagree_with_the_calendar() {
+        assert_eq!(market_status_mismatch("normal_open", true), None);
+        assert_eq!(market_status_mismatch("normal_close", false), None);
+        assert_eq!(
+            market_status_mismatch("normal_open", false),
+            Some("provider_reports_open_while_calendar_closed")
+        );
+        for phase in ["normal_close", "closing_start", "closing_end"] {
+            assert_eq!(
+                market_status_mismatch(phase, true),
+                Some("provider_reports_closed_while_calendar_open")
+            );
+            assert_eq!(market_status_mismatch(phase, false), None);
+        }
+        // An auction around the continuous session asserts nothing about it,
+        // and neither does a phase this build cannot name.
+        for phase in ["pre_open_start", "pre_open_end", "unspecified", ""] {
+            assert_eq!(market_status_mismatch(phase, true), None);
+            assert_eq!(market_status_mismatch(phase, false), None);
+        }
     }
 }

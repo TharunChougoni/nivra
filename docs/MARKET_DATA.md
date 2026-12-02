@@ -532,6 +532,35 @@ both sockets counts once at the top level, with the fresher state. The
 dashboard's Health page shows the counts, the families and the start of the
 silent or stale episode.
 
+`market_feed.market_status` carries the provider's own segment phases from the
+feed's `MarketInfo` message: `state` (`reported` or `not_reported`),
+`source_ms`, `received_at_ms`, `age_ms` and `segments`, a map of segment name
+to `pre_open_start`, `pre_open_end`, `normal_open`, `normal_close`,
+`closing_start` or `closing_end`. A code this build does not name is dropped,
+and the phase is cleared when the connection that reported it goes away, so a
+reader never sees a dead socket's claim. `basis` is
+`provider_segment_status_never_exchange_calendar_evidence`.
+
+That field is deliberately an operational signal only. It never edits the
+exchange calendar, for three reasons:
+
+- The calendar is a versioned exchange document with a circular number, while
+  `segmentStatus` is an unversioned provider claim about one connection. Bars,
+  replays and research resolve holidays from the calendar, so letting a feed
+  message move a session would make recorded evidence and history disagree.
+- A provider bug or a replayed frame would silently create or erase a session.
+  A wrong holiday has no recovery path in archived bars; a wrong alert does.
+- The phase describes the auction states around the continuous session, not
+  only open and closed, so it cannot be mapped onto a calendar day without
+  guessing.
+
+The controller therefore alerts and guards only: the cash segment (`NSE_EQ`)
+that reports `normal_open` on a day the calendar says is not a session, or
+`normal_close`/`closing_*` inside one, queues one `market_status_mismatch`
+notice per episode. Pre-open and closing phases assert nothing and never alert.
+A real schedule change is installed as a new verified calendar, by
+[configuration](../packaging/rust/CONFIGURATION.md#exchange-calendar).
+
 Main `market_feed` settings:
 
 | Key | Default | Effect |

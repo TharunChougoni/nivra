@@ -125,6 +125,65 @@ pub(super) struct Response {
     pub(super) feeds: BTreeMap<String, Feed>,
     #[prost(int64, tag = "3")]
     pub(super) current_ts: i64,
+    /// The provider's own view of each segment. Carried as a raw code so an
+    /// unknown one is reported as unknown, never as the default enum variant.
+    #[prost(message, optional, tag = "4")]
+    pub(super) market_info: Option<MarketInfo>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(super) struct MarketInfo {
+    #[prost(btree_map = "string, int32", tag = "1")]
+    pub(super) segment_status: BTreeMap<String, i32>,
+}
+
+/// The continuous-session phases the provider reports per segment. A phase is
+/// a point-in-time provider claim about a running session, not exchange
+/// calendar evidence: it never adds, removes or moves a holiday.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime) enum SegmentPhase {
+    PreOpenStart,
+    PreOpenEnd,
+    NormalOpen,
+    NormalClose,
+    ClosingStart,
+    ClosingEnd,
+}
+
+impl SegmentPhase {
+    fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::PreOpenStart),
+            1 => Some(Self::PreOpenEnd),
+            2 => Some(Self::NormalOpen),
+            3 => Some(Self::NormalClose),
+            4 => Some(Self::ClosingStart),
+            5 => Some(Self::ClosingEnd),
+            _ => None,
+        }
+    }
+
+    pub(in crate::runtime) fn as_str(self) -> &'static str {
+        match self {
+            Self::PreOpenStart => "pre_open_start",
+            Self::PreOpenEnd => "pre_open_end",
+            Self::NormalOpen => "normal_open",
+            Self::NormalClose => "normal_close",
+            Self::ClosingStart => "closing_start",
+            Self::ClosingEnd => "closing_end",
+        }
+    }
+}
+
+/// One segment-status frame: what the provider said and when this process read
+/// it. Codes outside the reviewed set are dropped, so `segments` holds only
+/// phases this build can name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::runtime) struct MarketStatus {
+    pub segments: BTreeMap<String, SegmentPhase>,
+    /// The frame's own source time.
+    pub source: i64,
+    pub receipt: i64,
 }
 #[derive(Clone)]
 pub(in crate::runtime) struct Point {
@@ -160,6 +219,9 @@ impl Point {
 pub(super) struct Decoded {
     pub(super) points: BTreeMap<String, Point>,
     pub(super) invalid: u64,
+    /// The segment phases this frame reported. A data frame usually carries
+    /// none; a market-info frame carries only these.
+    pub(super) market_status: Option<MarketStatus>,
 }
 impl Decoded {
     /// Stamp the frame's arrival order on every clock it carries. Both clocks
@@ -189,10 +251,27 @@ pub(super) fn decode(
     if !matches!(response.kind, 0..=2) {
         return Err("feed_message_type_invalid");
     }
+    // A status frame is judged by its own source time. An unusable stamp is
+    // dropped rather than trusted: an unreadable status is no status, and it
+    // must not fail a connection that is otherwise healthy.
+    let market_status = response.market_info.as_ref().and_then(|info| {
+        (response.current_ts > 0 && response.current_ts <= limit).then(|| MarketStatus {
+            segments: info
+                .segment_status
+                .iter()
+                .filter_map(|(segment, code)| {
+                    SegmentPhase::from_code(*code).map(|phase| (segment.clone(), phase))
+                })
+                .collect(),
+            source: response.current_ts,
+            receipt,
+        })
+    });
     if response.kind == 2 {
         return Ok(Decoded {
             points: BTreeMap::new(),
             invalid: 0,
+            market_status,
         });
     }
     if response.current_ts <= 0 || response.current_ts > limit {
@@ -319,7 +398,11 @@ pub(super) fn decode(
             },
         );
     }
-    Ok(Decoded { points, invalid })
+    Ok(Decoded {
+        points,
+        invalid,
+        market_status,
+    })
 }
 
 #[cfg(test)]
@@ -375,6 +458,7 @@ pub(in crate::runtime) mod tests {
                     })),
                 },
             )]),
+            market_info: None,
         }
         .encode_to_vec()
     }

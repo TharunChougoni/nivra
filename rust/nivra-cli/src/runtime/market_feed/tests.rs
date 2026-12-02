@@ -57,6 +57,20 @@ fn frame(source: i64, price: f64) -> Vec<u8> {
                 })),
             },
         )]),
+        market_info: None,
+    }
+    .encode_to_vec()
+}
+/// A provider market-info frame: the cash segment closed, and a code this
+/// build cannot name for the derivatives segment.
+fn status_frame(source: i64) -> Vec<u8> {
+    Response {
+        kind: 2,
+        current_ts: source,
+        feeds: BTreeMap::new(),
+        market_info: Some(wire::MarketInfo {
+            segment_status: BTreeMap::from([("NSE_EQ".into(), 3), ("NSE_FO".into(), 9)]),
+        }),
     }
     .encode_to_vec()
 }
@@ -324,6 +338,7 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
                 })),
             },
         )]),
+        market_info: None,
     }
     .encode_to_vec();
     let index_allowed = BTreeSet::from([index_key.clone()]);
@@ -787,6 +802,7 @@ fn two(source: i64, good: Ltpc, bad: Ltpc) -> Vec<u8> {
                 },
             ),
         ]),
+        market_info: None,
     }
     .encode_to_vec()
 }
@@ -1014,6 +1030,49 @@ fn broad_prices_stay_in_the_cache_and_full_receipts_notify_the_book() {
         .map(|(_, point)| point.receipt)
         .collect();
     assert_eq!(held, [1_004, 1_005]);
+}
+
+#[test]
+fn a_provider_status_frame_names_the_phase_and_never_the_exchange_calendar() {
+    let settings = Settings::default();
+    let cache = Arc::new(Mutex::new(Cache::default()));
+    let (mut controller, _) = full_link(&settings, &cache);
+    let mut mock = Mock {
+        revision: "fixture".into(),
+        polls: VecDeque::new(),
+        subscriptions: Vec::new(),
+        changes: Vec::new(),
+        active: false,
+    };
+    // Before the provider says anything the feed reports no status rather than
+    // guessing a phase from the clock.
+    assert_eq!(
+        cache.lock().unwrap().health(1_000, &settings)["market_status"]["state"],
+        "not_reported"
+    );
+    controller.ingest(&mut mock, &status_frame(1_000), 1_001);
+    let health = cache.lock().unwrap().health(1_500, &settings);
+    assert_eq!(health["market_status"]["state"], "reported");
+    assert_eq!(
+        health["market_status"]["segments"]["NSE_EQ"],
+        "normal_close"
+    );
+    assert_eq!(health["market_status"]["source_ms"], 1_000);
+    assert_eq!(health["market_status"]["age_ms"], 499);
+    assert_eq!(
+        health["market_status"]["basis"],
+        "provider_segment_status_never_exchange_calendar_evidence"
+    );
+    // A code this build cannot name is dropped, and a status frame is not a
+    // price: nothing reaches the book's cached keys.
+    assert!(health["market_status"]["segments"].get("NSE_FO").is_none());
+    assert_eq!(health["cached_keys"], 0);
+    // The claim belongs to the connection that reported it.
+    controller.failure(&mut mock, 1_600, "feed_closed");
+    assert_eq!(
+        cache.lock().unwrap().health(1_600, &settings)["market_status"]["state"],
+        "not_reported"
+    );
 }
 
 #[test]
