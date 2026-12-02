@@ -555,10 +555,11 @@ exchange calendar, for three reasons:
   guessing.
 
 The controller therefore alerts and guards only: the cash segment (`NSE_EQ`)
-that reports `normal_open` on a day the calendar says is not a session, or
-`normal_close`/`closing_*` inside one, queues one `market_status_mismatch`
-notice per episode. Pre-open and closing phases assert nothing and never alert.
-A real schedule change is installed as a new verified calendar, by
+that reports `normal_open` on a day the calendar says is not a session, or a
+close (`normal_close`, `closing_start`, `closing_end`) inside one, queues one
+`market_status_mismatch` notice per episode. A pre-open phase describes an
+auction before the session and never alerts. A real schedule change is
+installed as a new verified calendar, by
 [configuration](../packaging/rust/CONFIGURATION.md#exchange-calendar).
 
 Main `market_feed` settings:
