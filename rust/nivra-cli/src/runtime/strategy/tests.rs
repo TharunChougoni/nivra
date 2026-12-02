@@ -775,3 +775,202 @@ fn a_protective_sweep_walks_the_receipt_bids_and_keeps_its_latched_stop() {
     );
     assert_eq!(report["summary"]["open_positions"], json!(0));
 }
+
+/// The fixture tape's events, decoded the way a journal source decodes them.
+fn fixture_events() -> Vec<nivra_core::historical::Event> {
+    EVENTS
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| nivra_cli::strategy_actions::parse_event_line(line).unwrap())
+        .collect()
+}
+
+/// The fixture manifest without the events digest: a caller that streams its
+/// own decoded events binds the tape by its universe and dates alone.
+fn streamed_manifest() -> Vec<u8> {
+    let mut value: serde_json::Value = serde_json::from_slice(MANIFEST).unwrap();
+    value["events_sha256"] = serde_json::Value::Null;
+    serde_json::to_vec(&value).unwrap()
+}
+
+/// A fixture parameter set. `conviction` sizes the second entry, so two values
+/// give two strategies over the same tape.
+fn params_with(conviction: &str, revised_target: &str) -> replay::Parameters {
+    let mut parameters: replay::Parameters = serde_json::from_slice(PARAMETERS).unwrap();
+    parameters.params = json!({
+        "start_ms": 1795578600000_i64,
+        "conviction": conviction,
+        "target": "0.50",
+        "stop": "0.50",
+        "revised_target": revised_target,
+        "hold_ms": 600000
+    });
+    parameters
+}
+
+#[test]
+fn comparing_strategies_in_one_pass_matches_their_reports_run_alone() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some(c) = worker_config() else { return };
+    let manifest = streamed_manifest();
+    let events = fixture_events();
+    let parameters = [
+        params_with("0.9", "100.40"),
+        params_with("0.5", "100.30"),
+        params_with("1.0", "100.45"),
+    ];
+    // Each candidate alone, on its own decoded tape.
+    let alone: Vec<Value> = parameters
+        .iter()
+        .map(|parameters| {
+            replay::run(
+                &c,
+                SOURCE,
+                parameters,
+                &manifest,
+                replay::EventSource::archive(events.clone().into_iter().map(Ok)),
+                &|| None,
+            )
+            .unwrap()
+            .unwrap()
+        })
+        .collect();
+    assert_ne!(
+        alone[0]["summary"], alone[1]["summary"],
+        "the fixture must tell two parameter sets apart"
+    );
+    // The three comparisons in one pass over a source that counts its reads.
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = reads.clone();
+    let mut decoded = events.clone().into_iter();
+    let source = std::iter::from_fn(move || {
+        let event = decoded.next()?;
+        counter.fetch_add(1, Ordering::Relaxed);
+        Some(Ok(event))
+    });
+    let mut candidates: Vec<replay::Candidate<'_>> = parameters
+        .iter()
+        .map(|parameters| replay::Candidate {
+            source: SOURCE,
+            parameters: parameters.clone(),
+            parity: None,
+        })
+        .collect();
+    let compared = replay::run_candidates(
+        &c,
+        &mut candidates,
+        &manifest,
+        replay::EventSource::archive(source),
+        &|| None,
+    )
+    .unwrap();
+    assert!(compared.stopped.is_none());
+    assert_eq!(compared.outcomes.len(), parameters.len());
+    for (index, expected) in alone.iter().enumerate() {
+        match &compared.outcomes[index] {
+            replay::CandidateOutcome::Report(actual) => assert_eq!(
+                nivra_cli::canonical_json::bytes(actual).unwrap(),
+                nivra_cli::canonical_json::bytes(expected).unwrap(),
+                "candidate {index} differs from its own replay"
+            ),
+            replay::CandidateOutcome::Failed(reason) => {
+                panic!("candidate {index} produced no report: {reason}")
+            }
+        }
+    }
+    // Three strategies read the tape once between them, not three times.
+    assert_eq!(reads.load(Ordering::Relaxed), events.len());
+}
+
+#[test]
+fn a_refused_candidate_never_spoils_a_sibling_and_a_stopped_pass_reports_nothing() {
+    let Some(c) = worker_config() else { return };
+    let manifest = streamed_manifest();
+    let parameters = params_with("0.9", "100.40");
+    let expected = replay::run(
+        &c,
+        SOURCE,
+        &parameters,
+        &manifest,
+        replay::EventSource::archive(fixture_events().into_iter().map(Ok)),
+        &|| None,
+    )
+    .unwrap()
+    .unwrap();
+    let mut candidates = [
+        replay::Candidate {
+            source: b"import socket\ndef on_observation(obs):\n    return {'actions':[]}\n",
+            parameters: parameters.clone(),
+            parity: None,
+        },
+        replay::Candidate {
+            source: SOURCE,
+            parameters: parameters.clone(),
+            parity: None,
+        },
+    ];
+    let compared = replay::run_candidates(
+        &c,
+        &mut candidates,
+        &manifest,
+        replay::EventSource::archive(fixture_events().into_iter().map(Ok)),
+        &|| None,
+    )
+    .unwrap();
+    assert!(compared.stopped.is_none());
+    match &compared.outcomes[0] {
+        replay::CandidateOutcome::Failed(reason) => {
+            assert!(reason.starts_with("strategy_review_unsafe"), "{reason}")
+        }
+        replay::CandidateOutcome::Report(_) => panic!("an unsafe source produced a report"),
+    }
+    let replay::CandidateOutcome::Report(actual) = &compared.outcomes[1] else {
+        panic!("the safe candidate lost its report to its sibling's refusal")
+    };
+    assert_eq!(
+        nivra_cli::canonical_json::bytes(actual).unwrap(),
+        nivra_cli::canonical_json::bytes(&expected).unwrap()
+    );
+    // A pass the caller stops reports nothing: a comparison never decides on
+    // partial evidence.
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let stop = || {
+        (asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 8)
+            .then_some("strategy_replay_wall_budget")
+    };
+    let mut candidates = [
+        replay::Candidate {
+            source: SOURCE,
+            parameters: parameters.clone(),
+            parity: None,
+        },
+        replay::Candidate {
+            source: SOURCE,
+            parameters: params_with("0.5", "100.30"),
+            parity: None,
+        },
+    ];
+    let compared = replay::run_candidates(
+        &c,
+        &mut candidates,
+        &manifest,
+        replay::EventSource::archive(fixture_events().into_iter().map(Ok)),
+        &stop,
+    )
+    .unwrap();
+    let stopped = compared.stopped.expect("the budget ended the pass");
+    assert_eq!(stopped.reason, "strategy_replay_wall_budget");
+    assert!(
+        stopped.strategy_calls > 0,
+        "the pass ran calls before it stopped"
+    );
+    assert_eq!(compared.outcomes.len(), 2);
+    for outcome in &compared.outcomes {
+        assert!(
+            matches!(outcome, replay::CandidateOutcome::Failed(_)),
+            "a partial comparison must not report"
+        );
+    }
+}

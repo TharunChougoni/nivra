@@ -1,5 +1,9 @@
-use super::*;
+use super::super::Prospect;
+use chrono::NaiveDate;
+use nivra_core::strategy::Feature;
 use nivra_research::archive_bars::Probe;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Compare the first complete feature match in each minute after a bar closes.
 /// Every nonempty bar decision needs a matching observation.
@@ -28,12 +32,7 @@ impl TranslationParity {
         }
     }
 
-    pub(super) fn observe(
-        &mut self,
-        at: i64,
-        prospects: &[super::super::Prospect],
-        actions: Option<&[Value]>,
-    ) {
+    pub(super) fn observe(&mut self, at: i64, prospects: &[Prospect], actions: Option<&[Value]>) {
         let minute = at.div_euclid(60_000) * 60_000;
         let Some(probe) = self.probes.get(&minute) else {
             return;

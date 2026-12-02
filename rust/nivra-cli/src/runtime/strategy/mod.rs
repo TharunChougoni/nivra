@@ -245,14 +245,7 @@ pub(crate) fn call(
         None,
     )?;
     let bytes = worker.call_sync(&input, observation.at_ms)?;
-    parse_output(&bytes, observation)
-}
-
-pub(crate) fn parse_output(
-    bytes: &[u8],
-    observation: &Observation<'_>,
-) -> std::result::Result<Vec<Value>, &'static str> {
-    parse(bytes, |key| observation.instruments.contains_key(key))
+    parse(&bytes, |key| observation.instruments.contains_key(key))
 }
 
 pub(crate) fn parse_actions(

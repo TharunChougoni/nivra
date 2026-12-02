@@ -255,32 +255,43 @@ pub(crate) fn strategy_backtest(
         to_ms: Some(segment.to_ms),
         ..parameters.clone()
     };
+    // The parent comparator shares the candidate's graded pass: one read of the
+    // tape, and both strategies finish together, so the comparison is atomic.
+    let parent = gate.as_ref().and_then(|gate| gate.parent);
+    let parent_report;
     let (mut report, in_sample) = match &split {
         Some(split) => {
             let in_sample = match pass(&segment, &windowed(&split.in_sample), &tape, None) {
                 Pass::Report(report) => report,
                 Pass::Answer(answer) => return Ok(answer),
             };
-            let holdout = match pass(
+            let compared = match compared_pass(
                 &segment,
                 &windowed(&split.holdout),
+                parent,
                 &tape,
                 gate.as_mut().and_then(|g| g.parity.as_mut()),
             ) {
-                Pass::Report(report) => report,
+                Pass::Report(compared) => compared,
                 Pass::Answer(answer) => return Ok(answer),
             };
-            (holdout, Some(in_sample))
+            parent_report = compared.parent;
+            (compared.candidate, Some(in_sample))
         }
-        None => match pass(
-            &segment,
-            &parameters,
-            &tape,
-            gate.as_mut().and_then(|g| g.parity.as_mut()),
-        ) {
-            Pass::Report(report) => (report, None),
-            Pass::Answer(answer) => return Ok(answer),
-        },
+        None => {
+            let compared = match compared_pass(
+                &segment,
+                &parameters,
+                parent,
+                &tape,
+                gate.as_mut().and_then(|g| g.parity.as_mut()),
+            ) {
+                Pass::Report(compared) => compared,
+                Pass::Answer(answer) => return Ok(answer),
+            };
+            parent_report = compared.parent;
+            (compared.candidate, None)
+        }
     };
     let qualification = if let Some(gate) = &gate {
         let summary = &report["summary"];
@@ -323,32 +334,19 @@ pub(crate) fn strategy_backtest(
                 reason.get_or_insert(failure);
             }
         }
-        // The parent is compared on the same held-out dates as the candidate.
-        let comparator = if let Some((source, params)) = gate.parent {
-            let mut options = parameters.clone();
-            options.params = params.clone();
-            if let Some(split) = &split {
-                options.from_ms = Some(split.holdout.from_ms);
-                options.to_ms = Some(split.holdout.to_ms);
-            }
-            match replay::run(
-                &worker,
-                source,
-                &options,
-                tape.manifest(),
-                tape.events()?,
-                &stop,
-            )? {
-                Ok(baseline)
-                    if complete
-                        && baseline["tape"]["dates"] == report["tape"]["dates"]
-                        && baseline["summary"]["open_positions"] == 0 =>
-                {
-                    Some(serde_json::from_value::<Amount>(
-                        baseline["summary"]["net_pnl"].clone(),
-                    )?)
-                }
-                _ => {
+        // The parent is compared on the same held-out dates as the candidate,
+        // from the report the shared pass already produced.
+        let comparator = if gate.parent.is_some() {
+            match parent_report
+                .as_ref()
+                .filter(|_| complete)
+                .filter(|baseline| baseline["tape"]["dates"] == report["tape"]["dates"])
+                .filter(|baseline| baseline["summary"]["open_positions"] == 0)
+            {
+                Some(baseline) => Some(serde_json::from_value::<Amount>(
+                    baseline["summary"]["net_pnl"].clone(),
+                )?),
+                None => {
                     reason.get_or_insert("quote_parent_evidence_unavailable");
                     None
                 }
@@ -503,10 +501,10 @@ fn stopped_replay(reason: &str, strategy_calls: usize, last_at_ms: Option<i64>) 
     })
 }
 
-/// A pass that produced a report, or the answer `backtest` gives instead of one
+/// A pass that produced a result, or the answer `backtest` gives instead of one
 /// when it stopped on budget or could not read its tape.
-enum Pass {
-    Report(Value),
+enum Pass<T> {
+    Report(T),
     Answer(Value),
 }
 
@@ -515,10 +513,37 @@ fn pass(
     parameters: &replay::Parameters,
     tape: &Tape,
     parity: Option<&mut replay::TranslationParity>,
-) -> Pass {
+) -> Pass<Value> {
     match segment.replay(parameters, tape, parity) {
         Ok(Ok(report)) => Pass::Report(report),
         // No report is kept for a partial replay.
+        Ok(Err(stopped)) => Pass::Answer(stopped_replay(
+            stopped.reason,
+            stopped.strategy_calls,
+            stopped.last_at_ms,
+        )),
+        Err(error) => Pass::Answer(not_dispatched(&crate::runtime::failure_code(
+            error.as_ref(),
+        ))),
+    }
+}
+
+/// One read of the tape that graded the candidate and, when the gate names one,
+/// its parent comparator.
+struct ComparedPass {
+    candidate: Value,
+    parent: Option<Value>,
+}
+
+fn compared_pass(
+    segment: &SegmentRun<'_>,
+    parameters: &replay::Parameters,
+    parent: Option<(&[u8], &Value)>,
+    tape: &Tape,
+    parity: Option<&mut replay::TranslationParity>,
+) -> Pass<ComparedPass> {
+    match segment.compare(parameters, parent, tape, parity) {
+        Ok(Ok(compared)) => Pass::Report(compared),
         Ok(Err(stopped)) => Pass::Answer(stopped_replay(
             stopped.reason,
             stopped.strategy_calls,
@@ -556,6 +581,57 @@ impl SegmentRun<'_> {
             self.stop,
             parity,
         )
+    }
+
+    /// Grade the candidate and, when the gate names one, its parent comparator
+    /// over one read of the tape. Both start from the sleeve's capital and an
+    /// empty book, so neither inherits the other's positions.
+    fn compare(
+        &self,
+        parameters: &replay::Parameters,
+        parent: Option<(&[u8], &Value)>,
+        tape: &Tape,
+        parity: Option<&mut replay::TranslationParity>,
+    ) -> Result<std::result::Result<ComparedPass, replay::Stopped>> {
+        let mut candidates: Vec<replay::Candidate<'_>> = Vec::with_capacity(2);
+        candidates.push(replay::Candidate {
+            source: self.source,
+            parameters: parameters.clone(),
+            parity,
+        });
+        if let Some((source, params)) = parent {
+            candidates.push(replay::Candidate {
+                source,
+                parameters: replay::Parameters {
+                    params: params.clone(),
+                    ..parameters.clone()
+                },
+                parity: None,
+            });
+        }
+        let compared = replay::run_candidates(
+            self.worker,
+            &mut candidates,
+            self.manifest,
+            tape.events()?,
+            self.stop,
+        )?;
+        if let Some(stopped) = compared.stopped {
+            return Ok(Err(stopped));
+        }
+        let mut outcomes = compared.outcomes.into_iter();
+        let candidate = match outcomes.next() {
+            Some(replay::CandidateOutcome::Report(report)) => report,
+            Some(replay::CandidateOutcome::Failed(reason)) => return Err(reason.into()),
+            None => return Err("strategy_replay_candidate_missing".into()),
+        };
+        // A parent that refused or failed is missing evidence, not an error in
+        // the candidate's own grade.
+        let parent = match outcomes.next() {
+            Some(replay::CandidateOutcome::Report(report)) => Some(report),
+            _ => None,
+        };
+        Ok(Ok(ComparedPass { candidate, parent }))
     }
 }
 

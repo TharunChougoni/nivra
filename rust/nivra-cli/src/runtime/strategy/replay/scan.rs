@@ -1,9 +1,10 @@
 //! The scanner side of a replay. A strategy's actions change the book and
 //! depth, never the scanner, so the replay can scan the next event while the
 //! strategy works on the current one.
-use super::{REFRESH_MS, local};
+use super::local;
 use crate::runtime::Result;
 use crate::runtime::strategy::Prospect;
+use crate::runtime::strategy::selection::REFRESH_MS;
 use chrono::NaiveDate;
 use nivra_core::{
     execution::{Instrument, Sample, Scanner},
