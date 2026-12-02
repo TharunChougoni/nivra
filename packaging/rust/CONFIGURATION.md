@@ -253,8 +253,9 @@ Install the next year before the current one ends:
 2. Set `calendar_source` to the same number, and `calendar_file` to the file's
    absolute path, in the paper config. Write a new file and keep a backup named
    `*.pre-<reason>`.
-3. Apply the paper config with `nivra config-apply --confirm-paper-review` on a
-   flat, open book. The apply validates the calendar before it takes effect.
+3. Apply the paper config with
+   `nivra config-apply --config PAPER_JSON --confirm-paper-review` on a flat,
+   open book. The apply validates the calendar before it takes effect.
 4. Read the dashboard's operational health: it names the circular, the covered
    range and the days left.
 

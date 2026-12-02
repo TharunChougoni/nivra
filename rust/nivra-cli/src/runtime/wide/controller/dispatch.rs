@@ -44,6 +44,10 @@ impl Controller {
             return Ok(Flow::Continue);
         }
 
+        // Before any pass that can refuse an uncovered date: the notice that the
+        // loaded calendar has run out must be queued by the pass that first
+        // meets it, not lost with the pass's failure.
+        self.emit_calendar_coverage(t)?;
         self.active = self.session_active(t)?;
         let active = self.active;
         self.track_feed_activity(now, active);
