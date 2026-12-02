@@ -108,11 +108,13 @@ pub struct TableRetention {
     pub cutoff_session: String,
     /// `drop_chunks`, `delete_rows` or `none`.
     pub action: &'static str,
+    /// What this pass planned (and, once applied, released).
     pub chunks: i64,
     pub chunk_bytes: i64,
     pub rows: i64,
     pub row_bytes: i64,
-    /// Rows still eligible after an applied pass. Zero when it drained them.
+    /// Rows still eligible after the pass. Zero when it drained them, and
+    /// equal to `rows` when the pass was a dry run.
     pub remaining_rows: i64,
 }
 
@@ -144,10 +146,21 @@ pub fn maintenance(db: &mut ArchiveClient, request: &Request<'_>) -> Result<Main
         ("minute_bars", request.windows.minute_bars_days),
         ("option_evidence", request.windows.option_evidence_days),
     ] {
-        tables.push(chunk_retention(db, table, days, cutoff(request, days)?, request)?);
+        tables.push(chunk_retention(
+            db,
+            table,
+            days,
+            cutoff(request, days)?,
+            request,
+        )?);
     }
     for (table, days, column, size) in [
-        ("coverage", request.windows.coverage_days, "day", "pg_column_size(c)"),
+        (
+            "coverage",
+            request.windows.coverage_days,
+            "day",
+            "pg_column_size(c)",
+        ),
         (
             "session_universes",
             request.windows.session_universes_days,
@@ -155,9 +168,22 @@ pub fn maintenance(db: &mut ArchiveClient, request: &Request<'_>) -> Result<Main
             "pg_column_size(c) + octet_length(c.instruments::text)",
         ),
     ] {
-        tables.push(row_retention(db, table, column, size, days, cutoff(request, days)?, request)?);
+        tables.push(row_retention(
+            db,
+            table,
+            column,
+            size,
+            days,
+            cutoff(request, days)?,
+            request,
+        )?);
     }
-    tables.push(receipt_retention(db, request.windows.receipt_days, cutoff(request, request.windows.receipt_days)?, request)?);
+    tables.push(receipt_retention(
+        db,
+        request.windows.receipt_days,
+        cutoff(request, request.windows.receipt_days)?,
+        request,
+    )?);
 
     let freed_bytes = tables.iter().map(TableRetention::bytes).sum();
     Ok(MaintenanceReport {
@@ -171,6 +197,8 @@ pub fn maintenance(db: &mut ArchiveClient, request: &Request<'_>) -> Result<Main
 }
 
 /// A configured window, clamped so it can never reach the previous session.
+/// Both are upper bounds on the cutoff, so the earlier of them wins: a long
+/// window deletes less, a short one stops at the session floor.
 fn cutoff(request: &Request<'_>, days: i64) -> Result<i64> {
     let window = request
         .now_ms
@@ -179,7 +207,7 @@ fn cutoff(request: &Request<'_>, days: i64) -> Result<i64> {
                 .ok_or("archive_retention_window_invalid")?,
         )
         .ok_or("archive_retention_window_invalid")?;
-    Ok(window.max(request.floor_ms))
+    Ok(window.min(request.floor_ms))
 }
 
 fn chunk_retention(
@@ -191,7 +219,7 @@ fn chunk_retention(
 ) -> Result<TableRetention> {
     let row = db.query_one(
         &format!(
-            "SELECT count(*), coalesce(sum(s.total_bytes), 0)
+            "SELECT count(*), coalesce(sum(s.total_bytes), 0)::bigint
                FROM chunks_detailed_size('{table}'::regclass) s
                JOIN timescaledb_information.chunks c
                  ON c.chunk_schema = s.chunk_schema AND c.chunk_name = s.chunk_name
@@ -206,8 +234,8 @@ fn chunk_retention(
         // A chunk that ends before the cutoff only holds rows older than it,
         // so this can never reach the current or previous session.
         tx.query(
-            "SELECT drop_chunks($1::regclass, older_than => $2::bigint)",
-            &[&table.to_owned(), &cutoff_ms],
+            &format!("SELECT drop_chunks('{table}'::regclass, older_than => $1::bigint)"),
+            &[&cutoff_ms],
         )?;
         tx.commit()?;
     }
@@ -237,7 +265,7 @@ fn row_retention(
     let day = ist_date(cutoff_ms)?;
     let row = db.query_one(
         &format!(
-            "SELECT count(*), coalesce(sum({size}), 0) FROM {table} c WHERE c.{column} < $1"
+            "SELECT count(*), coalesce(sum({size}), 0)::bigint FROM {table} c WHERE c.{column} < $1"
         ),
         &[&day],
     )?;
@@ -269,11 +297,15 @@ fn row_retention(
         window_days: days,
         cutoff_ms,
         cutoff_session: day.to_string(),
-        action: if planned_rows == 0 { "none" } else { "delete_rows" },
+        action: if planned_rows == 0 {
+            "none"
+        } else {
+            "delete_rows"
+        },
         chunks: 0,
         chunk_bytes: 0,
-        rows: if request.apply { 0 } else { planned_rows },
-        row_bytes: if request.apply { 0 } else { planned_bytes },
+        rows: planned_rows,
+        row_bytes: planned_bytes,
         remaining_rows: remaining,
     })
 }
@@ -300,7 +332,7 @@ fn receipt_retention(
                     AND NOT EXISTS (SELECT 1 FROM book_quote_imports i WHERE i.receipt_id = r.id)";
     let row = db.query_one(
         &format!(
-            "SELECT count(*), coalesce(sum(pg_column_size(r) + octet_length(r.body)), 0)
+            "SELECT count(*), coalesce(sum(pg_column_size(r) + octet_length(r.body)), 0)::bigint
                FROM receipts r WHERE {eligible}"
         ),
         &[&cutoff_ms],
@@ -334,11 +366,15 @@ fn receipt_retention(
         window_days: days,
         cutoff_ms,
         cutoff_session: ist_date(cutoff_ms)?.to_string(),
-        action: if planned_rows == 0 { "none" } else { "delete_rows" },
+        action: if planned_rows == 0 {
+            "none"
+        } else {
+            "delete_rows"
+        },
         chunks: 0,
         chunk_bytes: 0,
-        rows: if request.apply { 0 } else { planned_rows },
-        row_bytes: if request.apply { 0 } else { planned_bytes },
+        rows: planned_rows,
+        row_bytes: planned_bytes,
         remaining_rows: remaining,
     })
 }

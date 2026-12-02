@@ -3,9 +3,11 @@ use nivra_core::corporate::{ActionKind, PriceBasis, ShareRatio};
 use nivra_core::{execution::Instrument, finance::Price};
 use nivra_store::market_archive::{
     BarUnit, BarWindow, CandleBar, CandleBatch, CandleUnit, CorporateActionRow, FailedAttempt,
-    FeedBatch, FeedBidLevel, FeedObservation, FeedPurpose, QuoteBatch, QuoteObservation,
-    QuotePurpose, QuoteReplayRows, Receipt, archive_daily_bars_adjusted, archive_minute_bars,
-    check, daily_source_sha256, import_corporate_actions, init, quote_watermark, read_bar_batches,
+    FeedBatch, FeedBidLevel, FeedObservation, FeedPurpose, MaintenanceRequest, QuoteBatch,
+    QuoteObservation, QuotePurpose, QuoteReplayRows, Receipt, RetentionWindows,
+    archive_daily_bars_adjusted, archive_minute_bars, check, daily_source_sha256,
+    import_corporate_actions, init, ist_midnight, maintenance, options::OptionEvidence,
+    options::OptionGap, options::write_option_evidence, quote_watermark, read_bar_batches,
     session_universe, write_candles, write_failed_attempt, write_feed_quotes, write_quotes,
     write_session_universe,
 };
@@ -480,4 +482,321 @@ fn observation(instrument_key: String, source_ms: i64) -> QuoteObservation {
         upper_circuit: 6370,
         replay: Default::default(),
     }
+}
+
+/// A day at 04:00 UTC, which is 09:30 IST inside a cash session.
+fn session_at(day: &str) -> i64 {
+    NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .unwrap()
+        .and_hms_opt(4, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis()
+}
+
+fn write_session_day(db: &mut Client, day: &str) -> Result<i64, Box<dyn std::error::Error>> {
+    let ms = session_at(day);
+    let key = format!("NSE_EQ|RETENTION-{day}");
+    let quote_body = format!("quote {day}");
+    let quote = QuoteBatch {
+        receipt: Receipt::new(ms - 100, ms, quote_body.as_bytes()),
+        purpose: QuotePurpose::Scanner,
+        observations: vec![QuoteObservation {
+            instrument_key: key.clone(),
+            source_ms: ms - 100,
+            ltp: 10_000,
+            bid: Some(9_995),
+            ask: Some(10_005),
+            bid_qty: Some(10),
+            ask_qty: Some(12),
+            volume: 1_000,
+            lower_circuit: 8_000,
+            upper_circuit: 12_000,
+            replay: Default::default(),
+        }],
+    };
+    assert!(write_quotes(db, &quote)?);
+    let feed_body = format!("feed {day}");
+    let feed = FeedBatch {
+        receipt: Receipt::new(ms - 100, ms, feed_body.as_bytes()),
+        purpose: FeedPurpose::Held,
+        observations: vec![FeedObservation {
+            instrument_key: key.clone(),
+            source_ms: ms - 100,
+            ltp: 10_000,
+            bid: Some(9_995),
+            ask: Some(10_005),
+            bid_qty: Some(10),
+            ask_qty: Some(12),
+            volume: 1_000,
+            open_interest: Some(7),
+            deeper_bids: Vec::new(),
+            replay: Default::default(),
+        }],
+    };
+    assert!(write_feed_quotes(db, &feed)?);
+    let date = NaiveDate::parse_from_str(day, "%Y-%m-%d")?;
+    for (unit, bar_ms) in [(CandleUnit::Daily, 0), (CandleUnit::Minute, ms)] {
+        let candle_body = format!("candle {day} {unit:?}");
+        let candle = CandleBatch {
+            receipt: Receipt::new(ms - 10, ms, candle_body.as_bytes()),
+            instrument_key: key.clone(),
+            unit,
+            start: date,
+            end: date,
+            bars: vec![CandleBar {
+                day: date,
+                bar_ms,
+                o: 10_000,
+                h: 10_100,
+                l: 9_900,
+                c: 10_050,
+                volume: 1_000,
+                oi: 0,
+            }],
+        };
+        assert!(write_candles(db, &candle)?);
+    }
+    assert!(write_session_universe(
+        db,
+        date,
+        &[Instrument {
+            etf: false,
+            key,
+            symbol: format!("R{day}"),
+            series: "EQ".into(),
+            tick: Price::parse("0.05")?,
+        }]
+    )?);
+    write_option_evidence(
+        db,
+        date,
+        ms,
+        &OptionEvidence::Gap(OptionGap {
+            reason: "retention_fixture".into(),
+        }),
+    )?;
+    Ok(ms)
+}
+
+fn count(db: &mut Client, table: &str) -> Result<i64, Box<dyn std::error::Error>> {
+    Ok(db
+        .query_one(&format!("SELECT count(*) FROM {table}"), &[])?
+        .get(0))
+}
+
+#[test]
+#[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
+fn retention_drops_only_old_chunks_keeps_two_sessions_and_repeats()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (mut db, _url) = isolated_database()?;
+    init(&mut db)?;
+    for day in [
+        "2026-11-16",
+        "2026-11-17",
+        "2026-11-18",
+        "2026-11-19",
+        "2026-11-20",
+    ] {
+        write_session_day(&mut db, day)?;
+    }
+    // Monday noon after the week. With a one-day window the session floor is
+    // what decides: the previous session is Friday, so a pass may not touch
+    // it or the current one even though the window would have reached further.
+    let now_ms = session_at("2026-11-23") + 8 * 3_600_000;
+    let floor_session = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    let windows = RetentionWindows {
+        quote_obs_days: 1,
+        feed_obs_days: 1,
+        minute_bars_days: 1,
+        option_evidence_days: 1,
+        coverage_days: 1,
+        session_universes_days: 1,
+        receipt_days: 1,
+    };
+    let request = |apply| MaintenanceRequest {
+        windows: &windows,
+        now_ms,
+        floor_ms: ist_midnight(floor_session),
+        floor_session,
+        apply,
+    };
+    let before = (
+        count(&mut db, "quote_obs")?,
+        count(&mut db, "feed_obs")?,
+        count(&mut db, "minute_bars")?,
+        count(&mut db, "option_evidence")?,
+        count(&mut db, "coverage")?,
+        count(&mut db, "session_universes")?,
+        count(&mut db, "receipts")?,
+    );
+    let dry = maintenance(&mut db, &request(false))?;
+    assert!(dry.dry_run);
+    assert_eq!(dry.floor_session, "2026-11-20");
+    fn table<'a>(
+        report: &'a nivra_store::market_archive::MaintenanceReport,
+        name: &str,
+    ) -> &'a nivra_store::market_archive::TableRetention {
+        report.tables.iter().find(|t| t.table == name).unwrap()
+    }
+    assert_eq!(table(&dry, "quote_obs").chunks, 3);
+    assert_eq!(table(&dry, "feed_obs").chunks, 3);
+    assert_eq!(table(&dry, "minute_bars").chunks, 3);
+    assert!(table(&dry, "quote_obs").chunk_bytes > 0);
+    assert!(dry.freed_bytes > 0);
+    assert_eq!(
+        (
+            count(&mut db, "quote_obs")?,
+            count(&mut db, "feed_obs")?,
+            count(&mut db, "minute_bars")?,
+            count(&mut db, "option_evidence")?,
+            count(&mut db, "coverage")?,
+            count(&mut db, "session_universes")?,
+            count(&mut db, "receipts")?,
+        ),
+        before,
+        "a dry run deletes nothing"
+    );
+
+    let applied = maintenance(&mut db, &request(true))?;
+    assert!(!applied.dry_run);
+    assert_eq!(applied.floor_session, "2026-11-20");
+    assert_eq!(table(&applied, "quote_obs").chunks, 3);
+    assert_eq!(table(&applied, "coverage").rows, 8);
+    assert_eq!(table(&applied, "session_universes").rows, 4);
+    assert_eq!(table(&applied, "receipts").rows, 6);
+    assert_eq!(table(&applied, "receipts").remaining_rows, 0);
+
+    // Thursday and Friday keep their rows: Friday is the previous session and
+    // Thursday its own predecessor. The three older chunks are gone.
+    assert_eq!(count(&mut db, "quote_obs")?, 2);
+    assert_eq!(count(&mut db, "feed_obs")?, 2);
+    assert_eq!(count(&mut db, "minute_bars")?, 2);
+    assert_eq!(count(&mut db, "coverage")?, 2);
+    assert_eq!(count(&mut db, "session_universes")?, 1);
+    // The quote and feed receipt bodies of the three dropped chunks are gone.
+    // Candle receipts stay because their bars still name them.
+    assert_eq!(count(&mut db, "receipts")?, 14);
+    for stream in ["quote_obs", "feed_obs"] {
+        let orphans: i64 = db
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM {stream} s LEFT JOIN receipts r ON r.id = s.receipt_id
+                      WHERE r.id IS NULL"
+                ),
+                &[],
+            )?
+            .get(0);
+        assert_eq!(orphans, 0, "{stream} keeps every receipt it names");
+    }
+    let remaining: Vec<String> = db
+        .query(
+            "SELECT chunk_name FROM timescaledb_information.chunks
+              WHERE hypertable_name = 'quote_obs' ORDER BY range_start_integer",
+            &[],
+        )?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(remaining.len(), 2, "{remaining:?}");
+
+    // Repeating the same pass finds nothing to release.
+    let again = maintenance(&mut db, &request(true))?;
+    assert_eq!(again.freed_bytes, 0);
+    for table in &again.tables {
+        assert_eq!(table.action, "none", "{}", table.table);
+        assert_eq!(table.remaining_rows, 0, "{}", table.table);
+    }
+    assert_eq!(count(&mut db, "quote_obs")?, 2);
+    println!("retention: dry run, one applied pass, and an idempotent repeat passed");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
+fn bounded_backfill_resumes_from_its_pending_marker() -> Result<(), Box<dyn std::error::Error>> {
+    use nivra_store::market_archive::{ReplayQuoteFields, backfill_quotes};
+    let (mut db, _url) = isolated_database()?;
+    init(&mut db)?;
+    for day in ["2026-11-16", "2026-11-17", "2026-11-18"] {
+        write_session_day(&mut db, day)?;
+    }
+    let through: i64 = db
+        .query_one("SELECT max(id) FROM receipts WHERE kind = 1", &[])?
+        .get(0);
+    let ranges: Vec<(i64, i64)> = db
+        .query(
+            "SELECT range_start_integer, range_end_integer FROM timescaledb_information.chunks
+              WHERE hypertable_name = 'quote_obs' ORDER BY range_start_integer",
+            &[],
+        )?
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(ranges.len(), 3, "{ranges:?}");
+    for (start, end) in &ranges {
+        db.execute(
+            "INSERT INTO quote_replay_backfill (start_ms, end_ms, through_id) VALUES ($1, $2, $3)",
+            &[start, end, &through],
+        )?;
+    }
+    let fill = |raw: &str| {
+        Ok(vec![(
+            format!("NSE_EQ|RETENTION-{}", raw.trim_start_matches("quote ")),
+            ReplayQuoteFields {
+                session_vwap: Some(9.5),
+                total_buy_qty: Some(1),
+                total_sell_qty: Some(2),
+            },
+        )])
+    };
+    assert_eq!(
+        backfill_quotes(&mut db, 0, fill).unwrap_err().to_string(),
+        "archive_quote_backfill_bound_invalid"
+    );
+
+    // One chunk per pass: the marker rows of the unfinished chunks stay, so
+    // the next pass continues exactly where this one stopped.
+    let first = backfill_quotes(&mut db, 1, fill)?;
+    assert_eq!(
+        (
+            first.completed_chunks,
+            first.remaining_chunks,
+            first.remaining_rows,
+            first.done
+        ),
+        (1, 2, 2, false)
+    );
+    let filled: i64 = db
+        .query_one(
+            "SELECT count(*) FROM quote_obs WHERE session_vwap = 9.5",
+            &[],
+        )?
+        .get(0);
+    assert_eq!(filled, 1);
+    let second = backfill_quotes(&mut db, 1, fill)?;
+    assert_eq!(
+        (
+            second.completed_chunks,
+            second.remaining_chunks,
+            second.remaining_rows
+        ),
+        (1, 1, 1)
+    );
+    let last = backfill_quotes(&mut db, 1, fill)?;
+    assert_eq!(
+        (last.completed_chunks, last.remaining_chunks, last.done),
+        (1, 0, true)
+    );
+    let finished = backfill_quotes(&mut db, 4, fill)?;
+    assert_eq!((finished.completed_chunks, finished.done), (0, true));
+    let filled: i64 = db
+        .query_one(
+            "SELECT count(*) FROM quote_obs WHERE session_vwap = 9.5",
+            &[],
+        )?
+        .get(0);
+    assert_eq!(filled, 3);
+    println!("backfill: bounded passes resumed from the marker and finished");
+    Ok(())
 }

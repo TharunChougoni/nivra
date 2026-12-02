@@ -26,19 +26,19 @@ pub use history::{
     daily_bars_adjusted, daily_coverage, daily_instrument_keys, daily_source_sha256,
     last_daily_bar_day, latest_daily_bars, lock_history_download, minute_source_sha256,
 };
-pub use postgres::Client as ArchiveClient;
 pub use layout::LayoutStatus;
+pub use postgres::Client as ArchiveClient;
 pub use quote_replay::{
     QuoteBackfill, QuoteReplayCoverage, QuoteReplayRows, ReplayQuote, ReplayQuoteFields,
     backfill_quotes, quote_replay_coverage,
 };
-pub use retention::{
-    MaintenanceReport, Request as MaintenanceRequest, RetentionWindows, TableRetention, ist_date,
-    maintenance,
-};
 pub use reader::{
     MAX_QUOTE_BODY_BYTES, QuoteBodies, quote_receipt_bodies, quote_receipt_ids, quote_reference,
     quote_watermark,
+};
+pub use retention::{
+    MaintenanceReport, Request as MaintenanceRequest, RetentionWindows, TableRetention, ist_date,
+    maintenance,
 };
 pub use universes::{MAX_SESSION_UNIVERSE_INSTRUMENTS, session_universe, write_session_universe};
 pub use writer::{

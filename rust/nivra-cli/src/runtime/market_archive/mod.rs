@@ -109,9 +109,10 @@ const CONTROLLER_UNIT: &str = "nivra-paper.service";
 fn inside_unit(cgroup: &str, unit: &str) -> bool {
     let child = format!("{unit}/");
     cgroup.lines().any(|line| {
-        line.rsplit(':')
-            .next()
-            .is_some_and(|path| path.split('/').any(|level| level == unit || level.starts_with(&child)))
+        line.rsplit(':').next().is_some_and(|path| {
+            path.split('/')
+                .any(|level| level == unit || level.starts_with(&child))
+        })
     })
 }
 
@@ -170,11 +171,8 @@ fn run(command: Command) -> Result<()> {
                 .map_err(|_| "archive_quote_backfill_priority_failed")?;
             let mut db = connect_from_config(&options.config)?;
             market_archive::init(&mut db)?;
-            let run = market_archive::backfill_quotes(
-                &mut db,
-                max_chunks,
-                normalize::backfill_fields,
-            )?;
+            let run =
+                market_archive::backfill_quotes(&mut db, max_chunks, normalize::backfill_fields)?;
             println!("{}", serde_json::to_string(&run)?);
         }
         Command::Maintenance {
