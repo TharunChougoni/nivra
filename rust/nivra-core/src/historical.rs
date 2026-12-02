@@ -2,7 +2,7 @@
 //! Declaration hashes do not authenticate a dataset, calendar or historical entitlement.
 use crate::{
     execution::{Instrument, POLICY, Portfolio, Quote, Scanner},
-    finance::{Amount, CashOrderGrid},
+    finance::{Amount, CashOrderGrid, Price},
 };
 mod event_encoding;
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
@@ -64,7 +64,7 @@ pub struct Observation {
     pub upper_circuit_limit: Amount,
     pub volume: u64,
     #[serde(default)]
-    pub session_vwap: Option<f64>,
+    pub session_vwap: Option<Price>,
     #[serde(default)]
     pub total_buy_quantity: Option<u64>,
     #[serde(default)]
@@ -85,9 +85,9 @@ impl Observation {
     pub fn fields(&self) -> crate::execution::MarketFields {
         crate::execution::MarketFields {
             session_vwap: self.session_vwap,
-            best_bid: Some(self.quote.bid.amount().to_f64()),
+            best_bid: Some(self.quote.bid),
             best_bid_qty: Some(self.quote.bid_units).filter(|q| *q > 0),
-            best_ask: Some(self.quote.ask.amount().to_f64()),
+            best_ask: Some(self.quote.ask),
             best_ask_qty: Some(self.quote.ask_units).filter(|q| *q > 0),
             total_buy_quantity: self.total_buy_quantity,
             total_sell_quantity: self.total_sell_quantity,

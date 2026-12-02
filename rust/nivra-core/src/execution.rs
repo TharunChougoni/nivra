@@ -243,18 +243,27 @@ pub fn minutes_since_open(receipt: i64, session_start_minute: u32) -> Option<f64
     (elapsed >= 0.0).then_some(elapsed)
 }
 
-pub fn session_vwap(row: &serde_json::Value) -> Option<f64> {
-    row["average_price"]
-        .as_f64()
-        .filter(|v| v.is_finite() && *v > 0.0)
+/// A provider price parsed exactly from the decimal text it printed.
+///
+/// The provider sends prices as JSON floats. Parsing the shortest text the
+/// float round-trips to keeps `99.23` exactly 99.23; reading the f64 bits
+/// carries binary noise into every feature and into the archive. A zero, a
+/// negative, a non-number or a value that is not decimal notation is absent,
+/// never zero and never rounded up. The archive quantizes to whole paise at
+/// its own write boundary, so a live reading, its receipt and the replay of
+/// that receipt agree whenever the provider prints paise.
+pub fn price_value(value: &serde_json::Value) -> Option<Price> {
+    Price::try_from(Amount::parse(&value.to_string()).ok()?).ok()
 }
 
-pub fn book_level(row: &serde_json::Value, side: &str) -> (Option<f64>, Option<u64>) {
+pub fn session_vwap(row: &serde_json::Value) -> Option<Price> {
+    price_value(&row["average_price"])
+}
+
+pub fn book_level(row: &serde_json::Value, side: &str) -> (Option<Price>, Option<u64>) {
     let level = &row["depth"][side][0];
-    match (level["price"].as_f64(), level["quantity"].as_u64()) {
-        (Some(price), Some(qty)) if price.is_finite() && price > 0.0 && qty > 0 => {
-            (Some(price), Some(qty))
-        }
+    match (price_value(&level["price"]), level["quantity"].as_u64()) {
+        (Some(price), Some(qty)) if qty > 0 => (Some(price), Some(qty)),
         _ => (None, None),
     }
 }
@@ -2166,13 +2175,13 @@ impl ScreenPolicy {
 #[serde(deny_unknown_fields)]
 pub struct MarketFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_vwap: Option<f64>,
+    pub session_vwap: Option<Price>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub best_bid: Option<f64>,
+    pub best_bid: Option<Price>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub best_bid_qty: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub best_ask: Option<f64>,
+    pub best_ask: Option<Price>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub best_ask_qty: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

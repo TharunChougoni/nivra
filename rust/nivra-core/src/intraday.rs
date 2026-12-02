@@ -1,6 +1,7 @@
 //! Per-instrument state for market features carried together by a receipt.
 use crate::{
     execution::{MarketFields, Quote, local},
+    finance::Price,
     strategy::Feature,
 };
 
@@ -59,13 +60,14 @@ impl Clock {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Levels {
-    pub bid: Option<(f64, u64)>,
-    pub ask: Option<(f64, u64)>,
+    pub bid: Option<(Price, u64)>,
+    pub ask: Option<(Price, u64)>,
 }
 
 impl Levels {
     fn valid(self) -> Self {
-        let valid = |&(price, units): &(f64, u64)| price.is_finite() && price > 0.0 && units > 0;
+        // A `Price` is always positive, so only the units can disqualify a level.
+        let valid = |&(_, units): &(Price, u64)| units > 0;
         Self {
             bid: self.bid.filter(valid),
             ask: self.ask.filter(valid),
@@ -76,7 +78,7 @@ impl Levels {
 #[derive(Clone, Debug)]
 pub struct Receipt {
     pub clock: Clock,
-    pub vwap: Option<f64>,
+    pub vwap: Option<Price>,
     pub volume: Option<u64>,
     pub buy_quantity: Option<u64>,
     pub sell_quantity: Option<u64>,
@@ -92,8 +94,8 @@ impl Receipt {
                 ask: fields.best_ask.zip(fields.best_ask_qty),
             },
             |quote| Levels {
-                bid: Some((quote.bid.amount().to_f64(), quote.bid_units)),
-                ask: Some((quote.ask.amount().to_f64(), quote.ask_units)),
+                bid: Some((quote.bid, quote.bid_units)),
+                ask: Some((quote.ask, quote.ask_units)),
             },
         );
         Self {
@@ -113,7 +115,7 @@ impl Receipt {
 #[derive(Clone, Debug)]
 pub struct Features {
     pub clock: Clock,
-    pub vwap: Option<f64>,
+    pub vwap: Option<Price>,
     pub volume: Option<u64>,
     pub imbalance: Option<f64>,
     pub touch: Option<Quote>,
@@ -138,9 +140,7 @@ impl Features {
         });
         Self {
             clock: receipt.clock,
-            vwap: receipt
-                .vwap
-                .filter(|value| value.is_finite() && *value > 0.0),
+            vwap: receipt.vwap,
             volume: receipt.volume,
             imbalance,
             touch,
@@ -152,9 +152,17 @@ impl Features {
         self.clock.same_session(now) && self.clock.fresh(now, limit)
     }
 
+    /// The touch features as the strategy ABI numbers them. Prices stay exact
+    /// until this one boundary, which widens each to the nearest `f64`.
     pub(crate) fn touch_features(&self) -> impl Iterator<Item = (Feature, f64)> {
-        let bid = self.levels.bid;
-        let ask = self.levels.ask;
+        let bid = self
+            .levels
+            .bid
+            .map(|(price, units)| (price.amount().to_f64(), units));
+        let ask = self
+            .levels
+            .ask
+            .map(|(price, units)| (price.amount().to_f64(), units));
         let spread = bid.zip(ask).and_then(|((bid, _), (ask, _))| {
             (ask >= bid).then(|| (ask - bid) / (bid / 2.0 + ask / 2.0))
         });
@@ -194,7 +202,7 @@ mod tests {
             .timestamp_millis();
         let features = Features::reduce(Receipt {
             clock: Clock::at(midnight - 10, midnight - 5),
-            vwap: Some(99.5),
+            vwap: Price::parse("99.5").ok(),
             volume: Some(15_000),
             buy_quantity: Some(300),
             sell_quantity: Some(100),
@@ -202,7 +210,7 @@ mod tests {
             levels: Levels::default(),
         });
         assert_eq!(features.imbalance, Some(0.75));
-        assert_eq!(features.vwap, Some(99.5));
+        assert_eq!(features.vwap, Price::parse("99.5").ok());
         assert_eq!(features.volume, Some(15_000));
         assert!(features.fresh(midnight - 1, 10));
         assert!(!features.fresh(midnight - 1, 8));

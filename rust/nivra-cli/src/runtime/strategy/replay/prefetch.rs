@@ -16,7 +16,7 @@ pub(super) struct Prefetch<'scope> {
 }
 
 impl<'scope> Prefetch<'scope> {
-    /// Each event passes `check` and enters the `nivra-replay-events-v1`
+    /// Each event passes `check` and enters the `nivra-replay-events-v2`
     /// digest, in tape order, before the replay receives it. The reader stops
     /// after the first error, or when the replay drops its end.
     pub(super) fn spawn<'env: 'scope>(
@@ -27,7 +27,7 @@ impl<'scope> Prefetch<'scope> {
         let (sender, receiver) = mpsc::sync_channel(AHEAD);
         let digest = scope.spawn(move || {
             let mut digest = Sha256::new();
-            digest.update(b"nivra-replay-events-v1\0");
+            digest.update(b"nivra-replay-events-v2\0");
             let mut encoding = Vec::new();
             for event in events {
                 let event = event.map_err(|error| error.to_string()).and_then(|event| {

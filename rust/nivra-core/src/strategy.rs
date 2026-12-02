@@ -894,9 +894,9 @@ fn extract_rows<'a>(
         }) {
             if !legacy_screening
                 && s.intraday.is_none()
-                && let Some(vwap) = fields.session_vwap.filter(|v| v.is_finite() && *v > 0.0)
+                && let Some(vwap) = fields.session_vwap
             {
-                features.insert(Feature::SessionVwap, vwap);
+                features.insert(Feature::SessionVwap, vwap.amount().to_f64());
             }
             if s.intraday.is_none()
                 && let Some(settings) = settings
@@ -909,8 +909,8 @@ fn extract_rows<'a>(
                 features.insert(Feature::RelVolumeTod, value);
             }
             if !legacy_screening && s.intraday.is_none() {
-                let bid = fields.best_bid.filter(|v| v.is_finite() && *v > 0.0);
-                let ask = fields.best_ask.filter(|v| v.is_finite() && *v > 0.0);
+                let bid = fields.best_bid.map(|v| v.amount().to_f64());
+                let ask = fields.best_ask.map(|v| v.amount().to_f64());
                 for (feature, value) in [
                     (Feature::BestBid, bid),
                     (Feature::BestAsk, ask),
@@ -958,7 +958,10 @@ fn extract_rows<'a>(
         }
         if let (Some(data), Some(settings)) = (intraday, settings) {
             features.extend(data.touch_features());
-            features.extend(data.vwap.map(|value| (Feature::SessionVwap, value)));
+            features.extend(
+                data.vwap
+                    .map(|value| (Feature::SessionVwap, value.amount().to_f64())),
+            );
             features.extend(data.imbalance.map(|value| (Feature::BookImbalance, value)));
             if let Some(volume) = data.volume {
                 features.insert(Feature::TradedValue, current * volume as f64);
@@ -1282,14 +1285,9 @@ mod tests {
                 .features
                 .contains_key(&Feature::TradedValue)
         );
-        for (value, expected) in [
-            (Some(99.5), Some(99.5)),
-            (None, None),
-            (Some(f64::NAN), None),
-            (Some(f64::INFINITY), None),
-            (Some(0.0), None),
-            (Some(-1.0), None),
-        ] {
+        // A `Price` cannot be zero, negative, NaN or infinite, so the only
+        // states this boundary sees are absent or a positive price.
+        let vwap_feature = |scanner: &mut crate::execution::Scanner, value| {
             scanner
                 .samples
                 .get_mut("A")
@@ -1298,14 +1296,19 @@ mod tests {
                 .as_mut()
                 .unwrap()
                 .session_vwap = value;
-            let snapshot = extract_features_with_metadata_age(&scanner, 10_001, 2000, 300_000);
-            assert_eq!(
-                snapshot.rows[0]
-                    .features
-                    .get(&Feature::SessionVwap)
-                    .copied(),
-                expected
-            );
+            extract_features_with_metadata_age(scanner, 10_001, 2000, 300_000).rows[0]
+                .features
+                .get(&Feature::SessionVwap)
+                .copied()
+        };
+        for (value, expected) in [
+            (
+                Some(crate::finance::Price::parse("99.5").unwrap()),
+                Some(99.5),
+            ),
+            (None, None),
+        ] {
+            assert_eq!(vwap_feature(&mut scanner, value), expected);
         }
         // Proxy boundaries use the original receipt, never the extraction clock.
         let open = 1_792_986_300_000; // 2026-10-26 09:15 IST

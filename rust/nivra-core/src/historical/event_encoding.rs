@@ -13,8 +13,13 @@ fn optional<T>(bytes: &mut Vec<u8>, value: Option<T>, put: impl FnOnce(&mut Vec<
 }
 
 impl Event {
-    /// Version 1 of the canonical typed-event encoding. Hash a stream with
-    /// the prefix `nivra-replay-events-v1\0` and these self-delimiting records.
+    /// Version 2 of the canonical typed-event encoding. Hash a stream with
+    /// the prefix `nivra-replay-events-v2\0` and these self-delimiting records.
+    ///
+    /// Version 2 carries the session VWAP as the exact canonical decimal every
+    /// other price in the record already uses, so a tape recorded at paise
+    /// precision hashes its price and its VWAP the same way. Version 1 wrote
+    /// that one field as `f64` bits, so the two versions never share a digest.
     pub fn encode(&self, bytes: &mut Vec<u8>) {
         bytes.extend_from_slice(&self.at.to_le_bytes());
         bytes.extend_from_slice(&self.available_at.to_le_bytes());
@@ -42,7 +47,7 @@ impl Event {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
             optional(bytes, observation.session_vwap, |b, v| {
-                b.extend_from_slice(&v.to_bits().to_le_bytes())
+                b.extend_from_slice(&v.amount().canonical_bytes())
             });
             for qty in [
                 observation.total_buy_quantity,
