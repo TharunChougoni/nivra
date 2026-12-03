@@ -334,6 +334,28 @@ pub(super) fn attach_risk_policy(
     p.attach_risk(policy, session)
 }
 
+/// Attach the runtime execution, sizing and per-segment fee policies from `c`
+/// and ensure every held position has a configured segment fee schedule.
+fn attach_runtime_policies(c: &Config, p: &mut Portfolio) -> Result<()> {
+    let schedule = c.fee_schedule()?;
+    let cash = schedule.cash().clone();
+    p.settings = c.execution.clone();
+    p.sizing = Some(c.sleeves.policies());
+    p.costs = Some(cash);
+    let needs_schedule = c.nifty_options.enabled
+        || !c.paper_costs_by_segment.is_empty()
+        || p.positions.keys().any(|key| {
+            nivra_core::market::Segment::from_key(key) != Some(nivra_core::market::Segment::NseEq)
+        });
+    if needs_schedule {
+        p.fee_schedule = Some(schedule);
+    }
+    for key in p.positions.keys() {
+        p.fee_policy(key)?;
+    }
+    Ok(())
+}
+
 /// Reads only, so a read-only view of the live book can use it.
 pub(super) fn stored_portfolio(db: &Connection, c: &Config) -> Result<Option<Portfolio>> {
     let record: Option<(String, String)> = db
@@ -357,6 +379,10 @@ pub(super) fn stored_portfolio(db: &Connection, c: &Config) -> Result<Option<Por
     if c.paper_costs.is_none() || c.paper_costs != p.costs {
         return Err("paper_cost_policy_changed".into());
     }
+    attach_runtime_policies(c, &mut p)?;
+    if let Some(schedule) = &p.fee_schedule {
+        schedule.validate()?;
+    }
     let planner_cfg = load_planner_config(c)?;
     attach_risk_policy(c, &mut p, planner_cfg.as_ref())?;
     Ok(Some(p))
@@ -365,10 +391,7 @@ pub(super) fn stored_portfolio(db: &Connection, c: &Config) -> Result<Option<Por
 pub(super) fn pending_fresh_portfolio(c: &Config, now: i64) -> Result<Portfolio> {
     c.sleeves.validate(c.allocation()?)?;
     let mut p = Portfolio::with_allocations(c.sleeves.allocations(now));
-    let schedule = c.fee_schedule()?;
-    p.settings = c.execution.clone();
-    p.sizing = Some(c.sleeves.policies());
-    p.costs = Some(schedule.cash().clone());
+    attach_runtime_policies(c, &mut p)?;
     let planner_cfg = load_planner_config(c)?;
     // Runtime authority comes from the explicit selector, not the offline legacy constructor.
     p.model_led = c.strategy == "model_planner_v1"
@@ -408,11 +431,9 @@ pub(super) fn load_wide(db: &mut Connection, c: &Config) -> Result<Portfolio> {
             // until the reviewed planner-recover clears the carried halt.
             rollover::record_protective_carry(db, &value, millis())?;
         }
-        p.settings = c.execution.clone();
-        p.sizing = Some(c.sleeves.policies());
-        p.reconcile()?;
         // Cash keeps `paper_costs`; the schedule lookup is the single fee source.
-        p.costs = Some(c.fee_schedule()?.cash().clone());
+        attach_runtime_policies(c, &mut p)?;
+        p.reconcile()?;
         let planner_cfg = load_planner_config(c)?;
         attach_risk_policy(c, &mut p, planner_cfg.as_ref())?;
         return Ok(p);

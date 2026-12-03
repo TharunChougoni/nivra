@@ -205,3 +205,286 @@ fn close_settles_an_expiring_lot_from_the_clock_and_reports_it() {
     );
     assert_eq!(late.positions.len(), 1);
 }
+
+#[test]
+fn restart_without_catalog_preserves_option_contract_and_nse_fo_fees() {
+    let example: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../packaging/rust/paper-current.example.json"
+    ))
+    .unwrap();
+    let cash_costs: CostStack = serde_json::from_value(example["paper_costs"].clone()).unwrap();
+    let fo_costs: CostStack =
+        serde_json::from_value(example["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = super::super::super::tests::config(dir.path());
+    c.session = chrono::NaiveDate::from_ymd_opt(2026, 10, 19).unwrap();
+    c.previous_session = chrono::NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
+    c.capital = Some(a("30000"));
+    c.sleeves = super::super::super::tests::test_sleeves("10000", "20000");
+    c.paper_costs = Some(cash_costs.clone());
+    c.paper_costs_by_segment
+        .insert(Segment::NseFo, fo_costs.clone());
+    c.quote_keys.prefixes.push("NSE_FO|".into());
+    c.nifty_options.enabled = true;
+    c.nifty_options.underlying_key = "NSE_INDEX|Nifty 50".into();
+
+    let contract = contract();
+    let instrument = Instrument {
+        key: contract.key.clone(),
+        symbol: contract.symbol.clone(),
+        series: "CE".into(),
+        tick: contract.tick,
+        etf: false,
+    };
+    let open_at = chrono::DateTime::parse_from_rfc3339("2026-10-19T10:00:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+
+    let mut db = open_book(&c).unwrap();
+    let mut p = load_wide(&mut db, &c).unwrap();
+    p.options = Some(
+        OptionCatalog::try_new(
+            ExchangeDate::from_date(c.session).unwrap(),
+            "NSE_INDEX|Nifty 50",
+            "NIFTY",
+            contract.expiry,
+            Price::parse("26000").unwrap(),
+            [contract.clone()],
+        )
+        .unwrap(),
+    );
+    p.execute_plan(
+        open_at,
+        &instrument,
+        &Quote {
+            bid: Price::parse("100").unwrap(),
+            ask: Price::parse("100").unwrap(),
+            bid_units: 130,
+            deeper_bids: Vec::new(),
+            ask_units: 130,
+            source: open_at,
+            receipt: open_at,
+        },
+        true,
+        130,
+        Price::parse("100.10").unwrap(),
+        ExitIntent {
+            stop: Some(Price::parse("90").unwrap()),
+            target: Some(Price::parse("130").unwrap()),
+            time: None,
+        },
+        "option-open",
+    )
+    .unwrap()
+    .unwrap();
+    persist(&mut db, &c, &p, open_at, None, None, "option_opened").unwrap();
+    drop(p);
+
+    // Reload from SQLite via stored_portfolio and load_wide with no catalog yet.
+    let stored = stored_portfolio(&db, &c).unwrap().unwrap();
+    assert_eq!(stored.fee_policy(&contract.key).unwrap(), fo_costs);
+    assert_eq!(stored.fee_policy("NSE_EQ|RELIANCE").unwrap(), cash_costs);
+    let mut loaded = load_wide(&mut db, &c).unwrap();
+    assert!(loaded.options.is_none());
+    assert_eq!(loaded.fee_policy(&contract.key).unwrap(), fo_costs);
+    assert_eq!(loaded.option_contract(&contract.key), Some(&contract));
+
+    // Expiry-day protective exit (stop hit on partial depth, then flatten remaining
+    // lot) works before prepare_options with NSE_FO fees, not cash fees.
+    let morning = chrono::DateTime::parse_from_rfc3339("2026-10-20T10:00:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    loaded
+        .protect(
+            morning,
+            &BTreeMap::from([(
+                contract.key.clone(),
+                Quote {
+                    bid: Price::parse("85").unwrap(),
+                    ask: Price::parse("85.05").unwrap(),
+                    bid_units: 65,
+                    deeper_bids: Vec::new(),
+                    ask_units: 65,
+                    source: morning,
+                    receipt: morning,
+                },
+            )]),
+        )
+        .unwrap();
+    assert_eq!(loaded.positions[&contract.key].units, 65);
+    assert_eq!(loaded.fills.last().unwrap().costs, fo_costs);
+
+    let flatten_outcome = crate::runtime::options::expiry::flatten_expiring(
+        &mut loaded,
+        &mut BTreeMap::from([(
+            contract.key.clone(),
+            Quote {
+                bid: Price::parse("85").unwrap(),
+                ask: Price::parse("85.05").unwrap(),
+                bid_units: 65,
+                deeper_bids: Vec::new(),
+                ask_units: 65,
+                source: morning + 500,
+                receipt: morning + 500,
+            },
+        )]),
+        morning + 500,
+        900,
+        ExchangeDate::parse("2026-10-20").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(flatten_outcome.flattened, vec![contract.key.clone()]);
+    assert!(loaded.positions.is_empty());
+    assert_eq!(loaded.fills.last().unwrap().costs, fo_costs);
+    loaded.reconcile().unwrap();
+
+    // Overnight rollover carry-over (`carry-over.json` -> `load_wide`) restores
+    // `fee_schedule` before universe/options bootstrap so expiry settlement and
+    // protection use NSE_FO fees instead of cash fees.
+    let roll_dir = tempfile::tempdir().unwrap();
+    let mut roll_c = c.clone();
+    roll_c.sessions_root = Some(roll_dir.path().join("sessions"));
+    roll_c.session = chrono::NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
+    roll_c.previous_session = chrono::NaiveDate::from_ymd_opt(2026, 10, 15).unwrap();
+    roll_c.directory = roll_c
+        .sessions_root
+        .as_ref()
+        .unwrap()
+        .join(roll_c.session.to_string());
+    fs::create_dir_all(&roll_c.directory).unwrap();
+    let mut roll_contract = contract.clone();
+    roll_contract.expiry = ExchangeDate::parse("2026-10-19").unwrap();
+    let roll_open_at = chrono::DateTime::parse_from_rfc3339("2026-10-16T10:00:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let mut roll_db = open_book(&roll_c).unwrap();
+    let mut roll_p = p_clone_for_missing_fee(&roll_c, &roll_contract, roll_open_at);
+    roll_p.closed = true;
+    persist(
+        &mut roll_db,
+        &roll_c,
+        &roll_p,
+        roll_open_at,
+        None,
+        None,
+        "post_close",
+    )
+    .unwrap();
+    fs::write(
+        roll_c.directory.join("report.json"),
+        serde_json::to_vec(&serde_json::json!({"session":roll_c.session,"portfolio":roll_p}))
+            .unwrap(),
+    )
+    .unwrap();
+    drop(roll_db);
+    let expiry_morning = chrono::DateTime::parse_from_rfc3339("2026-10-19T09:15:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let next = crate::runtime::rollover::advance(&roll_c, expiry_morning)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        next.session,
+        chrono::NaiveDate::from_ymd_opt(2026, 10, 19).unwrap()
+    );
+    let mut next_db = open_book(&next).unwrap();
+    let mut carried = load_wide(&mut next_db, &next).unwrap();
+    assert!(carried.options.is_none());
+    assert_eq!(carried.fee_policy(&roll_contract.key).unwrap(), fo_costs);
+    let expiry_close = chrono::DateTime::parse_from_rfc3339("2026-10-19T15:30:05+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let observed = settlement_observation(
+        &index_at(&next, expiry_close),
+        &next,
+        ExchangeDate::parse("2026-10-19").unwrap(),
+        expiry_close,
+    )
+    .unwrap();
+    let settled = settle_expiring(
+        &mut carried,
+        ExchangeDate::parse("2026-10-19").unwrap(),
+        Some(&observed),
+        expiry_close,
+    )
+    .unwrap();
+    assert_eq!(settled.settled.len(), 1);
+    assert_eq!(settled.settled[0].costs, fo_costs);
+    carried.reconcile().unwrap();
+
+    // Missing NSE_FO fee authority on reload fails closed instead of guessing cash fees.
+    let mut missing_fee = c.clone();
+    missing_fee.nifty_options.enabled = false;
+    missing_fee.paper_costs_by_segment.remove(&Segment::NseFo);
+    let dir2 = tempfile::tempdir().unwrap();
+    missing_fee.directory = dir2.path().to_owned();
+    let mut db2 = open_book(&missing_fee).unwrap();
+    let seeded = p_clone_for_missing_fee(&missing_fee, &contract, open_at);
+    persist(
+        &mut db2,
+        &missing_fee,
+        &seeded,
+        open_at,
+        None,
+        None,
+        "seeded",
+    )
+    .unwrap();
+    drop(seeded);
+    let err = load_wide(&mut db2, &missing_fee).unwrap_err().to_string();
+    assert_eq!(err, "paper_fee_schedule_missing");
+}
+
+fn p_clone_for_missing_fee(c: &Config, contract: &OptionContract, open_at: i64) -> Portfolio {
+    let cash_costs = c.paper_costs.clone().unwrap();
+    let fo_costs: CostStack = serde_json::from_value(
+        serde_json::from_str::<serde_json::Value>(include_str!(
+            "../../../../../../packaging/rust/paper-current.example.json"
+        ))
+        .unwrap()["paper_costs_by_segment"]["NSE_FO"]
+            .clone(),
+    )
+    .unwrap();
+    let mut p = Portfolio::with_allocations(c.sleeves.allocations(0));
+    p.costs = Some(cash_costs.clone());
+    p.fee_schedule = Some(FeeSchedule::new(cash_costs).with_segment(Segment::NseFo, fo_costs));
+    p.options = Some(
+        OptionCatalog::try_new(
+            ExchangeDate::from_date(c.session).unwrap(),
+            "NSE_INDEX|Nifty 50",
+            "NIFTY",
+            contract.expiry,
+            Price::parse("26000").unwrap(),
+            [contract.clone()],
+        )
+        .unwrap(),
+    );
+    p.execute_plan(
+        open_at,
+        &Instrument {
+            key: contract.key.clone(),
+            symbol: contract.symbol.clone(),
+            series: "CE".into(),
+            tick: contract.tick,
+            etf: false,
+        },
+        &Quote {
+            bid: Price::parse("100").unwrap(),
+            ask: Price::parse("100").unwrap(),
+            bid_units: 65,
+            deeper_bids: Vec::new(),
+            ask_units: 65,
+            source: open_at,
+            receipt: open_at,
+        },
+        true,
+        65,
+        Price::parse("100.10").unwrap(),
+        ExitIntent::default(),
+        "option-open",
+    )
+    .unwrap()
+    .unwrap();
+    p
+}

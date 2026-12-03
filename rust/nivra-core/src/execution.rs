@@ -897,6 +897,17 @@ impl Portfolio {
             .ok_or_else(|| "paper_costs_required".into())
     }
 
+    /// Effective exchange session date for option expiry validation: when a
+    /// live catalog is attached, never earlier than `catalog.session` nor
+    /// earlier than `now`'s IST date.
+    pub(super) fn option_session(&self, now: i64) -> Result<crate::time::ExchangeDate> {
+        let today = crate::time::Timestamp::from_epoch_millis(now)?.ist_date();
+        Ok(self
+            .options
+            .as_ref()
+            .map_or(today, |catalog| catalog.session.max(today)))
+    }
+
     /// Runtime option contract for a key. The entry's own recorded contract
     /// comes first: it is what the position was opened with and it survives a
     /// restart, when the process has no catalog yet.
@@ -1477,19 +1488,28 @@ impl Portfolio {
             };
             return refuse(OutsideSession, facts);
         }
-        // Option execution gate: a bounded catalog contract must exist, units
-        // must be a lot multiple, and no order may hold past expiry. Unknown
-        // NSE_FO keys are never treated as cash.
+        // Option execution gate: buys require the fresh bounded catalog, while
+        // sells of a held lot may use the contract the entry recorded before a
+        // catalog exists. Units must be a lot multiple, and no order may hold
+        // past expiry. Unknown NSE_FO keys are never treated as cash.
         if Segment::from_key(&i.key) == Some(Segment::NseFo) {
-            let Some(catalog) = self.options.as_ref() else {
+            let session = self.option_session(now)?;
+            let contract = if buy {
+                self.options
+                    .as_ref()
+                    .and_then(|catalog| catalog.contract(&i.key))
+            } else {
+                self.option_contract(&i.key)
+            };
+            let Some(contract) = contract else {
                 return refuse(OptionContractInvalid, units_only);
             };
-            let Some(contract) = catalog.contract(&i.key) else {
-                return refuse(OptionContractInvalid, units_only);
-            };
-            if !units.is_multiple_of(contract.lot_size)
-                || (buy && contract.expiry <= catalog.session)
-                || (!buy && contract.expiry < catalog.session)
+            if contract.validate().is_err()
+                || contract.key != i.key
+                || contract.tick != i.tick
+                || !units.is_multiple_of(contract.lot_size)
+                || (buy && contract.expiry <= session)
+                || (!buy && contract.expiry < session)
             {
                 let facts = RefusalFacts {
                     lot_size: Some(contract.lot_size),

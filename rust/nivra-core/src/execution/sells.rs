@@ -165,9 +165,13 @@ impl Portfolio {
             return Ok(false);
         }
         let lot = if Sleeve::of_key(key) == Sleeve::Options {
-            let catalog = self.options.as_ref().ok_or("option_catalog_unavailable")?;
-            let contract = catalog.contract(key).ok_or("option_contract_unknown")?;
-            if contract.expiry < catalog.session || contract.lot_size == 0 {
+            let session = self.option_session(now)?;
+            let contract = self.option_contract(key).ok_or("option_contract_unknown")?;
+            if contract.validate().is_err()
+                || contract.key != held.instrument.key
+                || contract.tick != held.instrument.tick
+                || contract.expiry < session
+            {
                 return Err("option_contract_invalid".into());
             }
             contract.lot_size

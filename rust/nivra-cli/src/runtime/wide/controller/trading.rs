@@ -408,11 +408,15 @@ impl Controller {
             // `commit_pushed_depth`; a REST read would only spend the shared
             // read quota. An option expiring today keeps the read: only the
             // held read may flatten it.
+            let session = self.p.options.as_ref().map_or_else(
+                || nivra_core::time::ExchangeDate::from_date(self.config.session).ok(),
+                |catalog| Some(catalog.session),
+            );
             let expiring = |key: &str| {
-                self.p.options.as_ref().is_some_and(|catalog| {
-                    catalog
-                        .contract(key)
-                        .is_some_and(|contract| contract.expiry <= catalog.session)
+                session.is_some_and(|session| {
+                    self.p
+                        .option_contract(key)
+                        .is_some_and(|contract| contract.expiry <= session)
                 })
             };
             let held: Vec<_> = self

@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- Protective exits, planned sells, and expiry flattening on held Nifty options
+  no longer fail with `option_catalog_unavailable` or fall back to cash fees
+  after a restart or rollover before `prepare_options` runs. `Portfolio::sell_protected`
+  and `Portfolio::execute_plan` (sells only) resolve the position's immutable
+  dated `Position.contract` via `Portfolio::option_contract` while preserving
+  lot-grid, expiry, and stale-quote checks, and new option buys still require a
+  fresh `OptionCatalog`. `load_wide`, `stored_portfolio`, and
+  `pending_fresh_portfolio` now attach the full per-segment `FeeSchedule`
+  immediately on load/adopt and fail closed with `paper_fee_schedule_missing`
+  when a held option lacks an `NSE_FO` schedule.
 - Quote-tape replay now reads receipts stored inline in a paper book. It
   fetches imported receipts from the market archive. If a book contains
   archive references and the archive is unavailable, replay refuses with

@@ -8,13 +8,14 @@
 //! and exact paise parity (#78), plus five for the calendar expiry notice, the
 //! installed calendar file, the provider segment-status frame and its mismatch
 //! predicate (#58), plus one for the freshness rule's place in the engine
-//! identity.
+//! identity (535 total), plus two for option protection and NSE_FO fee
+//! restoration across no-catalog restarts and carry-over.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 535;
+pub const LIMIT: usize = 537;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
