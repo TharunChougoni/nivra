@@ -16,7 +16,7 @@ pub(crate) struct CompareArgs {
     pub hypothesis: String,
 }
 
-fn policy(c: &Config) -> Result<Policy> {
+pub(in crate::runtime) fn policy(c: &Config) -> Result<Policy> {
     if c.sleeves.options.capital <= nivra_core::finance::Amount::ZERO {
         return Err("option_sleeve_capital_required".into());
     }

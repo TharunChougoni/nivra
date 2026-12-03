@@ -67,6 +67,13 @@ pub(crate) enum Command {
         #[arg(long)]
         session: chrono::NaiveDate,
     },
+    /// Audit pre-ranking eligibility and executable exit coverage across option expiries.
+    OptionEligibility {
+        #[command(flatten)]
+        options: Options,
+        #[arg(long = "session", required = true)]
+        sessions: Vec<chrono::NaiveDate>,
+    },
     /// Load legacy history receipts and HTTP 400 exclusions.
     ImportHistory {
         #[command(flatten)]
@@ -200,6 +207,27 @@ fn run(command: Command) -> Result<()> {
                     &mut db, session
                 )?,)?
             );
+        }
+        Command::OptionEligibility {
+            options,
+            mut sessions,
+        } => {
+            use nivra_research::option_replay::coverage::{MandateSpec, read_and_assess};
+
+            refuse_controller_cgroup()?;
+            sessions.sort_unstable();
+            sessions.dedup();
+            let config = read_config(&options.config)?;
+            config.nifty_options.validate()?;
+            let policy = super::autoresearch::option_replay_policy(&config)?;
+            let mandate = MandateSpec {
+                underlying_key: config.nifty_options.underlying_key.clone(),
+                underlying_symbol: config.nifty_options.underlying_symbol.clone(),
+                require_weekly: true,
+            };
+            let report =
+                read_and_assess(&mut open(&config)?, &policy, &mandate, &sessions, &|| false)?;
+            println!("{}", serde_json::to_string(&report)?);
         }
         Command::ImportHistory { options, directory } => {
             let mut db = connect_from_config(&options.config)?;

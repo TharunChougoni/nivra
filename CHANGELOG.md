@@ -33,9 +33,14 @@
 - Restart the agent host with `systemctl restart nivra-paper` to publish the
   current tool schemas. The comparison uses the existing
   `research_tools.candidate_compute.strategy` settings.
+- `nivra archive option-eligibility` reports pre-ranking eligibility and
+  executable exit coverage across archived Nifty weekly option sessions and
+  expiries. It uses the option sleeve's configured capital, fees, and sizing.
 
 ### Fixed
 
+- Option ranking replay checks the spot's original source time and receipt
+  time. A new receipt for stale spot data now produces a refusal.
 - A repeated cash strategy observation can commit only once per run and book.
   The paper book creates its commit table when the first action is evaluated.
   New fills record the original quote clock so a restarted controller can

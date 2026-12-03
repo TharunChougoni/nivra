@@ -12,12 +12,14 @@ use nivra_core::{
 use nivra_store::market_archive::{
     ArchiveClient,
     options::{
-        GateCandidate, GateObservation, OptionSpot, option_gate_cohort, option_master,
+        GateCandidate, GateObservation, OptionPoll, OptionSpot, option_gate_cohort, option_master,
         option_window,
     },
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+pub mod coverage;
 
 #[cfg(test)]
 mod tests;
@@ -45,6 +47,20 @@ pub struct Policy {
     pub capital: Amount,
     pub session_start_minute: u32,
     pub session_end_minute: u32,
+}
+
+impl Policy {
+    pub fn validate(&self) -> Result<()> {
+        self.fees.validate()?;
+        self.sizing.validate()?;
+        if self.capital <= Amount::ZERO {
+            return Err("option_sleeve_capital_required".into());
+        }
+        if self.session_start_minute >= self.session_end_minute || self.session_end_minute > 1440 {
+            return Err("option_replay_session_invalid".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -118,50 +134,17 @@ pub fn read(
             .map(|contract| (contract.key.clone(), contract))
             .collect();
         let window = option_window(db, session, at, next - 1, watermark)?;
-        let mut polls = window
-            .iter()
-            .flatten()
-            .filter(|(time, _)| *time > at)
-            .take_while(|(time, _)| *time < next)
-            .scan(false, |end, poll| {
-                if *end {
-                    return None;
-                }
-                *end = poll.0 >= at + HOLD_MS;
-                Some(poll)
-            })
-            .collect::<Vec<_>>();
-        let complete = polls.last().is_some_and(|poll| poll.0 >= at + HOLD_MS)
-            && polls
-                .first()
-                .is_some_and(|poll| poll.0 - at <= MAX_POLL_GAP_MS)
-            && polls
-                .windows(2)
-                .all(|pair| pair[1].0 - pair[0].0 <= MAX_POLL_GAP_MS);
-        if !complete {
-            polls.clear();
-        }
+        let polls = window
+            .as_deref()
+            .and_then(|polls| complete_exit_polls(polls, at, HOLD_MS, MAX_POLL_GAP_MS));
         let exits = gate
             .candidates
             .iter()
             .map(|candidate| {
                 let key = &candidate.instrument_key;
-                let series = (!polls.is_empty())
-                    .then(|| {
-                        polls
-                            .iter()
-                            .map(|(time, poll)| {
-                                poll.rows
-                                    .iter()
-                                    .find(|row| &row.instrument_key == key)?
-                                    .quote
-                                    .as_ref()
-                                    .filter(|quote| quote.receipt == *time)
-                                    .cloned()
-                            })
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .flatten();
+                let series = polls
+                    .as_deref()
+                    .and_then(|polls| poll_quote_series(polls, key));
                 (key.clone(), series)
             })
             .collect();
@@ -259,7 +242,114 @@ fn selection(gate: &GateObservation, ranking: Ranking) -> Option<&str> {
 fn spot_fresh(spot: &OptionSpot, at: i64) -> bool {
     spot.source_ms > 0
         && spot.source_ms <= spot.receipt_ms
-        && (0..=MAX_FINANCIAL_AGE_MS).contains(&at.saturating_sub(spot.receipt_ms))
+        && spot.receipt_ms <= at
+        && (0..=MAX_FINANCIAL_AGE_MS).contains(&at.saturating_sub(spot.source_ms))
+}
+
+fn quote_fresh_at(quote: &Quote, at: i64) -> bool {
+    quote.source > 0 && quote.source <= quote.receipt && quote.fresh(at, MAX_FINANCIAL_AGE_MS)
+}
+
+fn in_session_window(policy: &Policy, at: i64) -> bool {
+    let session = policy.session_start_minute..policy.session_end_minute;
+    session.contains(&ist_minute(at))
+        && session.contains(&ist_minute(at + HOLD_MS + MAX_POLL_GAP_MS))
+}
+
+fn complete_exit_polls(
+    window: &[(i64, OptionPoll)],
+    at: i64,
+    hold_ms: i64,
+    max_poll_gap_ms: i64,
+) -> Option<Vec<&(i64, OptionPoll)>> {
+    let next = at.saturating_add(hold_ms + max_poll_gap_ms + 1);
+    let polls = window
+        .iter()
+        .filter(|(time, _)| *time > at)
+        .take_while(|(time, _)| *time < next)
+        .scan(false, |end, poll| {
+            if *end {
+                return None;
+            }
+            *end = poll.0 >= at + hold_ms;
+            Some(poll)
+        })
+        .collect::<Vec<_>>();
+    let complete = polls.last().is_some_and(|poll| poll.0 >= at + hold_ms)
+        && polls
+            .first()
+            .is_some_and(|poll| poll.0 - at <= max_poll_gap_ms)
+        && polls
+            .windows(2)
+            .all(|pair| pair[1].0 - pair[0].0 <= max_poll_gap_ms);
+    complete.then_some(polls)
+}
+
+fn poll_quote_series(polls: &[&(i64, OptionPoll)], key: &str) -> Option<Vec<Quote>> {
+    polls
+        .iter()
+        .map(|(time, poll)| {
+            poll.rows
+                .iter()
+                .find(|row| row.instrument_key == key)?
+                .quote
+                .as_ref()
+                .filter(|quote| quote.receipt == *time)
+                .cloned()
+        })
+        .collect()
+}
+
+struct SizedEntry {
+    fill_price: Price,
+    stop: Price,
+    units: u64,
+}
+
+fn size_option_entry(
+    cash: Amount,
+    policy: &Policy,
+    contract: &OptionContract,
+    entry: &Quote,
+) -> Result<std::result::Result<SizedEntry, &'static str>> {
+    let tick = contract.tick;
+    let fill_price = Portfolio::execution_with_costs(entry.ask, tick, true, &policy.fees)?;
+    let stop_ticks = entry
+        .ask
+        .amount()
+        .checked_mul(Amount::parse("0.8")?)?
+        .checked_floor_ratio(tick.amount())?;
+    let Ok(stop) = Price::try_from(
+        tick.amount()
+            .checked_mul(Amount::from_integer(i64::try_from(stop_ticks)?))?,
+    ) else {
+        return Ok(Err("size_stop_not_below_price"));
+    };
+    let input = SizingInput {
+        sleeve_equity: cash,
+        sleeve_cash: cash,
+        open_positions: 0,
+        opens_position: true,
+        held_value: Amount::ZERO,
+        held_risk: Default::default(),
+        tick,
+        max_price: fill_price,
+        stop,
+        ask_units: entry.ask_units,
+        lot: contract.lot_size,
+        costs: &policy.fees,
+        class: CostClass::Option,
+        conviction: Amount::from_integer(1),
+    };
+    let units = match size(&policy.sizing, &input, None)? {
+        Ok(units) => units,
+        Err(reason) => return Ok(Err(reason.code())),
+    };
+    Ok(Ok(SizedEntry {
+        fill_price,
+        stop,
+        units,
+    }))
 }
 
 struct Trade<'a> {
@@ -280,58 +370,28 @@ fn trade(
         return Ok(Err("option_contract_invalid"));
     }
     let entry = &t.candidate.quote;
-    if entry.source <= 0 || entry.source > entry.receipt || !entry.fresh(t.at, MAX_FINANCIAL_AGE_MS)
-    {
+    if !quote_fresh_at(entry, t.at) {
         return Ok(Err("stale_quote"));
     }
-    let session = policy.session_start_minute..policy.session_end_minute;
-    if !session.contains(&ist_minute(t.at))
-        || !session.contains(&ist_minute(t.at + HOLD_MS + MAX_POLL_GAP_MS))
-    {
+    if !in_session_window(policy, t.at) {
         return Ok(Err("outside_session"));
     }
-    let tick = t.contract.tick;
-    let fill_price = Portfolio::execution_with_costs(entry.ask, tick, true, &policy.fees)?;
-    let stop_ticks = entry
-        .ask
-        .amount()
-        .checked_mul(Amount::parse("0.8")?)?
-        .checked_floor_ratio(tick.amount())?;
-    let Ok(stop) = Price::try_from(
-        tick.amount()
-            .checked_mul(Amount::from_integer(i64::try_from(stop_ticks)?))?,
-    ) else {
-        return Ok(Err("size_stop_not_below_price"));
-    };
     let cash = book.sleeve_cash(Sleeve::Options)?;
-    let input = SizingInput {
-        sleeve_equity: cash,
-        sleeve_cash: cash,
-        open_positions: 0,
-        opens_position: true,
-        held_value: Amount::ZERO,
-        held_risk: Default::default(),
-        tick,
-        max_price: fill_price,
+    let SizedEntry {
+        fill_price,
         stop,
-        ask_units: entry.ask_units,
-        lot: t.contract.lot_size,
-        costs: &policy.fees,
-        class: CostClass::Option,
-        conviction: Amount::from_integer(1),
-    };
-    let units = match size(&policy.sizing, &input, None)? {
-        Ok(units) => units,
-        Err(reason) => return Ok(Err(reason.code())),
+        units,
+    } = match size_option_entry(cash, policy, t.contract, entry)? {
+        Ok(sized) => sized,
+        Err(reason) => return Ok(Err(reason)),
     };
     let Some(exits) = t.exits else {
         return Ok(Err(TAPE_UNAVAILABLE));
     };
-    if exits.iter().any(|quote| {
-        quote.source <= 0
-            || quote.source > quote.receipt
-            || !quote.fresh(quote.receipt, MAX_FINANCIAL_AGE_MS)
-    }) {
+    if exits
+        .iter()
+        .any(|quote| !quote_fresh_at(quote, quote.receipt))
+    {
         return Ok(Err("stale_exit_quote"));
     }
     let Some(exit) = exits
@@ -346,6 +406,7 @@ fn trade(
 
     let mut next = book.clone();
     let contract = t.contract;
+    let tick = contract.tick;
     next.options = Some(OptionCatalog::try_new(
         t.session,
         contract.underlying_key.clone(),
@@ -455,11 +516,7 @@ fn arm(policy: &Policy, cohort: &Cohort, ranking: Ranking) -> Result<Arm> {
 }
 
 pub fn compare(policy: &Policy, cohort: &Cohort, ranking: Ranking) -> Result<Comparison> {
-    policy.fees.validate()?;
-    policy.sizing.validate()?;
-    if policy.capital <= Amount::ZERO {
-        return Err("option_sleeve_capital_required".into());
-    }
+    policy.validate()?;
     let mut frozen_gate = arm(policy, cohort, Ranking::Gate)?;
     let mut proposed = arm(policy, cohort, ranking)?;
     let hypothetical_difference = proposed

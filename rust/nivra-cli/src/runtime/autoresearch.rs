@@ -14,6 +14,7 @@ pub(crate) mod cli;
 pub(crate) mod coordinator;
 pub(crate) mod jobs;
 mod options;
+pub(super) use options::policy as option_replay_policy;
 mod qualification;
 mod settings;
 mod skills;

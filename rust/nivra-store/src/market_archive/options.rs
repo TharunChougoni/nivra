@@ -173,7 +173,7 @@ fn select_cohort_times(times: &[i64], min_gap_ms: i64, cap: usize) -> (Vec<i64>,
     (kept, dropped)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct OptionCoverage {
     pub masters: i64,
     pub polls: i64,
@@ -185,14 +185,22 @@ pub struct OptionCoverage {
 }
 
 pub fn option_coverage(db: &mut Client, session: NaiveDate) -> Result<OptionCoverage> {
+    option_coverage_at(db, session, i64::MAX)
+}
+
+pub fn option_coverage_at(
+    db: &mut Client,
+    session: NaiveDate,
+    watermark: i64,
+) -> Result<OptionCoverage> {
     let row = db.query_one(
         "SELECT count(*) FILTER (WHERE kind='master'), count(*) FILTER (WHERE kind='poll'),
                 count(*) FILTER (WHERE kind='gate'),
                 count(*) FILTER (WHERE kind IN ('gap','capture_gap')),
                 coalesce(sum(quotes), 0), coalesce(sum(missing_quotes), 0),
                 count(*) FILTER (WHERE kind='poll' AND NOT has_spot)
-         FROM option_evidence WHERE session=$1",
-        &[&session],
+         FROM option_evidence WHERE session=$1 AND id <= $2",
+        &[&session, &watermark],
     )?;
     Ok(OptionCoverage {
         masters: row.get(0),

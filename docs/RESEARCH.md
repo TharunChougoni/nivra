@@ -333,6 +333,19 @@ Both legs must fit in the exchange session. Missing, stale, or shallow exit
 touches withhold the paired score. The report carries no paper authority.
 Actual fno-lane choices and equity cash stay in the paper book.
 
+Audit archived coverage before qualifying a Nifty weekly options sleeve.
+
+```sh
+nivra archive option-eligibility --config PAPER_CONFIG \
+  --session FIRST_SESSION --session SECOND_SESSION
+```
+
+The report groups results by session and expiry. It checks the dated catalog,
+spot and quote clocks, and the configured fees and sizing before ranking.
+It counts contract observations with coverage for the ten-second exit rule
+and flags missing candidates or unresolved exits. The audit uses the recorded
+gate cohort. An independent options rule needs a full-session tape.
+
 ## Rankers
 
 A ranker reads one JSON object from the file named by `sys.argv[1]`. Each key is
