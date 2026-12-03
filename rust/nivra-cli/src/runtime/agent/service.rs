@@ -53,7 +53,10 @@ fn strategy_search_task(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
 
 /// The strategies the host may rotate to, in the planner's order: a runnable
 /// accepted version, newest first, then the configured fallbacks.
-fn rotation_alternatives(c: &Config, policy: &choice::ChoicePolicy) -> Result<Vec<String>> {
+pub(super) fn rotation_alternatives(
+    c: &Config,
+    policy: &choice::ChoicePolicy,
+) -> Result<Vec<String>> {
     let library = Library::at(strategy_library::root(c)?);
     let choice = choice::choose(&library, policy)?;
     let mut alternatives: Vec<String> = choice
@@ -740,14 +743,45 @@ impl LaneService {
             cycle.c,
             &policy.policy_sha256,
         )?;
+        let alternatives = rotation_alternatives(cycle.c, &policy)?;
         let step = strategy_rotation::select_on_loss(
             running,
             &results,
-            &rotation_alternatives(cycle.c, &policy)?,
+            &alternatives,
             &evidence,
             cycle.c.session,
             &comparison_policy,
         );
+        // The per-sleeve selector is the authority over the rotation: it
+        // ratifies the step with a durable record, or refuses it with a
+        // reason the next scan, a restart and the dashboard all read. Cash is
+        // the only sleeve for now.
+        let library = Library::at(strategy_library::root(cycle.c)?);
+        let selection = strategy_rotation::selection::Selection {
+            sleeve: strategy_rotation::selection::Sleeve::Cash,
+            authority: "host",
+            session: cycle.c.session,
+            cutoff_ms: cycle.now,
+            incumbent: Some(running),
+            incumbent_blocked: None,
+            eligible: &alternatives,
+            evidence: &evidence,
+            policy_sha256: &comparison_policy,
+            owner_pinned: library.resolve_for(&policy.policy_sha256)?.pinned.is_some(),
+            proposal: step.clone(),
+            stand_down: None,
+            now_ms: cycle.now,
+        };
+        let decision = strategy_rotation::selection::select(&selection);
+        let record = strategy_rotation::selection::SelectionRecord::of(&selection, &decision);
+        if strategy_rotation::selection::SelectionRecord::write(cycle.c, &record)? {
+            append(
+                cycle.c,
+                "triggers.ndjson",
+                &json!({"event":"selection","lane":Lane::Equity,"at_ms":cycle.now,
+                    "record":record}),
+            )?;
+        }
         match step {
             strategy_rotation::Step::Keep => {
                 strategy_rotation::Hold::clear(cycle.c, cycle.c.session)
@@ -770,39 +804,52 @@ impl LaneService {
                 )
             }
             strategy_rotation::Step::Rotate(target) => {
-                let reason = match &evidence {
-                    strategy_rotation::Evidence::Finished { result, .. } => format!(
-                        "host rotation: {target} led {running} after costs in comparison {}",
-                        result["plan_sha256"].as_str().unwrap_or_default()
-                    ),
-                    _ => strategy_rotation::reason(
-                        running,
-                        &target,
-                        &results,
-                        strategy_rotation::lost(&results, &target),
-                    ),
-                };
-                let library = Library::at(strategy_library::root(cycle.c)?);
-                if library.resolve_for(&policy.policy_sha256)?.pinned.is_some() {
-                    return Ok(());
-                }
-                match library.select_by_lane(Some(&target), &policy, &reason, None, cycle.now) {
-                    Ok(resolved) => {
-                        strategy_rotation::Hold::clear(cycle.c, cycle.c.session)?;
-                        append(
-                            cycle.c,
-                            "triggers.ndjson",
-                            &json!({"event":"rotation","lane":Lane::Equity,"at_ms":cycle.now,
-                            "from":running,"to":target,"reason":reason,"active":resolved.active}),
-                        )
+                match decision {
+                    // The selector ratified the rotation: the challenger is
+                    // eligible and its evidence was available at the cutoff.
+                    strategy_rotation::selection::Decision::Switch { .. } => {
+                        let reason = match &evidence {
+                            strategy_rotation::Evidence::Finished { result, .. } => format!(
+                                "host rotation: {target} led {running} after costs in comparison {}",
+                                result["plan_sha256"].as_str().unwrap_or_default()
+                            ),
+                            _ => strategy_rotation::reason(
+                                running,
+                                &target,
+                                &results,
+                                strategy_rotation::lost(&results, &target),
+                            ),
+                        };
+                        match library.select_by_lane(
+                            Some(&target),
+                            &policy,
+                            &reason,
+                            None,
+                            cycle.now,
+                        ) {
+                            Ok(resolved) => {
+                                strategy_rotation::Hold::clear(cycle.c, cycle.c.session)?;
+                                append(
+                                    cycle.c,
+                                    "triggers.ndjson",
+                                    &json!({"event":"rotation","lane":Lane::Equity,"at_ms":cycle.now,
+                                    "from":running,"to":target,"reason":reason,"active":resolved.active}),
+                                )
+                            }
+                            Err(error) => append(
+                                cycle.c,
+                                "triggers.ndjson",
+                                &json!({"event":"rotation_refused","lane":Lane::Equity,"at_ms":cycle.now,
+                                    "from":running,"to":target,
+                                    "error":crate::runtime::failure_code(error.as_ref())}),
+                            ),
+                        }
                     }
-                    Err(error) => append(
-                        cycle.c,
-                        "triggers.ndjson",
-                        &json!({"event":"rotation_refused","lane":Lane::Equity,"at_ms":cycle.now,
-                            "from":running,"to":target,
-                            "error":crate::runtime::failure_code(error.as_ref())}),
-                    ),
+                    // The selector refused: an owner pin holds the sleeve, the
+                    // challenger cannot run here, or its evidence was not
+                    // available at the cutoff. Nothing is owed any more: the
+                    // record carries the reason.
+                    _ => strategy_rotation::Hold::clear(cycle.c, cycle.c.session),
                 }
             }
         }

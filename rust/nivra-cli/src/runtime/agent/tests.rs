@@ -1884,7 +1884,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     let (c, mut cfg) = all_tools(dir.path());
     cfg.strategy_execution = Some(planner::StrategyExecution {
         enabled: true,
-        fallback: vec!["vwap_trend".into()],
+        fallback: vec!["vwap_trend".into(), "vwap_reversion".into()],
         ..Default::default()
     });
     std::fs::write(
@@ -1906,6 +1906,13 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
             "strategy_select",
             json!({"strategy_id": "none", "reason": "flat session"}),
         );
+        // A valid choice of the second configured fallback, applied when the
+        // turn completes ok.
+        let switch = peer.call(
+            &id,
+            "strategy_select",
+            json!({"strategy_id": "fallback:vwap_reversion", "reason": "regime"}),
+        );
         // Equity names a strategy; it never submits a trade plan.
         let plan = peer.call(
             &id,
@@ -1913,7 +1920,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
             json!({"actions":[],"stance":"flat","notes":"none"}),
         );
         peer.finish(&id, "ok", "kept", 1, 0.0);
-        (turn, stand_down, none, plan)
+        (turn, stand_down, none, switch, plan)
     });
     let settings = settings(100, 10.0);
     let clock = || 1_760_600_000_000_i64;
@@ -1927,7 +1934,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
             &mut context,
         )
         .unwrap();
-    let (request, stand_down, none, plan) = peer.join().unwrap();
+    let (request, stand_down, none, switch, plan) = peer.join().unwrap();
 
     assert_eq!(request["lane"], "equity");
     assert_eq!(
@@ -1935,9 +1942,36 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
         "agent_strategy_select_fallback_required"
     );
     assert_eq!(none["error"], "agent_strategy_select_fallback_required");
+    assert_eq!(switch["output"]["status"], "recorded", "{switch}");
+    assert_eq!(
+        switch["output"]["selected"], "fallback:vwap_reversion",
+        "{switch}"
+    );
     assert_eq!(plan["error"], "agent_tool_not_in_lane");
     assert_eq!(turn.outcome.status, TurnStatus::Ok);
     assert!(turn.plan.is_none());
+    // The applied lane choice leaves the per-sleeve selection record: the
+    // authority, the incumbent it was made against, and the durable reason.
+    let record = crate::runtime::strategy_rotation::selection::SelectionRecord::read(&c, "cash")
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.sleeve, "cash");
+    assert_eq!(record.authority, "lane");
+    assert_eq!(record.incumbent.as_deref(), Some("fallback:vwap_trend"));
+    assert_eq!(
+        record.challenger.as_deref(),
+        Some("fallback:vwap_reversion")
+    );
+    assert!(record.incumbent_eligible);
+    assert!(!record.owner_pinned);
+    assert_eq!(record.next_review, c.session.succ_opt().unwrap());
+    assert_eq!(
+        record.decision,
+        crate::runtime::strategy_rotation::selection::Decision::Switch {
+            to: "fallback:vwap_reversion".into(),
+            reason: "selection_without_comparison".into()
+        }
+    );
 }
 
 #[test]
