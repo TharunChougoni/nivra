@@ -1879,6 +1879,131 @@ fn a_refused_diagnostic_keeps_the_incumbent_after_the_queue_empties() {
 }
 
 #[test]
+fn a_reviewer_session_cannot_read_a_reserved_holdout() {
+    use crate::runtime::autoresearch;
+
+    const RESERVED_CAMPAIGN: &str = "holdout-body-9f2c";
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = all_tools(dir.path());
+    drop(autoresearch::open(&c).unwrap());
+    let db = rusqlite::Connection::open(
+        autoresearch::research_root(&c)
+            .unwrap()
+            .join("research.sqlite"),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO campaign(name, segment, protocol_version, manifest_digest, development_from,
+            development_to, selection_from, holdout_from, holdout_to, holdout_state,
+            trial_cap, status, created_at_ms)
+         VALUES(?1,'cash',1,'fixture','2026-07-01','2026-07-31','2026-08-01',
+            ?2,?2,'reserved',1,'active',0)",
+        rusqlite::params![RESERVED_CAMPAIGN, c.session.to_string()],
+    )
+    .unwrap();
+    assert!(
+        autoresearch::open(&c)
+            .unwrap()
+            .holdout_overlaps(c.session, c.session)
+            .unwrap(),
+        "the fixture must seal this session"
+    );
+
+    let settings = settings(100, 10.0);
+    let clock = || 1_760_600_000_000_i64;
+    let (client, peer) = connect(move |peer| {
+        let (id, request) = peer.turn();
+        assert_eq!(request["lane"], "review");
+        assert!(!request.to_string().contains(RESERVED_CAMPAIGN));
+        for tool in [
+            "quotes",
+            "backtest",
+            "backtest_result",
+            "research_history",
+            "shadow_status",
+            "strategy_compare",
+            "strategy_comparison",
+        ] {
+            assert!(
+                request["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|entry| { entry["name"].as_str() != Some(tool) }),
+                "{tool} was offered to the reviewer"
+            );
+            let reply = peer.call(&id, tool, args(tool));
+            assert_eq!(reply["error"], "agent_tool_not_in_lane", "{tool}: {reply}");
+        }
+
+        let reply = peer.call(
+            &id,
+            "read",
+            json!({"path":"../sessions/research/research.sqlite"}),
+        );
+        assert_eq!(reply["error"], "workspace_path_escape", "{reply}");
+
+        for (tool, input) in [
+            ("evidence", json!({"evidence_id":"bundle"})),
+            ("evidence", json!({"evidence_id":"session_evidence"})),
+            ("session", args("session")),
+            ("research_result", args("research_result")),
+        ] {
+            let reply = peer.call(&id, tool, input);
+            assert!(
+                !reply.to_string().contains(RESERVED_CAMPAIGN),
+                "{tool}: {reply}"
+            );
+            if tool != "research_result" {
+                assert_eq!(reply["ok"], true, "{tool}: {reply}");
+            }
+        }
+        peer.finish(&id, "ok", "reviewed the sealed paper book", 12, 0.5);
+    });
+
+    let mut context = context("5000");
+    let brief = Brief::build(
+        &Facts {
+            session: SessionFacts {
+                date: c.session.to_string(),
+                phase: triggers::Phase::Sealed,
+                minute: 600,
+                now_ms: clock(),
+            },
+            portfolio: &context.portfolio,
+            ranking: &[],
+            memory: None,
+            execution: "paper_plan_pending_host_validation",
+            regime: None,
+        },
+        brief::budget(Lane::Review, &Default::default(), 100, 10.0),
+        json!({"kind":"review","session":c.session.to_string()}),
+        &[],
+    )
+    .unwrap();
+    let mut agent = fixture_agent(client);
+    let turn = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock)
+        .review(
+            json!({"kind":"review","session":c.session.to_string()}),
+            &brief,
+            &mut context,
+        )
+        .unwrap();
+    peer.join().unwrap();
+    assert_eq!(turn.outcome.status, TurnStatus::Ok);
+    let (state, verdict): (String, Option<String>) = db
+        .query_row(
+            "SELECT c.holdout_state,h.verdict FROM campaign c
+             LEFT JOIN holdout_report h ON h.campaign_id=c.id WHERE c.name=?1",
+            [RESERVED_CAMPAIGN],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(state, "reserved");
+    assert!(verdict.is_none());
+}
+
+#[test]
 fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     let dir = tempfile::tempdir().unwrap();
     let (c, mut cfg) = all_tools(dir.path());

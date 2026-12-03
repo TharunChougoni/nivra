@@ -11,14 +11,15 @@
 //! two for option eligibility and exit coverage across expiries, plus one
 //! each for dated cash terms, option entry bindings, and the futures ledger,
 //! five for the bounded full-session option tape reader, deterministic rule
-//! replay, and offline `archive option-replay` CLI, and six for the per-sleeve
-//! selection policy and its records.
+//! replay, and offline `archive option-replay` CLI, six for the per-sleeve
+//! selection policy and its records, and one for the reviewer session's
+//! reserved-holdout boundary (#98).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 567;
+pub const LIMIT: usize = 568;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
