@@ -54,7 +54,7 @@ pub struct Allocation {
 }
 
 /// One sleeve's state, derived from the book. `pnl` is marked equity minus
-/// allocated capital.
+/// allocated capital and `exposure` is the holdings at their entry prices.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct SleeveView {
     pub sleeve: Sleeve,
@@ -62,7 +62,21 @@ pub struct SleeveView {
     pub cash: Amount,
     pub equity: Amount,
     pub pnl: Amount,
+    pub exposure: Amount,
     pub open_positions: usize,
+}
+
+/// How old one sleeve's held marks are at one clock. Nothing held means no
+/// age: a sleeve that holds nothing has no valuation to age.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct SleeveEvidence {
+    pub sleeve: Sleeve,
+    pub open_positions: usize,
+    /// Age of the oldest held mark at the clock the caller sampled.
+    pub oldest_mark_age_ms: Option<i64>,
+    /// Held marks older than the executable bound.
+    pub stale_marks: usize,
+    pub max_age_ms: i64,
 }
 
 /// How one sleeve sizes a buy. Basis points are of the sleeve's equity.

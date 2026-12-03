@@ -9,6 +9,14 @@ use serde_json::{Value, json};
 
 pub(super) const PI_WRITER: &str = "pi_fno";
 
+pub(super) fn writer_receipt(
+    plan: &serde_json::Value,
+    sleeve: nivra_core::sleeve::Sleeve,
+) -> Option<nivra_store::sleeve_writer::Assignment> {
+    let value = plan["sleeve_writers"].get(sleeve.as_str())?;
+    serde_json::from_value(value.clone()).ok()
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Claim {

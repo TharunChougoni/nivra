@@ -882,10 +882,38 @@ impl Portfolio {
                     cash: self.sleeve_cash(sleeve)?,
                     equity,
                     pnl: equity.checked_sub(capital)?,
+                    exposure: self.sleeve_exposure(sleeve)?,
                     open_positions: self.sleeve_positions(sleeve),
                 })
             })
             .collect()
+    }
+    /// One sleeve's held-mark ages at `now`, for the dashboard's sleeve row.
+    /// The oldest mark is what an entry or exit decision there reads.
+    pub fn sleeve_evidence(&self, sleeve: Sleeve, now: i64) -> crate::sleeve::SleeveEvidence {
+        let mut open_positions = 0;
+        let mut oldest_mark_age_ms: Option<i64> = None;
+        let mut stale_marks = 0;
+        for position in self
+            .positions
+            .values()
+            .filter(|p| Sleeve::of_key(&p.instrument.key) == sleeve)
+        {
+            open_positions += 1;
+            let age_ms = now.saturating_sub(position.marked_at);
+            oldest_mark_age_ms =
+                Some(oldest_mark_age_ms.map_or(age_ms, |oldest| oldest.max(age_ms)));
+            if now < position.marked_at || age_ms > MAX_FINANCIAL_AGE_MS {
+                stale_marks += 1;
+            }
+        }
+        crate::sleeve::SleeveEvidence {
+            sleeve,
+            open_positions,
+            oldest_mark_age_ms,
+            stale_marks,
+            max_age_ms: MAX_FINANCIAL_AGE_MS,
+        }
     }
     /// Exact fee policy for one instrument key. A runtime per-segment schedule
     /// selects `paper_costs` for `NSE_EQ` and the configured `NSE_FO` entry for

@@ -1678,6 +1678,7 @@ function positionsAt(data: MockData, now: number): Position[] {
       mark: d2(mark),
       marked_at: now,
       decision_id: p.decision,
+      origin: p.decision,
       exit_intent: { target: d2(p.cost * 1.012), stop: d2(p.cost * 0.992) },
       margin: fut
         ? {
@@ -2639,6 +2640,27 @@ function researchLoopAt(
 function portfolioAt(data: MockData, now: number): PortfolioResponse {
   const b = bookAt(data, now);
   const dd = drawdownOf(equityUpTo(data, now));
+  const lots = positionsAt(data, now);
+  const risk = riskAt(data, now);
+  const strategy = strategyAt(data, now);
+  const exposure = lots.reduce(
+    (sum, lot) => sum + Number(lot.units) * Number(lot.entry),
+    0,
+  );
+  const sleeveRisk = {
+    enabled: risk.enabled,
+    mode: risk.mode,
+    latch: risk.latch ?? null,
+  };
+  const run = strategy.strategy?.strategy_id
+    ? [
+        {
+          kind: "strategy_run" as const,
+          id: strategy.strategy.strategy_id,
+          basis: strategy.strategy.basis,
+        },
+      ]
+    : [];
   return {
     ...envelopeFor(data, now),
     capital: d2(data.capital),
@@ -2665,7 +2687,19 @@ function portfolioAt(data: MockData, now: number): PortfolioResponse {
         cash: d2(b.cash - data.capital / 2),
         equity: d2(b.equity - data.capital / 2),
         pnl: d2(b.equity - data.capital),
-        open_positions: positionsAt(data, now).length,
+        exposure: d2(exposure),
+        open_positions: lots.length,
+        evidence: {
+          sleeve: "cash",
+          open_positions: lots.length,
+          oldest_mark_age_ms: lots.length ? 0 : null,
+          stale_marks: 0,
+          max_age_ms: 2000,
+        },
+        risk: sleeveRisk,
+        entries: { status: "active", reason: null, writers: run },
+        // The mock's lots were opened by model plans, not by a strategy run.
+        inherited_positions: 0,
       },
       {
         sleeve: "options",
@@ -2673,7 +2707,22 @@ function portfolioAt(data: MockData, now: number): PortfolioResponse {
         cash: d2(data.capital / 2),
         equity: d2(data.capital / 2),
         pnl: d2(0),
+        exposure: d2(0),
         open_positions: 0,
+        evidence: {
+          sleeve: "options",
+          open_positions: 0,
+          oldest_mark_age_ms: null,
+          stale_marks: 0,
+          max_age_ms: 2000,
+        },
+        risk: sleeveRisk,
+        entries: {
+          status: "standing_down",
+          reason: "plan_has_no_action_here",
+          writers: [],
+        },
+        inherited_positions: null,
       },
     ],
     high_water: d2(dd.high),
@@ -2681,11 +2730,11 @@ function portfolioAt(data: MockData, now: number): PortfolioResponse {
     halted: false,
     closed: false,
     health: "ok",
-    positions: positionsAt(data, now),
+    positions: lots,
     fills_count: b.seen.length,
     recorded_fees: d2(b.fees),
     model_led: true,
-    risk: riskAt(data, now),
+    risk,
   };
 }
 

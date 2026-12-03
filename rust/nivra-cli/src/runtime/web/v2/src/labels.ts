@@ -10,6 +10,7 @@ import type {
   RiskCoverage,
   RiskMode,
   RiskReason,
+  SleeveWriter,
 } from "./types";
 
 /** Known codes → plain labels. Anything missing falls back to `plain`'s sentence case. */
@@ -49,6 +50,17 @@ export const LABELS: Record<string, string> = {
   option_cohort_input_missing: "The gate evidence has no spot or chain to replay",
   journal_write_failed: "Journal write failed",
   risk_reducing: "Risk latch active; new entries wait while protective exits run",
+  risk_halted_protective_exits_only:
+    "Risk halted the book; protective exits only",
+  operator_stopped: "The operator stopped the book",
+  model_plan_ready: "A model plan is ready to trade",
+  model_plan_unavailable_no_trades:
+    "No model plan is available, so no new entries open",
+  model_plan_no_prospects_no_positions:
+    "A model plan found no prospects and holds nothing",
+  planning_no_new_entries: "A model turn is planning, so no new entries open",
+  plan_has_no_action_here: "The current plan names nothing in this sleeve",
+  sleeve_writer_unauthorized: "The current plan has no valid sleeve authority",
 };
 
 /** Capital sleeves, in the owner's words. */
@@ -58,6 +70,45 @@ export const SLEEVE_LABELS: Record<string, string> = {
 };
 export const sleeveLabel = (sleeve: unknown) =>
   typeof sleeve === "string" ? (SLEEVE_LABELS[sleeve] ?? plain(sleeve)) : "—";
+
+/** The run or plan that may open new risk, named in plain language. */
+export function writerLabel(writer: SleeveWriter | null | undefined): string {
+  if (!writer) return SLEEVE_TEXT.noWriter;
+  if (writer.kind === "strategy_run") {
+    const basis =
+      writer.basis === "fallback"
+        ? "configured fallback"
+        : writer.basis === "accepted"
+          ? "accepted version"
+          : plain(writer.basis);
+    return `Strategy runner, ${basis} ${writer.version ?? shortId(writer.id).text}`;
+  }
+  if (writer.kind === "model_plan") {
+    return `Model plan ${shortId(writer.id).text}`;
+  }
+  return plain(writer.kind);
+}
+
+/** One sleeve row: who opens risk there, what it holds and how old its marks are. */
+export const SLEEVE_TEXT = {
+  entries: "Who can open new risk",
+  noWriter: "No strategy run or plan may open risk here",
+  standingDown: "Standing down",
+  assignment: (writer: string | null, generation: number) =>
+    writer
+      ? `Entry writer ${writer === "pi_fno" ? "Pi F&O" : shortId(writer).text} · generation ${generation}`
+      : `Entry authority suspended · generation ${generation}`,
+  risk: "Risk",
+  riskNamesSleeve: "this sleeve tripped the latch",
+  exposure: "Exposure",
+  marks: "Marks",
+  noMarks: "Nothing held",
+  markAge: (age: string) => `oldest ${age} old`,
+  stale: (count: number) =>
+    `${count === 1 ? "1 mark is" : `${count} marks are`} older than the executable bound`,
+  inherited: (count: number) =>
+    `${count === 1 ? "1 lot was" : `${count} lots were`} opened by an earlier version`,
+};
 
 /** Lane tool names. */
 export const TOOL_LABELS: Record<string, string> = {
@@ -856,6 +907,8 @@ export const POSITION_TEXT = {
   margin: "Margin",
   greeks: "Greeks",
   decision: "Decision",
+  openedBy: "Opened by",
+  protection: "Protection",
 };
 
 export const FILL_TEXT = {

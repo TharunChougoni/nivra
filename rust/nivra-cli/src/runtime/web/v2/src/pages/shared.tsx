@@ -178,6 +178,25 @@ export function PositionsTable({
       render: (p) => price(p.exit_intent?.stop),
       hideBelow: "md",
     },
+    {
+      key: "origin",
+      header: POSITION_TEXT.openedBy,
+      hideBelow: "md",
+      render: (p) => <Hash value={p.origin} />,
+    },
+    {
+      key: "trigger",
+      header: POSITION_TEXT.protection,
+      hideBelow: "lg",
+      render: (p) =>
+        p.exit_trigger ? (
+          <span className="text-caption text-text-2">
+            {plain(p.exit_trigger)}
+          </span>
+        ) : (
+          <span className="text-text-4">—</span>
+        ),
+    },
   ];
   if (detailed)
     columns.push(

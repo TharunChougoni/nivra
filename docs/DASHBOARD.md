@@ -70,7 +70,7 @@ A missing or contradictory report shows **Mode unknown**.
 
 | Group | Section | Route | Shows |
 |---|---|---|---|
-| Trade | Overview | `#/overview` | Equity, day P&L net of fees, fees, cash, exposure, drawdown, fills and model spend. Equity chart, lane activity, positions and alerts. |
+| Trade | Overview | `#/overview` | Equity, day P&L net of fees, fees, cash, exposure, drawdown, fills and model spend. Equity chart, lane activity, positions and alerts. Each capital sleeve names who may open new risk there (or why it stands down), its risk mode, exposure, how old its held marks are, and any lots an earlier version left behind. |
 | Trade | Portfolio & fills | `#/portfolio` | Positions, order lifecycle, fills and plans with their validation verdicts. |
 | Trade | Instruments & F&O | `#/instruments` | The verified cash catalog, captured instrument metadata and option chains. |
 | Agents | Model lanes | `#/lanes` | Cards for every lane that ran (equity, fno, gate, review and research, with the trading and review lanes always shown), a timeline of turns, why lanes woke up and recent turns. Choosing a lane or turn opens `#/lanes/<lane>`: a full-height reader of that lane's conversation (the brief as labelled rows when it is JSON, with the raw JSON one toggle away; reasoning; grouped tool calls; the answer as formatted text; and turn details). Close, Escape or Back return to the overview. |
@@ -169,9 +169,33 @@ All routes live in `rust/nivra-cli/src/runtime/web/` and return JSON with
 | `POST /api/v1/backtest` | Runs an offline replay. Returns `409 backtest_paused_for_trading` unless the research-only dashboard serves it. |
 
 `sleeves` lists each capital sleeve (`cash`, `options`) with its allocated
-`capital`, `cash`, marked `equity`, `pnl` and `open_positions`. The Paper
-account panel on the overview shows them as "Stock strategies" and "Nifty
-options".
+`capital`, `cash`, marked `equity`, `pnl`, `exposure` and `open_positions`. The
+Paper account panel on the overview shows them as "Stock strategies" and "Nifty
+options". Each row also answers who may open new risk there and what it holds:
+
+- `entries` says whether any writer may open new risk in that sleeve
+  (`status` is `active` or `standing_down`). `reason` is the host's own code
+  when it stands down: a book halt, an operator stop, an active risk latch, a
+  planning turn, or a ready plan that names no instrument in that sleeve.
+  `writers` lists the entry paths that may write it now: a `strategy_run` with
+  its `strategy_id` and `basis` (the run's id is the accepted version), or a
+  `model_plan` with the `decision_id` the host executes. A model buy must name
+  the sleeve and match its persisted writer and generation. The separately
+  displayed `assignment` identifies the registered writer and generation even
+  while entries are paused.
+- `risk` repeats the book's risk `mode` and any `latch`. The latch's
+  `sleeve_loss` names the sleeve that tripped it.
+- `evidence` gives the sleeve's held-mark age: `oldest_mark_age_ms` is null
+  when it holds nothing, `stale_marks` counts marks outside the executable
+  bound, and `max_age_ms` is that bound.
+- `inherited_positions` counts held lots whose opening run is not the sleeve's
+  current strategy run. It is null when no strategy run writes the sleeve,
+  because a model plan is not a version.
+
+`GET /api/v1/portfolio` gives each held lot in `positions` an `origin`: the run
+that opened it, read from the position or its opening fill. A lot that the
+current run did not open is one an earlier version left behind. Each lot also
+carries its recorded `exit_intent` and the `mark` with `marked_at`.
 
 `valuation` says whether the reported equity is a fresh valuation. Its
 `marks_fresh` is false when a held mark sits outside the two-second executable

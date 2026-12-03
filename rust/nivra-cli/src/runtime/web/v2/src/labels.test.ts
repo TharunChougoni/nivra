@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   RISK_COVERAGE_LABELS,
   RISK_MODE_LABELS,
+  SLEEVE_TEXT,
   TOOL_LABELS,
   TRIGGER_LABELS,
   TURN_ERROR_LABELS,
@@ -14,6 +15,7 @@ import {
   spoken,
   triggerSummary,
   turnOutcome,
+  writerLabel,
 } from "./labels";
 import { refusalLabels } from "./data";
 import { triggerWhy } from "./pages/research/Research";
@@ -123,4 +125,36 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
     plain("risk_reducing"),
     "Risk latch active; new entries wait while protective exits run",
   );
+});
+
+test("a sleeve writer reads in plain language and unknown states stay honest", () => {
+  assert.equal(
+    writerLabel({ kind: "strategy_run", id: "a".repeat(64), basis: "accepted" }),
+    "Strategy runner, accepted version aaaaaaaa",
+  );
+  assert.equal(
+    writerLabel({
+      kind: "strategy_run",
+      id: "fallback:opening_range_breakout",
+      basis: "fallback",
+      version: "opening_range_breakout",
+    }),
+    "Strategy runner, configured fallback opening_range_breakout",
+  );
+  assert.equal(
+    writerLabel({ kind: "model_plan", id: "plan-7f21" }),
+    "Model plan plan-7f2",
+  );
+  assert.equal(writerLabel(null), SLEEVE_TEXT.noWriter);
+  assert.equal(SLEEVE_TEXT.inherited(1), "1 lot was opened by an earlier version");
+  assert.equal(
+    SLEEVE_TEXT.inherited(2),
+    "2 lots were opened by an earlier version",
+  );
+  assert.equal(
+    SLEEVE_TEXT.stale(1),
+    "1 mark is older than the executable bound",
+  );
+  assert.equal(SLEEVE_TEXT.markAge("1.2 s"), "oldest 1.2 s old");
+  assert.equal(plain("plan_has_no_action_here"), "The current plan names nothing in this sleeve");
 });

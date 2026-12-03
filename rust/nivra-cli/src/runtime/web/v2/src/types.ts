@@ -86,7 +86,39 @@ export interface Position {
   mark?: Decimal | null;
   marked_at?: number | string;
   decision_id?: string | null;
-  exit_intent?: { target?: Decimal; stop?: Decimal };
+  exit_intent?: { target?: Decimal; stop?: Decimal; time?: number | null };
+  exit_trigger?: string | null;
+  /** The run that opened the lot, resolved by the host from the book. */
+  origin?: string | null;
+}
+/** Held-mark ages for one sleeve at the summary's one clock. */
+export interface SleeveEvidence {
+  sleeve?: string;
+  open_positions?: number;
+  /** Age of the oldest held mark; null when the sleeve holds nothing. */
+  oldest_mark_age_ms?: number | null;
+  stale_marks?: number;
+  max_age_ms?: number;
+}
+/** A run or plan the host would let open new risk on one sleeve. */
+export interface SleeveWriter {
+  kind: "strategy_run" | "model_plan" | string;
+  id: string;
+  /** `accepted` or `fallback` for a strategy run. */
+  basis?: string | null;
+  /** The named version a fallback run carries. */
+  version?: string | null;
+}
+export interface SleeveEntries {
+  status: "active" | "standing_down" | string;
+  /** Why the sleeve is standing down, as the host's own code. */
+  reason?: string | null;
+  writers?: SleeveWriter[] | null;
+  assignment?: {
+    sleeve: string;
+    writer: string | null;
+    generation: number;
+  } | null;
 }
 /** One capital sleeve's derived state: what it was given and what it holds. */
 export interface SleeveView {
@@ -95,7 +127,18 @@ export interface SleeveView {
   cash: Decimal;
   equity: Decimal;
   pnl: Decimal;
+  /** Holdings at their entry prices. */
+  exposure?: Decimal;
   open_positions: number;
+  evidence?: SleeveEvidence | null;
+  risk?: {
+    enabled?: boolean;
+    mode?: RiskMode | string;
+    latch?: RiskLatch | null;
+  } | null;
+  entries?: SleeveEntries | null;
+  /** Held lots whose opening run is not the current one; null when no run writes the sleeve. */
+  inherited_positions?: number | null;
 }
 export interface Allocation {
   at_ms: number;
@@ -105,10 +148,7 @@ export interface Allocation {
 }
 export type RiskMode = "active" | "reducing" | "halted";
 export type RiskCoverage = "complete" | "degraded";
-export type RiskReason =
-  | "daily_loss"
-  | "drawdown"
-  | { sleeve_loss: string };
+export type RiskReason = "daily_loss" | "drawdown" | { sleeve_loss: string };
 export interface RiskLatch {
   reason: RiskReason;
   at_ms: number;

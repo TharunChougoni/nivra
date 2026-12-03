@@ -7,6 +7,7 @@ import {
   amount,
   clock,
   count,
+  duration,
   finance,
   numeric,
   percentPoints,
@@ -18,6 +19,8 @@ import { equityStats, instrumentIndex, laneStats } from "../model";
 import {
   CHART_TEXT,
   OVERVIEW,
+  RISK_MODE_LABELS,
+  SLEEVE_TEXT,
   STRATEGY_LABELS,
   instrumentName,
   laneLabel,
@@ -25,6 +28,7 @@ import {
   selectionReason,
   sleeveLabel,
   turnOutcome,
+  writerLabel,
 } from "../labels";
 import { TimeChart } from "../charts/TimeChart";
 import { LaneTimeline } from "../charts/small";
@@ -98,7 +102,10 @@ export function OverviewPage() {
   // The last selection decision per sleeve, read from the record file and the
   // trigger journal. A refresh reads them and starts no turn.
   const selectionRevision = useRevision("agent");
-  const selection = useRead((api) => api.selection({ limit: 1 }), selectionRevision);
+  const selection = useRead(
+    (api) => api.selection({ limit: 1 }),
+    selectionRevision,
+  );
   const latestDecision = (sleeve: string) =>
     selection.value?.latest?.find((row) => row.sleeve === sleeve) ?? null;
   const watchName = state.watch ? instrumentName(state.watch, index) : null;
@@ -231,6 +238,18 @@ export function OverviewPage() {
                     eq = numeric(s.equity),
                     pnl = numeric(s.pnl),
                     decision = latestDecision(s.sleeve);
+                  const entries = s.entries;
+                  const writers = entries?.writers ?? [];
+                  const standingDown = entries?.status === "standing_down";
+                  const risk = s.risk;
+                  const latch = risk?.latch;
+                  const mode = risk?.mode;
+                  const latchNames =
+                    latch != null &&
+                    typeof latch.reason === "object" &&
+                    "sleeve_loss" in latch.reason &&
+                    latch.reason.sleeve_loss === s.sleeve;
+                  const evidence = s.evidence;
                   return (
                     <li key={s.sleeve} className="space-y-2 px-4 py-3">
                       <div className="flex items-baseline justify-between gap-3">
@@ -255,6 +274,64 @@ export function OverviewPage() {
                           {OVERVIEW.sleeveShare(cap, capital)}
                         </span>
                       </div>
+                      {entries && (
+                        <p className="text-caption text-text-2">
+                          <span className="text-text-3">
+                            {SLEEVE_TEXT.entries}:{" "}
+                          </span>
+                          {standingDown ? (
+                            <span className="text-warn">
+                              {SLEEVE_TEXT.standingDown} —{" "}
+                              {plain(entries.reason)}
+                            </span>
+                          ) : (
+                            writers.map(writerLabel).join(" · ")
+                          )}
+                        </p>
+                      )}
+                      {entries?.assignment && (
+                        <p className="text-caption text-text-3">
+                          {SLEEVE_TEXT.assignment(
+                            entries.assignment.writer,
+                            entries.assignment.generation,
+                          )}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-caption text-text-3">
+                        {mode && (
+                          <span>
+                            {SLEEVE_TEXT.risk} {plain(mode, RISK_MODE_LABELS)}
+                            {latchNames && ` · ${SLEEVE_TEXT.riskNamesSleeve}`}
+                          </span>
+                        )}
+                        {numeric(s.exposure) !== null && (
+                          <span>
+                            {SLEEVE_TEXT.exposure}{" "}
+                            {compactInr(numeric(s.exposure))}
+                          </span>
+                        )}
+                        {evidence &&
+                          (evidence.open_positions ? (
+                            <span>
+                              {SLEEVE_TEXT.marks}:{" "}
+                              {SLEEVE_TEXT.markAge(
+                                duration(evidence.oldest_mark_age_ms),
+                              )}
+                              {evidence.stale_marks
+                                ? ` · ${SLEEVE_TEXT.stale(evidence.stale_marks)}`
+                                : ""}
+                            </span>
+                          ) : (
+                            <span>
+                              {SLEEVE_TEXT.marks}: {SLEEVE_TEXT.noMarks}
+                            </span>
+                          ))}
+                      </div>
+                      {s.inherited_positions ? (
+                        <p className="text-caption text-warn">
+                          {SLEEVE_TEXT.inherited(s.inherited_positions)}
+                        </p>
+                      ) : null}
                       {decision?.decision?.reason && (
                         <p
                           className="text-caption text-text-3"

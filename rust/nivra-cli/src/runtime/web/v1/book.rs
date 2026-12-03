@@ -24,7 +24,7 @@ pub(crate) fn portfolio(head: &str, view: &Arc<Mutex<serde_json::Value>>) -> Res
     body["halted"] = p["halted"].clone();
     body["closed"] = p["closed"].clone();
     body["health"] = p["health"].clone();
-    body["positions"] = serde_json::json!(portfolio_positions(p));
+    body["positions"] = serde_json::json!(held_lots(p, &view["position_origins"]));
     body["fills_count"] = serde_json::json!(p["fills"].as_array().map_or(0, Vec::len));
     body["recorded_fees"] = fill_fees(p)
         .map(serde_json::Value::String)
@@ -36,6 +36,25 @@ pub(crate) fn portfolio(head: &str, view: &Arc<Mutex<serde_json::Value>>) -> Res
     }
     drop(view);
     json_reply(head, body)
+}
+
+/// Held lots with the run that opened each one resolved from the book, so the
+/// dashboard links a lot to its opening run without replaying its fills. A
+/// position records its origin directly; a legacy lot's opening fill carries
+/// it, and a book that cannot be read leaves the origin unreported.
+fn held_lots(p: &serde_json::Value, origins: &serde_json::Value) -> Vec<serde_json::Value> {
+    portfolio_positions(p)
+        .into_iter()
+        .map(|mut lot| {
+            let origin = lot["instrument"]["key"]
+                .as_str()
+                .and_then(|key| origins.get(key))
+                .cloned()
+                .unwrap_or_else(|| lot["strategy_origin"].clone());
+            lot["origin"] = origin;
+            lot
+        })
+        .collect()
 }
 
 pub(crate) fn fills(

@@ -36,6 +36,8 @@
 - The dashboard shows the current session's sleeve selection history, its
   evidence and its reason, with links to the turns that made the decisions
   (#87).
+- The dashboard shows the entry writer and its generation, held-lot origin,
+  protection, exposure, and mark freshness for each funded sleeve (#88).
 - `nivra-tools futures-ledger` replays a separately funded offline index
   futures book. It accounts for signed positions, margin and reductions,
   daily variation, expiry settlement, and separate roll fills.

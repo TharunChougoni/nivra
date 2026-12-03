@@ -374,3 +374,87 @@ test("the overview sleeve row carries the last decision reason", async () => {
   const panel = await screen.findByRole("region", { name: "Sleeve selection" });
   assert.match(panel.textContent ?? "", /Switched/);
 });
+
+test("the sleeve row names its writer, risk, marks and inherited lots", async () => {
+  await mountWorkspace({
+    patch: {
+      portfolio: (b) => ({
+        ...b,
+        sleeves: [
+          {
+            sleeve: "cash",
+            capital: "12000.00",
+            cash: "4000.00",
+            equity: "12100.00",
+            pnl: "100.00",
+            exposure: "8100.00",
+            open_positions: 2,
+            evidence: {
+              sleeve: "cash",
+              open_positions: 2,
+              oldest_mark_age_ms: 1200,
+              stale_marks: 1,
+              max_age_ms: 2000,
+            },
+            risk: {
+              enabled: true,
+              mode: "reducing",
+              latch: {
+                reason: { sleeve_loss: "cash" },
+                at_ms: 1732074000000,
+                loss: "3200.00",
+                limit: "3000.00",
+              },
+            },
+            entries: {
+              status: "active",
+              reason: null,
+              assignment: { sleeve: "cash", writer: "strat-abc", generation: 4 },
+              writers: [
+                { kind: "strategy_run", id: "strat-abc", basis: "accepted" },
+              ],
+            },
+            inherited_positions: 1,
+          },
+          {
+            sleeve: "options",
+            capital: "6000.00",
+            cash: "6000.00",
+            equity: "6000.00",
+            pnl: "0.00",
+            exposure: "0.00",
+            open_positions: 0,
+            evidence: {
+              sleeve: "options",
+              open_positions: 0,
+              oldest_mark_age_ms: null,
+              stale_marks: 0,
+              max_age_ms: 2000,
+            },
+            risk: { enabled: true, mode: "reducing", latch: null },
+            entries: {
+              status: "standing_down",
+              reason: "plan_has_no_action_here",
+              writers: [],
+            },
+            inherited_positions: null,
+          },
+        ],
+      }),
+    },
+  });
+  await screen.findByRole("heading", { level: 1, name: "Overview" });
+  await waitFor(() => assert.match(text(), /Who can open new risk/));
+  assert.match(text(), /Strategy runner, accepted version strat-ab/);
+  assert.match(text(), /Entry writer strat-ab · generation 4/);
+  assert.match(text(), /Reducing only · this sleeve tripped the latch/);
+  assert.match(text(), /oldest 1\.2 s old/);
+  assert.match(text(), /1 mark is older than the executable bound/);
+  assert.match(text(), /1 lot was opened by an earlier version/);
+  assert.match(text(), /Last selection decision/);
+  assert.match(
+    text(),
+    /Standing down — The current plan names nothing in this sleeve/,
+  );
+  assert.match(text(), /Marks: Nothing held/);
+});

@@ -815,14 +815,7 @@ fn commit_quotes_screened(
                         continue;
                     }
                     let sleeve = nivra_core::sleeve::Sleeve::of_key(&action.instrument_key);
-                    let receipt = plan["sleeve_writers"]
-                        .get(sleeve.as_str())
-                        .and_then(|value| {
-                            serde_json::from_value::<nivra_store::sleeve_writer::Assignment>(
-                                value.clone(),
-                            )
-                            .ok()
-                        });
+                    let receipt = redecision::writer_receipt(plan, sleeve);
                     if let Some(reason) = nivra_store::sleeve_writer::refusal(
                         &tx,
                         sleeve,
