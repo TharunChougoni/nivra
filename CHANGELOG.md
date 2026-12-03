@@ -13,6 +13,8 @@
   selection record reports `comparison_required`.
 - The equity lane records changes to its strategy selection in the session's
   trigger journal (#97).
+- Replay requires an explicit sizing policy for each funded sleeve (#95).
+  Buys in an unfunded sleeve are refused with `action_sleeve_unfunded`.
 - Pending Nifty options buys bind the dated lot, tick, expiry, and mandate
   shown to the decision lane. A queued buy from an earlier binary needs a
   fresh decision turn before it can fill.

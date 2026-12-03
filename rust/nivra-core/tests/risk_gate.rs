@@ -584,7 +584,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
         time: None,
     };
     let eq_units = size(
-        &sleeves.policies().cash,
+        sleeves.policies().get(Sleeve::Cash).unwrap(),
         &SizingInput {
             sleeve_equity: a("10000"),
             sleeve_cash: a("10000"),
@@ -663,7 +663,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
         time: None,
     };
     let opt_units = size(
-        &sleeves.policies().options,
+        sleeves.policies().get(Sleeve::Options).unwrap(),
         &SizingInput {
             sleeve_equity: a("15000"),
             sleeve_cash: a("15000"),

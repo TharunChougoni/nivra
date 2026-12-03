@@ -166,11 +166,14 @@ impl<'a> Observation<'a> {
         universe: &'a BTreeMap<String, Instrument>,
         costs: &'a CostStack,
     ) -> std::result::Result<Self, &'static str> {
+        // The call sizes cash only, so the cash sleeve must be funded and
+        // carry its policy; either missing ends the call.
         let sizing = portfolio
             .sizing
             .as_ref()
             .ok_or("strategy_sizing_policy_missing")?
-            .get(Sleeve::Cash);
+            .get(Sleeve::Cash)
+            .ok_or("strategy_sizing_policy_missing")?;
         let book = Book::new(portfolio, sizing, at_ms).map_err(|_| "strategy_book_invalid")?;
         let mut instruments = BTreeMap::new();
         for key in prospects

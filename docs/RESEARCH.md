@@ -679,6 +679,10 @@ The parameters are `{"version":1}` plus these optional fields:
 | `decision_latency_ms` | Absent or `0`: the actions apply on the observed receipt. Set it to the time between freezing an observation and applying its actions (at most `60000`) to model the paper controller's quote re-check |
 | `from_ms`, `to_ms` | The whole tape. The window limits strategy calls, not held exits |
 
+Cash replay allocates all of `capital` to the cash sleeve. Each funded sleeve
+needs an explicit sizing policy when replay starts. A buy for an unfunded
+sleeve is refused with `action_sleeve_unfunded`.
+
 The command prints the summary and the `report_sha256`, which is the SHA-256
 of the report file. [`fixtures/strategy/`](../fixtures/strategy/strategy.py) has an
 example strategy, tape and parameters.

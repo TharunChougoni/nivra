@@ -128,6 +128,7 @@ pub fn validate_actions(
                         | "action_stop_required"
                         | "action_strategy_buy_units"
                         | "action_sizing_policy_missing"
+                        | "action_sleeve_unfunded"
                         | "sleeve_positions_full"
                         | "size_stop_not_below_price"
                         | "size_below_lot"
@@ -212,7 +213,8 @@ fn check_action(
                 .sizing
                 .as_ref()
                 .ok_or("action_sizing_policy_missing")?
-                .get(sleeve);
+                .get(sleeve)
+                .ok_or("action_sleeve_unfunded")?;
             let costs = p.fee_policy(&i.key).map_err(|_| "action_fee_schedule")?;
             let fill = Portfolio::execution_with_costs(stop, i.tick, false, &costs)?;
             if !held.risk.fits_stop(
@@ -258,7 +260,8 @@ fn check_action(
             .sizing
             .as_ref()
             .ok_or("action_sizing_policy_missing")?
-            .get(sleeve);
+            .get(sleeve)
+            .ok_or("action_sleeve_unfunded")?;
         let opened = reserved
             .held
             .keys()

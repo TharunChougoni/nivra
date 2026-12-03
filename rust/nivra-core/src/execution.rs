@@ -1406,7 +1406,7 @@ impl Portfolio {
         conviction: Amount,
     ) -> Result<bool> {
         let sleeve = Sleeve::of_key(&position.instrument.key);
-        let Some(policy) = self.sizing.as_ref().map(|p| p.get(sleeve)) else {
+        let Some(policy) = self.sizing.as_ref().and_then(|p| p.get(sleeve)) else {
             return Ok(false);
         };
         let costs = self.fee_policy(&position.instrument.key)?;

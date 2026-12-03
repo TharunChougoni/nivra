@@ -18,7 +18,7 @@ use nivra_core::{
     historical::EventKind,
     market::MAX_FINANCIAL_AGE_MS,
     replay::digest,
-    sleeve::{SizingPolicy, SleevePolicies},
+    sleeve::{SizingPolicy, Sleeve, SleevePolicies},
     strategy::Feature,
     time::Timestamp,
 };
@@ -134,7 +134,7 @@ pub(super) struct Leg<'a> {
     capital: Amount,
     costs: CostStack,
     sizing: SizingPolicy,
-    portfolio: Portfolio,
+    pub(super) portfolio: Portfolio,
     selection: Selection,
     /// Remaining depth of the latest original receipt per key.
     depth: BTreeMap<String, Quote>,
@@ -231,11 +231,9 @@ impl<'a> Leg<'a> {
             .sizing
             .clone()
             .unwrap_or_else(SizingPolicy::shipped_cash);
-        // A cash replay has no options sleeve; its policy is never read.
-        portfolio.sizing = Some(SleevePolicies {
-            cash: sizing.clone(),
-            options: sizing.clone(),
-        });
+        portfolio.sizing = Some(SleevePolicies::funded(&portfolio, |sleeve| {
+            (sleeve == Sleeve::Cash).then(|| sizing.clone())
+        })?);
         portfolio.model_led = true;
         portfolio.settings = shared.execution.clone();
         // The parameters set which exits execute, whatever the tape recorded.

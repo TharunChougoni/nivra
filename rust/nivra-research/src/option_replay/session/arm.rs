@@ -70,10 +70,9 @@ impl ArmState {
             FeeSchedule::new(policy.replay.fees.clone())
                 .with_segment(Segment::NseFo, policy.replay.fees.clone()),
         );
-        book.sizing = Some(SleevePolicies {
-            cash: policy.replay.sizing.clone(),
-            options: policy.replay.sizing.clone(),
-        });
+        book.sizing = Some(SleevePolicies::funded(&book, |sleeve| {
+            (sleeve == Sleeve::Options).then(|| policy.replay.sizing.clone())
+        })?);
         book.settings.session_start_minute = policy.replay.session_start_minute;
         book.settings.session_end_minute = policy.replay.session_end_minute;
         Ok(Self {

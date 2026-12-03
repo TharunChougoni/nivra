@@ -147,6 +147,8 @@ mod leg;
 mod multi;
 mod prefetch;
 mod scan;
+#[cfg(test)]
+mod tests;
 mod translation;
 pub(crate) use multi::{Candidate, CandidateOutcome, run_candidates};
 use prefetch::Prefetch;

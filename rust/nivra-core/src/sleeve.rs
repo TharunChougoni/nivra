@@ -4,10 +4,11 @@
 //! the allocation ledger and the fills of that sleeve's instruments, so cash
 //! keeps a single owner and `Portfolio::reconcile` can check the split.
 //! `size` turns a sleeve's state and its configured policy into whole lots.
-use crate::execution::Result;
+use crate::execution::{Portfolio, Result};
 use crate::finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side};
 use crate::market::Segment;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 mod pnl;
 pub use pnl::{session_decision_pnl, session_strategy_pnl};
@@ -100,20 +101,36 @@ impl SizingPolicy {
     }
 }
 
-/// The runtime sizing policy of every sleeve, from the paper config.
+/// The runtime sizing policies a book sizes buys with, one entry per sleeve
+/// an explicit source named. A sleeve without an entry is unfunded and its
+/// buys are refused: no sleeve is ever sized by another sleeve's policy.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct SleevePolicies {
-    pub cash: SizingPolicy,
-    pub options: SizingPolicy,
-}
+pub struct SleevePolicies(BTreeMap<Sleeve, SizingPolicy>);
 
 impl SleevePolicies {
-    pub fn get(&self, sleeve: Sleeve) -> &SizingPolicy {
-        match sleeve {
-            Sleeve::Cash => &self.cash,
-            Sleeve::Options => &self.options,
+    /// The policies of the funded sleeves. `explicit` names each funded
+    /// sleeve's policy; a funded sleeve without one is `sleeve_policy_missing`,
+    /// so a product newly admitted to a book must bring its own policy. An
+    /// unfunded sleeve keeps no entry, so its buys are refused instead of
+    /// inheriting another sleeve's sizing.
+    pub fn funded(
+        book: &Portfolio,
+        explicit: impl Fn(Sleeve) -> Option<SizingPolicy>,
+    ) -> Result<Self> {
+        let mut policies = BTreeMap::new();
+        for sleeve in Sleeve::ALL {
+            if book.sleeve_allocation(sleeve)? > Amount::ZERO {
+                let policy = explicit(sleeve).ok_or("sleeve_policy_missing")?;
+                policy.validate()?;
+                policies.insert(sleeve, policy);
+            }
         }
+        Ok(Self(policies))
+    }
+
+    /// A funded sleeve's explicit policy. `None` for an unfunded sleeve.
+    pub fn get(&self, sleeve: Sleeve) -> Option<&SizingPolicy> {
+        self.0.get(&sleeve)
     }
 }
 
@@ -172,10 +189,10 @@ impl SleeveConfigs {
     }
 
     pub fn policies(&self) -> SleevePolicies {
-        SleevePolicies {
-            cash: self.cash.policy(),
-            options: self.options.policy(),
-        }
+        SleevePolicies(BTreeMap::from([
+            (Sleeve::Cash, self.cash.policy()),
+            (Sleeve::Options, self.options.policy()),
+        ]))
     }
 
     /// The opening allocation ledger of a fresh book. A sleeve with no
@@ -428,6 +445,25 @@ mod tests {
             min_order_rupees: a("200"),
         }
     }
+
+    #[test]
+    fn only_a_funded_sleeve_with_an_explicit_policy_sizes() {
+        let cash = policy();
+        let book = Portfolio::with_capital(a("5000"));
+        let policies = SleevePolicies::funded(&book, |sleeve| {
+            (sleeve == Sleeve::Cash).then(|| cash.clone())
+        })
+        .unwrap();
+        assert_eq!(policies.get(Sleeve::Cash), Some(&cash));
+        assert_eq!(policies.get(Sleeve::Options), None);
+        assert_eq!(
+            SleevePolicies::funded(&book, |_| None)
+                .unwrap_err()
+                .to_string(),
+            "sleeve_policy_missing"
+        );
+    }
+
     fn input<'a>(costs: &'a CostStack, stop: &str) -> SizingInput<'a> {
         SizingInput {
             sleeve_equity: a("5000"),
