@@ -1206,6 +1206,86 @@ export interface ResearchFinding {
   next_test?: string;
   created_at_ms?: number;
 }
+/** One campaign's trial use and its holdout, as metadata only. */
+export interface LineageCampaign {
+  id?: number;
+  name?: string;
+  segment?: string;
+  status?: string;
+  development_from?: string;
+  development_to?: string;
+  selection_from?: string;
+  trial_cap?: number;
+  trials_used?: number;
+  holdout?: {
+    finalist?: number;
+    from?: string;
+    to?: string;
+    state?: string;
+    verdict?: string | null;
+  } | null;
+}
+/** How one attempt of an experiment stands. */
+export interface LineageAttempt {
+  attempt_no?: number;
+  state?: string;
+  failure?: string | null;
+}
+/** One experiment's lineage: graded state, frozen digests and attempts. */
+export interface LineageExperiment {
+  id: number;
+  idea_id?: number;
+  parent_id?: number | null;
+  stage?: string;
+  ordinal?: number;
+  status?: string;
+  verdict?: string | null;
+  reason?: string | null;
+  interpreted?: boolean;
+  source_sha256?: string | null;
+  params_sha256?: string | null;
+  manifest_sha256?: string | null;
+  evaluator_sha256?: string | null;
+  attempts?: LineageAttempt[];
+}
+/** The registration an accepted experiment earned. */
+export interface LineageRegistration {
+  experiment_id?: number;
+  library_id?: string | null;
+  state?: string;
+}
+/** The forward evidence one registered strategy is collecting. */
+export interface LineageShadow {
+  strategy_id?: string;
+  state?: string;
+  reason?: string | null;
+  end_ms?: number;
+  sessions?: string[];
+}
+/** One cell's incumbent: the experiment selection kept. */
+export interface LineageIncumbent {
+  campaign_id?: number;
+  segment?: string;
+  family?: string;
+  regime?: string;
+  incumbent_experiment_id?: number;
+}
+/** A comparison's recorded job status. */
+export interface LineageComparison {
+  task_id: string;
+  requested_by: { session: string; lane: string };
+  status: string;
+  submitted_ms: number;
+}
+/** How the newest ideas became the strategies that run, in one read. */
+export interface ResearchLineage extends Availability {
+  campaigns?: LineageCampaign[];
+  experiments?: LineageExperiment[];
+  registrations?: LineageRegistration[];
+  shadow?: LineageShadow[];
+  incumbents?: LineageIncumbent[];
+  comparisons?: LineageComparison[];
+}
 /** `/api/v1/research`: research turns, the trigger journal and the record. */
 export interface ResearchResponse extends Availability {
   v?: number;
@@ -1218,6 +1298,7 @@ export interface ResearchResponse extends Availability {
         findings?: ResearchFinding[];
       })
     | null;
+  lineage?: ResearchLineage | null;
   workspace?: { available?: boolean } | null;
 }
 /** `/api/v1/research/files`: one folder listing or one text file. */

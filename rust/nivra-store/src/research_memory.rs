@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod control;
+mod lineage;
 mod objects;
 mod options;
 pub use options::OptionStage;
@@ -18,6 +19,7 @@ mod qualification;
 pub use qualification::Holdout;
 mod records;
 mod shadow;
+pub use lineage::Lineage;
 pub use objects::{BackupReport, verify};
 pub use records::*;
 use records::{

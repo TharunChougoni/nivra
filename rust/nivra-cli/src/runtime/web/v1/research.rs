@@ -1,11 +1,17 @@
 //! `GET /api/v1/research` and `/api/v1/research/files`: what the research
 //! lane did and wrote, read only. The record comes from `research.sqlite`
-//! opened read only; the workspace view lists directories and returns text
-//! files under `<sessions>/research/workspace`, never following a link.
+//! opened read only, and the `lineage` block follows each idea to its status:
+//! the campaign's trials and holdout metadata, the experiments' attempts and
+//! frozen digests, registrations, shadow windows, selections and the newest
+//! diagnostic comparisons as metadata. The workspace view lists directories
+//! and returns text files under `<sessions>/research/workspace`, never
+//! following a link.
 use super::journal;
 use super::ops::{AGENT_FILES, AGENT_JOURNAL_MAX_BYTES, agent_turn_row, trigger_row};
 use super::*;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::os::unix::fs::OpenOptionsExt;
 
 /// Research turns and trigger journal rows one read returns, newest first.
@@ -13,6 +19,8 @@ const MAX_TURNS: usize = 50;
 const MAX_TRIGGERS: usize = 100;
 /// Ideas one read returns, each with up to four experiments and findings.
 const MAX_IDEAS: usize = 30;
+/// Diagnostic comparisons one read returns, newest first.
+const MAX_COMPARISONS: usize = 10;
 const MAX_ENTRIES: usize = 500;
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const TEXT_EXTENSIONS: [&str; 9] = [
@@ -51,13 +59,13 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
         return error("503 Service Unavailable", "agent_journal_unavailable");
     };
     let research = research_root(session_root);
-    let memory = research
+    let record = research
         .as_deref()
         .ok_or("research_store_unavailable")
         .and_then(|root| {
             let store = nivra_store::research_memory::Store::open_read_only(root)
                 .map_err(|error| error.0)?;
-            store
+            let history = store
                 .history(&nivra_store::research_memory::HistoryQuery {
                     campaign_id: None,
                     family: None,
@@ -66,20 +74,78 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
                     before_id: None,
                     limit: MAX_IDEAS,
                 })
-                .map_err(|error| error.0)
-        })
-        .map_or_else(
-            |reason| json!({"unavailable":true,"reason":reason}),
-            |history| json!(history),
-        );
+                .map_err(|error| error.0)?;
+            let ideas = history.ideas.iter().map(|idea| idea.id).collect::<Vec<_>>();
+            let lineage = store.lineage(&ideas).map_err(|error| error.0)?;
+            Ok((history, lineage))
+        });
+    let (memory, mut lineage) = match record {
+        Ok((history, lineage)) => (json!(history), json!(lineage)),
+        Err(reason) => (
+            json!({"unavailable":true,"reason":reason}),
+            json!({"unavailable":true,"reason":reason}),
+        ),
+    };
+    lineage["comparisons"] = json!(comparisons(session_root));
     let workspace = research
         .map(|root| root.join("workspace"))
         .is_some_and(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()));
     json_reply(
         head,
         json!({"v":1,"turns":turns,"triggers":triggers,"memory":memory,
+            "lineage":lineage,
             "workspace":{"available":workspace},"execution_authorized":false}),
     )
+}
+
+#[derive(Deserialize, Serialize)]
+struct ComparisonActivity {
+    task_id: String,
+    status: String,
+    submitted_ms: i64,
+    requested_by: ComparisonRequester,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ComparisonRequester {
+    session: NaiveDate,
+    lane: String,
+}
+
+// The result is absent here because the research harness rechecks protected
+// dates before releasing it, even for a comparison that already finished.
+fn comparisons(session_root: &Path) -> Vec<ComparisonActivity> {
+    let Some(sessions) = session_root.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(sessions.join("strategy-comparison-jobs")) else {
+        return Vec::new();
+    };
+    let mut rows = BTreeMap::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".json"))
+            .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            continue;
+        };
+        let Ok(bytes) = crate::read_bounded(&entry.path(), 32 * 1024 * 1024) else {
+            continue;
+        };
+        let Ok(row) = serde_json::from_slice::<ComparisonActivity>(&bytes) else {
+            continue;
+        };
+        if row.task_id != format!("compare-{id}") {
+            continue;
+        }
+        rows.insert((row.submitted_ms, row.task_id.clone()), row);
+        if rows.len() > MAX_COMPARISONS {
+            rows.pop_first();
+        }
+    }
+    rows.into_values().rev().collect()
 }
 
 /// The relative path's segments, or why it is refused. Hidden names and

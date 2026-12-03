@@ -1,13 +1,11 @@
-import { ChevronRight, FileText, Folder, Microscope } from "lucide-react";
+import { ChevronRight, FileText, Folder } from "lucide-react";
 import { useState } from "react";
 import { laneHref } from "../../app/router";
 import { useWorkspace } from "../../app/workspace";
 import { clock, datetime } from "../../data";
 import {
   LABELS,
-  REFERENCE_STRATEGY_LABELS,
   RESEARCH,
-  RESEARCH_LOOP_LABELS,
   STRATEGIES,
   TRIGGER_LABELS,
   laneLabel,
@@ -16,9 +14,7 @@ import {
 } from "../../labels";
 import { useRead, useRevision } from "../../reads";
 import type {
-  ResearchExperiment,
   ResearchFile,
-  ResearchFinding,
   ResearchResponse,
   TriggerRow,
 } from "../../types";
@@ -26,10 +22,11 @@ import { cn } from "../../ui/cn";
 import { Markdown } from "../../ui/Markdown";
 import { PageHeader } from "../../ui/PageHeader";
 import { Rise, Stagger } from "../../ui/motion";
-import { Empty, Loadable, Panel, StatusMark } from "../../ui/primitives";
+import { Empty, Loadable, Panel } from "../../ui/primitives";
 import { Table } from "../../ui/Table";
 import { TurnRow } from "../lanes/parts";
-import { ResearchLoop, experimentOutcome } from "./Loop";
+import { ResearchLoop } from "./Loop";
+import { Lineage } from "./Lineage";
 
 /** What a trigger row says in words: its kinds and reasons, or the row's own reason. */
 export function triggerWhy(row: TriggerRow): string {
@@ -41,80 +38,6 @@ export function triggerWhy(row: TriggerRow): string {
   if (more > 0) parts.push(`+${more}`);
   if (parts.length) return parts.join(", ");
   return row.reason ? plain(row.reason, TRIGGER_LABELS) : plain(null);
-}
-
-function Record({ research }: { research: ResearchResponse | null }) {
-  const memory = research?.memory;
-  if (!memory || memory.unavailable)
-    return <Empty icon={Microscope} title={RESEARCH.recordUnavailable} />;
-  const ideas = memory.ideas ?? [];
-  if (!ideas.length)
-    return <Empty icon={Microscope} title={RESEARCH.noIdeas} />;
-  const byIdea = <T extends { idea_id?: number | null }>(
-    rows: T[] | undefined,
-    id: number,
-  ) => (rows ?? []).filter((row) => row.idea_id === id);
-  return (
-    <ul className="max-h-[560px] divide-y divide-line-subtle overflow-y-auto">
-      {ideas.map((idea) => {
-        const experiments: ResearchExperiment[] = byIdea(
-          memory.experiments,
-          idea.id,
-        );
-        const findings: ResearchFinding[] = byIdea(memory.findings, idea.id);
-        return (
-          <li key={idea.id} className="space-y-1.5 px-4 py-3">
-            <div className="flex flex-wrap items-baseline gap-2 text-caption text-text-3">
-              <span className="num">#{idea.id}</span>
-              {idea.family && (
-                <span>{plain(idea.family, REFERENCE_STRATEGY_LABELS)}</span>
-              )}
-              <span className="ml-auto">
-                {plain(idea.status, RESEARCH_LOOP_LABELS)}
-              </span>
-            </div>
-            <p className="text-body text-text">
-              {idea.hypothesis ?? plain(null)}
-            </p>
-            {idea.falsifier && (
-              <p className="text-dense text-text-3">
-                {RESEARCH.falsifier}: {idea.falsifier}
-              </p>
-            )}
-            {experiments.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 text-dense">
-                <span className="text-text-3">{RESEARCH.experiments}</span>
-                {experiments.map((e) => {
-                  const outcome = experimentOutcome(e);
-                  return (
-                    <StatusMark
-                      key={e.id}
-                      status={outcome.status}
-                      title={e.reason ?? undefined}
-                    >
-                      #{e.ordinal ?? e.id} {outcome.label}
-                    </StatusMark>
-                  );
-                })}
-              </div>
-            )}
-            {findings.map((f) => (
-              <div key={f.id} className="text-dense">
-                <span className="text-text-3">{RESEARCH.findings}: </span>
-                <span className="text-text-2">{f.claim}</span>
-                {f.next_test && (
-                  <span className="text-text-3">
-                    {" "}
-                    · {RESEARCH.nextTest}: {f.next_test}
-                  </span>
-                )}
-              </div>
-            ))}
-          </li>
-        );
-      })}
-    </ul>
-  );
 }
 
 function OpenedFile({ path, revision }: { path: string; revision: string }) {
@@ -295,7 +218,7 @@ export function ResearchPage() {
             flush
           >
             <Loadable state={research.state} hasValue={!!body} rows={4}>
-              <Record research={body} />
+              <Lineage research={body} />
             </Loadable>
           </Panel>
         </Rise>

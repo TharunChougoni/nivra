@@ -79,10 +79,32 @@ test("research shows the loop, its turns, record, workspace and trigger journal"
   );
   assert.match(text(), /Wrong if: Fewer than half of breakouts hold/);
   const record = await screen.findByRole("region", {
-    name: "Ideas and experiments",
+    name: "Idea lineage",
   });
   assert.match(record.textContent ?? "", /VWAP reversion/);
   assert.doesNotMatch(record.textContent ?? "", /Vwap reversion/);
+  // The lineage view traces one idea to its status: campaign trials and
+  // holdout metadata, the graded qualifying trial with its frozen digests,
+  // attempts, registration, shadow and selection, and the diagnostic
+  // comparisons beside them.
+  const lineage = record.textContent ?? "";
+  assert.match(lineage, /cash-bars-2026/);
+  assert.match(lineage, /17 \/ 40/);
+  assert.match(lineage, /Holdout/);
+  assert.match(lineage, /Reserved/);
+  assert.match(lineage, /2026-11-24 to 2026-12-04/);
+  assert.match(lineage, /These dates are sealed/);
+  assert.match(lineage, /Qualifying/);
+  assert.match(lineage, /Trial #2/);
+  assert.match(lineage, /Strategy replay env invalid/);
+  assert.match(lineage, /Registration/);
+  assert.match(lineage, /Completed/);
+  assert.match(lineage, /Collecting evidence/);
+  assert.match(lineage, /Incumbent/);
+  assert.match(lineage, /Diagnostic comparisons/);
+  assert.match(lineage, /Diagnostic/);
+  assert.match(lineage, /Finished/);
+  assert.match(lineage, /Running/);
   assert.ok(
     screen
       .getAllByRole("link")

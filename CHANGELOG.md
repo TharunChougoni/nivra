@@ -38,6 +38,9 @@
   (#87).
 - The dashboard shows the entry writer and its generation, held-lot origin,
   protection, exposure, and mark freshness for each funded sleeve (#88).
+- The research dashboard traces ideas through graded trials and the recorded
+  registration, shadow and selection history. Diagnostics show job status.
+  Holdouts show their window and state, with the verdict after retirement (#89).
 - `nivra-tools futures-ledger` replays a separately funded offline index
   futures book. It accounts for signed positions, margin and reductions,
   daily variation, expiry settlement, and separate roll fills.

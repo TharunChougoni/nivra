@@ -3152,6 +3152,106 @@ export function researchAt(data: MockData, now: number): ResearchResponse {
         },
       ],
     },
+    lineage: {
+      campaigns: [
+        {
+          id: 1,
+          name: "cash-bars-2026",
+          segment: "nse_eq",
+          status: "active",
+          development_from: "2026-08-23",
+          development_to: "2026-11-22",
+          selection_from: "2026-11-23",
+          trial_cap: 40,
+          trials_used: 17,
+          holdout: {
+            finalist: 3,
+            from: "2026-11-24",
+            to: "2026-12-04",
+            state: "reserved",
+            verdict: null,
+          },
+        },
+      ],
+      experiments: [
+        {
+          id: 5,
+          idea_id: 2,
+          stage: "bars",
+          ordinal: 4,
+          status: "scored",
+          verdict: "reject",
+          reason: "costs ate the edge",
+          interpreted: true,
+          source_sha256: hex(rng(11), 64),
+          params_sha256: hex(rng(12), 64),
+          manifest_sha256: hex(rng(13), 64),
+          evaluator_sha256: hex(rng(14), 64),
+          attempts: [
+            {
+              attempt_no: 1,
+              state: "failed",
+              failure: "strategy_replay_env_invalid",
+            },
+            { attempt_no: 2, state: "succeeded", failure: null },
+          ],
+        },
+        {
+          id: 3,
+          idea_id: 1,
+          stage: "bars",
+          ordinal: 2,
+          status: "scored",
+          verdict: "keep",
+          reason: "net positive on 4 of 5 sessions",
+          interpreted: true,
+          source_sha256: hex(rng(15), 64),
+          params_sha256: hex(rng(16), 64),
+          manifest_sha256: hex(rng(17), 64),
+          evaluator_sha256: hex(rng(18), 64),
+          attempts: [{ attempt_no: 1, state: "succeeded", failure: null }],
+        },
+      ],
+      registrations: [
+        {
+          experiment_id: 3,
+          library_id: "strat-orb-v1-7c4d5e6f",
+          state: "completed",
+        },
+      ],
+      shadow: [
+        {
+          strategy_id: "strat-orb-v1-7c4d5e6f",
+          state: "running",
+          reason: null,
+          end_ms: data.closeMs,
+          sessions: [data.session],
+        },
+      ],
+      incumbents: [
+        {
+          campaign_id: 1,
+          segment: "nse_eq",
+          family: "opening_range_breakout",
+          regime: "trend",
+          incumbent_experiment_id: 3,
+        },
+      ],
+      comparisons: [
+        {
+          task_id: "compare-3f2a9c81d04b7e5f",
+          requested_by: { session: data.session, lane: "equity" },
+          status: "finished",
+          submitted_ms: now - 45 * 60_000,
+        },
+        {
+          task_id: "compare-8b1d0e4a7c39f221",
+          requested_by: { session: data.session, lane: "equity" },
+          status: "running",
+          submitted_ms: now - 5 * 60_000,
+        },
+      ],
+    },
     workspace: { available: true },
   };
 }
