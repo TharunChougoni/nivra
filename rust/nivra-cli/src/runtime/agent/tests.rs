@@ -2246,3 +2246,49 @@ fn a_book_whose_sleeve_sums_overflow_fails_the_brief_instead_of_dropping_sleeves
     .unwrap_err();
     assert_eq!(error.to_string(), "exact_decimal_range_exceeded");
 }
+
+#[test]
+fn model_roles_map_three_canonical_roles_while_preserving_pre_cutover_options_lanes() {
+    use nivra_store::research_memory::{ModelRole, NewHandoff, Store};
+
+    assert_eq!(Lane::Research.model_role(), Some(ModelRole::Researcher));
+    assert_eq!(Lane::Review.model_role(), Some(ModelRole::Reviewer));
+    assert_eq!(Lane::Equity.model_role(), Some(ModelRole::Portfolio));
+    // Pre-cutover options lanes keep their original role names until options
+    // shadow qualification completes.
+    assert_eq!(Lane::Gate.model_role(), None);
+    assert_eq!(Lane::Fno.model_role(), None);
+    assert_eq!(Lane::Gate.role_label(), "gate");
+    assert_eq!(Lane::Fno.role_label(), "fno");
+    assert_eq!(Lane::Equity.role_label(), "portfolio");
+
+    let dir = tempfile::tempdir().unwrap();
+    let c = crate::runtime::tests::config(dir.path());
+    let root = crate::runtime::rollover::root(&c).unwrap().join("research");
+    let store = Store::open(&root).unwrap();
+    store
+        .record_handoff(&NewHandoff {
+            event_id: "evt-brief-rebuild".into(),
+            from_role: ModelRole::Reviewer,
+            to_role: ModelRole::Portfolio,
+            mandate: "cash_equity".into(),
+            campaign_id: None,
+            source_digest: Some("c".repeat(64)),
+            params_digest: Some("d".repeat(64)),
+            evidence_from: Some("2026-11-01".into()),
+            evidence_to: Some("2026-11-15".into()),
+            decision_cutoff_ms: 1_700_000_000_000,
+            verdict: Some("approved".into()),
+            run_generation: 2,
+            expires_at_ms: Some(1_700_000_090_000),
+            reason: "rebuilt after compaction".into(),
+            created_at_ms: 1_700_000_000_010,
+        })
+        .unwrap()
+        .unwrap();
+    let rebuilt = lanes::rebuild_handoff_brief(&c, Lane::Equity).unwrap();
+    assert_eq!(rebuilt["role"], "portfolio");
+    assert_eq!(rebuilt["handoff"]["event_id"], "evt-brief-rebuild");
+    assert_eq!(rebuilt["handoff"]["run_generation"], 2);
+    assert!(lanes::rebuild_handoff_brief(&c, Lane::Gate).is_none());
+}

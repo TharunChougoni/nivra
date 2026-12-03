@@ -34,6 +34,11 @@
   input, proves shared-wallet collateral isolation against cash and option
   sleeves, and constructs research-only continuous series with recorded
   provenance (#96).
+- Model turns now record canonical role labels (`researcher`, `reviewer`,
+  `portfolio`) while preserving pre-cutover `gate` and `fno` lanes
+  under their original role names, and `research.sqlite` persists deduplicated
+  role-to-role handoffs (`handoff` table) with expiry and run-generation
+  validation for brief reconstruction (#98).
 - The equity lane records changes to its strategy selection in the session's
   trigger journal (#97).
 - Replay requires an explicit sizing policy for each funded sleeve (#95).

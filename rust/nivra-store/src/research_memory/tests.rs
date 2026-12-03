@@ -645,3 +645,78 @@ fn v2_migrates_in_place_and_unassigned_ideas_and_findings_are_retained() {
         Some(1)
     );
 }
+
+#[test]
+fn handoffs_deduplicate_rebuild_briefs_and_reject_expired_or_stale_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let handoff = NewHandoff {
+        event_id: "evt-handoff-1".into(),
+        from_role: ModelRole::Researcher,
+        to_role: ModelRole::Reviewer,
+        mandate: "cash_equity".into(),
+        campaign_id: None,
+        source_digest: Some("a".repeat(64)),
+        params_digest: Some("b".repeat(64)),
+        evidence_from: Some("2026-11-01".into()),
+        evidence_to: Some("2026-11-20".into()),
+        decision_cutoff_ms: 1_700_000_000_000,
+        verdict: Some("keep".into()),
+        run_generation: 3,
+        expires_at_ms: Some(1_700_000_060_000),
+        reason: "finalist ready for review".into(),
+        created_at_ms: 1_700_000_000_100,
+    };
+    let saved = store.record_handoff(&handoff).unwrap().unwrap();
+    assert_eq!(saved.from_role, ModelRole::Researcher);
+    assert_eq!(saved.to_role, ModelRole::Reviewer);
+    // Duplicate event_id is deduplicated cleanly.
+    assert_eq!(store.record_handoff(&handoff).unwrap(), None);
+
+    // Persisted nomination for portfolio role survives reopen/recovery.
+    let nomination = NewHandoff {
+        event_id: "evt-nomination-1".into(),
+        from_role: ModelRole::Reviewer,
+        to_role: ModelRole::Portfolio,
+        mandate: "cash_equity".into(),
+        campaign_id: None,
+        source_digest: Some("a".repeat(64)),
+        params_digest: Some("b".repeat(64)),
+        evidence_from: Some("2026-11-01".into()),
+        evidence_to: Some("2026-11-20".into()),
+        decision_cutoff_ms: 1_700_000_010_000,
+        verdict: Some("approved".into()),
+        run_generation: 3,
+        expires_at_ms: Some(1_700_000_060_000),
+        reason: "reviewed candidate nominated".into(),
+        created_at_ms: 1_700_000_010_100,
+    };
+    store.record_handoff(&nomination).unwrap().unwrap();
+    drop(store);
+
+    let reopened = Store::open_read_only(dir.path()).unwrap();
+    let latest = reopened
+        .latest_handoff(ModelRole::Portfolio, Some("cash_equity"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.event_id, "evt-nomination-1");
+    assert_eq!(
+        reopened
+            .handoffs_for_role(ModelRole::Reviewer, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    // Valid inside expiry and on matching generation.
+    assert_eq!(latest.validate_for_apply(1_700_000_050_000, 3), Ok(()));
+    // Timed-out nomination fails.
+    assert_eq!(
+        latest.validate_for_apply(1_700_000_060_001, 3),
+        Err("handoff_nomination_expired")
+    );
+    // Nomination applied after a writer generation switch fails.
+    assert_eq!(
+        latest.validate_for_apply(1_700_000_050_000, 4),
+        Err("handoff_generation_stale")
+    );
+}

@@ -60,6 +60,28 @@ impl Lane {
             Lane::Gate => "gate",
         }
     }
+
+    /// Canonical three-role mapping (`researcher` / `reviewer` /
+    /// `portfolio`). Pre-cutover `gate` and `fno` lanes stay wired
+    /// to their options mandate until a long-option algorithm qualifies in
+    /// shadow, preserving transcripts under their original role names.
+    pub(crate) const fn model_role(self) -> Option<nivra_store::research_memory::ModelRole> {
+        use nivra_store::research_memory::ModelRole;
+        match self {
+            Lane::Research => Some(ModelRole::Researcher),
+            Lane::Review => Some(ModelRole::Reviewer),
+            Lane::Equity => Some(ModelRole::Portfolio),
+            Lane::Fno | Lane::Gate => None,
+        }
+    }
+
+    /// Human-readable role label journalled alongside the lane name.
+    pub(crate) const fn role_label(self) -> &'static str {
+        match self.model_role() {
+            Some(role) => role.as_str(),
+            None => self.as_str(),
+        }
+    }
 }
 
 /// The provider and model pi uses for a lane. Switching models is a config

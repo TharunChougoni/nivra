@@ -177,6 +177,26 @@ CREATE TABLE IF NOT EXISTS holdout_report(
   report_blob TEXT
 );
 
+CREATE TABLE IF NOT EXISTS handoff(
+  id INTEGER PRIMARY KEY,
+  event_id TEXT NOT NULL UNIQUE,
+  from_role TEXT NOT NULL CHECK(from_role IN ('researcher','reviewer','portfolio')),
+  to_role TEXT NOT NULL CHECK(to_role IN ('researcher','reviewer','portfolio')),
+  mandate TEXT NOT NULL,
+  campaign_id INTEGER REFERENCES campaign(id),
+  source_digest TEXT,
+  params_digest TEXT,
+  evidence_from TEXT,
+  evidence_to TEXT,
+  decision_cutoff_ms INTEGER NOT NULL,
+  verdict TEXT,
+  run_generation INTEGER NOT NULL,
+  expires_at_ms INTEGER,
+  reason TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS handoff_role_time ON handoff(to_role, created_at_ms DESC, id DESC);
+
 CREATE TABLE IF NOT EXISTS replay_exposure(
   from_day TEXT NOT NULL,
   to_day TEXT NOT NULL,

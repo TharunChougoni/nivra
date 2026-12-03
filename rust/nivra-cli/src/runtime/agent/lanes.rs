@@ -779,7 +779,7 @@ impl<'a> LaneRunner<'a> {
             outcome.error = Some("agent_research_answer_failed".into());
         }
         let mut line = json!({
-            "turn_id":id,"lane":lane,"trigger":trigger,"at_ms":now,
+            "turn_id":id,"lane":lane,"role":lane.role_label(),"trigger":trigger,"at_ms":now,
             "scope":scope,"cutoff_ms":cutoff,"budget_left":budget_left,
             "status":outcome.status,"error":outcome.error,"model":outcome.model,"provider":outcome.provider,
             "usage":outcome.usage,"session_file":outcome.session_file,"prompt_sha256":outcome.prompt_sha256,
@@ -1033,4 +1033,18 @@ pub(crate) fn latest_turns(c: &Config) -> Result<BTreeMap<Lane, JournaledTurn>> 
         }
     }
     Ok(latest)
+}
+
+/// Rebuild the durable role handoff context from `research.sqlite` so a turn
+/// brief can recover after compaction, restart or model fallback.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn rebuild_handoff_brief(c: &Config, lane: Lane) -> Option<Value> {
+    let role = lane.model_role()?;
+    let root = crate::runtime::rollover::root(c).ok()?.join("research");
+    let store = nivra_store::research_memory::Store::open_read_only(&root).ok()?;
+    let handoff = store.latest_handoff(role, None).ok()??;
+    Some(json!({
+        "role": role.as_str(),
+        "handoff": handoff,
+    }))
 }

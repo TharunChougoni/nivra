@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod control;
+mod handoff;
 mod lineage;
+pub use handoff::{HandoffRecord, ModelRole, NewHandoff};
 mod objects;
 mod options;
 pub use options::OptionStage;
