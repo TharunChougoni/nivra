@@ -170,7 +170,7 @@ fn losing_fallback_book(open: i64) -> Portfolio {
 }
 
 #[test]
-fn host_rotates_on_loss_with_spent_lane_budget_and_holds_on_refused_comparison() {
+fn host_keeps_the_incumbent_when_comparison_is_missing_or_refused() {
     for refused in [false, true] {
         assert_host_rotation(refused);
     }
@@ -258,7 +258,6 @@ fn assert_host_rotation(refused: bool) {
     };
     service.tick(&cycle, &mut db).unwrap();
 
-    // What a spent budget could not buy: the host ran the rotation rule.
     let library = crate::runtime::strategy_library::Library::at(
         crate::runtime::strategy_library::root(&c).unwrap(),
     );
@@ -268,26 +267,19 @@ fn assert_host_rotation(refused: bool) {
             .running
             .map(|running| running.run_id());
     let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
-    if refused {
-        assert_eq!(running.as_deref(), Some("fallback:vwap_trend"));
-        assert!(journal.contains(r#""event":"rotation_held""#), "{journal}");
-        let hold = strategy_rotation::Hold::read(&c, c.session)
-            .unwrap()
-            .unwrap();
-        assert_eq!(hold.running, "fallback:vwap_trend");
-        assert_eq!(hold.reason, "comparison_window_protected");
+    let reason = if refused {
+        "comparison_window_protected"
     } else {
-        assert_eq!(running.as_deref(), Some("fallback:vwap_reversion"));
-        assert!(journal.contains(r#""event":"rotation""#), "{journal}");
-        assert!(
-            journal.contains(r#""from":"fallback:vwap_trend""#),
-            "{journal}"
-        );
-        assert!(
-            journal.contains(r#""to":"fallback:vwap_reversion""#),
-            "{journal}"
-        );
-    }
+        "comparison_required"
+    };
+    assert_eq!(running.as_deref(), Some("fallback:vwap_trend"));
+    assert!(!journal.contains(r#""event":"rotation""#), "{journal}");
+    assert!(journal.contains(r#""event":"rotation_held""#), "{journal}");
+    let hold = strategy_rotation::Hold::read(&c, c.session)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hold.running, "fallback:vwap_trend");
+    assert_eq!(hold.reason, reason);
     // The per-sleeve selection record outlives the scan: whatever was chosen, the
     // incumbent, the comparable result and the durable reason are on disk for
     // the next scan, a restart and the dashboard.
@@ -302,35 +294,18 @@ fn assert_host_rotation(refused: bool) {
     assert!(record.incumbent_eligible);
     assert!(!record.owner_pinned);
     assert_eq!(record.next_review, c.session.succ_opt().unwrap());
-    if refused {
-        // Partial evidence keeps the incumbent with its own reason.
-        assert_eq!(record.challenger, None);
-        assert_eq!(
-            record.decision,
-            strategy_rotation::selection::Decision::Keep {
-                reason: "comparison_window_protected".into(),
-                awaiting: Vec::new()
-            }
-        );
-        assert_eq!(
-            record.evidence,
-            Some(json!({"status":"refused","reason":"comparison_window_protected"}))
-        );
-    } else {
-        // The loss rule named the challenger and the selector ratified it.
-        assert_eq!(
-            record.challenger.as_deref(),
-            Some("fallback:vwap_reversion")
-        );
-        assert_eq!(
-            record.decision,
-            strategy_rotation::selection::Decision::Switch {
-                to: "fallback:vwap_reversion".into(),
-                reason: "selection_without_comparison".into()
-            }
-        );
-        assert_eq!(record.evidence, None);
-    }
+    assert_eq!(record.challenger, None);
+    assert_eq!(
+        record.decision,
+        strategy_rotation::selection::Decision::Keep {
+            reason: reason.into(),
+            awaiting: Vec::new()
+        }
+    );
+    assert_eq!(
+        record.evidence,
+        refused.then(|| json!({"status":"refused","reason":reason}))
+    );
     // The skipped turn is journalled too, so the record shows why no model ran.
     assert!(
         journal.contains(r#""event":"skipped""#) && journal.contains("agent_budget_exhausted"),

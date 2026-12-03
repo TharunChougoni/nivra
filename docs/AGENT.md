@@ -146,21 +146,15 @@ rotation evidence. The call and idle windows above still reset on switch.
 
 ### Rotation runs in code
 
-A strategy that ran and lost this session rotates without waiting for a model.
-When `losing` fires and the brief's own `session_results` say the running
-strategy opened inventory and lost it, the host records the rotation itself,
-before that scan's lane turn: the first alternative that has not lost this
-session (a runnable accepted version first, then the configured fallbacks in
-order), else the alternative with the smallest session loss. Equal losses keep
-the running strategy, so the book never flips between equals. The control log
-entry carries no turn ID and its reason names both after-cost results, and
-`triggers.ndjson` gets a `rotation` line with `from` and `to`.
+When `losing` fires and the book's `session_results` show a loss, the host
+checks for a completed comparison that names an eligible challenger. It
+keeps the incumbent and records `comparison_required` when there is no
+comparison. When the host rotates, the control log names the comparison
+and `triggers.ndjson` gets a `rotation` line with `from` and `to`.
 
-The health rule spends no model budget, so it keeps evaluating after the
-equity lane's daily calls or cost are spent: a spent budget suppresses the
-turn, never the trigger or the rotation. The thresholds live in the agent
-settings, so the rotation runs wherever the health trigger does; a book with
-no `agent` block has no health evaluation and keeps the library's choice.
+The host keeps evaluating after the equity lane spends its daily call or cost
+budget. It can use a comparison that already completed. If no comparison
+exists, the incumbent stays. The health trigger uses the agent settings.
 
 Once the equity lane submits a diagnostic comparison, the host and the lane
 use the latest batch to judge a switch for that session. Both keep the running
@@ -415,10 +409,9 @@ Each lane has a daily allowance per session date in `model/agent/usage.json`.
   `agent_tool_budget_exhausted`.
 - A turn cut off by a crash is charged once from its last usage checkpoint.
 
-A lane budget limits model spend only, never positions, losses or exposure. A
-spent equity budget skips its turns, but the deterministic rules keep running:
-the strategy health trigger still fires and a strategy that ran and lost this
-session still rotates (see [Rotation runs in code](#rotation-runs-in-code)).
+A spent equity budget skips its turns. The host still checks for a completed
+comparison when strategy health triggers a review.
+See [Rotation runs in code](#rotation-runs-in-code).
 
 The equity budget pays for strategy supervision: the pre-open choice, the open
 and pre-close reviews, `regime_changed`, `strategy_health` and `quiet`. The fno

@@ -591,8 +591,6 @@ impl LaneService {
                 &json!({"event":"fired","lane":trigger.kind.lane(),"trigger":trigger}),
             )?;
         }
-        // A lost strategy rotates in code, before the lane sees this scan, so a
-        // spent model budget cannot leave a loser running.
         self.rotate_on_loss(cycle, db, &fired, supervision.active_id.as_deref())?;
         // Trading lanes come first: a running research or review turn yields
         // to a waiting fno or equity turn that can run.
@@ -700,16 +698,8 @@ impl LaneService {
         )
     }
 
-    /// Rotate the running strategy when `losing` fires and the book's own
-    /// results say it ran and lost this session. The rule is deterministic, so
-    /// a spent equity call or cost budget (a model limit) cannot stop it.
-    ///
-    /// Once the lane has asked for a diagnostic comparison, that evidence
-    /// governs the rotation instead: a comparison still running, a crash, a
-    /// batch frozen for another strategy, a window that does not cover today or
-    /// a batch that named no challenger keeps this session's incumbent, and the
-    /// reason is recorded durably so the next scan, a restart and the dashboard
-    /// all read the same answer.
+    /// Evaluate loss rotation before dispatching a model turn. A completed
+    /// comparison must name the challenger.
     fn rotate_on_loss(
         &mut self,
         cycle: &Cycle<'_>,
@@ -808,18 +798,14 @@ impl LaneService {
                     // The selector ratified the rotation: the challenger is
                     // eligible and its evidence was available at the cutoff.
                     strategy_rotation::selection::Decision::Switch { .. } => {
-                        let reason = match &evidence {
-                            strategy_rotation::Evidence::Finished { result, .. } => format!(
-                                "host rotation: {target} led {running} after costs in comparison {}",
-                                result["plan_sha256"].as_str().unwrap_or_default()
-                            ),
-                            _ => strategy_rotation::reason(
-                                running,
-                                &target,
-                                &results,
-                                strategy_rotation::lost(&results, &target),
-                            ),
-                        };
+                        let comparison = record
+                            .evidence
+                            .as_ref()
+                            .and_then(|evidence| evidence["plan_sha256"].as_str())
+                            .unwrap_or_default();
+                        let reason = format!(
+                            "host rotation: {target} led {running} after costs in comparison {comparison}"
+                        );
                         match library.select_by_lane(
                             Some(&target),
                             &policy,

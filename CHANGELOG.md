@@ -8,6 +8,9 @@
   options (#94). Restart `nivra-paper.service` with the upgraded binary to
   create the registry in the existing SQLite book. Pending buys saved by an
   older binary need a fresh turn. Held positions keep their protection.
+- The host keeps the running strategy after a loss until a completed
+  comparison names an eligible challenger. With no comparison, the
+  selection record reports `comparison_required`.
 - Pending Nifty options buys bind the dated lot, tick, expiry, and mandate
   shown to the decision lane. A queued buy from an earlier binary needs a
   fresh decision turn before it can fill.
