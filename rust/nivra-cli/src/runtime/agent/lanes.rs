@@ -139,10 +139,12 @@ impl Ledger {
         })
     }
 
-    fn settle(&self, turn_id: &str, lane: Lane, usage: &Usage) -> Result<()> {
+    fn settle(&self, turn_id: &str, lane: Lane, usage: &Usage) -> Result<Usage> {
         self.update(|spend| {
             spend.in_flight.remove(turn_id);
-            add(spend.lanes.entry(lane).or_default(), usage);
+            let total = spend.lanes.entry(lane).or_default();
+            add(total, usage);
+            total.clone()
         })
     }
 }
@@ -154,6 +156,21 @@ pub(crate) struct LaneTurn {
     pub verdict: Option<Verdict>,
     /// A skill review turn's typed answers.
     pub skill_verdicts: Vec<SkillVerdict>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum TurnScope<'a> {
+    Book {
+        session: NaiveDate,
+    },
+    Campaign {
+        campaign_id: i64,
+    },
+    Review {
+        session: NaiveDate,
+        review_id: &'a str,
+    },
 }
 
 pub(crate) struct LaneRunner<'a> {
@@ -631,14 +648,36 @@ impl<'a> LaneRunner<'a> {
         let selection = host.selection.take();
         let skill_verdicts = std::mem::take(&mut host.skill_verdicts);
         drop(host);
+        let scope = match (lane, auto.and_then(|plan| plan.campaign_id)) {
+            (Lane::Review, _) => TurnScope::Review {
+                session: self.c.session,
+                review_id: &id,
+            },
+            (_, Some(campaign_id)) => TurnScope::Campaign { campaign_id },
+            _ => TurnScope::Book {
+                session: self.c.session,
+            },
+        };
+        let cutoff = auto
+            .map(|plan| plan.cutoff_ms)
+            .or_else(|| trigger["cutoff_ms"].as_i64());
         let mut outcome = match result {
             Ok(outcome) => outcome,
             Err(error) => {
-                self.journal(&json!({"turn_id":id,"lane":lane,"trigger":trigger,"at_ms":now,"status":"refused","error":error.to_string()}))?;
+                self.journal(
+                    &json!({"turn_id":id,"lane":lane,"trigger":trigger,"at_ms":now,
+                    "scope":scope,"cutoff_ms":cutoff,"status":"refused","error":error.to_string()}),
+                )?;
                 return Err(error);
             }
         };
-        ledger.settle(&id, lane, &outcome.usage)?;
+        let total = ledger.settle(&id, lane, &outcome.usage)?;
+        let budget_left = auto.is_none().then(|| {
+            json!({
+                "calls_left":lane_settings.daily_calls.saturating_sub(total.calls),
+                "cost_left_usd":(lane_settings.daily_cost_usd - total.cost_usd).max(0.0)
+            })
+        });
         // A strategy choice takes effect only after the turn that made it
         // completes ok. A failed, aborted or cut-off turn leaves the running
         // strategy alone and journals what it wanted.
@@ -699,6 +738,7 @@ impl<'a> LaneRunner<'a> {
         }
         let mut line = json!({
             "turn_id":id,"lane":lane,"trigger":trigger,"at_ms":now,
+            "scope":scope,"cutoff_ms":cutoff,"budget_left":budget_left,
             "status":outcome.status,"error":outcome.error,"model":outcome.model,"provider":outcome.provider,
             "usage":outcome.usage,"session_file":outcome.session_file,"prompt_sha256":outcome.prompt_sha256,
             "tool_calls":outcome.tool_calls,"plan":plan,"verdict":verdict,"elapsed_ms":outcome.elapsed_ms,

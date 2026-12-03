@@ -210,14 +210,59 @@ pub(crate) fn alerts(
 }
 
 /// Files under `model/agent` that `/api/v1/agent` reads.
-pub(super) const AGENT_FILES: [&str; 3] = ["turns.ndjson", "triggers.ndjson", "usage.json"];
+pub(super) const AGENT_FILES: [&str; 4] = [
+    "turns.ndjson",
+    "triggers.ndjson",
+    "usage.json",
+    "plans.ndjson",
+];
 
 /// Newest bytes of each lane journal the dashboard holds; older rows are
 /// reported as not loaded.
 pub(super) const AGENT_JOURNAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
+/// The plan actions the model asked for, without rationale text: side,
+/// instrument, the units it named and its price cap.
+fn requested_actions(actions: &serde_json::Value) -> serde_json::Value {
+    let Some(actions) = actions.as_array() else {
+        return serde_json::Value::Null;
+    };
+    serde_json::Value::Array(
+        actions
+            .iter()
+            .map(|action| {
+                serde_json::json!({"side":action["side"],"instrument_key":action["instrument_key"],
+                    "units":action["units"],"max_price":action["max_price"]})
+            })
+            .collect(),
+    )
+}
+
+/// The host's verdict on each requested action: accepted with the units the
+/// host sized, or the refusal reason. A verdict with no action was refused.
+fn plan_verdicts(verdicts: &serde_json::Value) -> serde_json::Value {
+    let Some(verdicts) = verdicts.as_array() else {
+        return serde_json::Value::Null;
+    };
+    serde_json::Value::Array(
+        verdicts
+            .iter()
+            .map(|verdict| {
+                let action = &verdict["action"];
+                serde_json::json!({"index":verdict["index"],"ok":!action.is_null(),
+                    "reason":verdict["reason"],"units":verdict["units"],
+                    "instrument_key":action["instrument_key"],"side":action["side"]})
+            })
+            .collect(),
+    )
+}
+
 /// One journalled pi turn, without its brief or model text: lane, model,
-/// outcome, usage, tool calls, the plan's stance and the gate's verdict.
+/// outcome, usage, restarts, tool calls, the plan's requested actions with
+/// the host's per-action verdicts, the gate's verdict, the equity choice the
+/// host applied, refused or discarded, and the turn's recorded hashes. Every
+/// field is what the journal line recorded; a missing fact stays null and is
+/// never inferred.
 pub(super) fn agent_turn_row(turn: serde_json::Value) -> serde_json::Value {
     let trigger = &turn["trigger"];
     let instruments: Vec<&serde_json::Value> = trigger["triggers"]
@@ -230,18 +275,40 @@ pub(super) fn agent_turn_row(turn: serde_json::Value) -> serde_json::Value {
         })
         .unwrap_or_default();
     let plan = &turn["plan"];
+    let session_file = turn["session_file"]
+        .as_str()
+        .and_then(|path| Path::new(path).file_name())
+        .and_then(|name| name.to_str());
     serde_json::json!({
         "turn_id":turn["turn_id"],"lane":turn["lane"],"at_ms":turn["at_ms"],
         "status":turn["status"],"error":turn["error"],"provider":turn["provider"],"model":turn["model"],
-        "elapsed_ms":turn["elapsed_ms"],"usage":turn["usage"],"fallback":turn["fallback"],
-        "trigger":{"kind":trigger["kind"],"reason":trigger["reason"],"instruments":instruments},
+        "elapsed_ms":turn["elapsed_ms"],"restarts":turn["restarts"],
+        "scope":turn["scope"],"cutoff_ms":turn["cutoff_ms"],"budget_left":turn["budget_left"],
+        "usage":turn["usage"],"fallback":turn["fallback"],
+        "trigger":{"kind":trigger["kind"],"reason":trigger["reason"],
+            "step":trigger["step"],"instruments":instruments},
         "tool_calls":turn["tool_calls"],
         "plan":if plan.is_null() { serde_json::Value::Null } else {
             serde_json::json!({"status":plan["status"],"stance":plan["plan"]["stance"],
-                "actions":plan["plan"]["actions"].as_array().map_or(0, Vec::len),"error":plan["error"]})
+                "actions":plan["plan"]["actions"].as_array().map_or(0, Vec::len),
+                "error":plan["error"],
+                "requested":requested_actions(&plan["plan"]["actions"]),
+                "verdicts":plan_verdicts(&plan["verdicts"])})
         },
-        "verdict":turn["verdict"]
+        "verdict":turn["verdict"],
+        "selection":turn["selection"],
+        "artifact":{"session_file":session_file,"prompt_sha256":turn["prompt_sha256"],
+            "text_sha256":turn["text_sha256"]}
     })
+}
+
+/// One plan outcome line as the lanes view joins it: the host's paper decision
+/// for one turn. Null when the line names no turn, so it never matches.
+pub(super) fn plan_row(line: serde_json::Value) -> serde_json::Value {
+    if line["record"]["turn_id"].as_str().is_none() {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!({"turn_id":line["record"]["turn_id"],"status":line["status"]})
 }
 
 /// One trigger journal line as the dashboard shows it: the event (a gate
@@ -302,16 +369,37 @@ pub(super) fn agent_turns_within(
         [
             (dir.join(AGENT_FILES[0]), agent_turn_row as journal::Project),
             (dir.join(AGENT_FILES[1]), trigger_row),
+            (dir.join(AGENT_FILES[3]), plan_row),
         ],
         max_bytes,
-        |[turns, triggers]| {
+        |[turns, triggers, plans]| {
             let total = turns.rows().count();
+            // The host's paper decision per turn, from the plan outcome
+            // journal. The last line for a turn wins; a turn whose outcome is
+            // outside the held window carries no decision, and the dashboard
+            // reports that as not reported rather than inferring one.
+            let mut paper: std::collections::BTreeMap<String, &str> =
+                std::collections::BTreeMap::new();
+            for plan in plans.rows() {
+                if let (Some(id), Some(status)) =
+                    (plan["turn_id"].as_str(), plan["status"].as_str())
+                {
+                    paper.insert(id.to_owned(), status);
+                }
+            }
             let page: Vec<serde_json::Value> = turns
                 .rows()
                 .rev()
                 .skip(offset)
                 .take(limit)
                 .cloned()
+                .map(|mut row| {
+                    row["paper"] = row["turn_id"].as_str().and_then(|id| paper.get(id)).map_or(
+                        serde_json::Value::Null,
+                        |status| serde_json::json!({"status":status}),
+                    );
+                    row
+                })
                 .collect();
             let mut events = std::collections::BTreeMap::<&str, u64>::new();
             for event in triggers.rows().filter_map(|row| row["event"].as_str()) {
@@ -320,8 +408,9 @@ pub(super) fn agent_turns_within(
             let next = (offset + page.len() < total).then(|| (offset + page.len()).to_string());
             serde_json::json!({
                 "v":1,"turns":page,"total":total,"next":next,"triggers":events,
-                "truncated":turns.not_loaded + triggers.not_loaded > 0,
-                "rows_not_loaded":{"turns":turns.not_loaded,"triggers":triggers.not_loaded}
+                "truncated":turns.not_loaded + triggers.not_loaded + plans.not_loaded > 0,
+                "rows_not_loaded":{"turns":turns.not_loaded,"triggers":triggers.not_loaded,
+                    "plans":plans.not_loaded}
             })
         },
     );

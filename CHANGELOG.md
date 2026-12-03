@@ -41,6 +41,9 @@
 - The research dashboard traces ideas through graded trials and the recorded
   registration, shadow and selection history. Diagnostics show job status.
   Holdouts show their window and state, with the verdict after retirement (#89).
+- The Model lanes page shows recorded evidence cutoffs, budget remaining after
+  a turn, model requests beside host decisions, and groups turns by role and
+  book, campaign or review (#90).
 - `nivra-tools futures-ledger` replays a separately funded offline index
   futures book. It accounts for signed positions, margin and reductions,
   daily variation, expiry settlement, and separate roll fills.

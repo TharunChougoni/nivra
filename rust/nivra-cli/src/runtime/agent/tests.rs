@@ -2054,7 +2054,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     let turn = runner
         .turn(
             Lane::Equity,
-            json!({"kind":"quiet","reason":"no_trade_activity"}),
+            json!({"kind":"quiet","reason":"no_trade_activity","cutoff_ms":clock() - 10}),
             json!(brief.render().unwrap()),
             &mut context,
         )
@@ -2075,6 +2075,14 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     assert_eq!(plan["error"], "agent_tool_not_in_lane");
     assert_eq!(turn.outcome.status, TurnStatus::Ok);
     assert!(turn.plan.is_none());
+    let line = std::fs::read_to_string(lanes::root(&c).join("turns.ndjson")).unwrap();
+    let row: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(row["scope"], json!({"kind":"book","session":c.session}));
+    assert_eq!(row["cutoff_ms"], clock() - 10);
+    assert_eq!(
+        row["budget_left"]["calls_left"],
+        100 - turn.outcome.usage.calls
+    );
     // The applied lane choice leaves the per-sleeve selection record: the
     // authority, the incumbent it was made against, and the durable reason.
     let record = crate::runtime::strategy_rotation::selection::SelectionRecord::read(

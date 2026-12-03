@@ -913,7 +913,40 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
         agent.join("turns.ndjson"),
         [
             turn("gate-1", "gate", serde_json::json!({"verdict":{"escalate":true,"reason":"depth"}})),
-            turn("fno-1", "fno", serde_json::json!({"plan":{"status":"validated","plan":{"stance":"flat","actions":[]}}})),
+            // A decision turn that asked for two actions; the host refused
+            // the second one, and the paper desk committed the plan.
+            turn(
+                "fno-1",
+                "fno",
+                serde_json::json!({
+                    "session_file":"/test/private/artifacts/1.jsonl","prompt_sha256":"cafe01","text_sha256":"beef02","restarts":1,
+                    "scope":{"kind":"book","session":"2026-10-16"},"cutoff_ms":900,
+                    "budget_left":{"calls_left":3,"cost_left_usd":0.8},
+                    "plan":{"status":"validated","plan":{"stance":"flat","actions":[
+                        {"side":"buy","instrument_key":"NSE_FO|X","units":2,"max_price":"12.0","rationale":"never served"},
+                        {"side":"revise_exit","instrument_key":"NSE_FO|Y","rationale":"never served"}]},
+                        "verdicts":[
+                            {"index":0,"action":{"side":"buy","instrument_key":"NSE_FO|X"},"units":2,"reason":"accepted"},
+                            {"index":1,"action":null,"units":0,"reason":"action_allowlist"}]}
+                }),
+            ),
+            // An equity turn whose choice the host discarded because the
+            // turn itself did not finish ok.
+            turn("equity-1", "equity", serde_json::json!({
+                "selection":{"status":"discarded","strategy_id":"vwap","previous":"meanrev",
+                    "turn_status":"aborted","reason":"turn_not_ok"}
+            })),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    // The paper desk's decision for fno-1, joined by turn. A line for a
+    // turn outside the page never leaks into it.
+    std::fs::write(
+        agent.join("plans.ndjson"),
+        [
+            r#"{"status":"committed_for_paper_execution","record":{"turn_id":"fno-1","mode":"paper","at_ms":2}}"#,
+            r#"{"status":"refused_by_validation","record":{"turn_id":"fno-9"}}"#,
         ]
         .join("\n"),
     )
@@ -932,17 +965,45 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
         serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()
     };
     let first = get("/api/v1/agent?limit=1");
-    assert_eq!(first["total"], 2);
+    assert_eq!(first["total"], 3);
     assert_eq!(first["next"], "1");
-    assert_eq!(first["turns"][0]["turn_id"], "fno-1");
-    assert_eq!(first["turns"][0]["plan"]["stance"], "flat");
+    // The equity turn carries the recorded choice the host discarded.
+    assert_eq!(first["turns"][0]["turn_id"], "equity-1");
+    assert_eq!(first["turns"][0]["selection"]["status"], "discarded");
+    assert_eq!(first["turns"][0]["selection"]["reason"], "turn_not_ok");
     assert_eq!(first["turns"][0]["trigger"]["instruments"][0], "NSE_EQ|A");
     assert!(first["turns"][0].get("brief").is_none());
     assert_eq!(first["triggers"]["gate_escalated"], 1);
     assert_eq!(first["triggers"]["gate_declined"], 1);
+    // The decision turn serves its persisted evidence: the actions it asked
+    // for without rationale text, the host's per-action verdicts, the
+    // recorded hashes and the paper desk's joined decision.
     let second = get("/api/v1/agent?limit=1&cursor=1");
-    assert_eq!(second["turns"][0]["verdict"]["escalate"], true);
-    assert!(second["next"].is_null());
+    let decision = &second["turns"][0];
+    assert_eq!(decision["turn_id"], "fno-1");
+    assert_eq!(decision["plan"]["stance"], "flat");
+    let requested = decision["plan"]["requested"].as_array().unwrap();
+    assert_eq!(requested.len(), 2);
+    assert_eq!(requested[0]["instrument_key"], "NSE_FO|X");
+    assert!(requested[0].get("rationale").is_none());
+    let verdicts = decision["plan"]["verdicts"].as_array().unwrap();
+    assert_eq!(verdicts[0]["ok"], true);
+    assert_eq!(verdicts[0]["units"], 2);
+    assert_eq!(verdicts[0]["reason"], "accepted");
+    assert_eq!(verdicts[1]["ok"], false);
+    assert_eq!(verdicts[1]["reason"], "action_allowlist");
+    assert_eq!(decision["artifact"]["session_file"], "1.jsonl");
+    assert_eq!(decision["artifact"]["prompt_sha256"], "cafe01");
+    assert_eq!(decision["artifact"]["text_sha256"], "beef02");
+    assert_eq!(decision["restarts"], 1);
+    assert_eq!(decision["scope"]["session"], "2026-10-16");
+    assert_eq!(decision["cutoff_ms"], 900);
+    assert_eq!(decision["budget_left"]["calls_left"], 3);
+    assert!(!second.to_string().contains("/test/private/artifacts"));
+    assert_eq!(decision["paper"]["status"], "committed_for_paper_execution");
+    let third = get("/api/v1/agent?limit=1&cursor=2");
+    assert_eq!(third["turns"][0]["verdict"]["escalate"], true);
+    assert!(third["next"].is_null());
     assert_eq!(first["truncated"], false);
 
     // An unchanged journal answers 304; an append moves the agent revision
@@ -980,14 +1041,26 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
     write!(
         journal,
         "\n{}\n{{\"turn_id\":\"torn",
-        turn("fno-2", "fno", serde_json::json!({}))
+        turn(
+            "fno-2",
+            "fno",
+            serde_json::json!({
+                "plan":{"status":"validated","plan":{"stance":"hold","actions":[]}}
+            })
+        )
     )
     .unwrap();
     assert_ne!(revision().0, before.0);
     assert_ne!(revision().1, before.1);
     let grown = get("/api/v1/agent");
-    assert_eq!(grown["total"], 3);
+    assert_eq!(grown["total"], 4);
     assert_eq!(grown["turns"][0]["turn_id"], "fno-2");
+    // A validated request whose outcome the journal does not hold reports
+    // no decision, and its missing digests stay missing.
+    assert!(grown["turns"][0]["paper"].is_null());
+    assert!(grown["turns"][0]["selection"].is_null());
+    assert!(grown["turns"][0]["artifact"]["session_file"].is_null());
+    assert_eq!(grown["rows_not_loaded"]["plans"], 0);
 
     // A journal past the held window serves its newest rows and says how
     // many older rows it did not load, instead of failing.
@@ -1001,12 +1074,20 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
         large.path().join("model/agent/turns.ndjson"),
     )
     .unwrap();
-    let window = turn("fno-2", "fno", serde_json::json!({})).len() as u64 + 20;
+    let window = turn(
+        "fno-2",
+        "fno",
+        serde_json::json!({"plan":{"status":"validated","plan":{"stance":"hold","actions":[]}}}),
+    )
+    .len() as u64
+        + 20;
     let tail: serde_json::Value =
         serde_json::from_slice(&agent_turns_within("", query, Some(large.path()), window).body)
             .unwrap();
     assert_eq!(tail["truncated"], true);
-    assert_eq!(tail["rows_not_loaded"]["turns"], 2);
+    // The three older turns sit before the held window.
+    assert_eq!(tail["rows_not_loaded"]["turns"], 3);
+    assert_eq!(tail["rows_not_loaded"]["plans"], 0);
     assert_eq!(tail["total"], 1);
     assert_eq!(tail["turns"][0]["turn_id"], "fno-2");
 }

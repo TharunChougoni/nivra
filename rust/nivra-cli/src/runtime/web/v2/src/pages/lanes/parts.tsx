@@ -2,15 +2,18 @@ import { ArrowUpRight } from "lucide-react";
 import { useMemo } from "react";
 import { useWorkspace } from "../../app/workspace";
 import { laneHref } from "../../app/router";
-import type { AgentTurn } from "../../types";
+import type { AgentTurn, LaneBudget } from "../../types";
 import { clock, count, duration, usd } from "../../data";
 import { turnFailed } from "../../model";
 import type { LaneStats } from "../../model";
 import {
   LANES,
   TOOL_LABELS,
+  hostDecision,
   laneLabel,
   plain,
+  requestedText,
+  turnEvidenceDetail,
   turnOutcome,
 } from "../../labels";
 import { cn } from "../../ui/cn";
@@ -18,8 +21,34 @@ import { StatusMark } from "../../ui/primitives";
 import { liveRuns } from "./blocks";
 import { triggerText } from "./Transcript";
 
+/** One role's budget left today, from the readiness roles: calls and cost
+ * remaining, or "Not reported" when the roles report carries no budget. */
+export function laneBudgetText(budget: LaneBudget | undefined): string {
+  const calls =
+    budget?.remaining_current != null && budget?.daily_call_budget != null
+      ? LANES.budgetCalls(
+          count(budget.remaining_current),
+          count(budget.daily_call_budget),
+        )
+      : null;
+  const cost =
+    budget?.remaining_cost_usd != null && budget?.daily_cost_usd != null
+      ? LANES.budgetCost(
+          usd(budget.remaining_cost_usd),
+          usd(budget.daily_cost_usd),
+        )
+      : null;
+  return [calls, cost].filter(Boolean).join(" · ") || plain(null);
+}
+
 /** One lane's day at a glance; opens that lane's conversation. */
-export function LaneCard({ stats }: { stats: LaneStats }) {
+export function LaneCard({
+  stats,
+  budget,
+}: {
+  stats: LaneStats;
+  budget?: LaneBudget;
+}) {
   return (
     <a
       href={laneHref(stats.lane)}
@@ -55,6 +84,9 @@ export function LaneCard({ stats }: { stats: LaneStats }) {
         </div>
       </dl>
       <p className="truncate text-caption text-text-3">
+        {LANES.budgetLeft}: {laneBudgetText(budget)}
+      </p>
+      <p className="truncate text-caption text-text-3">
         {LANES.lastTurn}:{" "}
         {stats.last
           ? `${clock(stats.last.at_ms)} · ${turnOutcome(stats.last)}`
@@ -80,6 +112,18 @@ export function TurnRow({
 }) {
   const failed = turnFailed(turn);
   const tools = turn.tool_calls ?? [];
+  // What the model asked for and what the host did about it, both only when
+  // the journal recorded them. A request with no recorded host decision
+  // reads "Not reported"; it is never treated as applied.
+  const asked = requestedText(turn);
+  const host = hostDecision(turn);
+  const evidence = [
+    asked ? `${LANES.asked}: ${asked}` : null,
+    host ? `${LANES.host}: ${host}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const detail = turnEvidenceDetail(turn);
   const body = (
     <>
       <div className="flex items-baseline gap-2 text-dense">
@@ -94,6 +138,29 @@ export function TurnRow({
         </span>
       </div>
       <p className="truncate text-dense text-text">{triggerText(turn)}</p>
+      {(turn.cutoff_ms != null || turn.budget_left) && (
+        <div className="flex flex-wrap gap-x-2 text-caption text-text-3">
+          {turn.cutoff_ms != null && (
+            <span>
+              {LANES.evidenceCutoff} {clock(turn.cutoff_ms)}
+            </span>
+          )}
+          {turn.budget_left && (
+            <span>
+              {LANES.budgetAfterTurn} {count(turn.budget_left.calls_left)} calls
+              · {usd(turn.budget_left.cost_left_usd)}
+            </span>
+          )}
+        </div>
+      )}
+      {evidence && (
+        <p
+          className="truncate text-caption text-text-3"
+          title={detail || undefined}
+        >
+          {evidence}
+        </p>
+      )}
       <div className="flex min-w-0 items-center gap-2 text-caption">
         {failed ? (
           <StatusMark status="fault" className="text-caption">
@@ -120,7 +187,7 @@ export function TurnRow({
   return (
     <li>
       {href ? (
-        <a href={href} className={className}>
+        <a href={href} className={className} title={detail || undefined}>
           {body}
         </a>
       ) : (
@@ -129,6 +196,7 @@ export function TurnRow({
           onClick={() => onOpen?.(turn.turn_id)}
           aria-current={active ? "true" : undefined}
           className={className}
+          title={detail || undefined}
         >
           {body}
         </button>

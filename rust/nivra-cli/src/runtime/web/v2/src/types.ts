@@ -1056,20 +1056,55 @@ export interface AgentUsage {
   cost_usd?: number;
   calls?: number;
 }
+/** One action the model asked for, without its rationale text. */
+export interface RequestedAction {
+  side?: string | null;
+  instrument_key?: string | null;
+  units?: number | null;
+  max_price?: string | null;
+}
+/** The host's verdict on one requested action. */
+export interface PlanVerdict {
+  index?: number;
+  ok?: boolean;
+  reason?: string;
+  units?: number;
+  instrument_key?: string | null;
+  side?: string | null;
+}
+/** The equity lane's recorded strategy choice and what the host did with it. */
+export interface StrategySelection {
+  status?: string;
+  strategy_id?: string | null;
+  previous?: string | null;
+  reason?: string;
+  error?: string;
+  active?: string | null;
+  lane_selection?: { strategy_id: string | null } | null;
+}
+export type TurnScope =
+  | { kind: "book"; session: string }
+  | { kind: "campaign"; campaign_id: number }
+  | { kind: "review"; session: string; review_id: string };
 export interface AgentTurn {
   turn_id: string;
   lane: "equity" | "fno" | "research" | "review" | "gate" | string;
   at_ms?: number;
+  scope?: TurnScope | null;
+  cutoff_ms?: number | null;
+  budget_left?: { calls_left: number; cost_left_usd: number } | null;
   status?: string;
   error?: string | null;
   provider?: string | null;
   model?: string | null;
   elapsed_ms?: number;
+  restarts?: number | null;
   usage?: AgentUsage | null;
   fallback?: { to?: { id?: string }; reason?: string } | null;
   trigger?: {
     kind?: string | null;
     reason?: string | null;
+    step?: string | null;
     instruments?: string[];
   };
   tool_calls?: { name: string; ok: boolean; error?: string | null }[] | null;
@@ -1078,11 +1113,26 @@ export interface AgentTurn {
     stance?: string | null;
     actions?: number;
     error?: string | null;
+    /** The actions the model requested, when the journal recorded them. */
+    requested?: RequestedAction[] | null;
+    /** The host's verdict on each requested action. */
+    verdicts?: PlanVerdict[] | null;
   } | null;
   verdict?: {
     escalate: boolean;
     reason: string;
     prospects?: GateProspect[];
+  } | null;
+  /** The host's record of the equity lane's choice, when it journalled one. */
+  selection?: StrategySelection | null;
+  /** The paper desk's decision for this turn's plan, from the plan outcome
+   * journal. Null when the journal holds no outcome: never inferred. */
+  paper?: { status?: string | null } | null;
+  /** The turn's recorded artifact: pi session file and content digests. */
+  artifact?: {
+    session_file?: string | null;
+    prompt_sha256?: string | null;
+    text_sha256?: string | null;
   } | null;
 }
 /** One F&O contract the gate ranked for the fno lane; terms come from the option universe. */
@@ -1104,7 +1154,7 @@ export interface AgentResponse extends Availability {
   triggers?: Record<string, number>;
   /** The journal is larger than the page returned; totals are then not complete. */
   truncated?: boolean;
-  rows_not_loaded?: { turns?: number; triggers?: number } | null;
+  rows_not_loaded?: { turns?: number; triggers?: number; plans?: number } | null;
   usage?: { date?: string; lanes?: Record<string, AgentUsage> } | null;
   execution_authorized?: false;
 }

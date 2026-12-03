@@ -480,3 +480,30 @@ test("the sleeve row names its writer, risk, marks and inherited lots", async ()
   );
   assert.match(text(), /Marks: Nothing held/);
 });
+
+test("lanes group turns by role and show requested versus host decisions", async () => {
+  await mountWorkspace();
+  await page("#/lanes", "Model lanes");
+  await waitFor(() => assert.match(text(), /Why lanes woke up/));
+  // Each role's card carries the budget left today, from the readiness
+  // roles. A dashboard without roles reports the budget as not reported.
+  await waitFor(() => assert.match(text(), /Budget left: \d+ of \d+ calls/));
+  // Recent turns are grouped under the role that made them, each group
+  // headed by the lane and its budget left.
+  assert.match(text(), /Budget left:/);
+  // An fno decision turn shows what the model asked for beside the paper
+  // desk's committed decision.
+  await waitFor(() =>
+    assert.match(text(), /Asked: Buy [^·]*· Host: Paper desk: Queued for paper execution/),
+  );
+  assert.match(text(), /Book 2026-11-23/);
+  assert.match(text(), /Evidence cutoff/);
+  assert.match(text(), /Budget after turn 8 calls/);
+  // A validated plan whose paper outcome the journal does not hold reports
+  // that fact instead of a decision.
+  assert.match(text(), /Host: Paper desk: Not reported/);
+  // The equity lane's recorded choice, applied by the host.
+  assert.match(text(), /Asked: Run vwap_trend · Host: Applied vwap_trend/);
+  // The gate's verdict stays its own outcome; no host line is invented.
+  assert.ok(text().includes("Escalated") || text().includes("Declined"));
+});

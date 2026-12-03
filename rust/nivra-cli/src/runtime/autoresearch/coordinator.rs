@@ -29,6 +29,8 @@ pub(crate) struct TurnPlan {
     pub kind: TurnKind,
     pub brief: Value,
     pub grant: AutoGrant,
+    pub campaign_id: Option<i64>,
+    pub cutoff_ms: i64,
     pub calls: u64,
     pub cost_usd: f64,
     pub max_tool_calls: usize,
@@ -358,6 +360,8 @@ fn advance(
             TurnKind::OptionProposal,
             brief,
             generation,
+            None,
+            now,
         );
         if let Ok(end) = gated_turn(s, settings, store, &plan, now)? {
             store.mark_option_proposed(s.last_sealed, now)?;
@@ -420,6 +424,8 @@ fn advance(
             TurnKind::Interpretation,
             brief,
             generation,
+            Some(campaign.id),
+            now,
         );
         // The verdict is already committed; a failed interpretation does not undo it.
         return Ok(match gated_turn(s, settings, store, &plan, now)? {
@@ -456,6 +462,8 @@ fn advance(
             TurnKind::SkillReview,
             brief,
             generation,
+            None,
+            now,
         );
         return Ok(match gated_turn(s, settings, store, &plan, now)? {
             Err(reason) => wait(reason),
@@ -527,6 +535,8 @@ fn advance(
         TurnKind::Proposal,
         brief,
         generation,
+        Some(campaign.id),
+        now,
     );
     Ok(match gated_turn(s, settings, store, &plan, now)? {
         Err(reason) => wait(reason),
@@ -541,12 +551,16 @@ fn plan(
     kind: TurnKind,
     brief: Value,
     generation: i64,
+    campaign_id: Option<i64>,
+    cutoff_ms: i64,
 ) -> TurnPlan {
     TurnPlan {
         lane,
         kind,
         brief,
         grant: AutoGrant { generation, kind },
+        campaign_id,
+        cutoff_ms,
         calls: settings.turn.calls,
         cost_usd: settings.turn.usd,
         max_tool_calls: settings.turn.max_tool_calls,

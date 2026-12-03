@@ -284,7 +284,8 @@ fn turn_summary(turn: &lanes::LaneTurn) -> Value {
 /// Run one job on the worker's agent. Research batches answer every queued
 /// request; any other research trigger gets one turn about its task.
 fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
-    let trigger = primary(&job.triggers);
+    let mut trigger = primary(&job.triggers);
+    trigger["cutoff_ms"] = json!(job.brief.session.now_ms);
     let mut done = Done {
         lane: job.lane,
         triggers: job.triggers.clone(),

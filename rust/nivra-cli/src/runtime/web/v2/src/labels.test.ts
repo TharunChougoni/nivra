@@ -7,13 +7,17 @@ import {
   TOOL_LABELS,
   TRIGGER_LABELS,
   TURN_ERROR_LABELS,
+  hostDecision,
   instrumentName,
   plain,
   prospectTitle,
+  requestedAction,
+  requestedText,
   riskReasonLabel,
   shortId,
   spoken,
   triggerSummary,
+  turnEvidenceDetail,
   turnOutcome,
   writerLabel,
 } from "./labels";
@@ -157,4 +161,115 @@ test("a sleeve writer reads in plain language and unknown states stay honest", (
   );
   assert.equal(SLEEVE_TEXT.markAge("1.2 s"), "oldest 1.2 s old");
   assert.equal(plain("plan_has_no_action_here"), "The current plan names nothing in this sleeve");
+});
+
+test("lane turns show the request beside the host's recorded decision", () => {
+  // The plan the model asked for, action by action.
+  assert.equal(
+    requestedAction({
+      side: "buy",
+      instrument_key: "NSE_FO|58743",
+      units: 2,
+      max_price: "12.00",
+    }),
+    "Buy 2 of 58743",
+  );
+  assert.equal(
+    requestedAction({ side: "revise_exit", instrument_key: "NSE_FO|58743" }),
+    "Revise the exit of 58743",
+  );
+  const plan = {
+    turn_id: "t",
+    lane: "fno",
+    plan: {
+      status: "validated",
+      actions: 2,
+      requested: [
+        { side: "buy", instrument_key: "NSE_FO|58743", units: 2 },
+        { side: "buy", instrument_key: "NSE_FO|58744" },
+      ],
+      verdicts: [
+        {
+          index: 0,
+          ok: true,
+          reason: "accepted",
+          units: 2,
+          instrument_key: "NSE_FO|58743",
+          side: "buy",
+        },
+        {
+          index: 1,
+          ok: false,
+          reason: "sleeve_cash_insufficient",
+          units: 0,
+          instrument_key: null,
+          side: "buy",
+        },
+      ],
+    },
+  };
+  assert.equal(
+    requestedText(plan),
+    "Buy 2 of 58743; Buy 58744",
+  );
+  // The paper desk's decision for the plan.
+  assert.equal(
+    hostDecision({ ...plan, paper: { status: "committed_for_paper_execution" } }),
+    "Paper desk: Queued for paper execution",
+  );
+  assert.equal(
+    hostDecision({ ...plan, paper: { status: "agent_paper_portfolio_changed" } }),
+    "Paper desk: Refused: the portfolio changed",
+  );
+  // A validated request whose outcome the journal does not hold is reported
+  // as missing, never treated as applied.
+  assert.equal(hostDecision(plan), "Paper desk: Not reported");
+  assert.equal(
+    turnEvidenceDetail(plan),
+    "Accepted 58743: 2 units\nRefused: sleeve_cash_insufficient",
+  );
+  // The gate keeps its verdict as its outcome; no host line is invented.
+  assert.equal(
+    hostDecision({
+      turn_id: "g",
+      lane: "gate",
+      verdict: { escalate: false, reason: "depth" },
+    }),
+    null,
+  );
+  // The equity lane's recorded choice.
+  assert.equal(
+    hostDecision({
+      turn_id: "e",
+      lane: "equity",
+      selection: {
+        status: "applied",
+        strategy_id: "vwap_trend",
+        previous: "mean_reversion",
+        active: "vwap_trend",
+      },
+    }),
+    "Applied vwap_trend",
+  );
+  assert.equal(
+    hostDecision({ turn_id: "e", lane: "equity", selection: {
+      status: "applied", strategy_id: "challenger", active: "pinned",
+    } }),
+    "Kept pinned",
+  );
+  assert.equal(
+    hostDecision({
+      turn_id: "e",
+      lane: "equity",
+      selection: {
+        status: "discarded",
+        strategy_id: "vwap_reclaim",
+        previous: "vwap_trend",
+        reason: "turn_not_ok",
+      },
+    }),
+    "Discarded vwap_reclaim — turn_not_ok",
+  );
+  // An equity request with no recorded selection reports nothing was asked.
+  assert.equal(requestedText({ turn_id: "e", lane: "equity" }), null);
 });

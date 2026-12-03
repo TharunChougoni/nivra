@@ -100,6 +100,14 @@ export function rng(seed: number) {
 type Rng = ReturnType<typeof rng>;
 const hex = (r: Rng, length: number) =>
   Array.from({ length }, () => r.int(0, 15).toString(16)).join("");
+/** A deterministic digest-shaped string for the mock turn artifacts. */
+const digest = (text: string) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0").repeat(4);
+};
 const d2 = (n: number) => n.toFixed(2);
 const roundTick = (n: number, tick = 0.05) =>
   Math.round(Math.round(n / tick) * tick * 100) / 100;
@@ -318,6 +326,8 @@ export interface DecisionRec {
   actions: {
     index: number;
     key: string | null;
+    /** The instrument the model asked for, kept even when the host refused. */
+    reqKey: string;
     side: string;
     units: number;
     maxPrice: number | null;
@@ -820,6 +830,7 @@ export function createMockData(
       const entry = {
         index,
         key: rejected ? null : def.key,
+        reqKey: def.key,
         side,
         units: rejected ? 0 : units,
         maxPrice: rejected ? null : maxPrice,
@@ -1046,10 +1057,18 @@ export function createMockData(
       research: tr.int(1_500, 5_000),
       review: tr.int(600, 2_000),
     }[lane];
+    const turnId = `${lane}-${clock(t)}-${String(++seq).padStart(3, "0")}`;
     const turn: AgentTurn = {
-      turn_id: `${lane}-${clock(t)}-${String(++seq).padStart(3, "0")}`,
+      turn_id: turnId,
       lane,
       at_ms: t,
+      cutoff_ms: t - 750,
+      scope: lane === "research"
+        ? { kind: "campaign", campaign_id: 1 }
+        : lane === "review"
+          ? { kind: "review", session: day, review_id: turnId }
+          : { kind: "book", session: day },
+      budget_left: { calls_left: 8, cost_left_usd: 1.25 },
       status: "ok",
       error: null,
       provider: m.provider,
@@ -1067,6 +1086,13 @@ export function createMockData(
       tool_calls: [],
       plan: null,
       verdict: null,
+      selection: null,
+      paper: null,
+      artifact: {
+        session_file: `${sessionIds(lane)[seq % 2]}.jsonl`,
+        prompt_sha256: digest(`${turnId} prompt`),
+        text_sha256: digest(`${turnId} answer`),
+      },
       ...rest,
     };
     return turn;
@@ -1131,6 +1157,26 @@ export function createMockData(
           stance: d.stance,
           actions: d.actions.length,
           error: null,
+          requested: d.actions.map((a) => ({
+            side: a.side,
+            instrument_key: a.reqKey,
+            units: a.side === "sell" ? a.units : null,
+            max_price: a.maxPrice == null ? null : d2(a.maxPrice),
+          })),
+          verdicts: d.actions.map((a) => ({
+            index: a.index,
+            ok: a.reason === "accepted",
+            reason: a.reason,
+            units: a.reason === "accepted" ? a.units : 0,
+            instrument_key: a.reason === "accepted" ? a.reqKey : null,
+            side: a.side,
+          })),
+        },
+        paper: {
+          status:
+            validated > 0
+              ? "committed_for_paper_execution"
+              : "refused_by_validation",
         },
       }),
     );
@@ -1264,6 +1310,31 @@ export function createMockData(
     t.error = "turn_timeout";
     t.plan = null;
     t.elapsed_ms = 60_000;
+  });
+  // The pre-open strategy choice the host applied.
+  mark("equity", 13, (t) => {
+    t.selection = {
+      status: "applied",
+      strategy_id: "vwap_trend",
+      previous: "mean_reversion",
+      active: "vwap_trend",
+    };
+  });
+  // A choice the host discarded because its turn did not finish ok.
+  mark("equity", 11, (t) => {
+    t.status = "aborted";
+    t.error = "agent_preempted";
+    t.selection = {
+      status: "discarded",
+      strategy_id: "vwap_reclaim",
+      previous: "vwap_trend",
+      reason: "turn_not_ok",
+    };
+  });
+  // A validated plan whose paper outcome the journal does not hold: the
+  // dashboard reports that fact instead of inferring a decision.
+  mark("fno", 10, (t) => {
+    t.paper = null;
   });
   mark("research", 6, (t) => {
     t.status = "error";

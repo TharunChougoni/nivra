@@ -7,6 +7,7 @@ import type { InstrumentRecord } from "./model";
 import type {
   AgentTurn,
   GateProspect,
+  RequestedAction,
   RiskCoverage,
   RiskMode,
   RiskReason,
@@ -268,6 +269,24 @@ export const TURN_ERROR_LABELS: Record<string, string> = {
   agent_exited: "Stopped by restart",
   response_validation: "Invalid model reply",
   turn_timeout: "Timed out",
+};
+
+/** The paper desk's decision on a lane plan, from the plan outcome journal. */
+export const PAPER_DECISION_LABELS: Record<string, string> = {
+  committed_for_paper_execution: "Queued for paper execution",
+  shadow_not_executed: "Validated only; nothing executed",
+  refused_by_validation: "Refused at validation",
+  agent_paper_claim_unavailable: "No active decision claim",
+  agent_paper_book_not_ready: "Refused: the book was not ready",
+  agent_paper_no_validated_decision: "Refused: no validated decision",
+  agent_paper_decision_expired: "Refused: the claim deadline passed",
+  agent_paper_portfolio_changed: "Refused: the portfolio changed",
+  agent_paper_policy_changed: "Refused: the policy changed",
+  agent_paper_turn_binding_invalid: "Refused: the turn binding differed",
+  agent_paper_instrument_revision_changed: "Refused: the allowlist changed",
+  agent_paper_outside_session: "Refused: outside the session window",
+  agent_paper_output_secret_refused: "Refused: credential-shaped output",
+  agent_paper_option_terms_changed: "Refused: the option entry terms changed",
 };
 
 /** The shipped strategies the executor can run as a fallback. */
@@ -543,6 +562,94 @@ export function turnOutcome(t: AgentTurn): string {
     : t.status
       ? plain(t.status)
       : "—";
+}
+
+/** One requested plan action as a phrase: "buy 2 of NIFTY 25200 CE". */
+export function requestedAction(action: RequestedAction): string {
+  const name = instrumentName(action.instrument_key);
+  const units = action.units != null ? ` ${action.units} of` : "";
+  switch (action.side) {
+    case "buy":
+      return `Buy${units} ${name}`;
+    case "sell":
+      return `Sell${units} ${name}`;
+    case "revise_exit":
+      return `Revise the exit of ${name}`;
+    default:
+      return `Trade${units} ${name}`;
+  }
+}
+
+/** What the model asked this turn, when the journal recorded the request:
+ * the plan's actions or the strategy choice. Null when nothing was asked. */
+export function requestedText(t: AgentTurn): string | null {
+  if (t.plan?.requested) {
+    if (!t.plan.requested.length) return "No trade proposed";
+    return t.plan.requested.slice(0, 3).map(requestedAction).join("; ");
+  }
+  if (t.selection) {
+    const asked = t.selection.strategy_id;
+    return asked ? `Run ${asked}` : "Stand the cash sleeve down";
+  }
+  return null;
+}
+
+/** What the host did about the request: the paper desk's decision on an fno
+ * plan, or the recorded fate of a strategy choice. A request whose outcome
+ * the journal does not hold reads "Not reported"; it is never inferred. */
+export function hostDecision(t: AgentTurn): string | null {
+  if (t.selection) {
+    const s = t.selection;
+    const choice = s.strategy_id ? ` ${s.strategy_id}` : "";
+    switch (s.status) {
+      case "applied": {
+        const applied = s.active ?? s.lane_selection?.strategy_id;
+        if (applied && applied !== s.strategy_id)
+          return `Kept ${applied}`;
+        if (applied) return `Applied ${applied}`;
+        if (s.lane_selection?.strategy_id === null) return "Stood down";
+        return "Choice recorded";
+      }
+      case "discarded":
+        return `Discarded${choice} — ${s.reason ?? "Not reported"}`;
+      case "failed":
+        return `Not applied${choice} — ${s.error ?? "Not reported"}`;
+      default:
+        return plain(s.status);
+    }
+  }
+  // Only the fno lane's plans reach the paper desk.
+  if (t.lane === "fno" && t.plan) {
+    const status = t.paper?.status;
+    return status
+      ? `Paper desk: ${plain(status, PAPER_DECISION_LABELS)}`
+      : `Paper desk: ${STATE_TEXT.notReported}`;
+  }
+  return null;
+}
+
+/** The turn's recorded evidence as tooltip lines: the host's verdict on each
+ * requested action, the recorded hashes and the restart count. */
+export function turnEvidenceDetail(t: AgentTurn): string {
+  const lines: string[] = [];
+  for (const verdict of t.plan?.verdicts ?? []) {
+    const target = verdict.instrument_key
+      ? ` ${instrumentName(verdict.instrument_key)}`
+      : "";
+    lines.push(
+      verdict.ok
+        ? `Accepted${target}: ${verdict.units ?? 0} units`
+        : `Refused${target}: ${verdict.reason ?? "Not reported"}`,
+    );
+  }
+  if (t.artifact?.session_file)
+    lines.push(`Session file: ${t.artifact.session_file}`);
+  if (t.artifact?.prompt_sha256)
+    lines.push(`Prompt SHA-256: ${t.artifact.prompt_sha256}`);
+  if (t.artifact?.text_sha256)
+    lines.push(`Answer SHA-256: ${t.artifact.text_sha256}`);
+  if (t.restarts) lines.push(`Restarts: ${t.restarts}`);
+  return lines.join("\n");
 }
 
 /** Market archive series labels, errors and range choices. */
@@ -1415,6 +1522,16 @@ export const LANES = {
   recent: "Recent turns",
   recentHint: "Choose a turn to read it in its lane's conversation.",
   switchLane: "Lane",
+  budgetLeft: "Budget left",
+  budgetAfterTurn: "Budget after turn",
+  evidenceCutoff: "Evidence cutoff",
+  book: (session: string) => `Book ${session}`,
+  campaign: (id: number) => `Campaign #${id}`,
+  review: (session: string) => `Review of ${session}`,
+  budgetCalls: (left: string, cap: string) => `${left} of ${cap} calls`,
+  budgetCost: (left: string, cap: string) => `${left} of ${cap} cost`,
+  asked: "Asked",
+  host: "Host",
   summary: (turns: number, failed: number, cost: string, typical: string) =>
     `${turns} turns · ${failed} failed · ${cost} · typically ${typical}`,
   briefRaw: "Raw JSON",
