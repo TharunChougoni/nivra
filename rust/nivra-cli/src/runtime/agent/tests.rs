@@ -2100,6 +2100,16 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
             reason: "selection_without_comparison".into()
         }
     );
+    let journal =
+        std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap_or_default();
+    let expected = json!({"event":"selection","lane":"equity","at_ms":clock(),"record":record});
+    assert!(
+        journal
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .any(|line| line == expected),
+        "the lane selection is missing from the trigger journal: {journal}"
+    );
 }
 
 #[test]

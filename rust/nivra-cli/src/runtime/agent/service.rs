@@ -17,6 +17,7 @@ use crate::runtime::options::{SpotQuote, chain};
 use crate::runtime::planner::{self, Backend, PlannerConfig};
 use crate::runtime::strategy_library::{self, Library, choice};
 use crate::runtime::strategy_rotation;
+use crate::runtime::strategy_rotation::selection::SelectionRecord;
 use crate::runtime::wide::strategy_run;
 use crate::runtime::{
     Config, Connection, Result, autoresearch, decision, decision_evidence, redecision,
@@ -250,8 +251,22 @@ fn append(c: &Config, file: &str, line: &Value) -> Result<()> {
         .append(true)
         .mode(0o600)
         .open(root.join(file))?;
-    writeln!(out, "{line}")?;
+    let mut bytes = serde_json::to_vec(line)?;
+    bytes.push(b'\n');
+    out.lock()?;
+    out.write_all(&bytes)?;
     Ok(out.sync_all()?)
+}
+
+pub(super) fn record_selection(c: &Config, record: &SelectionRecord) -> Result<()> {
+    if SelectionRecord::write(c, record)? {
+        append(
+            c,
+            "triggers.ndjson",
+            &json!({"event":"selection","lane":Lane::Equity,"at_ms":record.at_ms,"record":record}),
+        )?;
+    }
+    Ok(())
 }
 
 fn primary(triggers: &[Trigger]) -> Value {
@@ -763,15 +778,8 @@ impl LaneService {
             now_ms: cycle.now,
         };
         let decision = strategy_rotation::selection::select(&selection);
-        let record = strategy_rotation::selection::SelectionRecord::of(&selection, &decision);
-        if strategy_rotation::selection::SelectionRecord::write(cycle.c, &record)? {
-            append(
-                cycle.c,
-                "triggers.ndjson",
-                &json!({"event":"selection","lane":Lane::Equity,"at_ms":cycle.now,
-                    "record":record}),
-            )?;
-        }
+        let record = SelectionRecord::of(&selection, &decision);
+        record_selection(cycle.c, &record)?;
         match step {
             strategy_rotation::Step::Keep => {
                 strategy_rotation::Hold::clear(cycle.c, cycle.c.session)

@@ -282,6 +282,7 @@ impl SelectionRecord {
         let _update = UPDATES.lock().map_err(|_| "strategy_selection_lock")?;
         if Self::read(c, record.sleeve)?.is_some_and(|prior| {
             prior.session == record.session
+                && prior.authority == record.authority
                 && prior.incumbent == record.incumbent
                 && prior.challenger == record.challenger
                 && prior.decision == record.decision

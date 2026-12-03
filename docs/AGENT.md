@@ -167,7 +167,7 @@ holds the incumbent also records `rotation_held` in `triggers.ndjson`.
 A complete batch can name a challenger only when every leg produced comparable
 evidence. Owner pins and disables remain authoritative.
 
-Every rotation decision also writes one per-sleeve selection record to
+When a host or equity lane selection changes, it writes the sleeve's record to
 `<sessions_root>/strategy-rotation/selection/cash.json` and a `selection` line
 to `triggers.ndjson`. It carries the decision cutoff, the incumbent and whether
 it was still eligible, the challenger the comparable result named, the compared

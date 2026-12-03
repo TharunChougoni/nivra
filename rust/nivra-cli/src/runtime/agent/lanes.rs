@@ -382,7 +382,7 @@ fn apply_selection(
     let decision = crate::runtime::strategy_rotation::selection::select(&input);
     let record =
         crate::runtime::strategy_rotation::selection::SelectionRecord::of(&input, &decision);
-    crate::runtime::strategy_rotation::selection::SelectionRecord::write(c, &record)?;
+    super::service::record_selection(c, &record)?;
     Ok(resolved)
 }
 
