@@ -11,7 +11,10 @@
 //! counts only when a fill happened on it.
 use crate::runtime::strategy::ABI;
 use chrono::{DateTime, FixedOffset, NaiveDate};
-use nivra_core::{finance::Amount, replay::digest};
+use nivra_core::strategy_metadata::{
+    DataVersion, MAX_DECISION_LATENCY_MS, StrategyKind, StrategyMetadata, StrategyVersions,
+};
+use nivra_core::{finance::Amount, market::Segment as NseSegment, replay::digest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -155,6 +158,7 @@ pub(crate) enum Reason {
     ReportInvalid,
     ReportAbiUnsupported,
     ReportNotPaperOnly,
+    ReportMandateMismatch,
     SourceHashMismatch,
     HoldoutNotAvailable,
     HoldoutSplitInvalid,
@@ -277,6 +281,86 @@ pub(crate) struct Refused {
     pub figures: Value,
 }
 
+/// The typed metadata a report's own evidence names: the executable kind its
+/// ABI grades it as, the cash mandate its fill ledger traded, the horizon its
+/// decision latency models, and the data, engine, risk and fee versions it
+/// binds by digest. Registration stores this beside the report and every
+/// entry read re-derives it, so an entry never states more than its report
+/// proves. Only an executable version is ever derived here: a ranker or a bar
+/// strategy cannot produce an accepted action replay, so it cannot reach paper
+/// selection through this library.
+pub(crate) fn metadata_of(report: &Value) -> std::result::Result<StrategyMetadata, Reason> {
+    let invalid = Reason::ReportInvalid;
+    let digest =
+        |value: &Value| nivra_cli::canonical_json::sha256(value).map_err(|_| Reason::ReportInvalid);
+    fn sha(value: &Value) -> std::result::Result<&str, Reason> {
+        value
+            .as_str()
+            .filter(|s| s.len() == 64)
+            .ok_or(Reason::ReportInvalid)
+    }
+    if report["abi"].as_str() != Some(ABI) {
+        return Err(Reason::ReportAbiUnsupported);
+    }
+    if report["paper_only"] != true {
+        return Err(Reason::ReportNotPaperOnly);
+    }
+    let manifest = sha(&report["manifest_sha256"])?;
+    let events = sha(&report["events_sha256"])?;
+    let engine = sha(&report["engine_sha256"])?;
+    let parameters = report["parameters"].as_object().ok_or(invalid)?;
+    let horizon = match parameters
+        .get("decision_latency_ms")
+        .map(|value| value.as_i64().ok_or(invalid))
+        .transpose()?
+    {
+        None | Some(0) => nivra_core::strategy_metadata::SignalHorizon::ObservedReceipt,
+        Some(ms) if (1..=MAX_DECISION_LATENCY_MS).contains(&ms) => {
+            nivra_core::strategy_metadata::SignalHorizon::DelayedReceipt {
+                decision_latency_ms: ms,
+            }
+        }
+        Some(_) => return Err(invalid),
+    };
+    let risk = match parameters.get("risk_policy") {
+        None => None,
+        Some(policy) if policy.is_object() => Some(digest(policy)?),
+        Some(_) => return Err(invalid),
+    };
+    let costs = &report["costs"];
+    if !costs.is_object() {
+        return Err(invalid);
+    }
+    let fee = digest(costs)?;
+    // The mandate is evidence, not a label: a report that filled any
+    // instrument outside the long-only NSE cash mandate did not grade a
+    // cash strategy, whatever its ABI says.
+    for fill in report["fills"].as_array().ok_or(invalid)? {
+        let key = fill["instrument"]["key"].as_str().ok_or(invalid)?;
+        if NseSegment::from_key(key) != Some(NseSegment::NseEq) {
+            return Err(Reason::ReportMandateMismatch);
+        }
+    }
+    let metadata = StrategyMetadata {
+        kind: StrategyKind::Executable,
+        mandate: Some(nivra_core::market::PaperMandate::CashEquity),
+        signal_horizon: horizon,
+        versions: StrategyVersions {
+            abi: ABI.into(),
+            data: DataVersion {
+                manifest_sha256: manifest.into(),
+                events_sha256: events.into(),
+            },
+            engine: engine.into(),
+            risk,
+            fee,
+        },
+        modes: StrategyKind::Executable.modes(),
+    };
+    metadata.validate().map_err(|_| Reason::ReportInvalid)?;
+    Ok(metadata)
+}
+
 /// A report that passed every check. Only [`accept`] makes one, so only an
 /// accepted strategy can be registered.
 pub(crate) struct Accepted<'a> {
@@ -288,6 +372,7 @@ pub(crate) struct Accepted<'a> {
     pub summary: Value,
     pub tape_dates: Vec<String>,
     pub thresholds: Thresholds,
+    pub metadata: StrategyMetadata,
 }
 
 pub(crate) fn accept<'a>(
@@ -315,6 +400,7 @@ pub(crate) fn accept<'a>(
     if digest(source) != parsed.source_sha256 {
         return Err(refused(Reason::SourceHashMismatch));
     }
+    let metadata = metadata_of(&value).map_err(refused)?;
     let derived = derived(&parsed.fills).map_err(|_| refused(Reason::ReportInvalid))?;
     verify_split(&parsed, &derived).map_err(refused)?;
     let figures = figures(&parsed, &derived);
@@ -337,6 +423,7 @@ pub(crate) fn accept<'a>(
         summary: value["summary"].clone(),
         tape_dates: dates,
         thresholds: thresholds.clone(),
+        metadata,
     })
 }
 

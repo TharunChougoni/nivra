@@ -381,6 +381,10 @@ nivra strategy --config PAPER_CONFIG rollback [--to STRATEGY_ID]
 
 An id can be a unique prefix of at least 8 characters. Each change appends to
 `controls.json` and prints the new active version; entries never change.
+`list` and `show` print each version's typed metadata: what it is (an
+executable version), its mandate, its signal horizon, the data, ABI, engine,
+risk and fee versions its evidence binds, and the deployment modes it is
+eligible for. Eligibility never says the version runs; `controls.json` does.
 `rollback` disables the active version and pins the eligible version
 registered just before it, or `--to`. A disabled version cannot be pinned.
 

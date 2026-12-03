@@ -37,7 +37,7 @@ pub(crate) mod choice;
 pub(crate) mod reference;
 pub(crate) mod review;
 
-const ENTRY_VERSION: u32 = 2;
+const ENTRY_VERSION: u32 = 3;
 const MAX_ENTRY_BYTES: u64 = 65_536;
 const MAX_SOURCE_BYTES: u64 = 262_144;
 const MAX_CONTROLS_BYTES: u64 = 4 * 1024 * 1024;
@@ -81,6 +81,10 @@ pub(crate) struct Entry {
     pub summary: Value,
     pub tape_dates: Vec<String>,
     pub acceptance: EntryAcceptance,
+    /// What this version is and where it may run, derived from the accepted
+    /// report at registration and re-derived from the stored report on every
+    /// read. Eligibility here never says "runs now"; the control log does.
+    pub metadata: nivra_core::strategy_metadata::StrategyMetadata,
     pub review: review::EntryReview,
     pub registered_at_ms: i64,
 }
@@ -452,7 +456,31 @@ impl Library {
             .open(self.root.join("registration.lock"))?;
         lock.lock_exclusive()?;
         let _lock = nivra_cli::lock::AdvisoryLock::new(lock);
-        let previous = self.get(&id)?;
+        let (previous, replace) = match self.get(&id) {
+            Ok(entry) => {
+                let exists = entry.is_some();
+                (entry, exists)
+            }
+            Err(error) => {
+                let legacy =
+                    crate::read_bounded(&entries.join(format!("{id}.json")), MAX_ENTRY_BYTES)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                        .is_some_and(|entry| {
+                            entry["entry_version"] == 2
+                                && entry["strategy_id"] == id
+                                && entry["source_sha256"] == accepted.source_sha256
+                                && entry["params"] == accepted.params
+                        });
+                if !legacy {
+                    return Err(error);
+                }
+                if let Some(reason) = build_mismatch(&serde_json::from_slice(accepted.report)?) {
+                    return Err(reason.into());
+                }
+                (None, true)
+            }
+        };
         if let Some(entry) = &previous
             && (self.entry_build_mismatch(entry)?.is_none()
                 || build_mismatch(&serde_json::from_slice(accepted.report)?).is_some())
@@ -490,13 +518,14 @@ impl Library {
                 verdict: "accepted".into(),
                 thresholds: accepted.thresholds.clone(),
             },
+            metadata: accepted.metadata.clone(),
             review: review.clone(),
             registered_at_ms: now,
         };
         // The entry is the commit point: its sources and report exist first.
         let name = format!("{id}.json");
         let bytes = artifact_bytes(&entry)?;
-        let status = if previous.is_some() {
+        let status = if replace {
             let temporary = write_temp(&entries, &name, &bytes)?;
             fs::rename(temporary, entries.join(&name))?;
             fs::File::open(&entries)?.sync_all()?;
@@ -582,13 +611,13 @@ impl Library {
         Ok(serde_json::from_slice(&bytes).map_err(|_| "strategy_library_entry_invalid")?)
     }
 
+    /// The named report hashes to its digest and names exactly the metadata
+    /// the entry claims, so an entry cannot state more than its report
+    /// proves.
     fn report_verifies(&self, entry: &Entry) -> bool {
-        let path = self
-            .root
-            .join("reports")
-            .join(format!("{}.json", entry.report_sha256));
-        crate::read_bounded(&path, 32 * 1024 * 1024)
-            .is_ok_and(|bytes| digest(&bytes) == entry.report_sha256)
+        self.report(entry).is_ok_and(|report| {
+            acceptance::metadata_of(&report).is_ok_and(|metadata| metadata == entry.metadata)
+        })
     }
 
     /// Every entry, verified. Any invalid entry fails the whole read.
@@ -873,6 +902,12 @@ fn listing(resolved: &Resolved, entry: &Entry) -> Value {
         "net_pnl": entry.summary["net_pnl"],
         "worst_drawdown": entry.summary["worst_drawdown"],
         "tape_dates": entry.tape_dates,
+        "metadata": {
+            "kind": entry.metadata.kind,
+            "mandate": entry.metadata.mandate,
+            "signal_horizon": entry.metadata.signal_horizon,
+            "modes": entry.metadata.modes,
+        },
         "review": {
             "verdict": entry.review.verdict,
             "model": entry.review.model,

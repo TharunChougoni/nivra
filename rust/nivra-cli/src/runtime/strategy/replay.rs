@@ -60,17 +60,14 @@ fn empty_object() -> Value {
 fn default_top_n() -> usize {
     20
 }
-/// The longest modelled decision latency. One minute covers a sandboxed call
-/// and keeps the tape lookahead bounded.
-const MAX_DECISION_LATENCY_MS: i64 = 60_000;
 impl Parameters {
     pub(crate) fn validate(&self) -> std::result::Result<(), &'static str> {
         if self.version != 1
             || !self.params.is_object()
             || !(1..=MAX_PROSPECTS).contains(&self.top_n)
-            || self
-                .decision_latency_ms
-                .is_some_and(|latency| !(0..=MAX_DECISION_LATENCY_MS).contains(&latency))
+            || self.decision_latency_ms.is_some_and(|latency| {
+                !(0..=nivra_core::strategy_metadata::MAX_DECISION_LATENCY_MS).contains(&latency)
+            })
             || self.capital.is_some_and(|c| c <= Amount::ZERO)
             || self.costs.as_ref().is_some_and(|c| c.validate().is_err())
             || self.sizing.as_ref().is_some_and(|s| s.validate().is_err())

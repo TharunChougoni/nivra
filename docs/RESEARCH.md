@@ -451,7 +451,7 @@ also moves up-front to a **two-stage review gate**:
    `agent.lanes.gate`): an ephemeral tool-less review checking for escapes or
    unbounded loops, returning `{verdict, reasons}` bound to the exact
    `source_sha256`, `runner_sha256` and `review_policy_sha256` in library
-   entries (`entry_version: 2`). Both static and review currency are re-verified
+   entries (`entry_version: 3`). Both static and review currency are re-verified
    before replay and execution.
 
 Without `research_env` (or `env_dir`), the sandbox runs standard library only
@@ -982,8 +982,9 @@ checks the stored report. It refuses a report whose bytes do not hash to
 `report_sha256` (`report_hash_mismatch`), that cannot be read
 (`report_invalid`), that is not `strategy_actions_v1` version 1
 (`report_abi_unsupported`), that is not `paper_only`
-(`report_not_paper_only`), or whose source does not hash to `source_sha256`
-(`source_hash_mismatch`).
+(`report_not_paper_only`), whose source does not hash to `source_sha256`
+(`source_hash_mismatch`), or whose fill ledger traded an instrument outside
+the long-only NSE cash mandate (`report_mandate_mismatch`).
 
 #### The held-out part
 
@@ -1063,7 +1064,7 @@ The library sits beside the dated session books, at
 
 | Path | Contents |
 | --- | --- |
-| `entries/<strategy_id>.json` | Schema v2: source, report, review hashes & verdict, `params`, author lane, model and turn, summary, tape dates, verdict and thresholds |
+| `entries/<strategy_id>.json` | Schema v3: source, report, review hashes & verdict, `params`, author lane, model and turn, summary, tape dates, verdict and thresholds, plus the typed `metadata` below |
 | `sources/<source_sha256>.py` | The exact source bytes |
 | `reports/<report_sha256>.json` | The accepted replay report |
 | `reviews/<source_sha256>.json` | Cached passing model review bound to source, runner and review-policy digests |
@@ -1071,8 +1072,22 @@ The library sits beside the dated session books, at
 | `holdouts.json` | The held-out dates each strategy was graded on, with its verdict and hashes |
 
 `strategy_id` is the SHA-256 of the canonical `{abi, source_sha256, params}`.
-Entries are never rewritten: registering the same source and `params` again
-returns the first entry unchanged. Each read verifies every hash. The active
+Every entry carries typed metadata derived from its own report at
+registration and re-derived from the stored report on every read, so an
+entry never states more than its report proves:
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | What the version is: `executable` here. A ranker scores prospects and a bar strategy runs on archived bars; neither can produce an accepted action replay, so neither can register, and a hand-written entry of another kind fails the read |
+| `mandate` | What it trades: the long-only NSE cash mandate (`cash_equity`), evidenced by the report's own fill ledger |
+| `signal_horizon` | When a signal must execute: on the receipt it observed (`observed_receipt`, what the paper controller runs) or up to a bounded `decision_latency_ms` after the observation froze (`delayed_receipt`) |
+| `versions` | The digests the evidence binds: the action ABI, the tape manifest and event stream (`data`), the engine fingerprint, the frozen risk policy digest (`null` is the legacy uncapped gate), and the fee schedule digest |
+| `modes` | Where the version may run: `research` (replays, diagnostics, the sandbox), `shadow` (a forward window beside the paper book) and `paper` (the paper book). Exactly what the kind authorizes; a ranker's `paper` ranks only, and only an executable version's `paper` places orders |
+
+The modes record eligibility. The control log determines what runs.
+Registering the same source and `params` again returns the current
+acceptance. A reacceptance on the current build can replace an older
+acceptance under the same ID. Each read verifies the hashes and metadata. The active
 version is the pinned one when it is eligible, else the equity lane's last
 `lane_select` choice (which may be `null` to stand down), else the newest
 eligible one. Each `lane_select` records the planner policy digest it was

@@ -4,6 +4,12 @@
 
 ### Changed
 
+- Strategy library entries use schema v3 (#91). They record the mandate,
+  signal horizon, data, ABI, engine, risk and fee versions, and eligible
+  deployment modes from the accepted report. To upgrade an installed host,
+  rerun the backtest and re-register each accepted strategy with the new
+  binary. Re-registration replaces its v2 entry. The library refuses v2
+  entries until they are reaccepted.
 - The paper book tracks entry writers and generations separately for cash and
   options (#94). Restart `nivra-paper.service` with the upgraded binary to
   create the registry in the existing SQLite book. Pending buys saved by an

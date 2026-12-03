@@ -1268,12 +1268,19 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
     let register = |n: u64, at: i64| {
         let source = b"def on_observation(obs):\n    return {'actions': []}\n";
         let params = json!({"n": n});
-        let report = artifact_bytes(&json!({
+        let report_value = json!({
+            "abi": "strategy_actions_v1",
+            "paper_only": true,
+            "manifest_sha256": "ab".repeat(32),
+            "events_sha256": "cd".repeat(32),
+            "fills": [],
+            "costs": {"brokerage_per_order": "0.01"},
             "engine_sha256": nivra_core::replay::engine_fingerprint(),
             "adapter_sha256": crate::runtime::strategy::replay::adapter_sha256(),
             "parameters": {"version": 1, "top_n": 20, "params": params},
-        }))
-        .unwrap();
+        });
+        let metadata = acceptance::metadata_of(&report_value).unwrap();
+        let report = artifact_bytes(&report_value).unwrap();
         let source_sha256 = crate::runtime::digest(source);
         let accepted = acceptance::Accepted {
             report: &report,
@@ -1284,6 +1291,7 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
             summary: json!({"trades": 14, "net_pnl": "62.50", "worst_drawdown": "35.00"}),
             tape_dates: vec!["2026-10-15".into()],
             thresholds: acceptance::Thresholds::default(),
+            metadata,
         };
         let review = crate::runtime::strategy_library::review::EntryReview {
             verdict: "safe".into(),

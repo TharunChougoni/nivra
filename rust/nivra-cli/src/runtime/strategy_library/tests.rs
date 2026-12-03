@@ -37,6 +37,10 @@ fn report(edit: impl FnOnce(&mut Value)) -> (Vec<u8>, String) {
     let mut value = json!({
         "abi":"strategy_actions_v1","report_version":1,"paper_only":true,
         "source_sha256":digest(SOURCE),"parameters":{"version":1,"params":{"n":1}},
+        "manifest_sha256":"ab".repeat(32),"events_sha256":"cd".repeat(32),
+        "engine_sha256":nivra_core::replay::engine_fingerprint(),
+        "adapter_sha256":super::super::strategy::replay::adapter_sha256(),
+        "costs":{"brokerage_per_order":"0.01"},
         "capital":"5000",
         "tape":{"dates":["2026-11-26"],"first_at_ms":holdout+34_200_000,"last_at_ms":holdout+37_200_000,
                 "events":100,"depth_events":50,"strategy_calls":20},
@@ -145,7 +149,7 @@ fn all_fills(entries: impl IntoIterator<Item = (u64, Vec<u64>)>) -> Value {
 fn acceptance_names_each_threshold_and_integrity_failure() {
     let defaults = Thresholds::default();
     type Edit = fn(&mut Value);
-    let rows: [(&str, Edit, &Thresholds, &[Reason]); 21] = [
+    let rows: [(&str, Edit, &Thresholds, &[Reason]); 22] = [
         ("at every bound", |_| {}, &defaults, &[]),
         (
             "trades above",
@@ -286,6 +290,22 @@ fn acceptance_names_each_threshold_and_integrity_failure() {
             |r| r["source_sha256"] = json!(digest(b"other")),
             &defaults,
             &[Reason::SourceHashMismatch],
+        ),
+        (
+            "a fill outside the cash mandate",
+            |r| {
+                let fills = r["fills"].as_array().unwrap().clone();
+                r["fills"] = fills
+                    .into_iter()
+                    .map(|mut fill| {
+                        fill["instrument"]["key"] = json!("NSE_FO|NIFTY26NOV25000CE");
+                        fill
+                    })
+                    .collect::<Vec<_>>()
+                    .into();
+            },
+            &defaults,
+            &[Reason::ReportMandateMismatch],
         ),
         (
             "no summary",
@@ -446,7 +466,7 @@ fn a_current_build_replay_refreshes_a_stale_acceptance_under_the_same_strategy_i
             )
             .unwrap()
     };
-    let old = register("old-engine", "old-adapter", 1);
+    let old = register(&"ee".repeat(32), &"aa".repeat(32), 1);
     let id = &old.entry.strategy_id;
     library
         .append(ControlRecord {
@@ -467,7 +487,7 @@ fn a_current_build_replay_refreshes_a_stale_acceptance_under_the_same_strategy_i
     assert!(library.report(&old.entry).is_ok());
     assert_eq!(library.get(id).unwrap().unwrap(), refreshed.entry);
     assert_eq!(
-        register("old-engine", "old-adapter", 4).entry,
+        register(&"ee".repeat(32), &"aa".repeat(32), 4).entry,
         refreshed.entry
     );
 }
@@ -913,4 +933,131 @@ fn a_held_out_date_grades_one_strategy() {
     .unwrap();
     assert_eq!(log["uses"].as_array().unwrap().len(), 1);
     assert_eq!(log["version"], json!(1));
+}
+
+#[test]
+fn an_entry_records_metadata_its_report_proves() {
+    use nivra_core::market::PaperMandate;
+    use nivra_core::strategy_metadata::{DeploymentMode, SignalHorizon, StrategyKind};
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::at(dir.path().join("strategy-library"));
+    let author = Author {
+        lane: "research".into(),
+        model: None,
+        model_revision: None,
+        turn_id: None,
+        session: None,
+    };
+    let register = |latency_ms: Option<i64>, at: i64| {
+        let (bytes, sha) = report(|r| {
+            if let Some(ms) = latency_ms {
+                // A distinct strategy id: registering the same source and
+                // params again would return the first entry unchanged.
+                r["parameters"]["params"] = json!({"n": 2});
+                r["parameters"]["decision_latency_ms"] = json!(ms);
+            }
+        });
+        let accepted = accept(&bytes, &sha, SOURCE, &Thresholds::default()).unwrap();
+        library
+            .register(&accepted, &review_for(SOURCE, at), author.clone(), at)
+            .unwrap()
+    };
+    let immediate = register(None, 1);
+    let id = immediate.entry.strategy_id.clone();
+    // The metadata states only what the report proves: an executable version
+    // of the long-only cash mandate, eligible wherever the executable kind
+    // may run. Eligibility never says the version runs; the control log does.
+    assert_eq!(immediate.entry.entry_version, 3);
+    assert_eq!(immediate.entry.metadata.kind, StrategyKind::Executable);
+    assert_eq!(
+        immediate.entry.metadata.mandate,
+        Some(PaperMandate::CashEquity)
+    );
+    assert_eq!(
+        immediate.entry.metadata.signal_horizon,
+        SignalHorizon::ObservedReceipt
+    );
+    for mode in [
+        DeploymentMode::Research,
+        DeploymentMode::Shadow,
+        DeploymentMode::Paper,
+    ] {
+        assert!(immediate.entry.metadata.authorizes(mode));
+    }
+    // A report that modelled a bounded delay records that horizon.
+    let delayed = register(Some(30_000), 2);
+    assert_eq!(
+        delayed.entry.metadata.signal_horizon,
+        SignalHorizon::DelayedReceipt {
+            decision_latency_ms: 30_000
+        }
+    );
+    // Hand-edited metadata no longer matches the report, so the entry fails
+    // the read: a ranker or a paper-stripped version cannot be written in.
+    let path = dir
+        .path()
+        .join("strategy-library/entries")
+        .join(format!("{}.json", delayed.entry.strategy_id));
+    let mut entry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    entry["metadata"]["kind"] = json!("ranker");
+    fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+    assert!(library.get(&delayed.entry.strategy_id).is_err());
+    entry["metadata"]["kind"] = json!("executable");
+    entry["metadata"]["modes"] = json!(["research"]);
+    fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+    assert!(library.get(&delayed.entry.strategy_id).is_err());
+    // The untampered entry still verifies beside the unreadable one.
+    assert_eq!(library.get(&id).unwrap().unwrap(), immediate.entry);
+}
+
+#[test]
+fn reacceptance_upgrades_v2_without_overwriting_an_invalid_current_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::at(dir.path().join("strategy-library"));
+    let (bytes, sha) = report(|_| {});
+    let accepted = accept(&bytes, &sha, SOURCE, &Thresholds::default()).unwrap();
+    let review = review_for(SOURCE, 1);
+    let author = Author {
+        lane: "research".into(),
+        model: None,
+        model_revision: None,
+        turn_id: None,
+        session: None,
+    };
+    let registered = library
+        .register(&accepted, &review, author.clone(), 1)
+        .unwrap();
+    let id = registered.entry.strategy_id.clone();
+    let path = dir
+        .path()
+        .join("strategy-library/entries")
+        .join(format!("{id}.json"));
+    let original = fs::read(&path).unwrap();
+    let mut invalid: Value = serde_json::from_slice(&original).unwrap();
+    invalid["metadata"]["modes"] = json!(["research"]);
+    let invalid = serde_json::to_vec(&invalid).unwrap();
+    fs::write(&path, &invalid).unwrap();
+    assert!(
+        library
+            .register(&accepted, &review, author.clone(), 2)
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), invalid);
+
+    // An entry from the previous schema (no metadata, entry_version 2) makes
+    // the whole library fail closed.
+    let mut stale: Value = serde_json::from_slice(&original).unwrap();
+    let map = stale.as_object_mut().unwrap();
+    map.remove("metadata");
+    map.insert("entry_version".into(), json!(2));
+    fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+    assert!(library.resolve().is_err());
+    // Re-registering the same accepted report heals the entry in place.
+    let healed = library.register(&accepted, &review, author, 2).unwrap();
+    assert_eq!(healed.status, RegistrationStatus::Reaccepted);
+    assert_eq!(library.get(&id).unwrap().unwrap(), healed.entry);
+    assert_eq!(
+        library.resolve().unwrap().active.as_deref(),
+        Some(id.as_str())
+    );
 }

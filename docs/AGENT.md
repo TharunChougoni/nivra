@@ -278,7 +278,7 @@ fno lane. When the gate budget is spent, F&O batches bypass the gate. When
 the fno budget is spent, the gate does not run.
 
 The fno lane and the gate work on Nifty options only. Cash entries
-belong to the strategies: an accepted `entry_version: 2` library version that
+belong to the strategies: an accepted schema-v3 library version that
 has passed the AST + `strategy_review` gate and runs in the persistent hardened
 Python worker without bubblewrap (an owner override documented in
 [research](RESEARCH.md#sandbox-and-action-worker)), or a configured fallback.

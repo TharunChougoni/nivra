@@ -25,11 +25,18 @@ fn worker_config() -> Option<WorkerConfig> {
 /// Register `source` with a report naming this build, edited by `edit`.
 fn register(library: &Library, source: &[u8], params: Value, edit: fn(&mut Value)) -> String {
     let mut report = json!({
+        "abi": "strategy_actions_v1",
+        "paper_only": true,
+        "manifest_sha256": "ab".repeat(32),
+        "events_sha256": "cd".repeat(32),
+        "fills": [],
+        "costs": {"brokerage_per_order": "0.01"},
         "engine_sha256": nivra_core::replay::engine_fingerprint(),
         "adapter_sha256": crate::runtime::strategy::replay::adapter_sha256(),
         "parameters": {"version": 1, "top_n": 20, "params": params},
     });
     edit(&mut report);
+    let metadata = acceptance::metadata_of(&report).unwrap();
     let report = nivra_cli::canonical_json::bytes(&report).unwrap();
     let source_sha256 = digest(source);
     let accepted = acceptance::Accepted {
@@ -41,6 +48,7 @@ fn register(library: &Library, source: &[u8], params: Value, edit: fn(&mut Value
         summary: json!({"trades": 12, "net_pnl": "41.5"}),
         tape_dates: vec!["2026-11-25".into()],
         thresholds: acceptance::Thresholds::default(),
+        metadata,
     };
     let review = EntryReview {
         verdict: "safe".into(),
