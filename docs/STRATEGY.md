@@ -83,8 +83,11 @@ to option premiums.
 
 Each position records the contract its entry traded. A rebuilt shortlist keeps
 every held strike: one the chain still lists joins the strike window, and one
-the chain no longer lists keeps the entry's own contract. A held strike
-therefore stays covered after a spot move or a restart.
+the chain no longer lists keeps the entry's own contract. Protective exits,
+planned sells, expiry flattening and close settlement on a held option use that
+recorded contract and the configured `NSE_FO` fee schedule right after a restart
+or rollover, before the option catalog is prepared; new buys still require a
+fresh catalog, and a missing contract or `NSE_FO` fee schedule fails closed.
 
 Enabling options needs an `NSE_FO` fee entry and an `NSE_FO|` quote-key prefix.
 

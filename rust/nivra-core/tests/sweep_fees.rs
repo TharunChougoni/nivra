@@ -385,3 +385,224 @@ fn a_journal_written_before_sweeps_still_reconciles() {
         "the old journal keeps its per-level charges"
     );
 }
+
+#[test]
+fn held_option_protects_and_closes_without_catalog_using_segment_fees() {
+    use nivra_core::finance::FeeSchedule;
+    use nivra_core::market::Segment;
+
+    let example: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../packaging/rust/paper-current.example.json"
+    ))
+    .unwrap();
+    let cash_costs: CostStack = serde_json::from_value(example["paper_costs"].clone()).unwrap();
+    let fo_costs: CostStack =
+        serde_json::from_value(example["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap();
+    let schedule =
+        FeeSchedule::new(cash_costs.clone()).with_segment(Segment::NseFo, fo_costs.clone());
+
+    let contract = OptionContract {
+        key: "NSE_FO|26000CE".into(),
+        symbol: "NIFTY 26000 CE 26 NOV 26".into(),
+        underlying_key: "NSE_INDEX|Nifty 50".into(),
+        underlying_symbol: "NIFTY".into(),
+        expiry: ExchangeDate::parse("2026-11-26").unwrap(),
+        strike: price("26000"),
+        option: InstrumentKind::Call,
+        lot_size: 65,
+        tick: price("0.05"),
+        freeze_quantity: Some(1800),
+        weekly: true,
+    };
+    let instrument = Instrument {
+        key: contract.key.clone(),
+        symbol: contract.symbol.clone(),
+        series: "CE".into(),
+        tick: contract.tick,
+        etf: false,
+    };
+    let mut book = Portfolio::with_allocations(vec![
+        Allocation {
+            at_ms: 0,
+            sleeve: Sleeve::Cash,
+            amount: a("10000"),
+            reason: "fixture".into(),
+        },
+        Allocation {
+            at_ms: 0,
+            sleeve: Sleeve::Options,
+            amount: a("20000"),
+            reason: "fixture".into(),
+        },
+    ]);
+    book.costs = Some(cash_costs);
+    book.fee_schedule = Some(schedule.clone());
+    book.options = Some(
+        OptionCatalog::try_new(
+            ExchangeDate::parse("2026-11-19").unwrap(),
+            "NSE_INDEX|Nifty 50",
+            "NIFTY",
+            contract.expiry,
+            price("26000"),
+            [contract.clone()],
+        )
+        .unwrap(),
+    );
+    let ask = Quote {
+        bid: price("99.95"),
+        ask: price("100"),
+        bid_units: 130,
+        deeper_bids: Vec::new(),
+        ask_units: 130,
+        source: AT,
+        receipt: AT,
+    };
+    book.execute_plan(
+        AT,
+        &instrument,
+        &ask,
+        true,
+        130,
+        price("100.10"),
+        ExitIntent {
+            stop: Some(price("90")),
+            target: Some(price("140")),
+            time: None,
+        },
+        "entry",
+    )
+    .unwrap()
+    .unwrap();
+    let entry_fill = book.fills.last().unwrap().clone();
+    assert_eq!(entry_fill.costs, fo_costs);
+
+    // Simulate restart: persisted book has no transient catalog (`options: None`).
+    let stored = serde_json::to_string(&book).unwrap();
+    let mut restarted: Portfolio = serde_json::from_str(&stored).unwrap();
+    assert!(restarted.options.is_none());
+    assert!(restarted.fee_schedule.is_none());
+    restarted.fee_schedule = Some(schedule.clone());
+    restarted.reconcile().unwrap();
+    assert_eq!(restarted.option_contract(&contract.key), Some(&contract));
+
+    // New buys and add-ons still require a fresh catalog.
+    let add_on_refused = restarted
+        .execute_plan(
+            AT + 500,
+            &instrument,
+            &Quote {
+                source: AT + 500,
+                receipt: AT + 500,
+                ..ask
+            },
+            true,
+            65,
+            price("100.10"),
+            ExitIntent::default(),
+            "add-on-without-catalog",
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(add_on_refused.code(), "option_contract_invalid");
+
+    // Stale quote refuses protection even with Position.contract present.
+    let stale_at = AT + 3_000;
+    restarted
+        .protect(
+            stale_at,
+            &std::collections::BTreeMap::from([(contract.key.clone(), quote(AT, "85", 130, &[]))]),
+        )
+        .unwrap();
+    assert_eq!(restarted.positions[&contract.key].units, 130);
+    assert_eq!(restarted.health, "held_quote_stale");
+
+    // Partial protective exit on thin bid depth sells 1 whole lot (65 units),
+    // retains the second lot with its stop trigger, and uses NSE_FO costs.
+    let partial_at = AT + 1_000;
+    let thin = quote(partial_at, "85", 80, &[]);
+    restarted
+        .protect(
+            partial_at,
+            &std::collections::BTreeMap::from([(contract.key.clone(), thin)]),
+        )
+        .unwrap();
+    assert_eq!(restarted.positions[&contract.key].units, 65);
+    assert_eq!(
+        restarted.positions[&contract.key].exit_trigger,
+        Some(ExitReason::Stop)
+    );
+    assert_eq!(restarted.health, "held_exit_depth_insufficient");
+    let partial_fill = restarted.fills.last().unwrap().clone();
+    assert_eq!(partial_fill.units, 65);
+    assert_eq!(partial_fill.costs, fo_costs);
+    assert_eq!(partial_fill.exit_reason, Some(ExitReason::Stop));
+
+    // Planned non-lot-multiple sell is still refused (grid preserved).
+    let odd_sell = restarted
+        .execute_plan(
+            partial_at + 100,
+            &instrument,
+            &quote(partial_at + 100, "85", 65, &[]),
+            false,
+            10,
+            price("80"),
+            ExitIntent::default(),
+            "odd-sell",
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(odd_sell.code(), "option_contract_invalid");
+
+    // Second fresh quote flattens the remaining lot with NSE_FO fees.
+    let close_at = partial_at + 200;
+    restarted
+        .protect(
+            close_at,
+            &std::collections::BTreeMap::from([(
+                contract.key.clone(),
+                quote(close_at, "85", 65, &[]),
+            )]),
+        )
+        .unwrap();
+    assert!(restarted.positions.is_empty());
+    assert_eq!(restarted.fills.last().unwrap().costs, fo_costs);
+    restarted.reconcile().unwrap();
+
+    // Past expiry with no catalog: sell_protected must fail closed.
+    let mut expired: Portfolio = serde_json::from_str(&stored).unwrap();
+    expired.fee_schedule = Some(schedule.clone());
+    let after_expiry = chrono::DateTime::parse_from_rfc3339("2026-11-27T10:00:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        expired
+            .sell_protected(
+                after_expiry,
+                &contract.key,
+                &quote(after_expiry, "85", 130, &[]),
+                ExitReason::Stop,
+                None,
+            )
+            .unwrap_err()
+            .to_string(),
+        "option_contract_invalid"
+    );
+
+    // Legacy held option with no Position.contract and no catalog: fail closed.
+    let mut legacy: Portfolio = serde_json::from_str(&stored).unwrap();
+    legacy.fee_schedule = Some(schedule);
+    legacy.positions.get_mut(&contract.key).unwrap().contract = None;
+    assert_eq!(
+        legacy
+            .sell_protected(
+                partial_at,
+                &contract.key,
+                &quote(partial_at, "85", 130, &[]),
+                ExitReason::Stop,
+                None,
+            )
+            .unwrap_err()
+            .to_string(),
+        "option_contract_unknown"
+    );
+}
