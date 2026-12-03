@@ -175,15 +175,42 @@ impl FuturesBook {
         policy: &FuturesRiskPolicy,
     ) -> Result<FuturesStance> {
         let report = self.report()?;
-        if !report.positions.is_empty() {
-            let stale = self.latest_settlement_at_ms().is_some_and(|at| {
-                now_ms > at && now_ms.saturating_sub(at) > policy.max_settlement_age_ms
-            });
+        let has_exposure_or_unsettled =
+            !report.positions.is_empty() || report.unsettled_realised != Amount::ZERO;
+        if has_exposure_or_unsettled {
+            let now_day = Timestamp::from_epoch_millis(now_ms)?.ist_date();
+            // Count whether any exchange trading session strictly between the
+            // latest settlement day and `now_day` went unsettled, or whether
+            // wall-clock age exceeded `max_settlement_age_ms` without a
+            // weekend/holiday gap.
+            let stale = match self.latest_settlement_at_ms() {
+                Some(at) if now_ms > at => {
+                    let settled_day = Timestamp::from_epoch_millis(at)?.ist_date();
+                    let mut missed_session = false;
+                    let mut cursor = settled_day.naive_date();
+                    while let Some(next) = cursor.succ_opt().filter(|d| *d < now_day.naive_date()) {
+                        if self
+                            .calendar()
+                            .hours(ExchangeDate::from_date(next)?)?
+                            .is_some()
+                        {
+                            missed_session = true;
+                            break;
+                        }
+                        cursor = next;
+                    }
+                    let same_or_next_day =
+                        (now_day.naive_date() - settled_day.naive_date()).num_days() <= 1;
+                    missed_session
+                        || (same_or_next_day
+                            && now_ms.saturating_sub(at) > policy.max_settlement_age_ms)
+                }
+                _ => false,
+            };
             let missing_prior_settlement = self
                 .last_event_at_ms()
                 .map(|last| {
                     let last_day = Timestamp::from_epoch_millis(last)?.ist_date();
-                    let now_day = Timestamp::from_epoch_millis(now_ms)?.ist_date();
                     Ok::<bool, Box<dyn std::error::Error>>(
                         now_day > last_day && self.has_unsettled_prior_session(last_day),
                     )

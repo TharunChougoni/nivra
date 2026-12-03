@@ -293,7 +293,7 @@ fn assert_host_rotation(refused: bool) {
     assert_eq!(record.incumbent.as_deref(), Some("fallback:vwap_trend"));
     assert!(record.incumbent_eligible);
     assert!(!record.owner_pinned);
-    assert_eq!(record.next_review, c.session.succ_opt().unwrap());
+    assert_eq!(record.next_review, c.session);
     assert_eq!(record.challenger, None);
     assert_eq!(
         record.decision,
@@ -434,7 +434,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
     // 2. At the fixed session boundary (PreOpen) after a restart, selection
     //    switches and persists `last_switch_session`.
     let mut c_next = c.clone();
-    c_next.session = rec.next_review;
+    c_next.session = c.session.succ_opt().unwrap();
     c_next.previous_session = c.session;
     let next_preopen =
         chrono::DateTime::parse_from_rfc3339(&format!("{}T09:00:00+05:30", c_next.session))

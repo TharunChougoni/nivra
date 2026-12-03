@@ -335,6 +335,7 @@ fn model_id(model: &ModelSpec) -> String {
 fn apply_selection(
     c: &Config,
     cfg: &PlannerConfig,
+    portfolio: &Portfolio,
     selection: &Selection,
     turn_id: &str,
     now: i64,
@@ -388,8 +389,11 @@ fn apply_selection(
             sleeve: nivra_core::sleeve::Sleeve::Cash,
             challenger_mandate,
             current_hashes,
-            fresh_coverage: true,
-            risk_capacity_ok: c.sleeves.cash.capital > nivra_core::finance::Amount::ZERO,
+            fresh_coverage: crate::runtime::strategy_rotation::selection::evidence_fresh_coverage(
+                &evidence,
+            ),
+            risk_capacity_ok: !(portfolio.halted || portfolio.stopped)
+                && c.sleeves.cash.capital > nivra_core::finance::Amount::ZERO,
             session: c.session,
             session_boundary: crate::runtime::strategy_rotation::selection::is_session_boundary(
                 c, now,
@@ -412,7 +416,6 @@ fn apply_selection(
     let record =
         crate::runtime::strategy_rotation::selection::SelectionRecord::of(&input, &decision);
     if matches!(input.proposal, Step::Rotate(_))
-        && !input.owner_pinned
         && let Decision::Keep { reason, .. } | Decision::StandDown { reason } = &decision
     {
         super::service::record_selection(c, &record)?;
@@ -728,6 +731,7 @@ impl<'a> LaneRunner<'a> {
             match apply_selection(
                 self.c,
                 self.cfg,
+                &context.portfolio,
                 &selection,
                 &id,
                 now,

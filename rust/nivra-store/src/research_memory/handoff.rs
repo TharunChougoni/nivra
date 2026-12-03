@@ -144,12 +144,13 @@ impl Store {
         let generation =
             i64::try_from(handoff.run_generation).map_err(|_| Error("handoff_record_invalid"))?;
         let inserted = self.db.execute(
-            "INSERT OR IGNORE INTO handoff(
+            "INSERT INTO handoff(
                 event_id, from_role, to_role, mandate, campaign_id,
                 source_digest, params_digest, evidence_from, evidence_to,
                 decision_cutoff_ms, verdict, run_generation, expires_at_ms,
                 reason, created_at_ms
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+             ON CONFLICT(event_id) DO NOTHING",
             params![
                 handoff.event_id,
                 handoff.from_role.as_str(),
@@ -183,12 +184,27 @@ impl Store {
         Ok(record)
     }
 
+    fn has_handoff_table(&self) -> Result<bool> {
+        let found: Option<String> = self
+            .db
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'handoff'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     /// The newest persisted handoff targeted to `to_role` (and optional `mandate`).
     pub fn latest_handoff(
         &self,
         to_role: ModelRole,
         mandate: Option<&str>,
     ) -> Result<Option<HandoffRecord>> {
+        if !self.has_handoff_table()? {
+            return Ok(None);
+        }
         let record = match mandate {
             Some(mandate) => self
                 .db
@@ -222,6 +238,9 @@ impl Store {
         to_role: ModelRole,
         limit: usize,
     ) -> Result<Vec<HandoffRecord>> {
+        if !self.has_handoff_table()? {
+            return Ok(Vec::new());
+        }
         let cap = i64::try_from(limit.clamp(1, 50)).unwrap_or(50);
         let mut stmt = self.db.prepare(&format!(
             "{HANDOFF_SELECT} WHERE to_role = ?1

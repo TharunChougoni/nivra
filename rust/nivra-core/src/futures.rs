@@ -195,6 +195,10 @@ impl FuturesBook {
         self.state.last_settlement_at
     }
 
+    pub(crate) fn calendar(&self) -> &Calendar {
+        &self.calendar
+    }
+
     pub(crate) fn last_event_at_ms(&self) -> Option<i64> {
         self.state.last_at
     }

@@ -248,16 +248,19 @@ fn text_file(path: &Path, rel: &str, len: u64) -> std::result::Result<Value, &'s
         .read_to_end(&mut bytes)
         .map_err(|_| "research_path_unreadable")?;
     let truncated = len > MAX_FILE_BYTES;
-    if truncated {
-        // Cut back to a character boundary.
-        while !bytes.is_empty() && std::str::from_utf8(&bytes).is_err() {
-            bytes.pop();
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(valid) => valid.to_owned(),
+        Err(err) if truncated && err.error_len().is_none() => {
+            // Only cut back an incomplete multi-byte UTF-8 sequence split at
+            // the 512 KiB boundary; genuine invalid UTF-8 is rejected.
+            bytes.truncate(err.valid_up_to());
+            String::from_utf8(bytes).map_err(|_| "research_path_unreadable")?
         }
-    }
-    let Ok(text) = String::from_utf8(bytes) else {
-        return Ok(
-            json!({"path":rel,"kind":"file","bytes":len,"text":null,"reason":"research_file_not_text"}),
-        );
+        Err(_) => {
+            return Ok(
+                json!({"path":rel,"kind":"file","bytes":len,"text":null,"reason":"research_file_not_text"}),
+            );
+        }
     };
     Ok(json!({"path":rel,"kind":"file","bytes":len,"text":text,"truncated":truncated}))
 }

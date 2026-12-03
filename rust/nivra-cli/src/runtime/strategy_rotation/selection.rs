@@ -151,14 +151,32 @@ pub(crate) fn target_mandate_and_hashes(
     }
     match library.get(id) {
         Ok(Some(entry)) => {
-            let current = library
-                .entry_build_mismatch(&entry)
-                .ok()
-                .flatten()
-                .is_none();
+            let current = matches!(library.entry_build_mismatch(&entry), Ok(None));
             (entry.metadata.mandate, current)
         }
         _ => (None, false),
+    }
+}
+
+/// True when the comparison evidence reports fresh quote coverage (or when no
+/// finished batch is governing an initial selection).
+pub(crate) fn evidence_fresh_coverage(evidence: &Evidence) -> bool {
+    match evidence {
+        Evidence::Finished { result, .. } => {
+            let Some(legs) = result["legs"].as_array() else {
+                return false;
+            };
+            !legs.is_empty()
+                && legs.iter().all(|leg| {
+                    let tape = &leg["tape"];
+                    tape["observation_coverage"]["calls_with_fresh_quote"]
+                        .as_u64()
+                        .or_else(|| tape["strategy_calls"].as_u64())
+                        .unwrap_or(0)
+                        > 0
+                })
+        }
+        _ => true,
     }
 }
 
@@ -232,17 +250,12 @@ pub(crate) fn select(selection: &Selection<'_>) -> Decision {
                     .as_i64()
                     .is_none_or(|at| at > selection.cutoff_ms)
                 {
-                    return Decision::Keep {
-                        reason: "selection_evidence_after_cutoff".into(),
-                        awaiting: Vec::new(),
-                    };
+                    return ineligible(selection, "selection_evidence_after_cutoff");
                 }
-                let (Some(incumbent_id), Some(ch_metrics)) =
-                    (selection.incumbent, leg_metrics(result, &target))
+                let Some((inc_metrics, ch_metrics)) = selection
+                    .incumbent
+                    .and_then(|inc| paired_leg_metrics(result, inc, &target))
                 else {
-                    return ineligible(selection, "comparison_summary_malformed");
-                };
-                let Some(inc_metrics) = leg_metrics(result, incumbent_id) else {
                     return ineligible(selection, "comparison_summary_malformed");
                 };
                 if let Err(code) = selection.selection_policy.evaluate_switch(
@@ -338,7 +351,14 @@ impl SelectionRecord {
                 Decision::Switch { .. } => Some(selection.session),
                 _ => selection.filters.last_switch_session,
             },
-            next_review: selection.session.succ_opt().unwrap_or(selection.session),
+            // Only advance `next_review` to tomorrow once a session-boundary
+            // review has actually run; an intraday refusal must not suppress
+            // the same day's post-close boundary review.
+            next_review: if selection.filters.session_boundary {
+                selection.session.succ_opt().unwrap_or(selection.session)
+            } else {
+                selection.session
+            },
             at_ms: selection.now_ms,
         }
     }
@@ -430,38 +450,54 @@ fn paired(result: &Value, incumbent: Option<&str>, challenger: Option<&str>) -> 
     }))
 }
 
-/// Extract one leg's paired metrics from a completed comparison batch for
-/// `SelectionPolicy::evaluate_switch`.
-fn leg_metrics(result: &Value, run_id: &str) -> Option<LegMetrics> {
+/// Extract paired metrics for incumbent and challenger from a completed
+/// comparison batch, requiring identical date arrays and valid risk/cost
+/// summary fields (failing closed as `None` on missing/malformed metrics).
+fn paired_leg_metrics(
+    result: &Value,
+    incumbent_id: &str,
+    challenger_id: &str,
+) -> Option<(LegMetrics, LegMetrics)> {
     let legs = result["legs"].as_array()?;
-    let leg = legs
-        .iter()
-        .find(|leg| leg["run_id"].as_str() == Some(run_id) && leg["status"] == "reported")?;
-    let summary = &leg["summary"];
-    let tape = &leg["tape"];
-    let common_dates = u32::try_from(tape["dates"].as_array()?.len()).ok()?;
-    let observations = tape["observation_coverage"]["calls_with_fresh_quote"]
-        .as_u64()
-        .or_else(|| tape["strategy_calls"].as_u64())
-        .unwrap_or(0);
-    let amount = |value: &Value| serde_json::from_value::<Amount>(value.clone()).ok();
-    let net_pnl = amount(&summary["net_pnl"])?;
-    let worst_drawdown = amount(&summary["worst_drawdown"]).unwrap_or(Amount::ZERO);
-    let worst_session_pnl = summary.get("worst_session_pnl").and_then(amount);
-    let fees = amount(&summary["fees"]).unwrap_or(Amount::ZERO);
-    let turnover = amount(&summary["turnover"]).unwrap_or(Amount::ZERO);
-    let shadow_inconclusive = leg["shadow_inconclusive"].as_bool().unwrap_or(false);
-    Some(LegMetrics {
-        run_id: run_id.to_owned(),
-        common_dates,
-        observations,
-        net_pnl,
-        worst_drawdown,
-        worst_session_pnl,
-        fees,
-        turnover,
-        shadow_inconclusive,
-    })
+    let find = |id: &str| {
+        legs.iter()
+            .find(|leg| leg["run_id"].as_str() == Some(id) && leg["status"] == "reported")
+    };
+    let inc_leg = find(incumbent_id)?;
+    let ch_leg = find(challenger_id)?;
+    let inc_dates = inc_leg["tape"]["dates"].as_array()?;
+    let ch_dates = ch_leg["tape"]["dates"].as_array()?;
+    if inc_dates.is_empty() || inc_dates != ch_dates {
+        return None;
+    }
+    let parse = |leg: &Value, run_id: &str| -> Option<LegMetrics> {
+        let summary = &leg["summary"];
+        let tape = &leg["tape"];
+        let common_dates = u32::try_from(inc_dates.len()).ok()?;
+        let observations = tape["observation_coverage"]["calls_with_fresh_quote"]
+            .as_u64()
+            .or_else(|| tape["strategy_calls"].as_u64())
+            .unwrap_or(0);
+        let amount = |value: &Value| serde_json::from_value::<Amount>(value.clone()).ok();
+        let net_pnl = amount(&summary["net_pnl"])?;
+        let worst_drawdown = amount(&summary["worst_drawdown"])?;
+        let worst_session_pnl = summary.get("worst_session_pnl").and_then(amount);
+        let fees = amount(&summary["fees"])?;
+        let turnover = amount(&summary["turnover"])?;
+        let shadow_inconclusive = leg["shadow_inconclusive"].as_bool().unwrap_or(false);
+        Some(LegMetrics {
+            run_id: run_id.to_owned(),
+            common_dates,
+            observations,
+            net_pnl,
+            worst_drawdown,
+            worst_session_pnl,
+            fees,
+            turnover,
+            shadow_inconclusive,
+        })
+    };
+    Some((parse(inc_leg, incumbent_id)?, parse(ch_leg, challenger_id)?))
 }
 
 /// Which comparison the decision read. `None` when no comparison governs.

@@ -795,9 +795,8 @@ impl LaneService {
         };
         let (challenger_mandate, current_hashes) =
             strategy_rotation::selection::target_mandate_and_hashes(&library, target_id);
-        let risk_capacity_ok =
-            !(cycle.portfolio.halted || cycle.portfolio.stopped || cycle.portfolio.closed)
-                && cycle.c.sleeves.cash.capital > nivra_core::finance::Amount::ZERO;
+        let risk_capacity_ok = !(cycle.portfolio.halted || cycle.portfolio.stopped)
+            && cycle.c.sleeves.cash.capital > nivra_core::finance::Amount::ZERO;
         let selection = strategy_rotation::selection::Selection {
             sleeve: nivra_core::sleeve::Sleeve::Cash,
             authority: "host",
@@ -814,7 +813,7 @@ impl LaneService {
                 sleeve: nivra_core::sleeve::Sleeve::Cash,
                 challenger_mandate,
                 current_hashes,
-                fresh_coverage: true,
+                fresh_coverage: strategy_rotation::selection::evidence_fresh_coverage(&evidence),
                 risk_capacity_ok,
                 session: cycle.c.session,
                 session_boundary,
@@ -828,7 +827,15 @@ impl LaneService {
         };
         let decision = strategy_rotation::selection::select(&selection);
         let record = SelectionRecord::of(&selection, &decision);
-        record_selection(cycle.c, &record)?;
+        if !matches!(
+            (&step, &decision),
+            (
+                strategy_rotation::Step::Rotate(_),
+                strategy_rotation::selection::Decision::Switch { .. }
+            )
+        ) {
+            record_selection(cycle.c, &record)?;
+        }
         match step {
             strategy_rotation::Step::Keep => {
                 strategy_rotation::Hold::clear(cycle.c, cycle.c.session)
@@ -852,8 +859,9 @@ impl LaneService {
             }
             strategy_rotation::Step::Rotate(target) => {
                 match decision {
-                    // The selector ratified the rotation: the challenger is
-                    // eligible and its evidence was available at the cutoff.
+                    // The selector ratified the rotation: persist the switch
+                    // record only after `select_by_lane` commits cleanly so a
+                    // failed switch never arms the cooldown or advances review.
                     strategy_rotation::selection::Decision::Switch { .. } => {
                         let comparison = record
                             .evidence
@@ -871,6 +879,7 @@ impl LaneService {
                             cycle.now,
                         ) {
                             Ok(resolved) => {
+                                record_selection(cycle.c, &record)?;
                                 strategy_rotation::Hold::clear(cycle.c, cycle.c.session)?;
                                 append(
                                     cycle.c,
@@ -879,13 +888,24 @@ impl LaneService {
                                     "from":running,"to":target,"reason":reason,"active":resolved.active}),
                                 )
                             }
-                            Err(error) => append(
-                                cycle.c,
-                                "triggers.ndjson",
-                                &json!({"event":"rotation_refused","lane":Lane::Equity,"at_ms":cycle.now,
-                                    "from":running,"to":target,
-                                    "error":crate::runtime::failure_code(error.as_ref())}),
-                            ),
+                            Err(error) => {
+                                let code = crate::runtime::failure_code(error.as_ref());
+                                let refused_decision =
+                                    strategy_rotation::selection::Decision::Keep {
+                                        reason: code.to_owned(),
+                                        awaiting: Vec::new(),
+                                    };
+                                let refused_record =
+                                    SelectionRecord::of(&selection, &refused_decision);
+                                record_selection(cycle.c, &refused_record)?;
+                                append(
+                                    cycle.c,
+                                    "triggers.ndjson",
+                                    &json!({"event":"rotation_refused","lane":Lane::Equity,"at_ms":cycle.now,
+                                        "from":running,"to":target,
+                                        "error":code}),
+                                )
+                            }
                         }
                     }
                     // The selector refused: an owner pin holds the sleeve, the

@@ -13,7 +13,7 @@
 use crate::finance::Amount;
 use crate::market::PaperMandate;
 use crate::sleeve::Sleeve;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -151,7 +151,7 @@ impl SelectionPolicy {
             return Err("selection_risk_capacity_unavailable");
         }
         if let Some(prev) = filter.last_switch_session
-            && (filter.session - prev).num_days() < i64::from(self.cooldown_sessions)
+            && trading_sessions_between(prev, filter.session) < self.cooldown_sessions
         {
             return Err("selection_cooldown_active");
         }
@@ -218,6 +218,26 @@ impl SelectionPolicy {
         }
         Ok(())
     }
+}
+
+/// Count weekday trading sessions elapsed strictly after `prev` up to and
+/// including `session`, so a weekend does not expire a multi-session cooldown.
+fn trading_sessions_between(prev: NaiveDate, session: NaiveDate) -> u32 {
+    if session <= prev {
+        return 0;
+    }
+    let mut count = 0_u32;
+    let mut cursor = prev;
+    while let Some(next) = cursor.succ_opt() {
+        if next > session {
+            break;
+        }
+        if next.weekday().number_from_monday() <= 5 {
+            count = count.saturating_add(1);
+        }
+        cursor = next;
+    }
+    count
 }
 
 /// Filter inputs frozen at the decision cutoff.
