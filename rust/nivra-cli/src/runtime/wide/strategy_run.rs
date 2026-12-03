@@ -19,6 +19,8 @@ use crate::runtime::strategy_library::{
 use nivra_core::decision::{
     CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy, StrategyCommitId,
 };
+use nivra_core::sleeve::Sleeve;
+use nivra_store::sleeve_writer::{self, Assignment};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -174,6 +176,7 @@ struct InFlight {
     activation_generation: u64,
     seq: u64,
     strategy_id: String,
+    writer: Option<Assignment>,
     observed_at: i64,
     quotes: BTreeMap<String, Quote>,
     instruments: Vec<Instrument>,
@@ -206,6 +209,7 @@ pub(super) struct StrategyRun {
     known: BTreeMap<WorkerKey, ActiveMeta>,
     resolved_at: Option<i64>,
     choice_revision: Option<ChoiceRevision>,
+    writer: Option<Assignment>,
     switch_requested_at: Option<i64>,
     /// Why no accepted version runs: no active entry, a build mismatch, a
     /// stand-down or a library read failure. Set beside a fallback too.
@@ -240,6 +244,7 @@ impl StrategyRun {
             known: BTreeMap::new(),
             resolved_at: None,
             choice_revision: None,
+            writer: None,
             switch_requested_at: None,
             blocked: None,
             worker_blocked: None,
@@ -376,6 +381,10 @@ impl StrategyRun {
             self.resolved_at = None;
         }
         if self.resolved_at.is_none_or(|at| now - at >= RESOLVE_MS) {
+            let expected_writer = match &self.writer {
+                Some(writer) => Some(writer.clone()),
+                None => sleeve_writer::read(db, Sleeve::Cash)?,
+            };
             self.resolved_at = Some(now);
             let previous = self.active.take();
             self.blocked = None;
@@ -412,7 +421,21 @@ impl StrategyRun {
                     self.fail(db, c, now, None, &reason)?;
                 }
             }
-            if previous.as_ref().map(|active| active.run_id.as_str()) != self.desired_id() {
+            let switched =
+                previous.as_ref().map(|active| active.run_id.as_str()) != self.desired_id();
+            if switched || self.writer.is_none() {
+                self.writer = sleeve_writer::assign(
+                    db,
+                    Sleeve::Cash,
+                    expected_writer.as_ref(),
+                    self.desired_id(),
+                )?;
+                if self.writer.is_none() {
+                    self.writer = expected_writer;
+                    self.fail(db, c, now, None, "sleeve_writer_stale")?;
+                }
+            }
+            if switched {
                 self.health.activate(now);
                 self.worker_blocked = None;
                 self.switch_requested_at = self.active.as_ref().map(|_| now);
@@ -530,6 +553,10 @@ impl StrategyRun {
             return;
         };
         let strategy_id = meta.run_id.clone();
+        let writer = self
+            .writer
+            .clone()
+            .filter(|receipt| receipt.writer() == Some(strategy_id.as_str()));
         if self.desired_id() == Some(strategy_id.as_str())
             && let Some(oldest_stamp) = frozen
                 .prospects
@@ -546,12 +573,14 @@ impl StrategyRun {
             seq: 0,
             timing: latency::Timing::new(strategy_id.clone(), frozen.at_ms, &frozen.quotes),
             strategy_id,
+            writer,
             observed_at: frozen.at_ms,
             quotes: frozen.quotes,
             instruments: Vec::new(),
             immediate_error: None,
             commit_id: None,
         };
+        flight.timing.writer_generation = flight.writer.as_ref().map(Assignment::generation);
         let outcome = p
             .costs
             .as_ref()
@@ -845,6 +874,8 @@ impl StrategyRun {
             .commit_id
             .as_ref()
             .ok_or("strategy_commit_identity_missing")?;
+        let writer_refusal =
+            sleeve_writer::refusal(&tx, Sleeve::Cash, strategy_id, flight.writer.as_ref())?;
         if !nivra_store::strategy_commit::claim(&tx, commit_id)? {
             return Ok(None);
         }
@@ -857,7 +888,7 @@ impl StrategyRun {
             observed_quotes: std::mem::take(&mut flight.quotes),
             intents: actions.into_iter().map(Intent::from).collect(),
             run: strategy_id,
-            buy_gate,
+            buy_gate: writer_refusal.or(buy_gate),
             decision_at_ms: lock_at,
             receipt_policy: ReceiptPolicy::paper(),
         }

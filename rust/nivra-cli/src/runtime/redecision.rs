@@ -2,9 +2,12 @@
 //! The original book owns the active decision and every consumed attempt.
 use super::phases::PlannerLogPhase;
 use super::*;
-use nivra_core::{execution::Portfolio, redecision::EventState};
+use nivra_core::{execution::Portfolio, redecision::EventState, sleeve::Sleeve};
+use nivra_store::sleeve_writer;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
+
+pub(super) const PI_WRITER: &str = "pi_fno";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -455,8 +458,23 @@ pub(crate) fn initialize(
             },
         )?;
     }
+    if let Some(cfg) = cfg.filter(|_| pi && state.blocked.is_none())
+        && (original_authority || marker.is_some_and(|receipt| receipt.owner == AuthorityOwner::Pi))
+    {
+        initialize_pi_writers(&tx, cfg)?;
+    }
     tx.commit()?;
     Ok(true)
+}
+
+fn initialize_pi_writers(db: &Connection, cfg: &planner::PlannerConfig) -> Result<()> {
+    for (sleeve, writer) in [
+        (Sleeve::Cash, (!cfg.runs_strategies()).then_some(PI_WRITER)),
+        (Sleeve::Options, Some(PI_WRITER)),
+    ] {
+        sleeve_writer::assign(db, sleeve, None, writer)?;
+    }
+    Ok(())
 }
 
 /// A sealed financial book needs settled attempts, not current planner authority.
@@ -909,6 +927,16 @@ pub(crate) fn apply_config(
     if changed {
         state.active = None;
         state.initial_available = true;
+        if current_owner == AuthorityOwner::Pi {
+            initialize_pi_writers(db, cfg)?;
+            let cash = sleeve_writer::read(db, Sleeve::Cash)?;
+            let writer = cash.as_ref().and_then(sleeve_writer::Assignment::writer);
+            if !cfg.runs_strategies() || writer == Some(PI_WRITER) {
+                let next = (!cfg.runs_strategies()).then_some(PI_WRITER);
+                sleeve_writer::assign(db, Sleeve::Cash, cash.as_ref(), next)?
+                    .ok_or("sleeve_writer_stale")?;
+            }
+        }
     }
     state.config_hash = next;
     state.prompt_sha256 = next_prompts;
@@ -1081,7 +1109,7 @@ pub(crate) fn reserve_pi(
     p: &Portfolio,
     now: i64,
     deadline_ms: i64,
-    trigger: Value,
+    mut trigger: Value,
 ) -> Result<Option<Claim>> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut state = load(&tx)?.ok_or("planner_event_authority_missing")?;
@@ -1098,6 +1126,15 @@ pub(crate) fn reserve_pi(
     if state.last_started_ms.is_some_and(|last| now < last) {
         return Err("planner_event_clock_reversed".into());
     }
+    let mut receipts = std::collections::BTreeMap::new();
+    for sleeve in Sleeve::ALL {
+        if let Some(receipt) = sleeve_writer::read(&tx, sleeve)?
+            && receipt.writer() == Some(PI_WRITER)
+        {
+            receipts.insert(sleeve, receipt);
+        }
+    }
+    trigger["sleeve_writers"] = serde_json::to_value(receipts)?;
     let claim = insert_claim(&tx, &mut state, p, now, deadline_ms, trigger)?;
     tx.commit()?;
     Ok(Some(claim))
@@ -1221,6 +1258,7 @@ pub(crate) fn settle_pi(
             if plan["attempt_id"] != claim.id
                 || plan["portfolio_revision"] != claim.portfolio_hash
                 || plan["input_hash"] != claim.trigger["input_sha256"]
+                || plan["sleeve_writers"] != claim.trigger["sleeve_writers"]
                 || plan["decision_turn_id"] != format!("decision-{}", claim.id)
                 || plan["decision_id"] != format!("owner-decision-{}", claim.id)
                 || plan["valid_until_ms"] != claim.deadline_ms

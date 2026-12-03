@@ -814,6 +814,27 @@ fn commit_quotes_screened(
                         )?;
                         continue;
                     }
+                    let sleeve = nivra_core::sleeve::Sleeve::of_key(&action.instrument_key);
+                    let receipt = plan["sleeve_writers"]
+                        .get(sleeve.as_str())
+                        .and_then(|value| {
+                            serde_json::from_value::<nivra_store::sleeve_writer::Assignment>(
+                                value.clone(),
+                            )
+                            .ok()
+                        });
+                    if let Some(reason) = nivra_store::sleeve_writer::refusal(
+                        &tx,
+                        sleeve,
+                        redecision::PI_WRITER,
+                        receipt.as_ref(),
+                    )? {
+                        tx.execute(
+                            "INSERT INTO planner_action VALUES(?,?,?)",
+                            rusqlite::params![decision, verdict.index as i64, reason],
+                        )?;
+                        continue;
+                    }
                 }
                 let buy = matches!(action.side, planner::PlanSide::Buy);
                 let max_price = action.max_price.ok_or("planner_action_max_price_missing")?;

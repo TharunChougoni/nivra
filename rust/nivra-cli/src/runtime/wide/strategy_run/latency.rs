@@ -29,6 +29,8 @@ pub(super) struct GateTime {
 #[derive(Deserialize, Serialize)]
 pub(super) struct Timing {
     strategy_id: String,
+    #[serde(default)]
+    pub writer_generation: Option<i64>,
     observed_at_ms: i64,
     /// Newest executable receipt in the observation. Each gate sample below
     /// carries the exact quote for its action.
@@ -50,6 +52,7 @@ impl Timing {
     ) -> Self {
         Self {
             strategy_id,
+            writer_generation: None,
             observed_at_ms,
             quote: quotes
                 .values()

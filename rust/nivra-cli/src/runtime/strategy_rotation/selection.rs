@@ -15,14 +15,14 @@
 //! an edited source hash, a version with nothing behind it — cannot win by
 //! default.
 //!
-//! Cash is the only sleeve for now; replay and paper selection both route
-//! through here. What remains before the selector is promoted: freeze this
-//! policy and run the walk-forward comparison against today's rotation with a
+//! Cash replay and paper selection both route through this policy. Before
+//! promoting the selector, freeze the policy and compare it against today's rotation with a
 //! fixed incumbent and cash (milestone 4 acceptance), and project the record
 //! onto the dashboard's Overview and Strategies views.
 use super::{Evidence, Step};
 use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
+use nivra_core::sleeve::Sleeve;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::fs::DirBuilderExt;
@@ -32,21 +32,6 @@ use std::sync::Mutex;
 static UPDATES: Mutex<()> = Mutex::new(());
 
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
-
-/// The sleeve a selection governs. Cash only until a derivative sleeve
-/// qualifies in shadow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Sleeve {
-    Cash,
-}
-
-impl Sleeve {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Cash => "cash",
-        }
-    }
-}
 
 /// What the selector chose for one sleeve at one cutoff, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +56,7 @@ pub(crate) enum Decision {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SelectionRecord {
     /// The sleeve this selection governs.
-    pub sleeve: String,
+    pub sleeve: Sleeve,
     /// The authority that proposed: `host` rotation or an equity `lane` turn.
     pub authority: String,
     /// The session boundary this selection was made at.
@@ -248,7 +233,7 @@ impl SelectionRecord {
             }),
         };
         Self {
-            sleeve: selection.sleeve.as_str().to_owned(),
+            sleeve: selection.sleeve,
             authority: selection.authority.to_owned(),
             session: selection.session,
             cutoff_ms: selection.cutoff_ms,
@@ -270,15 +255,15 @@ impl SelectionRecord {
         }
     }
 
-    fn path(c: &Config, sleeve: &str) -> Result<PathBuf> {
+    fn path(c: &Config, sleeve: Sleeve) -> Result<PathBuf> {
         Ok(crate::runtime::rollover::root(c)?
             .join("strategy-rotation")
             .join("selection")
-            .join(format!("{sleeve}.json")))
+            .join(format!("{}.json", sleeve.as_str())))
     }
 
     /// The sleeve's latest selection record, if one was recorded.
-    pub(crate) fn read(c: &Config, sleeve: &str) -> Result<Option<Self>> {
+    pub(crate) fn read(c: &Config, sleeve: Sleeve) -> Result<Option<Self>> {
         let path = Self::path(c, sleeve)?;
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {}
@@ -295,7 +280,7 @@ impl SelectionRecord {
     /// record again.
     pub(crate) fn write(c: &Config, record: &Self) -> Result<bool> {
         let _update = UPDATES.lock().map_err(|_| "strategy_selection_lock")?;
-        if Self::read(c, &record.sleeve)?.is_some_and(|prior| {
+        if Self::read(c, record.sleeve)?.is_some_and(|prior| {
             prior.session == record.session
                 && prior.incumbent == record.incumbent
                 && prior.challenger == record.challenger
@@ -303,7 +288,7 @@ impl SelectionRecord {
         }) {
             return Ok(false);
         }
-        let path = Self::path(c, &record.sleeve)?;
+        let path = Self::path(c, record.sleeve)?;
         let directory = path.parent().ok_or("strategy_selection_path_invalid")?;
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -462,7 +447,7 @@ mod tests {
         };
         assert_eq!(select(&selection), decision);
         let record = SelectionRecord::of(&selection, &decision);
-        assert_eq!(record.sleeve, "cash");
+        assert_eq!(record.sleeve, Sleeve::Cash);
         assert_eq!(record.challenger, Some("fallback:fresh".into()));
         assert_eq!(record.next_review, "2026-12-02".parse().unwrap());
         assert_eq!(
@@ -608,13 +593,13 @@ mod tests {
             Step::Rotate("fallback:fresh".into()),
         );
         let record = SelectionRecord::of(&selection, &select(&selection));
-        assert_eq!(SelectionRecord::read(&c, "cash").unwrap(), None);
+        assert_eq!(SelectionRecord::read(&c, Sleeve::Cash).unwrap(), None);
         assert!(
             SelectionRecord::write(&c, &record).unwrap(),
             "the first write lands"
         );
         assert_eq!(
-            SelectionRecord::read(&c, "cash").unwrap(),
+            SelectionRecord::read(&c, Sleeve::Cash).unwrap(),
             Some(record.clone())
         );
         assert!(
@@ -642,6 +627,16 @@ mod tests {
             &keep("comparison_pending"),
         );
         assert!(SelectionRecord::write(&c, &held).unwrap());
-        assert_eq!(SelectionRecord::read(&c, "cash").unwrap(), Some(held));
+        let options = Selection {
+            sleeve: Sleeve::Options,
+            ..selection
+        };
+        let options = SelectionRecord::of(&options, &select(&options));
+        assert!(SelectionRecord::write(&c, &options).unwrap());
+        assert_eq!(
+            SelectionRecord::read(&c, Sleeve::Options).unwrap(),
+            Some(options)
+        );
+        assert_eq!(SelectionRecord::read(&c, Sleeve::Cash).unwrap(), Some(held));
     }
 }

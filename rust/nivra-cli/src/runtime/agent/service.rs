@@ -758,7 +758,7 @@ impl LaneService {
         // the only sleeve for now.
         let library = Library::at(strategy_library::root(cycle.c)?);
         let selection = strategy_rotation::selection::Selection {
-            sleeve: strategy_rotation::selection::Sleeve::Cash,
+            sleeve: nivra_core::sleeve::Sleeve::Cash,
             authority: "host",
             session: cycle.c.session,
             cutoff_ms: cycle.now,

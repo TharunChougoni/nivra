@@ -180,6 +180,8 @@ fn activate_fixture_plan(db: &mut Connection, c: &Config, p: &Portfolio, plan: &
     let attempt = format!("fixture-attempt-{id}");
     plan["decision_owner"] = serde_json::json!("pi");
     plan["attempt_id"] = serde_json::json!(attempt);
+    let cash = nivra_store::sleeve_writer::read(db, nivra_core::sleeve::Sleeve::Cash).unwrap();
+    plan["sleeve_writers"] = serde_json::json!({"cash": cash});
     let body = plan.to_string();
     db.execute(
         "INSERT INTO planner_plan VALUES(?,?)",

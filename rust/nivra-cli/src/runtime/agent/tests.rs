@@ -2077,10 +2077,13 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     assert!(turn.plan.is_none());
     // The applied lane choice leaves the per-sleeve selection record: the
     // authority, the incumbent it was made against, and the durable reason.
-    let record = crate::runtime::strategy_rotation::selection::SelectionRecord::read(&c, "cash")
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.sleeve, "cash");
+    let record = crate::runtime::strategy_rotation::selection::SelectionRecord::read(
+        &c,
+        nivra_core::sleeve::Sleeve::Cash,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(record.sleeve, nivra_core::sleeve::Sleeve::Cash);
     assert_eq!(record.authority, "lane");
     assert_eq!(record.incumbent.as_deref(), Some("fallback:vwap_trend"));
     assert_eq!(

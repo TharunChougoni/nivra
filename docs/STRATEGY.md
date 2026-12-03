@@ -15,6 +15,21 @@ See [direction](DIRECTION.md).
 
 ## Execution gate
 
+The paper book stores one entry writer and a generation for each sleeve. With
+`strategy_execution` enabled, the controller assigns cash entry authority to
+the resolved strategy, including an eligible fallback. If no strategy resolves,
+the cash sleeve stands down. With `strategy_execution` disabled, the existing
+Pi paper planner owns cash entries. The F&O lane owns options entries under the
+existing Nifty weekly long mandate. The gate and equity lanes have no entry
+authority of their own.
+
+The controller captures the writer generation before dispatching a cash worker
+call or reserving a paper F&O turn. It checks that generation in the same SQLite
+transaction that records the buy outcome. A different generation refuses the
+buy with `sleeve_writer_stale`, even if the original writer has returned. A buy
+without a receipt for its sleeve and writer gets `sleeve_writer_unauthorized`.
+Held-lot protection and expiry handling continue during a writer change.
+
 Deterministic code validates every intent and commits simulated fills. When
 `planner.json` declares a `risk` policy (such as the copyable paper defaults
 in [risk.fragment.json](../packaging/rust/risk.fragment.json)), the gate

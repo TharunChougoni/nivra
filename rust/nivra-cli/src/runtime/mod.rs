@@ -263,6 +263,7 @@ fn open_book(c: &Config) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS ticks(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, receipt INTEGER, body TEXT, event TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS ticks_event_receipt_idx ON ticks(event, receipt, id);
         CREATE INDEX IF NOT EXISTS ticks_event_at_idx ON ticks(event, at, id);")?;
+    nivra_store::sleeve_writer::ensure(&db)?;
     if !anchor.exists() {
         let m = fs::metadata(&path)?;
         let mut file = fs::OpenOptions::new()

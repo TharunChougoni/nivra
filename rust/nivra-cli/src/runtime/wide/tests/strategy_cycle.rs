@@ -728,6 +728,60 @@ fn a_published_stand_down_fences_a_reply_before_notification_dispatch() {
 }
 
 #[test]
+fn a_cash_reply_from_an_earlier_writer_generation_cannot_buy() {
+    use nivra_core::sleeve::Sleeve;
+    use nivra_store::sleeve_writer;
+
+    let mut tape = Tape::new();
+    let params: Value = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"].clone();
+    register(&tape.library(), SOURCE, params, |_| {});
+    let worker = worker_config().expect("fixture requires python3");
+    let mut run = StrategyRun::new(tape.library(), worker, Default::default(), None);
+    let now = tape.protect(0);
+    assert!(
+        run.settle_startup(&tape.db, &tape.c, now)
+            .unwrap()
+            .is_some()
+    );
+    run.start(tape.frozen(now), &tape.p, &|| now);
+    run.wait();
+
+    let other_connection = open_book(&tape.c).unwrap();
+    let before = sleeve_writer::read(&other_connection, Sleeve::Cash)
+        .unwrap()
+        .unwrap();
+    let switched = sleeve_writer::assign(&other_connection, Sleeve::Cash, Some(&before), None)
+        .unwrap()
+        .unwrap();
+    sleeve_writer::assign(
+        &other_connection,
+        Sleeve::Cash,
+        Some(&switched),
+        before.writer(),
+    )
+    .unwrap()
+    .unwrap();
+
+    run.poll(
+        &mut tape.db,
+        &tape.c,
+        &mut tape.p,
+        &mut tape.scan,
+        &|| now,
+        None,
+    )
+    .unwrap();
+    assert!(tape.p.fills.is_empty());
+    let actions = recent_actions(&tape.db).unwrap();
+    assert_eq!(actions.len(), 2);
+    assert!(
+        actions
+            .iter()
+            .all(|action| action["outcome"] == "sleeve_writer_stale")
+    );
+}
+
+#[test]
 fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_them() {
     use nivra_core::decision::{CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy};
     let mut tape = Tape::new();

@@ -292,10 +292,11 @@ fn assert_host_rotation(refused: bool) {
     // incumbent, the comparable result and the durable reason are on disk for
     // the next scan, a restart and the dashboard.
     assert!(journal.contains(r#""event":"selection""#), "{journal}");
-    let record = strategy_rotation::selection::SelectionRecord::read(&c, "cash")
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.sleeve, "cash");
+    let record =
+        strategy_rotation::selection::SelectionRecord::read(&c, nivra_core::sleeve::Sleeve::Cash)
+            .unwrap()
+            .unwrap();
+    assert_eq!(record.sleeve, nivra_core::sleeve::Sleeve::Cash);
     assert_eq!(record.authority, "host");
     assert_eq!(record.incumbent.as_deref(), Some("fallback:vwap_trend"));
     assert!(record.incumbent_eligible);

@@ -4,6 +4,10 @@
 
 ### Changed
 
+- The paper book tracks entry writers and generations separately for cash and
+  options (#94). Restart `nivra-paper.service` with the upgraded binary to
+  create the registry in the existing SQLite book. Pending buys saved by an
+  older binary need a fresh turn. Held positions keep their protection.
 - Pending Nifty options buys bind the dated lot, tick, expiry, and mandate
   shown to the decision lane. A queued buy from an earlier binary needs a
   fresh decision turn before it can fill.
@@ -48,7 +52,7 @@
   lane's `strategy_select` both route through the selector, which refuses a
   switch on a tie or partial evidence, on evidence that was not available at
   the cutoff, on a challenger that cannot run on this build, and under an
-  owner pin. Cash is the only sleeve so far.
+  owner pin. The current rotation uses the cash sleeve.
 - Restart the agent host with `systemctl restart nivra-paper` to publish the
   current tool schemas. The comparison uses the existing
   `research_tools.candidate_compute.strategy` settings.

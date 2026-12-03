@@ -354,7 +354,7 @@ fn apply_selection(
         crate::runtime::harness::research::comparison::policy_sha256(c, &policy.policy_sha256)?;
     let eligible = super::service::rotation_alternatives(c, &policy)?;
     let input = crate::runtime::strategy_rotation::selection::Selection {
-        sleeve: crate::runtime::strategy_rotation::selection::Sleeve::Cash,
+        sleeve: nivra_core::sleeve::Sleeve::Cash,
         authority: "lane",
         session: c.session,
         cutoff_ms: now,

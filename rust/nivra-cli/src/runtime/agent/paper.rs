@@ -205,6 +205,7 @@ pub(super) fn commit(
         "portfolio_revision":claim.portfolio_hash,
         "policy_sha256":claim.trigger["policy_sha256"],
         "profile_sha256":claim.trigger["profile_sha256"],
+        "sleeve_writers":claim.trigger["sleeve_writers"],
         "input_hash":hash,
         "input":completed.input,
         "parsed_plan":completed.proposal,
@@ -231,6 +232,216 @@ mod tests {
     use nivra_core::finance::Price;
     use std::collections::BTreeMap;
 
+    fn paper_config(
+        c: &mut Config,
+        settings: super::super::AgentSettings,
+    ) -> planner::PlannerConfig {
+        let cfg = planner::PlannerConfig {
+            enabled: true,
+            agent: Some(settings),
+            ..Default::default()
+        };
+        let path = c.directory.join("planner.json");
+        std::fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let cfg = planner::PlannerConfig::load_for_session(&path, c.session).unwrap();
+        c.planner_config = Some(path);
+        cfg
+    }
+
+    #[test]
+    fn options_fill_requires_the_generation_reserved_before_the_fno_turn() {
+        use nivra_core::decision::OptionEntryTerms;
+        use nivra_core::execution::a;
+        use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract, Segment};
+        use nivra_core::sleeve::Sleeve;
+        use nivra_core::time::ExchangeDate;
+        use nivra_store::sleeve_writer;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = crate::runtime::tests::config(dir.path());
+        let mut settings = super::super::tests::settings(10, 10.0);
+        settings.mode = super::super::AgentMode::Paper;
+        let cfg = paper_config(&mut c, settings);
+        c.nifty_options.enabled = true;
+        c.nifty_options.underlying_key = "NSE_INDEX|Nifty 50".into();
+        c.quote_keys.prefixes.push("NSE_FO|".into());
+        c.capital = Some(a("30000"));
+        c.sleeves = crate::runtime::tests::test_sleeves("10000", "20000");
+        let example: Value = serde_json::from_str(include_str!(
+            "../../../../../packaging/rust/paper-current.example.json"
+        ))
+        .unwrap();
+        c.paper_costs_by_segment.insert(
+            Segment::NseFo,
+            serde_json::from_value(example["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap(),
+        );
+        let at = chrono::DateTime::parse_from_rfc3339("2026-10-16T10:00:00+05:30")
+            .unwrap()
+            .timestamp_millis();
+        let contract = OptionContract {
+            key: "NSE_FO|26000CE".into(),
+            symbol: "NIFTY 26000 CE 20 OCT 26".into(),
+            underlying_key: c.nifty_options.underlying_key.clone(),
+            underlying_symbol: "NIFTY".into(),
+            expiry: ExchangeDate::parse("2026-10-20").unwrap(),
+            strike: Price::parse("26000").unwrap(),
+            option: InstrumentKind::Call,
+            lot_size: 65,
+            tick: Price::parse("0.05").unwrap(),
+            freeze_quantity: Some(1800),
+            weekly: true,
+        };
+        let instrument = Instrument {
+            etf: false,
+            key: contract.key.clone(),
+            symbol: contract.symbol.clone(),
+            tick: contract.tick,
+            series: "CE".into(),
+        };
+        let instruments = std::slice::from_ref(&instrument);
+        let catalog = OptionCatalog::try_new(
+            ExchangeDate::from_date(c.session).unwrap(),
+            &contract.underlying_key,
+            &contract.underlying_symbol,
+            contract.expiry,
+            contract.strike,
+            [contract.clone()],
+        )
+        .unwrap();
+        let terms = OptionEntryTerms::capture(&catalog, &contract.key).unwrap();
+        let input =
+            json!({"allowlist": instruments, "option_entry_terms": {(&contract.key): terms}});
+        let proposal = json!({
+            "actions":[{
+                "instrument_key":contract.key,"side":"buy","units":65,
+                "max_price":"101","rationale":"fixture",
+                "exit_intent":{"target":"110","stop":"90"}
+            }],
+            "stance":"long",
+            "notes":""
+        });
+        let model = &cfg.agent.as_ref().unwrap().lane(Lane::Fno).unwrap().model;
+        let mut db = open_book(&c).unwrap();
+        wide::ensure_actions(&db).unwrap();
+        let mut p = wide::load_wide(&mut db, &c).unwrap();
+        p.options = Some(catalog);
+        initialize(&mut db, &c, &cfg, &p, at).unwrap();
+        let quote = |now, price| {
+            BTreeMap::from([(
+                contract.key.clone(),
+                Quote {
+                    bid: Price::parse(price).unwrap(),
+                    ask: Price::parse(price).unwrap(),
+                    bid_units: 65,
+                    deeper_bids: Vec::new(),
+                    ask_units: 65,
+                    source: now,
+                    receipt: now,
+                },
+            )])
+        };
+
+        for (now, expected, fills) in [
+            (at, "sleeve_writer_stale", 0),
+            (at + 1000, "sleeve_writer_unauthorized", 0),
+            (at + 2000, "filled", 1),
+        ] {
+            let current = sleeve_writer::read(&db, Sleeve::Options).unwrap().unwrap();
+            if expected == "sleeve_writer_unauthorized" {
+                sleeve_writer::assign(&db, Sleeve::Options, Some(&current), Some("other"))
+                    .unwrap()
+                    .unwrap();
+            }
+            let claim = reserve(&mut db, &c, &cfg, &p, now, &input, json!({}))
+                .unwrap()
+                .unwrap();
+            if now == at {
+                let controller = open_book(&c).unwrap();
+                let pi = sleeve_writer::read(&controller, Sleeve::Options)
+                    .unwrap()
+                    .unwrap();
+                let replaced =
+                    sleeve_writer::assign(&controller, Sleeve::Options, Some(&pi), Some("other"))
+                        .unwrap()
+                        .unwrap();
+                sleeve_writer::assign(&controller, Sleeve::Options, Some(&replaced), pi.writer())
+                    .unwrap()
+                    .unwrap();
+            }
+            let plan = commit(
+                &mut decision::Context {
+                    db: &mut db,
+                    portfolio: &p,
+                    instruments,
+                },
+                &c,
+                &cfg,
+                &claim,
+                Completed {
+                    turn_id: &turn_id(&claim),
+                    provider: &model.provider,
+                    model: &model.id,
+                    proposal: &proposal,
+                    input: &input,
+                },
+                now,
+            )
+            .unwrap();
+            assert!(plan["verdicts"][0]["action"].is_object());
+            db = open_book(&c).unwrap();
+            initialize(&mut db, &c, &cfg, &p, now).unwrap();
+            for _ in 0..2 {
+                wide::commit_quotes(
+                    &mut db,
+                    &c,
+                    &mut p,
+                    &quote(now, "100"),
+                    now,
+                    "option quote",
+                    || now,
+                )
+                .unwrap();
+            }
+            let verdict: String = db
+                .query_row(
+                    "SELECT verdict FROM planner_action WHERE decision=? AND idx=0",
+                    [plan["decision_id"].as_str().unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(verdict, expected);
+            assert_eq!(p.fills.len(), fills);
+            if expected == "sleeve_writer_unauthorized" {
+                let other = sleeve_writer::read(&db, Sleeve::Options).unwrap().unwrap();
+                assert_eq!(other.writer(), Some("other"));
+                sleeve_writer::assign(&db, Sleeve::Options, Some(&other), current.writer())
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+
+        let current = sleeve_writer::read(&db, Sleeve::Options).unwrap().unwrap();
+        sleeve_writer::assign(&db, Sleeve::Options, Some(&current), None)
+            .unwrap()
+            .unwrap();
+        let now = at + 3000;
+        wide::commit_quotes(
+            &mut db,
+            &c,
+            &mut p,
+            &quote(now, "89"),
+            now,
+            "option stop",
+            || now,
+        )
+        .unwrap();
+        assert!(p.positions.is_empty());
+        assert_eq!(
+            p.fills.last().unwrap().exit_reason.unwrap().as_str(),
+            "stop"
+        );
+    }
+
     #[test]
     fn pi_claim_activates_only_through_fresh_paper_quote_execution() {
         let dir = tempfile::tempdir().unwrap();
@@ -242,19 +453,7 @@ mod tests {
             id: "deepseek-v4-1-flash-1017".into(),
             thinking: Some("high".into()),
         });
-        let cfg = planner::PlannerConfig {
-            enabled: true,
-            agent: Some(settings),
-            ..Default::default()
-        };
-        let path = dir.path().join("planner.json");
-        std::fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
-        c.planner_config = Some(path);
-        let cfg = planner::PlannerConfig::load_for_session(
-            c.planner_config.as_deref().unwrap(),
-            c.session,
-        )
-        .unwrap();
+        let cfg = paper_config(&mut c, settings);
         let at = chrono::DateTime::parse_from_rfc3339("2026-10-16T09:15:00+05:30")
             .unwrap()
             .timestamp_millis();

@@ -6,5 +6,6 @@ pub mod market_archive;
 pub mod private_path;
 pub mod research_jobs;
 pub mod research_memory;
+pub mod sleeve_writer;
 pub mod strategy_commit;
 pub mod strategy_results;
