@@ -729,7 +729,7 @@ fn a_published_stand_down_fences_a_reply_before_notification_dispatch() {
 
 #[test]
 fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_them() {
-    use nivra_core::decision::{CashDecision, CurrentReceipt, Intent, ReceiptPolicy};
+    use nivra_core::decision::{CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy};
     let mut tape = Tape::new();
     let at = tape.protect(0);
     let key = "NSE_EQ|TESTA";
@@ -740,7 +740,7 @@ fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_
     let evaluate_action = |book: &Portfolio, quotes: &BTreeMap<String, Quote>, action, run| {
         CashDecision {
             book: book.clone(),
-            instruments: &tape.universe,
+            master: CashMaster::at(at, &tape.universe).unwrap(),
             observed_quotes: quotes.clone(),
             intents: vec![Intent::from(action)],
             run,

@@ -3,6 +3,8 @@ use super::{
 };
 use crate::execution::{Fill, Instrument, Portfolio, Position, Quote, Refused, Result};
 use crate::finance::Price;
+use crate::market::Segment;
+use crate::time::{ExchangeDate, Timestamp};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -24,9 +26,42 @@ impl StrategyCommitId {
     }
 }
 
+/// The effective cash instrument terms handed to one worker on its session.
+pub struct CashMaster<'a> {
+    session: ExchangeDate,
+    instruments: &'a [Instrument],
+    revision: String,
+}
+
+impl<'a> CashMaster<'a> {
+    pub fn at(observed_at_ms: i64, instruments: &'a [Instrument]) -> Result<Self> {
+        let session = Timestamp::from_epoch_millis(observed_at_ms)?.ist_date();
+        let mut ordered = BTreeMap::new();
+        for instrument in instruments {
+            if Segment::from_key(&instrument.key) != Some(Segment::NseEq)
+                || ordered
+                    .insert(instrument.key.as_str(), instrument)
+                    .is_some()
+            {
+                return Err("cash_master_instrument_invalid".into());
+            }
+        }
+        let revision = crate::replay::digest(&serde_json::to_vec(&(session, ordered))?);
+        Ok(Self {
+            session,
+            instruments,
+            revision,
+        })
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+}
+
 pub struct CashDecision<'a> {
     pub book: Portfolio,
-    pub instruments: &'a [Instrument],
+    pub master: CashMaster<'a>,
     pub observed_quotes: BTreeMap<String, Quote>,
     pub intents: Vec<Intent>,
     pub run: &'a str,
@@ -39,6 +74,7 @@ pub struct CashOutcome {
     pub book: Portfolio,
     pub quotes: BTreeMap<String, Quote>,
     pub actions: Vec<ActionResult>,
+    pub master_revision: String,
     fills: Range<usize>,
 }
 
@@ -56,6 +92,9 @@ impl CashDecision<'_> {
         current: impl Fn(&str) -> Option<CurrentReceipt<'a>>,
         gate_clock: &dyn Fn() -> i64,
     ) -> Result<CashOutcome> {
+        if Timestamp::from_epoch_millis(self.decision_at_ms)?.ist_date() != self.master.session {
+            return Err("cash_master_session_changed".into());
+        }
         let mut book = self.book;
         let mut quotes = self.observed_quotes;
         revalidate_quotes(
@@ -69,7 +108,7 @@ impl CashDecision<'_> {
             &mut book,
             gate_clock,
             &mut quotes,
-            self.instruments,
+            self.master.instruments,
             self.intents,
             self.run,
             self.buy_gate,
@@ -85,6 +124,7 @@ impl CashDecision<'_> {
             book,
             quotes,
             actions,
+            master_revision: self.master.revision,
             fills,
         })
     }

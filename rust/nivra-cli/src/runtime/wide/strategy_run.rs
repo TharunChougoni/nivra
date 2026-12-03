@@ -16,7 +16,9 @@ use crate::runtime::strategy_library::{
     ChoiceRevision, Library,
     choice::{self, Running},
 };
-use nivra_core::decision::{CashDecision, CurrentReceipt, Intent, ReceiptPolicy, StrategyCommitId};
+use nivra_core::decision::{
+    CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy, StrategyCommitId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -130,7 +132,9 @@ impl Frozen {
         covered: impl Fn(&str) -> bool,
     ) -> Self {
         let prospects = selection.prospects(scan, now, top_n, |key| {
-            !p.positions.contains_key(key) && covered(key)
+            nivra_core::market::Segment::from_key(key) == Some(nivra_core::market::Segment::NseEq)
+                && !p.positions.contains_key(key)
+                && covered(key)
         });
         let universe = prospects
             .iter()
@@ -849,7 +853,7 @@ impl StrategyRun {
         let now = clock();
         let outcome = CashDecision {
             book: p.clone(),
-            instruments: &flight.instruments,
+            master: CashMaster::at(observed_at, &flight.instruments)?,
             observed_quotes: std::mem::take(&mut flight.quotes),
             intents: actions.into_iter().map(Intent::from).collect(),
             run: strategy_id,
@@ -920,6 +924,7 @@ impl StrategyRun {
             rusqlite::params![
                 now,
                 json!({"strategy_id":strategy_id,"observed_at_ms":observed_at,
+                "master_revision":outcome.master_revision,
                 "basis":if choice::is_fallback(strategy_id) { "fallback" } else { "accepted" },
                 "outcomes":results.iter().map(|r| r.outcome.as_str()).collect::<Vec<_>>()})
                 .to_string()

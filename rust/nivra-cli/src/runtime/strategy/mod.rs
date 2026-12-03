@@ -12,7 +12,7 @@ use nivra_core::replay::digest;
 use nivra_core::{
     execution::{ExitIntent, Instrument, Portfolio, Quote, Scanner},
     finance::{Amount, CostStack, Price},
-    market::MAX_FINANCIAL_AGE_MS,
+    market::{MAX_FINANCIAL_AGE_MS, Segment},
     sleeve::{SizingPolicy, Sleeve},
     strategy::{Feature, StrategySpec, extract_features_with_lookback, rank},
 };
@@ -141,7 +141,7 @@ pub(crate) struct Observation<'a> {
     params: &'a Value,
     prospects: &'a [Prospect],
     /// Depth quotes no more than two seconds old at `at_ms`.
-    quotes: &'a BTreeMap<String, Quote>,
+    quotes: BTreeMap<&'a str, &'a Quote>,
     positions: BTreeMap<&'a str, Held<'a>>,
     instruments: BTreeMap<&'a str, &'a Instrument>,
     book: Book,
@@ -178,12 +178,14 @@ impl<'a> Observation<'a> {
             .map(|p| &p.key)
             .chain(quotes.keys())
             .filter_map(|key| universe.get(key))
+            .filter(|i| Segment::from_key(&i.key) == Some(Segment::NseEq))
         {
             instruments.insert(key.key.as_str(), key);
         }
         let positions = portfolio
             .positions
             .iter()
+            .filter(|(key, _)| Segment::from_key(key) == Some(Segment::NseEq))
             .map(|(key, p)| {
                 instruments.insert(key.as_str(), &p.instrument);
                 (
@@ -197,6 +199,11 @@ impl<'a> Observation<'a> {
                     },
                 )
             })
+            .collect();
+        let quotes = quotes
+            .iter()
+            .filter(|(key, _)| instruments.contains_key(key.as_str()))
+            .map(|(key, quote)| (key.as_str(), quote))
             .collect();
         Ok(Self {
             abi: ABI,

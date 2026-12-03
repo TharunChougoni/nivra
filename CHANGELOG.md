@@ -4,6 +4,9 @@
 
 ### Changed
 
+- Cash decisions bind the session and the instrument terms offered to the
+  worker. The paper journal records the master revision on each decision,
+  and cash workers receive cash instruments only.
 - Cash paper execution, shadow, and quote replay share action validation,
   held protection, and session close. Research and shadow freeze the planner's
   risk policy with their inputs. Replay applies receipts and held exits while

@@ -32,8 +32,8 @@ mod intent;
 mod protection;
 
 pub use cash::{
-    ActionResult, CashDecision, CashOutcome, FALLBACK_PREFIX, StrategyCommitId, is_strategy_run,
-    position_origin,
+    ActionResult, CashDecision, CashMaster, CashOutcome, FALLBACK_PREFIX, StrategyCommitId,
+    is_strategy_run, position_origin,
 };
 pub use intent::{Action, Intent, PlanSide, Proposer, Verdict, validate_actions};
 pub(crate) use protection::apply_receipt_with_entries;

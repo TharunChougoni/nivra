@@ -11,7 +11,7 @@ use crate::runtime::strategy::{
 };
 use chrono::{NaiveDate, Timelike};
 use nivra_core::{
-    decision::{CashDecision, CurrentReceipt, Intent, ReceiptPolicy},
+    decision::{CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy},
     decision::{ProtectionReceipt, apply_protection_receipt},
     execution::{ExecutionSettings, Instrument, Portfolio, Position, Quote, Scanner},
     finance::{Amount, CostStack},
@@ -532,9 +532,10 @@ impl<'a> Leg<'a> {
                 }
             }
             Ok(actions) => {
+                let master = CashMaster::at(at, &instruments)?;
                 let outcome = CashDecision {
                     book: std::mem::take(&mut self.portfolio),
-                    instruments: &instruments,
+                    master,
                     observed_quotes: exec,
                     intents: actions.into_iter().map(Intent::from).collect(),
                     run: &self.source_sha256,
