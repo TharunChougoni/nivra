@@ -414,8 +414,10 @@ export const SELECTION_REASON_LABELS: Record<string, string> = {
     "The challenger led the incumbent after costs on the compared dates.",
   selection_without_comparison:
     "No finished comparison governed this switch.",
+  selection_initial: "The sleeve selected its first eligible strategy.",
+  comparison_required: "A completed comparison is required to replace the incumbent.",
   selection_evidence_after_cutoff:
-    "The comparison finished after the decision cutoff, so it could not switch the sleeve.",
+    "The comparison used evidence after the decision cutoff.",
   selection_challenger_ineligible:
     "The challenger cannot run on this build, so it cannot win.",
   selection_challenger_mismatch:

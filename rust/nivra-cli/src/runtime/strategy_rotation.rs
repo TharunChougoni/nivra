@@ -129,14 +129,15 @@ pub(crate) fn check_lane_switch(
     planner_sha256: &str,
     now: i64,
 ) -> Result<()> {
-    if target == running {
+    if target.is_none() || target == running {
         return Ok(());
     }
     let evidence = comparison_evidence(c, c.session, Lane::Equity.as_str())
         .unwrap_or_else(|_| Evidence::Refused("strategy_replay_jobs_unreadable".into()));
     let policy = policy_sha256(c, planner_sha256)?;
     let (reason, awaiting) = match evidence.recommendation(running, c.session, &policy) {
-        Step::Keep => return Ok(()),
+        Step::Keep if running.is_none() => return Ok(()),
+        Step::Keep => ("comparison_required".into(), Vec::new()),
         Step::Rotate(challenger) if Some(challenger.as_str()) == target => return Ok(()),
         Step::Rotate(_) => ("comparison_challenger_mismatch".into(), Vec::new()),
         Step::Hold { reason, awaiting } => (reason, awaiting),

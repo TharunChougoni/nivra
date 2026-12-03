@@ -338,7 +338,10 @@ fn apply_selection(
     selection: &Selection,
     turn_id: &str,
     now: i64,
+    cutoff_ms: i64,
 ) -> Result<crate::runtime::strategy_library::Resolved> {
+    use crate::runtime::strategy_rotation::{Step, selection::Decision};
+
     let library =
         crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?);
     let policy = cfg
@@ -346,20 +349,6 @@ fn apply_selection(
         .map_err(|e| crate::runtime::harness::failure_reason(e.as_ref()))?;
     let choice = crate::runtime::strategy_library::choice::choose(&library, &policy)?;
     let running = choice.running.clone().map(|running| running.run_id());
-    crate::runtime::strategy_rotation::check_lane_switch(
-        c,
-        running.as_deref(),
-        selection.strategy_id.as_deref(),
-        &policy.policy_sha256,
-        now,
-    )?;
-    let resolved = library.select_by_lane(
-        selection.strategy_id.as_deref(),
-        &policy,
-        &selection.reason,
-        Some(turn_id),
-        now,
-    )?;
     let evidence =
         crate::runtime::harness::research::comparison_evidence(c, c.session, Lane::Equity.as_str())
             .unwrap_or_else(|_| {
@@ -375,7 +364,7 @@ fn apply_selection(
         authority: "lane",
         turn_id: Some(turn_id),
         session: c.session,
-        cutoff_ms: now,
+        cutoff_ms,
         incumbent: running.as_deref(),
         // Why nothing runs, when nothing does: a fallback that carries the
         // sleeve is eligible even when an accepted version above it is
@@ -384,15 +373,13 @@ fn apply_selection(
         eligible: &eligible,
         evidence: &evidence,
         policy_sha256: &comparison_policy,
-        owner_pinned: resolved.pinned.is_some(),
+        owner_pinned: choice.resolved.pinned.is_some(),
         // Choosing the incumbent again ratifies it; standing down proposes no
         // strategy at all.
         proposal: match (&selection.strategy_id, running.as_deref()) {
-            (Some(id), Some(running)) if id == running => {
-                crate::runtime::strategy_rotation::Step::Keep
-            }
-            (Some(id), _) => crate::runtime::strategy_rotation::Step::Rotate(id.clone()),
-            (None, _) => crate::runtime::strategy_rotation::Step::Keep,
+            (Some(id), Some(running)) if id == running => Step::Keep,
+            (Some(id), _) => Step::Rotate(id.clone()),
+            (None, _) => Step::Keep,
         },
         stand_down: (selection.strategy_id.is_none()).then_some(selection.reason.as_str()),
         now_ms: now,
@@ -400,6 +387,20 @@ fn apply_selection(
     let decision = crate::runtime::strategy_rotation::selection::select(&input);
     let record =
         crate::runtime::strategy_rotation::selection::SelectionRecord::of(&input, &decision);
+    if matches!(input.proposal, Step::Rotate(_))
+        && !input.owner_pinned
+        && let Decision::Keep { reason, .. } | Decision::StandDown { reason } = &decision
+    {
+        super::service::record_selection(c, &record)?;
+        return Err(format!("agent_strategy_select_comparison_held: {reason}").into());
+    }
+    let resolved = library.select_by_lane(
+        selection.strategy_id.as_deref(),
+        &policy,
+        &selection.reason,
+        Some(turn_id),
+        now,
+    )?;
     super::service::record_selection(c, &record)?;
     Ok(resolved)
 }
@@ -690,7 +691,14 @@ impl<'a> LaneRunner<'a> {
                     "turn_status":outcome.status,"reason":"turn_not_ok"
                 });
             }
-            match apply_selection(self.c, self.cfg, &selection, &id, now) {
+            match apply_selection(
+                self.c,
+                self.cfg,
+                &selection,
+                &id,
+                now,
+                cutoff.unwrap_or(now),
+            ) {
                 Ok(resolved) => json!({
                     "status":"applied","strategy_id":strategy_id,"previous":previous,
                     "active":resolved.active,"lane_selection":resolved.lane_selection

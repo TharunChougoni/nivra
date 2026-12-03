@@ -293,9 +293,10 @@ completes ok: a failed, aborted or cut-off turn leaves the running strategy
 alone and the turn journal records what it wanted. A switch while a replay or
 comparison is queued or running returns `agent_strategy_select_comparison_pending`
 with the task IDs. Read those jobs with `backtest_status` or
-`strategy_comparison`. Once the diagnostic finishes, the lane can keep the
-incumbent or select its named challenger. Other switches return
-`agent_strategy_select_comparison_held` with the reason. A cash `buy` in an fno
+`strategy_comparison`. Replacing the incumbent requires a completed diagnostic
+that names the challenger. The host checks the evidence against the turn's
+cutoff before it publishes the choice. A missing comparison returns
+`agent_strategy_select_comparison_held: comparison_required`. A cash `buy` in an fno
 plan is refused with `agent_fno_options_only`. Sells and `revise_exit` on cash
 holdings still pass.
 

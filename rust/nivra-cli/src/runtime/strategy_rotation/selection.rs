@@ -173,6 +173,9 @@ pub(crate) fn select(selection: &Selection<'_>) -> Decision {
                         _ => Decision::StandDown { reason },
                     };
                 }
+                Step::Keep if selection.incumbent.is_some() => {
+                    return ineligible(selection, "comparison_required");
+                }
                 _ => {}
             }
             // A challenger that cannot run on this build cannot win.
@@ -192,7 +195,7 @@ pub(crate) fn select(selection: &Selection<'_>) -> Decision {
             }
             let reason = match selection.evidence {
                 Evidence::Finished { .. } => "selection_challenger_ahead",
-                _ => "selection_without_comparison",
+                _ => "selection_initial",
             };
             Decision::Switch {
                 to: target,

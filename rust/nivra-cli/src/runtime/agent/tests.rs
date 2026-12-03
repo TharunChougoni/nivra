@@ -1516,6 +1516,35 @@ fn running_strategy(c: &Config, cfg: &planner::PlannerConfig) -> Option<String> 
         .map(|running| running.run_id())
 }
 
+fn record_fallback_comparison(c: &Config, cfg: &planner::PlannerConfig, cutoff_ms: i64) {
+    let policy = cfg.strategy_policy().unwrap();
+    let frozen =
+        crate::runtime::harness::research::comparison::policy_sha256(c, &policy.policy_sha256)
+            .unwrap();
+    let dir = crate::runtime::rollover::root(c)
+        .unwrap()
+        .join("strategy-comparison-jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = "1111111111111111";
+    let incumbent = "fallback:vwap_trend";
+    let challenger = "fallback:vwap_reversion";
+    let plan = "a".repeat(64);
+    let legs = [incumbent, challenger]
+        .map(|id| json!({"run_id":id,"status":"reported","tape":{"dates":[c.session]}}));
+    let record = json!({
+        "task_id":format!("compare-{id}"),"status":"finished",
+        "submitted_ms":cutoff_ms,"incumbent":incumbent,"policy_sha256":frozen,
+        "requested_by":{"session":c.session,"lane":"equity"},
+        "plan_sha256":plan,"result":{"status":"completed","plan_sha256":plan,
+            "data":{"session":c.session,"previous_session":c.previous_session,
+                "cutoff_ms":cutoff_ms,"max_tick_id":1},
+            "window":{"from_day":c.session,"to_day":c.session},
+            "legs":legs,
+            "retention":{"keep":incumbent,"challenger":challenger,"reason":"challenger_ahead"}}
+    });
+    std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+}
+
 #[test]
 fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
     let dir = tempfile::tempdir().unwrap();
@@ -1524,6 +1553,7 @@ fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
     let clock = || 1_760_600_000_000_i64;
     let mut context = context("100000");
     let brief = fixture_brief(&context, 1_760_600_000_000);
+    record_fallback_comparison(&c, &cfg, clock() - 100);
     assert_eq!(
         running_strategy(&c, &cfg).as_deref(),
         Some("fallback:vwap_trend")
@@ -1591,35 +1621,66 @@ fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
         "an abandoned turn must not switch the running strategy"
     );
 
-    // A turn that completes ok applies the same choice.
-    let (client, peer) = connect(move |peer| {
-        let (id, _) = peer.turn();
-        let select = peer.call(
-            &id,
-            "strategy_select",
-            json!({"strategy_id":"fallback:vwap_reversion","reason":"vwap_trend lost 120 bps today"}),
-        );
-        peer.finish(&id, "ok", "rotated", 1, 0.0);
-        select
-    });
-    let later = || 1_760_600_001_000_i64;
-    let mut agent = fixture_agent(client);
-    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &later);
-    let finished = runner
-        .turn(
-            Lane::Equity,
-            json!({"kind":"strategy_health","reason":"losing"}),
-            json!(brief.render().unwrap()),
-            &mut context,
-        )
-        .unwrap();
-    let select = peer.join().unwrap();
-    assert_eq!(select["ok"], true, "{select}");
+    let mut choose = |at| {
+        let (client, peer) = connect(move |peer| {
+            let (id, _) = peer.turn();
+            let select = peer.call(
+                &id,
+                "strategy_select",
+                json!({"strategy_id":"fallback:vwap_reversion","reason":"the challenger led after costs"}),
+            );
+            peer.finish(&id, "ok", "selected the challenger", 1, 0.0);
+            select
+        });
+        let mut agent = fixture_agent(client);
+        let clock = || at;
+        let turn = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock)
+            .turn(
+                Lane::Equity,
+                json!({"kind":"strategy_health","reason":"losing"}),
+                json!(brief.render().unwrap()),
+                &mut context,
+            )
+            .unwrap();
+        let select = peer.join().unwrap();
+        assert_eq!(select["ok"], true, "{select}");
+        turn
+    };
+    let cutoff = 1_760_600_000_800_i64;
+    record_fallback_comparison(&c, &cfg, cutoff);
+    let before_evidence = choose(cutoff - 10);
+    assert_eq!(before_evidence.outcome.status, TurnStatus::Error);
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_trend")
+    );
+    let refused = crate::runtime::strategy_rotation::selection::SelectionRecord::read(
+        &c,
+        nivra_core::sleeve::Sleeve::Cash,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        refused.decision,
+        crate::runtime::strategy_rotation::selection::Decision::Keep {
+            reason: "selection_evidence_after_cutoff".into(),
+            awaiting: Vec::new(),
+        }
+    );
+
+    let finished = choose(cutoff + 100);
     assert_eq!(finished.outcome.status, TurnStatus::Ok);
     assert_eq!(
         running_strategy(&c, &cfg).as_deref(),
         Some("fallback:vwap_reversion")
     );
+    let selection = crate::runtime::strategy_rotation::selection::SelectionRecord::read(
+        &c,
+        nivra_core::sleeve::Sleeve::Cash,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(selection.evidence.unwrap()["status"], "completed");
 }
 
 #[test]
@@ -1728,7 +1789,7 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
         Some("fallback:vwap_trend")
     );
 
-    // Once the replay finishes, the next turn may switch.
+    // An empty queue still needs a completed diagnostic to name a challenger.
     drop(held);
     let deadline = Instant::now() + std::time::Duration::from_secs(120);
     while !pending(&c, c.session, "equity").unwrap().is_empty() {
@@ -1742,7 +1803,7 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
             "strategy_select",
             json!({"strategy_id":"fallback:vwap_reversion","reason":"its replay finished worse"}),
         );
-        peer.finish(&id, "ok", "rotated after the comparison", 1, 0.0);
+        peer.finish(&id, "ok", "considered the replay", 1, 0.0);
         switch
     });
     let later = || now + 1_000;
@@ -1757,10 +1818,14 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
         )
         .unwrap();
     let switch = peer.join().unwrap();
-    assert_eq!(switch["ok"], true, "{switch}");
+    assert_eq!(switch["ok"], false, "{switch}");
+    assert_eq!(
+        switch["error"],
+        "agent_strategy_select_comparison_held: comparison_required"
+    );
     assert_eq!(
         running_strategy(&c, &cfg).as_deref(),
-        Some("fallback:vwap_reversion")
+        Some("fallback:vwap_trend")
     );
 }
 
@@ -2026,6 +2091,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     )
     .unwrap();
     let mut context = context("100000");
+    record_fallback_comparison(&c, &cfg, 1_760_600_000_000 - 100);
     let brief = fixture_brief(&context, 1_760_600_000_000);
     let (client, peer) = connect(move |peer| {
         let (id, turn) = peer.turn();
@@ -2114,7 +2180,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
         record.decision,
         crate::runtime::strategy_rotation::selection::Decision::Switch {
             to: "fallback:vwap_reversion".into(),
-            reason: "selection_without_comparison".into()
+            reason: "selection_challenger_ahead".into()
         }
     );
     let journal =

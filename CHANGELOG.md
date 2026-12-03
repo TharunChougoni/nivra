@@ -17,6 +17,9 @@
 - The host keeps the running strategy after a loss until a completed
   comparison names an eligible challenger. With no comparison, the
   selection record reports `comparison_required`.
+- The equity lane also needs a completed comparison to replace an incumbent.
+  The host checks the comparison against the turn's cutoff before publishing
+  a change (#92).
 - The equity lane records changes to its strategy selection in the session's
   trigger journal (#97).
 - Replay requires an explicit sizing policy for each funded sleeve (#95).
