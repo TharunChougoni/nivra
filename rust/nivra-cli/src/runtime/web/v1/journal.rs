@@ -1,6 +1,7 @@
-//! Process-local cache of the append-only lane journals `/api/v1/agent`
-//! reads. A request parses only the bytes appended since the last one and
-//! holds at most the newest `max_bytes` of complete lines.
+//! Process-local cache of the append-only lane journals the dashboard reads.
+//! A request parses only the bytes appended since the last one and holds at
+//! most the newest `max_bytes` of complete lines. A journal is cached per
+//! projection: two routes may read one file into different rows.
 use super::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -128,7 +129,11 @@ fn count_lines(file: &mut std::fs::File, end: u64) -> std::io::Result<(u64, bool
     Ok((count, last != b'\n'))
 }
 
-static JOURNALS: Mutex<BTreeMap<PathBuf, Journal>> = Mutex::new(BTreeMap::new());
+/// One cached journal: the file and the projection that built its rows. Two
+/// routes reading one file into different rows never share parsed lines.
+type Key = (PathBuf, usize);
+
+static JOURNALS: Mutex<BTreeMap<Key, Journal>> = Mutex::new(BTreeMap::new());
 
 /// Refreshes the named journals, each with its own held window, and hands
 /// them to `read` under one lock. A missing file reads as an empty journal.
@@ -138,17 +143,18 @@ pub(super) fn with_journal_list<R>(
 ) -> std::result::Result<R, &'static str> {
     let mut cache = JOURNALS.lock().map_err(|_| "agent_journal_unavailable")?;
     for (path, project, max_bytes) in files {
+        let key = (path.clone(), *project as usize);
         match cache
-            .entry(path.clone())
+            .entry(key.clone())
             .or_default()
             .refresh(path, *max_bytes, *project)
         {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                cache.remove(path);
+                cache.remove(&key);
             }
             Err(_) => {
-                cache.remove(path);
+                cache.remove(&key);
                 return Err("agent_journal_unavailable");
             }
         }
@@ -156,7 +162,11 @@ pub(super) fn with_journal_list<R>(
     let empty = Journal::default();
     let held: Vec<&Journal> = files
         .iter()
-        .map(|(path, ..)| cache.get(path).unwrap_or(&empty))
+        .map(|(path, project, _)| {
+            cache
+                .get(&(path.clone(), *project as usize))
+                .unwrap_or(&empty)
+        })
         .collect();
     Ok(read(&held))
 }

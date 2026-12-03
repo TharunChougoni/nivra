@@ -1,0 +1,77 @@
+//! The dashboard's read-only selection history for the current session.
+use super::journal;
+use super::ops::{AGENT_FILES, AGENT_JOURNAL_MAX_BYTES};
+use super::*;
+use crate::runtime::strategy_rotation::selection::SelectionRecord;
+use nivra_core::sleeve::Sleeve;
+use serde_json::{Value, json};
+
+const MAX_HISTORY: usize = 100;
+
+fn selection_row(line: Value) -> Value {
+    if line["event"] != "selection" {
+        return Value::Null;
+    }
+    line["record"].clone()
+}
+
+fn latest(root: &Path) -> std::result::Result<Vec<SelectionRecord>, &'static str> {
+    let Some(sessions) = root.parent() else {
+        return Ok(Vec::new());
+    };
+    let session: Option<chrono::NaiveDate> = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.parse().ok());
+    let mut records = Vec::new();
+    for sleeve in Sleeve::ALL {
+        if let Some(record) =
+            SelectionRecord::read_at(sessions, sleeve).map_err(|_| "selection_unreadable")?
+            && session.is_none_or(|date| date == record.session)
+        {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
+pub(super) fn selection(head: &str, query: router::Query, root: Option<&Path>) -> Response {
+    let Some(root) = root else {
+        return error("503 Service Unavailable", "session_unavailable");
+    };
+    let limit = match page_limit(&query, "limit", 50, MAX_HISTORY) {
+        Ok(limit) => limit,
+        Err(reason) => return error("400 Bad Request", reason),
+    };
+    let offset = match page_offset(&query, "cursor") {
+        Ok(offset) => offset,
+        Err(reason) => return error("400 Bad Request", reason),
+    };
+    let dir = root.join("model").join("agent");
+    let read = journal::with_journals(
+        [(dir.join(AGENT_FILES[1]), selection_row as journal::Project)],
+        AGENT_JOURNAL_MAX_BYTES,
+        |[triggers]| {
+            let rows = || triggers.rows().rev().filter(|row| row.is_object());
+            let total = rows().count();
+            let page = rows().skip(offset).take(limit).cloned().collect::<Vec<_>>();
+            (page, total, triggers.not_loaded)
+        },
+    );
+    let Ok((page, total, not_loaded)) = read else {
+        return error("503 Service Unavailable", "agent_journal_unavailable");
+    };
+    let latest = match latest(root) {
+        Ok(latest) => latest,
+        Err(reason) => return error("503 Service Unavailable", reason),
+    };
+    let next = (offset + page.len() < total).then(|| (offset + page.len()).to_string());
+    json_reply(
+        head,
+        json!({
+            "v":1,"latest":latest,"history":page,"total":total,"next":next,
+            "truncated":not_loaded > 0,"rows_not_loaded":not_loaded,
+            "execution_authorized":false
+        }),
+    )
+}

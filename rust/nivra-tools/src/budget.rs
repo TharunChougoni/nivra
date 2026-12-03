@@ -4,7 +4,7 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 571 includes ten tests for diagnostic comparisons and receipt bounds (#77),
+//! 572 includes ten tests for diagnostic comparisons and receipt bounds (#77),
 //! two for shared cash receipt revalidation (`nivra-core::decision` unit test
 //! and three-adapter replay/shadow/controller parity test), two for option
 //! protection and NSE_FO fee restoration across no-catalog restarts and
@@ -17,13 +17,14 @@
 //! reserved-holdout boundary (#98). Three more cover sleeve writer ownership
 //! and entry refusal in the cash and F&O commit paths (#94). Two cover the
 //! funded sizing policy at the replay boundary (#95), and one checks archive
-//! replay parity after restarting the options shadow (#93).
+//! replay parity after restarting the options shadow (#93). One covers the
+//! dashboard selection history, paging and session scope (#87).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 571;
+pub const LIMIT: usize = 572;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

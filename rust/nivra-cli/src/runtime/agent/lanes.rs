@@ -356,6 +356,7 @@ fn apply_selection(
     let input = crate::runtime::strategy_rotation::selection::Selection {
         sleeve: nivra_core::sleeve::Sleeve::Cash,
         authority: "lane",
+        turn_id: Some(turn_id),
         session: c.session,
         cutoff_ms: now,
         incumbent: running.as_deref(),

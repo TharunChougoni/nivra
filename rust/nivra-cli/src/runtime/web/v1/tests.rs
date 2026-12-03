@@ -1577,6 +1577,134 @@ fn archive_series_reads_five_day_minute_chart_under_200ms() -> crate::runtime::R
     Ok(())
 }
 
+/// The selection route serves the latest record per sleeve and the history the
+/// trigger journal keeps, without writing either source or starting any work.
+#[test]
+fn selection_route_serves_the_latest_record_and_the_journalled_history() {
+    let root = tempfile::tempdir().unwrap();
+    let session = root.path().join("2026-12-01");
+    let agent = session.join("model/agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    let records = root.path().join("strategy-rotation/selection");
+    std::fs::create_dir_all(&records).unwrap();
+    let record = |at: i64, decision: serde_json::Value, turn: Option<&str>| {
+        let mut record = serde_json::json!({
+            "sleeve":"cash","authority":if turn.is_some() {"lane"} else {"host"},
+            "session":"2026-12-01","cutoff_ms":at,
+            "incumbent":"fallback:vwap_trend","incumbent_eligible":true,
+            "challenger":"fallback:vwap_reversion",
+            "window":{"from_day":"2026-12-01","to_day":"2026-12-01","from_ms":0,"to_ms":1},
+            "comparable":{"incumbent":{"run_id":"fallback:vwap_trend","net_pnl_after_costs":"-120"},
+                "challenger":{"run_id":"fallback:vwap_reversion","net_pnl_after_costs":"60"},
+                "common_dates":1},
+            "cash_baseline":{"new_risk":"none","net_pnl_after_costs":"0"},
+            "decision":decision,"owner_pinned":false,"next_review":"2026-12-02","at_ms":at
+        });
+        if let Some(turn) = turn {
+            record["turn_id"] = serde_json::json!(turn);
+        }
+        record
+    };
+    let switch = record(
+        2_000,
+        serde_json::json!({"decision":"switch","to":"fallback:vwap_reversion",
+            "reason":"selection_challenger_ahead"}),
+        Some("equity-1760600000000-1-1"),
+    );
+    let keep = record(
+        1_000,
+        serde_json::json!({"decision":"keep","reason":"comparison_pending",
+            "awaiting":["compare-0"]}),
+        None,
+    );
+    std::fs::write(records.join("cash.json"), switch.to_string()).unwrap();
+    std::fs::write(
+        agent.join("triggers.ndjson"),
+        format!(
+            "{}\n{}\n{}\n",
+            serde_json::json!({"event":"selection","lane":"equity","at_ms":1_000,"record":keep}),
+            serde_json::json!({"event":"fired","lane":"equity","trigger":{"kind":"schedule"}}),
+            serde_json::json!({"event":"selection","lane":"equity","at_ms":2_000,"record":switch}),
+        ),
+    )
+    .unwrap();
+    let get = |target: &str| {
+        let Ok(router::Route::Selection(query)) = router::parse(&format!("GET {target} HTTP/1.1"))
+        else {
+            panic!("selection route: {target}");
+        };
+        let reply = selection::selection("", query, Some(&session));
+        assert_eq!(
+            reply.code,
+            "200 OK",
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()
+    };
+    // `/api/v1/agent` reads the same file into trigger rows. Each route keeps
+    // its own projection, so a page already visited cannot starve this one.
+    let Ok(router::Route::Agent(agent_query)) = router::parse("GET /api/v1/agent HTTP/1.1") else {
+        panic!("agent route");
+    };
+    assert_eq!(agent_turns("", agent_query, Some(&session)).code, "200 OK");
+
+    let first = get("/api/v1/selection?limit=1");
+    assert_eq!(first["latest"][0]["sleeve"], "cash");
+    assert_eq!(first["latest"][0]["decision"]["decision"], "switch");
+    assert_eq!(first["latest"][0]["turn_id"], "equity-1760600000000-1-1");
+    assert_eq!(first["latest"][0]["comparable"]["common_dates"], 1);
+    assert_eq!(first["latest"][0]["next_review"], "2026-12-02");
+    assert_eq!(first["total"], 2);
+    assert_eq!(first["history"][0]["decision"]["decision"], "switch");
+    assert_eq!(first["history"][0]["turn_id"], "equity-1760600000000-1-1");
+    assert_eq!(first["next"], "1");
+    assert_eq!(first["execution_authorized"], false);
+    let second = get("/api/v1/selection?limit=1&cursor=1");
+    assert_eq!(
+        second["history"][0]["decision"]["reason"],
+        "comparison_pending"
+    );
+    assert_eq!(second["history"][0]["decision"]["awaiting"][0], "compare-0");
+    assert!(second["next"].is_null());
+
+    // A refresh reads and never writes: both sources stay byte for byte what
+    // their writers left, so no replay and no model turn can start here.
+    let sources = || {
+        (
+            std::fs::read(records.join("cash.json")).unwrap(),
+            std::fs::read(agent.join("triggers.ndjson")).unwrap(),
+        )
+    };
+    let before = sources();
+    get("/api/v1/selection");
+    assert_eq!(sources(), before);
+
+    let mut later = switch.clone();
+    later["session"] = serde_json::json!("2026-12-02");
+    std::fs::write(records.join("cash.json"), later.to_string()).unwrap();
+    let older = get("/api/v1/selection");
+    assert_eq!(older["latest"], serde_json::json!([]));
+    assert_eq!(older["history"][0], switch);
+
+    // A sleeve with no record reads as no latest record, not an error, while
+    // the journalled history stays.
+    std::fs::remove_file(records.join("cash.json")).unwrap();
+    let empty = get("/api/v1/selection");
+    assert!(empty["latest"].as_array().unwrap().is_empty());
+    assert_eq!(empty["total"], 2);
+
+    let Ok(router::Route::Selection(query)) =
+        router::parse("GET /api/v1/selection?limit=0 HTTP/1.1")
+    else {
+        panic!("selection route");
+    };
+    assert_eq!(
+        selection::selection("", query, Some(&session)).code,
+        "400 Bad Request"
+    );
+}
+
 #[test]
 fn session_routes_follow_the_controller_to_the_next_session() {
     let root = tempfile::tempdir().unwrap();

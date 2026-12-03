@@ -1,6 +1,7 @@
 import { ArrowRight } from "lucide-react";
 import { useMemo } from "react";
 import { useWorkspace } from "../app/workspace";
+import { useRead, useRevision } from "../reads";
 import { hrefFor } from "../app/router";
 import {
   amount,
@@ -21,6 +22,7 @@ import {
   instrumentName,
   laneLabel,
   plain,
+  selectionReason,
   sleeveLabel,
   turnOutcome,
 } from "../labels";
@@ -93,6 +95,12 @@ export function OverviewPage() {
   );
   const sleeves = state.portfolio?.sleeves ?? state.summary?.sleeves ?? null;
   const strategy = state.summary?.strategy_execution;
+  // The last selection decision per sleeve, read from the record file and the
+  // trigger journal. A refresh reads them and starts no turn.
+  const selectionRevision = useRevision("agent");
+  const selection = useRead((api) => api.selection({ limit: 1 }), selectionRevision);
+  const latestDecision = (sleeve: string) =>
+    selection.value?.latest?.find((row) => row.sleeve === sleeve) ?? null;
   const watchName = state.watch ? instrumentName(state.watch, index) : null;
   const priceState = state.series.priceState;
 
@@ -221,7 +229,8 @@ export function OverviewPage() {
                 {sleeves.map((s) => {
                   const cap = numeric(s.capital),
                     eq = numeric(s.equity),
-                    pnl = numeric(s.pnl);
+                    pnl = numeric(s.pnl),
+                    decision = latestDecision(s.sleeve);
                   return (
                     <li key={s.sleeve} className="space-y-2 px-4 py-3">
                       <div className="flex items-baseline justify-between gap-3">
@@ -246,6 +255,15 @@ export function OverviewPage() {
                           {OVERVIEW.sleeveShare(cap, capital)}
                         </span>
                       </div>
+                      {decision?.decision?.reason && (
+                        <p
+                          className="text-caption text-text-3"
+                          title={OVERVIEW.lastDecisionHint}
+                        >
+                          {OVERVIEW.lastDecision}:{" "}
+                          {selectionReason(decision.decision.reason)}
+                        </p>
+                      )}
                     </li>
                   );
                 })}

@@ -1,9 +1,11 @@
 import { Scale } from "lucide-react";
 import { useMemo } from "react";
+import { laneHref } from "../app/router";
 import { useWorkspace } from "../app/workspace";
 import type {
   ForwardShadow,
   ResearchCandidate,
+  SelectionRecord,
   ShadowOutcome,
   StrategyAction,
   StrategyExecution,
@@ -12,15 +14,20 @@ import type {
 import {
   amount,
   clock,
+  comparisonReading,
   count,
   datetime,
   numeric,
+  strategyIdentity,
   strategyReferences,
 } from "../data";
 import { instrumentIndex } from "../model";
 import type { InstrumentRecord } from "../model";
 import {
+  IDENTITY_LABELS,
   REFERENCE_STRATEGY_LABELS,
+  SELECTION,
+  SELECTION_DECISION_LABELS,
   SHADOW_LABELS,
   STRATEGIES,
   STRATEGY_LABELS,
@@ -28,16 +35,27 @@ import {
   laneLabel,
   plain,
   reported,
+  selectionReason,
   strategyOutcome,
 } from "../labels";
+import { useRead, useRevision } from "../reads";
 import { cn } from "../ui/cn";
 import { Hash } from "../ui/controls";
 import { PageHeader } from "../ui/PageHeader";
 import { Rise, Stagger } from "../ui/motion";
-import { Chip, Empty, Facts, Meter, Panel, StatusMark } from "../ui/primitives";
+import {
+  Chip,
+  Empty,
+  Facts,
+  Loadable,
+  Meter,
+  Panel,
+  StatusMark,
+} from "../ui/primitives";
 import type { Status } from "../ui/primitives";
 import { Table } from "../ui/Table";
 import { FillsTable, Signed } from "./shared";
+
 
 const RUN_STATUS: Record<string, Status> = {
   ready: "ok",
@@ -321,6 +339,164 @@ function ForwardTest({ shadow }: { shadow: ForwardShadow | null | undefined }) {
   );
 }
 
+const DECISION_STATUS: Record<string, Status> = {
+  switch: "ok",
+  keep: "info",
+  stand_down: "warn",
+};
+
+/** What the comparison measured, in the owner's words, with its paired nets. */
+function PairedResult({ record }: { record: SelectionRecord }) {
+  const reading = comparisonReading(record);
+  if (reading === "inconclusive" || reading === "rejected" || reading === "none") {
+    return (
+      <p className="text-dense text-text-3">
+        {reading === "inconclusive"
+          ? SELECTION.pairedPending
+          : reading === "rejected"
+            ? SELECTION.pairedRefused
+            : SELECTION.pairedNone}
+      </p>
+    );
+  }
+  const comparable = record.comparable;
+  const days = comparable?.common_dates ?? 0;
+  const legs = [
+    { title: SELECTION.incumbent, leg: comparable?.incumbent },
+    { title: SELECTION.challenger, leg: comparable?.challenger },
+  ];
+  const costs = legs.some(
+    ({ leg }) => leg?.worst_drawdown != null || leg?.fees != null,
+  );
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-dense">
+        <span className="text-text-3">{SELECTION.incumbent}</span>
+        <Signed
+          value={numeric(comparable?.incumbent?.net_pnl_after_costs)}
+          className="text-dense"
+        />
+        <span className="text-text-3">{SELECTION.challenger}</span>
+        <Signed
+          value={numeric(comparable?.challenger?.net_pnl_after_costs)}
+          className="text-dense"
+        />
+      </div>
+      <p className="text-caption text-text-3">
+        {reading === "zero" ? SELECTION.pairedZero : SELECTION.commonDates(days)}
+      </p>
+      {costs && (
+        <dl className="num flex flex-wrap gap-x-4 gap-y-1 text-caption text-text-3">
+          {legs.map(({ title, leg }) => (
+            <div key={title} className="flex flex-wrap gap-x-2">
+              <dt>{title}</dt>
+              {leg?.worst_drawdown != null && (
+                <dd>
+                  {SELECTION.drawdown} {amount(leg.worst_drawdown)}
+                </dd>
+              )}
+              {leg?.fees != null && (
+                <dd>
+                  {SELECTION.fees} {amount(leg.fees)}
+                </dd>
+              )}
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+/** One journalled selection decision: what was chosen, on what evidence, why. */
+function SelectionRow({
+  record,
+  book,
+}: {
+  record: SelectionRecord;
+  book: { active?: string | null; shadow?: string | null };
+}) {
+  const decision = record.decision?.decision ?? null;
+  const identity = (id: string | null | undefined, eligible: boolean) => {
+    const kind = strategyIdentity(id, book, eligible);
+    return kind ? (
+      <Chip title={IDENTITY_LABELS[kind]}>{IDENTITY_LABELS[kind]}</Chip>
+    ) : null;
+  };
+  return (
+    <li className="space-y-2 px-4 py-3">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <StatusMark status={decision ? (DECISION_STATUS[decision] ?? "idle") : "idle"}>
+          {decision ? (SELECTION_DECISION_LABELS[decision] ?? plain(decision)) : plain(null)}
+        </StatusMark>
+        {record.decision?.to && (
+          <span className="font-mono text-caption text-text-2">
+            {record.decision.to}
+          </span>
+        )}
+        {record.owner_pinned && (
+          <Chip tone="warn" title={SELECTION.pinned}>
+            {SELECTION.pinned}
+          </Chip>
+        )}
+        <span className="num ml-auto text-caption text-text-3">
+          {SELECTION.cutoff} {clock(record.cutoff_ms ?? record.at_ms)}
+        </span>
+      </div>
+      <p className="text-dense text-text-2">
+        {selectionReason(record.decision?.reason)}
+      </p>
+      <dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-text-2">
+        {record.incumbent && (
+          <div className="flex items-center gap-2">
+            <dt>{SELECTION.incumbent}</dt>
+            <dd className="font-mono">{record.incumbent}</dd>
+            {identity(record.incumbent, record.incumbent_eligible === true)}
+          </div>
+        )}
+        {record.challenger && (
+          <div className="flex items-center gap-2">
+            <dt>{SELECTION.challenger}</dt>
+            <dd className="font-mono">{record.challenger}</dd>
+            {identity(record.challenger, record.decision?.to === record.challenger)}
+          </div>
+        )}
+        {record.cash_baseline?.net_pnl_after_costs != null && (
+          <div className="flex items-center gap-2">
+            <dt>{SELECTION.cashBaseline}</dt>
+            <dd>{amount(record.cash_baseline.net_pnl_after_costs)}</dd>
+          </div>
+        )}
+      </dl>
+      {record.decision?.awaiting?.length ? (
+        <p className="text-caption text-text-3">
+          {SELECTION.awaiting(record.decision.awaiting)}
+        </p>
+      ) : null}
+      <PairedResult record={record} />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-text-3">
+        <span>
+          {SELECTION.authority}: {plain(record.authority)}
+        </span>
+        <span>
+          {SELECTION.session}: {record.session ?? plain(null)}
+        </span>
+        <span>
+          {SELECTION.nextReview}: {record.next_review ?? plain(null)}
+        </span>
+        {record.turn_id && (
+          <a
+            className="text-accent underline decoration-line-strong underline-offset-2"
+            href={laneHref("equity", record.turn_id)}
+          >
+            {SELECTION.turn}
+          </a>
+        )}
+      </div>
+    </li>
+  );
+}
+
 function ActionsTable({
   actions,
   index,
@@ -405,11 +581,59 @@ export function StrategiesPage() {
       instrumentIndex({ fills: state.fills?.items ?? null, scanner: scanRows }),
     [state.fills, scanRows],
   );
+  // The selection record is a file read keyed on the agent revision: a
+  // refresh reads the journalled decisions and never starts a turn.
+  const revision = useRevision("agent");
+  const selection = useRead((api) => api.selection({ limit: 20 }), revision);
+  const records = selection.value?.history ?? [];
+  const book = {
+    active: run?.strategy?.strategy_id ?? null,
+    shadow: run?.forward_shadow?.strategy_id ?? null,
+  };
 
   return (
     <Stagger className="space-y-4">
       <Rise>
         <PageHeader route="strategies" />
+      </Rise>
+      <Rise>
+        <Panel
+          fill
+          title={SELECTION.title}
+          description={SELECTION.titleHint}
+          flush
+        >
+          <Loadable
+            state={selection.state}
+            hasValue={!!selection.value}
+            rows={3}
+          >
+            {records.length ? (
+              <ul className="divide-y divide-line-subtle">
+                {records.map((record, i) => (
+                  <SelectionRow
+                    key={`${record.at_ms}-${record.sleeve}-${i}`}
+                    record={record}
+                    book={book}
+                  />
+                ))}
+              </ul>
+            ) : (
+              <Empty
+                title={
+                  selection.value?.unavailable
+                    ? SELECTION.unavailable
+                    : SELECTION.noHistory
+                }
+              />
+            )}
+          </Loadable>
+          {selection.value?.truncated && (
+            <p className="px-4 py-2 text-caption text-text-3">
+              {SELECTION.truncation}
+            </p>
+          )}
+        </Panel>
       </Rise>
       <div className="grid gap-4 xl:grid-cols-2">
         <Rise>

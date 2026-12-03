@@ -13,6 +13,7 @@ import type {
   SeriesCoverage,
   StreamEvent,
   StrategyReference,
+  SelectionRecord,
   Instrument,
 } from "./types";
 // Display projections only. Original identity, quote clocks and unknowns survive.
@@ -807,4 +808,48 @@ export function executionText(
     return word.charAt(0).toUpperCase() + word.slice(1);
   const why = e.reason ? refusalLabels[e.reason] : undefined;
   return why ? `Refused: ${why}` : "Refused";
+}
+
+/** How a strategy id stands in the book. `accepted` ids come from research. */
+export type StrategyIdentity = "active" | "approved" | "fallback" | "shadow";
+export function strategyIdentity(
+  id: string | null | undefined,
+  book: { active?: string | null; shadow?: string | null },
+  eligible: boolean,
+): StrategyIdentity | null {
+  if (!id) return null;
+  if (id === book.active) return "active";
+  if (id === book.shadow) return "shadow";
+  // The executor's configured fallbacks are the only `fallback:` ids.
+  if (id.startsWith("fallback:")) return "fallback";
+  return eligible ? "approved" : null;
+}
+
+/**
+ * What a record's comparison actually measured. Five readings stay distinct:
+ * a measured result, a measured zero, a comparison still in flight, one the
+ * batch refused, and no observations at all.
+ */
+export type ComparisonReading =
+  | "measured"
+  | "zero"
+  | "inconclusive"
+  | "rejected"
+  | "none";
+export function comparisonReading(record: SelectionRecord): ComparisonReading {
+  const status = record.evidence?.status ?? null;
+  if (status === "pending") return "inconclusive";
+  if (status === "refused") return "rejected";
+  if (status === "completed" && record.evidence?.reason?.startsWith("comparison_")) {
+    return record.evidence.reason === "comparison_zero_evidence" ? "none" : "inconclusive";
+  }
+  const comparable = record.comparable;
+  const legs = [
+    comparable?.incumbent?.net_pnl_after_costs,
+    comparable?.challenger?.net_pnl_after_costs,
+  ];
+  const measured = legs.filter((leg) => leg !== null && leg !== undefined && leg !== "");
+  if (!measured.length)
+    return "none";
+  return measured.every((leg) => Number(leg) === 0) ? "zero" : "measured";
 }

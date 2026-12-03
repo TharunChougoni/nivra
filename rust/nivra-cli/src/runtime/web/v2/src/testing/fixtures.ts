@@ -11,6 +11,7 @@ import {
   replayExampleResult,
   researchAt,
   researchFilesAt,
+  selectionAt,
   seriesAt,
   sessionsAt,
   transcriptAt,
@@ -108,6 +109,9 @@ export function fixtureFetch(options: FixtureOptions = {}): Fetch {
         break;
       case "research":
         body = researchAt(data, now);
+        break;
+      case "selection":
+        body = selectionAt(data, now, num("limit") ?? 50, num("cursor") ?? 0);
         break;
       case "research/files":
         body = researchFilesAt(q.get("path") ?? "");

@@ -35,6 +35,8 @@ import type {
   ReplayResponse,
   ResearchCandidate,
   ScannerResponse,
+  SelectionRecord,
+  SelectionResponse,
   ScannerRow,
   SeriesResponse,
   SessionRecord,
@@ -2930,6 +2932,81 @@ export function replayExampleResult(data: MockData): ReplayResponse {
     engine_hash: hex(rng(5), 64),
     manifest_hash: hex(rng(6), 64),
     data_hash: hex(rng(7), 64),
+  };
+}
+
+/** The Strategies and Overview read: the selection record and its history. */
+export function selectionAt(
+  data: MockData,
+  now: number,
+  limit = 50,
+  cursor = 0,
+): SelectionResponse {
+  const at = (minute: number) => data.openMs + minute * 60_000;
+  const base = {
+    sleeve: "cash",
+    session: data.session,
+    incumbent: "fallback:vwap_trend",
+    incumbent_eligible: true,
+    cash_baseline: { new_risk: "none", net_pnl_after_costs: "0" },
+    owner_pinned: false,
+    next_review: data.session,
+  };
+  const history: SelectionRecord[] = [
+    {
+      ...base,
+      authority: "host",
+      cutoff_ms: at(45),
+      at_ms: at(45),
+      challenger: null,
+      evidence: { status: "pending", awaiting: ["compare-1"] },
+      decision: {
+        decision: "keep" as const,
+        reason: "comparison_pending",
+        awaiting: ["compare-1"],
+      },
+    },
+    {
+      ...base,
+      authority: "lane",
+      turn_id: data.turns.find((turn) => turn.lane === "equity")?.turn_id ?? null,
+      cutoff_ms: at(120),
+      at_ms: at(120),
+      challenger: "fallback:vwap_reversion",
+      window: { from_day: data.day, to_day: data.session },
+      comparable: {
+        incumbent: {
+          run_id: "fallback:vwap_trend",
+          net_pnl_after_costs: "-120",
+          worst_drawdown: "180",
+          fees: "12.40",
+        },
+        challenger: {
+          run_id: "fallback:vwap_reversion",
+          net_pnl_after_costs: "60",
+          worst_drawdown: "45",
+          fees: "9.80",
+        },
+        common_dates: 3,
+      },
+      evidence: { status: "completed" },
+      decision: {
+        decision: "switch" as const,
+        to: "fallback:vwap_reversion",
+        reason: "selection_challenger_ahead",
+      },
+    },
+  ]
+    .filter((record) => (record.at_ms ?? 0) <= now)
+    .sort((a, b) => (b.at_ms ?? 0) - (a.at_ms ?? 0));
+  return {
+    v: 1,
+    latest: history.length ? [history[0]] : [],
+    history: history.slice(cursor, cursor + limit),
+    total: history.length,
+    next: cursor + limit < history.length ? String(cursor + limit) : null,
+    execution_authorized: false,
+    unavailable: false,
   };
 }
 

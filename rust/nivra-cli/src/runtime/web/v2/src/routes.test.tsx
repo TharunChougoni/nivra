@@ -240,3 +240,137 @@ test("risk reducing mode and degraded coverage render in plain language", async 
     /New entries are paused by the risk limit/,
   );
 });
+
+/** One selection history row with the fixture's own ids. */
+const selectionRow = (over: Record<string, unknown> = {}) => ({
+  sleeve: "cash",
+  authority: "host",
+  session: "2026-11-20",
+  cutoff_ms: 1_792_122_300_000,
+  incumbent: "strat-orb-v3-2faedb3a",
+  incumbent_eligible: true,
+  challenger: null,
+  cash_baseline: { new_risk: "none", net_pnl_after_costs: "0" },
+  owner_pinned: false,
+  next_review: "2026-11-21",
+  at_ms: 1_792_122_300_000,
+  decision: { decision: "keep", reason: "selection_incumbent_retained" },
+  ...over,
+});
+const selectionBody = (history: unknown[]) => ({
+  v: 1,
+  latest: history.slice(0, 1),
+  history,
+  total: history.length,
+  next: null,
+  execution_authorized: false,
+});
+
+test("strategies render the selection record: decision, evidence, statuses", async () => {
+  await mountWorkspace({ hash: "#/strategies" });
+  await screen.findByRole("heading", { level: 1, name: "Strategies" });
+  const panel = await screen.findByRole("region", { name: "Sleeve selection" });
+  await waitFor(() => assert.match(panel.textContent ?? "", /Switched/));
+  const body = panel.textContent ?? "";
+  // The switch names its challenger and the paired result on common dates.
+  assert.match(body, /fallback:vwap_reversion/);
+  assert.match(body, /The challenger led the incumbent after costs/);
+  assert.match(body, /3 common dates/);
+  // The paired result carries each leg's drawdown and fees.
+  assert.match(body, /Drawdown ₹180\.00/);
+  assert.match(body, /Fees ₹12\.40/);
+  assert.match(body, /Drawdown ₹45\.00/);
+  // Both records read, newest first: the switch, then the deferral.
+  assert.match(body, /Kept the incumbent/);
+  assert.match(body, /A comparison for this session has not finished/);
+  assert.match(body, /Waiting for compare-1/);
+  // A configured fallback is a distinct status from the active strategy.
+  assert.match(body, /Configured fallback/);
+  // The lane-authored record links to the turn that made it.
+  assert.ok(
+    screen.getByRole("link", { name: "Read the turn that decided" }),
+  );
+});
+
+test("selection history keeps no-history, deferred, rejected, zero and identity statuses distinct", async () => {
+  const history = [
+    selectionRow({
+      authority: "lane",
+      turn_id: "equity-1792122300000-1-1",
+      challenger: "strat-vwap-v1-ea2cc5b8",
+      evidence: { status: "completed" },
+      comparable: {
+        incumbent: { run_id: "strat-orb-v3-2faedb3a", net_pnl_after_costs: "0" },
+        challenger: { run_id: "strat-vwap-v1-ea2cc5b8", net_pnl_after_costs: "0" },
+        common_dates: 0,
+      },
+      decision: {
+        decision: "switch",
+        to: "strat-orb-v3-2faedb3a",
+        reason: "selection_challenger_ahead",
+      },
+    }),
+    selectionRow({
+      evidence: { status: "pending", awaiting: ["compare-2"] },
+      decision: {
+        decision: "keep",
+        reason: "comparison_pending",
+        awaiting: ["compare-2"],
+      },
+    }),
+    selectionRow({
+      incumbent: "strat-vwap-v1-ea2cc5b8",
+      evidence: { status: "refused", reason: "comparison_window_protected" },
+      decision: { decision: "keep", reason: "comparison_window_protected" },
+    }),
+    selectionRow({
+      incumbent: "strat-orb-v3-2faedb3a",
+      decision: { decision: "keep", reason: "selection_incumbent_retained" },
+    }),
+  ];
+  await mountWorkspace({
+    hash: "#/strategies",
+    patch: { selection: () => selectionBody(history) },
+  });
+  const panel = await screen.findByRole("region", { name: "Sleeve selection" });
+  await waitFor(() => assert.match(panel.textContent ?? "", /Switched/));
+  const body = panel.textContent ?? "";
+  // The running id is active; the shadow candidate reads as shadow; another
+  // accepted id reads as approved by research.
+  assert.match(body, /Active now/);
+  assert.match(body, /Shadow/);
+  // A measured zero stays distinct from no observations.
+  assert.match(body, /Measured zero after costs/);
+  assert.match(body, /Rejected: the comparison refused to run/);
+  assert.match(body, /The comparison window is protected/);
+  assert.match(body, /The incumbent stays: nothing proposed a change/);
+
+  // A sleeve with no record reads as the configured fallback, not an error.
+  await mountWorkspace({
+    hash: "#/strategies",
+    patch: { selection: () => selectionBody([]) },
+  });
+  const empty = await screen.findByRole("region", { name: "Sleeve selection" });
+  await waitFor(() =>
+    assert.match(
+      empty.textContent ?? "",
+      /No decision has been journalled for this session yet/,
+    ),
+  );
+  assert.doesNotMatch(empty.textContent ?? "", /No observations/);
+});
+
+test("the overview sleeve row carries the last decision reason", async () => {
+  await mountWorkspace();
+  await screen.findByRole("heading", { level: 1, name: "Overview" });
+  await waitFor(() =>
+    assert.match(
+      text(),
+      /Last selection decision: The challenger led the incumbent after costs/,
+    ),
+  );
+  // The same read feeds both pages; a refresh re-reads the record only.
+  await page("#/strategies", "Strategies");
+  const panel = await screen.findByRole("region", { name: "Sleeve selection" });
+  assert.match(panel.textContent ?? "", /Switched/);
+});

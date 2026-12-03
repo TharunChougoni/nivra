@@ -765,6 +765,7 @@ impl LaneService {
         let selection = strategy_rotation::selection::Selection {
             sleeve: nivra_core::sleeve::Sleeve::Cash,
             authority: "host",
+            turn_id: None,
             session: cycle.c.session,
             cutoff_ms: cycle.now,
             incumbent: Some(running),

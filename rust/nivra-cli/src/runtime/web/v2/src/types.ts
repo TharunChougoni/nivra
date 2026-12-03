@@ -1081,6 +1081,63 @@ export interface TriggerRow {
   }[];
   count?: number;
 }
+/** One compared leg: what it netted after costs, its drawdown and its fees. */
+export interface SelectionLeg {
+  run_id?: string | null;
+  net_pnl_after_costs?: Decimal | null;
+  worst_drawdown?: Decimal | null;
+  fees?: Decimal | null;
+}
+/** One sleeve's selection record: which strategy may take new risk, and why. */
+export interface SelectionRecord {
+  sleeve?: string;
+  /** `host` rotation or an equity `lane` turn. */
+  authority?: string;
+  /** The lane turn that made the call; links the record to its model turn. */
+  turn_id?: string | null;
+  session?: string;
+  cutoff_ms?: number;
+  incumbent?: string | null;
+  incumbent_eligible?: boolean;
+  challenger?: string | null;
+  window?: { from_day?: string; to_day?: string } | null;
+  /** The paired after-cost result on the legs' common dates. */
+  comparable?: {
+    incumbent?: SelectionLeg | null;
+    challenger?: SelectionLeg | null;
+    common_dates?: number;
+  } | null;
+  cash_baseline?: {
+    new_risk?: string;
+    net_pnl_after_costs?: Decimal;
+  } | null;
+  decision?: {
+    decision?: "keep" | "stand_down" | "switch";
+    reason?: string;
+    awaiting?: string[];
+    to?: string;
+  };
+  evidence?: {
+    status?: string;
+    reason?: string;
+    awaiting?: string[];
+  } | null;
+  owner_pinned?: boolean;
+  next_review?: string;
+  at_ms?: number;
+}
+/** `/api/v1/selection`: the latest record per sleeve and its history. */
+export interface SelectionResponse extends Availability {
+  v?: number;
+  latest?: SelectionRecord[] | null;
+  history?: SelectionRecord[] | null;
+  total?: number;
+  next?: string | null;
+  /** Older journalled rows exist but are outside the held window. */
+  truncated?: boolean;
+  rows_not_loaded?: number;
+  execution_authorized?: false;
+}
 export interface ResearchIdea {
   id: number;
   family?: string;

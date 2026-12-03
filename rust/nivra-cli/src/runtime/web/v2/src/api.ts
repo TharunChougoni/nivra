@@ -20,6 +20,7 @@ import type {
   ReplayResponse,
   AgentResponse,
   AgentTranscript,
+  SelectionResponse,
 } from "./types";
 // Authenticated JSON/text reads with ETag revalidation. No mutations exist here.
 export class ApiError extends Error {
@@ -129,6 +130,8 @@ export function createApi({ fetchImpl, getToken, onUnauthorized }: ApiOptions) {
     agentTranscript: (parameters: Query) =>
       get<AgentTranscript>("/api/v1/agent/transcript" + query(parameters)),
     research: () => get<ResearchResponse>("/api/v1/research"),
+    selection: (parameters?: Query) =>
+      get<SelectionResponse>("/api/v1/selection" + query(parameters)),
     researchFiles: (path: string) =>
       get<ResearchFile>("/api/v1/research/files" + query({ path })),
     series: (parameters?: Query) =>

@@ -2085,6 +2085,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     .unwrap();
     assert_eq!(record.sleeve, nivra_core::sleeve::Sleeve::Cash);
     assert_eq!(record.authority, "lane");
+    assert_eq!(record.turn_id.as_deref(), request["id"].as_str());
     assert_eq!(record.incumbent.as_deref(), Some("fallback:vwap_trend"));
     assert_eq!(
         record.challenger.as_deref(),

@@ -174,6 +174,8 @@ it was still eligible, the challenger the comparable result named, the compared
 window and the paired after-cost result on the legs' common dates, the cash
 baseline a stand-down keeps, the decision itself (keep, stand down or switch)
 with a durable reason, and the next session boundary the sleeve is reviewed at.
+Lane selections include the turn ID. The dashboard reads these records
+through `GET /api/v1/selection`.
 The selector only accepts comparison evidence that was available at the cutoff,
 keeps the incumbent on a tie or partial evidence, stands the sleeve down when
 no eligible incumbent or challenger can take new risk, and never overrides an

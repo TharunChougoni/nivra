@@ -11,6 +11,7 @@ mod market;
 mod ops;
 mod research;
 mod revision;
+mod selection;
 mod series;
 mod stream;
 mod summary;
@@ -66,6 +67,7 @@ pub(crate) fn dispatch(
         }
         Ok(Route::Research) => research::research(head, session_root),
         Ok(Route::ResearchFiles(query)) => research::research_files(head, query, session_root),
+        Ok(Route::Selection(query)) => selection::selection(head, query, session_root),
         Ok(Route::Series(query)) => series(head, query, view, settings, features, equity, archive),
         Ok(Route::Events(query)) => poll_source(head, query, EventSource::Global, settings),
         Ok(_) => error("404 Not Found", "route_not_found"),

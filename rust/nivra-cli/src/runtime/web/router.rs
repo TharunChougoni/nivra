@@ -19,6 +19,8 @@ pub(super) enum Route {
     AgentTranscript(Query),
     /// Research turns, the trigger journal and the research record.
     Research,
+    /// The per-sleeve selection record and the history it keeps.
+    Selection(Query),
     /// One directory listing or text file of the research workspace.
     ResearchFiles(Query),
     Series(Query),
@@ -157,6 +159,7 @@ pub(super) fn parse(line: &str) -> Result<Route, &'static str> {
                 Query::parse(raw, &[])?;
                 Ok(Route::Research)
             }
+            "/api/v1/selection" => Ok(Route::Selection(Query::parse(raw, &["cursor", "limit"])?)),
             "/api/v1/research/files" => Ok(Route::ResearchFiles(Query::parse(raw, &["path"])?)),
             "/api/v1/series" => Ok(Route::Series(Query::parse(
                 raw,

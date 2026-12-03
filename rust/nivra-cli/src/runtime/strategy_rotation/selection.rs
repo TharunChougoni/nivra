@@ -17,8 +17,7 @@
 //!
 //! Cash replay and paper selection both route through this policy. Before
 //! promoting the selector, freeze the policy and compare it against today's rotation with a
-//! fixed incumbent and cash (milestone 4 acceptance), and project the record
-//! onto the dashboard's Overview and Strategies views.
+//! fixed incumbent and cash (milestone 4 acceptance).
 use super::{Evidence, Step};
 use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
@@ -26,7 +25,7 @@ use nivra_core::sleeve::Sleeve;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 static UPDATES: Mutex<()> = Mutex::new(());
@@ -59,6 +58,8 @@ pub(crate) struct SelectionRecord {
     pub sleeve: Sleeve,
     /// The authority that proposed: `host` rotation or an equity `lane` turn.
     pub authority: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     /// The session boundary this selection was made at.
     pub session: NaiveDate,
     /// The decision cutoff: only evidence submitted before it can win.
@@ -94,6 +95,7 @@ pub(crate) struct Selection<'a> {
     pub sleeve: Sleeve,
     /// `host` rotation or an equity `lane` turn.
     pub authority: &'static str,
+    pub turn_id: Option<&'a str>,
     pub session: NaiveDate,
     /// The decision cutoff: only evidence submitted before it can win.
     pub cutoff_ms: i64,
@@ -235,6 +237,7 @@ impl SelectionRecord {
         Self {
             sleeve: selection.sleeve,
             authority: selection.authority.to_owned(),
+            turn_id: selection.turn_id.map(str::to_owned),
             session: selection.session,
             cutoff_ms: selection.cutoff_ms,
             incumbent: selection.incumbent.map(str::to_owned),
@@ -255,16 +258,20 @@ impl SelectionRecord {
         }
     }
 
-    fn path(c: &Config, sleeve: Sleeve) -> Result<PathBuf> {
-        Ok(crate::runtime::rollover::root(c)?
+    fn path(sessions: &Path, sleeve: Sleeve) -> PathBuf {
+        sessions
             .join("strategy-rotation")
             .join("selection")
-            .join(format!("{}.json", sleeve.as_str())))
+            .join(format!("{}.json", sleeve.as_str()))
     }
 
     /// The sleeve's latest selection record, if one was recorded.
     pub(crate) fn read(c: &Config, sleeve: Sleeve) -> Result<Option<Self>> {
-        let path = Self::path(c, sleeve)?;
+        Self::read_at(&crate::runtime::rollover::root(c)?, sleeve)
+    }
+
+    pub(crate) fn read_at(sessions: &Path, sleeve: Sleeve) -> Result<Option<Self>> {
+        let path = Self::path(sessions, sleeve);
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -272,7 +279,11 @@ impl SelectionRecord {
         }
         let bytes = crate::read_bounded(&path, MAX_RECORD_BYTES)
             .map_err(|_| "strategy_selection_unreadable")?;
-        Ok(Some(serde_json::from_slice(&bytes)?))
+        let record: Self = serde_json::from_slice(&bytes)?;
+        if record.sleeve != sleeve {
+            return Err("strategy_selection_sleeve_mismatch".into());
+        }
+        Ok(Some(record))
     }
 
     /// Record the decision, and say whether it changed. A scan that reaches
@@ -283,13 +294,14 @@ impl SelectionRecord {
         if Self::read(c, record.sleeve)?.is_some_and(|prior| {
             prior.session == record.session
                 && prior.authority == record.authority
+                && prior.turn_id == record.turn_id
                 && prior.incumbent == record.incumbent
                 && prior.challenger == record.challenger
                 && prior.decision == record.decision
         }) {
             return Ok(false);
         }
-        let path = Self::path(c, record.sleeve)?;
+        let path = Self::path(&crate::runtime::rollover::root(c)?, record.sleeve);
         let directory = path.parent().ok_or("strategy_selection_path_invalid")?;
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -307,27 +319,29 @@ fn paired(result: &Value, incumbent: Option<&str>, challenger: Option<&str>) -> 
     if legs.iter().any(|leg| leg["status"] != "reported") {
         return None;
     }
-    let net = |id: Option<&str>| {
-        legs.iter()
-            .find(|leg| leg["run_id"].as_str() == id)
-            .map(|leg| leg["summary"]["net_pnl"].clone())
-    };
-    let mut common: Option<Vec<&str>> = None;
-    for leg in legs {
-        let days: Vec<&str> = leg["tape"]["dates"]
-            .as_array()?
+    let metrics = |id: Option<&str>| {
+        let summary = legs
             .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        common = Some(match common {
-            None => days,
-            Some(prior) => prior.into_iter().filter(|day| days.contains(day)).collect(),
-        });
+            .find(|leg| leg["run_id"].as_str() == id)
+            .map(|leg| &leg["summary"])
+            .unwrap_or(&Value::Null);
+        json!({
+            "run_id": id, "net_pnl_after_costs": summary["net_pnl"],
+            "worst_drawdown": summary["worst_drawdown"], "fees": summary["fees"]
+        })
+    };
+    let days = legs.first()?["tape"]["dates"].as_array()?;
+    if days.is_empty()
+        || legs
+            .iter()
+            .any(|leg| leg["tape"]["dates"].as_array() != Some(days))
+    {
+        return None;
     }
     Some(json!({
-        "incumbent": {"run_id": incumbent, "net_pnl_after_costs": net(incumbent)},
-        "challenger": {"run_id": challenger, "net_pnl_after_costs": net(challenger)},
-        "common_dates": common.unwrap_or_default().len(),
+        "incumbent": metrics(incumbent),
+        "challenger": metrics(challenger),
+        "common_dates": days.len(),
     }))
 }
 
@@ -346,6 +360,7 @@ fn identity(evidence: &Evidence) -> Option<Value> {
             "plan_sha256": result["plan_sha256"],
             "policy_sha256": policy_sha256,
             "cutoff_ms": result["data"]["cutoff_ms"],
+            "reason": result["retention"]["reason"],
         })),
     }
 }
@@ -375,8 +390,8 @@ mod tests {
                 "window":{"from_day":"2026-12-01","to_day":"2026-12-01","from_ms":0,"to_ms":1},
                 "data":{"cutoff_ms":cutoff_ms},
                 "legs":[
-                    {"run_id":incumbent,"status":"reported","summary":{"net_pnl":"-120"},"tape":{"dates":["2026-12-01"]}},
-                    {"run_id":"fallback:fresh","status":"reported","summary":{"net_pnl":"60"},"tape":{"dates":["2026-12-01"]}}
+                    {"run_id":incumbent,"status":"reported","summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50"},"tape":{"dates":["2026-12-01"]}},
+                    {"run_id":"fallback:fresh","status":"reported","summary":{"net_pnl":"60","worst_drawdown":"15","fees":"1.10"},"tape":{"dates":["2026-12-01"]}}
                 ],
                 "retention":{"keep":incumbent,"challenger":challenger,
                     "reason": if ahead {"challenger_ahead"} else {"incumbent_best"}}
@@ -393,6 +408,7 @@ mod tests {
         Selection {
             sleeve: Sleeve::Cash,
             authority: "host",
+            turn_id: None,
             session: session(),
             cutoff_ms: 200,
             incumbent,
@@ -458,15 +474,16 @@ mod tests {
         assert_eq!(
             record.comparable,
             Some(json!({
-                "incumbent": {"run_id":"fallback:lost","net_pnl_after_costs":"-120"},
-                "challenger": {"run_id":"fallback:fresh","net_pnl_after_costs":"60"},
+                "incumbent": {"run_id":"fallback:lost","net_pnl_after_costs":"-120","worst_drawdown":"40","fees":"1.50"},
+                "challenger": {"run_id":"fallback:fresh","net_pnl_after_costs":"60","worst_drawdown":"15","fees":"1.10"},
                 "common_dates": 1
             }))
         );
         assert_eq!(
             record.evidence,
             Some(
-                json!({"status":"completed","plan_sha256":"plan","policy_sha256":"policy","cutoff_ms":100})
+                json!({"status":"completed","plan_sha256":"plan","policy_sha256":"policy",
+                    "cutoff_ms":100,"reason":"challenger_ahead"})
             )
         );
         // Evidence frozen after the decision cutoff was not available then:

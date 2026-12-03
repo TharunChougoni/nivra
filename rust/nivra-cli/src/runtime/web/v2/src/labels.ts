@@ -319,6 +319,92 @@ export function strategyOutcome(code: unknown): string {
   return plain(code);
 }
 
+/** How a strategy id stands in the book, as a distinct status. */
+export const IDENTITY_LABELS: Record<string, string> = {
+  active: "Active now",
+  approved: "Approved by research",
+  fallback: "Configured fallback",
+  shadow: "Shadow",
+};
+
+/** What the selector decided, in the owner's words. */
+export const SELECTION_DECISION_LABELS: Record<string, string> = {
+  keep: "Kept the incumbent",
+  switch: "Switched",
+  stand_down: "Stood down",
+};
+
+/** Why the selector decided it. Unknown reasons read as sentence case. */
+export const SELECTION_REASON_LABELS: Record<string, string> = {
+  selection_owner_pinned:
+    "The owner pinned this sleeve, and a pin outranks every selection.",
+  selection_incumbent_retained:
+    "The incumbent stays: nothing proposed a change.",
+  selection_challenger_ahead:
+    "The challenger led the incumbent after costs on the compared dates.",
+  selection_without_comparison:
+    "No finished comparison governed this switch.",
+  selection_evidence_after_cutoff:
+    "The comparison finished after the decision cutoff, so it could not switch the sleeve.",
+  selection_challenger_ineligible:
+    "The challenger cannot run on this build, so it cannot win.",
+  selection_challenger_mismatch:
+    "The comparison named a different winner than the proposal.",
+  selection_no_incumbent:
+    "No strategy was eligible to take new risk, so the sleeve stays in cash.",
+  comparison_pending: "A comparison for this session has not finished.",
+  comparison_window_protected:
+    "The comparison window is protected; the incumbent keeps the sleeve.",
+};
+
+/** The selection record's own reason in plain words. */
+export function selectionReason(code: unknown): string {
+  return typeof code === "string" &&
+    Object.hasOwn(SELECTION_REASON_LABELS, code)
+    ? SELECTION_REASON_LABELS[code]
+    : plain(code);
+}
+
+/** The per-sleeve selection record, in the owner's words. */
+export const SELECTION = {
+  title: "Sleeve selection",
+  titleHint:
+    "Which strategy may take new risk in each sleeve, the comparison it read, and why it chose. The host's own rule and the equity lane's turn both write this record.",
+  latest: "Latest decision",
+  history: "Selection history",
+  historyHint:
+    "Every decision either authority journalled for this session, newest first.",
+  none: "No selection decision yet.",
+  noneHint:
+    "The sleeve runs its configured fallback until a decision is journalled.",
+  noHistory: "No decision has been journalled for this session yet.",
+  cutoff: "Decided at",
+  session: "Session",
+  authority: "Decided by",
+  incumbent: "Incumbent",
+  challenger: "Challenger",
+  noChallenger: "No challenger named",
+  cashBaseline: "Cash baseline",
+  paired: "Paired after-cost result",
+  pairedNone: "No observations: the comparison had no common dates.",
+  pairedPending: "Inconclusive: the comparison has not finished.",
+  pairedRefused: "Rejected: the comparison refused to run.",
+  pairedZero: "Measured zero after costs.",
+  commonDates: (days: number) =>
+    `${days} common ${days === 1 ? "date" : "dates"}`,
+  drawdown: "Drawdown",
+  fees: "Fees",
+  coverage: "Coverage",
+  nextReview: "Next review",
+  pinned: "An owner pin holds this sleeve.",
+  turn: "Read the turn that decided",
+  unavailable: "The selection record could not be read.",
+  decision: "Decision",
+  reason: "Reason",
+  awaiting: (names: string[]) => `Waiting for ${names.join(", ")}.`,
+  truncation: "Older decisions are outside the loaded window.",
+};
+
 export const sentenceCase = (text: string) =>
   text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -739,6 +825,9 @@ export const OVERVIEW = {
     part !== null && whole
       ? `${Math.round((part / whole) * 100)}% of capital`
       : "",
+  lastDecision: "Last selection decision",
+  lastDecisionHint:
+    "Why the host or the equity lane last chose what may take new risk in this sleeve.",
   positions: "Open positions",
   noPositions: "No open positions.",
   alerts: "Alerts",
