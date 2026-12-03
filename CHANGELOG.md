@@ -22,6 +22,9 @@
 
 ### Added
 
+- `nivra-tools futures-ledger` replays a separately funded offline index
+  futures book. It accounts for signed positions, margin and reductions,
+  daily variation, expiry settlement, and separate roll fills.
 - `strategy_compare` runs a diagnostic batch for the equity lane (#77). The
   host freezes up to four cash strategies, starting with the incumbent, then
   configured fallbacks and runnable accepted versions. It also freezes paper

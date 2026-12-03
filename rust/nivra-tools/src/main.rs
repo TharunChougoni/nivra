@@ -2,6 +2,7 @@ mod bar_bench;
 mod budget;
 mod bundle;
 mod docs;
+mod futures_ledger;
 mod goldens;
 mod progress;
 mod release;
@@ -41,6 +42,13 @@ enum Task {
     Replay {
         #[arg(long)]
         manifest: PathBuf,
+        #[arg(long)]
+        events: PathBuf,
+    },
+    /// Rebuild an offline index futures book from dated terms and journal events.
+    FuturesLedger {
+        #[arg(long)]
+        terms: PathBuf,
         #[arg(long)]
         events: PathBuf,
     },
@@ -182,6 +190,15 @@ fn main() -> ExitCode {
         }
         Task::Replay { manifest, events } => {
             return match replay::run(&manifest, &events) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(code) => {
+                    eprintln!("{code}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Task::FuturesLedger { terms, events } => {
+            return match futures_ledger::run(&terms, &events) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(code) => {
                     eprintln!("{code}");

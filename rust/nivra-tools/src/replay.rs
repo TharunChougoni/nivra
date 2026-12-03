@@ -7,7 +7,7 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
-fn open(path: &Path) -> Result<fs::File, &'static str> {
+pub(super) fn open(path: &Path) -> Result<fs::File, &'static str> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

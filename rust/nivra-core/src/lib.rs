@@ -2,6 +2,7 @@
 
 pub mod feature_store;
 pub mod finance;
+pub mod futures;
 pub mod historical;
 pub mod instruments;
 pub mod intraday;

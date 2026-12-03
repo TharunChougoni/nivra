@@ -44,6 +44,39 @@ quote clock so the controller can recover consumed depth after a restart.
 Shadow still marks a running window interrupted if the worker restarts.
 Historical replay reproduces a run by reading the tape again.
 
+## Offline index futures ledger
+
+Run `nivra-tools futures-ledger --terms TERMS.json --events EVENTS.ndjson`.
+The terms file supplies `version: 1`, `capital`, `underlying_key`,
+`underlying_symbol`, a dated `calendar`, and the dated `contracts` for one
+index family. Futures collateral belongs to this book. Cash equity and
+option books use their own allocations.
+
+Every journal row supplies `id`, `at_ms`, and one `event`. A `margin` event
+names the contract, the amount `per_contract`, and its source. An `order`
+names the contract, signed `contracts`, a price `limit`, the fees for the
+resulting fill, and an executable two-sided `quote`. The book charges the
+supplied fees and fills as many whole contracts as the displayed touch allows.
+An order cannot close a position and reverse it in the same fill; send the
+reverse as its own order. Use separate orders and quotes to close and reopen
+a roll. A deficit or
+missing dated margin blocks new risk. Reducing orders can still execute.
+Realised losses reduce buying power immediately. Realised gains become
+available when the journal applies settlement.
+
+A `settlement` supplies the `contract`, `price`, `reference_key`, and
+`source`. Use a published contract settlement price for daily variation and
+an underlying index close for final settlement. Daily variation settles
+closed lots and resets open lots' bases. Expiry clears the position.
+Settle every open contract and each day's realised P&L before advancing
+to the next session. Recover by replaying committed journal
+rows. The book ignores an exact retry and rejects a changed event with the
+same ID. See the [NSE Clearing settlement price rules](https://www.nseclearing.in/clearing-settlement/equity-derivatives/settlement-price).
+
+This command verifies accounting from supplied evidence. Controller, archive,
+and shadow qualification need dated exchange inputs for contract terms,
+margin, fees, and settlement.
+
 Neither synthetic replay nor a declared provenance hash certifies a historical
 strategy. Virtual receipts cannot measure real financial latency. All remaining
 data/methodology qualification is tracked in
