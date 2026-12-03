@@ -147,7 +147,10 @@ export function TurnRow({
           )}
           {turn.budget_left && (
             <span>
-              {LANES.budgetAfterTurn} {count(turn.budget_left.calls_left)} calls
+              {turn.budget_left.basis === "research_day"
+                ? LANES.researchBudgetAfterTurn
+                : LANES.budgetAfterTurn}{" "}
+              {count(turn.budget_left.calls_left)} calls
               · {usd(turn.budget_left.cost_left_usd)}
             </span>
           )}

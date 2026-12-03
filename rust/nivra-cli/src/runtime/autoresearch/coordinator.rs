@@ -31,10 +31,17 @@ pub(crate) struct TurnPlan {
     pub grant: AutoGrant,
     pub campaign_id: Option<i64>,
     pub cutoff_ms: i64,
+    pub day_budget: Option<ResearchDayBudget>,
     pub calls: u64,
     pub cost_usd: f64,
     pub max_tool_calls: usize,
     pub timeout_ms: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ResearchDayBudget {
+    pub calls: u64,
+    pub usd_micros: i64,
 }
 
 /// The review lane's typed answer for one draft.
@@ -363,7 +370,7 @@ fn advance(
             None,
             now,
         );
-        if let Ok(end) = gated_turn(s, settings, store, &plan, now)? {
+        if let Ok(end) = gated_turn(s, settings, store, plan, now)? {
             store.mark_option_proposed(s.last_sealed, now)?;
             return Ok(done_with(
                 if end.ok {
@@ -428,7 +435,7 @@ fn advance(
             now,
         );
         // The verdict is already committed; a failed interpretation does not undo it.
-        return Ok(match gated_turn(s, settings, store, &plan, now)? {
+        return Ok(match gated_turn(s, settings, store, plan, now)? {
             Err(reason) => wait(reason),
             Ok(_) => {
                 store.mark_interpreted(experiment.id)?;
@@ -465,7 +472,7 @@ fn advance(
             None,
             now,
         );
-        return Ok(match gated_turn(s, settings, store, &plan, now)? {
+        return Ok(match gated_turn(s, settings, store, plan, now)? {
             Err(reason) => wait(reason),
             Ok(end) => {
                 for draft in drafts.iter().take(4) {
@@ -538,7 +545,7 @@ fn advance(
         Some(campaign.id),
         now,
     );
-    Ok(match gated_turn(s, settings, store, &plan, now)? {
+    Ok(match gated_turn(s, settings, store, plan, now)? {
         Err(reason) => wait(reason),
         Ok(end) if end.ok => done("proposed", None),
         Ok(_) => done("proposal_turn_failed", None),
@@ -561,6 +568,7 @@ fn plan(
         grant: AutoGrant { generation, kind },
         campaign_id,
         cutoff_ms,
+        day_budget: None,
         calls: settings.turn.calls,
         cost_usd: settings.turn.usd,
         max_tool_calls: settings.turn.max_tool_calls,
@@ -574,7 +582,7 @@ fn gated_turn(
     s: &mut Step<'_>,
     settings: &AutoresearchSettings,
     store: &mut Store,
-    plan: &TurnPlan,
+    mut plan: TurnPlan,
     now: i64,
 ) -> Result<std::result::Result<TurnEnd, &'static str>> {
     let key = format!(
@@ -582,18 +590,18 @@ fn gated_turn(
         s.owner,
         json!(plan.kind).as_str().unwrap_or("turn")
     );
+    let day = ist_day(now);
+    let limits = settings.day_limits();
+    let spent = store.day_spend(day)?;
     let reserved = usd_micros(plan.cost_usd);
-    if let Err(reason) = store.reserve_turn(
-        &key,
-        ist_day(now),
-        plan.calls,
-        reserved,
-        &settings.day_limits(),
-        now,
-    )? {
+    if let Err(reason) = store.reserve_turn(&key, day, plan.calls, reserved, &limits, now)? {
         return Ok(Err(reason));
     }
-    match s.turns.run(plan) {
+    plan.day_budget = Some(ResearchDayBudget {
+        calls: limits.calls.saturating_sub(spent.calls),
+        usd_micros: limits.usd_micros.saturating_sub(spent.usd_micros),
+    });
+    match s.turns.run(&plan) {
         Ok(end) => {
             store.settle_turn(&key, end.calls, usd_micros(end.cost_usd))?;
             Ok(Ok(end))

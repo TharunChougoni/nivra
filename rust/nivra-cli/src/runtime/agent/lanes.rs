@@ -673,12 +673,22 @@ impl<'a> LaneRunner<'a> {
             }
         };
         let total = ledger.settle(&id, lane, &outcome.usage)?;
-        let budget_left = auto.is_none().then(|| {
-            json!({
+        let budget_left = match auto {
+            Some(plan) => plan.day_budget.map(|budget| {
+                let usd = budget
+                    .usd_micros
+                    .saturating_sub(nivra_core::autoresearch::usd_micros(outcome.usage.cost_usd))
+                    .max(0) as f64
+                    / 1_000_000.0;
+                json!({"calls_left":budget.calls.saturating_sub(outcome.usage.calls),
+                    "cost_left_usd":usd,"basis":"research_day"})
+            }),
+            None => Some(json!({
                 "calls_left":lane_settings.daily_calls.saturating_sub(total.calls),
-                "cost_left_usd":(lane_settings.daily_cost_usd - total.cost_usd).max(0.0)
-            })
-        });
+                "cost_left_usd":(lane_settings.daily_cost_usd - total.cost_usd).max(0.0),
+                "basis":"lane_day"
+            })),
+        };
         // A strategy choice takes effect only after the turn that made it
         // completes ok. A failed, aborted or cut-off turn leaves the running
         // strategy alone and journals what it wanted.

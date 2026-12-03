@@ -1526,6 +1526,7 @@ export const LANES = {
   switchLane: "Lane",
   budgetLeft: "Budget left",
   budgetAfterTurn: "Budget after turn",
+  researchBudgetAfterTurn: "Research budget after turn",
   evidenceCutoff: "Evidence cutoff",
   book: (session: string) => `Book ${session}`,
   campaign: (id: number) => `Campaign #${id}`,

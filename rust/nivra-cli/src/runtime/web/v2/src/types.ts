@@ -1092,7 +1092,11 @@ export interface AgentTurn {
   at_ms?: number;
   scope?: TurnScope | null;
   cutoff_ms?: number | null;
-  budget_left?: { calls_left: number; cost_left_usd: number } | null;
+  budget_left?: {
+    calls_left: number;
+    cost_left_usd: number;
+    basis?: "lane_day" | "research_day";
+  } | null;
   status?: string;
   error?: string | null;
   provider?: string | null;

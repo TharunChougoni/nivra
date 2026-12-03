@@ -852,6 +852,20 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
 
     let store = open(&c).unwrap();
     let campaign = store.campaign("bars-v2").unwrap().unwrap();
+    let turns = std::fs::read_to_string(c.directory.join("model/agent/turns.ndjson")).unwrap();
+    let budgets = turns
+        .lines()
+        .map(|line| {
+            let turn: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                turn["scope"],
+                json!({"kind":"campaign","campaign_id":campaign.id})
+            );
+            assert_eq!(turn["budget_left"]["basis"], "research_day");
+            turn["budget_left"]["cost_left_usd"].as_f64().unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(budgets, [0.95, 0.25, 0.99]);
     assert_eq!(
         store.trials(campaign.id).unwrap(),
         1,
