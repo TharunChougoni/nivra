@@ -288,6 +288,48 @@ fn assert_host_rotation(refused: bool) {
             "{journal}"
         );
     }
+    // The per-sleeve selection record outlives the scan: whatever was chosen, the
+    // incumbent, the comparable result and the durable reason are on disk for
+    // the next scan, a restart and the dashboard.
+    assert!(journal.contains(r#""event":"selection""#), "{journal}");
+    let record = strategy_rotation::selection::SelectionRecord::read(&c, "cash")
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.sleeve, "cash");
+    assert_eq!(record.authority, "host");
+    assert_eq!(record.incumbent.as_deref(), Some("fallback:vwap_trend"));
+    assert!(record.incumbent_eligible);
+    assert!(!record.owner_pinned);
+    assert_eq!(record.next_review, c.session.succ_opt().unwrap());
+    if refused {
+        // Partial evidence keeps the incumbent with its own reason.
+        assert_eq!(record.challenger, None);
+        assert_eq!(
+            record.decision,
+            strategy_rotation::selection::Decision::Keep {
+                reason: "comparison_window_protected".into(),
+                awaiting: Vec::new()
+            }
+        );
+        assert_eq!(
+            record.evidence,
+            Some(json!({"status":"refused","reason":"comparison_window_protected"}))
+        );
+    } else {
+        // The loss rule named the challenger and the selector ratified it.
+        assert_eq!(
+            record.challenger.as_deref(),
+            Some("fallback:vwap_reversion")
+        );
+        assert_eq!(
+            record.decision,
+            strategy_rotation::selection::Decision::Switch {
+                to: "fallback:vwap_reversion".into(),
+                reason: "selection_without_comparison".into()
+            }
+        );
+        assert_eq!(record.evidence, None);
+    }
     // The skipped turn is journalled too, so the record shows why no model ran.
     assert!(
         journal.contains(r#""event":"skipped""#) && journal.contains("agent_budget_exhausted"),

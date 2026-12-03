@@ -312,7 +312,9 @@ fn model_id(model: &ModelSpec) -> String {
 
 /// Record the equity lane's validated choice, now that its turn completed ok.
 /// The control record carries the turn id, so rotation evidence names the turn
-/// that chose it.
+/// that chose it. The per-sleeve selection record carries the decision with
+/// its evidence: the authority that proposed, the incumbent it was made
+/// against, and the reason it stands. Cash is the only sleeve for now.
 fn apply_selection(
     c: &Config,
     cfg: &PlannerConfig,
@@ -325,9 +327,8 @@ fn apply_selection(
     let policy = cfg
         .strategy_policy()
         .map_err(|e| crate::runtime::harness::failure_reason(e.as_ref()))?;
-    let running = crate::runtime::strategy_library::choice::choose(&library, &policy)?
-        .running
-        .map(|running| running.run_id());
+    let choice = crate::runtime::strategy_library::choice::choose(&library, &policy)?;
+    let running = choice.running.clone().map(|running| running.run_id());
     crate::runtime::strategy_rotation::check_lane_switch(
         c,
         running.as_deref(),
@@ -335,13 +336,54 @@ fn apply_selection(
         &policy.policy_sha256,
         now,
     )?;
-    library.select_by_lane(
+    let resolved = library.select_by_lane(
         selection.strategy_id.as_deref(),
         &policy,
         &selection.reason,
         Some(turn_id),
         now,
-    )
+    )?;
+    let evidence =
+        crate::runtime::harness::research::comparison_evidence(c, c.session, Lane::Equity.as_str())
+            .unwrap_or_else(|_| {
+                crate::runtime::strategy_rotation::Evidence::Refused(
+                    "strategy_replay_jobs_unreadable".into(),
+                )
+            });
+    let comparison_policy =
+        crate::runtime::harness::research::comparison::policy_sha256(c, &policy.policy_sha256)?;
+    let eligible = super::service::rotation_alternatives(c, &policy)?;
+    let input = crate::runtime::strategy_rotation::selection::Selection {
+        sleeve: crate::runtime::strategy_rotation::selection::Sleeve::Cash,
+        authority: "lane",
+        session: c.session,
+        cutoff_ms: now,
+        incumbent: running.as_deref(),
+        // Why nothing runs, when nothing does: a fallback that carries the
+        // sleeve is eligible even when an accepted version above it is
+        // blocked.
+        incumbent_blocked: running.is_none().then_some(choice.reason).flatten(),
+        eligible: &eligible,
+        evidence: &evidence,
+        policy_sha256: &comparison_policy,
+        owner_pinned: resolved.pinned.is_some(),
+        // Choosing the incumbent again ratifies it; standing down proposes no
+        // strategy at all.
+        proposal: match (&selection.strategy_id, running.as_deref()) {
+            (Some(id), Some(running)) if id == running => {
+                crate::runtime::strategy_rotation::Step::Keep
+            }
+            (Some(id), _) => crate::runtime::strategy_rotation::Step::Rotate(id.clone()),
+            (None, _) => crate::runtime::strategy_rotation::Step::Keep,
+        },
+        stand_down: (selection.strategy_id.is_none()).then_some(selection.reason.as_str()),
+        now_ms: now,
+    };
+    let decision = crate::runtime::strategy_rotation::selection::select(&input);
+    let record =
+        crate::runtime::strategy_rotation::selection::SelectionRecord::of(&input, &decision);
+    crate::runtime::strategy_rotation::selection::SelectionRecord::write(c, &record)?;
+    Ok(resolved)
 }
 
 impl<'a> LaneRunner<'a> {

@@ -30,6 +30,16 @@
   the incumbent until a comparable batch names a challenger. Pending,
   refused, abandoned, stale, and inconclusive evidence leaves a durable
   reason. Owner pins and disables still apply.
+- Each strategy decision writes a per-sleeve selection record to
+  `<sessions_root>/strategy-rotation/selection/cash.json` and a `selection`
+  line to `triggers.ndjson`. The record carries the decision cutoff, the
+  incumbent and its eligibility, the comparable result it read, the cash
+  baseline a stand-down keeps, the keep/stand-down/switch decision with a
+  durable reason, and the next review boundary. Host rotation and the equity
+  lane's `strategy_select` both route through the selector, which refuses a
+  switch on a tie or partial evidence, on evidence that was not available at
+  the cutoff, on a challenger that cannot run on this build, and under an
+  owner pin. Cash is the only sleeve so far.
 - Restart the agent host with `systemctl restart nivra-paper` to publish the
   current tool schemas. The comparison uses the existing
   `research_tools.candidate_compute.strategy` settings.

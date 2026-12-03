@@ -173,6 +173,21 @@ holds the incumbent also records `rotation_held` in `triggers.ndjson`.
 A complete batch can name a challenger only when every leg produced comparable
 evidence. Owner pins and disables remain authoritative.
 
+Every rotation decision also writes one per-sleeve selection record to
+`<sessions_root>/strategy-rotation/selection/cash.json` and a `selection` line
+to `triggers.ndjson`. It carries the decision cutoff, the incumbent and whether
+it was still eligible, the challenger the comparable result named, the compared
+window and the paired after-cost result on the legs' common dates, the cash
+baseline a stand-down keeps, the decision itself (keep, stand down or switch)
+with a durable reason, and the next session boundary the sleeve is reviewed at.
+The selector only accepts comparison evidence that was available at the cutoff,
+keeps the incumbent on a tie or partial evidence, stands the sleeve down when
+no eligible incumbent or challenger can take new risk, and never overrides an
+owner pin; a rotation the selector refuses clears the session's hold because
+the record carries the reason instead. Cash is the only sleeve so far. Before
+this selector is promoted over the loss rule, its policy is frozen and compared
+walk-forward against today's rotation with a fixed incumbent and cash.
+
 ### Compare the cash strategies
 
 `strategy_compare` returns a task ID and plan hash. The host freezes up to four

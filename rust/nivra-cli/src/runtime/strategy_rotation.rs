@@ -28,6 +28,7 @@ use nivra_core::finance::Amount;
 use serde_json::Value;
 
 mod hold;
+pub(crate) mod selection;
 pub(super) use hold::Hold;
 
 /// What this session's diagnostic comparisons say about the strategy that ran.
