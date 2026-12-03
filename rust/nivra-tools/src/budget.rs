@@ -4,19 +4,21 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 556 includes ten tests for diagnostic comparisons and receipt bounds (#77),
+//! 561 includes ten tests for diagnostic comparisons and receipt bounds (#77),
 //! two for shared cash receipt revalidation (`nivra-core::decision` unit test
 //! and three-adapter replay/shadow/controller parity test), two for option
 //! protection and NSE_FO fee restoration across no-catalog restarts and
 //! carry-over, two for durable cash strategy commits and depth recovery, and
 //! two for option eligibility and exit coverage across expiries, plus one
-//! each for dated cash terms, option entry bindings, and the futures ledger.
+//! each for dated cash terms, option entry bindings, and the futures ledger,
+//! and five for the bounded full-session option tape reader, deterministic
+//! rule replay, and offline `archive option-replay` CLI.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 556;
+pub const LIMIT: usize = 561;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

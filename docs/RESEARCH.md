@@ -346,6 +346,27 @@ It counts contract observations with coverage for the ten-second exit rule
 and flags missing candidates or unresolved exits. The audit uses the recorded
 gate cohort. An independent options rule needs a full-session tape.
 
+Replay the pinned deterministic Nifty weekly rule (`nifty_weekly_atm_call_v1`)
+against the frozen gate/incumbent and staying in cash over the bounded
+full-session option tape:
+
+```sh
+nivra archive option-replay --config PAPER_CONFIG \
+  --session FIRST_SESSION --session SECOND_SESSION \
+  --watermark FIRST_SESSION=WATERMARK_ID \
+  --decision-latency-ms 0
+```
+
+The archive reader streams dated masters, option polls, held quotes, gate
+observations, and capture gaps in deterministic as-of order up to the frozen
+session watermark (`--watermark`, or the current archive watermark when
+omitted), bounded by `--max-events` and `--max-observations`. Each arm runs an
+independent `Portfolio` through `nivra-core`'s `NSE_FO` fee schedule, whole-lot
+sizing, held protection (including thin books, partial exits, and shortlist
+rebuilds), expiry-cutoff flattening, and intrinsic expiry settlement. Unresolved
+exits stay explicit and withhold `net_pnl` and paired comparisons. Reports carry
+`execution_authorized: false` and never authorize live or paper-host trading.
+
 ## Rankers
 
 A ranker reads one JSON object from the file named by `sys.argv[1]`. Each key is

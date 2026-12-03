@@ -178,3 +178,92 @@ fn maintenance_floor_keeps_two_sessions_and_heavy_work_stays_out_of_the_controll
     ));
     Ok(())
 }
+
+#[test]
+fn option_replay_cli_validates_watermarks_and_inputs() -> Result<()> {
+    use clap::Parser;
+    use nivra_core::finance::Amount;
+    use nivra_core::market::Segment;
+
+    #[derive(Parser)]
+    struct Wrapper {
+        #[command(subcommand)]
+        command: super::Command,
+    }
+
+    let parsed = Wrapper::try_parse_from([
+        "archive",
+        "option-replay",
+        "--config",
+        "/tmp/paper.json",
+        "--session",
+        "2026-10-19",
+        "--session",
+        "2026-10-20",
+        "--watermark",
+        "2026-10-19=42",
+        "--decision-latency-ms",
+        "250",
+        "--max-events",
+        "1000",
+        "--max-observations",
+        "50000",
+    ])?;
+    match parsed.command {
+        super::Command::OptionReplay {
+            sessions,
+            watermarks,
+            decision_latency_ms,
+            max_events,
+            max_observations,
+            ..
+        } => {
+            let map = parse_watermarks(&watermarks, &sessions)?;
+            assert_eq!(
+                map.get(&chrono::NaiveDate::from_ymd_opt(2026, 10, 19).unwrap()),
+                Some(&42)
+            );
+            assert_eq!(decision_latency_ms, 250);
+            assert_eq!(max_events, 1000);
+            assert_eq!(max_observations, 50_000);
+        }
+        _ => panic!("expected OptionReplay"),
+    }
+
+    let sessions = [chrono::NaiveDate::from_ymd_opt(2026, 10, 19).unwrap()];
+    for bad in [
+        "2026-10-19",
+        "not-a-date=1",
+        "2026-10-19=0",
+        "2026-10-19=-5",
+        "2026-10-20=1",
+    ] {
+        assert_eq!(
+            parse_watermarks(&[bad.to_owned()], &sessions)
+                .unwrap_err()
+                .to_string(),
+            "option_replay_watermark_invalid"
+        );
+    }
+    assert_eq!(
+        parse_watermarks(&["2026-10-19=1".into(), "2026-10-19=2".into()], &sessions)
+            .unwrap_err()
+            .to_string(),
+        "option_replay_watermark_invalid"
+    );
+
+    let dir = tempfile::tempdir()?;
+    let mut cfg = crate::runtime::tests::config(dir.path());
+    cfg.sleeves.options.capital = Amount::from_integer(5_000);
+    cfg.paper_costs_by_segment.insert(
+        Segment::NseFo,
+        serde_json::from_str(include_str!(
+            "../../../../../fixtures/paper-costs-zero.json"
+        ))?,
+    );
+    let (policy, mandate) = option_replay_inputs(&cfg)?;
+    assert_eq!(policy.capital, Amount::from_integer(5_000));
+    assert_eq!(mandate.underlying_key, "NSE_INDEX|Nifty 50");
+    assert!(mandate.require_weekly);
+    Ok(())
+}
