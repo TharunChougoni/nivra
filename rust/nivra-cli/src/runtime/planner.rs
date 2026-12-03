@@ -592,6 +592,17 @@ fn is_saved_hash(value: &Value) -> bool {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     })
 }
+pub(crate) fn option_entry_bound(c: &Config, p: &Portfolio, input: &Value, key: &str) -> bool {
+    let session = nivra_core::time::ExchangeDate::from_date(c.session);
+    let terms = serde_json::from_value::<nivra_core::decision::OptionEntryTerms>(
+        input["option_entry_terms"][key].clone(),
+    );
+    session
+        .ok()
+        .zip(terms.ok())
+        .is_some_and(|(session, terms)| terms.matches(p.options.as_ref(), session, key))
+}
+
 pub(crate) fn validate_saved(c: &Config, plan: &Value) -> Result<()> {
     let id = plan["decision_id"]
         .as_str()

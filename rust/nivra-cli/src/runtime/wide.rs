@@ -783,6 +783,21 @@ fn commit_quotes_screened(
                     continue;
                 };
                 if matches!(action.side, planner::PlanSide::Buy) {
+                    if nivra_core::market::Segment::from_key(&action.instrument_key)
+                        == Some(nivra_core::market::Segment::NseFo)
+                        && !planner::option_entry_bound(
+                            c,
+                            &next,
+                            &plan["input"],
+                            &action.instrument_key,
+                        )
+                    {
+                        tx.execute(
+                            "INSERT INTO planner_action VALUES(?,?,'option_terms_changed')",
+                            rusqlite::params![decision, verdict.index as i64],
+                        )?;
+                        continue;
+                    }
                     if let BuyPolicy::Refuse(code) = buys {
                         tx.execute(
                             "INSERT INTO planner_action VALUES(?,?,?)",

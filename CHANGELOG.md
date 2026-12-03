@@ -4,6 +4,9 @@
 
 ### Changed
 
+- Pending Nifty options buys bind the dated lot, tick, expiry, and mandate
+  shown to the decision lane. A queued buy from an earlier binary needs a
+  fresh decision turn before it can fill.
 - Cash decisions bind the session and the instrument terms offered to the
   worker. The paper journal records the master revision on each decision,
   and cash workers receive cash instruments only.

@@ -28,6 +28,19 @@ pub(in crate::runtime) fn call_time_input(
     // Additive bounded option shortlist plus spot; never the cash feature store.
     if let Some(nifty_options) = super::super::options::snapshot(c, p, clock())? {
         input["nifty_options"] = nifty_options;
+        if let Some(catalog) = &p.options {
+            let entry_terms: BTreeMap<_, _> = input["allowlist"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let key = item["key"].as_str()?;
+                    nivra_core::decision::OptionEntryTerms::capture(catalog, key)
+                        .map(|terms| (key, terms))
+                })
+                .collect();
+            input["option_entry_terms"] = serde_json::to_value(entry_terms)?;
+        }
     }
     input["book_state"] = json!({"halted":p.halted,"stopped":p.stopped,"closed":p.closed,"health":p.health,"model_led":p.model_led});
     // Call-time portfolio context: bounded original fills and exact session

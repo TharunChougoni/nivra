@@ -47,3 +47,40 @@ fn cash_decisions_bind_the_dated_terms_and_exclude_options() {
         "cash_master_session_changed"
     );
 }
+
+#[test]
+fn pending_option_entry_cannot_outlive_contract_terms() {
+    use nivra_core::{
+        decision::OptionEntryTerms,
+        market::{OptionCatalog, OptionContract},
+        time::ExchangeDate,
+    };
+    use serde_json::json;
+
+    let session = ExchangeDate::parse("2026-11-24").unwrap();
+    let contract: OptionContract = serde_json::from_value(json!({
+        "key":"NSE_FO|FIXTURE", "symbol":"NIFTY FIXTURE", "underlying_key":"NSE_INDEX|Nifty 50",
+        "underlying_symbol":"NIFTY", "expiry":"2026-11-25", "strike":"25000",
+        "option":"call", "lot_size":65, "tick":"0.05", "weekly":true
+    }))
+    .unwrap();
+    let catalog = |contract: OptionContract| {
+        OptionCatalog::try_new(
+            session,
+            "NSE_INDEX|Nifty 50",
+            "NIFTY",
+            contract.expiry,
+            Price::parse("25000").unwrap(),
+            [contract],
+        )
+        .unwrap()
+    };
+    let before = catalog(contract.clone());
+    let terms = OptionEntryTerms::capture(&before, &contract.key).unwrap();
+    assert!(terms.matches(Some(&before), session, &contract.key));
+    let key = contract.key.clone();
+    let mut changed = contract;
+    changed.lot_size = 130;
+    assert!(!terms.matches(Some(&catalog(changed)), session, &key));
+    assert!(!terms.matches(None, session, &key));
+}

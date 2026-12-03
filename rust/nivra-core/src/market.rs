@@ -279,7 +279,8 @@ impl Instrument {
 /// Execution mandate for the paper book. Admission lives here so runtime,
 /// archive and store callers share one gate instead of repeating `kind != Cash`
 /// checks. Cash equity is lot 1; the option mandate is buy-only long premium.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PaperMandate {
     CashEquity,
     /// Phase 2: buy-only Nifty weekly options, long premium only.

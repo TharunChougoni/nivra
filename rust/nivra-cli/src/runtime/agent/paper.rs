@@ -177,6 +177,23 @@ pub(super) fn commit(
     }
     let raw = completed.proposal.to_string();
     let verdicts = planner::validate_for_decision(&raw, context.portfolio, &allowlist, now)?;
+    if verdicts
+        .iter()
+        .filter_map(|verdict| verdict.action.as_ref())
+        .any(|action| {
+            matches!(action.side, planner::PlanSide::Buy)
+                && nivra_core::market::Segment::from_key(&action.instrument_key)
+                    == Some(nivra_core::market::Segment::NseFo)
+                && !planner::option_entry_bound(
+                    c,
+                    context.portfolio,
+                    completed.input,
+                    &action.instrument_key,
+                )
+        })
+    {
+        return Err("agent_paper_option_terms_changed".into());
+    }
     let plan = json!({
         "decision_id":format!("owner-{}",completed.turn_id),
         "decision_turn_id":completed.turn_id,
