@@ -1529,16 +1529,24 @@ fn record_fallback_comparison(c: &Config, cfg: &planner::PlannerConfig, cutoff_m
     let incumbent = "fallback:vwap_trend";
     let challenger = "fallback:vwap_reversion";
     let plan = "a".repeat(64);
-    let legs = [incumbent, challenger]
-        .map(|id| json!({"run_id":id,"status":"reported","tape":{"dates":[c.session]}}));
+    let prev = c.previous_session;
+    let dates = [prev, c.session];
+    let legs = [
+        json!({"run_id":incumbent,"status":"reported",
+            "summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50","turnover":"15000"},
+            "tape":{"dates":dates,"strategy_calls":10}}),
+        json!({"run_id":challenger,"status":"reported",
+            "summary":{"net_pnl":"600","worst_drawdown":"15","fees":"1.10","turnover":"20000"},
+            "tape":{"dates":dates,"strategy_calls":10}}),
+    ];
     let record = json!({
         "task_id":format!("compare-{id}"),"status":"finished",
         "submitted_ms":cutoff_ms,"incumbent":incumbent,"policy_sha256":frozen,
         "requested_by":{"session":c.session,"lane":"equity"},
         "plan_sha256":plan,"result":{"status":"completed","plan_sha256":plan,
-            "data":{"session":c.session,"previous_session":c.previous_session,
+            "data":{"session":c.session,"previous_session":prev,
                 "cutoff_ms":cutoff_ms,"max_tick_id":1},
-            "window":{"from_day":c.session,"to_day":c.session},
+            "window":{"from_day":prev,"to_day":c.session},
             "legs":legs,
             "retention":{"keep":incumbent,"challenger":challenger,"reason":"challenger_ahead"}}
     });
@@ -1646,7 +1654,9 @@ fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
         assert_eq!(select["ok"], true, "{select}");
         turn
     };
-    let cutoff = 1_760_600_000_800_i64;
+    let cutoff = chrono::DateTime::parse_from_rfc3339(&format!("{}T09:05:00+05:30", c.session))
+        .unwrap()
+        .timestamp_millis();
     record_fallback_comparison(&c, &cfg, cutoff);
     let before_evidence = choose(cutoff - 10);
     assert_eq!(before_evidence.outcome.status, TurnStatus::Error);
@@ -2091,8 +2101,11 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     )
     .unwrap();
     let mut context = context("100000");
-    record_fallback_comparison(&c, &cfg, 1_760_600_000_000 - 100);
-    let brief = fixture_brief(&context, 1_760_600_000_000);
+    let boundary = chrono::DateTime::parse_from_rfc3339(&format!("{}T09:05:00+05:30", c.session))
+        .unwrap()
+        .timestamp_millis();
+    record_fallback_comparison(&c, &cfg, boundary - 100);
+    let brief = fixture_brief(&context, boundary);
     let (client, peer) = connect(move |peer| {
         let (id, turn) = peer.turn();
         let stand_down = peer.call(
@@ -2122,7 +2135,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
         (turn, stand_down, none, switch, plan)
     });
     let settings = settings(100, 10.0);
-    let clock = || 1_760_600_000_000_i64;
+    let clock = || boundary;
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let turn = runner

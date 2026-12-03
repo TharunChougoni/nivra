@@ -607,7 +607,7 @@ impl LaneService {
                 &json!({"event":"fired","lane":trigger.kind.lane(),"trigger":trigger}),
             )?;
         }
-        self.rotate_on_loss(cycle, db, &fired, supervision.active_id.as_deref())?;
+        self.rotate_on_loss(cycle, db, phase, &fired, supervision.active_id.as_deref())?;
         // Trading lanes come first: a running research or review turn yields
         // to a waiting fno or equity turn that can run.
         let fno_due = self.fraction(Lane::Fno, &spent) < 1.0
@@ -720,13 +720,21 @@ impl LaneService {
         &mut self,
         cycle: &Cycle<'_>,
         db: &Connection,
+        phase: Phase,
         fired: &[Trigger],
         running: Option<&str>,
     ) -> Result<()> {
+        let session_boundary = !phase.trading();
         let losing = fired.iter().any(|trigger| {
             trigger.kind == TriggerKind::StrategyHealth && trigger.reason == "losing"
         });
-        let (true, Some(running), Ok(policy)) = (losing, running, cycle.cfg.strategy_policy())
+        let prior = SelectionRecord::read(cycle.c, nivra_core::sleeve::Sleeve::Cash)?;
+        let boundary_due = session_boundary
+            && prior
+                .as_ref()
+                .is_none_or(|record| record.next_review <= cycle.c.session);
+        let (true, Some(running), Ok(policy)) =
+            (losing || boundary_due, running, cycle.cfg.strategy_policy())
         else {
             return Ok(());
         };
@@ -745,24 +753,51 @@ impl LaneService {
         .unwrap_or_else(|_| {
             strategy_rotation::Evidence::Refused("strategy_replay_jobs_unreadable".into())
         });
+        // At a session boundary without a losing trigger, only act when there
+        // is comparison evidence to review.
+        if !losing && matches!(evidence, strategy_rotation::Evidence::None) {
+            return Ok(());
+        }
         let comparison_policy = crate::runtime::harness::research::comparison::policy_sha256(
             cycle.c,
             &policy.policy_sha256,
         )?;
         let alternatives = rotation_alternatives(cycle.c, &policy)?;
-        let step = strategy_rotation::select_on_loss(
-            running,
-            &results,
-            &alternatives,
-            &evidence,
-            cycle.c.session,
-            &comparison_policy,
-        );
+        let step = if losing {
+            strategy_rotation::select_on_loss(
+                running,
+                &results,
+                &alternatives,
+                &evidence,
+                cycle.c.session,
+                &comparison_policy,
+            )
+        } else {
+            match evidence.recommendation(Some(running), cycle.c.session, &comparison_policy) {
+                strategy_rotation::Step::Rotate(target) if !alternatives.contains(&target) => {
+                    strategy_rotation::Step::Hold {
+                        reason: "comparison_challenger_unavailable".into(),
+                        awaiting: Vec::new(),
+                    }
+                }
+                step => step,
+            }
+        };
         // The per-sleeve selector is the authority over the rotation: it
         // ratifies the step with a durable record, or refuses it with a
         // reason the next scan, a restart and the dashboard all read. Cash is
         // the only sleeve for now.
         let library = Library::at(strategy_library::root(cycle.c)?);
+        let selection_policy = nivra_core::selection::SelectionPolicy::frozen();
+        let target_id = match &step {
+            strategy_rotation::Step::Rotate(target) => Some(target.as_str()),
+            _ => None,
+        };
+        let (challenger_mandate, current_hashes) =
+            strategy_rotation::selection::target_mandate_and_hashes(&library, target_id);
+        let risk_capacity_ok =
+            !(cycle.portfolio.halted || cycle.portfolio.stopped || cycle.portfolio.closed)
+                && cycle.c.sleeves.cash.capital > nivra_core::finance::Amount::ZERO;
         let selection = strategy_rotation::selection::Selection {
             sleeve: nivra_core::sleeve::Sleeve::Cash,
             authority: "host",
@@ -774,6 +809,18 @@ impl LaneService {
             eligible: &alternatives,
             evidence: &evidence,
             policy_sha256: &comparison_policy,
+            selection_policy: &selection_policy,
+            filters: nivra_core::selection::PolicyFilterInput {
+                sleeve: nivra_core::sleeve::Sleeve::Cash,
+                challenger_mandate,
+                current_hashes,
+                fresh_coverage: true,
+                risk_capacity_ok,
+                session: cycle.c.session,
+                session_boundary,
+                last_switch_session: prior.and_then(|record| record.last_switch_session),
+                capital: cycle.c.sleeves.cash.capital,
+            },
             owner_pinned: library.resolve_for(&policy.policy_sha256)?.pinned.is_some(),
             proposal: step.clone(),
             stand_down: None,

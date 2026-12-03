@@ -317,3 +317,193 @@ fn assert_host_rotation(refused: bool) {
     );
     service.stop();
 }
+
+#[test]
+fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_across_restart() {
+    use crate::runtime::wide::strategy_run::{HealthBasis, StrategyHealth};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
+    cfg.agent.as_mut().unwrap().mode = AgentMode::Shadow;
+    cfg.strategy_execution = Some(planner::StrategyExecution {
+        enabled: true,
+        fallback: vec!["vwap_trend".into(), "vwap_reversion".into()],
+        ..Default::default()
+    });
+    std::fs::write(
+        c.planner_config.as_ref().unwrap(),
+        serde_json::to_vec(&cfg).unwrap(),
+    )
+    .unwrap();
+    let policy = cfg.strategy_policy().unwrap();
+    let frozen_cmp =
+        crate::runtime::harness::research::comparison::policy_sha256(&c, &policy.policy_sha256)
+            .unwrap();
+    let jobs_dir = crate::runtime::rollover::root(&c)
+        .unwrap()
+        .join("strategy-comparison-jobs");
+    std::fs::create_dir_all(&jobs_dir).unwrap();
+    let preopen = OPEN - 15 * 60_000;
+    let plan = "b".repeat(64);
+    let dates = [c.previous_session, c.session];
+    std::fs::write(
+        jobs_dir.join("2222222222222222.json"),
+        json!({
+            "task_id":"compare-2222222222222222","status":"finished",
+            "submitted_ms":preopen - 100,"incumbent":"fallback:vwap_trend",
+            "policy_sha256":frozen_cmp,
+            "requested_by":{"session":c.session,"lane":"equity"},
+            "plan_sha256":plan,
+            "result":{
+                "status":"completed","plan_sha256":plan,
+                "data":{"session":c.session,"previous_session":c.previous_session,
+                    "cutoff_ms":preopen - 100,"max_tick_id":1},
+                "window":{"from_day":c.previous_session,"to_day":c.session},
+                "legs":[
+                    {"run_id":"fallback:vwap_trend","status":"reported",
+                        "summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50","turnover":"15000"},
+                        "tape":{"dates":dates,"strategy_calls":10}},
+                    {"run_id":"fallback:vwap_reversion","status":"reported",
+                        "summary":{"net_pnl":"600","worst_drawdown":"15","fees":"1.10","turnover":"20000"},
+                        "tape":{"dates":dates,"strategy_calls":10}}
+                ],
+                "retention":{"keep":"fallback:vwap_trend","challenger":"fallback:vwap_reversion","reason":"challenger_ahead"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let portfolio = losing_fallback_book(OPEN);
+    let scanner = Scanner::default();
+    let store = FeatureStore::new(Default::default()).unwrap();
+    let mut db = crate::runtime::open_book(&c).unwrap();
+    let mut service = LaneService::start(&cfg).unwrap();
+    let (jobs, _inbox) = sync_channel(4);
+    service.jobs = Some(jobs);
+    let health = StrategyHealth {
+        active_strategy_id: Some("fallback:vwap_trend".into()),
+        active_basis: HealthBasis::Fallback,
+        session_net_pnl_bps: Some(-120.0),
+        cash_drawdown_bps: Some(180.0),
+        ..StrategyHealth::default()
+    };
+
+    // 1. Intra-session losing trigger cannot switch: held at boundary rule.
+    let intraday = Cycle {
+        c: &c,
+        cfg: &cfg,
+        now: OPEN + 10 * 60_000,
+        minute: 565,
+        sealed: false,
+        portfolio: &portfolio,
+        instruments: &[],
+        ranking: &[],
+        decision_ready: true,
+        prepared: true,
+        scanner: &scanner,
+        store: &store,
+        index: None,
+        regime: None,
+        strategy_health: Some(&health),
+        spot: None,
+        option_archive: None,
+    };
+    service.tick(&intraday, &mut db).unwrap();
+    let rec =
+        strategy_rotation::selection::SelectionRecord::read(&c, nivra_core::sleeve::Sleeve::Cash)
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        rec.decision,
+        strategy_rotation::selection::Decision::Keep {
+            reason: "selection_not_at_session_boundary".into(),
+            awaiting: Vec::new()
+        }
+    );
+    assert_eq!(
+        rec.policy_sha256.as_deref(),
+        Some(
+            nivra_core::selection::SelectionPolicy::frozen()
+                .sha256()
+                .as_str()
+        )
+    );
+    service.stop();
+
+    // 2. At the fixed session boundary (PreOpen) after a restart, selection
+    //    switches and persists `last_switch_session`.
+    let mut c_next = c.clone();
+    c_next.session = rec.next_review;
+    c_next.previous_session = c.session;
+    let next_preopen =
+        chrono::DateTime::parse_from_rfc3339(&format!("{}T09:00:00+05:30", c_next.session))
+            .unwrap()
+            .timestamp_millis();
+    let next_dates = [c_next.previous_session, c_next.session];
+    std::fs::write(
+        jobs_dir.join("3333333333333333.json"),
+        json!({
+            "task_id":"compare-3333333333333333","status":"finished",
+            "submitted_ms":next_preopen - 100,"incumbent":"fallback:vwap_trend",
+            "policy_sha256":frozen_cmp,
+            "requested_by":{"session":c_next.session,"lane":"equity"},
+            "plan_sha256":plan,
+            "result":{
+                "status":"completed","plan_sha256":plan,
+                "data":{"session":c_next.session,"previous_session":c_next.previous_session,
+                    "cutoff_ms":next_preopen - 100,"max_tick_id":1},
+                "window":{"from_day":c_next.previous_session,"to_day":c_next.session},
+                "legs":[
+                    {"run_id":"fallback:vwap_trend","status":"reported",
+                        "summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50","turnover":"15000"},
+                        "tape":{"dates":next_dates,"strategy_calls":10}},
+                    {"run_id":"fallback:vwap_reversion","status":"reported",
+                        "summary":{"net_pnl":"600","worst_drawdown":"15","fees":"1.10","turnover":"20000"},
+                        "tape":{"dates":next_dates,"strategy_calls":10}}
+                ],
+                "retention":{"keep":"fallback:vwap_trend","challenger":"fallback:vwap_reversion","reason":"challenger_ahead"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut restarted = LaneService::start(&cfg).unwrap();
+    let (jobs2, _inbox2) = sync_channel(4);
+    restarted.jobs = Some(jobs2);
+    let boundary = Cycle {
+        c: &c_next,
+        cfg: &cfg,
+        now: next_preopen,
+        minute: 540,
+        sealed: false,
+        portfolio: &portfolio,
+        instruments: &[],
+        ranking: &[],
+        decision_ready: true,
+        prepared: true,
+        scanner: &scanner,
+        store: &store,
+        index: None,
+        regime: None,
+        strategy_health: None,
+        spot: None,
+        option_archive: None,
+    };
+    restarted.tick(&boundary, &mut db).unwrap();
+    let switched = strategy_rotation::selection::SelectionRecord::read(
+        &c_next,
+        nivra_core::sleeve::Sleeve::Cash,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        switched.decision,
+        strategy_rotation::selection::Decision::Switch {
+            to: "fallback:vwap_reversion".into(),
+            reason: "selection_challenger_ahead".into(),
+        }
+    );
+    assert_eq!(switched.last_switch_session, Some(c_next.session));
+    restarted.stop();
+}

@@ -359,6 +359,16 @@ fn apply_selection(
     let comparison_policy =
         crate::runtime::harness::research::comparison::policy_sha256(c, &policy.policy_sha256)?;
     let eligible = super::service::rotation_alternatives(c, &policy)?;
+    let selection_policy = nivra_core::selection::SelectionPolicy::frozen();
+    let prior = crate::runtime::strategy_rotation::selection::SelectionRecord::read(
+        c,
+        nivra_core::sleeve::Sleeve::Cash,
+    )?;
+    let (challenger_mandate, current_hashes) =
+        crate::runtime::strategy_rotation::selection::target_mandate_and_hashes(
+            &library,
+            selection.strategy_id.as_deref(),
+        );
     let input = crate::runtime::strategy_rotation::selection::Selection {
         sleeve: nivra_core::sleeve::Sleeve::Cash,
         authority: "lane",
@@ -373,6 +383,20 @@ fn apply_selection(
         eligible: &eligible,
         evidence: &evidence,
         policy_sha256: &comparison_policy,
+        selection_policy: &selection_policy,
+        filters: nivra_core::selection::PolicyFilterInput {
+            sleeve: nivra_core::sleeve::Sleeve::Cash,
+            challenger_mandate,
+            current_hashes,
+            fresh_coverage: true,
+            risk_capacity_ok: c.sleeves.cash.capital > nivra_core::finance::Amount::ZERO,
+            session: c.session,
+            session_boundary: crate::runtime::strategy_rotation::selection::is_session_boundary(
+                c, now,
+            ),
+            last_switch_session: prior.and_then(|record| record.last_switch_session),
+            capital: c.sleeves.cash.capital,
+        },
         owner_pinned: choice.resolved.pinned.is_some(),
         // Choosing the incumbent again ratifies it; standing down proposes no
         // strategy at all.

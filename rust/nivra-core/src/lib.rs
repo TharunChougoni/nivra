@@ -31,6 +31,7 @@ pub mod risk;
 
 pub mod daily_research;
 
+pub mod selection;
 pub mod sleeve;
 pub mod strategy;
 pub mod strategy_metadata;

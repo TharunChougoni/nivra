@@ -20,6 +20,13 @@
 - The equity lane also needs a completed comparison to replace an incumbent.
   The host checks the comparison against the turn's cutoff before publishing
   a change (#92).
+- Per-sleeve strategy selection enforces the frozen v1 selection policy
+  (`nivra_core::selection::SelectionPolicy`): fixed session-boundary decisions,
+  compatible mandate, current hashes, fresh coverage, risk capacity, minimum
+  common dates (blocking single last-session winners), minimum observations,
+  drawdown/worst-session/turnover limits, predeclared improvement margin +
+  switch cost, stressed-cost checks, and post-switch cooldown persisted across
+  restarts (#92).
 - The equity lane records changes to its strategy selection in the session's
   trigger journal (#97).
 - Replay requires an explicit sizing policy for each funded sleeve (#95).

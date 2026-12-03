@@ -20,7 +20,9 @@
 //! fixed incumbent and cash (milestone 4 acceptance).
 use super::{Evidence, Step};
 use crate::runtime::{Config, Result};
-use chrono::NaiveDate;
+use chrono::{NaiveDate, Timelike};
+use nivra_core::finance::Amount;
+use nivra_core::selection::{LegMetrics, PolicyFilterInput, SelectionPolicy, sleeve_mandate};
 use nivra_core::sleeve::Sleeve;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,6 +87,13 @@ pub(crate) struct SelectionRecord {
     pub evidence: Option<Value>,
     /// An owner pin holds the sleeve: it outranks every selection.
     pub owner_pinned: bool,
+    /// The frozen selection policy digest that governed this decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_sha256: Option<String>,
+    /// The most recent session on which this sleeve switched strategies, used
+    /// to enforce the frozen cooldown across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_switch_session: Option<NaiveDate>,
     /// The next session boundary the sleeve is reviewed at.
     pub next_review: NaiveDate,
     pub at_ms: i64,
@@ -109,6 +118,10 @@ pub(crate) struct Selection<'a> {
     pub evidence: &'a Evidence,
     /// The comparison policy the evidence must be frozen under.
     pub policy_sha256: &'a str,
+    /// Frozen selection policy (margin, switch cost, cooldown, risk limits).
+    pub selection_policy: &'a SelectionPolicy,
+    /// Frozen filter inputs (mandate, hashes, coverage, risk capacity, boundary).
+    pub filters: PolicyFilterInput,
     /// An owner pin holds the sleeve: it outranks every selection.
     pub owner_pinned: bool,
     /// What the rotation rule proposed: keep, hold, or rotate to a target.
@@ -116,6 +129,37 @@ pub(crate) struct Selection<'a> {
     /// A stand-down proposal and its reason, when the lane stood down.
     pub stand_down: Option<&'a str>,
     pub now_ms: i64,
+}
+
+/// True when `now` falls at a fixed session boundary (before session open or at/after close).
+pub(crate) fn is_session_boundary(c: &Config, now: i64) -> bool {
+    let local = crate::runtime::local(now);
+    let minute = local.hour() * 60 + local.minute();
+    minute < c.execution.session_start_minute || minute >= c.execution.session_end_minute
+}
+
+/// Resolve a challenger's mandate and whether its hashes/build are current.
+pub(crate) fn target_mandate_and_hashes(
+    library: &crate::runtime::strategy_library::Library,
+    target: Option<&str>,
+) -> (Option<nivra_core::market::PaperMandate>, bool) {
+    let Some(id) = target else {
+        return (None, true);
+    };
+    if id.starts_with("fallback:") {
+        return (Some(nivra_core::market::PaperMandate::CashEquity), true);
+    }
+    match library.get(id) {
+        Ok(Some(entry)) => {
+            let current = library
+                .entry_build_mismatch(&entry)
+                .ok()
+                .flatten()
+                .is_none();
+            (entry.metadata.mandate, current)
+        }
+        _ => (None, false),
+    }
 }
 
 /// The selection policy. Deterministic: the same inputs frozen at the same
@@ -183,15 +227,48 @@ pub(crate) fn select(selection: &Selection<'_>) -> Decision {
                 return ineligible(selection, "selection_challenger_ineligible");
             }
             // Only evidence available at the cutoff can switch the sleeve.
-            if let Evidence::Finished { result, .. } = selection.evidence
-                && result["data"]["cutoff_ms"]
+            if let Evidence::Finished { result, .. } = selection.evidence {
+                if result["data"]["cutoff_ms"]
                     .as_i64()
                     .is_none_or(|at| at > selection.cutoff_ms)
-            {
-                return Decision::Keep {
-                    reason: "selection_evidence_after_cutoff".into(),
-                    awaiting: Vec::new(),
+                {
+                    return Decision::Keep {
+                        reason: "selection_evidence_after_cutoff".into(),
+                        awaiting: Vec::new(),
+                    };
+                }
+                let (Some(incumbent_id), Some(ch_metrics)) =
+                    (selection.incumbent, leg_metrics(result, &target))
+                else {
+                    return ineligible(selection, "comparison_summary_malformed");
                 };
+                let Some(inc_metrics) = leg_metrics(result, incumbent_id) else {
+                    return ineligible(selection, "comparison_summary_malformed");
+                };
+                if let Err(code) = selection.selection_policy.evaluate_switch(
+                    &selection.filters,
+                    &inc_metrics,
+                    &ch_metrics,
+                ) {
+                    return ineligible(selection, code);
+                }
+            } else {
+                // Initial selection with no incumbent still enforces frozen filters.
+                if !selection.filters.session_boundary {
+                    return ineligible(selection, "selection_not_at_session_boundary");
+                }
+                if selection.filters.challenger_mandate != Some(sleeve_mandate(selection.sleeve)) {
+                    return ineligible(selection, "selection_mandate_incompatible");
+                }
+                if !selection.filters.current_hashes {
+                    return ineligible(selection, "selection_hashes_not_current");
+                }
+                if !selection.filters.fresh_coverage {
+                    return ineligible(selection, "selection_coverage_stale");
+                }
+                if !selection.filters.risk_capacity_ok {
+                    return ineligible(selection, "selection_risk_capacity_unavailable");
+                }
             }
             let reason = match selection.evidence {
                 Evidence::Finished { .. } => "selection_challenger_ahead",
@@ -256,6 +333,11 @@ impl SelectionRecord {
             decision: decision.clone(),
             evidence: identity(selection.evidence),
             owner_pinned: selection.owner_pinned,
+            policy_sha256: Some(selection.selection_policy.sha256()),
+            last_switch_session: match decision {
+                Decision::Switch { .. } => Some(selection.session),
+                _ => selection.filters.last_switch_session,
+            },
             next_review: selection.session.succ_opt().unwrap_or(selection.session),
             at_ms: selection.now_ms,
         }
@@ -348,6 +430,40 @@ fn paired(result: &Value, incumbent: Option<&str>, challenger: Option<&str>) -> 
     }))
 }
 
+/// Extract one leg's paired metrics from a completed comparison batch for
+/// `SelectionPolicy::evaluate_switch`.
+fn leg_metrics(result: &Value, run_id: &str) -> Option<LegMetrics> {
+    let legs = result["legs"].as_array()?;
+    let leg = legs
+        .iter()
+        .find(|leg| leg["run_id"].as_str() == Some(run_id) && leg["status"] == "reported")?;
+    let summary = &leg["summary"];
+    let tape = &leg["tape"];
+    let common_dates = u32::try_from(tape["dates"].as_array()?.len()).ok()?;
+    let observations = tape["observation_coverage"]["calls_with_fresh_quote"]
+        .as_u64()
+        .or_else(|| tape["strategy_calls"].as_u64())
+        .unwrap_or(0);
+    let amount = |value: &Value| serde_json::from_value::<Amount>(value.clone()).ok();
+    let net_pnl = amount(&summary["net_pnl"])?;
+    let worst_drawdown = amount(&summary["worst_drawdown"]).unwrap_or(Amount::ZERO);
+    let worst_session_pnl = summary.get("worst_session_pnl").and_then(amount);
+    let fees = amount(&summary["fees"]).unwrap_or(Amount::ZERO);
+    let turnover = amount(&summary["turnover"]).unwrap_or(Amount::ZERO);
+    let shadow_inconclusive = leg["shadow_inconclusive"].as_bool().unwrap_or(false);
+    Some(LegMetrics {
+        run_id: run_id.to_owned(),
+        common_dates,
+        observations,
+        net_pnl,
+        worst_drawdown,
+        worst_session_pnl,
+        fees,
+        turnover,
+        shadow_inconclusive,
+    })
+}
+
 /// Which comparison the decision read. `None` when no comparison governs.
 fn identity(evidence: &Evidence) -> Option<Value> {
     match evidence {
@@ -380,7 +496,7 @@ mod tests {
         ids.iter().map(|id| (*id).to_owned()).collect()
     }
 
-    /// A finished comparison over this session's tape. `challenger` is the leg
+    /// A finished comparison over two sessions' tape. `challenger` is the leg
     /// ahead of the incumbent, or `None` for a tie the batch refused to name.
     fn finished(incumbent: &str, challenger: Option<&str>, cutoff_ms: i64) -> Evidence {
         let ahead = challenger.is_some();
@@ -390,16 +506,21 @@ mod tests {
             result: json!({
                 "status":"completed",
                 "plan_sha256":"plan",
-                "window":{"from_day":"2026-12-01","to_day":"2026-12-01","from_ms":0,"to_ms":1},
+                "window":{"from_day":"2026-11-30","to_day":"2026-12-01","from_ms":0,"to_ms":1},
                 "data":{"cutoff_ms":cutoff_ms},
                 "legs":[
-                    {"run_id":incumbent,"status":"reported","summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50"},"tape":{"dates":["2026-12-01"]}},
-                    {"run_id":"fallback:fresh","status":"reported","summary":{"net_pnl":"60","worst_drawdown":"15","fees":"1.10"},"tape":{"dates":["2026-12-01"]}}
+                    {"run_id":incumbent,"status":"reported","summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50","turnover":"15000"},"tape":{"dates":["2026-11-30","2026-12-01"],"strategy_calls":10}},
+                    {"run_id":"fallback:fresh","status":"reported","summary":{"net_pnl":"400","worst_drawdown":"15","fees":"1.10","turnover":"20000"},"tape":{"dates":["2026-11-30","2026-12-01"],"strategy_calls":10}}
                 ],
                 "retention":{"keep":incumbent,"challenger":challenger,
                     "reason": if ahead {"challenger_ahead"} else {"incumbent_best"}}
             }),
         }
+    }
+
+    fn frozen_policy() -> &'static SelectionPolicy {
+        static POLICY: std::sync::OnceLock<SelectionPolicy> = std::sync::OnceLock::new();
+        POLICY.get_or_init(SelectionPolicy::frozen)
     }
 
     fn input<'a>(
@@ -419,6 +540,18 @@ mod tests {
             eligible,
             evidence,
             policy_sha256: "policy",
+            selection_policy: frozen_policy(),
+            filters: PolicyFilterInput {
+                sleeve: Sleeve::Cash,
+                challenger_mandate: Some(sleeve_mandate(Sleeve::Cash)),
+                current_hashes: true,
+                fresh_coverage: true,
+                risk_capacity_ok: true,
+                session: session(),
+                session_boundary: true,
+                last_switch_session: None,
+                capital: Amount::from_integer(100_000),
+            },
             owner_pinned: false,
             proposal,
             stand_down: None,
@@ -472,14 +605,14 @@ mod tests {
         assert_eq!(record.next_review, "2026-12-02".parse().unwrap());
         assert_eq!(
             record.window,
-            Some(json!({"from_day":"2026-12-01","to_day":"2026-12-01","from_ms":0,"to_ms":1}))
+            Some(json!({"from_day":"2026-11-30","to_day":"2026-12-01","from_ms":0,"to_ms":1}))
         );
         assert_eq!(
             record.comparable,
             Some(json!({
                 "incumbent": {"run_id":"fallback:lost","net_pnl_after_costs":"-120","worst_drawdown":"40","fees":"1.50"},
-                "challenger": {"run_id":"fallback:fresh","net_pnl_after_costs":"60","worst_drawdown":"15","fees":"1.10"},
-                "common_dates": 1
+                "challenger": {"run_id":"fallback:fresh","net_pnl_after_costs":"400","worst_drawdown":"15","fees":"1.10"},
+                "common_dates": 2
             }))
         );
         assert_eq!(
@@ -648,10 +781,12 @@ mod tests {
             &keep("comparison_pending"),
         );
         assert!(SelectionRecord::write(&c, &held).unwrap());
-        let options = Selection {
+        let mut options = Selection {
             sleeve: Sleeve::Options,
             ..selection
         };
+        options.filters.sleeve = Sleeve::Options;
+        options.filters.challenger_mandate = Some(sleeve_mandate(Sleeve::Options));
         let options = SelectionRecord::of(&options, &select(&options));
         assert!(SelectionRecord::write(&c, &options).unwrap());
         assert_eq!(

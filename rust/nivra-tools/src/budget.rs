@@ -21,12 +21,14 @@
 //! dashboard selection history, paging and session scope (#87).
 //! Four verify the funded sleeve rows against writer assignments and risk (#88).
 //! Seven verify derived strategy metadata, eligibility and library upgrades (#91).
+//! Three verify the frozen selection policy, walk-forward comparison, and
+//! session-boundary/cooldown enforcement across restarts (#92).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 583;
+pub const LIMIT: usize = 586;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
