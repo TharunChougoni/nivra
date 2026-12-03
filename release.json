@@ -1,0 +1,12 @@
+{
+  "sha256": "b680f0c448cd69bd86b38a5052d3321e7232ebbbf4407fd6386cf5d6ee435dc7",
+  "source_commit": "cbb5f546786361ac566eb6ef6c73bcc3738445bd",
+  "tag": "v0.26.1",
+  "target": "x86_64-unknown-linux-musl",
+  "assets": {
+    "nivra-analysis-x86_64-unknown-linux-musl": "877a33d126cfce36c712df4b67ec989d0430b990392282d80efdb996bfed3bd6",
+    "nivra-analysis-x86_64-unknown-linux-musl.sha256": "7854f97c13b871f0a79ca2580af4c189a21993f34c048ea7284a8c7faa671e1e",
+    "nivra-x86_64-unknown-linux-musl": "b680f0c448cd69bd86b38a5052d3321e7232ebbbf4407fd6386cf5d6ee435dc7",
+    "nivra-x86_64-unknown-linux-musl.sha256": "db6585275d7ca06e3ed3d4993dda29343e2451e780b1d10c7a8d8b184048977e"
+  }
+}
