@@ -27,6 +27,13 @@
   drawdown/worst-session/turnover limits, predeclared improvement margin +
   switch cost, stressed-cost checks, and post-switch cooldown persisted across
   restarts (#92).
+- Index futures ledger (`nivra_core::futures`) now requires verified
+  effective-date `terms_authority`, replaces hardcoded `execution_authorized: false`
+  with a staged admission gate (`Research` / `Replay` / `Shadow` / `Paper`),
+  adds controller-level risk stances for margin deficit and stale settlement
+  input, proves shared-wallet collateral isolation against cash and option
+  sleeves, and constructs research-only continuous series with recorded
+  provenance (#96).
 - The equity lane records changes to its strategy selection in the session's
   trigger journal (#97).
 - Replay requires an explicit sizing policy for each funded sleeve (#95).

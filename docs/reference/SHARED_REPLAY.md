@@ -48,9 +48,15 @@ Historical replay reproduces a run by reading the tape again.
 
 Run `nivra-tools futures-ledger --terms TERMS.json --events EVENTS.ndjson`.
 The terms file supplies `version: 1`, `capital`, `underlying_key`,
-`underlying_symbol`, a dated `calendar`, and the dated `contracts` for one
-index family. Futures collateral belongs to this book. Cash equity and
-option books use their own allocations.
+`underlying_symbol`, a dated `calendar`, verified `terms_authority`
+(`master_revision`, `master_sha256`, `effective_from`, optional `effective_to`),
+and the dated `contracts` for one index family. The book refuses any journal
+event outside the effective-date window. Futures collateral belongs to this
+book; `SharedWallet` proves cash equity and option sleeves cannot spend
+reserved futures collateral. Admission to `replay`, `shadow`, and `paper`
+passes through `evaluate_admission` (`execution_authorized` is true only after
+`paper` admission), and `build_continuous_series` constructs research-only
+series with recorded provenance (`execution_eligible: false`).
 
 Every journal row supplies `id`, `at_ms`, and one `event`. A `margin` event
 names the contract, the amount `per_contract`, and its source. An `order`

@@ -23,12 +23,14 @@
 //! Seven verify derived strategy metadata, eligibility and library upgrades (#91).
 //! Three verify the frozen selection policy, walk-forward comparison, and
 //! session-boundary/cooldown enforcement across restarts (#92).
+//! Two verify futures contract authority, admission gate, controller risk
+//! policy, shared-wallet collateral isolation, and continuous series (#96).
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 586;
+pub const LIMIT: usize = 588;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

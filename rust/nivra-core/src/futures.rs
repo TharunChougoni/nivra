@@ -9,6 +9,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
+mod policy;
+pub use policy::*;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FuturesInput {
@@ -17,6 +20,7 @@ pub struct FuturesInput {
     pub underlying_key: String,
     pub underlying_symbol: String,
     pub calendar: Calendar,
+    pub terms_authority: ContractTermsAuthority,
     pub contracts: Vec<Instrument>,
 }
 
@@ -86,6 +90,7 @@ pub struct FuturesReport {
     pub margin_deficit: Option<bool>,
     pub missing_margin: Vec<String>,
     pub positions: BTreeMap<String, i64>,
+    pub admitted_stage: FuturesStage,
     pub execution_authorized: bool,
 }
 
@@ -115,14 +120,17 @@ struct State {
     pending_realised: BTreeMap<String, Amount>,
     margins: BTreeMap<String, Margin>,
     settlements: BTreeMap<String, ExchangeDate>,
+    last_settlement_at: Option<i64>,
     touches: BTreeMap<String, Touch>,
     last_at: Option<i64>,
 }
 
 pub struct FuturesBook {
     calendar: Calendar,
+    terms_authority: ContractTermsAuthority,
     contracts: BTreeMap<String, Instrument>,
     underlying_key: String,
+    admitted_stage: FuturesStage,
     state: State,
     operations: BTreeMap<String, String>,
 }
@@ -137,6 +145,7 @@ impl FuturesBook {
         {
             return Err("futures_input_invalid".into());
         }
+        input.terms_authority.validate()?;
         let mut contracts = BTreeMap::new();
         for terms in input.contracts {
             if terms.kind() != InstrumentKind::Future
@@ -152,19 +161,50 @@ impl FuturesBook {
         }
         Ok(Self {
             calendar: input.calendar,
+            terms_authority: input.terms_authority,
             contracts,
             underlying_key: input.underlying_key,
+            admitted_stage: FuturesStage::Research,
             state: State {
                 collateral: input.capital.amount(),
                 lots: BTreeMap::new(),
                 pending_realised: BTreeMap::new(),
                 margins: BTreeMap::new(),
                 settlements: BTreeMap::new(),
+                last_settlement_at: None,
                 touches: BTreeMap::new(),
                 last_at: None,
             },
             operations: BTreeMap::new(),
         })
+    }
+
+    /// Admit this futures book to `stage` (Replay, Shadow, or Paper) under the
+    /// deterministic evidence policy.
+    pub fn authorize(
+        &mut self,
+        stage: FuturesStage,
+        evidence: &FuturesAdmissionEvidence,
+    ) -> Result<()> {
+        evaluate_admission(stage, evidence)?;
+        self.admitted_stage = stage;
+        Ok(())
+    }
+
+    pub(crate) fn latest_settlement_at_ms(&self) -> Option<i64> {
+        self.state.last_settlement_at
+    }
+
+    pub(crate) fn last_event_at_ms(&self) -> Option<i64> {
+        self.state.last_at
+    }
+
+    pub(crate) fn has_unsettled_prior_session(&self, session: ExchangeDate) -> bool {
+        self.state
+            .lots
+            .keys()
+            .chain(self.state.pending_realised.keys())
+            .any(|key| self.state.settlements.get(key) != Some(&session))
     }
 
     /// Apply an immutable journal event. Repeating it after recovery is safe.
@@ -185,6 +225,9 @@ impl FuturesBook {
         let Some((open, close)) = self.calendar.hours(day)? else {
             return Err("futures_session_unavailable".into());
         };
+        if !self.terms_authority.covers(day) {
+            return Err("futures_contract_authority_unavailable".into());
+        }
         self.check_ordering(event.at_ms, day)?;
         let instrument = self
             .contracts
@@ -257,7 +300,9 @@ impl FuturesBook {
                 if !expired && !price.is_multiple_of(instrument.tick_size())? {
                     return Err("futures_settlement_price_invalid".into());
                 }
-                state.settle(instrument, day, price, expired)?
+                let effect = state.settle(instrument, day, price, expired)?;
+                state.last_settlement_at = Some(event.at_ms);
+                effect
             }
         };
         state.last_at = Some(event.at_ms);
@@ -299,7 +344,8 @@ impl FuturesBook {
             margin_deficit: available.map(|amount| amount < Amount::ZERO),
             missing_margin,
             positions,
-            execution_authorized: false,
+            admitted_stage: self.admitted_stage,
+            execution_authorized: self.admitted_stage == FuturesStage::Paper,
         })
     }
 

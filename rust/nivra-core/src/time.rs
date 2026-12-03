@@ -123,6 +123,10 @@ impl ExchangeDate {
     pub fn is_weekend(self) -> bool {
         self.0.weekday().number_from_monday() >= 6
     }
+
+    pub fn naive_date(self) -> NaiveDate {
+        self.0
+    }
 }
 
 impl fmt::Display for ExchangeDate {
