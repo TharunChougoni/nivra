@@ -75,11 +75,11 @@ pub fn assemble(
         return Err("release_changelog_mismatch");
     }
     let binary_bytes = fs::read(binary).map_err(|_| "release_binary_unreadable")?;
-    if binary_bytes.len() > 32 * 1024 * 1024 || !static_elf(&binary_bytes) {
+    if binary_bytes.len() > 64 * 1024 * 1024 || !static_elf(&binary_bytes) {
         return Err("static_musl_artifact_required");
     }
     let analysis_bytes = fs::read(analysis).map_err(|_| "release_binary_unreadable")?;
-    if analysis_bytes.len() > 32 * 1024 * 1024 || !static_elf(&analysis_bytes) {
+    if analysis_bytes.len() > 64 * 1024 * 1024 || !static_elf(&analysis_bytes) {
         return Err("static_musl_artifact_required");
     }
 

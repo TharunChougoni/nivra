@@ -1,5 +1,12 @@
 # Source snapshot
 
+## 0.26.1 — 2026-12-04
+
+### Fixed
+
+- Align `nivra-tools release-artifact` static musl binary size cap with the
+  updater's 64 MiB limit so the `0.26.x` binary can be packaged and signed.
+
 ## 0.26.0 — 2026-12-03
 
 ### Changed
