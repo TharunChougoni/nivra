@@ -1,6 +1,6 @@
 use nivra_core::{
-    finance::Amount,
-    futures::{FuturesBook, FuturesEvent, FuturesInput},
+    finance::{Amount, Money, Price},
+    futures::{Effect, FuturesBook, FuturesEvent, FuturesInput},
 };
 use serde_json::{Value, json};
 
@@ -100,11 +100,26 @@ fn futures_settle_signed_lots_and_roll_against_separate_receipts() {
         book.apply(order("more", open + day - 1, "NSE_FO|FIRST", 1, 100, 10))
             .is_err()
     );
-    book.apply(events[5].clone()).unwrap();
+    assert_eq!(
+        book.apply(events[5].clone()).unwrap(),
+        Some(Effect::Fill {
+            contracts: -1,
+            price: Price::parse("101").unwrap(),
+            realised: Amount::from_integer(-20),
+            fees: Money::parse("1").unwrap(),
+        })
+    );
     let intraday = book.report().unwrap();
     assert_eq!(intraday.collateral, Amount::from_integer(1058));
     assert_eq!(intraday.unsettled_realised, Amount::from_integer(-20));
     assert_eq!(intraday.available, Some(Amount::from_integer(438)));
+    assert_eq!(intraday.positions.get("NSE_FO|FIRST"), Some(&1));
+    assert!(!intraday.positions.contains_key("NSE_FO|SECOND"));
+    let mut partial = FuturesBook::new(input()).unwrap();
+    for event in &events[..6] {
+        partial.apply(event.clone()).unwrap();
+    }
+    assert_eq!(partial.report().unwrap(), intraday);
     for event in &events[6..8] {
         book.apply(event.clone()).unwrap();
     }
