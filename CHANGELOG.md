@@ -72,6 +72,10 @@
   (`nifty_weekly_atm_call_v1`) against the frozen gate/incumbent and staying in
   cash using `Portfolio` fee, lot, protection, partial-exit, and settlement
   rules while preserving unresolved exits.
+- `nivra archive option-shadow` advances the pinned Nifty weekly rule against
+  the frozen gate and cash by one closed archive session. Reuse `--state`
+  across sessions to keep the original policy and verify the committed tape
+  before advancing. Shadow reports carry no execution authority.
 
 ### Fixed
 

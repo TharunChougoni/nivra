@@ -6,6 +6,9 @@
 //! functions. Unresolved exits remain explicit and withhold net P&L.
 
 mod arm;
+mod shadow;
+
+pub use shadow::{ShadowHistory, ShadowSession, read_and_shadow};
 
 use self::arm::{ArmState, bump, evaluate_frozen_gate, evaluate_pinned_rule};
 use super::{Policy, Result, TAPE_UNAVAILABLE, coverage::MandateSpec, spot_fresh};
@@ -106,7 +109,7 @@ impl PinnedRuleConfig {
 }
 
 /// Frozen replay policy combining capital/fees/sizing, mandate, and expiry cutoff.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionPolicy {
     pub replay: Policy,
@@ -257,10 +260,9 @@ struct ActiveSession {
     gaps: usize,
     capture_gaps: usize,
     gap_reasons: BTreeMap<String, usize>,
-    closed: bool,
 }
 
-pub struct SessionReplayEngine {
+struct SessionReplayEngine {
     policy: SessionPolicy,
     rule: PinnedRuleConfig,
     pinned: ArmState,
@@ -275,7 +277,7 @@ pub struct SessionReplayEngine {
 }
 
 impl SessionReplayEngine {
-    pub fn new(policy: SessionPolicy, rule: PinnedRuleConfig) -> Result<Self> {
+    fn new(policy: SessionPolicy, rule: PinnedRuleConfig) -> Result<Self> {
         policy.validate()?;
         rule.validate()?;
         let rule_sha256 = hex_digest(&serde_json::to_vec(&(&policy, &rule))?);
@@ -297,7 +299,7 @@ impl SessionReplayEngine {
         })
     }
 
-    pub fn start_session(&mut self, session: NaiveDate, summary: OptionTapeSummary) -> Result<()> {
+    fn start_session(&mut self, session: NaiveDate, summary: OptionTapeSummary) -> Result<()> {
         if self.active.is_some() {
             return Err("option_replay_session_not_closed".into());
         }
@@ -327,12 +329,11 @@ impl SessionReplayEngine {
             gaps: 0,
             capture_gaps: 0,
             gap_reasons: BTreeMap::new(),
-            closed: false,
         });
         Ok(())
     }
 
-    pub fn step(&mut self, event: &OptionTapeEvent) -> Result<()> {
+    fn step(&mut self, event: &OptionTapeEvent) -> Result<()> {
         let Some(active) = self.active.as_mut() else {
             return Err("option_replay_session_not_started".into());
         };
@@ -480,29 +481,27 @@ impl SessionReplayEngine {
         Ok(())
     }
 
-    pub fn finish_session(&mut self) -> Result<()> {
-        let mut active = self
+    fn finish_session(&mut self) -> Result<()> {
+        let active = self
             .active
-            .take()
+            .as_ref()
             .ok_or("option_replay_session_not_started")?;
-        if !active.closed {
-            let close_at = active.last_event_ms.max(active.close_ms);
-            self.pinned.close_session(
-                active.session_date,
-                active.settlement_spot.as_ref(),
-                close_at,
-                &self.policy,
-                &self.rule,
-            )?;
-            self.gate.close_session(
-                active.session_date,
-                active.settlement_spot.as_ref(),
-                close_at,
-                &self.policy,
-                &self.rule,
-            )?;
-            active.closed = true;
-        }
+        let close_at = active.last_event_ms.max(active.close_ms);
+        self.pinned.close_session(
+            active.session_date,
+            active.settlement_spot.as_ref(),
+            close_at,
+            &self.policy,
+            &self.rule,
+        )?;
+        self.gate.close_session(
+            active.session_date,
+            active.settlement_spot.as_ref(),
+            close_at,
+            &self.policy,
+            &self.rule,
+        )?;
+        let active = self.active.take().expect("session stayed open");
         self.sessions.push(SessionTapeReport {
             session: active.session,
             watermark: active.watermark,
@@ -518,9 +517,13 @@ impl SessionReplayEngine {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<SessionReplayReport> {
+    fn tape_sha256(&self) -> String {
+        hex_digest(&self.tape_hasher.clone().finalize())
+    }
+
+    fn finish(self) -> Result<SessionReplayReport> {
         if self.active.is_some() {
-            self.finish_session()?;
+            return Err("option_replay_session_not_closed".into());
         }
         let tape_sha256 = hex_digest(&self.tape_hasher.finalize());
         let pinned_rule = self.pinned.finish()?;
@@ -585,20 +588,7 @@ pub fn replay_tapes(
     if tapes.is_empty() {
         return Err("option_replay_sessions_required".into());
     }
-    let mut engine = SessionReplayEngine::new(
-        SessionPolicy {
-            replay: Policy {
-                fees: policy.replay.fees.clone(),
-                sizing: policy.replay.sizing.clone(),
-                capital: policy.replay.capital,
-                session_start_minute: policy.replay.session_start_minute,
-                session_end_minute: policy.replay.session_end_minute,
-            },
-            mandate: policy.mandate.clone(),
-            expiry_cutoff_minute: policy.expiry_cutoff_minute,
-        },
-        rule.clone(),
-    )?;
+    let mut engine = SessionReplayEngine::new(policy.clone(), rule.clone())?;
     let mut prev_session: Option<NaiveDate> = None;
     for tape in tapes {
         if prev_session.is_some_and(|prev| tape.session <= prev) {
@@ -634,20 +624,7 @@ pub fn read_and_replay(
     let mut sorted = sessions.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
-    let mut engine = SessionReplayEngine::new(
-        SessionPolicy {
-            replay: Policy {
-                fees: policy.replay.fees.clone(),
-                sizing: policy.replay.sizing.clone(),
-                capital: policy.replay.capital,
-                session_start_minute: policy.replay.session_start_minute,
-                session_end_minute: policy.replay.session_end_minute,
-            },
-            mandate: policy.mandate.clone(),
-            expiry_cutoff_minute: policy.expiry_cutoff_minute,
-        },
-        rule.clone(),
-    )?;
+    let mut engine = SessionReplayEngine::new(policy.clone(), rule.clone())?;
     for session in sorted {
         if stop() {
             return Err("decision_preempted".into());
@@ -657,18 +634,42 @@ pub fn read_and_replay(
             Some(_) => return Err("option_tape_watermark_invalid".into()),
             None => option_watermark(&mut db, session)?,
         };
-        let mut reader = OptionTapeReader::open(db, session, watermark, bounds)?;
-        engine.start_session(session, reader.summary().clone())?;
-        while let Some(event) = reader.next_event()? {
-            if stop() {
-                return Err("decision_preempted".into());
-            }
-            engine.step(&event)?;
-        }
-        db = reader.finish()?;
-        engine.finish_session()?;
+        let reader = OptionTapeReader::open(db, session, watermark, bounds)?;
+        db = feed_archive_session(&mut engine, reader, false, stop)?;
     }
     Ok((engine.finish()?, db))
+}
+
+fn feed_archive_session(
+    engine: &mut SessionReplayEngine,
+    mut reader: OptionTapeReader,
+    sealed: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<ArchiveClient> {
+    let summary = reader.summary();
+    let (session, watermark) = (summary.session, summary.watermark);
+    engine.start_session(session, summary.clone())?;
+    let mut ids = BTreeSet::new();
+    while let Some(event) = reader.next_event()? {
+        if stop() {
+            return Err("decision_preempted".into());
+        }
+        if sealed {
+            if ist_day(event.at_ms) != session {
+                return Err("option_shadow_event_date_invalid".into());
+            }
+            if !ids.insert(event.id) {
+                return Err("option_shadow_event_id_duplicate".into());
+            }
+        }
+        engine.step(&event)?;
+    }
+    if sealed && !ids.contains(&watermark) {
+        return Err("option_shadow_watermark_missing".into());
+    }
+    let db = reader.finish()?;
+    engine.finish_session()?;
+    Ok(db)
 }
 
 fn build_catalog(

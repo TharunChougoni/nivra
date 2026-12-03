@@ -42,7 +42,7 @@ pub enum Ranking {
     DeepestTouch,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub fees: CostStack,

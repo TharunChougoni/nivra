@@ -5,7 +5,7 @@ use crate::runtime::{
 };
 use nivra_core::{
     execution::Quote,
-    finance::{Amount, Price},
+    finance::{Amount, CostStack, Money, Price},
 };
 use nivra_store::market_archive::{
     init, ist_midnight,
@@ -423,10 +423,11 @@ fn option_archive_tape_reader_and_session_replay_round_trip() -> Result<()> {
     c.nifty_options.enabled = true;
     c.paper_costs_by_segment.insert(
         Segment::NseFo,
-        serde_json::from_value(json!({
-            "per_order":"20","buy_bps":"0","sell_bps":"0",
-            "slippage_bps":"0","rounding_increment":"0.05",
-        }))?,
+        CostStack {
+            brokerage_per_order: Money::parse("20")?,
+            rounding_increment: Some(Price::parse("0.05")?),
+            ..crate::runtime::tests::zero_costs()
+        },
     );
     c.sleeves.options.capital = Amount::from_integer(10_000);
     c.sleeves.options.risk_per_trade_bps = 5_000;
@@ -521,7 +522,10 @@ fn option_archive_tape_reader_and_session_replay_round_trip() -> Result<()> {
     let (report, _db) = read_and_replay(
         db,
         &policy,
-        &PinnedRuleConfig::nifty_weekly_atm_call_v1(),
+        &PinnedRuleConfig {
+            cooldown_ms: 600_000,
+            ..PinnedRuleConfig::nifty_weekly_atm_call_v1()
+        },
         &[session],
         &BTreeMap::from([(session, watermark)]),
         OptionTapeBounds::default(),
@@ -531,7 +535,7 @@ fn option_archive_tape_reader_and_session_replay_round_trip() -> Result<()> {
     assert_eq!(report.sessions[0].capture_gaps, 1);
     assert_eq!(report.sessions[0].gaps, 0);
     assert!(report.pinned_rule.resolved);
-    assert!(report.pinned_rule.closed_trades >= 1);
+    assert_eq!(report.pinned_rule.closed_trades, 1);
     assert!(!report.execution_authorized);
     Ok(())
 }

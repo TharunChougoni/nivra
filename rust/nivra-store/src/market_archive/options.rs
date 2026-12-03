@@ -140,13 +140,6 @@ impl OptionEvidence {
             Self::CaptureGap(_) => OptionEvidenceKind::CaptureGap,
         }
     }
-
-    pub fn observation_count(&self) -> usize {
-        match self {
-            Self::Poll(poll) | Self::Held(poll) => poll.rows.len(),
-            Self::Gate(_) | Self::Master(_) | Self::Gap(_) | Self::CaptureGap(_) => 0,
-        }
-    }
 }
 
 pub fn write_option_evidence(
@@ -445,6 +438,33 @@ impl OptionTapeSummary {
         }
         Ok(())
     }
+
+    fn observe(&mut self, at_ms: i64, evidence: &OptionEvidence) -> Result<()> {
+        self.events += 1;
+        self.first_at_ms = Some(self.first_at_ms.map_or(at_ms, |first| first.min(at_ms)));
+        self.last_at_ms = Some(self.last_at_ms.map_or(at_ms, |last| last.max(at_ms)));
+        match evidence {
+            OptionEvidence::Master(_) => self.masters += 1,
+            OptionEvidence::Poll(poll) => {
+                self.polls += 1;
+                if poll.spot.is_none() {
+                    self.polls_without_spot += 1;
+                }
+            }
+            OptionEvidence::Held(_) => self.held += 1,
+            OptionEvidence::Gate(_) => self.gates += 1,
+            OptionEvidence::Gap(_) => self.gaps += 1,
+            OptionEvidence::CaptureGap(_) => self.capture_gaps += 1,
+        }
+        if let OptionEvidence::Poll(poll) | OptionEvidence::Held(poll) = evidence {
+            let count = i64::try_from(poll.rows.len())?;
+            let quotes = i64::try_from(poll.rows.iter().filter(|row| row.quote.is_some()).count())?;
+            self.observations += count;
+            self.quotes += quotes;
+            self.missing_quotes += count - quotes;
+        }
+        Ok(())
+    }
 }
 
 /// One typed event from `option_evidence`, bound to its archive sequence `id` and `at_ms`.
@@ -459,10 +479,6 @@ pub struct OptionTapeEvent {
 impl OptionTapeEvent {
     pub fn kind(&self) -> OptionEvidenceKind {
         self.evidence.kind()
-    }
-
-    pub fn observation_count(&self) -> usize {
-        self.evidence.observation_count()
     }
 }
 
@@ -498,40 +514,7 @@ impl OptionSessionTape {
             {
                 return Err("option_tape_watermark_invalid".into());
             }
-            summary.events += 1;
-            summary.first_at_ms = Some(
-                summary
-                    .first_at_ms
-                    .map_or(event.at_ms, |first| first.min(event.at_ms)),
-            );
-            summary.last_at_ms = Some(
-                summary
-                    .last_at_ms
-                    .map_or(event.at_ms, |last| last.max(event.at_ms)),
-            );
-            match &event.evidence {
-                OptionEvidence::Master(_) => summary.masters += 1,
-                OptionEvidence::Poll(poll) => {
-                    summary.polls += 1;
-                    let q = poll.rows.iter().filter(|row| row.quote.is_some()).count();
-                    summary.quotes += i64::try_from(q)?;
-                    summary.missing_quotes += i64::try_from(poll.rows.len() - q)?;
-                    summary.observations += i64::try_from(poll.rows.len())?;
-                    if poll.spot.is_none() {
-                        summary.polls_without_spot += 1;
-                    }
-                }
-                OptionEvidence::Held(poll) => {
-                    summary.held += 1;
-                    let q = poll.rows.iter().filter(|row| row.quote.is_some()).count();
-                    summary.quotes += i64::try_from(q)?;
-                    summary.missing_quotes += i64::try_from(poll.rows.len() - q)?;
-                    summary.observations += i64::try_from(poll.rows.len())?;
-                }
-                OptionEvidence::Gate(_) => summary.gates += 1,
-                OptionEvidence::Gap(_) => summary.gaps += 1,
-                OptionEvidence::CaptureGap(_) => summary.capture_gaps += 1,
-            }
+            summary.observe(event.at_ms, &event.evidence)?;
         }
         summary.check_bounds(bounds)?;
         events.sort_by_key(|event| (event.at_ms, event.kind().order_rank(), event.id));
@@ -614,8 +597,7 @@ pub struct OptionTapeReader {
     page: VecDeque<Row>,
     more: bool,
     in_tx: bool,
-    events_read: usize,
-    observations_read: usize,
+    observed: OptionTapeSummary,
 }
 
 impl OptionTapeReader {
@@ -626,38 +608,35 @@ impl OptionTapeReader {
         bounds: OptionTapeBounds,
     ) -> Result<Self> {
         bounds.validate()?;
+        // The summary and cursor must see the same snapshot even if the
+        // archive writer or retention runs in parallel.
+        db.batch_execute(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+             SET LOCAL work_mem = '8MB';
+             SET LOCAL max_parallel_workers_per_gather = 0;
+             SET LOCAL statement_timeout = '5min'",
+        )?;
         let summary = option_tape_summary(&mut db, session, watermark)?;
         summary.check_bounds(bounds)?;
+        db.query(
+            "DECLARE nivra_option_tape NO SCROLL CURSOR FOR
+             SELECT id, at_ms, kind, body
+             FROM option_evidence
+             WHERE session = $1 AND id <= $2
+             ORDER BY at_ms,
+                 CASE kind
+                     WHEN 'master' THEN 0
+                     WHEN 'held' THEN 1
+                     WHEN 'poll' THEN 2
+                     WHEN 'gate' THEN 3
+                     WHEN 'gap' THEN 4
+                     WHEN 'capture_gap' THEN 5
+                     ELSE 6
+                 END,
+                 id",
+            &[&session, &watermark],
+        )?;
         let has_rows = summary.events > 0;
-        if has_rows {
-            db.batch_execute(
-                "BEGIN READ ONLY;
-                 SET LOCAL work_mem = '8MB';
-                 SET LOCAL max_parallel_workers_per_gather = 0;
-                 SET LOCAL statement_timeout = '5min'",
-            )?;
-            if let Err(err) = db.query(
-                "DECLARE nivra_option_tape NO SCROLL CURSOR FOR
-                 SELECT id, at_ms, kind, body
-                 FROM option_evidence
-                 WHERE session = $1 AND id <= $2
-                 ORDER BY at_ms,
-                     CASE kind
-                         WHEN 'master' THEN 0
-                         WHEN 'held' THEN 1
-                         WHEN 'poll' THEN 2
-                         WHEN 'gate' THEN 3
-                         WHEN 'gap' THEN 4
-                         WHEN 'capture_gap' THEN 5
-                         ELSE 6
-                     END,
-                     id",
-                &[&session, &watermark],
-            ) {
-                let _ = db.batch_execute("ROLLBACK");
-                return Err(err.into());
-            }
-        }
         Ok(Self {
             db: Some(db),
             session,
@@ -666,9 +645,12 @@ impl OptionTapeReader {
             summary,
             page: VecDeque::new(),
             more: has_rows,
-            in_tx: has_rows,
-            events_read: 0,
-            observations_read: 0,
+            in_tx: true,
+            observed: OptionTapeSummary {
+                session,
+                watermark,
+                ..OptionTapeSummary::default()
+            },
         })
     }
 
@@ -694,6 +676,9 @@ impl OptionTapeReader {
             self.fetch_page()?;
         }
         let Some(row) = self.page.pop_front() else {
+            if self.observed != self.summary {
+                return Err("option_tape_summary_mismatch".into());
+            }
             if self.in_tx
                 && let Some(db) = self.db.as_mut()
             {
@@ -709,17 +694,10 @@ impl OptionTapeReader {
         if id <= 0 || id > self.watermark || at_ms <= 0 {
             return Err("option_tape_watermark_invalid".into());
         }
-        let evidence = decode_option_evidence(kind, body)?;
-        self.events_read = self
-            .events_read
-            .checked_add(1)
-            .filter(|count| *count <= self.bounds.max_events)
-            .ok_or("option_tape_event_limit")?;
-        self.observations_read = self
-            .observations_read
-            .checked_add(evidence.observation_count())
-            .filter(|count| *count <= self.bounds.max_observations)
-            .ok_or("option_tape_observation_limit")?;
+        let evidence =
+            decode_option_evidence(kind, body).map_err(|_| "option_tape_evidence_invalid")?;
+        self.observed.observe(at_ms, &evidence)?;
+        self.observed.check_bounds(self.bounds)?;
         Ok(Some(OptionTapeEvent {
             id,
             session: self.session,

@@ -99,6 +99,20 @@ pub(crate) enum Command {
         )]
         max_observations: usize,
     },
+    /// Advance a virtual option shadow with one closed archive session.
+    OptionShadow {
+        #[command(flatten)]
+        options: Options,
+        /// Close date in IST.
+        #[arg(long)]
+        session: chrono::NaiveDate,
+        /// Archive evidence ID for the close. Defaults to the visible session tail.
+        #[arg(long)]
+        watermark: Option<i64>,
+        /// Checkpoint path. Reuse it for each later session.
+        #[arg(long)]
+        state: PathBuf,
+    },
     /// Load legacy history receipts and HTTP 400 exclusions.
     ImportHistory {
         #[command(flatten)]
@@ -256,9 +270,7 @@ fn run(command: Command) -> Result<()> {
             max_events,
             max_observations,
         } => {
-            use nivra_research::option_replay::session::{
-                PinnedRuleConfig, SessionPolicy, read_and_replay,
-            };
+            use nivra_research::option_replay::session::{PinnedRuleConfig, read_and_replay};
             use nivra_store::market_archive::options::OptionTapeBounds;
 
             refuse_controller_cgroup()?;
@@ -274,12 +286,7 @@ fn run(command: Command) -> Result<()> {
             };
             bounds.validate()?;
             let config = read_config(&options.config)?;
-            let (replay, mandate) = option_replay_inputs(&config)?;
-            let policy = SessionPolicy {
-                expiry_cutoff_minute: replay.session_end_minute.saturating_sub(30),
-                replay,
-                mandate,
-            };
+            let policy = option_session_policy(&config)?;
             let rule = PinnedRuleConfig {
                 decision_latency_ms,
                 ..PinnedRuleConfig::default()
@@ -294,6 +301,20 @@ fn run(command: Command) -> Result<()> {
                 &|| false,
             )?;
             println!("{}", serde_json::to_string(&report)?);
+        }
+        Command::OptionShadow {
+            options,
+            session,
+            watermark,
+            state,
+        } => {
+            refuse_controller_cgroup()?;
+            super::options::shadow::run(
+                &read_config(&options.config)?,
+                &state,
+                session,
+                watermark,
+            )?;
         }
         Command::ImportHistory { options, directory } => {
             let mut db = connect_from_config(&options.config)?;
@@ -327,6 +348,17 @@ fn run(command: Command) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(super) fn option_session_policy(
+    config: &Config,
+) -> Result<nivra_research::option_replay::session::SessionPolicy> {
+    let (replay, mandate) = option_replay_inputs(config)?;
+    Ok(nivra_research::option_replay::session::SessionPolicy {
+        expiry_cutoff_minute: replay.session_end_minute.saturating_sub(30),
+        replay,
+        mandate,
+    })
 }
 
 fn option_replay_inputs(

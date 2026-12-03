@@ -367,6 +367,36 @@ rebuilds), expiry-cutoff flattening, and intrinsic expiry settlement. Unresolved
 exits stay explicit and withhold `net_pnl` and paired comparisons. Reports carry
 `execution_authorized: false` and never authorize live or paper-host trading.
 
+### Advance the option shadow after close
+
+After the option archive writer has drained for the day, advance the shadow
+with that session's archive evidence.
+
+```sh
+nivra archive option-shadow --config PAPER_CONFIG \
+  --state SHADOW_CHECKPOINT --session CLOSED_SESSION
+```
+
+Use a checkpoint path in an existing directory outside the paper books. The
+first run freezes the configured option capital, NSE_FO fees, sizing, mandate,
+and session window. The pinned rule, frozen gate, and cash use those terms for
+every session. The gate uses the archived incumbent verdicts.
+
+Reuse the checkpoint for each later session, in date order. The command pins
+the visible archive tail for the requested date. Pass `--watermark ID` to
+use a specific evidence ID from that date. The checkpoint holds the policy,
+dated watermarks, and SHA-256 digests of the terms and ordered typed events.
+Recovery reads those archive prefixes again before adding a session. A retry
+of the latest date uses its original watermark and returns the same report.
+If retention removes sealed evidence or an event changes, the next run refuses.
+Keep the covered archive rows for as long as you need to advance the run.
+
+Read the report's gap counts and unresolved exits when assessing coverage.
+The close time guards against advancing an open session. The watermark
+identifies the selected archive prefix, and an after-close prefix can still
+contain gaps. The report leaves `execution_authorized` false. Qualification
+requires adequate coverage on the paper host.
+
 ## Rankers
 
 A ranker reads one JSON object from the file named by `sys.argv[1]`. Each key is

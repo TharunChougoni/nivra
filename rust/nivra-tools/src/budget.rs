@@ -16,7 +16,8 @@
 //! selection policy and its records, and one for the reviewer session's
 //! reserved-holdout boundary (#98). Three more cover sleeve writer ownership
 //! and entry refusal in the cash and F&O commit paths (#94). Two cover the
-//! funded sizing policy at the replay boundary (#95).
+//! funded sizing policy at the replay boundary (#95), and one checks archive
+//! replay parity after restarting the options shadow (#93).
 use std::{
     fs,
     path::{Path, PathBuf},
