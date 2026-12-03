@@ -20,7 +20,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub mod coverage;
+pub mod session;
 
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod tests;
 
@@ -239,18 +242,18 @@ fn selection(gate: &GateObservation, ranking: Ranking) -> Option<&str> {
         .map(|candidate| candidate.instrument_key.as_str())
 }
 
-fn spot_fresh(spot: &OptionSpot, at: i64) -> bool {
+pub(super) fn spot_fresh(spot: &OptionSpot, at: i64) -> bool {
     spot.source_ms > 0
         && spot.source_ms <= spot.receipt_ms
         && spot.receipt_ms <= at
         && (0..=MAX_FINANCIAL_AGE_MS).contains(&at.saturating_sub(spot.source_ms))
 }
 
-fn quote_fresh_at(quote: &Quote, at: i64) -> bool {
+pub(super) fn quote_fresh_at(quote: &Quote, at: i64) -> bool {
     quote.source > 0 && quote.source <= quote.receipt && quote.fresh(at, MAX_FINANCIAL_AGE_MS)
 }
 
-fn in_session_window(policy: &Policy, at: i64) -> bool {
+pub(super) fn in_session_window(policy: &Policy, at: i64) -> bool {
     let session = policy.session_start_minute..policy.session_end_minute;
     session.contains(&ist_minute(at))
         && session.contains(&ist_minute(at + HOLD_MS + MAX_POLL_GAP_MS))
@@ -300,13 +303,13 @@ fn poll_quote_series(polls: &[&(i64, OptionPoll)], key: &str) -> Option<Vec<Quot
         .collect()
 }
 
-struct SizedEntry {
-    fill_price: Price,
-    stop: Price,
-    units: u64,
+pub(super) struct SizedEntry {
+    pub(super) fill_price: Price,
+    pub(super) stop: Price,
+    pub(super) units: u64,
 }
 
-fn size_option_entry(
+pub(super) fn size_option_entry(
     cash: Amount,
     policy: &Policy,
     contract: &OptionContract,

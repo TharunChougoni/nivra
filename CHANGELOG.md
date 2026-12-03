@@ -36,6 +36,12 @@
 - `nivra archive option-eligibility` reports pre-ranking eligibility and
   executable exit coverage across archived Nifty weekly option sessions and
   expiries. It uses the option sleeve's configured capital, fees, and sizing.
+- `nivra archive option-replay` streams a bounded full-session as-of typed
+  option tape (`master`, `held`, `poll`, `gate`, `gap`, `capture_gap`) up to a
+  frozen watermark and compares a pinned deterministic Nifty weekly long rule
+  (`nifty_weekly_atm_call_v1`) against the frozen gate/incumbent and staying in
+  cash using `Portfolio` fee, lot, protection, partial-exit, and settlement
+  rules while preserving unresolved exits.
 
 ### Fixed
 

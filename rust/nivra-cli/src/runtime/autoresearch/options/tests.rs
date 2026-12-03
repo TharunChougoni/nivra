@@ -405,3 +405,133 @@ fn option_gate_cohort_is_bounded_and_reports_dropped() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
+fn option_archive_tape_reader_and_session_replay_round_trip() -> Result<()> {
+    use nivra_research::option_replay::{
+        coverage::MandateSpec,
+        session::{PinnedRuleConfig, SessionPolicy, read_and_replay},
+    };
+    use nivra_store::market_archive::options::{OptionGap, OptionTapeBounds};
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir()?;
+    let mut c = crate::runtime::tests::config(dir.path());
+    let session = c.session;
+    c.market_archive = Some(test_settings(dir.path())?);
+    c.nifty_options.enabled = true;
+    c.paper_costs_by_segment.insert(
+        Segment::NseFo,
+        serde_json::from_value(json!({
+            "per_order":"20","buy_bps":"0","sell_bps":"0",
+            "slippage_bps":"0","rounding_increment":"0.05",
+        }))?,
+    );
+    c.sleeves.options.capital = Amount::from_integer(10_000);
+    c.sleeves.options.risk_per_trade_bps = 5_000;
+    c.sleeves.options.max_position_bps = 10_000;
+    c.execution.session_start_minute = 555;
+    c.execution.session_end_minute = 930;
+
+    let mut db = market_archive::open(&c)?;
+    init(&mut db)?;
+
+    let mut contracts = catalog("26000").contracts.into_values().collect::<Vec<_>>();
+    let expiry = nivra_core::time::ExchangeDate::parse(&session.succ_opt().unwrap().to_string())?;
+    for contract in &mut contracts {
+        contract.expiry = expiry;
+    }
+    let price = |v: &str| Price::parse(v).unwrap();
+    let spot = |receipt| OptionSpot {
+        key: "NSE_INDEX|Nifty 50".into(),
+        price: price("26000"),
+        source_ms: receipt - 5,
+        receipt_ms: receipt,
+    };
+    let at = ist_midnight(session) + 10 * 3_600_000;
+    write_option_evidence(
+        &mut db,
+        session,
+        at - 5_000,
+        &OptionEvidence::Master(ContractMaster {
+            contracts: contracts.clone(),
+            spot: spot(at - 5_000),
+            contract_sha256: "a".repeat(64),
+            bod_sha256: "b".repeat(64),
+        }),
+    )?;
+
+    // Write >256 polls so OptionTapeReader crosses multiple cursor pages.
+    let key_ce = contracts[0].key.clone();
+    for step in 0..270_i64 {
+        let receipt = at + 2_000 * step;
+        let bid = if step >= 5 { "39.00" } else { "49.90" };
+        let ask = if step >= 5 { "39.10" } else { "50.00" };
+        let quote = Quote {
+            bid: price(bid),
+            ask: price(ask),
+            bid_units: 65,
+            deeper_bids: Vec::new(),
+            ask_units: 65,
+            source: receipt - 5,
+            receipt,
+        };
+        let poll = OptionPoll {
+            requested_ms: receipt - 10,
+            spot: Some(spot(receipt)),
+            rows: vec![capture::observation(&key_ce, None, Some(&quote))],
+        };
+        write_option_evidence(&mut db, session, receipt, &OptionEvidence::Poll(poll))?;
+    }
+    write_option_evidence(
+        &mut db,
+        session,
+        at + 500,
+        &OptionEvidence::Held(OptionPoll {
+            requested_ms: at + 490,
+            spot: None,
+            rows: Vec::new(),
+        }),
+    )?;
+    write_option_evidence(
+        &mut db,
+        session,
+        at + 1_500,
+        &OptionEvidence::CaptureGap(OptionGap {
+            reason: "option_capture_gap".into(),
+        }),
+    )?;
+    let watermark = option_watermark(&mut db, session)?;
+    // Late row after the frozen watermark must be ignored by read_and_replay.
+    write_option_evidence(
+        &mut db,
+        session,
+        at + 999_000,
+        &OptionEvidence::Gap(OptionGap {
+            reason: "late_after_watermark".into(),
+        }),
+    )?;
+
+    let policy = SessionPolicy {
+        replay: policy(&c)?,
+        mandate: MandateSpec::nifty_weekly(),
+        expiry_cutoff_minute: 900,
+    };
+    let (report, _db) = read_and_replay(
+        db,
+        &policy,
+        &PinnedRuleConfig::nifty_weekly_atm_call_v1(),
+        &[session],
+        &BTreeMap::from([(session, watermark)]),
+        OptionTapeBounds::default(),
+        &|| false,
+    )?;
+    assert_eq!(report.sessions[0].summary.events, 273);
+    assert_eq!(report.sessions[0].capture_gaps, 1);
+    assert_eq!(report.sessions[0].gaps, 0);
+    assert!(report.pinned_rule.resolved);
+    assert!(report.pinned_rule.closed_trades >= 1);
+    assert!(!report.execution_authorized);
+    Ok(())
+}
