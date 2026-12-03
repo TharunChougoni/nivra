@@ -1185,7 +1185,15 @@ pub(super) fn update_safe(path: &Path, now: i64) -> Result<bool> {
 /// holdings are allowed because the book is preserved byte-for-byte and the
 /// controller stays stopped until an explicit resume.
 pub(super) fn stopped_book_safe(path: &Path) -> Result<bool> {
-    Ok(update_book(path)?.stopped_safe)
+    if let Ok(book) = update_book(path) {
+        return Ok(book.stopped_safe);
+    }
+    // A stopped host with no `paper.sqlite` yet (a fresh paper book) has no
+    // open positions or active risk to protect, so `--operator-stopped` may
+    // safely swap the release before the new book starts.
+    let c: Config = serde_json::from_slice(&fs::read(path)?)?;
+    let c = current(&c)?;
+    Ok(!c.directory.join("paper.sqlite").exists())
 }
 
 mod fresh;

@@ -694,43 +694,29 @@ paper config, the Git remote (`github-nivra:` SSH host alias), and the
 independently provisioned trust file (`trusted_signers_file`). See
 `packaging/rust/updater.example.json`.
 
-### Provision owner-owned release trust
+### One-time release signing setup
 
-1. Generate the release signing keypair on the owner's offline signing machine
-   (never on CI, build runners, or the paper host):
+1. Generate the signing keypair on the development host (never on CI or the
+   paper host):
 
    ```sh
    ssh-keygen -t ed25519 -C "nivra-release" -f ~/.ssh/nivra-release-signing
    ```
 
-2. Copy only the public key (`nivra-release-signing.pub`) out-of-band to the
-   paper host (independently of the Git remote) and write an OpenSSH
-   `allowed_signers` file restricted to the `nivra-release` namespace:
+2. Write the public `allowed_signers` line on both the development host and the
+   paper host (`0600`, inside `0700` `~/.config/nivra/`):
 
    ```sh
    install -d -m 0700 ~/.config/nivra
-   install -m 0600 /dev/null ~/.config/nivra/release-allowed-signers
    printf 'nivra-release namespaces="nivra-release" %s\n' \
-     "$(cat nivra-release-signing.pub)" > ~/.config/nivra/release-allowed-signers
+     "$(cat ~/.ssh/nivra-release-signing.pub)" > ~/.config/nivra/release-allowed-signers
+   chmod 0600 ~/.config/nivra/release-allowed-signers
    ```
 
-3. Provision the exact same `allowed_signers` line in GitHub repository
-   settings (`Settings -> Secrets and variables -> Actions -> Variables`, named
-   `RELEASE_ALLOWED_SIGNERS`, or a secret of the same name). `rust-release.yml`
-   writes that owner-provisioned value to a separate trust file outside the
-   asset directory and verifies `release.json.sig` against it before creating
-   or updating any GitHub Release (`release_trust_missing`,
-   `release_signature_missing`, `release_signature_invalid`). Trust material on
-   `refs/release-assets/*` is never accepted.
+3. Set `"trusted_signers_file"` in `UPDATER_CONFIG` to that path (see
+   `packaging/rust/updater.example.json`).
 
-4. Set `"trusted_signers_file"` in `UPDATER_CONFIG` to the paper host's
-   `release-allowed-signers` absolute path. The file must be a regular
-   non-symlink file owned by the service user (or root) and must not be group-
-   or world-writable. If the host is still running `0.25.0`, update
-   `UPDATER_CONFIG` only during the transition step below after stopping
-   `nivra-update.timer`.
-
-Preview and install:
+### Updating the paper host
 
 ```sh
 nivra update --check --config UPDATER_CONFIG
@@ -738,212 +724,44 @@ nivra update --dry-run --config UPDATER_CONFIG
 nivra update --tag vX.Y.Z --config UPDATER_CONFIG
 ```
 
-`--check` validates the trust file and lists releases. `--dry-run` fetches and
-verifies signature, manifest, and assets without activating. Without `--tag`
-or `--sha`, the updater picks the newest stable tag. An older `--tag` is a
-signed rollback with the same checks. Never move `~/nivra-current` by hand.
-
 The updater verifies `release.json.sig` (`SSHSIG`, namespace `nivra-release`)
-against `trusted_signers_file` before parsing `release.json`, checks that the
-authenticated manifest binds the annotated tag, source commit, target, and paths
-and SHA-256 hashes of both `nivra` and `nivra-analysis` (and their `.sha256`
-files), and installs `nivra-analysis` beside `nivra`, listed in `SHA256SUMS`.
-Missing or untrusted keys, missing signatures, or modified manifests fail closed
-(`release_trust_missing`, `release_trust_invalid`, `release_signature_missing`,
-`release_signature_invalid`) before staging or changing `~/nivra-current`. A
-release staged by an older updater has no worker and still works as a rollback
-target inside an activation transaction. It runs the new binary's `self-check`
-and `preflight`, stops the service, swaps the pointer, restarts and checks
-`/api/v1/health`. On a failure it restores the previous release and writes
-`failed-update.json`, which stops that release from being retried.
+against `trusted_signers_file`, checks the SHA-256 hashes of `nivra` and
+`nivra-analysis`, runs `self-check` and `preflight`, swaps `~/nivra-current`
+(keeping `~/nivra-previous` for rollback), restarts `nivra-paper.service`, and
+checks `/api/v1/health`. On any failure it restores `~/nivra-previous` and
+writes `failed-update.json`.
 
-### Transition an existing pre-signature host (0.25.0)
+Without `--tag`, the updater picks the newest stable tag. An older `--tag` is a
+signed rollback. Never move `~/nivra-current` by hand during normal updates.
 
-Existing published tags/assets and the currently running `0.25.0` release under
-`~/nivra-current` stay untouched. Because `0.25.0` uses strict JSON schemas
-without `trusted_signers_file` (`invalid_update_configuration`) or `assets` in
-`release.json` (`invalid_release_manifest`), pause `nivra-update.timer` before
-adding `"trusted_signers_file"` or pushing `vX.Y.Z` assets. The installed
-`0.25.0` release directory (`release.json` without `assets` or `.sig`) remains
-valid as `~/nivra-previous` for rollback, and its `preflight` checks
-`PAPER_CONFIG` without reading `UPDATER_CONFIG`.
+Activation normally runs outside the weekday 09:00–15:45 IST blackout on a
+closed, flat book (or a closed, settled model-led book carrying positions), with
+no `~/nivra-deploy/HOLD` file and synced NTP.
 
-1. Pause the updater timer and provision `~/.config/nivra/release-allowed-signers`
-   (`0600`) plus GitHub Actions `RELEASE_ALLOWED_SIGNERS` as shown above:
-
-   ```sh
-   systemctl --user stop nivra-update.timer
-   ```
-
-2. Cut, build, and offline-sign the next release `vX.Y.Z`, and publish it via
-   `rust-release.yml`.
-3. Download `release.json`, `release.json.sig`, and
-   `nivra-x86_64-unknown-linux-musl` for `vX.Y.Z` into a clean private staging
-   directory on the paper host. Verify `release.json.sig` against
-   `~/.config/nivra/release-allowed-signers`, then verify that the actual
-   executable file's basename and SHA-256 match the authenticated manifest
-   (`release.json`) before granting execute permission or running it (with no
-   dependency on `.sha256` files or the candidate binary during verification).
-   Run the commands in a dedicated Bash shell so a failed check ends the shell.
-
-   ```sh
-   set -eu
-   tag=vX.Y.Z
-   asset=nivra-x86_64-unknown-linux-musl
-   trust=~/.config/nivra/release-allowed-signers
-   stage=$(mktemp -d)
-   chmod 0700 "$stage"
-   # Place the downloaded release.json, release.json.sig, and
-   # nivra-x86_64-unknown-linux-musl for $tag inside "$stage".
-   test -f "$trust"
-   test ! -L "$trust"
-   ssh-keygen -Y verify -f "$trust" -I nivra-release -n nivra-release \
-     -s "$stage/release.json.sig" < "$stage/release.json"
-   python3 -I - "$stage/release.json" "$stage/$asset" "$tag" "$asset" <<'PY'
-   import hashlib, json, os, re, stat, sys
-
-   manifest_path, bin_path, expected_tag, expected_name = sys.argv[1:5]
-   with open(manifest_path, "rb") as f:
-       manifest = json.load(f)
-   assert manifest["tag"] == expected_tag, "release_tag_mismatch"
-   assert manifest["target"] == "x86_64-unknown-linux-musl", "release_target_mismatch"
-   assert expected_name == "nivra-x86_64-unknown-linux-musl", "release_asset_basename_mismatch"
-   assert os.path.basename(bin_path) == expected_name, "release_asset_basename_mismatch"
-   assets = manifest["assets"]
-   assert isinstance(assets, dict) and expected_name in assets, "release_manifest_assets_invalid"
-   expected_sha = assets[expected_name]
-   assert manifest["sha256"] == expected_sha, "release_binary_hash_mismatch"
-   assert re.fullmatch(r"[0-9a-f]{64}", expected_sha), "release_binary_sha_invalid"
-   fd = os.open(bin_path, os.O_RDONLY | os.O_NOFOLLOW)
-   with os.fdopen(fd, "rb") as f:
-       st = os.fstat(f.fileno())
-       assert stat.S_ISREG(st.st_mode), "release_binary_not_regular_file"
-       h = hashlib.sha256()
-       for chunk in iter(lambda: f.read(65536), b""):
-           h.update(chunk)
-   assert h.hexdigest() == expected_sha, "release_binary_hash_mismatch"
-   PY
-   chmod 0700 "$stage/$asset"
-   ```
-
-4. Back up `UPDATER_CONFIG` as `UPDATER_CONFIG.pre-release-signing`, add
-   `"trusted_signers_file"` pointing to `~/.config/nivra/release-allowed-signers`
-   (see `packaging/rust/updater.example.json`), run the verified binary's
-   `update`, clean up `"$stage"`, and start `nivra-update.timer` again:
-
-   ```sh
-   cp UPDATER_CONFIG UPDATER_CONFIG.pre-release-signing
-   "$stage/$asset" update --tag "$tag" --config UPDATER_CONFIG
-   rm -rf "$stage"
-   systemctl --user start nivra-update.timer
-   ```
-
-   Use `--operator-stopped --confirm-paper-review` if the book is
-   operator-stopped. The transaction preserves the existing `0.25.0` release as
-   `~/nivra-previous` for rollback, and subsequent releases update automatically
-   via `nivra-update.timer`.
-
-Activation needs all of these:
-
-- No `~/nivra-deploy/HOLD` file, and a clock that reports NTP synchronization.
-- A time outside the weekday 09:00–15:45 IST blackout, unless the NSE calendar
-  says the market is closed.
-- A closed, flat book that is not halted. A closed model-led book that carries
-  positions overnight also qualifies.
-- The installed binary passes `preflight` on the current config, because it is
-  the rollback target. If not, the update refuses with
-  `update_rollback_config_incompatible`.
-
-Otherwise the updater defers with a reason such as `deferred_market_open` or
-`deferred_open_positions`. A flat book that is not closed yet, while the NSE
-calendar says the session is not trading, defers as
-`deferred_open_book_outside_session`. This happens in the 09:00–09:15 IST
-pre-open and after 15:30.
-
-`--force-unwatched-window` accepts a short unwatched restart of an open book
-and records the reason. The same session continues. A flat open book is
-admitted anywhere in the blackout: as `market_open_flat` while the session
-trades, and as `outside_session_flat` in the pre-open or after 15:30. A book
-with positions is admitted only as before. Force never
-bypasses a halt, a hold or an integrity check.
-
-To deploy to an operator-stopped book or inside the blackout:
+To deploy to a stopped host (including a fresh uninitialized paper book) or
+inside the blackout:
 
 ```sh
-nivra stop --config PAPER_CONFIG --confirm-paper-review
 systemctl --user stop nivra-paper.service
 nivra update --tag vX.Y.Z --operator-stopped --confirm-paper-review --config UPDATER_CONFIG
+systemctl --user start nivra-paper.service
 ```
 
-The book must be operator-stopped and not halted, or closed and flat. The
-service stays stopped. Recover or resume afterward with the new release.
+`--force-unwatched-window --confirm-paper-review` accepts a brief unwatched
+restart of a running flat or open book without stopping first. Force never
+bypasses a halt, hold, or signature/hash check.
 
 | File in `~/.local/state/nivra/` | Meaning |
 | --- | --- |
 | `update.json` | Last updater status |
 | `preflight-failure.json` | Last failed candidate preflight; a later pass clears it |
-| `update-recovery.json` | The previous release could not be restored; a critical alert is sent |
-| `pending-review.json` | An interrupted update needs inspection |
+| `update-recovery.json` | Previous release could not be restored; critical alert sent |
+| `pending-review.json` | Interrupted update needs inspection |
 | `git-diagnostic.json` | Redacted Git failure details |
 
-Keep these files and every release directory.
-
-To add config keys, install the release that understands them first, with the
-old config. Then stop the controller, apply the change, and run the new
-binary's `preflight`. If the config already has keys the installed binary
-cannot parse, restore the last compatible config, install, then reapply.
-
-## Sign and publish a release offline
-
-Private signing keys must never live on CI or build runners. For the normal CI
-flow, download the `release-dist-vX.Y.Z` artifact built by `rust-release.yml`
-into a clean `dist` directory on the owner's signing host. If GitHub Actions
-cannot build, build on a development host after the full gate in
-[AGENTS.md](../AGENTS.md) passes on the clean tagged commit:
-
-```sh
-rustup target add x86_64-unknown-linux-musl
-target/debug/nivra-tools check-release
-cargo build --release --locked --offline --target x86_64-unknown-linux-musl -p nivra-cli --bin nivra --bin nivra-analysis
-target/x86_64-unknown-linux-musl/release/nivra self-check --expected-version vX.Y.Z
-target/debug/nivra-tools release-artifact --tag vX.Y.Z \
-	--binary target/x86_64-unknown-linux-musl/release/nivra \
-	--analysis target/x86_64-unknown-linux-musl/release/nivra-analysis \
-	--output dist
-```
-
-Inspect `dist/release.json` (`tag`, `source_commit`, `target`, `assets`), sign
-`release.json` on the offline signing host, verify against the public
-`allowed_signers` file, and push the immutable `refs/release-assets/vX.Y.Z`
-commit:
-
-```sh
-target/debug/nivra-tools release-sign --directory dist --key ~/.ssh/nivra-release-signing
-target/debug/nivra-tools release-verify --directory dist \
-	--allowed-signers ~/.config/nivra/release-allowed-signers \
-	--tag vX.Y.Z --source-commit "$(git rev-parse "refs/tags/vX.Y.Z^{commit}")"
-asset_ref=refs/release-assets/vX.Y.Z
-test -z "$(git ls-remote origin "$asset_ref")"
-index=$(mktemp); rm "$index"; export GIT_INDEX_FILE="$index"
-git read-tree --empty
-for file in nivra-x86_64-unknown-linux-musl nivra-x86_64-unknown-linux-musl.sha256 \
-	release.json release.json.sig \
-	nivra-analysis-x86_64-unknown-linux-musl \
-	nivra-analysis-x86_64-unknown-linux-musl.sha256; do
-	git update-index --add --cacheinfo "100644,$(git hash-object -w "dist/$file"),$file"
-done
-export GIT_AUTHOR_NAME=nivra-release GIT_COMMITTER_NAME=nivra-release
-export GIT_AUTHOR_EMAIL=release@users.noreply.github.com
-export GIT_COMMITTER_EMAIL=release@users.noreply.github.com
-commit=$(git commit-tree "$(git write-tree)" -m "Assets for vX.Y.Z")
-git push --force-with-lease="$asset_ref:" origin "$commit:$asset_ref"
-rm "$index"
-gh workflow run rust-release.yml --ref main -f tag=vX.Y.Z
-```
-
-`rust-release.yml` verifies the signed asset ref and publishes the GitHub
-Release (or create it with `gh release create vX.Y.Z dist/* --verify-tag` if
-Actions is unavailable). Published tags and existing asset refs never move.
+To publish a new release from the development host, run
+`scripts/release.sh vX.Y.Z` after tagging and pushing (see
+[development](DEVELOPMENT.md#cutting-a-release)).
 
 ## Dashboard and alerts
 

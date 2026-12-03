@@ -1,5 +1,15 @@
 # Source snapshot
 
+## Unreleased
+
+### Changed
+
+- Simplified the release and updater workflow: added `scripts/release.sh vX.Y.Z`
+  for one-command local musl build/sign/publish, allowed `nivra update
+  --operator-stopped` on a stopped host with a fresh uninitialized paper book,
+  and removed the obsolete `0.25.0` pre-signature migration ceremony from
+  `docs/OPERATIONS.md` and `docs/DEVELOPMENT.md`.
+
 ## 0.26.1 — 2026-12-04
 
 ### Fixed

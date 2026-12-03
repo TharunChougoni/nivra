@@ -91,55 +91,32 @@ Publish releases from this repository only, and only when a release is
 requested. The version in `Cargo.toml`, the `## X.Y.Z` changelog heading and
 the annotated tag `vX.Y.Z` must match on the same commit.
 
-1. Put the workspace version, `Cargo.lock` and the changelog heading in the
-   implementation commit, then run the local gate.
-2. Create the annotated tag and push `main` and the tag together:
+1. Bump the workspace version in `Cargo.toml`, run `cargo update --workspace`,
+   add the `## X.Y.Z` heading in `CHANGELOG.md`, and run the local gate.
+2. Commit, create the annotated tag, and push `main` and the tag together:
 
    ```sh
    git tag -a vX.Y.Z -m vX.Y.Z && git push --atomic origin main vX.Y.Z
    ```
 
-3. CI runs once on the push. The release job starts only after the four
-   required jobs pass: **Dashboard JS tests**, **pi agent tests**,
-   **Rust fmt + clippy** and **Rust tests**. It reuses the tested
-   `release-tools` artifact, builds the musl `nivra` and `nivra-analysis`,
-   runs `self-check`, assembles the unsigned staging directory with
-   `nivra-tools release-artifact`, and uploads `release-dist-vX.Y.Z` as a
-   workflow artifact. CI holds no private signing keys and never pushes an
-   unsigned `refs/release-assets/vX.Y.Z`.
-4. Download `release-dist-vX.Y.Z` onto the owner's offline signing machine (or
-   build locally from the clean tagged commit), confirm `release.json` binds the
-   expected tag, source commit, and asset hashes, sign `release.json` with the
-   offline key (`nivra-tools release-sign --directory DIST --key SIGNING_KEY`),
-   verify locally (`nivra-tools release-verify`), and push
-   `refs/release-assets/vX.Y.Z` to `origin`.
-5. Run **Fast musl release** on `main` to verify the signed asset ref against the
-   owner-provisioned `RELEASE_ALLOWED_SIGNERS` repository variable (or secret)
-   and publish the GitHub Release (without executing fetched asset-ref
-   binaries):
+3. Build, sign, verify and publish the musl release directly from the
+   development host:
 
    ```sh
-   gh workflow run rust-release.yml --ref main -f tag=vX.Y.Z
+   scripts/release.sh vX.Y.Z
    ```
 
-   It reuses the latest push-main CI run for that exact commit if the four
-   required jobs passed. The `release-tools` artifact expires after 30 days.
-   After that, rerun CI on the commit.
-6. Check the six published files: the musl `nivra` and `nivra-analysis`,
-   `release.json`, `release.json.sig`, and both `.sha256` files. Check that
-   `refs/release-assets/vX.Y.Z` points at the signed asset tree.
+   This compiles the static musl `nivra` and `nivra-analysis` binaries, runs
+   `self-check`, signs `release.json` with `~/.ssh/nivra-release-signing`,
+   verifies the signature against `~/.config/nivra/release-allowed-signers`,
+   pushes `refs/release-assets/vX.Y.Z`, and publishes the GitHub Release with all
+   six files.
 
 ### Immutable tags and assets
 
 - Never move a published tag. Ship a fix as the next patch version.
-- After `refs/release-assets/vX.Y.Z` exists, its assets never change. A rerun
-  verifies them and only creates a missing GitHub release or uploads missing,
-  byte-identical attachments. It never rebuilds over an existing asset ref or
-  overwrites an attachment.
-- The installed updater can see the asset ref before the GitHub release exists.
-  Finish a partial publication with a rerun, not a new build.
-- Never run two publishers for one tag. For the manual fallback, see
-  [operations](OPERATIONS.md). A tag never starts a paper or live session.
+- Once `refs/release-assets/vX.Y.Z` exists, its assets never change.
+- A tag never starts a paper or live session.
 
 ## Tools
 
