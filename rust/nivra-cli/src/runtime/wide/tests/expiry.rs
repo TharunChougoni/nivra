@@ -290,34 +290,46 @@ fn restart_without_catalog_preserves_option_contract_and_nse_fo_fees() {
     assert_eq!(loaded.fee_policy(&contract.key).unwrap(), fo_costs);
     assert_eq!(loaded.option_contract(&contract.key), Some(&contract));
 
-    // Expiry-day protective exit (stop hit on partial depth, then flatten remaining
-    // lot) works before prepare_options with NSE_FO fees, not cash fees.
+    // An expiry-day stop takes the available lot before expiry can use that
+    // receipt. The next read fills the latched stop without a rebuilt catalog.
     let morning = chrono::DateTime::parse_from_rfc3339("2026-10-20T10:00:00+05:30")
         .unwrap()
         .timestamp_millis();
-    loaded
-        .protect(
-            morning,
-            &BTreeMap::from([(
-                contract.key.clone(),
-                Quote {
-                    bid: Price::parse("85").unwrap(),
-                    ask: Price::parse("85.05").unwrap(),
-                    bid_units: 65,
-                    deeper_bids: Vec::new(),
-                    ask_units: 65,
-                    source: morning,
-                    receipt: morning,
-                },
-            )]),
-        )
-        .unwrap();
+    let session = local(morning).date_naive();
+    let first = apply_protection_receipt(
+        &mut loaded,
+        ProtectionReceipt {
+            session,
+            at_ms: morning,
+            expiry_cutoff_minute: Some(900),
+        },
+        BTreeMap::from([(
+            contract.key.clone(),
+            Quote {
+                bid: Price::parse("85").unwrap(),
+                ask: Price::parse("85.05").unwrap(),
+                bid_units: 65,
+                deeper_bids: Vec::new(),
+                ask_units: 65,
+                source: morning,
+                receipt: morning,
+            },
+        )]),
+    )
+    .unwrap();
+    assert_eq!(first.expiry.unsettled, vec![contract.key.clone()]);
+    assert_eq!(first.remaining_quotes[&contract.key].bid_units, 0);
     assert_eq!(loaded.positions[&contract.key].units, 65);
     assert_eq!(loaded.fills.last().unwrap().costs, fo_costs);
 
-    let flatten_outcome = crate::runtime::options::expiry::flatten_expiring(
+    let second = apply_protection_receipt(
         &mut loaded,
-        &mut BTreeMap::from([(
+        ProtectionReceipt {
+            session,
+            at_ms: morning + 500,
+            expiry_cutoff_minute: Some(900),
+        },
+        BTreeMap::from([(
             contract.key.clone(),
             Quote {
                 bid: Price::parse("85").unwrap(),
@@ -329,13 +341,14 @@ fn restart_without_catalog_preserves_option_contract_and_nse_fo_fees() {
                 receipt: morning + 500,
             },
         )]),
-        morning + 500,
-        900,
-        ExchangeDate::parse("2026-10-20").unwrap(),
     )
     .unwrap();
-    assert_eq!(flatten_outcome.flattened, vec![contract.key.clone()]);
+    assert!(second.expiry.flattened.is_empty());
     assert!(loaded.positions.is_empty());
+    assert_eq!(
+        loaded.fills.last().unwrap().exit_reason.unwrap().as_str(),
+        "stop"
+    );
     assert_eq!(loaded.fills.last().unwrap().costs, fo_costs);
     loaded.reconcile().unwrap();
 

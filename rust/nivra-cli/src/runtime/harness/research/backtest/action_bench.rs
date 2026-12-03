@@ -403,6 +403,7 @@ pub(super) fn run_plan(
                         costs: Some(costs.clone()),
                         sizing: plan.sizing.clone(),
                         exit_policy: None,
+                        risk_policy: None,
                         params: params.clone(),
                         top_n: 20,
                         decision_latency_ms: None,

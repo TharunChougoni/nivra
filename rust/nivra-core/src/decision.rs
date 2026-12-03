@@ -1,4 +1,4 @@
-//! Pure paper decision receipt and depth revalidation rules.
+//! Pure paper decision cycles and executable receipt rules.
 //!
 //! Each cash adapter (paper controller, paper shadow, historical replay)
 //! freezes observed executable quotes when a strategy worker call starts and
@@ -8,7 +8,45 @@
 use crate::{execution::Quote, market::MAX_FINANCIAL_AGE_MS};
 use std::collections::BTreeMap;
 
-pub(crate) const SOURCES: &[&[u8]] = &[include_bytes!("decision.rs")];
+/// Seal the session while retaining positions and their exit policy for carry.
+pub fn close_portfolio(book: &mut crate::execution::Portfolio) -> bool {
+    if book.closed {
+        return false;
+    }
+    book.closed = true;
+    if !book.halted {
+        book.health = if book.positions.is_empty() {
+            "closed"
+        } else if book.model_led {
+            "closed_with_carried_positions"
+        } else {
+            "closed_with_unresolved_positions"
+        }
+        .into();
+    }
+    true
+}
+
+mod cash;
+mod intent;
+mod protection;
+
+pub use cash::{
+    ActionResult, CashDecision, CashOutcome, FALLBACK_PREFIX, StrategyCommitId, is_strategy_run,
+    position_origin,
+};
+pub use intent::{Action, Intent, PlanSide, Proposer, Verdict, validate_actions};
+pub(crate) use protection::apply_receipt_with_entries;
+pub use protection::{
+    ExpiryOutcome, ProtectionOutcome, ProtectionReceipt, apply_protection_receipt,
+};
+
+pub(crate) const SOURCES: &[&[u8]] = &[
+    include_bytes!("decision.rs"),
+    include_bytes!("decision/cash.rs"),
+    include_bytes!("decision/intent.rs"),
+    include_bytes!("decision/protection.rs"),
+];
 
 /// How a receipt-matched quote that exceeded `max_age_ms` at decision time is handled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -155,6 +155,8 @@ struct Policy {
     settings: ExecutionSettings,
     capital: Amount,
     sizing: nivra_core::sleeve::SleevePolicies,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    risk_policy: Option<nivra_core::risk::RiskPolicy>,
     costs: CostStack,
     env_sha256: Option<String>,
     top_n: usize,
@@ -338,6 +340,7 @@ pub(in crate::runtime::wide) struct Setup {
     pub choice: choice::ChoicePolicy,
     pub worker: WorkerConfig,
     pub settings: ExecutionSettings,
+    pub risk_policy: Option<nivra_core::risk::RiskPolicy>,
     pub sessions: u32,
     pub open_ms: i64,
     pub end_ms: i64,
@@ -391,6 +394,7 @@ fn pinned(setup: &Setup, store: &Store, library: &Library) -> Result<Option<Shad
             settings: setup.settings.clone(),
             capital: setup.config.sleeves.cash.capital,
             sizing: setup.config.sleeves.policies(),
+            risk_policy: setup.risk_policy.clone(),
             costs: setup
                 .config
                 .paper_costs
@@ -479,7 +483,8 @@ fn run(
                 store.interrupt_shadow(window.id, "strategy_shadow_session_missed")?;
                 return publish_stored(&store, shared);
             }
-            let previous: Ledger = serde_json::from_slice(&book)?;
+            let mut previous: Ledger = serde_json::from_slice(&book)?;
+            previous.book.closed = false;
             store.continue_shadow(window.id, c.session)?;
             (
                 window.id,
@@ -538,6 +543,11 @@ fn run(
     ledger.book.settings = policy.settings;
     ledger.book.sizing = Some(policy.sizing);
     ledger.book.costs = Some(policy.costs);
+    if let Some(risk) = policy.risk_policy {
+        ledger
+            .book
+            .attach_risk(risk, nivra_core::time::ExchangeDate::from_date(c.session)?)?;
+    }
     let source = store.object(&plan.source_blob)?;
     let mut runner = Session {
         id,
@@ -624,6 +634,9 @@ fn run(
     } else {
         ShadowState::BetweenSessions
     };
+    if reason.is_none() {
+        nivra_core::decision::close_portfolio(&mut runner.ledger.book);
+    }
     let result = runner.save(
         &mut store,
         c.session,

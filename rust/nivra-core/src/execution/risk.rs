@@ -68,7 +68,7 @@ impl Portfolio {
     /// book takes its capital, a carried book its close, and a book that adopts
     /// the policy late takes the book as it stands rather than counting past
     /// P&L as this session's loss.
-    pub(super) fn risk_open(&mut self, session: ExchangeDate) -> Result<()> {
+    pub(crate) fn risk_open(&mut self, session: ExchangeDate) -> Result<()> {
         let Some(policy) = self.risk_policy.clone() else {
             return Ok(());
         };

@@ -33,6 +33,9 @@ pub(crate) struct Parameters {
     /// target and time exit, as a model-led paper book does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_policy: Option<nivra_core::execution::ExitPolicy>,
+    /// Risk policy frozen by the caller. Absent preserves tapes recorded without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_policy: Option<nivra_core::risk::RiskPolicy>,
     /// The strategy's own parameter object, passed as `params`.
     #[serde(default = "empty_object")]
     pub params: Value,
@@ -60,9 +63,6 @@ fn default_top_n() -> usize {
 /// The longest modelled decision latency. One minute covers a sandboxed call
 /// and keeps the tape lookahead bounded.
 const MAX_DECISION_LATENCY_MS: i64 = 60_000;
-/// Tape events the pass scans while strategies work. That is the lookahead the
-/// modelled latency needs, bounded so a dense tape cannot stall a call.
-const DECISION_AHEAD: usize = 4_096;
 impl Parameters {
     pub(crate) fn validate(&self) -> std::result::Result<(), &'static str> {
         if self.version != 1

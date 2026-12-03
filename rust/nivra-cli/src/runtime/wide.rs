@@ -3,6 +3,7 @@ use super::*;
 use super::{Fail, LIVE_ENABLED, failure_code};
 use crate::alert::{Alerts, Event};
 use nivra_cli::lock::AdvisoryLock;
+use nivra_core::decision::{ProtectionReceipt, apply_protection_receipt};
 use nivra_core::finance::{Amount, Price};
 use std::collections::{BTreeMap, BTreeSet};
 pub(crate) mod alerts;
@@ -498,23 +499,6 @@ fn mark_operator_stopped(p: &mut Portfolio) {
         }
     }
 }
-pub(super) fn close_portfolio(p: &mut Portfolio) -> bool {
-    if p.closed {
-        return false;
-    }
-    p.closed = true;
-    if !p.halted {
-        p.health = if p.positions.is_empty() {
-            "closed"
-        } else if p.model_led {
-            "closed_with_carried_positions"
-        } else {
-            "closed_with_unresolved_positions"
-        }
-        .into();
-    }
-    true
-}
 pub(super) fn persist(
     db: &mut Connection,
     c: &Config,
@@ -671,7 +655,8 @@ pub(super) fn commit_quotes(
         clock,
         BuyPolicy::Screen(None),
         false,
-    )
+    )?;
+    Ok(())
 }
 #[allow(clippy::too_many_arguments)] // Runtime supplies the explicit revalidated buy screen; protection/sells bypass it.
 fn commit_quotes_screened(
@@ -684,38 +669,23 @@ fn commit_quotes_screened(
     clock: impl FnOnce() -> i64,
     buys: BuyPolicy<'_>,
     held_positions: bool,
-) -> Result<()> {
+) -> Result<BTreeMap<String, Quote>> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let now = clock();
     let mut next = p.clone();
-    let mut remaining_quotes = quotes.clone();
-    let before_protection = next.fills.len();
-    next.apply_at(c.session, now, quotes, &[])?;
-    for fill in &next.fills[before_protection..] {
-        remaining_quotes
-            .get_mut(&fill.instrument.key)
-            .expect("filled from receipt")
-            .consume(fill);
-    }
-    // Expiry is not cash rollover: only the held-position read carries every
-    // open position, so only that read may flatten an expiring option. The day
-    // comes from the clock, and the contract from the position itself, so a
-    // missing catalog no longer hides an expiring lot.
-    if held_positions {
-        let cutoff = c.execution.session_end_minute.saturating_sub(30);
-        let day = nivra_core::time::ExchangeDate::from_date(local(now).date_naive())?;
-        super::options::expiry::flatten_expiring(
-            &mut next,
-            &mut remaining_quotes,
-            now,
-            cutoff,
-            day,
-        )?;
-    }
-    if !next.closed {
-        next.risk_evaluate(now)?;
-    }
+    let mut remaining_quotes = apply_protection_receipt(
+        &mut next,
+        ProtectionReceipt {
+            session: c.session,
+            at_ms: now,
+            expiry_cutoff_minute: held_positions
+                .then(|| c.execution.session_end_minute.saturating_sub(30)),
+        },
+        quotes.clone(),
+    )?
+    .remaining_quotes;
     let protected = next.clone();
+    let protected_quotes = remaining_quotes.clone();
     tx.execute_batch("SAVEPOINT planner_decision")?;
     let action_result = (|| -> Result<Option<serde_json::Value>> {
         ensure_actions(&tx)?;
@@ -887,6 +857,7 @@ fn commit_quotes_screened(
         Err(_) => {
             tx.execute_batch("ROLLBACK TO planner_decision; RELEASE planner_decision")?;
             next = protected;
+            remaining_quotes = protected_quotes;
             if !next.halted {
                 next.health = "planner_authority_invalid_recovery_required".into();
             }
@@ -945,7 +916,7 @@ fn commit_quotes_screened(
             super::strategy_results::record_pipeline(settings, c, p, saved_plan.as_ref())?;
         }
     }
-    Ok(())
+    Ok(remaining_quotes)
 }
 #[cfg(test)]
 pub(super) fn check_closed_incident_guard(

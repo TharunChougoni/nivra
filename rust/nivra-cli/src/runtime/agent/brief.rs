@@ -289,7 +289,7 @@ impl Brief {
                     target: target.map(text),
                     target_distance_bps: distance(mark, target.and_then(number)),
                     exit_time_ms: intent.and_then(|i| i.time),
-                    strategy_origin: super::super::strategy::position_origin(p, position)
+                    strategy_origin: nivra_core::decision::position_origin(p, position)
                         .map(str::to_owned),
                     rank: ranked.map(|(rank, _)| rank),
                     score: ranked.map(|(_, score)| score),

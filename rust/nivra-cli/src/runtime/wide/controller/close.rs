@@ -27,7 +27,7 @@ impl Controller {
         }
         self.settle_expiry(day, now)?;
         let c = &self.config;
-        if close_portfolio(&mut self.p) {
+        if nivra_core::decision::close_portfolio(&mut self.p) {
             persist(&mut self.db, c, &self.p, now, None, None, "post_close")?;
             self.retention_status = match super::super::super::retention::run(c, day, true) {
                 Ok(summary) => {

@@ -41,6 +41,7 @@ fn plan(legs: Vec<Leg>) -> Plan {
         costs: serde_json::from_value(manifest["paper_costs"].clone()).unwrap(),
         sizing: parameters.sizing.clone().unwrap(),
         exit_policy: None,
+        risk_policy: None,
         execution: ExecutionSettings::default(),
         policy_sha256: "fixture".into(),
         worker: strategy::WorkerConfig::default(),

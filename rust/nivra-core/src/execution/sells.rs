@@ -8,6 +8,7 @@ impl Fill {
         buy: bool,
         units: u64,
         costs: CostStack,
+        quote_clock: crate::intraday::Clock,
     ) -> Result<Self> {
         let price = Portfolio::execution_with_costs(expected_price, instrument.tick, buy, &costs)?;
         let difference = if buy {
@@ -33,6 +34,7 @@ impl Fill {
             intraday_units: 0,
             sweep: None,
             expected_price,
+            quote_clock: Some(quote_clock),
             slippage_bps,
             decision_id: None,
             exit_reason: None,
@@ -96,8 +98,7 @@ impl Portfolio {
         if !quote.valid_deeper_bids(held.instrument.tick) {
             return Err("invalid_bid_depth".into());
         }
-        let levels: Vec<_> = quote.bids().collect();
-        let available = displayed(&levels);
+        let available = displayed(quote);
         if available < units {
             return Ok(Err(Refused {
                 reason: Refusal::InsufficientDepth,
@@ -111,7 +112,7 @@ impl Portfolio {
         let sweep = SellSweep::price(
             now,
             held,
-            &levels,
+            quote,
             units,
             intraday,
             None,
@@ -181,8 +182,7 @@ impl Portfolio {
         if !quote.valid_deeper_bids(held.instrument.tick) {
             return Err("invalid_bid_depth".into());
         }
-        let levels: Vec<_> = quote.bids().collect();
-        let units = held.units.min(displayed(&levels)) / lot * lot;
+        let units = held.units.min(displayed(quote)) / lot * lot;
         if units == 0 {
             return Ok(false);
         }
@@ -191,7 +191,7 @@ impl Portfolio {
         let sweep = SellSweep::price(
             now,
             held,
-            &levels,
+            quote,
             units,
             intraday,
             Some(reason),
@@ -205,9 +205,9 @@ impl Portfolio {
     }
 }
 
-fn displayed(levels: &[BidLevel]) -> u64 {
-    levels
-        .iter()
+fn displayed(quote: &Quote) -> u64 {
+    quote
+        .bids()
         .fold(0_u64, |sum, level| sum.saturating_add(level.units))
 }
 
@@ -359,6 +359,7 @@ pub fn fee_expectations(fills: &[Fill]) -> Result<Vec<ExpectedFee>> {
                 || shared.turnover != sweep.turnover
                 || shared.fee != sweep.fee
                 || member.at != fill.at
+                || member.quote_clock != fill.quote_clock
                 || member.instrument != fill.instrument
                 || member.buy
                 || member.costs != fill.costs
@@ -384,7 +385,7 @@ impl SellSweep {
     fn price(
         now: i64,
         held: &Position,
-        levels: &[BidLevel],
+        quote: &Quote,
         units: u64,
         intraday_units: u64,
         reason: Option<ExitReason>,
@@ -393,7 +394,7 @@ impl SellSweep {
     ) -> Result<Self> {
         let mut fills = Vec::new();
         let mut remaining = units;
-        for level in levels {
+        for level in quote.bids() {
             if remaining == 0 {
                 break;
             }
@@ -405,6 +406,7 @@ impl SellSweep {
                 false,
                 units,
                 costs.clone(),
+                quote.clock(),
             )?;
             fill.exit_reason = reason;
             fill.decision_id = decision.map(str::to_owned);

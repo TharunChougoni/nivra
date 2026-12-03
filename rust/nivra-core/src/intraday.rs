@@ -5,7 +5,7 @@ use crate::{
     strategy::Feature,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Clock {
     pub source: i64,
     pub receipt: i64,

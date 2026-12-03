@@ -281,6 +281,9 @@ impl Controller {
                 .transpose()?;
             let mut next = self.p.clone();
             let mut newest_held = None;
+            let mut held_samples = BTreeMap::new();
+            let mut shadow_receipts = Vec::new();
+            let shadow = self.strategy.as_ref().and_then(|run| run.shadow_slot());
             for (key, point) in updates.held {
                 let Some(instrument) = next
                     .positions
@@ -291,45 +294,40 @@ impl Controller {
                     continue;
                 };
                 let now = millis();
-                let sample = self.scan.samples.entry(key.clone()).or_default();
+                let sample = held_samples
+                    .entry(key.clone())
+                    .or_insert_with(|| self.scan.samples.get(&key).cloned().unwrap_or_default());
                 if !market_feed::observe_depth(sample, instrument, &point)? {
                     continue;
                 }
-                changed |= executable(&self.scan, &key, now).is_some();
-                if let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot())
-                    && let Some(quote) = self.scan.samples[&key].executable.as_ref()
-                    && quote.fresh(now, MAX_FINANCIAL_AGE_MS)
-                {
-                    slot.receipts(BTreeMap::from([(key.clone(), quote.clone())]));
+                let Some(quote) = sample
+                    .executable
+                    .as_ref()
+                    .filter(|quote| quote.fresh(now, MAX_FINANCIAL_AGE_MS))
+                else {
+                    continue;
+                };
+                changed |= quote.bid_units > 0 && quote.ask_units > 0;
+                if shadow.is_some() {
+                    shadow_receipts.push(BTreeMap::from([(key.clone(), quote.clone())]));
                 }
                 if !next.positions.contains_key(&key) {
-                    continue;
-                }
-                let quotes: BTreeMap<_, _> = next
-                    .positions
-                    .keys()
-                    .filter_map(|key| {
-                        let quote = self.scan.samples.get(key)?.executable.as_ref()?;
-                        quote
-                            .fresh(now, MAX_FINANCIAL_AGE_MS)
-                            .then(|| (key.clone(), quote.clone()))
-                    })
-                    .collect();
-                if !quotes.contains_key(&key) {
-                    continue;
-                }
-                let before = next.fills.len();
-                next.apply_at(self.config.session, now, &quotes, &[])?;
-                for fill in &next.fills[before..] {
-                    if let Some(quote) = self
-                        .scan
-                        .samples
-                        .get_mut(&fill.instrument.key)
-                        .and_then(|sample| sample.executable.as_mut())
-                    {
-                        quote.consume(fill);
+                    if let Some(quote) = sample.executable.as_mut() {
+                        next.restore_quote_depth(&key, quote);
                     }
+                    continue;
                 }
+                let remaining = apply_protection_receipt(
+                    &mut next,
+                    ProtectionReceipt {
+                        session: self.config.session,
+                        at_ms: now,
+                        expiry_cutoff_minute: None,
+                    },
+                    BTreeMap::from([(key.clone(), quote.clone())]),
+                )?
+                .remaining_quotes;
+                sample.executable = remaining.into_values().next();
                 newest_held = Some(point.receipt);
             }
             if let (Some(receipt), Some(tx)) = (newest_held, tx) {
@@ -345,6 +343,12 @@ impl Controller {
                 tx.commit()?;
                 self.p = next;
             }
+            self.scan.samples.extend(held_samples);
+            if let Some(slot) = shadow {
+                for receipt in shadow_receipts {
+                    slot.receipts(receipt);
+                }
+            }
         }
 
         for (key, point) in updates.prospects {
@@ -355,18 +359,28 @@ impl Controller {
                 continue;
             };
             let now = millis();
-            changed |= self.strategy_inputs.observe_prospect(
+            let accepted = self.strategy_inputs.observe_prospect(
                 &mut self.scan,
                 &self.tradable[index],
                 &point,
                 &settings,
                 now,
             )?;
+            changed |= accepted;
             if let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot())
                 && let Some(quote) = executable(&self.scan, &key, now)
                 && quote.receipt == point.receipt
             {
-                slot.receipts(BTreeMap::from([(key, quote)]));
+                slot.receipts(BTreeMap::from([(key.clone(), quote)]));
+            }
+            if accepted
+                && let Some(quote) = self
+                    .scan
+                    .samples
+                    .get_mut(&key)
+                    .and_then(|sample| sample.executable.as_mut())
+            {
+                self.p.restore_quote_depth(&key, quote);
             }
         }
         if changed && let Some(run) = &mut self.strategy {

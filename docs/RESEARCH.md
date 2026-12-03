@@ -620,6 +620,10 @@ reason and net P&L, and every refusal code. Its `summary` gives the trade
 count, the win rate, the net P&L after costs, the median trade, the worst
 drawdown and the fees. Net P&L counts closed trades only, and
 `open_positions` lists what is still held at the end of the tape.
+`summary.book_closed` tells you whether replay reached the session close.
+`action_trace` lists the first 2,000 action results in evaluation order.
+Each entry pairs the observation time with its action result.
+`action_trace_truncated` counts the remaining results.
 
 Offline, replay a tape from `scanner-archive --tape`:
 
@@ -636,6 +640,7 @@ The parameters are `{"version":1}` plus these optional fields:
 | `capital`, `costs` | The manifest's `capital` and `paper_costs` |
 | `sizing` | The shipped cash-sleeve policy: 50 bps risk, 4000 bps position cap, 3 positions, ₹200 minimum |
 | `exit_policy` | None: every held stop, target and time exit executes |
+| `risk_policy` | None for offline replay unless supplied. Research jobs freeze the planner's risk policy at admission. |
 | `top_n` | 20 prospects by default. A call is capped at 20. |
 | `decision_latency_ms` | Absent or `0`: the actions apply on the observed receipt. Set it to the time between freezing an observation and applying its actions (at most `60000`) to model the paper controller's quote re-check |
 | `from_ms`, `to_ms` | The whole tape. The window limits strategy calls, not held exits |

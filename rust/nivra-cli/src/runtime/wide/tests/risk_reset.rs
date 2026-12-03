@@ -95,7 +95,7 @@ fn stopped_out(dir: &Path, risk: &RiskPolicy) -> (Config, Portfolio) {
 }
 
 fn close(p: &mut Portfolio) {
-    assert!(close_portfolio(p));
+    assert!(nivra_core::decision::close_portfolio(p));
     p.stopped = true;
     p.health = "closed".into();
 }

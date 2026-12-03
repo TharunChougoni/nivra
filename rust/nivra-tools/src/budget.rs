@@ -4,17 +4,18 @@
 //! local parallel gate slow and encourages duplicate micro-tests. Merge or
 //! remove tests before raising this limit; do not raise it to land a test.
 //!
-//! 549 includes ten tests for diagnostic comparisons and receipt bounds (#77),
+//! 551 includes ten tests for diagnostic comparisons and receipt bounds (#77),
 //! two for shared cash receipt revalidation (`nivra-core::decision` unit test
 //! and three-adapter replay/shadow/controller parity test), and two for option
 //! protection and NSE_FO fee restoration across no-catalog restarts and
-//! carry-over, on top of the previous 535-test limit.
+//! carry-over, and two for durable cash strategy commits and depth recovery,
+//! on top of the previous 535-test limit.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 549;
+pub const LIMIT: usize = 551;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

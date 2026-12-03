@@ -70,7 +70,7 @@ fn fixture_strategy_replays_with_hand_checked_fills_and_fees() {
         report["summary"],
         json!({"trades":2,"wins":1,"win_rate":"0.5","net_pnl":"-4.27","median_trade":"-2.135",
                "worst_drawdown":"6.76","fees":"3.82","turnover":"3808.55","ending_cash":"4995.73",
-               "marked_equity":"4995.73","open_positions":0,"unmarked_positions":[]})
+               "marked_equity":"4995.73","open_positions":0,"book_closed":false,"unmarked_positions":[]})
     );
     assert_eq!(
         report["refusals"],
@@ -104,12 +104,13 @@ fn fixture_strategy_replays_with_hand_checked_fills_and_fees() {
 
 #[test]
 fn a_degraded_admission_refuses_new_buys_and_keeps_the_book_untouched() {
+    use nivra_core::decision::{CashDecision, CurrentReceipt, Intent, ReceiptPolicy};
     let instrument: Instrument = serde_json::from_value(
         json!({"key":"NSE_EQ|TESTA","symbol":"TESTA","series":"EQ","tick":"0.05"}),
     )
     .unwrap();
-    let mut portfolio = crate::runtime::tests::test_portfolio();
-    let mut quotes = BTreeMap::from([(
+    let portfolio = crate::runtime::tests::test_portfolio();
+    let quotes = BTreeMap::from([(
         instrument.key.clone(),
         serde_json::from_value::<Quote>(json!({"bid":"99.95","ask":"100","bid_units":5,
             "ask_units":5,"source":1_000,"receipt":1_000}))
@@ -117,19 +118,29 @@ fn a_degraded_admission_refuses_new_buys_and_keeps_the_book_untouched() {
     )]);
     let buy = json!({"instrument_key":instrument.key,"side":"buy","max_price":"100",
         "rationale":"fixture","exit_intent":{"stop":"99"}});
-    let results = apply(
-        &mut portfolio,
+    let outcome = CashDecision {
+        book: portfolio.clone(),
+        observed_quotes: quotes.clone(),
+        instruments: std::slice::from_ref(&instrument),
+        intents: vec![Intent::from(buy)],
+        run: "strategy:fixture",
+        buy_gate: Some("archive_unavailable"),
+        decision_at_ms: 1_000,
+        receipt_policy: ReceiptPolicy::paper(),
+    }
+    .evaluate(
+        |key| {
+            quotes.get(key).map(|quote| CurrentReceipt {
+                quote,
+                available_at_ms: quote.receipt,
+            })
+        },
         &|| 1_000,
-        &mut quotes,
-        std::slice::from_ref(&instrument),
-        vec![buy],
-        "strategy:fixture",
-        Some("archive_unavailable"),
     )
     .unwrap();
-    assert_eq!(results[0].outcome, "archive_unavailable");
-    assert!(portfolio.fills.is_empty());
-    assert!(portfolio.positions.is_empty());
+    assert_eq!(outcome.actions[0].outcome, "archive_unavailable");
+    assert_eq!(outcome.book, portfolio);
+    assert_eq!(outcome.quotes[&instrument.key].ask_units, 5);
 }
 
 #[test]
@@ -589,6 +600,41 @@ fn the_tape_records_the_session_window_the_controller_traded() {
     let late = replay_tape(HOLD_TESTA, &parameters(|_| {}), &windowed, &events).expect("replay");
     assert_eq!(late["tape"]["strategy_calls"], json!(0), "{late}");
     assert_eq!(late["fills"], json!([]), "{late}");
+
+    let close_minute = nivra_core::time::Timestamp::from_epoch_millis(AT)
+        .unwrap()
+        .ist_time()
+        .minute_of_day()
+        + 1;
+    let closing = tape_manifest(|manifest| {
+        manifest["execution"] =
+            json!({"session_start_minute": 555, "session_end_minute": close_minute});
+    });
+    let before_close = AT - AT.rem_euclid(60_000) + 59_000;
+    let events = tape_events(&[event(
+        before_close,
+        "protection",
+        vec![row(
+            "NSE_EQ|TESTA",
+            "99.95",
+            "100.00",
+            500,
+            &[],
+            before_close - 100,
+            before_close - 50,
+        )],
+    )]);
+    let revoked = replay_tape(
+        HOLD_TESTA,
+        &parameters(|p| p["decision_latency_ms"] = json!(1_500)),
+        &closing,
+        &events,
+    )
+    .expect("replay");
+    assert_eq!(revoked["tape"]["strategy_calls"], 1);
+    assert_eq!(revoked["summary"]["book_closed"], true);
+    assert_eq!(revoked["action_trace"], json!([]));
+    assert_eq!(revoked["fills"], json!([]));
 }
 
 #[test]

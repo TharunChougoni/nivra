@@ -114,12 +114,7 @@ pub(crate) fn is_fallback(run_id: &str) -> bool {
     run_id.starts_with(FALLBACK_PREFIX)
 }
 
-/// A fill's decision id came from the executor: an accepted strategy id or a
-/// fallback run id.
-pub(crate) fn is_strategy_run(decision_id: &str) -> bool {
-    is_fallback(decision_id)
-        || (decision_id.len() == 64 && decision_id.bytes().all(|b| b.is_ascii_hexdigit()))
-}
+pub(crate) use nivra_core::decision::is_strategy_run;
 
 pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice> {
     let fallback = &policy.fallback;

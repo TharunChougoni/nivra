@@ -1,6 +1,7 @@
 //! Scanner and executable quote reads for the wide controller.
 use super::*;
 use nivra_core::{
+    decision::sync_remaining_depth,
     execution::MarketFields,
     intraday::{Clock, Features, Receipt},
 };
@@ -507,13 +508,18 @@ pub(super) fn apply_executable_quotes(
                 .collect(),
         );
     }
-    // A depth read attaches the executable quote to the sample it read (#38).
-    match &mut target {
+    let purpose = if matches!(target, QuoteReadTarget::Scan(_)) {
+        "scanner"
+    } else {
+        "execution_or_protection"
+    };
+    let held_positions = matches!(target, QuoteReadTarget::Held { .. });
+    let cache = match &mut target {
         QuoteReadTarget::Held {
             depth_sink: Some(scan),
         }
         | QuoteReadTarget::Options { scan, .. }
-        | QuoteReadTarget::Depth { scan, .. } => attach_depth(scan, &quotes, &rows),
+        | QuoteReadTarget::Depth { scan, .. } => Some((scan, true)),
         QuoteReadTarget::Scan(scan) => {
             let mut store = feature_store
                 .lock()
@@ -532,17 +538,12 @@ pub(super) fn apply_executable_quotes(
                 Some(&mut store),
             )?;
             update_regime_references(scan, &rows, receipt, event_config);
+            Some((scan, false))
         }
         QuoteReadTarget::Held { depth_sink: None }
         | QuoteReadTarget::Plan
-        | QuoteReadTarget::Shadow => {}
-    }
-    let purpose = if matches!(target, QuoteReadTarget::Scan(_)) {
-        "scanner"
-    } else {
-        "execution_or_protection"
+        | QuoteReadTarget::Shadow => None,
     };
-    let held_positions = matches!(target, QuoteReadTarget::Held { .. });
     let archive=serde_json::json!({"source":"upstox-readonly-v1","purpose":purpose,"requested_ms":requested,"received_ms":receipt,"body":raw}).to_string();
     let policy = event_config
         .and_then(|cfg| cfg.discovery.as_ref())
@@ -581,7 +582,7 @@ pub(super) fn apply_executable_quotes(
     } else {
         buy_gate.map_or(BuyPolicy::Screen(Some(&allowed_buys)), BuyPolicy::Refuse)
     };
-    commit_quotes_screened(
+    let remaining_quotes = commit_quotes_screened(
         db,
         c,
         p,
@@ -592,6 +593,20 @@ pub(super) fn apply_executable_quotes(
         buys,
         held_positions,
     )?;
+    if let Some((scan, attach)) = cache {
+        if attach {
+            attach_depth(scan, &quotes, &rows);
+        }
+        for (key, remaining) in &remaining_quotes {
+            if let Some(current) = scan
+                .samples
+                .get_mut(key)
+                .and_then(|sample| sample.executable.as_mut())
+            {
+                sync_remaining_depth(current, remaining);
+            }
+        }
+    }
     if !event_config.is_some_and(planner::PlannerConfig::uses_pi_paper)
         && let Ok(binding) = book_binding(c)
     {

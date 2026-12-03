@@ -89,6 +89,84 @@ fn after_lock_clock_and_eod_no_invented_exit() {
     assert!(p.positions.is_empty());
     p.reconcile().unwrap();
 }
+
+#[test]
+fn restarting_keeps_the_consumed_bid_depth_of_a_protective_receipt() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = super::super::super::tests::config(directory.path());
+    let mut db = open_book(&config).unwrap();
+    let mut book = crate::runtime::tests::test_portfolio();
+    let instrument = instrument(1);
+    let at = start();
+    book.execute_plan(
+        at,
+        &instrument,
+        &quote(at, 100),
+        true,
+        8,
+        Price::parse("101").unwrap(),
+        ExitIntent {
+            stop: Some(Price::parse("99").unwrap()),
+            ..ExitIntent::default()
+        },
+        "entry",
+    )
+    .unwrap()
+    .unwrap();
+    let receipt_at = at + 100;
+    let mut thin = quote(receipt_at, 95);
+    thin.bid_units = 2;
+    thin.deeper_bids.push(nivra_core::execution::BidLevel {
+        price: Price::parse("94.95").unwrap(),
+        units: 2,
+    });
+    let receipt = BTreeMap::from([(instrument.key.clone(), thin)]);
+    commit_quotes(
+        &mut db,
+        &config,
+        &mut book,
+        &receipt,
+        receipt_at,
+        "thin",
+        || receipt_at,
+    )
+    .unwrap();
+    assert_eq!(book.positions[&instrument.key].units, 4);
+    assert_eq!(book.fills.len(), 3);
+
+    let mut book = load_wide(&mut db, &config).unwrap();
+    commit_quotes(
+        &mut db,
+        &config,
+        &mut book,
+        &receipt,
+        receipt_at,
+        "repeat",
+        || receipt_at + 100,
+    )
+    .unwrap();
+    assert_eq!(book.positions[&instrument.key].units, 4);
+    assert_eq!(book.fills.len(), 3);
+
+    let fresh_at = at + 300;
+    let receipt = BTreeMap::from([(instrument.key.clone(), quote(fresh_at, 105))]);
+    commit_quotes(
+        &mut db,
+        &config,
+        &mut book,
+        &receipt,
+        fresh_at,
+        "fresh",
+        || fresh_at,
+    )
+    .unwrap();
+    assert!(book.positions.is_empty());
+    assert_eq!(
+        book.fills.last().unwrap().exit_reason.unwrap().as_str(),
+        "stop"
+    );
+}
+
 /// Event authority with the given plan as its active head, as the owner path
 /// leaves it after an accepted decision.
 fn activate_fixture_plan(db: &mut Connection, c: &Config, p: &Portfolio, plan: &serde_json::Value) {

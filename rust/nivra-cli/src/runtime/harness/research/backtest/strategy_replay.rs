@@ -16,6 +16,7 @@ pub(crate) struct ReplayGate<'a> {
     pub max_drawdown_bps: i64,
     pub sizing: &'a nivra_core::sleeve::SizingPolicy,
     pub exit_policy: &'a Option<nivra_core::execution::ExitPolicy>,
+    pub risk_policy: &'a Option<nivra_core::risk::RiskPolicy>,
     pub worker: &'a strategy::WorkerConfig,
     pub slot: &'a AdvisoryLock,
     pub parity: Option<replay::TranslationParity>,
@@ -193,6 +194,9 @@ pub(crate) fn strategy_backtest(
         exit_policy: gate
             .as_ref()
             .map_or_else(|| cfg.exit_policy.clone(), |g| g.exit_policy.clone()),
+        risk_policy: gate
+            .as_ref()
+            .map_or_else(|| cfg.risk.clone(), |g| g.risk_policy.clone()),
         params: args.params.clone(),
         top_n: 20,
         decision_latency_ms: settings.decision_latency_ms,

@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 mod turn;
 pub(super) use turn::call_time_input;
 mod plan;
+pub(crate) use nivra_core::decision::{PlanSide, Verdict};
 #[cfg(test)]
 pub(crate) use plan::validate;
-pub(crate) use plan::{PlanSide, Verdict, buys_cash, validate_actions, validate_for_decision};
+pub(crate) use plan::{buys_cash, validate_for_decision};
 mod guard;
 pub(crate) use guard::CallGuard;
 /// How much evidence the model sees in its user message. `ToolsOnly` is the

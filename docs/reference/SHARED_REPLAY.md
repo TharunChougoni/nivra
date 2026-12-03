@@ -32,6 +32,18 @@ original trigger until the position is flat.
 Offline reconciliation reports an unknown price match for a sell sweep's
 deeper fill when the tape recorded only the best bid.
 
+Cash strategy replay, shadow, and the paper controller use the same rules
+for action sizing, fees, held exits, and session close. During a worker call,
+the book processes incoming protective receipts before it evaluates the reply.
+If a receipt replaces the one the strategy saw, the action loses its quote.
+Replay reports an aged receipt as `quote_unavailable`. Paper and shadow
+report the same aged receipt as `stale_quote`.
+
+Each book spends its own displayed liquidity. Paper fills carry the original
+quote clock so the controller can recover consumed depth after a restart.
+Shadow still marks a running window interrupted if the worker restarts.
+Historical replay reproduces a run by reading the tape again.
+
 Neither synthetic replay nor a declared provenance hash certifies a historical
 strategy. Virtual receipts cannot measure real financial latency. All remaining
 data/methodology qualification is tracked in

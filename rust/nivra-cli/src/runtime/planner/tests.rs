@@ -277,12 +277,17 @@ fn buys_are_sized_from_the_sleeve_and_its_policy() {
             "ask_units":3,"source":at,"receipt":at}))
         .unwrap(),
     )]);
+    use nivra_core::decision::{Intent, Proposer, validate_actions};
     let strategy = validate_actions(
-        vec![buy(json!(1), json!("95")), buy(Value::Null, json!("99"))],
+        [buy(json!(1), json!("95")), buy(Value::Null, json!("99"))]
+            .into_iter()
+            .map(Intent::from)
+            .collect(),
         &p,
         std::slice::from_ref(&i),
         at,
-        &quotes,
+        Proposer::Strategy,
+        &|key| quotes.get(key).map(|quote| quote.ask_units),
     )
     .unwrap();
     assert_eq!(strategy[0].reason, "action_strategy_buy_units");

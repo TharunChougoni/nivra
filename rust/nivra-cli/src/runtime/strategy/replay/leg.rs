@@ -2,16 +2,17 @@
 //! advances every leg over the same decoded events, so a leg reads the shared
 //! scanner and universe and writes only its own book, selection, depth ledger,
 //! worker and counters. Nothing one leg does reaches a sibling.
-use super::scan::{RANKED, Scan, Scanned};
-use super::{DECISION_AHEAD, Parameters, TranslationParity, arithmetic, local, median};
+use super::scan::{RANKED, Scanned};
+use super::{Parameters, TranslationParity, arithmetic, local, median};
 use crate::runtime::Result;
 use crate::runtime::strategy::{
-    ABI, ActionResult, Observation, Prospect, Worker, WorkerConfig, WorkerKey, apply,
-    parse_actions,
+    ABI, ActionResult, Observation, Prospect, Worker, WorkerConfig, WorkerKey, parse_actions,
     selection::{Screen, Selection},
 };
 use chrono::{NaiveDate, Timelike};
 use nivra_core::{
+    decision::{CashDecision, CurrentReceipt, Intent, ReceiptPolicy},
+    decision::{ProtectionReceipt, apply_protection_receipt},
     execution::{ExecutionSettings, Instrument, Portfolio, Position, Quote, Scanner},
     finance::{Amount, CostStack},
     historical::EventKind,
@@ -19,10 +20,11 @@ use nivra_core::{
     replay::digest,
     sleeve::{SizingPolicy, SleevePolicies},
     strategy::Feature,
+    time::Timestamp,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The manifest-derived values every leg of a pass shares.
 pub(super) struct Shared<'a> {
@@ -144,6 +146,7 @@ pub(super) struct Leg<'a> {
     trades: Vec<Trade>,
     refusals: Vec<Refusal>,
     outcomes: BTreeMap<String, usize>,
+    actions: Vec<(i64, ActionResult)>,
     failures: BTreeMap<&'static str, usize>,
     first_failures: Vec<CallFailure>,
     high_water: Amount,
@@ -237,6 +240,12 @@ impl<'a> Leg<'a> {
         portfolio.settings = shared.execution.clone();
         // The parameters set which exits execute, whatever the tape recorded.
         portfolio.settings.exit_policy = parameters.exit_policy.clone();
+        if let Some(policy) = &parameters.risk_policy {
+            portfolio.attach_risk(
+                policy.clone(),
+                Timestamp::from_epoch_millis(shared.first_at_ms)?.ist_date(),
+            )?;
+        }
         Ok(Self {
             source_sha256,
             parameters,
@@ -257,6 +266,7 @@ impl<'a> Leg<'a> {
             trades: Vec::new(),
             refusals: Vec::new(),
             outcomes: BTreeMap::new(),
+            actions: Vec::new(),
             failures: BTreeMap::new(),
             first_failures: Vec::new(),
             high_water: capital,
@@ -282,11 +292,6 @@ impl<'a> Leg<'a> {
         self.dead.as_deref()
     }
 
-    /// The gate this leg's in-flight call reads the tape up to, if it made one.
-    pub(super) fn gate(&self) -> Option<i64> {
-        self.pending.as_ref().map(|pending| pending.gate_at)
-    }
-
     /// How many strategy calls this leg has made.
     pub(super) fn calls(&self) -> usize {
         self.calls
@@ -298,8 +303,8 @@ impl<'a> Leg<'a> {
     }
 
     /// Advance this leg by one scanned tape event: depth, held protection, the
-    /// selection, the call itself and the send to its worker. The reply is read
-    /// by [`Leg::settle`] once the pass has scanned up to the leg's gate.
+    /// selection and the worker. A pending call sees the book after receipts
+    /// through its gate, including any fills from held protection.
     pub(super) fn advance(
         &mut self,
         scanned: &Scanned,
@@ -314,13 +319,26 @@ impl<'a> Leg<'a> {
             ranked,
         } = scanned;
         let now = event.at;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.gate_at < now)
+        {
+            self.settle()?;
+        }
         self.last_at_ms = now;
         self.event_count += 1;
-        self.pending = None;
         self.settle_equity = false;
         if *new_session {
+            self.portfolio.closed = false;
             self.selection.clear();
             self.depth.clear();
+        }
+        let time = local(now)?;
+        let minute = time.hour() * 60 + time.minute();
+        if minute >= self.portfolio.settings.session_end_minute {
+            nivra_core::decision::close_portfolio(&mut self.portfolio);
+            return Ok(Step::Advanced);
         }
         let screening = matches!(event.kind, EventKind::Screen);
         // Only an archived full quote is executable. A legacy screening row
@@ -363,14 +381,12 @@ impl<'a> Leg<'a> {
         // paper controller protects the keys its receipt committed, so a scan
         // receipt for another name never prices a held exit from an older
         // quote.
-        let mut receipt: BTreeMap<String, Quote> = event
-            .observations
+        let receipt: BTreeMap<_, _> = changed
             .iter()
-            .filter(|o| held_keys.contains(&o.key))
-            .filter(|o| executable(o) && o.quote.fresh(now, MAX_FINANCIAL_AGE_MS))
-            .map(|o| (o.key.clone(), o.quote.clone()))
+            .filter(|key| held_keys.contains(**key))
+            .map(|&key| (key.to_owned(), self.depth[key].clone()))
             .collect();
-        if changed.is_empty() && receipt.is_empty() {
+        if changed.is_empty() {
             return Ok(Step::Advanced);
         }
         self.settle_equity = true;
@@ -380,9 +396,16 @@ impl<'a> Leg<'a> {
         // trigger and the same depth the receipt displayed.
         if !receipt.is_empty() {
             let held = self.portfolio.positions.clone();
-            let before = self.portfolio.fills.len();
-            self.portfolio.apply_at(*day, now, &receipt, &[])?;
-            for fill in &self.portfolio.fills[before..] {
+            let outcome = apply_protection_receipt(
+                &mut self.portfolio,
+                ProtectionReceipt {
+                    session: *day,
+                    at_ms: now,
+                    expiry_cutoff_minute: None,
+                },
+                receipt,
+            )?;
+            for fill in &self.portfolio.fills[outcome.fills] {
                 let position = held
                     .get(&fill.instrument.key)
                     .ok_or("strategy_replay_trade_mismatch")?;
@@ -396,21 +419,8 @@ impl<'a> Leg<'a> {
                     net_pnl: Amount::ZERO,
                 });
             }
-            for fill in &self.portfolio.fills[before..] {
-                let quote = receipt
-                    .get_mut(&fill.instrument.key)
-                    .ok_or("strategy_replay_trade_mismatch")?;
-                quote.consume(fill);
-                // The sample keeps a newer receipt's depth: only the receipt
-                // this fill priced leaves the book short.
-                if let Some(sample) = self.depth.get_mut(&fill.instrument.key)
-                    && sample.clock() == quote.clock()
-                {
-                    sample.clone_from(quote);
-                }
-            }
+            self.depth.extend(outcome.remaining_quotes);
         }
-        let minute = local(now)?.hour() * 60 + local(now)?.minute();
         let in_session = (self.portfolio.settings.session_start_minute
             ..self.portfolio.settings.session_end_minute)
             .contains(&minute);
@@ -430,7 +440,8 @@ impl<'a> Leg<'a> {
             || prospects
                 .iter()
                 .any(|prospect| changed.contains(prospect.key.as_str()));
-        if !(in_session && in_window && relevant) {
+        if self.pending.is_some() || !(in_session && in_window && relevant) {
+            self.drawdown()?;
             return Ok(Step::Advanced);
         }
         // What a call sees: every held key's newest sample, then the
@@ -471,51 +482,45 @@ impl<'a> Leg<'a> {
             .map_err(|_| "strategy_input_limit")
             .and_then(|input| self.worker.send(&input, now));
         let instruments: Vec<Instrument> = observation.instruments().cloned().collect();
+        let gate_at = now.saturating_add(self.parameters.decision_latency_ms.unwrap_or(0));
         self.pending = Some(Pending {
             at: now,
-            gate_at: now.saturating_add(self.parameters.decision_latency_ms.unwrap_or(0)),
+            gate_at,
             instruments,
             held: self.portfolio.positions.clone(),
             exec: fresh,
             prospects,
             seq,
         });
+        if gate_at == now {
+            self.settle()?;
+        } else {
+            self.drawdown()?;
+        }
         Ok(Step::Advanced)
     }
 
-    /// Read the in-flight call's reply and apply its actions at the gate. The
-    /// tape's receipts that arrived inside the gate only remove the quotes the
-    /// call observed, as the paper controller drops them.
-    pub(super) fn settle(&mut self, ahead: &VecDeque<Result<Scanned>>) -> Result<()> {
+    pub(super) fn settle(&mut self) -> Result<()> {
         let Some(Pending {
             at,
             gate_at,
             instruments,
-            mut exec,
+            exec,
             held,
             prospects,
             seq,
         }) = self.pending.take()
         else {
-            return self.drawdown();
+            return Ok(());
         };
-        let current = current_receipts_at(&exec, ahead, gate_at);
-        nivra_core::decision::revalidate_quotes(
-            &mut exec,
-            |key| {
-                current.get(key).map(|(quote, available_at_ms)| {
-                    nivra_core::decision::CurrentReceipt {
-                        quote,
-                        available_at_ms: *available_at_ms,
-                    }
-                })
-            },
-            gate_at,
-            nivra_core::decision::ReceiptPolicy::replay(),
-        );
         let called = seq
             .and_then(|seq| self.worker.reply(seq, at))
             .and_then(|bytes| parse_actions(&bytes, &instruments));
+        let time = local(gate_at)?;
+        if time.hour() * 60 + time.minute() >= self.portfolio.settings.session_end_minute {
+            nivra_core::decision::close_portfolio(&mut self.portfolio);
+            return Ok(());
+        }
         if let Some(parity) = self.parity.as_deref_mut() {
             parity.observe(at, &prospects, called.as_deref().ok());
         }
@@ -527,17 +532,26 @@ impl<'a> Leg<'a> {
                 }
             }
             Ok(actions) => {
-                let before = self.portfolio.fills.len();
-                let results = apply(
-                    &mut self.portfolio,
+                let outcome = CashDecision {
+                    book: std::mem::take(&mut self.portfolio),
+                    instruments: &instruments,
+                    observed_quotes: exec,
+                    intents: actions.into_iter().map(Intent::from).collect(),
+                    run: &self.source_sha256,
+                    buy_gate: None,
+                    decision_at_ms: gate_at,
+                    receipt_policy: ReceiptPolicy::replay(),
+                }
+                .evaluate(
+                    |key| {
+                        self.depth.get(key).map(|quote| CurrentReceipt {
+                            quote,
+                            available_at_ms: quote.receipt,
+                        })
+                    },
                     &|| gate_at,
-                    &mut exec,
-                    &instruments,
-                    actions,
-                    &self.source_sha256,
-                    None,
                 )?;
-                for fill in self.portfolio.fills[before..].iter().filter(|f| !f.buy) {
+                for fill in outcome.fills().iter().filter(|f| !f.buy) {
                     self.trades.push(Trade {
                         key: fill.instrument.key.clone(),
                         exit_at_ms: gate_at,
@@ -553,17 +567,37 @@ impl<'a> Leg<'a> {
                         net_pnl: Amount::ZERO,
                     });
                 }
-                for (key, quote) in &exec {
+                for (key, quote) in &outcome.quotes {
                     if let Some(target) = self.depth.get_mut(key) {
                         nivra_core::decision::sync_remaining_depth(target, quote);
                     } else {
                         self.depth.insert(key.clone(), quote.clone());
                     }
                 }
-                record(gate_at, results, &mut self.outcomes, &mut self.refusals);
+                self.portfolio = outcome.book;
+                self.settle_equity = true;
+                self.record_actions(at, gate_at, outcome.actions);
             }
         }
         self.drawdown()
+    }
+
+    fn record_actions(&mut self, observed_at: i64, gate_at: i64, actions: Vec<ActionResult>) {
+        for action in actions {
+            *self.outcomes.entry(action.outcome.clone()).or_default() += 1;
+            if action.outcome != "filled" && action.outcome != "exit_revised" {
+                self.refusals.push(Refusal {
+                    at_ms: gate_at,
+                    index: action.index,
+                    key: action.key.clone(),
+                    side: action.side,
+                    reason: action.outcome.clone(),
+                });
+            }
+            if self.actions.len() < MAX_LISTED {
+                self.actions.push((observed_at, action));
+            }
+        }
     }
 
     /// Track the running drawdown after the event's book changes.
@@ -680,90 +714,19 @@ impl<'a> Leg<'a> {
                 "ending_cash": self.portfolio.cash,
                 "marked_equity": if unmarked.is_empty() { Some(self.portfolio.equity()?) } else { None },
                 "open_positions": self.portfolio.positions.len(),
+                "book_closed": self.portfolio.closed,
                 "unmarked_positions": unmarked,
             },
             "trades": self.trades,
             "fills": self.portfolio.fills,
             "open_positions": self.portfolio.positions,
             "action_outcomes": self.outcomes,
+            "action_trace": self.actions,
+            "action_trace_truncated": self.outcomes.values().sum::<usize>() - self.actions.len(),
             "refusals": self.refusals,
             "refusals_truncated": truncated,
             "strategy_failures": self.failures,
             "first_strategy_failures": self.first_failures,
         }))
-    }
-}
-
-fn current_receipts_at(
-    observed: &BTreeMap<String, Quote>,
-    ahead: &VecDeque<Result<Scanned>>,
-    gate_at: i64,
-) -> BTreeMap<String, (Quote, i64)> {
-    let mut current: BTreeMap<String, (Quote, i64)> = observed
-        .iter()
-        .map(|(key, quote)| (key.clone(), (quote.clone(), quote.receipt)))
-        .collect();
-    for late in ahead {
-        let Ok(late) = late else { continue };
-        // Only a receipt the controller committed before the actions apply
-        // can replace the quote they observed.
-        if late.event.at > gate_at {
-            continue;
-        }
-        let screening = matches!(late.event.kind, EventKind::Screen);
-        for o in &late.event.observations {
-            if screening && o.archive_sha256.is_none() {
-                continue;
-            }
-            if let Some(entry) = current.get_mut(&o.key)
-                && o.quote.clock().replaces(entry.0.clock())
-            {
-                *entry = (o.quote.clone(), late.event.available_at);
-            }
-        }
-    }
-    current
-}
-
-fn record(
-    now: i64,
-    results: Vec<ActionResult>,
-    outcomes: &mut BTreeMap<String, usize>,
-    refusals: &mut Vec<Refusal>,
-) {
-    for result in results {
-        *outcomes.entry(result.outcome.clone()).or_default() += 1;
-        if result.outcome != "filled" && result.outcome != "exit_revised" {
-            refusals.push(Refusal {
-                at_ms: now,
-                index: result.index,
-                key: result.key,
-                side: result.side,
-                reason: result.outcome,
-            });
-        }
-    }
-}
-
-/// Let the pass scan the tape while a leg's strategy works, up to the furthest
-/// gate any leg of this event asked for. The bound keeps a dense tape from
-/// stalling a call.
-pub(super) fn scan_ahead(
-    ahead: &mut VecDeque<Result<Scanned>>,
-    gate_at: i64,
-    scan: &mut Scan<'_>,
-    tape: &mut impl Iterator<Item = Result<nivra_core::historical::Event>>,
-) {
-    while ahead.len() < DECISION_AHEAD {
-        let Some(next) = scan.next(tape) else {
-            break;
-        };
-        let after = next
-            .as_ref()
-            .map_or(true, |scanned| scanned.event.at > gate_at);
-        ahead.push_back(next);
-        if after {
-            break;
-        }
     }
 }

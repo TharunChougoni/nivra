@@ -361,6 +361,7 @@ fn strategy_runner(
                 choice: policy,
                 worker,
                 settings: execution,
+                risk_policy: cfg.risk.clone(),
                 sessions: settings,
                 open_ms,
                 end_ms,

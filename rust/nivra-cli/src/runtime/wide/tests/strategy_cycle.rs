@@ -729,7 +729,7 @@ fn a_published_stand_down_fences_a_reply_before_notification_dispatch() {
 
 #[test]
 fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_them() {
-    use crate::runtime::strategy;
+    use nivra_core::decision::{CashDecision, CurrentReceipt, Intent, ReceiptPolicy};
     let mut tape = Tape::new();
     let at = tape.protect(0);
     let key = "NSE_EQ|TESTA";
@@ -737,17 +737,32 @@ fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_
     let origin = "fallback:old";
     let buy = json!({"instrument_key":key,"side":"buy","max_price":"100",
         "rationale":"fixture","exit_intent":{"target":"100.50","stop":"99.50"}});
-    let results = strategy::apply(
-        &mut tape.p,
-        &|| at,
-        &mut quotes,
-        &tape.universe,
-        vec![buy.clone()],
-        origin,
-        None,
-    )
-    .unwrap();
-    assert_eq!(results[0].outcome, "filled");
+    let evaluate_action = |book: &Portfolio, quotes: &BTreeMap<String, Quote>, action, run| {
+        CashDecision {
+            book: book.clone(),
+            instruments: &tape.universe,
+            observed_quotes: quotes.clone(),
+            intents: vec![Intent::from(action)],
+            run,
+            buy_gate: None,
+            decision_at_ms: at,
+            receipt_policy: ReceiptPolicy::paper(),
+        }
+        .evaluate(
+            |key| {
+                quotes.get(key).map(|quote| CurrentReceipt {
+                    quote,
+                    available_at_ms: quote.receipt,
+                })
+            },
+            &|| at,
+        )
+        .unwrap()
+    };
+    let outcome = evaluate_action(&tape.p, &quotes, buy.clone(), origin);
+    assert_eq!(outcome.actions[0].outcome, "filled");
+    tape.p = outcome.book;
+    quotes = outcome.quotes;
     let mut restarted: Portfolio =
         serde_json::from_value(serde_json::to_value(&tape.p).unwrap()).unwrap();
     restarted.sizing = tape.p.sizing.clone();
@@ -758,17 +773,10 @@ fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_
         json!({"instrument_key":key,"side":"revise_exit","exit_intent":{"target":"110"},"rationale":"fixture"}),
     ];
     for action in actions {
-        let results = strategy::apply(
-            &mut restarted,
-            &|| at,
-            &mut quotes,
-            &tape.universe,
-            vec![action],
-            "fallback:new",
-            None,
-        )
-        .unwrap();
-        assert_eq!(results[0].outcome, "strategy_position_inherited");
+        let outcome = evaluate_action(&restarted, &quotes, action, "fallback:new");
+        assert_eq!(outcome.actions[0].outcome, "strategy_position_inherited");
+        restarted = outcome.book;
+        quotes = outcome.quotes;
     }
     assert_eq!(restarted, before);
     let quote = quotes.get_mut(key).unwrap();
@@ -780,6 +788,48 @@ fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_
         restarted.fills.last().unwrap().decision_id.as_deref(),
         Some(origin)
     );
+}
+
+#[test]
+fn restarted_controller_commits_each_strategy_observation_once() {
+    let worker = worker_config().expect("fixture requires python3");
+    let mut tape = Tape::new();
+    let params = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"].clone();
+    register(&tape.library(), SOURCE, params, |_| {});
+    let at = tape.protect(0);
+    let frozen = tape.frozen(at);
+    let starting_book = tape.p.clone();
+    tape.scan(
+        &mut StrategyRun::new(tape.library(), worker.clone(), Default::default(), None),
+        at,
+    );
+    assert_eq!(tape.p.fills.len(), 1);
+    let committed = tape.p.clone();
+    let actions = recent_actions(&tape.db).unwrap();
+
+    tape.db = open_book(&tape.c).unwrap();
+    let mut restarted = StrategyRun::new(tape.library(), worker, Default::default(), None);
+    assert!(
+        restarted
+            .settle_startup(&tape.db, &tape.c, at)
+            .unwrap()
+            .is_some()
+    );
+    restarted.start(frozen, &starting_book, &|| at);
+    restarted.wait();
+    restarted
+        .poll(
+            &mut tape.db,
+            &tape.c,
+            &mut tape.p,
+            &mut tape.scan,
+            &|| at,
+            None,
+        )
+        .unwrap();
+    assert_eq!(tape.p, committed);
+    assert_eq!(recent_actions(&tape.db).unwrap(), actions);
+    assert!(tape.failures().is_empty());
 }
 
 struct ShadowFixture {
@@ -812,6 +862,7 @@ impl ShadowFixture {
             choice: Default::default(),
             worker: worker.clone(),
             settings: tape.p.settings.clone(),
+            risk_policy: tape.p.risk_policy.clone(),
             sessions: 1,
             open_ms: first - 5 * 60_000,
             end_ms: first + 300_000,
@@ -992,7 +1043,24 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
         ..worker
     };
     let mut tape = Tape::new();
+    use nivra_core::risk::{RiskMode, RiskPolicy};
+    let risk: RiskPolicy = serde_json::from_value(json!({
+        "max_quote_age_ms": 2_000,
+        "daily_loss_bps": 3, "drawdown_bps": 3, "sleeve_loss_bps": 3,
+        "max_order_rupees": "5000", "max_position_bps": 10000, "max_group_bps": 10000,
+        "buys": {"actions": 50, "window_ms": 60000},
+        "revisions": {"actions": 50, "window_ms": 60000}
+    }))
+    .unwrap();
+    tape.p
+        .attach_risk(
+            risk.clone(),
+            nivra_core::time::ExchangeDate::from_date(tape.c.session).unwrap(),
+        )
+        .unwrap();
     let base = tape.events[0]["at"].as_i64().unwrap();
+    let close = base - base.rem_euclid(60_000)
+        + i64::from(tape.p.settings.session_end_minute - minute(base)) * 60_000;
     let synthetic_event = |at: i64, bid: &str, ask: &str, units: u64, source: i64, receipt: i64| {
         json!({
             "at": at,
@@ -1018,8 +1086,10 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
     // 0: base         -> quote fresh, strategy buys TESTA (paused during call)
     // 1: base + 200   -> newer receipt arrives before +500 decision time -> invalidates step 0
     // 2: base + 1000  -> same receipt with ask_units=6; 3 buys -> 4 + 2 filled, 3rd refused (0 left)
-    // 3: base + 2000  -> bid hits stop 99.50 -> protection sells 6 @ 99.45
-    // 4: base + 10000 -> quote 1600 ms old at observe, 2100 ms old at +500 decision -> stale refused
+    // 3: base + 2000  -> bid hits stop 99.50; only 2 units available
+    // 4: base + 2400  -> latched exit sells the remainder while the worker runs
+    // 5: base + 4000  -> fresh buy refused by reducing-only risk after the stop
+    // 6: base + 10000 -> quote 1600 ms old at observe, 2100 ms old at +500 decision -> stale refused
     let events = vec![
         synthetic_event(base, "99.95", "100.00", 500, base - 100, base - 50),
         synthetic_event(base + 200, "100.00", "100.05", 500, base + 150, base + 190),
@@ -1028,9 +1098,25 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
             base + 2_000,
             "99.45",
             "99.50",
-            500,
+            2,
             base + 1_900,
             base + 1_950,
+        ),
+        synthetic_event(
+            base + 2_400,
+            "99.95",
+            "100.00",
+            500,
+            base + 2_300,
+            base + 2_350,
+        ),
+        synthetic_event(
+            base + 4_000,
+            "99.95",
+            "100.00",
+            500,
+            base + 3_900,
+            base + 3_950,
         ),
         synthetic_event(
             base + 10_000,
@@ -1040,6 +1126,7 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
             base + 8_400,
             base + 8_450,
         ),
+        synthetic_event(close, "99.95", "100.00", 500, close - 100, close - 50),
     ];
     let events_jsonl: String = events.iter().map(|e| format!("{e}\n")).collect();
     let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
@@ -1064,6 +1151,14 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
             {'instrument_key': key, 'side': 'buy', 'max_price': '100.00', 'conviction': '0.9',
                 'rationale': 'exhausted', 'exit_intent': {'stop': '99.50', 'target': '101.00'}},
         ]}
+    if at == base + 2000:
+        for _ in range(15000000):
+            pass
+        return {'actions': [{'instrument_key': key, 'side': 'revise_exit',
+            'rationale': 'revise after partial', 'exit_intent': {'target': '110.00'}}]}
+    if at == base + 4000:
+        return {'actions': [{'instrument_key': key, 'side': 'buy', 'max_price': '100.00',
+            'rationale': 'reducing', 'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
     if at == base + 10000:
         for _ in range(15000000):
             pass
@@ -1076,6 +1171,7 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
     let params = json!({"base_ms": base});
     let mut parameters: replay::Parameters = serde_json::from_str(PARAMETERS).unwrap();
     parameters.params = params.clone();
+    parameters.risk_policy = Some(risk);
     parameters.decision_latency_ms = Some(500);
 
     // 1. Historical replay adapter
@@ -1109,9 +1205,10 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
         choice: Default::default(),
         worker: worker.clone(),
         settings: tape.p.settings.clone(),
+        risk_policy: tape.p.risk_policy.clone(),
         sessions: 1,
         open_ms: base - 5 * 60_000,
-        end_ms: base + 300_000,
+        end_ms: close,
         notify: None,
     };
     let mut run = StrategyRun::new(Library::at(library_root), worker, Default::default(), None);
@@ -1197,18 +1294,34 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
         0
     );
 
-    // Step 3: protective stop closes 6 units @ 99.45 on both books
     set_clock(base + 2_000);
     tape.protect_at(3, base + 2_000);
     run.shadow_slot()
         .unwrap()
         .receipts(tape.fresh(base + 2_000));
+    let partial = &tape.p.positions["NSE_EQ|TESTA"];
+    assert_eq!(partial.units, 4);
+    assert_eq!(
+        partial.exit_trigger,
+        Some(nivra_core::execution::ExitReason::Stop)
+    );
+    assert_eq!(tape.p.fills.last().unwrap().units, 2);
+    let persisted = load_wide(&mut tape.db, &tape.c).unwrap();
+    assert_eq!(persisted.positions["NSE_EQ|TESTA"], *partial);
+
     run.start_shared(
         tape.frozen(base + 2_000),
         &tape.p,
         super::super::strategy_run::Capture { ..capture },
         &|| base + 2_000,
     );
+    wait_for(|| run.shadow_slot().is_some_and(|slot| !slot.ready()));
+    set_clock(base + 2_400);
+    tape.protect_at(4, base + 2_400);
+    run.shadow_slot()
+        .unwrap()
+        .receipts(tape.fresh(base + 2_400));
+    set_clock(base + 2_500);
     run.wait();
     run.poll(
         &mut tape.db,
@@ -1221,10 +1334,36 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
     .unwrap();
     wait_for(|| run.shadow_slot().is_some_and(|slot| !slot.busy()));
     wait_for(|| run.shadow_slot().is_some_and(|slot| slot.ready()));
+    assert!(tape.p.positions.is_empty());
 
-    // Step 4: quote is 1600 ms old at observe (`base + 10_000`), 2100 ms old at decision (`base + 10_500`)
+    assert_eq!(tape.p.risk_mode(), RiskMode::Reducing);
+    set_clock(base + 4_000);
+    tape.protect_at(5, base + 4_000);
+    run.shadow_slot()
+        .unwrap()
+        .receipts(tape.fresh(base + 4_000));
+    run.start_shared(
+        tape.frozen(base + 4_000),
+        &tape.p,
+        super::super::strategy_run::Capture { ..capture },
+        &|| base + 4_000,
+    );
+    run.wait();
+    run.poll(
+        &mut tape.db,
+        &tape.c,
+        &mut tape.p,
+        &mut tape.scan,
+        &|| base + 4_500,
+        None,
+    )
+    .unwrap();
+    wait_for(|| run.shadow_slot().is_some_and(|slot| !slot.busy()));
+    wait_for(|| run.shadow_slot().is_some_and(|slot| slot.ready()));
+
+    // Step 6: quote is 1600 ms old at observe, 2100 ms old at decision.
     set_clock(base + 10_000);
-    tape.protect_at(4, base + 10_000);
+    tape.protect_at(6, base + 10_000);
     run.shadow_slot()
         .unwrap()
         .receipts(tape.fresh(base + 10_000));
@@ -1250,6 +1389,17 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
 
     set_clock(setup.end_ms);
     run.finish_shadow(&tape.db, &tape.p);
+    assert!(nivra_core::decision::close_portfolio(&mut tape.p));
+    persist(
+        &mut tape.db,
+        &tape.c,
+        &tape.p,
+        close,
+        None,
+        None,
+        "post_close",
+    )
+    .unwrap();
     let status =
         || super::super::strategy_run::shadow::status(&tape.c, Some(&candidate_id)).unwrap();
     wait_for(|| status()["state"] == "completed");
@@ -1274,7 +1424,8 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
     let expected_fills = vec![
         (true, 4_u64, "100".to_owned(), "0.4".to_owned()),
         (true, 2_u64, "100".to_owned(), "0.2".to_owned()),
-        (false, 6_u64, "99.45".to_owned(), "0.6".to_owned()),
+        (false, 2_u64, "99.45".to_owned(), "0.2".to_owned()),
+        (false, 4_u64, "99.95".to_owned(), "0.4".to_owned()),
     ];
     let summarize_fills = |fills: &[nivra_core::execution::Fill]| -> Vec<_> {
         fills
@@ -1308,7 +1459,11 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
 
     assert_eq!(replay_report["summary"]["ending_cash"], json!(tape.p.cash));
     assert_eq!(shadow_book.cash, tape.p.cash);
+    assert_eq!(shadow_book.risk_mode(), RiskMode::Reducing);
     assert_eq!(replay_report["summary"]["open_positions"], json!(0));
+    assert_eq!(replay_report["summary"]["book_closed"], true);
+    assert!(shadow_book.closed);
+    assert!(load_wide(&mut tape.db, &tape.c).unwrap().closed);
     assert!(tape.p.positions.is_empty());
     assert!(shadow_book.positions.is_empty());
 
@@ -1317,17 +1472,19 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
     // - Controller & Shadow (DeferToGate): superseded -> quote_unavailable: 1, stale -> stale_quote: 1
     assert_eq!(
         replay_report["action_outcomes"],
-        json!({"filled": 2, "insufficient_depth": 1, "quote_unavailable": 2})
+        json!({"filled": 2, "insufficient_depth": 1, "quote_unavailable": 2, "risk_reducing": 1, "action_revise_unheld": 1})
     );
-    let controller_outcomes: Vec<_> = recent_actions(&tape.db)
-        .unwrap()
-        .into_iter()
-        .map(|row| row["outcome"].as_str().unwrap().to_owned())
+    let controller_actions = recent_actions(&tape.db).unwrap();
+    let controller_outcomes: Vec<_> = controller_actions
+        .iter()
+        .map(|row| row["outcome"].as_str().unwrap())
         .collect();
     assert_eq!(
         controller_outcomes,
         [
             "stale_quote",
+            "risk_reducing",
+            "action_revise_unheld",
             "insufficient_depth",
             "filled",
             "filled",
@@ -1336,8 +1493,49 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
     );
     assert_eq!(
         shadow_report["summary"]["shadow"]["outcomes"],
-        json!({"filled": 2, "insufficient_depth": 1, "quote_unavailable": 1, "stale_quote": 1})
+        json!({"filled": 2, "insufficient_depth": 1, "quote_unavailable": 1, "stale_quote": 1, "risk_reducing": 1, "action_revise_unheld": 1})
     );
+    let action = |at: &Value, row: &Value, key: &str| {
+        let outcome = row["outcome"].as_str().unwrap();
+        let outcome = if outcome == "stale_quote" {
+            "quote_unavailable"
+        } else {
+            outcome
+        };
+        json!([
+            at,
+            row["index"],
+            row[key],
+            row["side"],
+            row["units"],
+            outcome
+        ])
+    };
+    let controller_trace: Vec<_> = controller_actions
+        .iter()
+        .rev()
+        .map(|row| action(&row["observed_at_ms"], row, "instrument_key"))
+        .collect();
+    let shadow_trace: Vec<_> = ledger["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|call| {
+            call[1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| action(&call[0], row, "key"))
+        })
+        .collect();
+    let replay_trace: Vec<_> = replay_report["action_trace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| action(&pair[0], &pair[1], "key"))
+        .collect();
+    assert_eq!(shadow_trace, controller_trace);
+    assert_eq!(replay_trace, controller_trace);
 }
 
 #[test]

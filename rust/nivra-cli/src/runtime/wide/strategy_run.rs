@@ -16,6 +16,7 @@ use crate::runtime::strategy_library::{
     ChoiceRevision, Library,
     choice::{self, Running},
 };
+use nivra_core::decision::{CashDecision, CurrentReceipt, Intent, ReceiptPolicy, StrategyCommitId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -173,6 +174,7 @@ struct InFlight {
     quotes: BTreeMap<String, Quote>,
     instruments: Vec<Instrument>,
     immediate_error: Option<&'static str>,
+    commit_id: Option<StrategyCommitId>,
     timing: latency::Timing,
 }
 
@@ -544,6 +546,7 @@ impl StrategyRun {
             quotes: frozen.quotes,
             instruments: Vec::new(),
             immediate_error: None,
+            commit_id: None,
         };
         let outcome = p
             .costs
@@ -561,6 +564,7 @@ impl StrategyRun {
                 )?;
                 flight.instruments = observation.instruments().cloned().collect();
                 let bytes = serde_json::to_vec(&observation).map_err(|_| "strategy_input_limit")?;
+                flight.commit_id = Some(StrategyCommitId::new(flight.strategy_id.clone(), &bytes));
                 let now = clock();
                 flight.timing.submitted_at_ms = Some(now);
                 self.host.submit_live(&bytes, now)
@@ -643,10 +647,11 @@ impl StrategyRun {
                     actions,
                     clock,
                 ) {
-                    Ok(results) => {
+                    Ok(Some(results)) => {
                         self.last_failure = None;
                         self.health.completed(CallOutcome::returned(results));
                     }
+                    Ok(None) => {}
                     Err(error) => self.record_failed_call(
                         db,
                         c,
@@ -811,7 +816,7 @@ impl StrategyRun {
         flight: &mut InFlight,
         actions: Vec<Value>,
         clock: &dyn Fn() -> i64,
-    ) -> Result<Vec<ActionResult>> {
+    ) -> Result<Option<Vec<ActionResult>>> {
         let StrategyBook {
             db,
             c,
@@ -832,33 +837,41 @@ impl StrategyRun {
         {
             return Err("strategy_activation_stale".into());
         }
-        nivra_core::decision::revalidate_quotes(
-            &mut flight.quotes,
+        let commit_id = flight
+            .commit_id
+            .as_ref()
+            .ok_or("strategy_commit_identity_missing")?;
+        if !nivra_store::strategy_commit::claim(&tx, commit_id)? {
+            return Ok(None);
+        }
+        ensure_actions(&tx)?;
+        tx.execute_batch(ACTION_TABLE)?;
+        let now = clock();
+        let outcome = CashDecision {
+            book: p.clone(),
+            instruments: &flight.instruments,
+            observed_quotes: std::mem::take(&mut flight.quotes),
+            intents: actions.into_iter().map(Intent::from).collect(),
+            run: strategy_id,
+            buy_gate,
+            decision_at_ms: lock_at,
+            receipt_policy: ReceiptPolicy::paper(),
+        }
+        .evaluate(
             |key| {
                 scan.samples
                     .get(key)
                     .and_then(|sample| sample.executable.as_ref())
-                    .map(|quote| nivra_core::decision::CurrentReceipt {
+                    .map(|quote| CurrentReceipt {
                         quote,
                         available_at_ms: quote.receipt,
                     })
             },
-            lock_at,
-            nivra_core::decision::ReceiptPolicy::paper(),
-        );
-        let now = clock();
-        ensure_actions(&tx)?;
-        tx.execute_batch(ACTION_TABLE)?;
-        let mut next = p.clone();
-        let results = strategy::apply(
-            &mut next,
             clock,
-            &mut flight.quotes,
-            &flight.instruments,
-            actions,
-            strategy_id,
-            buy_gate,
         )?;
+        let results = outcome.actions;
+        let next = outcome.book;
+        let remaining = outcome.quotes;
         for ActionResult {
             index,
             key,
@@ -872,7 +885,7 @@ impl StrategyRun {
         {
             if let Some((quote, decided_at_ms)) = key
                 .as_ref()
-                .and_then(|key| flight.quotes.get(key))
+                .and_then(|key| remaining.get(key))
                 .zip(*gate_at_ms)
             {
                 flight.timing.gates.push(latency::GateTime {
@@ -902,10 +915,6 @@ impl StrategyRun {
                 record_refusal(&tx, at, source, *index, &action, refused)?;
             }
         }
-        if !next.closed {
-            next.risk_evaluate(clock())?;
-        }
-        next.reconcile()?;
         tx.execute(
             "INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'strategy_actions')",
             rusqlite::params![
@@ -923,7 +932,7 @@ impl StrategyRun {
         flight.timing.outcome = "actions_evaluated".into();
         flight.timing.record(&tx)?;
         tx.commit()?;
-        for (key, quote) in flight.quotes.iter() {
+        for (key, quote) in &remaining {
             if let Some(current) = scan
                 .samples
                 .get_mut(key)
@@ -933,7 +942,7 @@ impl StrategyRun {
             }
         }
         *p = next;
-        Ok(results)
+        Ok(Some(results))
     }
 }
 

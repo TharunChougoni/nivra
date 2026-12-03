@@ -1,4 +1,6 @@
 use super::*;
+use nivra_core::decision::{CashDecision, CurrentReceipt, Intent, ReceiptPolicy};
+use nivra_core::decision::{ProtectionReceipt, apply_protection_receipt};
 use nivra_core::market::MAX_FINANCIAL_AGE_MS;
 use std::collections::VecDeque;
 
@@ -110,17 +112,39 @@ impl Session<'_> {
         now: i64,
         quotes: BTreeMap<String, Quote>,
     ) {
-        let mut updated = BTreeMap::new();
-        for (key, q) in quotes {
-            if self
-                .quotes
-                .get(&key)
-                .is_none_or(|old| q.receipt > old.receipt && q.source >= old.source)
-            {
-                updated.insert(key.clone(), q.clone());
-                self.quotes.insert(key, q);
+        let mut updated: BTreeMap<_, _> = quotes
+            .into_iter()
+            .filter(|(key, quote)| {
+                self.quotes
+                    .get(key)
+                    .is_none_or(|old| quote.clock().replaces(old.clock()))
+            })
+            .collect();
+        let protects_holdings = updated
+            .keys()
+            .any(|key| self.ledger.book.positions.contains_key(key));
+        if protects_holdings {
+            match apply_protection_receipt(
+                &mut self.ledger.book,
+                ProtectionReceipt {
+                    session,
+                    at_ms: now,
+                    expiry_cutoff_minute: None,
+                },
+                updated,
+            ) {
+                Ok(outcome) => updated = outcome.remaining_quotes,
+                Err(error) => {
+                    self.failure(&failure_code(error.as_ref()));
+                    return;
+                }
+            }
+        } else {
+            for (key, quote) in &mut updated {
+                self.ledger.book.restore_quote_depth(key, quote);
             }
         }
+        self.quotes.extend(updated);
         self.quotes.retain(|key, quote| {
             quote.fresh(now, MAX_FINANCIAL_AGE_MS)
                 || self
@@ -128,38 +152,9 @@ impl Session<'_> {
                     .as_ref()
                     .is_some_and(|flight| flight.quotes.contains_key(key))
         });
-        if !self
-            .ledger
-            .book
-            .positions
-            .keys()
-            .any(|key| updated.contains_key(key))
-        {
-            return;
+        if protects_holdings {
+            self.publish_held();
         }
-        let before = self.ledger.book.fills.len();
-        let held_quotes = self
-            .ledger
-            .book
-            .positions
-            .keys()
-            .filter_map(|key| {
-                self.quotes
-                    .get(key)
-                    .filter(|quote| quote.fresh(now, MAX_FINANCIAL_AGE_MS))
-                    .map(|quote| (key.clone(), quote.clone()))
-            })
-            .collect();
-        if let Err(error) = self.ledger.book.apply_at(session, now, &held_quotes, &[]) {
-            self.failure(&failure_code(error.as_ref()));
-            return;
-        }
-        for fill in &self.ledger.book.fills[before..] {
-            if let Some(q) = self.quotes.get_mut(&fill.instrument.key) {
-                q.consume(fill);
-            }
-        }
-        self.publish_held();
     }
 
     pub(super) fn submit(&mut self, frozen: Frozen, comparator: Option<&str>, now: i64) {
@@ -254,7 +249,7 @@ impl Session<'_> {
 
     fn apply_reply(
         &mut self,
-        mut flight: Flight,
+        flight: Flight,
         reply: strategy::worker::WorkerReply,
         clock: &dyn Fn() -> i64,
     ) {
@@ -277,47 +272,41 @@ impl Session<'_> {
             }
         };
         let decision_at = clock();
-        nivra_core::decision::revalidate_quotes(
-            &mut flight.quotes,
+        let outcome = match (CashDecision {
+            book: self.ledger.book.clone(),
+            instruments: &flight.instruments,
+            observed_quotes: flight.quotes,
+            intents: actions.into_iter().map(Intent::from).collect(),
+            run: &self.plan.strategy_id,
+            buy_gate: None,
+            decision_at_ms: decision_at,
+            receipt_policy: ReceiptPolicy::paper(),
+        })
+        .evaluate(
             |key| {
-                self.quotes
-                    .get(key)
-                    .map(|quote| nivra_core::decision::CurrentReceipt {
-                        quote,
-                        available_at_ms: quote.receipt,
-                    })
+                self.quotes.get(key).map(|quote| CurrentReceipt {
+                    quote,
+                    available_at_ms: quote.receipt,
+                })
             },
-            decision_at,
-            nivra_core::decision::ReceiptPolicy::paper(),
-        );
-        let mut next = self.ledger.book.clone();
-        let results = match strategy::apply(
-            &mut next,
             clock,
-            &mut flight.quotes,
-            &flight.instruments,
-            actions,
-            &self.plan.strategy_id,
-            None,
         ) {
-            Ok(results) => results,
+            Ok(outcome) => outcome,
             Err(error) => {
                 self.failure(&failure_code(error.as_ref()));
                 return;
             }
         };
-        for (key, quote) in flight.quotes {
+        for (key, quote) in outcome.quotes {
             if let Some(target) = self.quotes.get_mut(&key) {
                 nivra_core::decision::sync_remaining_depth(target, &quote);
-            } else {
-                self.quotes.insert(key, quote);
             }
         }
-        self.ledger.book = next;
+        self.ledger.book = outcome.book;
         self.ledger.counts.evaluated += 1;
         self.ledger.counts.paired += u64::from(flight.comparator);
-        let mut rows = Vec::with_capacity(results.len());
-        for action in results {
+        let mut rows = Vec::with_capacity(outcome.actions.len());
+        for action in outcome.actions {
             *self
                 .ledger
                 .counts

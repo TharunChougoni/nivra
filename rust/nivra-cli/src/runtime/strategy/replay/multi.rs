@@ -4,8 +4,8 @@
 //! them finish together. Each candidate keeps its own book, selection, depth
 //! ledger, worker and counters; a candidate that refuses or fails leaves its
 //! siblings untouched.
-use super::leg::{Leg, Shared, Step, preflight, scan_ahead};
-use super::scan::{Scan, Scanned};
+use super::leg::{Leg, Shared, Step, preflight};
+use super::scan::Scan;
 use super::{EventSource, Parameters, Prefetch, Stopped, TranslationParity};
 use crate::runtime::Result;
 use crate::runtime::strategy::{WorkerConfig, selection::Screen};
@@ -14,7 +14,7 @@ use nivra_core::{
     finance::{Amount, CostStack},
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 /// One strategy the pass replays over the shared events.
 pub(crate) struct Candidate<'a> {
@@ -191,10 +191,8 @@ fn pass<'scope, 'a>(
     let mut scanner = Scanner::default();
     nivra_cli::strategy_archive::load_daily_volume_baselines(&mut scanner, manifest)?;
     let mut scan = Scan::new(scanner, universe);
-    // Events the scan has already taken from the tape while a strategy worked.
-    let mut ahead = VecDeque::<Result<Scanned>>::new();
     let mut stopped = None;
-    while let Some(scanned) = ahead.pop_front().or_else(|| scan.next(&mut tape)) {
+    while let Some(scanned) = scan.next(&mut tape) {
         let scanned = scanned?;
         if let Some(reason) = stop() {
             stopped = Some(reason);
@@ -216,20 +214,6 @@ fn pass<'scope, 'a>(
         if stopped.is_some() {
             break;
         }
-        // The tape's receipts between an observation and its gate arrive while
-        // the strategies work. One scan covers the furthest gate any of them
-        // asked for, and the events stay in tape order for everyone.
-        if let Some(gate_at) = legs.iter().filter_map(|(_, leg)| leg.gate()).max() {
-            scan_ahead(&mut ahead, gate_at, &mut scan, &mut tape);
-        }
-        for (_, leg) in legs.iter_mut() {
-            if leg.is_dead() {
-                continue;
-            }
-            if let Err(error) = leg.settle(&ahead) {
-                leg.kill(crate::runtime::failure_code(error.as_ref()));
-            }
-        }
     }
     if let Some(reason) = stop() {
         stopped = stopped.or(Some(reason));
@@ -248,7 +232,12 @@ fn pass<'scope, 'a>(
     drop(tape);
     let events_sha256 = prefetch.digest();
     let mut reports = Vec::with_capacity(legs.len());
-    for (index, leg) in legs {
+    for (index, mut leg) in legs {
+        if !leg.is_dead()
+            && let Err(error) = leg.settle()
+        {
+            leg.kill(crate::runtime::failure_code(error.as_ref()));
+        }
         let outcome = match leg.death() {
             Some(reason) => CandidateOutcome::Failed(reason.to_owned()),
             None => match leg.report(&shared, events_sha256.clone()) {

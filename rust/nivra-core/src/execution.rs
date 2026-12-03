@@ -96,9 +96,15 @@ impl Quote {
     }
 
     pub fn consume(&mut self, fill: &Fill) {
+        let unmatched = self.consume_up_to(fill);
+        debug_assert_eq!(unmatched, 0);
+    }
+
+    fn consume_up_to(&mut self, fill: &Fill) -> u64 {
         if fill.buy {
-            self.ask_units -= fill.units;
-            return;
+            let used = self.ask_units.min(fill.units);
+            self.ask_units -= used;
+            return fill.units - used;
         }
         let mut remaining = fill.units;
         if fill.expected_price == self.bid {
@@ -113,7 +119,7 @@ impl Quote {
                 remaining -= used;
             }
         }
-        debug_assert_eq!(remaining, 0);
+        remaining
     }
 
     /// The quote's own clocks. A REST row or an archived row carries no frame
@@ -451,6 +457,9 @@ pub struct Fill {
     pub exit_reason: Option<ExitReason>,
     /// Original executable ask (buy) or bid (sell).
     pub expected_price: Price,
+    /// Original receipt identity for recovering consumed depth after reload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote_clock: Option<crate::intraday::Clock>,
     /// Adverse signed bps, including tick rounding, rounded to eight decimal places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slippage_bps: Option<Amount>,
@@ -964,6 +973,11 @@ impl Portfolio {
                 if f.units == 0 {
                     return Err("zero_fill".into());
                 }
+                if f.quote_clock
+                    .is_some_and(|clock| !clock.fresh(f.at, MAX_FINANCIAL_AGE_MS))
+                {
+                    return Err("fill_quote_clock_invalid".into());
+                }
                 let n = f
                     .price
                     .amount()
@@ -1134,7 +1148,15 @@ impl Portfolio {
         Ok(Price::try_from(rounded.max(tick.amount()))?)
     }
     fn buy(&mut self, now: i64, i: &Instrument, q: &Quote, units: u64) -> Result<()> {
-        let mut fill = Fill::priced(now, i, q.ask, true, units, self.fee_policy(&i.key)?)?;
+        let mut fill = Fill::priced(
+            now,
+            i,
+            q.ask,
+            true,
+            units,
+            self.fee_policy(&i.key)?,
+            q.clock(),
+        )?;
         fill.charge_alone()?;
         let cash = self
             .cash
@@ -1177,6 +1199,18 @@ impl Portfolio {
         self.positions.insert(i.key.clone(), position);
         self.fills.push(fill);
         Ok(())
+    }
+
+    /// Subtract this book's recorded fills from a newly acquired raw quote.
+    pub fn restore_quote_depth(&self, key: &str, quote: &mut Quote) {
+        let clock = Some(quote.clock());
+        for fill in self
+            .fills
+            .iter()
+            .filter(|fill| fill.quote_clock == clock && fill.instrument.key == key)
+        {
+            quote.consume_up_to(fill);
+        }
     }
     pub fn protect(&mut self, now: i64, quotes: &BTreeMap<String, Quote>) -> Result<()> {
         if self.stopped || self.closed {
@@ -1294,9 +1328,10 @@ impl Portfolio {
                     .exit_trigger = Some(reason);
             }
             let Some(q) = quote else {
-                // The mark keeps its original receipt time; only this sleeve's
-                // entries wait, so the health names the quote, not the entries.
-                self.health = "held_quote_stale".into();
+                // A receipt for another key leaves this position's mark in place.
+                if quotes.contains_key(&key) || Self::stale_mark(&p, now).is_some() {
+                    self.health = "held_quote_stale".into();
+                }
                 continue;
             };
             if let Some(reason) = reason {
@@ -2083,24 +2118,16 @@ impl Portfolio {
         quotes: &BTreeMap<String, Quote>,
         entries: &[Instrument],
     ) -> Result<()> {
-        // Commit the in-memory result only after reconciliation; adapters own durability.
-        let mut next = self.clone();
-        // The risk session rolls with the book before any action reads it.
-        next.risk_open(crate::time::ExchangeDate::from_date(session)?)?;
-        if local(now)?.date_naive() == session
-            && (self.settings.session_start_minute..self.settings.session_end_minute)
-                .contains(&minute(now)?)
-        {
-            next.health = "scanning".into();
-            next.protect(now, quotes)?;
-            for instrument in entries {
-                if let Some(quote) = quotes.get(&instrument.key) {
-                    next.enter(now, instrument, quote)?;
-                }
-            }
-        }
-        next.reconcile()?;
-        *self = next;
+        crate::decision::apply_receipt_with_entries(
+            self,
+            crate::decision::ProtectionReceipt {
+                session,
+                at_ms: now,
+                expiry_cutoff_minute: None,
+            },
+            quotes.clone(),
+            entries,
+        )?;
         Ok(())
     }
 }

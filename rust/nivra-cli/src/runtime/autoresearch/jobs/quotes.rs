@@ -21,6 +21,8 @@ pub(super) struct QuoteManifest {
     pub sessions: Vec<NaiveDate>,
     pub sizing: nivra_core::sleeve::SizingPolicy,
     pub exit_policy: Option<nivra_core::execution::ExitPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_policy: Option<nivra_core::risk::RiskPolicy>,
     pub worker: crate::runtime::strategy::WorkerConfig,
     pub max_drawdown_bps: i64,
     pub translation: Option<Translation>,
@@ -135,6 +137,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
             max_drawdown_bps: manifest.max_drawdown_bps,
             sizing: &manifest.sizing,
             exit_policy: &manifest.exit_policy,
+            risk_policy: &manifest.risk_policy,
             worker: &manifest.worker,
             slot: &slot,
             parity,

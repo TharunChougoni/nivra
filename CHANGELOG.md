@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- Cash paper execution, shadow, and quote replay share action validation,
+  held protection, and session close. Research and shadow freeze the planner's
+  risk policy with their inputs. Replay applies receipts and held exits while
+  a strategy call is pending. The report records ordered action results and
+  whether the tape reached session close.
+- The cash engine and replay adapter fingerprints changed. Run a new replay
+  and register the accepted result before selecting an existing strategy
+  version with the upgraded binary. Use the original binary to reproduce
+  older replay reports.
+
 ### Added
 
 - `strategy_compare` runs a diagnostic batch for the equity lane (#77). The
@@ -24,6 +36,10 @@
 
 ### Fixed
 
+- A repeated cash strategy observation can commit only once per run and book.
+  The paper book creates its commit table when the first action is evaluated.
+  New fills record the original quote clock so a restarted controller can
+  recover the depth already spent on that receipt. Older books still load.
 - Protective exits, planned sells, and expiry flattening on held Nifty options
   no longer fail with `option_catalog_unavailable` or fall back to cash fees
   after a restart or rollover before `prepare_options` runs. `Portfolio::sell_protected`

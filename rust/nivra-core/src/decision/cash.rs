@@ -1,0 +1,273 @@
+use super::{
+    CurrentReceipt, Intent, PlanSide, Proposer, ReceiptPolicy, revalidate_quotes, validate_actions,
+};
+use crate::execution::{Fill, Instrument, Portfolio, Position, Quote, Refused, Result};
+use crate::finance::Price;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+/// Identity of a strategy call within a book. The original observation
+/// includes the clock, instruments, receipt identities, depth and book view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StrategyCommitId {
+    pub run: String,
+    pub observation_sha256: String,
+}
+
+impl StrategyCommitId {
+    pub fn new(run: String, observation: &[u8]) -> Self {
+        Self {
+            run,
+            observation_sha256: crate::replay::digest(observation),
+        }
+    }
+}
+
+pub struct CashDecision<'a> {
+    pub book: Portfolio,
+    pub instruments: &'a [Instrument],
+    pub observed_quotes: BTreeMap<String, Quote>,
+    pub intents: Vec<Intent>,
+    pub run: &'a str,
+    pub buy_gate: Option<&'static str>,
+    pub decision_at_ms: i64,
+    pub receipt_policy: ReceiptPolicy,
+}
+
+pub struct CashOutcome {
+    pub book: Portfolio,
+    pub quotes: BTreeMap<String, Quote>,
+    pub actions: Vec<ActionResult>,
+    fills: Range<usize>,
+}
+
+impl CashOutcome {
+    pub fn fills(&self) -> &[Fill] {
+        &self.book.fills[self.fills.clone()]
+    }
+}
+
+impl CashDecision<'_> {
+    /// Apply the frozen intents to the current book and quote depth. Adapters
+    /// publish the returned transition only after their commit succeeds.
+    pub fn evaluate<'a>(
+        self,
+        current: impl Fn(&str) -> Option<CurrentReceipt<'a>>,
+        gate_clock: &dyn Fn() -> i64,
+    ) -> Result<CashOutcome> {
+        let mut book = self.book;
+        let mut quotes = self.observed_quotes;
+        revalidate_quotes(
+            &mut quotes,
+            current,
+            self.decision_at_ms,
+            self.receipt_policy,
+        );
+        let before = book.fills.len();
+        let actions = apply_actions(
+            &mut book,
+            gate_clock,
+            &mut quotes,
+            self.instruments,
+            self.intents,
+            self.run,
+            self.buy_gate,
+        )?;
+        if !actions.is_empty() {
+            if !book.closed {
+                book.risk_evaluate(gate_clock())?;
+            }
+            book.reconcile()?;
+        }
+        let fills = before..book.fills.len();
+        Ok(CashOutcome {
+            book,
+            quotes,
+            actions,
+            fills,
+        })
+    }
+}
+
+/// What became of one action, in output order.
+#[derive(Clone, Debug, Serialize)]
+pub struct ActionResult {
+    pub index: usize,
+    pub key: Option<String>,
+    pub side: Option<&'static str>,
+    pub units: u64,
+    /// `filled`, `exit_revised` or the refusal code.
+    pub outcome: String,
+    /// The limit a buy or sell carried.
+    #[serde(skip)]
+    pub max_price: Option<Price>,
+    /// The execution gate's refusal with the numbers its check used.
+    #[serde(skip)]
+    pub refused: Option<Refused>,
+    #[serde(skip)]
+    pub gate_at_ms: Option<i64>,
+}
+
+fn side_name(side: &PlanSide) -> &'static str {
+    match side {
+        PlanSide::Buy => "buy",
+        PlanSide::Sell => "sell",
+        PlanSide::ReviseExit => "revise_exit",
+    }
+}
+
+pub fn position_origin<'a>(portfolio: &'a Portfolio, position: &'a Position) -> Option<&'a str> {
+    position.strategy_origin.as_deref().or_else(|| {
+        portfolio
+            .opening_decision(&position.instrument.key)
+            .filter(|id| is_strategy_run(id))
+    })
+}
+
+pub const FALLBACK_PREFIX: &str = "fallback:";
+
+pub fn is_strategy_run(decision_id: &str) -> bool {
+    decision_id.starts_with(FALLBACK_PREFIX)
+        || (decision_id.len() == 64 && decision_id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Validate the actions with the planner's checks, then execute each accepted
+/// one through the shared execution gate, as the paper controller executes a
+/// saved plan. A fill consumes depth from `quotes`, so a later action on the
+/// same receipt cannot reuse it. `decision` is recorded on fills and exits.
+/// `buy_gate` refuses new buys without touching protective exits.
+fn apply_actions(
+    portfolio: &mut Portfolio,
+    clock: &dyn Fn() -> i64,
+    quotes: &mut BTreeMap<String, Quote>,
+    instruments: &[Instrument],
+    actions: Vec<Intent>,
+    decision: &str,
+    buy_gate: Option<&'static str>,
+) -> Result<Vec<ActionResult>> {
+    let keys: Vec<Option<String>> = actions.iter().map(|intent| intent.key.clone()).collect();
+    let verdicts = validate_actions(
+        actions,
+        portfolio,
+        instruments,
+        clock(),
+        Proposer::Strategy,
+        &|key| quotes.get(key).map(|quote| quote.ask_units),
+    )?;
+    let mut results = Vec::with_capacity(verdicts.len());
+    for verdict in verdicts {
+        let key = keys[verdict.index].clone();
+        if let Some(position) = key.as_ref().and_then(|key| portfolio.positions.get(key))
+            && position_origin(portfolio, position).is_some_and(|origin| origin != decision)
+        {
+            results.push(ActionResult {
+                index: verdict.index,
+                key,
+                side: verdict
+                    .action
+                    .as_ref()
+                    .map(|action| side_name(&action.side)),
+                units: 0,
+                outcome: "strategy_position_inherited".into(),
+                max_price: None,
+                refused: None,
+                gate_at_ms: None,
+            });
+            continue;
+        }
+        let Some(action) = verdict.action else {
+            results.push(ActionResult {
+                index: verdict.index,
+                key,
+                side: None,
+                units: 0,
+                outcome: verdict.reason,
+                max_price: None,
+                refused: None,
+                gate_at_ms: None,
+            });
+            continue;
+        };
+        let instrument = instruments
+            .iter()
+            .find(|i| i.key == action.instrument_key)
+            .ok_or("strategy_instrument_missing")?;
+        let side = side_name(&action.side);
+        if matches!(action.side, PlanSide::Buy)
+            && let Some(code) = buy_gate
+        {
+            results.push(ActionResult {
+                index: verdict.index,
+                key,
+                side: Some(side),
+                units: 0,
+                outcome: code.into(),
+                max_price: action.max_price,
+                refused: None,
+                gate_at_ms: None,
+            });
+            continue;
+        }
+        let mut refused = None;
+        let mut gate_at_ms = None;
+        let outcome = if matches!(action.side, PlanSide::ReviseExit) {
+            if portfolio.revise_exit(clock(), instrument, &action.exit_intent, decision)? {
+                "exit_revised"
+            } else {
+                "exit_revision_rejected"
+            }
+        } else if let Some(quote) = quotes.get_mut(&action.instrument_key) {
+            let buy = matches!(action.side, PlanSide::Buy);
+            let opens = buy && !portfolio.positions.contains_key(&instrument.key);
+            let max_price = action
+                .max_price
+                .ok_or("strategy_action_max_price_missing")?;
+            let now = clock();
+            gate_at_ms = Some(now);
+            let before = portfolio.fills.len();
+            match portfolio.execute_plan(
+                now,
+                instrument,
+                quote,
+                buy,
+                verdict.units,
+                max_price,
+                action.exit_intent,
+                decision,
+            )? {
+                Ok(()) => {
+                    if opens {
+                        portfolio
+                            .positions
+                            .get_mut(&instrument.key)
+                            .ok_or("strategy_position_missing")?
+                            .strategy_origin = Some(decision.into());
+                    }
+                    for fill in &portfolio.fills[before..] {
+                        quote.consume(fill);
+                    }
+                    "filled"
+                }
+                Err(refusal) => {
+                    let code = refusal.code();
+                    refused = Some(refusal);
+                    code
+                }
+            }
+        } else {
+            "quote_unavailable"
+        };
+        results.push(ActionResult {
+            index: verdict.index,
+            key,
+            side: Some(side),
+            units: verdict.units,
+            outcome: outcome.into(),
+            max_price: action.max_price,
+            refused,
+            gate_at_ms,
+        });
+    }
+    Ok(results)
+}

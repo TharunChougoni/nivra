@@ -9,7 +9,7 @@ pub(crate) const FILES: &[(&str, &[u8])] =
     include!(concat!(env!("OUT_DIR"), "/reference_strategies.rs"));
 
 /// The run id a fallback carries in strategy actions, fills and refusals.
-pub(crate) const FALLBACK_PREFIX: &str = "fallback:";
+pub(crate) use nivra_core::decision::FALLBACK_PREFIX;
 
 /// A `strategy_actions_v1` reference: `<name>.py` with a
 /// `{"version":1,"params":{...}}` parameter file.

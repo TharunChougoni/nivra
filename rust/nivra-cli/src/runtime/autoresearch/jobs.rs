@@ -426,6 +426,7 @@ pub(super) fn submit(
                 capital: c.sleeves.cash.capital,
                 sizing: c.sleeves.cash.policy(),
                 exit_policy: cfg.exit_policy.clone(),
+                risk_policy: cfg.risk.clone(),
                 worker,
                 costs: c.paper_costs.clone().ok_or("paper_costs_required")?,
                 max_drawdown_bps: rule(cfg, settings, Stage::QuoteReplay).max_drawdown_bps,
