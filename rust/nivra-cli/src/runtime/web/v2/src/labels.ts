@@ -357,7 +357,7 @@ export const STRATEGY_LABELS: Record<string, string> = {
   option_lot_unaffordable:
     "One lot near the money costs more than the options cash",
   no_active_strategy: "No accepted strategy yet",
-  strategy_lane_stood_down: "The equity lane chose to run no strategy",
+  strategy_lane_stood_down: "The desk lane chose to run no strategy",
   accepted: "Accepted by research",
   fallback: "Fallback: a shipped strategy that has not passed acceptance",
   strategy_engine_changed: "Accepted on a different engine build",
@@ -459,7 +459,7 @@ export function selectionReason(code: unknown): string {
 export const SELECTION = {
   title: "Sleeve selection",
   titleHint:
-    "Which strategy may take new risk in each sleeve, the comparison it read, and why it chose. The host's own rule and the equity lane's turn both write this record.",
+    "Which strategy may take new risk in each sleeve, the comparison it read, and why it chose. The host's own rule and the desk lane's turn both write this record.",
   latest: "Latest decision",
   history: "Selection history",
   historyHint:
@@ -952,7 +952,7 @@ export const CHART_TEXT = {
 };
 
 export const LANE_LABELS: Record<string, string> = {
-  equity: "Equity",
+  equity: "Desk",
   research: "Research",
   review: "Review",
   // Only journals written before the three-lane release name these.
@@ -1005,7 +1005,7 @@ export const OVERVIEW = {
       : "",
   lastDecision: "Last selection decision",
   lastDecisionHint:
-    "Why the host or the equity lane last chose what may take new risk in this sleeve.",
+    "Why the host or the desk lane last chose what may take new risk in this sleeve.",
   positions: "Open positions",
   noPositions: "No open positions.",
   alerts: "Alerts",

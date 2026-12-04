@@ -1,6 +1,6 @@
 # Source snapshot
 
-## Unreleased
+## 0.27.1 — 2026-12-04
 
 ### Added
 
@@ -35,9 +35,16 @@
 - The equity chart starts at 09:15 IST once the session has market-hours values,
   so a book opened overnight no longer squeezes the trading day. Before the open
   it shows every checkpoint.
+- Renamed the `equity` lane display label in the dashboard to **Desk** to match
+  its cross-sleeve (cash + options) supervision role.
 
 ### Fixed
 
+- Quiet held positions on a push-only WebSocket now trigger a proactive REST
+  quote refresh once their last mark or pushed quote reaches 1.2 s (before the
+  2 s financial freshness bound), and the protection poll timer only advances
+  when a refresh is actually dispatched. This prevents quiet mid-cap holdings
+  from blocking new entries in the same sleeve.
 - **The options sleeve had no chain from Wednesday to Friday.** The contract
   request asked for `current_week`, which is empty once Tuesday's Nifty weekly
   has expired, so preparation failed with `option_contract_rows` and the sleeve

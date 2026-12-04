@@ -5,6 +5,11 @@ use super::quotes::ReadKind;
 use crate::runtime::controller_events::{Event as ControllerEvent, Events};
 
 const QUOTE_POLL_MS: i64 = 2000;
+/// Minimum interval between proactive REST protection reads for quiet holdings.
+const HELD_POLL_MS: i64 = 1000;
+/// Proactively refresh a held position over REST once its last mark or pushed
+/// quote reaches this age, before it crosses `MAX_FINANCIAL_AGE_MS` (2000 ms).
+const HELD_REFRESH_LEAD_MS: i64 = 1200;
 /// The Nifty chain read. Every REST read shares 1,800 reads per 30 minutes;
 /// at 5 s the chain, scanner, depth and one held option stay under it.
 const OPTION_CHAIN_POLL_MS: i64 = 5000;
@@ -410,14 +415,17 @@ impl Controller {
     }
 
     fn protection_read(&mut self, now: i64) -> Result<()> {
-        if now - self.last_protection_read >= QUOTE_POLL_MS
+        if now - self.last_protection_read >= HELD_POLL_MS
             && !self.p.positions.is_empty()
             && !self.quote_reads.pending(ReadKind::Held)
         {
-            // A holding with a fresh pushed quote is already protected by
-            // `commit_pushed_depth`; a REST read would only spend the shared
-            // read quota. An option expiring today keeps the read: only the
-            // held read may flatten it.
+            // A holding that received a pushed quote recently is already
+            // protected by `commit_pushed_depth`; a REST read would only spend
+            // the shared read quota. Once a quiet holding's pushed quote or
+            // recorded mark ages past `HELD_REFRESH_LEAD_MS` (before the 2 s
+            // financial ceiling), proactively refresh it over REST so quiet
+            // holdings do not block new sleeve entries. An option expiring
+            // today always keeps the read: only the held read may flatten it.
             let session = self.p.options.as_ref().map_or_else(
                 || nivra_core::time::ExchangeDate::from_date(self.config.session).ok(),
                 |catalog| Some(catalog.session),
@@ -435,19 +443,20 @@ impl Controller {
                 .values()
                 .filter(|p| {
                     expiring(&p.instrument.key)
+                        || now.saturating_sub(p.marked_at) >= HELD_REFRESH_LEAD_MS
                         || crate::runtime::strategy::selection::executable(
                             &self.scan,
                             &p.instrument.key,
                             now,
                         )
-                        .is_none()
+                        .is_none_or(|q| now.saturating_sub(q.receipt) >= HELD_REFRESH_LEAD_MS)
                 })
                 .map(|p| p.instrument.clone())
                 .collect();
             if !held.is_empty() {
                 self.quote_reads.request(ReadKind::Held, held)?;
+                self.last_protection_read = now;
             }
-            self.last_protection_read = now;
         }
         if now - self.last_shadow_read >= QUOTE_POLL_MS
             && let Some(run) = &self.strategy

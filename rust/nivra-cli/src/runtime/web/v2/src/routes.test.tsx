@@ -59,7 +59,7 @@ test("every route shows its recorded data from the fixture day", async () => {
     screen
       .getAllByRole("link", { name: /^Read the conversation: / })
       .map((link) => link.getAttribute("aria-label")),
-    ["Equity", "Review", "Research"].map(
+    ["Desk", "Review", "Research"].map(
       (lane) => `Read the conversation: ${lane}`,
     ),
   );
@@ -204,7 +204,7 @@ test("backtest loads the example, replays it and keeps the hashes", async () => 
 
 test("a lane opens in the full reader and closes back to the lanes", async () => {
   await mountWorkspace({ hash: "#/lanes/equity" });
-  const reader = await screen.findByRole("region", { name: "Equity lane" });
+  const reader = await screen.findByRole("region", { name: "Desk lane" });
   await waitFor(() =>
     assert.ok(within(reader).getAllByText("Brief from Nivra").length > 0),
   );

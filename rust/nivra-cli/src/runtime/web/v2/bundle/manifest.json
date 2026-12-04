@@ -23,7 +23,7 @@
     "src/events.test.ts": "3a327b543ae1a705d329e2d572f87aa83c403b70a275b20953e19c557ea78a27",
     "src/events.ts": "fe3286e008a6f6c91c613b7489b41885a29d952020aa8cabefb207e0ea4a8f49",
     "src/labels.test.ts": "3d20b1c6bff1c93b5507dcb69f2335049235286d18f175aa8be2d12f99e9b281",
-    "src/labels.ts": "0a597c4121b6210b49ff310e7645b8b0aeca6081663d13131e3a3447b765ab76",
+    "src/labels.ts": "33f217db4c74bbe3c6477ab14e600b671d2d41cd021997a7b78991a6de833007",
     "src/main.tsx": "d04080234600b175f135c8c3a1ea5f93a61862a30f812d44aea758b4978fbe17",
     "src/model.test.ts": "1d41a58252c0b4df16862cc1ceb6f40344d73cef3edf2abbc34c91800206e443",
     "src/model.ts": "1541979db64bf22d02ae1d2710967bee03c087d3c8d8cbea63ec0c36391efd3e",
@@ -47,7 +47,7 @@
     "src/pages/research/Research.tsx": "b7cce8b650a8c4ebbb96cb8d262d411a3b842647ca6575844c80f0c783efec83",
     "src/pages/shared.tsx": "04fc6c91ba431954df16de7ddac46821eac304136c6b8a8c9fca23cc014d578b",
     "src/reads.ts": "649aba1d9e40732aa29b25310331dae1c7c5a3e9a1f4c03c43e867073d86ab34",
-    "src/routes.test.tsx": "7b775607a4aacd443b2bdf0713a14d803ffd1e042873bc5ce0fa61d406cdf586",
+    "src/routes.test.tsx": "99db27cd251d222e3bec5c40632f51b8d6da54c21417ce7b29d5d56e0b0bec87",
     "src/security.test.ts": "f0a2493faf8fa0c79c880a8c71de5c571d1f64e9d84670e8c6716a64438391e1",
     "src/series.test.ts": "42bbd457f8c25551fbd80ae3bad7c93a71f8a36a3e30569d873e5de048571aa8",
     "src/series.ts": "dd258d169a428dc1d034d3cdd4751753e7c1d8ada166d1d89d7362ee1b8f5ec1",
@@ -84,7 +84,7 @@
   "assets": {
     "LICENSES.txt": "5dba9b6c112c034d9791e89d9efedd03b03b5e34a3c4c1f7b516693d0c3f79d1",
     "app.css": "04e6eeb2a1b6eaa9b476fb40e54f983fcb1e8f2d163300715eecbe96df4e9eff",
-    "app.js": "e42857d422cef256edb084a275e06c5fd92b98a8fc49d9b9640359b61b07129d",
+    "app.js": "08d5953b5e8f30bdd6656684c1e6076279cc29cceddf8a0e11d9f5da4d4e985e",
     "index.html": "a75b8d41facbde06eb81e1addc1273dfb05db5f2f212be00e4a51db9ec63f3a8",
     "inter.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
     "uPlot.esm.js": "068506d72590b07d0e53e012ff1541813c52c09bded848b3f97fcd1d4b0fd3b2"
