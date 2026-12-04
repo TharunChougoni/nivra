@@ -1,11 +1,11 @@
 ---
 name: strategy-review
-description: Post-session checklist for the review lane when auditing a newly accepted or active strategy_actions_v1 strategy.
+description: Post-session checklist for the review lane when auditing a newly accepted or active strategy_actions_luau_v1 strategy.
 ---
 
 # Strategy Review Checklist
 
-Run this checklist when reviewing a session with a newly accepted or active `strategy_actions_v1` strategy. You are read-only: use `list`, `read`, `portfolio`, `decisions`, `evidence`, `intraday`, `session`, and `research_result` to verify facts; never claim a trade or policy change.
+Run this checklist when reviewing a session with a newly accepted or active `strategy_actions_luau_v1` strategy. You are read-only: use `list`, `read`, `portfolio`, `decisions`, `evidence`, `intraday`, `session`, and `research_result` to verify facts; never claim a trade or policy change.
 
 ## 1. Verify Replay Provenance and Acceptance
 

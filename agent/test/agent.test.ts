@@ -50,7 +50,7 @@ async function harness(
 ) {
   const dir = mkdtempSync(join(tmpdir(), "nivra-agent-test-"));
   const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
-  const { beforeTurn, beforeReview } = installFake(runtime, script);
+  const { beforeTurn } = installFake(runtime, script);
   const sent: Outbound[] = [];
   const done = new Map<string, (message: Outbound) => void>();
   let agent: LaneAgent;
@@ -62,32 +62,15 @@ async function harness(
         agent.handle(parseInbound(JSON.stringify({ v: PROTOCOL_VERSION, type: "tool_result", turn_id: message.turn_id, call_id: message.call_id, ...reply }))),
       );
     }
-    if (message.type === "turn_result" || message.type === "review_strategy_result") done.get(message.id)?.(message);
+    if (message.type === "turn_result") done.get(message.id)?.(message);
   };
-  agent = new LaneAgent({ runtime, promptsDir: prompts, send, beforeTurn, beforeReview, ...options });
+  agent = new LaneAgent({ runtime, promptsDir: prompts, send, beforeTurn, ...options });
   const run = (request: TurnRequest) =>
     new Promise<Extract<Outbound, { type: "turn_result" }>>((resolve) => {
       done.set(request.id, (message) => resolve(message as Extract<Outbound, { type: "turn_result" }>));
       agent.handle(request);
     });
-  const review = (source: string, source_sha256: string, id = "rev-1") =>
-    new Promise<Extract<Outbound, { type: "review_strategy_result" }>>((resolve) => {
-      done.set(id, (message) => resolve(message as Extract<Outbound, { type: "review_strategy_result" }>));
-      agent.handle(
-        parseInbound(
-          JSON.stringify({
-            v: PROTOCOL_VERSION,
-            type: "review_strategy",
-            id,
-            model: { provider: FAKE_PROVIDER, id: FAKE_MODEL, thinking: "off" },
-            fallback: { provider: FAKE_PROVIDER, id: FAKE_FALLBACK_MODEL, thinking: "off" },
-            source,
-            source_sha256,
-          }),
-        ),
-      );
-    });
-  return { dir, agent, sent, run, review };
+  return { dir, agent, sent, run };
 }
 
 test("a desk turn bridges every Rust tool call and reports usage, model and events", async () => {
@@ -442,9 +425,9 @@ test("a research turn works in its workspace with pi's coding tools beside the b
       {
         lane: "research",
         steps: [
-          { tool_calls: [{ name: "write", args: { path: "strategies/gap/draft.py", content: "EDGE = 1\n" } }] },
-          { tool_calls: [{ name: "edit", args: { path: "strategies/gap/draft.py", edits: [{ oldText: "EDGE = 1", newText: "EDGE = 2" }] } }] },
-          { tool_calls: [{ name: "bash", args: { command: "pwd > where.txt; env > env.txt; cat strategies/gap/draft.py" } }] },
+          { tool_calls: [{ name: "write", args: { path: "strategies/gap/draft.luau", content: "local EDGE = 1\n" } }] },
+          { tool_calls: [{ name: "edit", args: { path: "strategies/gap/draft.luau", edits: [{ oldText: "local EDGE = 1", newText: "local EDGE = 2" }] } }] },
+          { tool_calls: [{ name: "bash", args: { command: "pwd > where.txt; env > env.txt; cat strategies/gap/draft.luau" } }] },
           { tool_calls: [{ name: "ls", args: {} }, { name: "read", args: { path: skill } }, { name: "bash", args: { command: "exit 3" } }] },
           { tool_calls: [{ name: "backtest", args: { strategy: "gap" } }] },
           { text: "submitted" },
@@ -468,7 +451,7 @@ test("a research turn works in its workspace with pi's coding tools beside the b
   assert.equal(result.status, "ok", result.error);
   assert.deepEqual(agent.activeToolNames("research").sort(), [...NATIVE_TOOLS, "backtest", "research_history"].sort());
   assert.deepEqual(bridgedCalls, ["backtest"], "native calls never reach Rust");
-  assert.equal(readFileSync(join(cwd, "strategies", "gap", "draft.py"), "utf8"), "EDGE = 2\n");
+  assert.equal(readFileSync(join(cwd, "strategies", "gap", "draft.luau"), "utf8"), "local EDGE = 2\n");
   assert.equal(readFileSync(join(cwd, "where.txt"), "utf8").trim(), realpathSync(cwd));
   const env = readFileSync(join(cwd, "env.txt"), "utf8");
   assert.ok(env.includes(`HOME=${cwd}\n`), "installs and caches stay in the workspace");
@@ -568,41 +551,5 @@ test("malformed and colliding skills produce diagnostics without failing the tur
   assert.equal(emitted.length, diagnostics.length);
   // Default skills still loaded cleanly.
   assert.equal(agent.loadedSkills("review").length, 6);
-  agent.dispose();
-});
-
-test("review_strategy returns structured verdicts, supports fallback, and fails closed on invalid output", async () => {
-  const script: FakeScript = {
-    turns: [],
-    reviews: [
-      { text: '{"verdict":"safe","reasons":[]}' },
-      { text: '{"verdict":"unsafe","reasons":["attempts socket connect"]}' },
-      { error: "429 quota exceeded" },
-      { text: '{"verdict":"safe","reasons":[]}' },
-      { text: "not json at all" },
-    ],
-  };
-  const { agent, review } = await harness(script, () => ({ ok: true, output: {} }));
-
-  const safe = await review("def on_observation(obs):\n    return {'actions': []}\n", "sha-safe", "r1");
-  assert.equal(safe.status, "ok");
-  assert.equal(safe.verdict, "safe");
-  assert.deepEqual(safe.reasons, []);
-
-  const unsafe = await review("import socket", "sha-unsafe", "r2");
-  assert.equal(unsafe.status, "ok");
-  assert.equal(unsafe.verdict, "unsafe");
-  assert.deepEqual(unsafe.reasons, ["attempts socket connect"]);
-
-  const viaFallback = await review("def on_observation(obs):\n    return {'actions': []}\n", "sha-fb", "r3");
-  assert.equal(viaFallback.status, "ok");
-  assert.equal(viaFallback.verdict, "safe");
-  assert.equal(viaFallback.model, FAKE_FALLBACK_MODEL);
-
-  const malformed = await review("def on_observation(obs):\n    return {'actions': []}\n", "sha-bad", "r4");
-  assert.equal(malformed.status, "ok");
-  assert.equal(malformed.verdict, "unsafe");
-  assert.deepEqual(malformed.reasons, ["strategy_review_output_invalid"]);
-
   agent.dispose();
 });

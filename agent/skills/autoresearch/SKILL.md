@@ -37,18 +37,16 @@ A score you compute yourself is not a trial and not evidence.
    falsify it, the family (`trend`, `reversal`, `breakout` or a new slug) and
    the regime you expect (`trend`, `range` or `unknown`, decided only from
    information available at decision time).
-4. Write the strategy at `strategies/<name>/draft.py`, its params in
+4. Write the Luau strategy at `strategies/<name>/draft.luau`, its params in
    `strategies/<name>/draft.json` and its idea in `strategies/<name>/STRATEGY.md`.
-   For stage `bars` the draft holds Luau, not Python, whatever its file name.
-   Implement `on_bars(at_ms, split, bars, execution, params, state)` from the
-   `archive_bars_luau_v1` contract. `bars.len` counts the rows of the 1-based
-   arrays `bars.id`, `open_paise`, `high_paise`, `low_paise`, `close_paise` and
-   `volume`. `execution` carries the trusted `cash_paise`, the `held` units and
-   `entry_paise` by id, and a `reset` flag: size and exit from it, and drop any
-   simulated book in `state` when `reset` is set. Return an array of
-   `{ id = id, units = units }`, where zero units exit, or `{}` to hold. `0` and
-   `""` are true in Luau, and a field that does not exist is an error. For stage
-   `quote_replay` follow `strategy-abi`.
+   For stage `bars`, implement `on_bars(at_ms, split, bars, execution, params, state)`
+   from `archive_bars_luau_v1` (`bars.len` counts rows of 1-based arrays `bars.id`,
+   `open_paise`, `high_paise`, `low_paise`, `close_paise`, `volume`; `execution`
+   carries `cash_paise`, `held`, `entry_paise`, and `reset`; return `{ id = id, units = units }`
+   targets where `0` exits, or `{}` to hold). For stage `quote_replay`, implement
+   `on_observation(obs)` from `strategy_actions_luau_v1`. Read `strategy-abi` and
+   verify the draft with `nivra strategy-check --source strategies/<name>/draft.luau --params strategies/<name>/draft.json --kind <bar|action>`
+   before submitting.
 5. Call `backtest` once. Stage `bars` queues one bounded job and the verdict
    reaches your next turn: end the turn. Stage `quote_replay` replays recorded
    quotes inside the call and returns the verdict; a replay that passes

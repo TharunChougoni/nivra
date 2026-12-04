@@ -74,7 +74,7 @@ const agent = new LaneAgent({
   skillsDir: values.skills ?? join(packageRoot, "skills"),
   ...(values["workspace-skills"] ? { workspaceSkillsDir: values["workspace-skills"] } : {}),
   send,
-  ...(fakeHooks ? { beforeTurn: fakeHooks.beforeTurn, beforeReview: fakeHooks.beforeReview } : {}),
+  ...(fakeHooks ? { beforeTurn: fakeHooks.beforeTurn } : {}),
 });
 
 send({ v: PROTOCOL_VERSION, type: "ready", pi_version: VERSION, node: process.version, pid: process.pid });

@@ -5,7 +5,7 @@ description: How research finds a strategy the executor can run today. Replay th
 
 # Strategy library: evaluate and register reference strategies
 
-The executor runs one `strategy_actions_v1` strategy on each scan. It runs an
+The executor runs one `strategy_actions_luau_v1` strategy on each scan. It runs an
 accepted library version when one can run on this build. Otherwise it runs a
 configured fallback, which is labelled `fallback:<name>`. Your job is to put an
 accepted version in the library.
@@ -14,10 +14,10 @@ accepted version in the library.
 
 - `reference/strategies/` in the workspace holds the shipped strategies. It is
   read-only and refreshed with each release.
-  - Action strategies (`strategy_actions_v1`): `opening_range_breakout`,
+  - Action strategies (`strategy_actions_luau_v1`): `opening_range_breakout`,
     `vwap_reversion`, `relative_strength`, `bollinger_reversion`,
     `order_book_imbalance`, `circuit_magnet`, `volume_climax_reversal`,
-    `vwap_trend`. Each `<name>.py` has a `<name>.params.json` file shaped
+    `vwap_trend`. Each `<name>.luau` has a `<name>.params.json` file shaped
     `{"version":1,"params":{...}}`.
   - Bar strategies (`archive_bars_luau_v1`, params with
     `"abi":"archive_bars_luau_v1"`)
@@ -46,7 +46,7 @@ accepted version in the library.
    refusal as "this window is used up", not as a verdict on the strategy. A
    different window (a later closed session, or another configured
    `archive_window` dataset) is a fresh one-shot experiment.
-   For the chosen reference, `read` its `.py` and `.params.json`. Call
+   For the chosen reference, `read` its `.luau` and `.params.json`. Call
    `backtest` with:
    - `source`: the script text, unchanged.
    - `params`: the `params` object from the params file.
@@ -66,10 +66,11 @@ accepted version in the library.
    and active dates. `holdout_not_available` means the window covered fewer
    than two sessions.
 5. When the reference does not pass, write a variant at
-   `strategies/<new-name>/draft.py` with its params in `draft.json`, and pass
+   `strategies/<new-name>/draft.luau` with its params in `draft.json`, and pass
    `strategy: <new-name>`. Change one idea at a time, for example the entry
    threshold, the hold time or the cost margin. Read the `strategy-abi` skill
-   first. Never loosen a cost margin below the round-trip cost. Wait for a
+   first and verify with `nivra strategy-check --source strategies/<new-name>/draft.luau --params strategies/<new-name>/draft.json --kind action`.
+   Never loosen a cost margin below the round-trip cost. Wait for a
    later window before you replay it: the window you just graded is spent.
 6. Update `strategies/<name>/STRATEGY.md` for each strategy you replay: the
    idea, the regime fit, the params, the status (`draft`, `replayed`,
