@@ -1,6 +1,6 @@
 # Source snapshot
 
-## Unreleased
+## 0.28.0 — 2026-12-04
 
 ### Fixed
 
@@ -20,7 +20,6 @@
 - The lane can tell when the options strategy has lost its day.
   `strategies.options.status.coverage.spot_bars_from` is the minute the index
   bars start, and the prompt says which strategy can still enter.
-
 - The secret guard no longer blanks ordinary text such as `risk-off` or `task-id`.
   It matched `sk-` inside any word. It now needs a word start, or a key body of
   twenty characters or more after it.
