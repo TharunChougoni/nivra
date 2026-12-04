@@ -282,9 +282,10 @@ test("laneStats orders lanes, counts failures and fallbacks, and takes totals fr
   );
   assert.deepEqual(
     stats.map((s) => s.lane),
-    ["equity", "fno", "gate", "review", "research", "custom"],
+    ["equity", "review", "research", "custom", "fno"],
   );
-  const fno = stats[1];
+  // A lane only an older journal names keeps its turns, after the three lanes.
+  const fno = stats[4];
   assert.equal(fno.turns, 4);
   assert.equal(fno.failed, 2);
   assert.equal(fno.fallbacks, 1);
@@ -296,19 +297,19 @@ test("laneStats orders lanes, counts failures and fallbacks, and takes totals fr
   assert.equal(fno.usage_basis, "api");
   assert.equal(fno.last?.at_ms, 4);
   // no API row: sum what was loaded and say so
-  assert.equal(stats[3].cost_usd, 0.5);
-  assert.equal(stats[3].usage_basis, "loaded");
+  assert.equal(stats[1].cost_usd, 0.5);
+  assert.equal(stats[1].usage_basis, "loaded");
 });
 test("laneStats keeps unknown usage unknown instead of zero", () => {
-  const [, fno, gate] = laneStats(
-    [turn("fno", { usage: null, elapsed_ms: undefined })],
+  const [equity, review] = laneStats(
+    [turn("equity", { usage: null, elapsed_ms: undefined })],
     null,
   );
-  assert.equal(fno.cost_usd, null);
-  assert.equal(fno.p50_ms, null);
-  assert.equal(fno.usage_basis, null);
-  assert.equal(gate.turns, 0);
-  assert.equal(gate.last, undefined);
+  assert.equal(equity.cost_usd, null);
+  assert.equal(equity.p50_ms, null);
+  assert.equal(equity.usage_basis, null);
+  assert.equal(review.turns, 0);
+  assert.equal(review.last, undefined);
 });
 test("equityStats reads drawdown and day net only from recorded checkpoints", () => {
   const pts = [100, 110, 99, 105].map((value, i) => ({ at: i * 1000, value }));
@@ -331,7 +332,7 @@ test("equityStats reads drawdown and day net only from recorded checkpoints", ()
   );
 });
 test("a truncated journal is reported as newest N with the rest not loaded, never as a total", () => {
-  const rows = [turn("gate"), turn("gate")];
+  const rows = [turn("equity"), turn("equity")];
   assert.equal(journalCoverage({ turns: rows, total: 2 }).label, null);
   const cut = journalCoverage({
     turns: rows,

@@ -15,25 +15,19 @@ pub(crate) struct ResearchLaunch {
 pub(crate) struct LaunchBook {
     pub halted: bool,
     pub stopped: bool,
-    pub decision_pending: bool,
     pub context_unavailable: bool,
 }
 
 impl ResearchLaunch {
     pub(crate) fn for_book(book: LaunchBook) -> Self {
         Self {
-            registered: !book.halted
-                && !book.stopped
-                && !book.context_unavailable
-                && !book.decision_pending,
+            registered: !book.halted && !book.stopped && !book.context_unavailable,
             reason: if book.context_unavailable {
                 "controller_session_end_unavailable"
             } else if book.halted {
                 "book_halted"
             } else if book.stopped {
                 "book_stopped"
-            } else if book.decision_pending {
-                "owner_decision_pending"
             } else {
                 "ready"
             },

@@ -363,7 +363,6 @@ export interface MockData {
   triggerEvents: {
     at_ms: number;
     event: string;
-    escalate?: boolean;
     lane?: string;
     kind?: string;
     reason?: string;
@@ -974,20 +973,10 @@ export function createMockData(
   const triggerEvents: MockData["triggerEvents"] = [];
   const tr = rng(seed + 4242);
   const MODEL = {
-    fno: {
-      provider: "openai-codex",
-      id: "gpt-6.1-sol",
-      fallback: "gpt-6.1-terra",
-    },
     equity: {
       provider: "openai-codex",
       id: "gpt-6.2-sol",
       fallback: "gpt-6.1-terra",
-    },
-    gate: {
-      provider: "google",
-      id: "gemini-3-flash",
-      fallback: "gemini-3-flash-lite",
     },
     research: {
       provider: "anthropic",
@@ -1001,9 +990,7 @@ export function createMockData(
     },
   } as const;
   const price = {
-    fno: [1.25e-6, 7e-6],
     equity: [1.25e-6, 7e-6],
-    gate: [0.1e-6, 0.4e-6],
     research: [3e-6, 15e-6],
     review: [5e-6, 25e-6],
   } as const;
@@ -1037,23 +1024,17 @@ export function createMockData(
   ): AgentTurn => {
     const m = MODEL[lane];
     const range = {
-      fno: [8_000, 40_000],
       equity: [8_000, 30_000],
-      gate: [1_300, 5_200],
       research: [20_000, 90_000],
       review: [9_000, 30_000],
     }[lane];
     const input = {
-      fno: tr.int(18_000, 45_000),
       equity: tr.int(15_000, 35_000),
-      gate: tr.int(3_000, 6_500),
       research: tr.int(30_000, 80_000),
       review: tr.int(12_000, 25_000),
     }[lane];
     const output = {
-      fno: tr.int(1_000, 3_500),
       equity: tr.int(600, 2_000),
-      gate: tr.int(120, 320),
       research: tr.int(1_500, 5_000),
       review: tr.int(600, 2_000),
     }[lane];
@@ -1061,6 +1042,9 @@ export function createMockData(
     const turn: AgentTurn = {
       turn_id: turnId,
       lane,
+      role: { equity: "portfolio", research: "researcher", review: "reviewer" }[
+        lane
+      ],
       at_ms: t,
       cutoff_ms: t - 750,
       scope: lane === "research"
@@ -1079,7 +1063,7 @@ export function createMockData(
         input,
         output,
         Math.floor(input * (0.4 + tr.next() * 0.4)),
-        tr.int(1, lane === "gate" ? 2 : 4),
+        tr.int(1, 4),
       ),
       fallback: null,
       trigger,
@@ -1097,24 +1081,6 @@ export function createMockData(
     };
     return turn;
   };
-  const instKeys = (names: string[]) =>
-    names.map((n) => (bySymbol.get(n) ?? findFo(n)).key);
-  const reasonsDeclined = [
-    "one tick, no depth",
-    "spread wider than two ticks",
-    "already positioned in this name",
-    "move reversed inside the gate window",
-    "no volume confirmation",
-    "stale receipt on the second leg",
-    "inside the opening noise band",
-    "correlated with an open position",
-  ];
-  const reasonsEscalated = [
-    "breakout with bid depth confirmed",
-    "relative strength persists across three samples",
-    "volume and spread both improved",
-    "protective review is due on an open position",
-  ];
   const toolsFor = (
     names: string[],
     failing?: { name: string; error: string },
@@ -1125,60 +1091,22 @@ export function createMockData(
         : { name, ok: true, error: null },
     );
 
-  // Escalated gate -> decision -> review chain for each scripted decision.
-  decisions.forEach((d, i) => {
-    const names = script[i].plan.map((p) => p[1]);
-    const trig = {
-      kind: d.trigger.kind,
-      reason: d.trigger.reason,
-      instruments: instKeys(names),
-    };
-    const validated = d.actions.filter((a) => a.reason === "accepted").length;
-    if (d.trigger.kind !== "scheduled") {
-      const t = d.at - 42_000;
-      turns.push(
-        mkTurn("gate", t, trig, {
-          tool_calls: toolsFor(["snapshot", "verdict"]),
-          verdict: { escalate: true, reason: tr.pick(reasonsEscalated) },
-        }),
-      );
-      triggerEvents.push({ at_ms: t, event: "gated", escalate: true });
-    }
+  // An equity choice and its review for each scripted decision.
+  decisions.forEach((d) => {
     turns.push(
-      mkTurn("fno", d.at - 18_000, trig, {
-        tool_calls: toolsFor(
-          ["snapshot", "quotes", "bars", "positions", "propose_plan"],
-          i === 6
-            ? { name: "bars", error: "instrument_not_in_universe" }
-            : undefined,
-        ),
-        plan: {
-          status: validated === d.actions.length ? "validated" : "partial",
-          stance: d.stance,
-          actions: d.actions.length,
-          error: null,
-          requested: d.actions.map((a) => ({
-            side: a.side,
-            instrument_key: a.reqKey,
-            units: a.side === "sell" ? a.units : null,
-            max_price: a.maxPrice == null ? null : d2(a.maxPrice),
-          })),
-          verdicts: d.actions.map((a) => ({
-            index: a.index,
-            ok: a.reason === "accepted",
-            reason: a.reason,
-            units: a.reason === "accepted" ? a.units : 0,
-            instrument_key: a.reason === "accepted" ? a.reqKey : null,
-            side: a.side,
-          })),
+      mkTurn(
+        "equity",
+        d.at - 18_000,
+        { kind: "schedule", reason: "regime_changed", instruments: [] },
+        {
+          tool_calls: toolsFor([
+            "session",
+            "prospects",
+            "decisions",
+            "strategy_select",
+          ]),
         },
-        paper: {
-          status:
-            validated > 0
-              ? "committed_for_paper_execution"
-              : "refused_by_validation",
-        },
-      }),
+      ),
     );
     turns.push(
       mkTurn(
@@ -1187,25 +1115,15 @@ export function createMockData(
         {
           kind: "post_fill",
           reason: "review fills against the plan",
-          instruments: trig.instruments,
+          instruments: [],
         },
-        {
-          tool_calls: toolsFor(["fills", "positions"]),
-          plan: {
-            status: "validated",
-            stance: validated ? "hold" : "no_change",
-            actions: 0,
-            error: null,
-          },
-        },
+        { tool_calls: toolsFor(["fills", "positions"]) },
       ),
     );
   });
-  // Scheduled position reviews and noise: declined gates, research turns.
+  // Scheduled strategy reviews and research turns.
   const scheduled = 14,
     research = 14;
-  const target = 120;
-  const declined = target - turns.length - scheduled - research;
   const spread = (n: number, from: number, to: number) =>
     Array.from({ length: n }, () =>
       Math.round(from + tr.next() * (to - from)),
@@ -1224,30 +1142,6 @@ export function createMockData(
         { tool_calls: toolsFor(["snapshot", "positions"]) },
       ),
     );
-  }
-  for (const t of spread(declined, at(9, 16), at(15, 26))) {
-    const names = [tr.pick(equities).symbol];
-    turns.push(
-      mkTurn(
-        "gate",
-        t,
-        {
-          kind: tr.pick(["entry_candidate", "price_move", "entry_candidate"]),
-          reason: tr.pick([
-            "momentum screen",
-            "move over 30 bps in 5m",
-            "volume spike",
-            "tick imbalance",
-          ]),
-          instruments: instKeys(names),
-        },
-        {
-          tool_calls: toolsFor(["snapshot", "verdict"]),
-          verdict: { escalate: false, reason: tr.pick(reasonsDeclined) },
-        },
-      ),
-    );
-    triggerEvents.push({ at_ms: t, event: "gated", escalate: false });
   }
   const researchTopics = [
     "bank earnings preview",
@@ -1294,21 +1188,16 @@ export function createMockData(
     const t = turns.filter((x) => x.lane === lane)[nth];
     if (t) patch(t);
   };
-  mark("fno", 3, (t) => {
+  mark("equity", 3, (t) => {
     t.fallback = {
-      to: { id: MODEL.fno.fallback },
+      to: { id: MODEL.equity.fallback },
       reason: "provider_overloaded",
     };
-    t.model = MODEL.fno.fallback;
+    t.model = MODEL.equity.fallback;
   });
-  mark("gate", 9, (t) => {
-    t.fallback = { to: { id: MODEL.gate.fallback }, reason: "rate_limited" };
-    t.model = MODEL.gate.fallback;
-  });
-  mark("fno", 8, (t) => {
+  mark("equity", 8, (t) => {
     t.status = "error";
     t.error = "turn_timeout";
-    t.plan = null;
     t.elapsed_ms = 60_000;
   });
   // The pre-open strategy choice the host applied.
@@ -1330,11 +1219,6 @@ export function createMockData(
       previous: "vwap_trend",
       reason: "turn_not_ok",
     };
-  });
-  // A validated plan whose paper outcome the journal does not hold: the
-  // dashboard reports that fact instead of inferring a decision.
-  mark("fno", 10, (t) => {
-    t.paper = null;
   });
   mark("research", 6, (t) => {
     t.status = "error";
@@ -2138,13 +2022,7 @@ export function agentAt(
   const triggers: Record<string, number> = {};
   for (const e of data.triggerEvents) {
     if (e.at_ms > now) break;
-    const k =
-      e.event === "gated"
-        ? e.escalate
-          ? "gate_escalated"
-          : "gate_declined"
-        : e.event;
-    triggers[k] = (triggers[k] ?? 0) + 1;
+    triggers[e.event] = (triggers[e.event] ?? 0) + 1;
   }
   return {
     v: 1,
@@ -2173,8 +2051,7 @@ const TOOL_ARGS: Record<string, (instruments: string[]) => unknown> = {
   bars: (i) => ({ instrument: i[0], interval: "1m", limit: 60 }),
   positions: () => ({}),
   fills: () => ({ limit: 20 }),
-  propose_plan: () => ({ stance: "see answer", actions: "see plan" }),
-  verdict: () => ({ escalate: "see answer" }),
+  strategy_select: () => ({ strategy_id: "see answer", reason: "see answer" }),
   web_search: () => ({ query: "market breadth NSE today" }),
   web_fetch: () => ({ url: "https://example.com/markets/breadth" }),
   news_lookup: () => ({ topic: "sector news", limit: 5 }),
@@ -2201,20 +2078,13 @@ export function transcriptAt(
     started_ms: rows[n ? split : 0]?.at_ms ?? data.openMs,
     provider: rows[0]?.provider ?? null,
     model: rows[0]?.model ?? null,
-    thinking: lane === "gate" ? "low" : "medium",
+    thinking: "medium",
   }));
   const exchanges = rows.map((turn, i): TranscriptExchange => {
     const keys = turn.trigger?.instruments ?? [];
     const at_ms = (turn.at_ms ?? 0) + 20;
     const failed = turn.status === "error";
-    const calls = [...(turn.tool_calls ?? [])];
-    // Multi-name decisions look at each name, which makes a long tool run.
-    if (lane === "decision" && keys.length > 2)
-      calls.splice(
-        2,
-        0,
-        ...keys.map(() => ({ name: "intraday", ok: true, error: null })),
-      );
+    const calls = turn.tool_calls ?? [];
     const items: TranscriptItem[] = [
       {
         kind: "thinking",
@@ -2255,11 +2125,9 @@ export function transcriptAt(
     } else
       items.push({
         kind: "text",
-        text: turn.verdict
-          ? `${turn.verdict.escalate ? "Escalating" : "Declining"}: ${turn.verdict.reason}.`
-          : turn.plan
-            ? `Stance ${turn.plan.stance ?? "hold"}; ${turn.plan.actions ?? 0} action(s) proposed for validation.`
-            : "Findings recorded for the evidence library.",
+        text: turn.selection
+          ? `Selected ${turn.selection.strategy_id}.`
+          : "Findings recorded for the evidence library.",
         truncated: false,
       });
     const body = `Brief:\n${JSON.stringify({ session: data.day, lane, trigger: turn.trigger, book: { cash: "5000", positions: 0 } }, null, 2)}`;
@@ -2830,8 +2698,7 @@ export function sessionsAt(data: MockData, now: number): SessionsResponse {
 }
 
 const LANE_BUDGETS: Record<string, [string, number, number]> = {
-  decision: ["gpt-6.1-sol", 60, 4],
-  gate: ["gemini-3-flash", 200, 1],
+  equity: ["gpt-6.2-sol", 200, 4],
   research: ["claude-sonnet-5", 20, 3],
   review: ["claude-opus-5", 16, 2],
 };
@@ -3159,13 +3026,8 @@ export function researchAt(data: MockData, now: number): ResearchResponse {
     .slice(-100)
     .reverse()
     .map((e) => ({
-      event:
-        e.event === "gated"
-          ? e.escalate
-            ? "gate_escalated"
-            : "gate_declined"
-          : e.event,
-      lane: e.lane ?? (e.event === "gated" ? "gate" : null),
+      event: e.event,
+      lane: e.lane ?? null,
       at_ms: e.at_ms,
       reason: null,
       triggers: e.kind ? [{ kind: e.kind, reason: e.reason ?? null }] : [],

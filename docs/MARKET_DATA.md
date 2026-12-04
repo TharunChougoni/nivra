@@ -848,14 +848,12 @@ Empty or invalid depth remains
 visible as a missing touch. The archive also records option reads for held
 positions when they supply the scanner.
 
-Each gate turn records the exact option chain and triggers, the screen
-thresholds, the original quotes for the displayed candidates, the ranked
-verdict, and the keys and reason codes for dropped prospects. A failed gate
-turn has no verdict. A completed gate turn's time identifies its input here.
-A turn with no option chain records an `option_gate_chain_missing` gap and one
-without a fresh spot records `option_gate_spot_missing`, instead of an empty
-gate observation. The fno
-lane's choices continue to appear in the paper decision journal.
+Each [option chain signal](AGENT.md#option-chain-signals) writes one `gate` row:
+the exact chain and signals, the thresholds, the fresh spot and the original
+quotes for the listed candidates, each marked tradable or not. No model screens
+the row, so its verdict is `escalate: false` with the reason `no_model_screen`.
+Rows from older builds hold the gate model's verdict and ranked prospects, or no
+verdict when its turn failed.
 
 The research replay reads a bounded gate cohort, not every gate row. It keeps
 one observation per holding window, samples at most 128 evenly from the first

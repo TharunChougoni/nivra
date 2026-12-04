@@ -1,8 +1,10 @@
 use super::*;
+use nivra_core::sleeve::Sleeve;
+use nivra_store::sleeve_writer;
 
 fn issue_137_planner_config(dir: &std::path::Path) -> (Config, planner::PlannerConfig) {
     let mut c = super::super::super::tests::config(dir);
-    let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"fno":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
+    let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"equity":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
     let file = dir.join("planner.json");
     fs::write(&file, serde_json::to_vec(&cfg).unwrap()).unwrap();
     c.planner_config = Some(file);
@@ -12,7 +14,7 @@ fn issue_137_planner_config(dir: &std::path::Path) -> (Config, planner::PlannerC
 fn closed_flat_planner_halt_is_recovered_without_financial_change() {
     let d = tempfile::tempdir().unwrap();
     let (c, cfg) = super::super::super::decision::decision_fixture_config(d.path());
-    cfg.validate_fno_lane().unwrap();
+    cfg.validate_pi_lanes().unwrap();
     let mut db = open_book(&c).unwrap();
     let mut p = load_wide(&mut db, &c).unwrap();
     redecision::initialize(&mut db, &c, &p, Some(&cfg), start()).unwrap();
@@ -112,7 +114,7 @@ fn halted_model_led_book_enters_reviewed_protection_only_mode() {
     for corrected in [false, true] {
         let d = tempfile::tempdir().unwrap();
         let (c, mut cfg) = super::super::super::decision::decision_fixture_config(d.path());
-        cfg.validate_fno_lane().unwrap();
+        cfg.validate_pi_lanes().unwrap();
         let mut db = open_book(&c).unwrap();
         let mut p = load_wide(&mut db, &c).unwrap();
         p.model_led = true;
@@ -229,6 +231,14 @@ fn live_config_mismatch_suspends_planner_without_halting_the_book() {
         "planner_configuration_changed_apply_required",
     )
     .unwrap();
+    // The book an older build left: its plan lane still holds both sleeves.
+    for sleeve in Sleeve::ALL {
+        let vacant = sleeve_writer::read(&db, sleeve).unwrap().unwrap();
+        assert_eq!(vacant.writer(), None);
+        sleeve_writer::assign(&db, sleeve, Some(&vacant), Some(redecision::PI_WRITER))
+            .unwrap()
+            .unwrap();
+    }
     drop(db);
 
     // Repointing the policy in memory
@@ -242,6 +252,10 @@ fn live_config_mismatch_suspends_planner_without_halting_the_book() {
     config_apply(&applied, true).unwrap();
     let mut db = open_book(&c).unwrap();
     assert!(!redecision::blocked(&db, &c).unwrap());
+    for sleeve in Sleeve::ALL {
+        let released = sleeve_writer::read(&db, sleeve).unwrap().unwrap();
+        assert_eq!((released.writer(), released.generation()), (None, 3));
+    }
     let recovered = load_wide(&mut db, &c).unwrap();
     assert!(recovered.stopped && !recovered.halted);
     assert_eq!(recovered.health, "operator_stopped");
@@ -294,7 +308,7 @@ fn planner_incident_never_halts_a_closed_book() {
 fn stopped_recovery_retires_interrupted_pending_claim_without_replay() {
     let d = tempfile::tempdir().unwrap();
     let (c, cfg) = super::super::super::decision::decision_fixture_config(d.path());
-    cfg.validate_fno_lane().unwrap();
+    cfg.validate_pi_lanes().unwrap();
     let mut db = open_book(&c).unwrap();
     let mut p = load_wide(&mut db, &c).unwrap();
     redecision::initialize(&mut db, &c, &p, Some(&cfg), start()).unwrap();
@@ -828,7 +842,7 @@ fn recovery_owner_receipt_compatibility() {
     .unwrap();
     drop(db);
     let (owner_c, owner) = super::super::super::decision::decision_fixture_config(d.path());
-    owner.validate_fno_lane().unwrap();
+    owner.validate_pi_lanes().unwrap();
     let recover_error = planner_recover(&owner_c, true).unwrap_err().to_string();
     let apply_error = config_apply(&owner_c, true).unwrap_err().to_string();
     eprintln!(

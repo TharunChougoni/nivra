@@ -29,10 +29,9 @@ signal, adds cost and noise without an edge we can measure.
 | Acceptance | A deterministic after-cost replay accepts or rejects a strategy and registers accepted versions, hash-pinned, in the strategy library. Paper candidates are eligible as soon as they pass replay. A forward test supplies separate evidence for the equity lane. |
 | Forward testing | One reviewed candidate can trade a separate virtual cash book on the same quote receipts as the active paper strategy. The equity lane can use a completed comparison when it selects a version. |
 | Strategy switches | The book records the run that opened each strategy position. A replacement strategy leaves inherited positions to their existing protection. |
-| Strategy executor | The paper controller runs the active strategy on eligible quote updates. It sends that strategy's actions through the same execution gate as model plans: identity, cash, fees and quotes no more than 2 s old. |
+| Strategy executor | The paper controller runs the active strategy on eligible quote updates. It sends that strategy's actions through the execution gate: identity, cash, fees and quotes no more than 2 s old. |
 | Equity lane | Supervises the cash strategy. It picks the active strategy before the open, reviews it at the open, on regime changes, on health triggers and before the close. |
-| Fno lane | Trades Nifty options: gated F&O signals, option fills and option position risk. |
-| Gate lane | Screens Nifty options. Chain moves start its turns; it ranks F&O prospects for the fno lane, which alone decides the bet. It never sees cash entries. |
+| Options sleeve | No writer opens options. The host records option chain signals in the archive, and the options shadow replays deterministic rules on that tape. A rule that qualifies will claim the sleeve in code. |
 | Review lane | Reviews the day after the seal and leaves an agenda for research. |
 
 Deterministic code still owns validation, credentials, cash and fees, fills and

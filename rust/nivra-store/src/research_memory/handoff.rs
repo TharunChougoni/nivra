@@ -10,9 +10,6 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 /// Canonical three-role split for pi model sessions.
-///
-/// Pre-cutover `gate` and `fno` lanes stay wired to their current options
-/// mandate until a long-option algorithm qualifies in shadow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelRole {

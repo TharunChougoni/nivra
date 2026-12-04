@@ -15,7 +15,7 @@
 //! replay, and offline `archive option-replay` CLI, six for the per-sleeve
 //! selection policy and its records, and one for the reviewer session's
 //! reserved-holdout boundary (#98). Three more cover sleeve writer ownership
-//! and entry refusal in the cash and F&O commit paths (#94). Two cover the
+//! and entry refusal in the cash and option commit paths (#94). Two cover the
 //! funded sizing policy at the replay boundary (#95), and one checks archive
 //! replay parity after restarting the options shadow (#93). One covers the
 //! dashboard selection history, paging and session scope (#87).
@@ -28,12 +28,13 @@
 //! Two verify canonical three-role mapping, persisted handoffs, brief
 //! reconstruction, and expired/stale-generation refusal (#98).
 //! One drives the research loop through a model outage and its backoff.
+//! Removing the fno and gate lanes lowered the limit by three.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 591;
+pub const LIMIT: usize = 588;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

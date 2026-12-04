@@ -4,7 +4,6 @@ import { laneHref } from "../../app/router";
 import { useRead, useRevision } from "../../reads";
 import {
   LANE_ORDER,
-  MODEL_LANES,
   journalCoverage,
   laneStats,
 } from "../../model";
@@ -64,7 +63,7 @@ export function LanesPage() {
   const stats = useMemo(
     () =>
       laneStats(turns, agent?.usage).filter(
-        (s) => MODEL_LANES.includes(s.lane) || s.turns > 0,
+        (s) => LANE_ORDER.includes(s.lane) || s.turns > 0,
       ),
     [turns, agent],
   );
@@ -118,7 +117,7 @@ export function LanesPage() {
       </Rise>
       <Rise>
         <Loadable state={state.agentState} hasValue={!!agent} rows={3}>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {stats.map((s) => (
               <LaneCard key={s.lane} stats={s} budget={budgetOf(s.lane)} />
             ))}

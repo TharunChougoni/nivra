@@ -4,6 +4,46 @@
 
 ### Changed
 
+- **Breaking:** the `fno` and `gate` model lanes are gone. Nivra runs three
+  lanes: `equity`, `research` and `review`. No lane opens, sells or revises
+  Nifty options, and the options sleeve has no entry writer until an options
+  strategy claims it. Held options keep their stops, targets, time exits and
+  expiry handling. The cash sleeve also has no writer while `strategy_execution`
+  is off.
+
+  To move an installed host forward, write a new planner file with these edits:
+
+  1. Remove `agent.lanes.fno` and `agent.lanes.gate`. A policy that names either
+     is refused with `planner_config_invalid`.
+  2. Keep or add `agent.lanes.equity`. The paper controller requires it
+     (`pi_paper_equity_lane_required`).
+  3. Remove `agent.triggers.fno` and `agent.triggers.fo.threshold_rise` if
+     present. The other `agent.triggers.fo` keys still apply.
+  4. If `strategy_review` is absent, the strategy code review now uses the
+     `agent.lanes.review` model instead of the gate's. Add `strategy_review` to
+     keep the model you had.
+
+  Check the file with the new binary's `nivra planner config-check`. Install the
+  binary together with its `agent/` package while the service is stopped, and
+  apply the file as in
+  [change the planner policy](docs/OPERATIONS.md#change-the-planner-policy).
+  With an open book, `config-apply` suspends the old options writer and retires
+  any plan still waiting to execute. With a closed book, the next rollover binds
+  the new file and opens both sleeves without a writer. Journals and spend from
+  the old lanes stay readable.
+- The strategy replay fingerprint changed, because the trade plan parser is no
+  longer part of it. Accepted strategy versions do not run on this build until
+  you replay and register them again. The configured fallback runs meanwhile.
+- The equity lane now has the `research` tool. Its question runs as a research
+  turn, and the answer arrives in a later equity brief.
+- Option chain moves no longer start a model turn. The host writes each one to
+  the option archive as a `gate` row with the chain, the thresholds and the
+  original quotes. `autoresearch` comparisons and the options shadow keep
+  reading that tape. Their frozen gate arm stays in cash on these rows.
+- `GET /api/v1/agent` turns carry the canonical `role`: `portfolio`,
+  `researcher` or `reviewer`. Readiness takes `models.status` from the equity
+  lane.
+- Removed `nivra agent-shadow-report`, which only reported fno turns.
 - Simplified the release and updater workflow: added `scripts/release.sh vX.Y.Z`
   for one-command local musl build/sign/publish, allowed `nivra update
   --operator-stopped` on a stopped host with a fresh uninitialized paper book,

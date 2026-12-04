@@ -83,7 +83,7 @@
       "entry": "/opt/nivra/agent/dist/src/main.js",
       "agent_dir": "/var/lib/nivra/pi",
       "lanes": {
-        "fno": {
+        "equity": {
           "model": {
             "provider": "openai-codex",
             "id": "gpt-6.1-sol",
@@ -115,6 +115,12 @@
           "max_tool_calls": 40
         }
       }
+    },
+    "strategy_execution": {
+      "enabled": true,
+      "fallback": [
+        "vwap_trend"
+      ]
     }
   },
   "bundle": {
@@ -130,12 +136,6 @@
         "key": "NSE_EQ|INE040A01034",
         "symbol": "HDFCBANK",
         "series": "EQ",
-        "tick": "0.05"
-      },
-      {
-        "key": "NSE_FO|26000CE",
-        "symbol": "NIFTY 26000 CE 20 OCT 26",
-        "series": "CE",
         "tick": "0.05"
       }
     ],
@@ -257,7 +257,7 @@
   "script": {
     "turns": [
       {
-        "lane": "fno",
+        "lane": "equity",
         "steps": [
           {
             "tool_calls": [
@@ -309,31 +309,16 @@
           {
             "tool_calls": [
               {
-                "name": "plan",
+                "name": "strategy_select",
                 "args": {
-                  "actions": [
-                    {
-                      "instrument_key": "NSE_FO|26000CE",
-                      "side": "buy",
-                      "units": null,
-                      "conviction": null,
-                      "max_price": "70.00",
-                      "rationale": "Call on a firm open; the host sizes it to whole lots from the options sleeve.",
-                      "exit_intent": {
-                        "target": "100.00",
-                        "stop": "49.00",
-                        "time": null
-                      }
-                    }
-                  ],
-                  "stance": "selective",
-                  "notes": "Waiting on research for follow-through; one option lot from the options sleeve."
+                  "strategy_id": "fallback:vwap_trend",
+                  "reason": "No accepted version can run; keep the first configured fallback while research answers."
                 }
               }
             ]
           },
           {
-            "text": "Proposed one small RELIANCE buy; asked research whether the move persists."
+            "text": "Kept the fallback; asked research whether the opening move persists."
           }
         ]
       },
@@ -364,7 +349,7 @@
         ]
       },
       {
-        "lane": "fno",
+        "lane": "equity",
         "steps": [
           {
             "tool_calls": [
@@ -377,41 +362,18 @@
           {
             "tool_calls": [
               {
-                "name": "plan",
+                "name": "strategy_select",
                 "args": {
-                  "actions": [],
-                  "stance": "hold",
-                  "notes": "Research says persistence is unproven; hold."
+                  "strategy_id": "fallback:vwap_trend",
+                  "reason": "Research says persistence is unproven; keep the running fallback."
                 }
               }
             ]
           },
           {
-            "text": "Read the research update; holding."
+            "text": "Read the research update; keeping the fallback."
           }
         ]
-      }
-    ]
-  },
-  "options": {
-    "session": "2026-10-16",
-    "underlying_key": "NSE_INDEX|Nifty 50",
-    "underlying_symbol": "NIFTY",
-    "expiry": "2026-10-20",
-    "spot": "26010",
-    "contracts": [
-      {
-        "key": "NSE_FO|26000CE",
-        "symbol": "NIFTY 26000 CE 20 OCT 26",
-        "underlying_key": "NSE_INDEX|Nifty 50",
-        "underlying_symbol": "NIFTY",
-        "expiry": "2026-10-20",
-        "strike": "26000",
-        "option": "call",
-        "lot_size": 65,
-        "tick": "0.05",
-        "freeze_quantity": 1800,
-        "weekly": true
       }
     ]
   }

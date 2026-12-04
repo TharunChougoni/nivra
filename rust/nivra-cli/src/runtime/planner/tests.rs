@@ -87,7 +87,27 @@ fn live_selector_mode_is_bound_by_the_trading_policy_hash() {
     assert_eq!(super::policy_bytes(&cfg).unwrap(), absent);
 }
 use super::*;
+use nivra_core::decision::{Intent, Proposer, validate_actions};
 use nivra_core::execution::ExitIntent;
+
+/// The verdicts on a plan document's actions, as a saved plan carries them.
+pub(crate) fn validate(
+    raw: &str,
+    p: &Portfolio,
+    instruments: &[Instrument],
+    now: i64,
+) -> Result<Vec<Verdict>> {
+    let plan: Value = serde_json::from_str(raw)?;
+    let actions = plan["actions"].as_array().ok_or("planner_json_invalid")?;
+    validate_actions(
+        actions.iter().cloned().map(Intent::from).collect(),
+        p,
+        instruments,
+        now,
+        Proposer::Decision,
+        &|_| None,
+    )
+}
 
 #[test]
 fn plan_validation_reserves_cash_and_holdings() {
@@ -120,33 +140,6 @@ fn plan_validation_reserves_cash_and_holdings() {
             "action_sell_unheld",
             "accepted"
         ]
-    );
-    assert!(validate("not JSON", &p, std::slice::from_ref(&i), at).is_err());
-    let abstain = json!({"actions":[],"stance":"abstain","notes":"no trade"});
-    assert!(
-        validate(&abstain.to_string(), &p, std::slice::from_ref(&i), at)
-            .unwrap()
-            .is_empty()
-    );
-    let with_reasons = json!({"actions":[],"stance":"abstain","notes":"wait",
-            "candidate_reasons":[{"instrument_key":i.key,"reason":"spread too wide"}]});
-    assert!(
-        validate(&with_reasons.to_string(), &p, std::slice::from_ref(&i), at)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        super::plan::plan_document(&with_reasons.to_string()).unwrap()["candidate_reasons"][0]["reason"],
-        "spread too wide"
-    );
-    let mut oversized = with_reasons;
-    oversized["candidate_reasons"][0]["reason"] = "x".repeat(2049).into();
-    assert_eq!(
-        validate(&oversized.to_string(), &p, std::slice::from_ref(&i), at)
-            .err()
-            .unwrap()
-            .to_string(),
-        "planner_plan_bounds"
     );
     for (time, reason) in [
         (580_000, "action_time_exit_expired"),
@@ -308,7 +301,7 @@ fn planner_config_validates_risk_and_rebinds_policy_bytes() {
             "entry": "/opt/nivra/agent/dist/src/main.js",
             "agent_dir": "/var/lib/nivra/pi",
             "lanes": {
-                "fno": {
+                "equity": {
                     "model": {"provider": "openai-codex", "id": "gpt-6.1-sol"},
                     "daily_calls": 10,
                     "daily_cost_usd": 10.0,

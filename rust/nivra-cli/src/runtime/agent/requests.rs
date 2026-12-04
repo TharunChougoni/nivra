@@ -11,7 +11,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// Research answers delivered per fno turn; the rest wait for the next.
+/// Research answers delivered per equity turn; the rest wait for the next.
 const MAX_UPDATES: i64 = 4;
 const MAX_ANSWER_CHARS: usize = 16_000;
 
@@ -61,7 +61,7 @@ impl Requests {
         )
     }
 
-    /// Answers not yet shown to an fno turn.
+    /// Answers not yet shown to an equity turn.
     pub(crate) fn updates(&self, now: i64) -> Result<Vec<LaneMessage>> {
         lane_queue::completed_research_updates(&self.open()?, &self.session, now, MAX_UPDATES)
     }
@@ -286,7 +286,7 @@ impl LaneRequests for Requests {
             "state":posted.message.state.as_str(),
             "expires_ms":posted.message.expires_ms,
             "deduped":posted.deduped,
-            "note":"Paper research only. The answer arrives in a later decision brief's research_updates, or read it with research_result once done. Nothing here authorizes a trade."
+            "note":"Paper research only. The answer arrives in a later equity brief's research_updates, or read it with research_result once done. Nothing here authorizes a trade."
         }))
     }
 

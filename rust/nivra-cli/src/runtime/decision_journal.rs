@@ -29,7 +29,7 @@ const ACCOUNTING: &str = "net P&L after fees and slippage, marked for open lots,
 pub(crate) enum DecisionKind {
     /// The equity lane chose which strategy runs, or stood it down.
     StrategySelect,
-    /// The fno lane submitted a paper plan.
+    /// A paper plan a model submitted.
     Plan,
 }
 
@@ -284,7 +284,7 @@ fn selection_record(
     })
 }
 
-/// Plan attempts the fno lane settled this session, newest first.
+/// Plan attempts settled this session, newest first.
 fn plan_decisions(
     db: &Connection,
     open: i64,

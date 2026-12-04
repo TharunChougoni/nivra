@@ -21,7 +21,7 @@ pub(crate) fn data_tool_definitions(limits: &ToolsSettings) -> Result<Vec<Value>
     tools.push(function("get_scanner_prospects","Read the call-time scanner prospects in scanner rank order with sampled moves, market-relative moves, bid/ask depth, ages and the current trigger reason. Missing or stale scans are explicit, never zero.",json!({"limit":{"type":["integer","null"],"minimum":1,"maximum":limits.scanner_limit},"sort":{"type":["string","null"],"enum":["scanner","change_bps","market_relative_bps","symbol",null]}}),json!(["limit","sort"])));
     tools.push(function("rank_universe","Rank the full validated allowlist by dated historical features. Returns compact rows with as_of/current flags. Missing history is explicit, never a quote or fill.",json!({"sort_by":{"type":["string","null"],"enum":["return_1d","return_5d","return_20d","volume_z_score","gap","liquidity","volatility_20d",null]},"order":{"type":["string","null"],"enum":["asc","desc",null]},"limit":{"type":["integer","null"],"minimum":1,"maximum":limits.ranking_limit},"min_liquidity":{"type":["number","null"],"minimum":0}}),json!(["sort_by","order","limit","min_liquidity"])));
     tools.push(function("get_portfolio","Read current cash, positions, exit intents, marks, available-to-sell units and book state. Never an order or execution authorization.",json!({}),json!([])));
-    tools.push(function("get_recent_decisions","Read this session's recorded decisions from the book: the equity lane's strategy choices and the fno lane's plan attempts, with the fills and net P&L after fees each one's own entries produced, plus what every strategy that ran did this session. limit bounds the decision list. Nothing here authorizes execution.",json!({"limit":{"type":["integer","null"],"minimum":1,"maximum":limits.history_limit}}),json!(["limit"])));
+    tools.push(function("get_recent_decisions","Read this session's recorded decisions from the book: the equity lane's strategy choices and any saved plan attempts, with the fills and net P&L after fees each one's own entries produced, plus what every strategy that ran did this session. limit bounds the decision list. Nothing here authorizes execution.",json!({"limit":{"type":["integer","null"],"minimum":1,"maximum":limits.history_limit}}),json!(["limit"])));
     tools.push(function("get_session_status","Read the host clock, market phase, minutes to close, book state, role budget remaining and current trigger. No execution authority.",json!({}),json!([])));
     tools.push(function("get_intraday_context", "Read frozen receipt-derived minute price bars, aligned market-relative returns and optional sourced VWAP/volume proxies for unique keys. Duplicate keys are folded in first-seen order. Missing/stale fields are explicit; no execution authority.",json!({"instrument_keys":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":max_keys}}),json!(["instrument_keys"])));
     Ok(tools)
@@ -223,14 +223,14 @@ pub(crate) fn granted_tool_definitions(owner: GrantedTools) -> Vec<Value> {
     if owner.research_request {
         tools.push(function(
             "request_research",
-            "Queue one bounded question for the separate research lane (script authoring, backtests, replays). It returns a request id immediately and never waits: the answer arrives as research_updates in a later decision turn. Advisory paper research only; it never places, sizes or authorizes a trade.",
+            "Queue one bounded question for the separate research lane (script authoring, backtests, replays). It returns a request id immediately and never waits: the answer arrives as research_updates in a later equity brief. Advisory paper research only; it never places, sizes or authorizes a trade.",
             json!({
                 "question":{"type":"string","minLength":1,"maxLength":1000},
                 "refs":{"type":["array","null"],"items":{"type":"string","maxLength":160},"maxItems":8}
             }),
             // Strict schemas must require every property; `refs` is nullable
             // instead of optional. An optional strict property made the
-            // provider reject every decision turn as an opaque HTTP 200 (#14).
+            // provider reject every equity turn as an opaque HTTP 200 (#14).
             json!(["question", "refs"]),
         ));
     }

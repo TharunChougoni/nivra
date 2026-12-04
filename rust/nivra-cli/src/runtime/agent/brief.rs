@@ -5,10 +5,8 @@ use super::Lane;
 use super::lanes::ReviewMemory;
 use super::playbooks::{self, Playbook};
 use super::protocol::Usage;
-use super::tools::Prospect;
-use super::triggers::{FoBar, Held, Phase, Ranked, Trigger};
+use super::triggers::{Phase, Ranked, Trigger};
 use crate::runtime::Result;
-use crate::runtime::options::chain::Chain;
 use nivra_core::execution::Portfolio;
 use nivra_core::finance::{CostStack, Price};
 use serde::Serialize;
@@ -20,7 +18,7 @@ const MAX_POSITIONS: usize = 20;
 const MAX_RANKING: usize = 20;
 const MAX_STRATEGIES: usize = 20;
 const MAX_TRIGGERS: usize = 32;
-/// Gate refusals an equity brief restates.
+/// Execution gate refusals an equity brief restates.
 pub(crate) const MAX_REFUSALS: usize = 5;
 /// A brief over this size is refused rather than cut silently.
 pub(crate) const MAX_BRIEF_BYTES: usize = 96_000;
@@ -95,11 +93,6 @@ pub(crate) struct Brief {
     /// Current deterministic intraday regime summary, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub regime: Option<RegimeFacts>,
-    /// The near-the-money Nifty option chain: spot, expiry and, per contract,
-    /// spread in ticks, depth in lots, open interest and the cash one lot
-    /// needs. Gate and fno turns, when the option universe is ready.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fo: Option<Chain>,
     /// Eligible action strategies and active strategy live outcomes, for
     /// equity turns when `strategy_execution` is enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -114,11 +107,8 @@ pub(crate) struct Brief {
     /// The research loop's state and budget. Research turns only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub research: Option<Value>,
-    /// Research answers not yet delivered to an fno turn.
+    /// Research answers not yet delivered to an equity turn.
     pub research_updates: Vec<Value>,
-    /// F&O prospects the gate escalated for this turn, best first.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub gate_prospects: Vec<Prospect>,
     /// What this turn is about: a research question, an agenda, the day.
     #[serde(skip_serializing_if = "Value::is_null")]
     pub task: Value,
@@ -163,9 +153,6 @@ pub(crate) struct BudgetFacts {
     pub calls_allowed: u64,
     pub cost_used_usd: f64,
     pub cost_allowed_usd: f64,
-    /// The F&O trigger thresholds at the fno lane's spend. Gate turns.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fo_bar: Option<FoBar>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -219,23 +206,6 @@ fn text(price: Price) -> String {
 
 fn round(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
-}
-
-/// Held positions as the trigger engine and the brief read them.
-pub(crate) fn held(p: &Portfolio) -> Vec<Held> {
-    p.positions
-        .values()
-        .filter_map(|position| {
-            let intent = position.exit_intent.as_ref();
-            Some(Held {
-                instrument_key: position.instrument.key.clone(),
-                entry: number(position.entry)?,
-                mark: number(position.mark)?,
-                stop: intent.and_then(|i| i.stop).and_then(number),
-                target: intent.and_then(|i| i.target).and_then(number),
-            })
-        })
-        .collect()
 }
 
 /// What the controller knows when a turn is due.
@@ -357,13 +327,11 @@ impl Brief {
             ranking,
             fills,
             regime: facts.regime.cloned(),
-            fo: None,
             strategies: None,
             strategy_health: None,
             execution_refusals: Vec::new(),
             research: None,
             research_updates: Vec::new(),
-            gate_prospects: Vec::new(),
             task,
             triggers: triggers.iter().take(MAX_TRIGGERS).cloned().collect(),
         })
@@ -479,6 +447,5 @@ pub(crate) fn budget(lane: Lane, spent: &Usage, calls: u64, cost_usd: f64) -> Bu
         calls_allowed: calls,
         cost_used_usd: (spent.cost_usd * 1e4).round() / 1e4,
         cost_allowed_usd: cost_usd,
-        fo_bar: None,
     }
 }

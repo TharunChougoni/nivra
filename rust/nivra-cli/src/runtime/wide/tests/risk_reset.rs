@@ -27,7 +27,7 @@ fn write_planner(c: &Config, risk: &RiskPolicy) {
             "entry": "/opt/nivra/agent/dist/src/main.js",
             "agent_dir": "/var/lib/nivra/pi",
             "lanes": {
-                "fno": {
+                "equity": {
                     "model": {"provider": "openai-codex", "id": "gpt-6.1-sol"},
                     "daily_calls": 10,
                     "daily_cost_usd": 10.0,

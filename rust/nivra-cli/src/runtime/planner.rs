@@ -5,12 +5,8 @@ use nivra_core::finance::{Amount, Price};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod turn;
-pub(super) use turn::call_time_input;
-mod plan;
 pub(crate) use nivra_core::decision::{PlanSide, Verdict};
-#[cfg(test)]
-pub(crate) use plan::validate;
-pub(crate) use plan::{buys_cash, validate_for_decision};
+pub(super) use turn::call_time_input;
 mod guard;
 pub(crate) use guard::CallGuard;
 /// How much evidence the model sees in its user message. `ToolsOnly` is the
@@ -125,7 +121,7 @@ pub(crate) struct PlannerConfig {
     /// outbound call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_tools: Option<super::web_tools::WebToolsSettings>,
-    /// pi agent service lanes (decision, research, review).
+    /// pi agent service lanes (equity, research, review).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<super::agent::AgentSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,7 +137,7 @@ pub(crate) struct PlannerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_execution: Option<StrategyExecution>,
     /// Model settings for the strategy code-review gate. When absent, falls
-    /// back to `agent.lanes.gate`.
+    /// back to `agent.lanes.review`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_review: Option<StrategyReviewSettings>,
     /// Optional read-only Python research environment (`nivra research-env build`).
@@ -296,11 +292,11 @@ impl PlannerConfig {
         }
         self.agent
             .as_ref()
-            .and_then(|agent| agent.lanes.get(&super::agent::Lane::Gate))
-            .map(|gate| StrategyReviewSettings {
-                model: gate.model.clone(),
-                fallback: gate.fallback.clone(),
-                timeout_ms: gate.turn_timeout_ms.min(60_000),
+            .and_then(|agent| agent.lanes.get(&super::agent::Lane::Review))
+            .map(|review| StrategyReviewSettings {
+                model: review.model.clone(),
+                fallback: review.fallback.clone(),
+                timeout_ms: review.turn_timeout_ms.min(60_000),
             })
     }
     pub(crate) fn runs_strategies(&self) -> bool {
@@ -353,9 +349,9 @@ impl PlannerConfig {
         }
         Ok(())
     }
-    /// Prerequisites for the pi paper fno lane. A disabled planner or an
+    /// Prerequisites for the pi paper lanes. A disabled planner or an
     /// explicit `model_led: false` policy makes no model call and needs none.
-    pub(crate) fn fno_lane_requirements(&self) -> Vec<&'static str> {
+    pub(crate) fn pi_lane_requirements(&self) -> Vec<&'static str> {
         if !self.enabled || self.model_led == Some(false) {
             return Vec::new();
         }
@@ -366,14 +362,14 @@ impl PlannerConfig {
         if !self
             .agent
             .as_ref()
-            .is_some_and(|agent| agent.lanes.contains_key(&super::agent::Lane::Fno))
+            .is_some_and(|agent| agent.lanes.contains_key(&super::agent::Lane::Equity))
         {
-            missing.push("pi_paper_fno_lane_required");
+            missing.push("pi_paper_equity_lane_required");
         }
         missing
     }
-    pub(crate) fn validate_fno_lane(&self) -> Result<()> {
-        if let Some(reason) = self.fno_lane_requirements().first() {
+    pub(crate) fn validate_pi_lanes(&self) -> Result<()> {
+        if let Some(reason) = self.pi_lane_requirements().first() {
             return Err((*reason).into());
         }
         Ok(())
@@ -422,7 +418,7 @@ impl PlannerConfig {
             context.validate()?;
         }
         c.tools.validate()?;
-        c.validate_fno_lane()?;
+        c.validate_pi_lanes()?;
         if let Some(policy) = &c.exit_policy {
             policy.validate().map_err(|error| error.to_string())?;
         }
@@ -784,7 +780,7 @@ pub fn entry(cmd: Command) -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod remaining_settings_contract;

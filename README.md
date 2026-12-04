@@ -16,7 +16,7 @@ Nivra runs **algorithms first** when `strategy_execution` is enabled: models
 research, write and backtest strategies after the close, a deterministic check
 accepts and registers strategies that beat costs on recorded quotes, and the
 paper controller executes the active strategy on eligible quote updates while the equity
-lane chooses and supervises it, and the fno lane trades Nifty options. Each
+lane chooses and supervises it. Each
 lane has its own pi session, prompt and budget. See
 [direction](docs/DIRECTION.md) and [#44](https://github.com/TharunChougoni/nivra/issues/44).
 
@@ -26,7 +26,7 @@ lane has its own pi session, prompt and budget. See
 
 - **Controller** (Rust): prepares the universe and history, scans quotes, runs
   the trigger engine, and executes validated paper actions.
-- **Model lanes** (pi agent, TypeScript): decision, gate, research and review
+- **Model lanes** (pi agent, TypeScript): equity, research and review
   turns, each with its own budget and tools.
 - **Market archive**: TimescaleDB keeps the original candle and quote
   receipts across sessions. Candle history, pre-open preparation, daily

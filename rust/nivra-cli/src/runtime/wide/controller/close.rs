@@ -2,7 +2,7 @@
 use super::*;
 
 impl Controller {
-    /// Session close: settle the owner attempt, close the book and report once.
+    /// Session close: close the book and report once.
     /// Returns the closed book's health as the pass status.
     pub(super) fn close_session(&mut self, t: Now) -> Result<Option<String>> {
         let Now { now, day, m } = t;
@@ -13,17 +13,6 @@ impl Controller {
         if let Some(run) = &mut self.strategy {
             run.finish_shadow(&self.db, &self.p);
             run.retire_call(&self.db, now)?;
-        }
-        if let Some(agent) = &mut self.agent
-            && let Err(error) = agent.cancel_fno(&mut self.db, c)
-        {
-            planner_incident_cause(
-                &mut self.db,
-                c,
-                &mut self.p,
-                now,
-                Some(&failure_code(error.as_ref())),
-            )?;
         }
         self.settle_expiry(day, now)?;
         let c = &self.config;
@@ -160,14 +149,9 @@ impl Controller {
     pub(super) fn owner_research(&mut self, now: i64, research_context_unavailable: bool) {
         let c = &self.config;
         if let Some(cfg) = self.event_config.as_ref() {
-            let owner_blocked = self
-                .agent
-                .as_ref()
-                .is_some_and(|agent| agent.pending_claim().is_some());
             let launch = harness::ResearchLaunch::for_book(harness::LaunchBook {
                 halted: self.p.halted,
                 stopped: self.p.stopped,
-                decision_pending: owner_blocked,
                 context_unavailable: research_context_unavailable,
             });
             let mut status = match harness::research_tick_tasks(

@@ -163,55 +163,24 @@ fn archive(c: &Config, path: &Path, now: i64, label: &str) -> Result<String> {
     Ok(name)
 }
 
-/// Settle the book and planner journal for a controller shutdown and return
-/// the Stop alert details. `in_flight` is the claim whose worker was cancelled.
+/// Settle the book for a controller shutdown and return the Stop alert
+/// details.
 pub(super) fn settle(
     db: &mut Connection,
     c: &Config,
     p: &mut Portfolio,
     intent: &Intent,
-    in_flight: Option<&redecision::Claim>,
     now: i64,
 ) -> Result<serde_json::Value> {
     match intent.kind {
         ShutdownKind::Operator => {
-            if in_flight.is_some()
-                && redecision::block(db, c, "operator_stopped_no_replay").is_err()
-            {
-                p.halted = true;
-            }
             mark_operator_stopped(p);
             persist(db, c, p, now, None, None, "operator_stopped")?;
         }
         ShutdownKind::Service => {
-            let planner = match in_flight {
-                None => serde_json::Value::Null,
-                Some(claim) => match redecision::retire_for_service_shutdown(db, c, claim) {
-                    Ok(()) => serde_json::json!({
-                        "attempt_id":claim.id,"retired":true,
-                        "no_replay":true,"charges_preserved":true
-                    }),
-                    Err(error) => {
-                        // Retirement could not be proven safe: keep the claim
-                        // pending behind the reviewed interrupted-attempt block.
-                        let fallback = redecision::ReviewedBlock::AttemptInterrupted.code();
-                        let blocked = redecision::block(db, c, fallback).is_ok();
-                        if !blocked {
-                            p.halted = true;
-                        }
-                        serde_json::json!({
-                            "attempt_id":claim.id,"retired":false,
-                            "reason":failure_code(error.as_ref()),
-                            "fallback_block":fallback,"fallback_block_recorded":blocked,
-                            "no_replay":true
-                        })
-                    }
-                },
-            };
             let body = serde_json::json!({
                 "shutdown":ShutdownKind::Service.as_str(),
                 "stopped":p.stopped,
-                "planner":planner,
                 "history_preparation":intent.history,
                 "stop_request":intent.request,
             });

@@ -124,7 +124,6 @@ pub(crate) fn adapter_sha256() -> String {
         include_str!("replay/scan.rs"),
         include_str!("../paper_replay/archive_window.rs"),
         include_str!("selection.rs"),
-        include_str!("../planner/plan.rs"),
         include_str!("runner.py"),
     ]
     .concat();

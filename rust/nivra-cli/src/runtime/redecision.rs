@@ -7,6 +7,8 @@ use nivra_store::sleeve_writer;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
+/// The writer a saved model plan needs to open risk. Nothing assigns it: a
+/// book that still names it loses it at the next config-apply or recovery.
 pub(super) const PI_WRITER: &str = "pi_fno";
 
 pub(super) fn writer_receipt(
@@ -466,21 +468,37 @@ pub(crate) fn initialize(
             },
         )?;
     }
-    if let Some(cfg) = cfg.filter(|_| pi && state.blocked.is_none())
+    if pi
+        && state.blocked.is_none()
         && (original_authority || marker.is_some_and(|receipt| receipt.owner == AuthorityOwner::Pi))
     {
-        initialize_pi_writers(&tx, cfg)?;
+        initialize_writers(&tx)?;
     }
     tx.commit()?;
     Ok(true)
 }
 
-fn initialize_pi_writers(db: &Connection, cfg: &planner::PlannerConfig) -> Result<()> {
-    for (sleeve, writer) in [
-        (Sleeve::Cash, (!cfg.runs_strategies()).then_some(PI_WRITER)),
-        (Sleeve::Options, Some(PI_WRITER)),
-    ] {
-        sleeve_writer::assign(db, sleeve, None, writer)?;
+/// Every sleeve starts without an entry writer; a strategy run claims its own.
+fn initialize_writers(db: &Connection) -> Result<()> {
+    for sleeve in Sleeve::ALL {
+        sleeve_writer::assign(db, sleeve, None, None)?;
+    }
+    Ok(())
+}
+
+/// Suspend a sleeve an older build's plan lane still holds, and the cash
+/// sleeve when no strategy may run.
+fn suspend_retired_writers(db: &Connection, cfg: &planner::PlannerConfig) -> Result<()> {
+    for sleeve in Sleeve::ALL {
+        let Some(current) = sleeve_writer::read(db, sleeve)? else {
+            continue;
+        };
+        let retired = current.writer() == Some(PI_WRITER)
+            || (sleeve == Sleeve::Cash && !cfg.runs_strategies());
+        if retired && current.writer().is_some() {
+            sleeve_writer::assign(db, sleeve, Some(&current), None)?
+                .ok_or("sleeve_writer_stale")?;
+        }
     }
     Ok(())
 }
@@ -738,29 +756,8 @@ pub(crate) fn reviewed_stopped_block(db: &Connection, c: &Config) -> Result<Revi
         _ => Err("planner_recover_stopped_block_not_eligible".into()),
     }
 }
-/// Who retires an interrupted claim. Both settle it failed/no-replay with its
-/// charges preserved; the journal records which lifecycle step did it.
-#[derive(Clone, Copy)]
-enum Retirement {
-    OperatorReview,
-    ServiceShutdown,
-}
-impl Retirement {
-    fn status(self) -> &'static str {
-        match self {
-            Self::OperatorReview => "operator_review_interrupted_no_replay",
-            Self::ServiceShutdown => "service_shutdown_interrupted_no_replay",
-        }
-    }
-    fn event(self) -> &'static str {
-        match self {
-            Self::OperatorReview => "operator_pending_planner_attempt_retained",
-            Self::ServiceShutdown => "service_shutdown_planner_attempt_retired",
-        }
-    }
-}
 /// An attempt left pending by a stopped controller is retired, never replayed; charges stay.
-fn retire_interrupted(db: &Connection, claim: Claim, by: Retirement) -> Result<()> {
+fn retire_interrupted(db: &Connection, claim: Claim) -> Result<()> {
     let body: String = db.query_row(
         "SELECT body FROM planner_attempt_log WHERE id=? AND state IN ('reserved','interrupted')",
         [&claim.id],
@@ -785,7 +782,7 @@ fn retire_interrupted(db: &Connection, claim: Claim, by: Retirement) -> Result<(
     db.execute(
         "UPDATE planner_attempt_log SET state='failed',result=? WHERE id=?",
         rusqlite::params![
-            json!({"status":by.status(),"original_claim":claim,"charges_preserved":true})
+            json!({"status":"operator_review_interrupted_no_replay","original_claim":claim,"charges_preserved":true})
                 .to_string(),
             claim.id
         ],
@@ -799,29 +796,9 @@ fn retire_interrupted(db: &Connection, claim: Claim, by: Retirement) -> Result<(
         rusqlite::params![
             millis(),
             json!({"attempt_id":claim.id,"no_replay":true,"charges_preserved":true}).to_string(),
-            by.event()
+            "operator_pending_planner_attempt_retained"
         ],
     )?;
-    Ok(())
-}
-/// A service stop retires the exact claim whose worker it cancelled, so the
-/// restarted controller continues the session without a sticky
-/// interrupted-attempt block. Any other block stays as it was.
-pub(crate) fn retire_for_service_shutdown(
-    db: &mut Connection,
-    c: &Config,
-    claim: &Claim,
-) -> Result<()> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let mut state = load(&tx)?.ok_or("planner_event_state_missing")?;
-    check(&state, c)?;
-    if state.pending.as_ref() != Some(claim) || claim.binding != state.binding {
-        return Err("planner_attempt_not_pending".into());
-    }
-    retire_interrupted(&tx, claim.clone(), Retirement::ServiceShutdown)?;
-    state.pending = None;
-    save(&tx, &state)?;
-    tx.commit()?;
     Ok(())
 }
 /// Called inside the operator recovery transaction; history and charges remain intact.
@@ -834,7 +811,7 @@ pub(crate) fn recover(
     let mut state = load(db)?.ok_or("planner_event_state_missing")?;
     check(&state, c)?;
     let reviewed = recovery_block_for(db, &state)?;
-    cfg.validate_fno_lane()?;
+    cfg.validate_pi_lanes()?;
     if !cfg.uses_pi_paper() {
         return Err("planner_recover_events_disabled".into());
     }
@@ -843,7 +820,7 @@ pub(crate) fn recover(
         return Err("decision_owner_migration_required".into());
     }
     if let Some(claim) = state.pending.take() {
-        retire_interrupted(db, claim, Retirement::OperatorReview)?;
+        retire_interrupted(db, claim)?;
     }
     let (current_hash, current_prompts, current_without_prompt) = config_identity(cfg)?;
     db.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'operator_planner_authority_rebound')",
@@ -860,6 +837,7 @@ pub(crate) fn recover(
             _ => None,
         },
     };
+    suspend_retired_writers(db, cfg)?;
     state.active = None;
     state.initial_available = true;
     save(db, &state)?;
@@ -900,7 +878,7 @@ pub(crate) fn apply_config(
     let current_owner = AuthorityOwner::configured(cfg);
     // config-apply holds the controller lock, so a pending claim was interrupted.
     if let Some(claim) = state.pending.take() {
-        retire_interrupted(db, claim, Retirement::OperatorReview)?;
+        retire_interrupted(db, claim)?;
     }
     // The stop artifact only records that an in-flight attempt was abandoned; with the
     // attempt retired above, the explicit operator apply clears it. Other blocks stay.
@@ -936,14 +914,8 @@ pub(crate) fn apply_config(
         state.active = None;
         state.initial_available = true;
         if current_owner == AuthorityOwner::Pi {
-            initialize_pi_writers(db, cfg)?;
-            let cash = sleeve_writer::read(db, Sleeve::Cash)?;
-            let writer = cash.as_ref().and_then(sleeve_writer::Assignment::writer);
-            if !cfg.runs_strategies() || writer == Some(PI_WRITER) {
-                let next = (!cfg.runs_strategies()).then_some(PI_WRITER);
-                sleeve_writer::assign(db, Sleeve::Cash, cash.as_ref(), next)?
-                    .ok_or("sleeve_writer_stale")?;
-            }
+            initialize_writers(db)?;
+            suspend_retired_writers(db, cfg)?;
         }
     }
     state.config_hash = next;
@@ -969,7 +941,7 @@ pub(crate) fn decision_startup_check(
     c: &Config,
     cfg: &planner::PlannerConfig,
 ) -> Result<()> {
-    cfg.validate_fno_lane()?;
+    cfg.validate_pi_lanes()?;
     let Some(state) = load(db)? else {
         return Ok(());
     };
@@ -1051,105 +1023,8 @@ fn active_plan_in(db: &Connection, c: &Config, state: &Control) -> Result<Option
     Ok(Some(plan))
 }
 
-/// Activate a supervisor-owned plan inside the caller's transaction. This
-/// writes only the durable plan head; admission/usage and execution stay in
-/// their existing deterministic paths.
-pub(crate) fn activate_plan(
-    db: &Connection,
-    c: &Config,
-    cfg: &planner::PlannerConfig,
-    p: &Portfolio,
-    plan: &Value,
-    now: i64,
-) -> Result<()> {
-    let owner = AuthorityOwner::configured(cfg);
-    if owner == AuthorityOwner::Orchestrator {
-        return Err("planner_decision_owner_policy_required".into());
-    }
-    let mut state = load(db)?.ok_or("planner_event_authority_missing")?;
-    check(&state, c)?;
-    let receipt = authority_owner(db, &state)?.ok_or("planner_authority_owner_missing")?;
-    if receipt.owner != owner || plan["decision_owner"] != owner.plan_name() {
-        return Err("planner_saved_binding_invalid".into());
-    }
-    if state.config_hash != config_hash(cfg)? {
-        return Err("planner_event_configuration_changed".into());
-    }
-    if state.blocked.is_some() {
-        return Err("planner_decision_owner_not_ready".into());
-    }
-    if p.stopped || p.halted || p.closed || !super::decision::in_window(c, now) {
-        return Err("planner_completion_outside_session".into());
-    }
-    planner::validate_saved(c, plan)?;
-    if plan["portfolio_revision"] != portfolio_hash(p)?
-        || plan["policy_sha256"] != digest(&planner::policy_bytes(cfg)?)
-    {
-        return Err("planner_saved_binding_invalid".into());
-    }
-    let id = plan["decision_id"]
-        .as_str()
-        .ok_or("planner_saved_plan_invalid")?;
-    let body = serde_json::to_string(plan)?;
-    if body.len() > 8_000_000 {
-        return Err("planner_saved_plan_invalid".into());
-    }
-    if let Some(prior) = state.active.as_ref() {
-        let reason = match owner {
-            AuthorityOwner::Orchestrator => "superseded_by_digest",
-            AuthorityOwner::Pi => "superseded_by_pi_decision",
-        };
-        super::decision::supersede_plan_actions(db, c, prior, reason)?;
-    }
-    db.execute(
-        "INSERT INTO planner_plan VALUES(?,?)",
-        rusqlite::params![id, body],
-    )?;
-    state.active = Some(id.to_owned());
-    save(db, &state)
-}
-
-/// Reserve a controller-owned pi decision in the existing book attempt journal.
-pub(crate) fn reserve_pi(
-    db: &mut Connection,
-    c: &Config,
-    cfg: &planner::PlannerConfig,
-    p: &Portfolio,
-    now: i64,
-    deadline_ms: i64,
-    mut trigger: Value,
-) -> Result<Option<Claim>> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let mut state = load(&tx)?.ok_or("planner_event_authority_missing")?;
-    check(&state, c)?;
-    if !cfg.uses_pi_paper()
-        || authority_owner(&tx, &state)?.map(|receipt| receipt.owner) != Some(AuthorityOwner::Pi)
-        || state.config_hash != config_hash(cfg)?
-    {
-        return Err("planner_event_configuration_changed".into());
-    }
-    if state.pending.is_some() || state.blocked.is_some() {
-        return Ok(None);
-    }
-    if state.last_started_ms.is_some_and(|last| now < last) {
-        return Err("planner_event_clock_reversed".into());
-    }
-    let mut receipts = std::collections::BTreeMap::new();
-    for sleeve in Sleeve::ALL {
-        if let Some(receipt) = sleeve_writer::read(&tx, sleeve)?
-            && receipt.writer() == Some(PI_WRITER)
-        {
-            receipts.insert(sleeve, receipt);
-        }
-    }
-    trigger["sleeve_writers"] = serde_json::to_value(receipts)?;
-    let claim = insert_claim(&tx, &mut state, p, now, deadline_ms, trigger)?;
-    tx.commit()?;
-    Ok(Some(claim))
-}
-
-/// A reserved attempt without the pi authority checks, so lifecycle tests can
-/// hold a book in the pending state.
+/// A reserved attempt, so lifecycle tests can hold a book in the pending state
+/// an older build left.
 #[cfg(test)]
 pub(crate) fn pending_fixture(db: &mut Connection, c: &Config, p: &Portfolio, now: i64) -> Claim {
     let tx = db
@@ -1157,20 +1032,43 @@ pub(crate) fn pending_fixture(db: &mut Connection, c: &Config, p: &Portfolio, no
         .unwrap();
     let mut state = load(&tx).unwrap().unwrap();
     check(&state, c).unwrap();
-    let claim = insert_claim(
-        &tx,
-        &mut state,
-        p,
-        now,
-        now + 60_000,
-        json!({"kind":"fixture"}),
+    let previous_attempts: i64 = tx
+        .query_row("SELECT count(*) FROM planner_attempt_log", [], |r| r.get(0))
+        .unwrap();
+    let event_id = digest(format!("pi:{}:{now}:{previous_attempts}", state.binding).as_bytes());
+    let claim = Claim {
+        id: digest(format!("pi-attempt:{event_id}").as_bytes()),
+        trigger: json!({"id":event_id,"kind":"fixture","session_binding":state.binding}),
+        event_id,
+        binding: state.binding.clone(),
+        portfolio_hash: portfolio_hash(p).unwrap(),
+        started_ms: now,
+        deadline_ms: now + 60_000,
+        predecessor: state.active.clone(),
+        previous_attempts: previous_attempts.try_into().unwrap(),
+    };
+    tx.execute(
+        "INSERT INTO planner_event_log VALUES(?,?,?,'reserved')",
+        rusqlite::params![claim.event_id, now, claim.trigger.to_string()],
     )
     .unwrap();
+    tx.execute(
+        "INSERT INTO planner_attempt_log VALUES(?,?,?,'reserved',NULL)",
+        rusqlite::params![
+            claim.id,
+            claim.event_id,
+            serde_json::to_string(&claim).unwrap()
+        ],
+    )
+    .unwrap();
+    state.pending = Some(claim.clone());
+    state.last_started_ms = Some(now);
+    save(&tx, &state).unwrap();
     tx.commit().unwrap();
     claim
 }
 
-/// Settle a fixture claim as failed without the pi authority checks.
+/// Settle a fixture claim as failed.
 #[cfg(test)]
 pub(crate) fn fail_pending_fixture(db: &mut Connection, claim: &Claim) {
     let tx = db
@@ -1195,118 +1093,6 @@ pub(crate) fn fail_pending_fixture(db: &mut Connection, claim: &Claim) {
     state.pending = None;
     save(&tx, &state).unwrap();
     tx.commit().unwrap();
-}
-
-fn insert_claim(
-    tx: &rusqlite::Transaction<'_>,
-    state: &mut Control,
-    p: &Portfolio,
-    now: i64,
-    deadline_ms: i64,
-    mut trigger: Value,
-) -> Result<Claim> {
-    let previous_attempts: i64 =
-        tx.query_row("SELECT count(*) FROM planner_attempt_log", [], |r| r.get(0))?;
-    let event_id = digest(format!("pi:{}:{now}:{previous_attempts}", state.binding).as_bytes());
-    trigger["id"] = json!(event_id);
-    trigger["session_binding"] = json!(state.binding);
-    let claim = Claim {
-        id: digest(format!("pi-attempt:{event_id}").as_bytes()),
-        event_id,
-        trigger,
-        binding: state.binding.clone(),
-        portfolio_hash: portfolio_hash(p)?,
-        started_ms: now,
-        deadline_ms,
-        predecessor: state.active.clone(),
-        previous_attempts: previous_attempts.try_into()?,
-    };
-    tx.execute(
-        "INSERT INTO planner_event_log VALUES(?,?,?,'reserved')",
-        rusqlite::params![claim.event_id, now, claim.trigger.to_string()],
-    )?;
-    tx.execute(
-        "INSERT INTO planner_attempt_log VALUES(?,?,?,'reserved',NULL)",
-        rusqlite::params![claim.id, claim.event_id, serde_json::to_string(&claim)?],
-    )?;
-    state.pending = Some(claim.clone());
-    state.last_started_ms = Some(now);
-    save(tx, state)?;
-    Ok(claim)
-}
-
-/// A planned record and its plan head commit together. An invalid result only
-/// retires that attempt and cannot turn any archived plan into a head.
-pub(crate) fn settle_pi(
-    db: &mut Connection,
-    c: &Config,
-    claim: &Claim,
-    result: std::result::Result<(&planner::PlannerConfig, &Portfolio, &Value, i64), &str>,
-) -> Result<()> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let mut state = load(&tx)?.ok_or("planner_event_authority_missing")?;
-    check(&state, c)?;
-    let (body, trigger): (String, String) = tx.query_row(
-        "SELECT attempt.body,event.body
-         FROM planner_attempt_log attempt JOIN planner_event_log event ON event.id=attempt.event_id
-         WHERE attempt.id=? AND event.id=? AND attempt.state='reserved' AND event.state='reserved'",
-        rusqlite::params![claim.id, claim.event_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if state.pending.as_ref() != Some(claim)
-        || serde_json::from_str::<Claim>(&body)? != *claim
-        || serde_json::from_str::<Value>(&trigger)? != claim.trigger
-        || claim.trigger["kind"] != "pi_decision"
-        || authority_owner(&tx, &state)?.map(|receipt| receipt.owner) != Some(AuthorityOwner::Pi)
-    {
-        return Err("planner_attempt_not_pending".into());
-    }
-    let (status, record) = match result {
-        Ok((cfg, p, plan, now)) => {
-            if plan["attempt_id"] != claim.id
-                || plan["portfolio_revision"] != claim.portfolio_hash
-                || plan["input_hash"] != claim.trigger["input_sha256"]
-                || plan["sleeve_writers"] != claim.trigger["sleeve_writers"]
-                || plan["decision_turn_id"] != format!("decision-{}", claim.id)
-                || plan["decision_id"] != format!("owner-decision-{}", claim.id)
-                || plan["valid_until_ms"] != claim.deadline_ms
-                || now < claim.started_ms
-                || now > claim.deadline_ms
-            {
-                return Err("agent_paper_turn_binding_invalid".into());
-            }
-            activate_plan(&tx, c, cfg, p, plan, now)?;
-            state = load(&tx)?.ok_or("planner_event_authority_missing")?;
-            (
-                PlannerLogPhase::Planned.as_str(),
-                json!({
-                    "decision_id":plan["decision_id"],
-                    "model_id":plan["model_id"],
-                    "parsed_plan":{"stance":plan["parsed_plan"]["stance"],"notes":plan["parsed_plan"]["notes"]},
-                    "plan_sha256":digest(&serde_json::to_vec(plan)?)
-                }),
-            )
-        }
-        Err(reason) => (
-            PlannerLogPhase::Failed.as_str(),
-            json!({"status":reason,"no_replay":true}),
-        ),
-    };
-    if tx.execute(
-        "UPDATE planner_attempt_log SET state=?,result=? WHERE id=? AND state='reserved'",
-        rusqlite::params![status, record.to_string(), claim.id],
-    )? != 1
-        || tx.execute(
-            "UPDATE planner_event_log SET state=? WHERE id=? AND state='reserved'",
-            rusqlite::params![status, claim.event_id],
-        )? != 1
-    {
-        return Err("planner_attempt_not_pending".into());
-    }
-    state.pending = None;
-    save(&tx, &state)?;
-    tx.commit()?;
-    Ok(())
 }
 
 mod events;

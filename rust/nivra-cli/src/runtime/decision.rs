@@ -1,20 +1,9 @@
-//! Shared pi decision-turn context, plan supersession and after-cost activity figures.
+//! Plan supersession and after-cost activity figures.
 use super::*;
-use nivra_core::execution::{Instrument, Portfolio};
+use nivra_core::execution::Portfolio;
 use nivra_core::finance::{Amount, Price};
 use serde_json::Value;
 use std::collections::BTreeMap;
-
-pub(crate) struct Context<'a> {
-    pub db: &'a mut Connection,
-    pub portfolio: &'a Portfolio,
-    pub instruments: &'a [Instrument],
-}
-
-pub(crate) fn in_window(c: &Config, now: i64) -> bool {
-    local(now).date_naive() == c.session
-        && (c.execution.session_start_minute..c.execution.session_end_minute).contains(&minute(now))
-}
 
 pub(crate) fn supersede_plan_actions(
     db: &Connection,

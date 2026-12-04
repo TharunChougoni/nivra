@@ -28,15 +28,13 @@ The paper controller and offline replay share one financial engine,
 3. It rotates quote batches and projects scanner prospects and historical
    features. A scanner observation is not a fill.
 4. A deterministic trigger engine starts a pi lane turn from eligible
-   evidence: fno for option fills, option risk and F&O signals; equity for
-   the pre-open choice, schedules, strategy health and quiet sessions;
-   research and review after the close. An optional gate lane screens entry
-   candidates first. Rust builds the brief and publishes the lane's tools. Pi
+   evidence: equity for the pre-open choice, schedules, strategy health and
+   quiet sessions; research and review after the close. Rust builds the brief and publishes the lane's tools. Pi
    owns the provider call, conversation, tool loop and usage report.
-5. Only a completed turn with a validated proposal reaches the paper plan head.
-   Deterministic execution then rechecks identity, held units, cash, fees and
-   the original quote receipt, which must be at most 2 seconds old. An accepted
-   plan is not a fill.
+5. A completed equity turn can change which strategy runs. The strategy's
+   actions then go through deterministic execution, which checks identity, held
+   units, cash, fees and the original quote receipt, which must be at most 2
+   seconds old. An accepted action is not a fill.
 6. The controller seals the dated book. The review lane runs once after the
    seal, and its redacted text becomes the review memory for the next session.
 

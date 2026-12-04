@@ -14,7 +14,7 @@ pub(crate) fn decision_fixture_config(dir: &std::path::Path) -> (Config, planner
         "agent":{
             "mode":"paper","node":"/usr/bin/node",
             "entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi",
-            "lanes":{"fno":lane,"equity":lane,"research":lane,"review":lane}
+            "lanes":{"equity":lane,"research":lane,"review":lane}
         }
     }))
     .unwrap();

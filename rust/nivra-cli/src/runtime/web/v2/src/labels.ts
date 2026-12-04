@@ -46,9 +46,9 @@ export const LABELS: Record<string, string> = {
   deferred: "Deferred",
   gate_bypassed: "Gate bypassed",
   fo_chain_unavailable: "Option chain unavailable",
-  option_gate_chain_missing: "Gate skipped: no option chain to screen",
-  option_gate_spot_missing: "Gate skipped: no fresh Nifty spot",
-  option_cohort_input_missing: "The gate evidence has no spot or chain to replay",
+  option_gate_chain_missing: "No option chain to record",
+  option_gate_spot_missing: "No fresh Nifty spot to record",
+  option_cohort_input_missing: "The option evidence has no spot or chain to replay",
   journal_write_failed: "Journal write failed",
   risk_reducing: "Risk latch active; new entries wait while protective exits run",
   risk_halted_protective_exits_only:
@@ -245,7 +245,7 @@ export const RESEARCH_LOOP_LABELS: Record<string, string> = {
   reject: "Rejected",
 };
 
-/** What the gate suggests the F&O lane consider. */
+/** What an old gate turn suggested. */
 export const IDEA_LABELS: Record<string, string> = {
   buy_call: "Buy call",
   buy_put: "Buy put",
@@ -597,8 +597,8 @@ export function requestedText(t: AgentTurn): string | null {
   return null;
 }
 
-/** What the host did about the request: the paper desk's decision on an fno
- * plan, or the recorded fate of a strategy choice. A request whose outcome
+/** What the host did about the request: the recorded fate of a strategy
+ * choice, or the paper desk's decision on a plan an older journal holds. A request whose outcome
  * the journal does not hold reads "Not reported"; it is never inferred. */
 export function hostDecision(t: AgentTurn): string | null {
   if (t.selection) {
@@ -621,7 +621,6 @@ export function hostDecision(t: AgentTurn): string | null {
         return plain(s.status);
     }
   }
-  // Only the fno lane's plans reach the paper desk.
   if (t.lane === "fno" && t.plan) {
     const status = t.paper?.status;
     return status
@@ -714,7 +713,7 @@ export const NAV = {
   lanes: {
     label: "Model lanes",
     group: "Agents",
-    hint: "What the equity, F&O, gate and review lanes did and said",
+    hint: "What the equity, review and research lanes did and said",
   },
   research: {
     label: "Research",
@@ -937,10 +936,11 @@ export const CHART_TEXT = {
 
 export const LANE_LABELS: Record<string, string> = {
   equity: "Equity",
-  fno: "F&O",
-  gate: "Gate",
   research: "Research",
   review: "Review",
+  // Only journals written before the three-lane release name these.
+  fno: "F&O",
+  gate: "Gate",
 };
 export const laneLabel = (lane: string) => LANE_LABELS[lane] ?? plain(lane);
 
@@ -1265,7 +1265,7 @@ export const STRATEGIES = {
   tape: "Tape",
   optionsReplay: "Options replay",
   optionsCohortCapped: (kept: number, dropped: number) =>
-    `Kept ${kept} of ${kept + dropped} gate checks; ${dropped} were left out so the replay stays bounded.`,
+    `Kept ${kept} of ${kept + dropped} option chain checks; ${dropped} were left out so the replay stays bounded.`,
   nextStep: "Next step",
   nextWork: "Next work",
   loopAfterClose: (minutes: number) => {

@@ -99,7 +99,6 @@ evidence for `strategy_select`. Prefer matched scans and compare profit after
 fees. A one-session result describes that session.
 
 A position stays attributed to the strategy that opened it. The replacement
-strategy cannot trade it or revise its exit while it remains open. Existing
-protection keeps running. The fno lane can repair the exit or close the
-position through its regular plan tools, including when the old strategy left
-an exit that needs review.
+strategy cannot trade it or revise its exit while it remains open. Its
+existing protection keeps running until it exits. No lane edits that exit, so
+every entry needs an `exit_intent` that stands on its own.

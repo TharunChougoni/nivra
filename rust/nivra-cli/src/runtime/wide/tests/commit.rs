@@ -1,5 +1,7 @@
 use super::*;
 use nivra_core::execution::ExitIntent;
+use nivra_core::sleeve::Sleeve;
+use nivra_store::sleeve_writer;
 
 #[test]
 fn stored_paper_cost_policy_cannot_change_on_resume() {
@@ -171,17 +173,30 @@ fn restarting_keeps_the_consumed_bid_depth_of_a_protective_receipt() {
 /// leaves it after an accepted decision.
 fn activate_fixture_plan(db: &mut Connection, c: &Config, p: &Portfolio, plan: &serde_json::Value) {
     if !redecision::has_authority(db).unwrap() {
-        let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"fno":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
+        let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"equity":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
         ensure_actions(db).unwrap();
         redecision::initialize(db, c, p, Some(&cfg), start()).unwrap();
+        // No lane holds entry authority, so the fixture grants it to its plans.
+        for sleeve in Sleeve::ALL {
+            let vacant = sleeve_writer::read(db, sleeve).unwrap().unwrap();
+            assert_eq!(vacant.writer(), None);
+            sleeve_writer::assign(db, sleeve, Some(&vacant), Some(redecision::PI_WRITER))
+                .unwrap()
+                .unwrap();
+        }
     }
     let mut plan = plan.clone();
     let id = plan["decision_id"].as_str().unwrap().to_owned();
     let attempt = format!("fixture-attempt-{id}");
     plan["decision_owner"] = serde_json::json!("pi");
     plan["attempt_id"] = serde_json::json!(attempt);
-    let cash = nivra_store::sleeve_writer::read(db, nivra_core::sleeve::Sleeve::Cash).unwrap();
-    plan["sleeve_writers"] = serde_json::json!({"cash": cash});
+    plan["sleeve_writers"] = Sleeve::ALL
+        .into_iter()
+        .map(|sleeve| {
+            let receipt = sleeve_writer::read(db, sleeve).unwrap();
+            (sleeve.as_str().to_owned(), serde_json::json!(receipt))
+        })
+        .collect();
     let body = plan.to_string();
     db.execute(
         "INSERT INTO planner_plan VALUES(?,?)",
@@ -222,7 +237,7 @@ fn planned_fills_commit_freshness_decision_and_exit_intents_atomically() {
     let at = start();
     let input = serde_json::json!({"allowlist":[i]});
     let raw=serde_json::json!({"actions":[{"instrument_key":i.key,"side":"buy","units":2,"max_price":"101","rationale":"fixture","exit_intent":{"target":"110","stop":"90"}}],"stance":"long","notes":""}).to_string();
-    let verdicts = planner::validate(&raw, &p, std::slice::from_ref(&i), at).unwrap();
+    let verdicts = planner::tests::validate(&raw, &p, std::slice::from_ref(&i), at).unwrap();
     fs::create_dir_all(c.directory.join("model/fixture-stale")).unwrap();
     let mut plan = serde_json::json!({"decision_id":"fixture-stale","session_binding":book_binding(&c).unwrap(),"input_hash":digest(&serde_json::to_vec(&input).unwrap()),"input":input,"fake":false,"dry_run":false,"verdicts":verdicts});
     activate_fixture_plan(&mut db, &c, &p, &plan);
@@ -375,7 +390,7 @@ fn event_planning_suspends_old_actions_without_interrupting_protection() {
         let second = instrument(2);
         let raw=serde_json::json!({"actions":[{"instrument_key":i.key,"side":"buy","units":1,"max_price":"101","rationale":"fixture","exit_intent":{"target":"110","stop":"90"}},{"instrument_key":second.key,"side":"buy","units":1,"max_price":"101","rationale":"fixture","exit_intent":{"stop":"90"}}],"stance":"long","notes":""}).to_string();
         let input = serde_json::json!({"allowlist":[i,second]});
-        let plan = serde_json::json!({"decision_id":"fixture-predecessor","session_binding":book_binding(&c).unwrap(),"input_hash":digest(&serde_json::to_vec(&input).unwrap()),"input":input,"fake":false,"dry_run":false,"verdicts":planner::validate(&raw,&p,&[i.clone(),second.clone()],at).unwrap()});
+        let plan = serde_json::json!({"decision_id":"fixture-predecessor","session_binding":book_binding(&c).unwrap(),"input_hash":digest(&serde_json::to_vec(&input).unwrap()),"input":input,"fake":false,"dry_run":false,"verdicts":planner::tests::validate(&raw,&p,&[i.clone(),second.clone()],at).unwrap()});
         fs::create_dir_all(c.directory.join("model/fixture-predecessor")).unwrap();
         activate_fixture_plan(&mut db, &c, &p, &plan);
         commit_quotes(
@@ -390,7 +405,7 @@ fn event_planning_suspends_old_actions_without_interrupting_protection() {
         .unwrap();
         assert_eq!(p.positions.len(), 1);
         assert_eq!(p.fills.len(), 1);
-        let cfg:planner::PlannerConfig=serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"fno":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
+        let cfg:planner::PlannerConfig=serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"equity":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
         let claim = redecision::pending_fixture(&mut db, &c, &p, at + 1000);
         assert_eq!(claim.predecessor.as_deref(), Some("fixture-predecessor"));
         if fault == "missing_control" {
@@ -541,7 +556,8 @@ fn saved_plan_sells_share_depth_and_keep_their_minimum_price() {
         })
         .collect();
     let raw = serde_json::json!({"actions":actions,"stance":"hold","notes":""});
-    let verdicts = planner::validate(&raw.to_string(), &p, std::slice::from_ref(&i), at).unwrap();
+    let verdicts =
+        planner::tests::validate(&raw.to_string(), &p, std::slice::from_ref(&i), at).unwrap();
     let input = serde_json::json!({"allowlist":[i]});
     let plan = serde_json::json!({
         "decision_id":"fixture-depth","session_binding":book_binding(&c).unwrap(),
@@ -558,4 +574,141 @@ fn saved_plan_sells_share_depth_and_keep_their_minimum_price() {
     assert_eq!(actions[0]["reason"], "insufficient_depth");
     assert_eq!(p.positions[&i.key].units, 4);
     p.reconcile().unwrap();
+}
+
+/// A saved option plan fills only under the writer generation it was saved
+/// with; protection then exits the lot whoever holds the sleeve.
+#[test]
+fn an_option_fill_requires_the_writer_generation_its_plan_was_saved_with() {
+    use nivra_core::decision::OptionEntryTerms;
+    use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract, Segment};
+    use nivra_core::time::ExchangeDate;
+
+    let d = tempfile::tempdir().unwrap();
+    let mut c = super::super::super::tests::config(d.path());
+    c.nifty_options.enabled = true;
+    c.nifty_options.underlying_key = "NSE_INDEX|Nifty 50".into();
+    c.quote_keys.prefixes.push("NSE_FO|".into());
+    c.capital = Some(a("30000"));
+    c.sleeves = crate::runtime::tests::test_sleeves("10000", "20000");
+    let example: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../packaging/rust/paper-current.example.json"
+    ))
+    .unwrap();
+    c.paper_costs_by_segment.insert(
+        Segment::NseFo,
+        serde_json::from_value(example["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap(),
+    );
+    let at = start() + 45 * 60_000;
+    let contract = OptionContract {
+        key: "NSE_FO|26000CE".into(),
+        symbol: "NIFTY 26000 CE 20 OCT 26".into(),
+        underlying_key: c.nifty_options.underlying_key.clone(),
+        underlying_symbol: "NIFTY".into(),
+        expiry: ExchangeDate::parse("2026-10-20").unwrap(),
+        strike: Price::parse("26000").unwrap(),
+        option: InstrumentKind::Call,
+        lot_size: 65,
+        tick: Price::parse("0.05").unwrap(),
+        freeze_quantity: Some(1800),
+        weekly: true,
+    };
+    let instrument = Instrument {
+        etf: false,
+        key: contract.key.clone(),
+        symbol: contract.symbol.clone(),
+        tick: contract.tick,
+        series: "CE".into(),
+    };
+    let catalog = OptionCatalog::try_new(
+        ExchangeDate::from_date(c.session).unwrap(),
+        &contract.underlying_key,
+        &contract.underlying_symbol,
+        contract.expiry,
+        contract.strike,
+        [contract.clone()],
+    )
+    .unwrap();
+    let terms = OptionEntryTerms::capture(&catalog, &contract.key).unwrap();
+    let input = serde_json::json!({
+        "allowlist":[instrument],"option_entry_terms":{(&contract.key):terms}
+    });
+    let raw = serde_json::json!({"actions":[{
+        "instrument_key":contract.key,"side":"buy","units":65,"max_price":"101",
+        "rationale":"fixture","exit_intent":{"target":"110","stop":"90"}
+    }]})
+    .to_string();
+    let mut db = open_book(&c).unwrap();
+    let mut p = load_wide(&mut db, &c).unwrap();
+    p.options = Some(catalog);
+    let verdicts =
+        planner::tests::validate(&raw, &p, std::slice::from_ref(&instrument), at).unwrap();
+    assert!(verdicts[0].action.is_some(), "{}", verdicts[0].reason);
+    let option_quote = |now: i64, price: &str| {
+        BTreeMap::from([(
+            contract.key.clone(),
+            Quote {
+                bid: Price::parse(price).unwrap(),
+                ask: Price::parse(price).unwrap(),
+                bid_units: 65,
+                deeper_bids: Vec::new(),
+                ask_units: 65,
+                source: now,
+                receipt: now,
+            },
+        )])
+    };
+    let reassign = |db: &Connection, writer: Option<&str>| {
+        let current = sleeve_writer::read(db, Sleeve::Options).unwrap().unwrap();
+        sleeve_writer::assign(db, Sleeve::Options, Some(&current), writer)
+            .unwrap()
+            .unwrap();
+    };
+    for (step, expected, fills) in [
+        (0, "sleeve_writer_stale", 0),
+        (1, "sleeve_writer_unauthorized", 0),
+        (2, "filled", 1),
+    ] {
+        let now = at + step * 1000;
+        let id = format!("option-{step}");
+        if expected == "sleeve_writer_unauthorized" {
+            reassign(&db, Some("other"));
+        }
+        let plan = serde_json::json!({
+            "decision_id":id,"session_binding":book_binding(&c).unwrap(),
+            "input_hash":digest(&serde_json::to_vec(&input).unwrap()),"input":input,
+            "fake":false,"dry_run":false,"verdicts":verdicts,
+        });
+        activate_fixture_plan(&mut db, &c, &p, &plan);
+        if expected == "sleeve_writer_stale" {
+            reassign(&db, Some("other"));
+            reassign(&db, Some(redecision::PI_WRITER));
+        }
+        for _ in 0..2 {
+            let quotes = option_quote(now, "100");
+            commit_quotes(&mut db, &c, &mut p, &quotes, now, "option quote", || now).unwrap();
+        }
+        let verdict: String = db
+            .query_row(
+                "SELECT verdict FROM planner_action WHERE decision=? AND idx=0",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(verdict, expected);
+        assert_eq!(p.fills.len(), fills);
+        if expected == "sleeve_writer_unauthorized" {
+            reassign(&db, Some(redecision::PI_WRITER));
+        }
+    }
+
+    reassign(&db, None);
+    let now = at + 3000;
+    let quotes = option_quote(now, "89");
+    commit_quotes(&mut db, &c, &mut p, &quotes, now, "option stop", || now).unwrap();
+    assert!(p.positions.is_empty());
+    assert_eq!(
+        p.fills.last().unwrap().exit_reason.unwrap().as_str(),
+        "stop"
+    );
 }

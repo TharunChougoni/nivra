@@ -545,7 +545,7 @@ fn advance(
     if s.c.nifty_options.enabled {
         brief["options"] = super::options::status(s.c, store)?;
         brief["options_instructions"] = json!(
-            "For a prospect-ranking hypothesis, call option_compare with the hypothesis and gate, tightest_spread, lowest_cost or deepest_touch. The result compares hypothetical selection with the frozen gate. A result is research evidence for the gate and fno lanes."
+            "For a prospect-ranking hypothesis, call option_compare with the hypothesis and gate, tightest_spread, lowest_cost or deepest_touch. The result compares hypothetical selection with the frozen gate. A result is research evidence only and opens no position."
         );
     }
     let plan = plan(

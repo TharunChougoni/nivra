@@ -19,11 +19,10 @@ fn worker_config() -> Option<WorkerConfig> {
 }
 
 fn catalog() -> OptionCatalog {
-    let fixture: serde_json::Value = serde_json::from_slice(include_bytes!(
-        "../../../../../../fixtures/agent-check.json"
+    let options: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../../../fixtures/option-catalog.json"
     ))
     .unwrap();
-    let options = &fixture["options"];
     OptionCatalog::try_new(
         serde_json::from_value(options["session"].clone()).unwrap(),
         options["underlying_key"].as_str().unwrap(),

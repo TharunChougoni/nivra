@@ -382,7 +382,7 @@ fn option_gate_cohort_is_bounded_and_reports_dropped() -> Result<()> {
     );
     assert!(bytes < 32 * 1024 * 1024, "cohort {bytes} bytes");
 
-    // A gate turn with no chain and no spot is unusable input, not a large
+    // A gate row with no chain and no spot is unusable input, not a large
     // cohort. The replay refuses with one code instead of scoring an empty tape.
     let empty = session.succ_opt().unwrap();
     write_option_evidence(

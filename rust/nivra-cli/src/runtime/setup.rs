@@ -9,7 +9,7 @@ pub(crate) struct Args {
     /// Private paper base config with identity, fee, quota and data bindings.
     #[arg(long)]
     paper: PathBuf,
-    /// Application pi settings JSON with mode "paper" and an fno lane.
+    /// Application pi settings JSON with mode "paper" and an equity lane.
     #[arg(long)]
     agent_settings: PathBuf,
     /// New private directory. Must not already exist.
@@ -283,7 +283,7 @@ pub(super) fn exercise() {
     assert!(generated.get("prior_config").is_none());
     let planner =
         planner::PlannerConfig::load(&args.config_directory.join("planner.json")).unwrap();
-    planner.validate_fno_lane().unwrap();
+    planner.validate_pi_lanes().unwrap();
     assert!(planner.uses_pi_paper());
     assert!(!args.config_directory.join("prompts").exists());
     assert!(!original.join("unopened-pi").exists());

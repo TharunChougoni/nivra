@@ -59,9 +59,10 @@ pub struct GateCandidate {
 pub struct GateObservation {
     pub spot: Option<OptionSpot>,
     pub candidates: Vec<GateCandidate>,
-    /// Exact chain and triggers shown to the gate, with effective thresholds.
+    /// The exact chain and signals, with the thresholds in force.
     pub input: Value,
-    /// The recorded gate answer, with validated rank and dropped rows.
+    /// A model's screen of this chain. Rows the host records without one carry
+    /// `escalate: false`.
     pub verdict: Option<Value>,
 }
 
@@ -194,7 +195,7 @@ pub fn write_option_evidence(
 }
 
 /// The most gate observations one replay cohort holds. A normal session
-/// records one gate turn per F&O signal, far more than this, so the reader
+/// records one row per option chain signal, far more than this, so the reader
 /// keeps a deterministic sample rather than refusing the session. The bound
 /// keeps a replay's gate, contract and exit reads proportional to the cap and
 /// not to the session's signal count.

@@ -452,7 +452,12 @@ fn attach_agent(
 > {
     let attach = (|| -> Result<_> {
         let cfg = policy?;
-        super::super::agent::paper::initialize(db, c, &cfg, p, millis())?;
+        if LIVE_ENABLED || c.strategy != "model_planner_v1" || !cfg.uses_pi_paper() {
+            return Err("agent_paper_book_required".into());
+        }
+        if redecision::initialize(db, c, p, Some(&cfg), millis())? {
+            redecision::decision_startup_check(db, c, &cfg)?;
+        }
         let agent = super::super::agent::service::LaneService::start(&cfg)
             .ok_or("pi_paper_service_unavailable")?;
         Ok((cfg, agent))
@@ -550,7 +555,7 @@ pub(super) fn recover_interrupted_stop(
         return Ok(());
     }
     if !p.stopped {
-        shutdown::settle(db, c, p, &intent, None, now)?;
+        shutdown::settle(db, c, p, &intent, now)?;
         eprintln!("controller_start_operator_stop_recovered");
     }
     // The stop is already on record: a failed archive is evidence debt, not a
@@ -1092,19 +1097,10 @@ impl Controller {
                 intent.history = self.settle_cancelled_history(worker);
             }
         }
-        let in_flight = self.agent.take().and_then(|agent| {
-            let claim = agent.pending_claim().cloned();
+        if let Some(agent) = self.agent.take() {
             agent.stop();
-            claim
-        });
-        let details = shutdown::settle(
-            &mut self.db,
-            &self.config,
-            &mut self.p,
-            &intent,
-            in_flight.as_ref(),
-            now,
-        )?;
+        }
+        let details = shutdown::settle(&mut self.db, &self.config, &mut self.p, &intent, now)?;
         // Consumed last: the request is evidence for a stop that is already
         // recorded, so a crash here leaves the stop and only a stale request.
         let archived = shutdown::consume(&self.config, &intent, now)
@@ -1117,7 +1113,6 @@ impl Controller {
             serde_json::json!({
                 "kind":intent.kind.as_str(),"halted":self.p.halted,
                 "stopped":self.p.stopped,"closed":self.p.closed,
-                "in_flight_decision":in_flight.is_some(),
                 "stop_request_archive":match &archived {
                     Ok(name) => serde_json::json!(name),
                     Err(code) => serde_json::json!({"failure":code}),

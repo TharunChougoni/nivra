@@ -47,7 +47,7 @@ fn operator_stop_persists_before_its_request_is_consumed() {
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    assert!(shutdown::settle(&mut readonly, &c, &mut p, &intent, None, start() + 1).is_err());
+    assert!(shutdown::settle(&mut readonly, &c, &mut p, &intent, start() + 1).is_err());
     drop(readonly);
     assert!(path.is_file());
     assert_eq!(tick_count(&db, "operator_stopped"), 0);
@@ -56,7 +56,7 @@ fn operator_stop_persists_before_its_request_is_consumed() {
     // The retried shutdown writes the stop first and consumes the request last.
     let retried = shutdown::intent(&c, start() + 2);
     assert_eq!(retried.kind, shutdown::ShutdownKind::Operator);
-    shutdown::settle(&mut db, &c, &mut p, &retried, None, start() + 2).unwrap();
+    shutdown::settle(&mut db, &c, &mut p, &retried, start() + 2).unwrap();
     assert_eq!(tick_count(&db, "operator_stopped"), 1);
     assert!(p.stopped);
     assert!(path.is_file());
@@ -143,28 +143,15 @@ fn service_shutdown_continues_and_only_a_request_stops_the_book() {
     let mut db = open_book(&c).unwrap();
     let mut p = load_wide(&mut db, &c).unwrap();
     redecision::initialize(&mut db, &c, &p, Some(&cfg), start()).unwrap();
-    let claim = redecision::pending_fixture(&mut db, &c, &p, start());
 
-    // A plain SIGTERM (restart, updater, host stop) is a service shutdown: the
-    // cancelled claim is retired failed/no-replay, nothing sticks, the book stays open.
+    // A plain SIGTERM (restart, updater, host stop) is a service shutdown:
+    // nothing sticks and the book stays open.
     let intent = shutdown::intent(&c, start() + 1);
     assert_eq!(intent.kind, shutdown::ShutdownKind::Service);
-    let details =
-        shutdown::settle(&mut db, &c, &mut p, &intent, Some(&claim), start() + 1).unwrap();
+    let details = shutdown::settle(&mut db, &c, &mut p, &intent, start() + 1).unwrap();
     assert_eq!(details["operator_stopped"], false);
     assert_eq!(details["shutdown"], "service");
     assert!(!p.stopped && !p.halted);
-    let (state, result): (String, String) = db
-        .query_row(
-            "SELECT state,result FROM planner_attempt_log WHERE id=?",
-            [&claim.id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(state, "failed");
-    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["status"], "service_shutdown_interrupted_no_replay");
-    assert_eq!(result["charges_preserved"], true);
     assert_eq!(tick_count(&db, "service_shutdown"), 1);
     assert_eq!(tick_count(&db, "operator_stopped"), 0);
     drop(db);
@@ -175,35 +162,6 @@ fn service_shutdown_continues_and_only_a_request_stops_the_book() {
     assert_eq!(rollover::current(&c).unwrap().session, c.session);
     redecision::initialize(&mut db, &c, &restarted, Some(&cfg), start() + 2).unwrap();
     assert!(!redecision::blocked(&db, &c).unwrap());
-    assert!(!redecision::pending_attempt(&db).unwrap());
-
-    // Retirement that cannot be proven exact fails closed behind the reviewed block.
-    let failed = tempfile::tempdir().unwrap();
-    let (fc, fcfg) = super::super::super::decision::decision_fixture_config(failed.path());
-    let mut fdb = open_book(&fc).unwrap();
-    let mut fp = load_wide(&mut fdb, &fc).unwrap();
-    redecision::initialize(&mut fdb, &fc, &fp, Some(&fcfg), start()).unwrap();
-    let mut foreign = redecision::pending_fixture(&mut fdb, &fc, &fp, start());
-    foreign.id = "not-the-pending-claim".into();
-    let intent = shutdown::intent(&fc, start() + 4);
-    let details =
-        shutdown::settle(&mut fdb, &fc, &mut fp, &intent, Some(&foreign), start() + 4).unwrap();
-    assert_eq!(details["operator_stopped"], false);
-    assert!(!fp.stopped && !fp.halted);
-    assert_eq!(
-        redecision::recovery_block(&fdb, &fc).unwrap(),
-        redecision::RecoveryBlock::Reviewed(redecision::ReviewedBlock::AttemptInterrupted)
-    );
-    let body: String = fdb
-        .query_row(
-            "SELECT body FROM ticks WHERE event='service_shutdown' ORDER BY id DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(body["planner"]["retired"], false);
-    assert_eq!(body["planner"]["fallback_block_recorded"], true);
 
     // A service shutdown leaves ignored requests for the next operator command.
     let mut foreign_session = c.clone();
@@ -246,7 +204,7 @@ fn service_shutdown_continues_and_only_a_request_stops_the_book() {
     let mut p = restarted.clone();
     let intent = shutdown::intent(&c, start() + 8);
     assert_eq!(intent.kind, shutdown::ShutdownKind::Operator);
-    let details = shutdown::settle(&mut db, &c, &mut p, &intent, None, start() + 8).unwrap();
+    let details = shutdown::settle(&mut db, &c, &mut p, &intent, start() + 8).unwrap();
     assert_eq!(details["operator_stopped"], true);
     assert!(p.stopped);
     assert_eq!(p.health, "operator_stopped");

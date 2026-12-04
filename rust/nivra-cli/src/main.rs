@@ -156,13 +156,11 @@ enum Command {
         keys: Vec<String>,
     },
     Update(update::Args),
-    /// Offline pi agent check: one fno turn, its research request and the
-    /// next fno turn against the scripted fake provider; never trades.
+    /// Offline pi agent check: one equity turn, its research request and the
+    /// next equity turn against the scripted fake provider; never trades.
     AgentCheck(runtime::agent::check::Args),
     /// Inspect the brief or run one shadow pi turn against the current book.
     AgentTurn(runtime::agent::turn_cli::Args),
-    /// Summarize recorded pi shadow decisions and the sealed paper session.
-    AgentShadowReport(runtime::agent::shadow_report::Args),
     /// Step the autonomous research loop off-hours, or print its state.
     ResearchLoop(runtime::autoresearch::cli::Args),
     /// Quick offline binary/storage self-check; never opens a session.
@@ -407,7 +405,6 @@ fn main() -> ExitCode {
         Command::Update(args) => update::entry(args),
         Command::AgentCheck(args) => runtime::agent::check::run(args),
         Command::AgentTurn(args) => runtime::agent::turn_cli::run(args),
-        Command::AgentShadowReport(args) => runtime::agent::shadow_report::run(args),
         Command::ResearchLoop(args) => runtime::autoresearch::cli::run(args),
         Command::SelfCheck { expected_version } => self_check(expected_version.as_deref()),
         Command::Retention {

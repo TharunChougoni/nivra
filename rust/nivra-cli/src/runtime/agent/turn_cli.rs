@@ -1,6 +1,6 @@
 //! `nivra agent-turn`: one live lane turn against the current controller state,
 //! for the owner to try a model on the VM. Shadow semantics: the book is read
-//! only, a plan is validated and printed, nothing is executed. The turn's
+//! only and nothing is executed. The turn's
 //! usage is charged to the lane's daily allowance like any other turn.
 use super::brief::{self, Brief, Facts, SessionFacts};
 use super::lanes::{self, LaneRunner, TurnContext};
@@ -17,11 +17,9 @@ use std::process::ExitCode;
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum LaneArg {
-    Fno,
     Equity,
     Research,
     Review,
-    Gate,
 }
 
 #[derive(clap::Args)]
@@ -41,11 +39,9 @@ pub(crate) struct Args {
 
 fn turn(args: &Args) -> Result<(bool, Value)> {
     let lane = match args.lane {
-        LaneArg::Fno => Lane::Fno,
         LaneArg::Equity => Lane::Equity,
         LaneArg::Research => Lane::Research,
         LaneArg::Review => Lane::Review,
-        LaneArg::Gate => Lane::Gate,
     };
     let question = args.research_question.as_deref().map(str::trim);
     if question.is_some_and(|question| {
@@ -114,7 +110,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         regime: None,
     };
     let lane_settings = settings.lane(lane)?;
-    let spent = lanes::spend(&c).remove(&lane).unwrap_or_default();
+    let spent = lanes::spend(&c).remove(lane.as_str()).unwrap_or_default();
     let budget = brief::budget(
         lane,
         &spent,
@@ -122,14 +118,12 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         lane_settings.daily_cost_usd,
     );
     let task = match lane {
-        Lane::Fno => Value::Null,
         Lane::Equity => json!({"kind":"schedule","reason":"agent_turn"}),
         Lane::Research => match question {
             Some(question) => json!({"kind":"manual","question":question}),
             None => json!({"kind":"manual"}),
         },
         Lane::Review => json!({"kind":"review","session":c.session.to_string()}),
-        Lane::Gate => json!({"kind":"gate"}),
     };
     let mut brief = Brief::build(&facts, budget, task, &triggers)?;
     if lane == Lane::Equity {
@@ -140,7 +134,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         let tools: Vec<Value> = lane_definitions(
             &cfg,
             lane,
-            lane == Lane::Fno && settings.lanes.contains_key(&Lane::Research),
+            lane == Lane::Equity && settings.lanes.contains_key(&Lane::Research),
         )?
         .into_iter()
         .map(|tool| tool["name"].clone())
@@ -150,21 +144,6 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
             json!({"lane":lane,"model":lane_settings.model,"tools":tools,
             "brief":serde_json::from_str::<Value>(&brief.render()?)?}),
         ));
-    }
-    if matches!(lane, Lane::Fno | Lane::Gate)
-        && (crate::runtime::local(now).date_naive() != c.session
-            || !brief.session.phase.trading()
-            || portfolio.halted
-            || portfolio.stopped
-            || portfolio.closed
-            || (live.is_empty()
-                && !portfolio.positions.values().any(|position| {
-                    now.checked_sub(position.marked_at).is_some_and(|age| {
-                        (0..=nivra_core::market::MAX_FINANCIAL_AGE_MS).contains(&age)
-                    })
-                })))
-    {
-        return Err("agent_no_eligible_evidence".into());
     }
     if lane == Lane::Review
         && (!portfolio.closed || !lanes::sealed_review_source(&c, &c.directory, c.session))
@@ -176,7 +155,6 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         bundle,
         backend: Box::new(LaneBackend(None)),
         portfolio: portfolio.clone(),
-        instruments,
         web: Box::new(crate::runtime::web_tools::Network),
     };
     let spawn_settings = settings.clone();
@@ -185,11 +163,11 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let trigger = json!({"kind":"schedule","reason":"agent_turn","triggers":triggers});
     let turns = match lane {
-        Lane::Fno => vec![runner.fno(trigger, brief, &mut context)?],
+        Lane::Equity => vec![runner.equity(trigger, brief, &mut context)?],
         Lane::Research if question.is_none() && !runner.requests.queued(now, 1)?.is_empty() => {
             runner.research_requests(&trigger, &brief, &mut context)?
         }
-        Lane::Research | Lane::Equity | Lane::Gate => {
+        Lane::Research => {
             vec![runner.turn(lane, trigger, json!(brief.render()?), &mut context)?]
         }
         Lane::Review => {
@@ -217,7 +195,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         "turn_id":turn.outcome.id,"status":turn.outcome.status,"error":turn.outcome.error,
         "model":turn.outcome.model,"provider":turn.outcome.provider,"usage":turn.outcome.usage,
         "cost_usd":turn.outcome.usage.cost_usd,"elapsed_ms":turn.outcome.elapsed_ms,
-        "tool_calls":turn.outcome.tool_calls,"plan":turn.plan,"text":turn.outcome.text,
+        "tool_calls":turn.outcome.tool_calls,"text":turn.outcome.text,
         "session_file":turn.outcome.session_file
     })).collect::<Vec<_>>()}),
         ),

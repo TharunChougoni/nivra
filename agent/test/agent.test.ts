@@ -22,14 +22,14 @@ const tool = (name: string, properties: JsonObject = {}): ToolSpec => ({
   parameters: { type: "object", properties, required: Object.keys(properties), additionalProperties: false },
 });
 
-const fnoTools = [
+const equityTools = [
   tool("portfolio"),
   tool("prospects", { limit: { type: ["integer", "null"] }, sort: { type: ["string", "null"] } }),
   tool("research", { question: { type: "string" }, refs: { type: ["array", "null"], items: { type: "string" } } }),
-  tool("plan", { actions: { type: "array" }, stance: { type: "string" }, notes: { type: "string" } }),
+  tool("strategy_select", { strategy_id: { type: ["string", "null"] }, reason: { type: "string" } }),
 ];
 
-function turn(id: string, lane: TurnRequest["lane"], dir: string, date = "2026-11-18", tools = fnoTools): TurnRequest {
+function turn(id: string, lane: TurnRequest["lane"], dir: string, date = "2026-11-18", tools = equityTools): TurnRequest {
   return {
     type: "turn",
     id,
@@ -90,15 +90,15 @@ async function harness(
   return { dir, agent, sent, run, review };
 }
 
-test("an fno turn bridges every Rust tool call and reports usage, model and events", async () => {
+test("an equity turn bridges every Rust tool call and reports usage, model and events", async () => {
   const script: FakeScript = {
     turns: [
       {
-        lane: "fno",
+        lane: "equity",
         steps: [
           { tool_calls: [{ name: "portfolio", args: {} }, { name: "prospects", args: { limit: 5, sort: null } }] },
           { tool_calls: [{ name: "research", args: { question: "Does the gap fade survive costs?", refs: null } }] },
-          { tool_calls: [{ name: "plan", args: { actions: [], stance: "hold", notes: "no edge" } }] },
+          { tool_calls: [{ name: "strategy_select", args: { strategy_id: "fallback:vwap_trend", reason: "no edge to switch" } }] },
           { text: "Held: no edge after costs." },
         ],
       },
@@ -109,9 +109,9 @@ test("an fno turn bridges every Rust tool call and reports usage, model and even
     calls.push(name);
     return name === "research" ? { ok: true, output: { request_id: "r1", state: "queued" } } : { ok: true, output: { tool: name } };
   });
-  const result = await run(turn("t1", "fno", dir));
+  const result = await run(turn("t1", "equity", dir));
   assert.equal(result.status, "ok", result.error);
-  assert.deepEqual(calls, ["portfolio", "prospects", "research", "plan"]);
+  assert.deepEqual(calls, ["portfolio", "prospects", "research", "strategy_select"]);
   assert.equal(result.output.text, "Held: no edge after costs.");
   assert.equal(result.provider, FAKE_PROVIDER);
   assert.equal(result.model, FAKE_MODEL);
@@ -119,7 +119,7 @@ test("an fno turn bridges every Rust tool call and reports usage, model and even
   assert.ok(result.usage.output > 0, "usage reported");
   assert.match(result.prompt_sha256, /^[0-9a-f]{64}$/);
   // Only the tools Rust published are active: pi's read/bash/edit/write never are.
-  assert.deepEqual(agent.activeToolNames("fno").sort(), ["plan", "portfolio", "prospects", "research"]);
+  assert.deepEqual(agent.activeToolNames("equity").sort(), ["portfolio", "prospects", "research", "strategy_select"]);
   const kinds = sent.flatMap((message) => (message.type === "event" ? [String(message.event.kind)] : []));
   assert.equal(kinds.filter((kind) => kind === "tool_start").length, 4);
   assert.equal(kinds.filter((kind) => kind === "tool_end").length, 4);
@@ -133,10 +133,10 @@ test("an fno turn bridges every Rust tool call and reports usage, model and even
 
 test("a refused tool call reaches the model as an error and the turn continues", async () => {
   const script: FakeScript = {
-    turns: [{ lane: "fno", steps: [{ tool_calls: [{ name: "plan", args: { actions: [{}], stance: "x", notes: "y" } }] }, { text: "plan refused" }] }],
+    turns: [{ lane: "equity", steps: [{ tool_calls: [{ name: "strategy_select", args: { strategy_id: "unknown", reason: "x" } }] }, { text: "choice refused" }] }],
   };
-  const { dir, agent, sent, run } = await harness(script, () => ({ ok: false, error: "planner_schema_invalid" }));
-  const result = await run(turn("t1", "fno", dir));
+  const { dir, agent, sent, run } = await harness(script, () => ({ ok: false, error: "strategy_library_entry_invalid" }));
+  const result = await run(turn("t1", "equity", dir));
   assert.equal(result.status, "ok");
   const end = sent.find((message) => message.type === "event" && message.event.kind === "tool_end");
   assert.ok(end && end.type === "event" && end.event.is_error === true);
@@ -182,7 +182,7 @@ test("a new session date starts its own session even when the lane directory is 
 
 test("an unknown model is refused without a model call", async () => {
   const { dir, agent, run } = await harness({ turns: [] }, () => ({ ok: true }));
-  const request = turn("t1", "fno", dir);
+  const request = turn("t1", "equity", dir);
   request.model = { provider: "openai-codex", id: "no-such-model" };
   const result = await run(request);
   assert.equal(result.status, "error");
@@ -192,9 +192,9 @@ test("an unknown model is refused without a model call", async () => {
 });
 
 test("an abort that arrives while the session opens stops the turn before any model call", async () => {
-  const script: FakeScript = { turns: [{ lane: "fno", steps: [{ text: "should never run" }] }] };
+  const script: FakeScript = { turns: [{ lane: "equity", steps: [{ text: "should never run" }] }] };
   const { dir, agent, sent } = await harness(script, () => ({ ok: true, output: {} }));
-  const request = turn("t1", "fno", dir);
+  const request = turn("t1", "equity", dir);
   const done = new Promise<Extract<Outbound, { type: "turn_result" }>>((resolve) => {
     const poll = () => {
       const result = sent.find((message) => message.type === "turn_result");
@@ -234,20 +234,20 @@ test("only quota, auth and pre-output provider rejections qualify for the fallba
 test("a primary quota failure before any output reruns the turn once on the fallback from the same context", async () => {
   const script: FakeScript = {
     turns: [
-      { lane: "fno", steps: [{ text: "earlier turn" }] },
+      { lane: "equity", steps: [{ text: "earlier turn" }] },
       {
-        lane: "fno",
+        lane: "equity",
         steps: [
           { error: "insufficient_quota: You exceeded your current quota" },
-          { tool_calls: [{ name: "plan", args: { actions: [], stance: "hold", notes: "fallback" } }] },
+          { tool_calls: [{ name: "strategy_select", args: { strategy_id: "fallback:vwap_trend", reason: "fallback" } }] },
           { text: "Held on the fallback." },
         ],
       },
     ],
   };
   const { dir, agent, sent, run } = await harness(script, (name) => ({ ok: true, output: { tool: name } }));
-  await run(turn("t0", "fno", dir));
-  const request = { ...turn("t1", "fno", dir), fallback: { provider: FAKE_PROVIDER, id: FAKE_FALLBACK_MODEL, thinking: "high" as const } };
+  await run(turn("t0", "equity", dir));
+  const request = { ...turn("t1", "equity", dir), fallback: { provider: FAKE_PROVIDER, id: FAKE_FALLBACK_MODEL, thinking: "high" as const } };
   const result = await run(request);
   assert.equal(result.status, "ok", result.error);
   assert.equal(result.model, FAKE_FALLBACK_MODEL);
@@ -264,7 +264,7 @@ test("a primary quota failure before any output reruns the turn once on the fall
   const answered = turnLines.flatMap((message) => (message.type === "event" && message.event.kind === "message" ? [message.event.model] : []));
   assert.deepEqual(answered, [FAKE_MODEL, FAKE_FALLBACK_MODEL, FAKE_FALLBACK_MODEL]);
   assert.equal(result.usage.calls, 3);
-  const context = agent.contextMessages("fno");
+  const context = agent.contextMessages("equity");
   assert.equal(context.filter((message) => message.role === "user").length, 2, "the earlier turn plus one copy of this brief");
   assert.ok(!context.some((message) => message.role === "assistant" && message.stopReason === "error"), "the failed attempt left the context");
   assert.ok(readFileSync(result.session_file!, "utf8").includes("insufficient_quota"), "the failed attempt stays in the session file");
@@ -273,10 +273,10 @@ test("a primary quota failure before any output reruns the turn once on the fall
 
 test("no fallback once a tool ran in the turn", async () => {
   const script: FakeScript = {
-    turns: [{ lane: "fno", steps: [{ tool_calls: [{ name: "portfolio", args: {} }] }, { error: "insufficient_quota: You exceeded your current quota" }] }],
+    turns: [{ lane: "equity", steps: [{ tool_calls: [{ name: "portfolio", args: {} }] }, { error: "insufficient_quota: You exceeded your current quota" }] }],
   };
   const { dir, agent, sent, run } = await harness(script, (name) => ({ ok: true, output: { tool: name } }));
-  const request = { ...turn("t1", "fno", dir), fallback: { provider: FAKE_PROVIDER, id: FAKE_FALLBACK_MODEL } };
+  const request = { ...turn("t1", "equity", dir), fallback: { provider: FAKE_PROVIDER, id: FAKE_FALLBACK_MODEL } };
   const result = await run(request);
   assert.equal(result.status, "error");
   assert.match(result.error ?? "", /insufficient_quota/);

@@ -3,9 +3,7 @@ use super::brief::Brief;
 use super::client::{Agent, Allowance, TurnOutcome, TurnRequest};
 use super::protocol::{SessionRef, TurnStatus, Usage};
 use super::requests::Requests;
-use super::tools::{
-    LaneHost, PlanAttempt, Selection, Verdict, autonomous_definitions, lane_definitions,
-};
+use super::tools::{LaneHost, Selection, autonomous_definitions, lane_definitions};
 use super::{AgentSettings, Lane, ModelSpec};
 use crate::runtime::autoresearch::coordinator::{SkillVerdict, TurnPlan};
 use crate::runtime::harness::{Bridge, LaneGrant};
@@ -15,7 +13,7 @@ use crate::runtime::web_tools::Transport;
 use crate::runtime::workspace::{WorkspaceRoot, WorkspaceScope};
 use crate::runtime::{Config, Result, digest, rollover};
 use chrono::NaiveDate;
-use nivra_core::execution::{Instrument, Portfolio};
+use nivra_core::execution::Portfolio;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -37,7 +35,6 @@ pub(crate) struct TurnContext {
     pub bundle: Value,
     pub backend: Box<dyn Backend + Send>,
     pub portfolio: Portfolio,
-    pub instruments: Vec<Instrument>,
     /// HTTP for the web tools; tests pass a fake so no socket opens.
     pub web: Box<dyn Transport + Send>,
 }
@@ -46,15 +43,17 @@ pub(crate) struct TurnContext {
 /// is gone was cut off by a crash and is charged once.
 #[derive(Clone, Serialize, Deserialize)]
 struct InFlight {
-    lane: Lane,
+    lane: String,
     pid: u32,
     usage: Usage,
 }
 
+/// Keyed by lane name, so a ledger keeps the spend of a lane this build no
+/// longer runs.
 #[derive(Default, Serialize, Deserialize)]
 struct Spend {
     date: String,
-    lanes: BTreeMap<Lane, Usage>,
+    lanes: BTreeMap<String, Usage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     in_flight: BTreeMap<String, InFlight>,
 }
@@ -123,7 +122,7 @@ impl Ledger {
     }
 
     fn spent(&self, lane: Lane) -> Result<Usage> {
-        self.update(|spend| spend.lanes.get(&lane).cloned().unwrap_or_default())
+        self.update(|spend| spend.lanes.get(lane.as_str()).cloned().unwrap_or_default())
     }
 
     fn checkpoint(&self, turn_id: &str, lane: Lane, usage: &Usage) -> Result<()> {
@@ -131,7 +130,7 @@ impl Ledger {
             spend.in_flight.insert(
                 turn_id.to_owned(),
                 InFlight {
-                    lane,
+                    lane: lane.as_str().to_owned(),
                     pid: std::process::id(),
                     usage: usage.clone(),
                 },
@@ -142,18 +141,16 @@ impl Ledger {
     fn settle(&self, turn_id: &str, lane: Lane, usage: &Usage) -> Result<Usage> {
         self.update(|spend| {
             spend.in_flight.remove(turn_id);
-            let total = spend.lanes.entry(lane).or_default();
+            let total = spend.lanes.entry(lane.as_str().to_owned()).or_default();
             add(total, usage);
             total.clone()
         })
     }
 }
 
-/// A finished turn plus the last plan it submitted, if any.
+/// A finished turn.
 pub(crate) struct LaneTurn {
     pub outcome: TurnOutcome,
-    pub plan: Option<PlanAttempt>,
-    pub verdict: Option<Verdict>,
     /// A skill review turn's typed answers.
     pub skill_verdicts: Vec<SkillVerdict>,
 }
@@ -179,7 +176,7 @@ pub(crate) struct LaneRunner<'a> {
     pub c: &'a Config,
     pub cfg: &'a PlannerConfig,
     pub clock: &'a (dyn Fn() -> i64 + Send + Sync),
-    /// Set while an fno or equity turn waits; a running research or review turn yields.
+    /// Set while an equity turn waits; a running research or review turn yields.
     pub preempt: Arc<AtomicBool>,
     /// Overrides every lane's model, for offline checks against the fake provider.
     pub model_override: Option<ModelSpec>,
@@ -458,16 +455,14 @@ impl<'a> LaneRunner<'a> {
     }
 
     /// The workspace `skills/` pi discovers for a lane: research and equity
-    /// read the persistent research workspace, every other lane its book's.
+    /// read the persistent research workspace, review its book's.
     fn skills_dir(&self, lane: Lane) -> Result<Option<String>> {
         let Some(settings) = self.cfg.workspace.as_ref().filter(|w| w.enabled) else {
             return Ok(None);
         };
         let root = match lane {
             Lane::Research | Lane::Equity => WorkspaceRoot::research(self.c, self.cfg)?,
-            Lane::Fno | Lane::Review | Lane::Gate => {
-                WorkspaceRoot::book(&self.c.directory, settings)?
-            }
+            Lane::Review => WorkspaceRoot::book(&self.c.directory, settings)?,
         };
         Ok(Some(
             root.path().join("skills").to_string_lossy().into_owned(),
@@ -585,7 +580,7 @@ impl<'a> LaneRunner<'a> {
         let checkpoints = Ledger::new(self.c);
         let (turn_id, model_id) = (id.clone(), model_id(&model));
         let requests_served =
-            lane == Lane::Fno && self.settings.lanes.contains_key(&Lane::Research);
+            lane == Lane::Equity && self.settings.lanes.contains_key(&Lane::Research);
         let mut host = LaneHost {
             lane,
             clock: self.clock,
@@ -602,7 +597,7 @@ impl<'a> LaneRunner<'a> {
                         Lane::Research => WorkspaceScope::ResearchSandbox,
                         // Equity reads the reference strategies and notes.
                         Lane::Equity => WorkspaceScope::Research,
-                        Lane::Fno | Lane::Review | Lane::Gate => WorkspaceScope::Decision,
+                        Lane::Review => WorkspaceScope::Decision,
                     },
                     model_id: &model_id,
                     lane,
@@ -612,16 +607,9 @@ impl<'a> LaneRunner<'a> {
                 },
                 context.web.as_mut(),
             )?,
-            plan_inputs: (lane == Lane::Fno)
-                .then_some((&context.portfolio, context.instruments.as_slice())),
-            plan: None,
-            verdict: None,
             selection: None,
             autonomous: auto.map(|plan| plan.kind),
             skill_verdicts: Vec::new(),
-            options: (lane == Lane::Gate)
-                .then_some(context.portfolio.options.as_ref())
-                .flatten(),
             on_usage: Some(Box::new(move |usage: &Usage| {
                 // A failed checkpoint only loses crash accounting; the turn's
                 // final usage is still charged when it settles.
@@ -671,8 +659,6 @@ impl<'a> LaneRunner<'a> {
             .run_turn(now, &request, &mut host, &spent, allowance, &|| {
                 preempt.load(Ordering::Acquire)
             });
-        let plan = host.plan.take();
-        let verdict = host.verdict.take();
         let selection = host.selection.take();
         let skill_verdicts = std::mem::take(&mut host.skill_verdicts);
         drop(host);
@@ -693,7 +679,7 @@ impl<'a> LaneRunner<'a> {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.journal(
-                    &json!({"turn_id":id,"lane":lane,"trigger":trigger,"at_ms":now,
+                    &json!({"turn_id":id,"lane":lane,"role":lane.model_role().as_str(),"trigger":trigger,"at_ms":now,
                     "scope":scope,"cutoff_ms":cutoff,"status":"refused","error":error.to_string()}),
                 )?;
                 return Err(error);
@@ -783,11 +769,11 @@ impl<'a> LaneRunner<'a> {
             outcome.error = Some("agent_research_answer_failed".into());
         }
         let mut line = json!({
-            "turn_id":id,"lane":lane,"role":lane.role_label(),"trigger":trigger,"at_ms":now,
+            "turn_id":id,"lane":lane,"role":lane.model_role().as_str(),"trigger":trigger,"at_ms":now,
             "scope":scope,"cutoff_ms":cutoff,"budget_left":budget_left,
             "status":outcome.status,"error":outcome.error,"model":outcome.model,"provider":outcome.provider,
             "usage":outcome.usage,"session_file":outcome.session_file,"prompt_sha256":outcome.prompt_sha256,
-            "tool_calls":outcome.tool_calls,"plan":plan,"verdict":verdict,"elapsed_ms":outcome.elapsed_ms,
+            "tool_calls":outcome.tool_calls,"elapsed_ms":outcome.elapsed_ms,
             "restarts":self.agent.restarts(),"text_sha256":digest(outcome.text.as_bytes())
         });
         if let Some(applied) = applied {
@@ -817,27 +803,14 @@ impl<'a> LaneRunner<'a> {
         self.journal(&line)?;
         Ok(LaneTurn {
             outcome,
-            plan,
-            verdict,
             skill_verdicts,
         })
     }
 
-    /// An fno turn. Its brief carries undelivered research answers; they
+    /// An equity turn. Its brief carries undelivered research answers; they
     /// are marked delivered once the turn completed.
-    pub(crate) fn fno(
+    pub(crate) fn equity(
         &mut self,
-        trigger: Value,
-        brief: Brief,
-        context: &mut TurnContext,
-    ) -> Result<LaneTurn> {
-        let id = self.next_id(Lane::Fno);
-        self.fno_as(id, trigger, brief, context)
-    }
-
-    pub(super) fn fno_as(
-        &mut self,
-        id: String,
         trigger: Value,
         mut brief: Brief,
         context: &mut TurnContext,
@@ -852,15 +825,7 @@ impl<'a> LaneRunner<'a> {
             .iter()
             .map(crate::runtime::lane_queue::update_fact)
             .collect();
-        let turn = self.turn_as(
-            id,
-            Lane::Fno,
-            trigger,
-            json!(brief.render()?),
-            context,
-            None,
-            None,
-        )?;
+        let turn = self.turn(Lane::Equity, trigger, json!(brief.render()?), context)?;
         if turn.outcome.status == TurnStatus::Ok {
             let ids: Vec<String> = updates.into_iter().map(|update| update.id).collect();
             self.requests
@@ -870,7 +835,7 @@ impl<'a> LaneRunner<'a> {
     }
 
     /// Answer queued research requests, one research turn each. A finished
-    /// turn posts its answer for the next fno brief; any other ending
+    /// turn posts its answer for the next equity brief; any other ending
     /// fails the request, which is never run again. Requests a crashed pass
     /// left running are failed first.
     pub(crate) fn research_requests(
@@ -980,13 +945,13 @@ impl<'a> LaneRunner<'a> {
 
 /// Today's spend per lane for the controller's budget reads, counting turns
 /// still in flight. Read only.
-pub(crate) fn spend(c: &Config) -> BTreeMap<Lane, Usage> {
+pub(crate) fn spend(c: &Config) -> BTreeMap<String, Usage> {
     read_spend(c).unwrap_or_default()
 }
 
-pub(crate) fn read_spend(c: &Config) -> Result<BTreeMap<Lane, Usage>> {
+pub(crate) fn read_spend(c: &Config) -> Result<BTreeMap<String, Usage>> {
     let mut spend = Ledger::new(c).read()?;
-    for turn in spend.in_flight.values() {
+    for turn in spend.in_flight.into_values() {
         add(spend.lanes.entry(turn.lane).or_default(), &turn.usage);
     }
     Ok(spend.lanes)
@@ -996,7 +961,7 @@ pub(crate) fn read_spend(c: &Config) -> Result<BTreeMap<Lane, Usage>> {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct JournaledTurn {
     pub turn_id: String,
-    pub lane: Lane,
+    pub lane: String,
     pub at_ms: i64,
     /// `ok`, `error`, `aborted`, or `refused` when the turn never ran.
     pub status: String,
@@ -1013,7 +978,7 @@ const MAX_TURN_JOURNAL_BYTES: u64 = 16_000_000;
 /// turns; an unreadable or malformed one is an error, never an empty map. A
 /// final line without its newline is a write a crash cut off and is not
 /// evidence.
-pub(crate) fn latest_turns(c: &Config) -> Result<BTreeMap<Lane, JournaledTurn>> {
+pub(crate) fn latest_turns(c: &Config) -> Result<BTreeMap<String, JournaledTurn>> {
     let path = root(c).join("turns.ndjson");
     let bytes = match crate::read_bounded(&path, MAX_TURN_JOURNAL_BYTES) {
         Ok(bytes) => bytes,
@@ -1033,7 +998,7 @@ pub(crate) fn latest_turns(c: &Config) -> Result<BTreeMap<Lane, JournaledTurn>> 
             .and_then(chrono::DateTime::from_timestamp_millis)
             .map(|time| time.date_naive());
         if day == Some(c.session) {
-            latest.insert(turn.lane, turn);
+            latest.insert(turn.lane.clone(), turn);
         }
     }
     Ok(latest)
@@ -1043,7 +1008,7 @@ pub(crate) fn latest_turns(c: &Config) -> Result<BTreeMap<Lane, JournaledTurn>> 
 /// brief can recover after compaction, restart or model fallback.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn rebuild_handoff_brief(c: &Config, lane: Lane) -> Option<Value> {
-    let role = lane.model_role()?;
+    let role = lane.model_role();
     let root = crate::runtime::rollover::root(c).ok()?.join("research");
     let store = nivra_store::research_memory::Store::open_read_only(&root).ok()?;
     let handoff = store.latest_handoff(role, None).ok()??;

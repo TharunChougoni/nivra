@@ -243,14 +243,14 @@ test("retired model and run routes land on the pi lanes; unknown routes stay mis
   assert.deepEqual(route("#/runs/harness-digest-1"), { name: "lanes" });
   assert.deepEqual(route("#/runs"), { name: "lanes" });
   assert.deepEqual(route("#/lanes"), { name: "lanes" });
-  assert.deepEqual(route("#/lanes/fno"), {
+  assert.deepEqual(route("#/lanes/equity"), {
     name: "lanes",
-    lane: "fno",
+    lane: "equity",
   });
-  assert.deepEqual(route("#/lanes/gate/gate-1%2F2"), {
+  assert.deepEqual(route("#/lanes/review/review-1%2F2"), {
     name: "lanes",
-    lane: "gate",
-    turn: "gate-1/2",
+    lane: "review",
+    turn: "review-1/2",
   });
   assert.deepEqual(route("#/lanes/Bad Lane"), { name: "missing" });
   assert.deepEqual(route("#/instruments/NSE_EQ%7CINE002A01018/RELIANCE"), {

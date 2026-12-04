@@ -340,10 +340,9 @@ export function orderTracks(
 }
 
 // ---------------------------------------------------------- lane stats
-export const LANE_ORDER = ["equity", "fno", "gate", "review", "research"];
-/** Lanes the Model lanes page always shows, even before they run. Research
- * joins them once it has a turn; it also has its own page for the loop. */
-export const MODEL_LANES = ["equity", "fno", "gate", "review"];
+/** The model lanes, in page order. A lane only an older journal names sorts
+ * after them and shows when it has turns. */
+export const LANE_ORDER = ["equity", "review", "research"];
 export interface LaneStats {
   lane: string;
   /** Turns in the loaded page. Failed, fallbacks and latency come from these. */

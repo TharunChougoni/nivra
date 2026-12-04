@@ -8,7 +8,7 @@ never in a template.
 | --- | --- |
 | `paper-current.example.json` | Runtime paper config: account, session, paths, quota journal, capital, `sleeves`, the cash `paper_costs` stack and the `NSE_FO` stack from [F&O paper costs](../../docs/reference/NSE_FO_PAPER_COSTS.md) |
 | `paper-costs.fragment.json` | Copyable `paper_costs` and `paper_costs_by_segment` stacks (cash equity, ETF and `NSE_FO` option rates) |
-| `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane (`fno`, `equity`, `research`, `review`, `gate`) |
+| `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane (`equity`, `research`, `review`) |
 | `updater.example.json` | Updater remote, paper config path, and `trusted_signers_file` |
 | `risk.fragment.json` | Copyable paper `risk` policy for `planner.json` (cash ₹10,000 + options ₹15,000 defaults) |
 | `*.fragment.json` | Optional blocks to merge into a reviewed config |
@@ -36,10 +36,9 @@ or does not verify `release.json.sig` (`release_trust_missing`,
 
 ## Agent lanes and triggers
 
-`agent.lanes` takes one block per lane: `fno` (Nifty options, required for the
-paper controller), `equity` (cash strategy supervision; needed whenever
-`strategy_execution.enabled` is true), `research`, `review` and `gate` (needs
-`fno`). Each lane has its own `model`, optional `fallback`, `daily_calls`,
+`agent.lanes` takes one block per lane: `equity` (cash strategy supervision,
+required for the paper controller), `research` and `review`. Any other lane name
+is refused with `planner_config_invalid`. Each lane has its own `model`, optional `fallback`, `daily_calls`,
 `daily_cost_usd`, `turn_timeout_ms`, `max_tool_calls` and
 `compact_at_tokens`. Adding or renaming a lane changes the policy hash; the
 change binds at the next session rollover.
@@ -48,9 +47,6 @@ Trigger thresholds are optional and live under `agent.triggers`:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `fno.proximity_bps` | 50 | A held option this close to its stop or target, in bps of the mark |
-| `fno.adverse_move_bps` | 150 | A held option's fall since the last fno turn, in bps |
-| `fno.exit_score` | absent (off) | A held option ranked below this score |
 | `equity.top_k` | 5 | Leading ranks the full-depth research tape watches (1 to 20) |
 | `equity.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice, after history preparation |
 | `equity.pre_close_minute` | 900 (15:00 IST) | Minute of the pre-close review |
@@ -61,13 +57,13 @@ Trigger thresholds are optional and live under `agent.triggers`:
 | `research.max_open_requests` | 4 | Open research requests at most (1 to 32) |
 | `research.drift_threshold`, `research.drift_min_samples` | 0.15, 20 | Ranker hit-rate drift that starts a `drift` turn |
 | `review.seal` | true | Run the review after the seal |
-| `fo.*` | see below | F&O gate triggers |
+| `fo.*` | see below | Option chain signals the host archives |
 
 ## Capital sleeves and sizing
 
 The book splits its capital into two sleeves. The cash sleeve funds the
-cash-equity action strategies and cash plans. The options sleeve funds Nifty
-option plans. A buy spends only its own sleeve's cash, and the book refuses
+cash-equity action strategies. The options sleeve funds Nifty options. No writer
+opens options today, so its capital stays in cash. A buy spends only its own sleeve's cash, and the book refuses
 it with `insufficient_cash` when that sleeve cannot pay. `capital` must equal
 the sum of the sleeve capitals, or the config fails with
 `sleeve_capital_sum_mismatch`. A config without `sleeves` is invalid.
@@ -94,9 +90,7 @@ The runtime sizes every buy from these numbers and the live book. A buy must
 carry a stop below its `max_price`. Its units are the most whole lots that
 the risk budget, the position cap, the sleeve's cash and the displayed depth
 allow. A Nifty option uses the contract lot; cash equity uses one share. A
-strategy buy never names units. An fno-lane plan may name units; the
-runtime refuses units above the policy with `sizing_policy_exceeded`. Other
-refusals are `sleeve_positions_full`, `size_below_lot`,
+strategy buy never names units. Refusals are `sleeve_positions_full`, `size_below_lot`,
 `sleeve_cash_insufficient` and `size_stop_not_below_price`.
 
 The sleeve policies are runtime config, like `execution`. The allocation
@@ -180,12 +174,12 @@ is above 0, and each family under `market_feed.sockets.full.families`
 reports futures and, once its spot arrives, options.
 [Planner policy changes](../../docs/OPERATIONS.md#change-the-planner-policy)
 
-## F&O gate triggers
+## Option chain signals
 
-The gate lane screens Nifty options. Its thresholds live in the pi `agent`
-block under `triggers.fo`. Every key is optional, and a block left at its
+The host archives moves on the Nifty option chain. The thresholds live in the pi
+`agent` block under `triggers.fo`. Every key is optional, and a block left at its
 defaults is not serialized, so the policy hash does not change. The
-[F&O triggers](../../docs/AGENT.md#fo-triggers) section describes how they
+[option chain signals](../../docs/AGENT.md#option-chain-signals) section describes how they
 fire.
 
 | Key | Default | Range | Meaning |
@@ -197,20 +191,18 @@ fire.
 | `max_spread_ticks` | 4 | 1 to 1000 | Widest spread a tradable contract may show |
 | `min_depth_lots` | 2 | 1 to 1000 | Lots the thinner side of the best level must hold |
 | `max_cost_bps` | 300 | > 0 | Highest round-trip fees, slippage and spread, in bps of the premium |
-| `cooldown_ms` | 600000 | 0 to 86400000 | Quiet time per contract and reason after a trigger |
-| `expiry_day_last_minute` | 810 | 0 to 1439 | Exchange-local minute (13:30) after which expiry day raises no trigger |
-| `threshold_rise` | 1 | > 0 | Thresholds scale by `1 + threshold_rise × spent` of the fno budget |
+| `cooldown_ms` | 600000 | 0 to 86400000 | Quiet time per contract and reason after a signal |
+| `expiry_day_last_minute` | 810 | 0 to 1439 | Exchange-local minute (13:30) after which expiry day raises no signal |
 
-F&O triggers need `nifty_options.enabled` in the paper config and a `gate`
-lane; without a gate lane they go to the fno lane directly.
+Signals need `nifty_options.enabled` and `market_archive` in the paper config.
 
 ## Install a fresh paper account
 
 A fresh account needs an explicit decision by the repository owner and a
 starting capital. Keep the original account and its evidence as an archive.
 
-1. Prepare the pi settings JSON with `mode` set to `paper`, an `fno` lane
-   and, with strategy execution on, an `equity` lane. Confirm that each lane's provider account can use its model.
+1. Prepare the pi settings JSON with `mode` set to `paper` and an
+   `equity` lane. Confirm that each lane's provider account can use its model.
 2. Prepare a private paper base config with an exchange-verified session and
    previous session, the account, fee, market and dashboard credential paths,
    the market archive for pre-open preparation, and the read quota journal
@@ -295,9 +287,9 @@ the open.
 | `strategy_execution.enabled` | absent (off) | Run the library's active strategy on each scan |
 | `strategy_execution.fallback` | `[]` | Shipped action strategies (`strategies/<name>.py`), best first, that run labelled as fallback while no accepted version can run |
 | `strategy_execution.call_deadline_ms` | `250` | Per-call monotonic deadline (ms, `10..=30000`) enforced on the persistent hardened Python strategy worker (no bubblewrap) |
-| `strategy_review.model` | absent (falls back to `agent.lanes.gate.model`) | Model spec (`provider`, `id`, optional `thinking`) used for the security review gate before a candidate `strategy_actions_v1` script is registered |
-| `strategy_review.fallback` | absent (falls back to `agent.lanes.gate.fallback`) | Optional fallback model for strategy review on pre-output quota/auth/rejected errors |
-| `strategy_review.timeout_ms` | `30000` (or `gate.turn_timeout_ms.min(60000)`) | Per-review timeout in milliseconds (`1000..=120000`) |
+| `strategy_review.model` | absent (falls back to `agent.lanes.review.model`) | Model spec (`provider`, `id`, optional `thinking`) used for the security review gate before a candidate `strategy_actions_v1` script is registered |
+| `strategy_review.fallback` | absent (falls back to `agent.lanes.review.fallback`) | Optional fallback model for strategy review on pre-output quota/auth/rejected errors |
+| `strategy_review.timeout_ms` | `30000`, or the review lane's `turn_timeout_ms` up to `60000` when `strategy_review` is absent | Per-review timeout in milliseconds (`1000..=120000`) |
 | `agent.triggers.equity.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the equity lane, after history preparation |
 | `research_tools.candidate_compute.strategy.recent_archive_sessions` | 3 | Closed sessions in the rolling `recent_archive` replay dataset (3 to 20) |
 | `research_tools.candidate_compute.strategy.decision_latency_ms` | absent | Time between freezing an observation and applying a strategy's actions (`0..=60000`) on a quote-tape replay. A receipt inside the window that replaces a key's quote makes that action `quote_unavailable`, as the paper controller does. Absent fills at the observed quote |
@@ -444,8 +436,7 @@ or upgrade the schema; the command is idempotent. A replay or dashboard bar
 read restates a window that spans a recorded ex-date and reports the basis.
 Archive schema 2 adds Nifty option evidence. Run `archive init` when
 upgrading an existing archive. Capturing this evidence uses the existing
-`nifty_options.enabled` and `market_archive` settings. Gate coverage also
-requires the configured gate lane and its existing budget. The research loop
+`nifty_options.enabled` and `market_archive` settings. The research loop
 uses `autoresearch.enabled`, the research workspace and lane,
 `sleeves.options` sizing, and `paper_costs_by_segment.NSE_FO`.
 

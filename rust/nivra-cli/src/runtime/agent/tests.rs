@@ -263,7 +263,6 @@ pub(crate) fn context(cash: &str) -> TurnContext {
     let mut portfolio = crate::runtime::tests::test_portfolio();
     portfolio.cash = nivra_core::finance::Amount::parse(cash).unwrap();
     TurnContext {
-        instruments: serde_json::from_value(bundle["allowlist"].clone()).unwrap(),
         bundle,
         backend: Box::new(FixtureBackend {
             snapshot: Some(json!({"quotes":[],"execution_authorized":false})),
@@ -296,7 +295,7 @@ fn fixture_brief(context: &TurnContext, now_ms: i64) -> Brief {
             execution: "shadow_never_executed",
             regime: None,
         },
-        brief::budget(Lane::Fno, &Default::default(), 100, 10.0),
+        brief::budget(Lane::Equity, &Default::default(), 100, 10.0),
         Value::Null,
         &[],
     )
@@ -319,9 +318,7 @@ fn args(name: &str) -> Value {
         "analysis" => {
             json!({"task_key":"gap-fade","goal":"Does the gap fade?","analysis_id":"none","dataset_id":"none"})
         }
-        "plan" => json!({"actions":[],"stance":"hold","notes":"no edge"}),
         "strategy_select" => json!({"strategy_id":null,"reason":"stand down in fixture"}),
-        "verdict" => json!({"escalate":false,"reason":"one tick, no depth","prospects":[]}),
         "research" => {
             json!({"question":"Does the gap fade survive costs?","refs":["2026-11-20","NSE_EQ|INE0ECP01024"]})
         }
@@ -490,9 +487,9 @@ fn every_lane_tool_round_trips_through_the_bridge() {
             }
             // A tool from outside the lane is refused before any executor.
             let foreign = match turn["lane"].as_str().unwrap() {
-                "fno" => "write",
+                "equity" => "write",
                 "review" => "run",
-                _ => "plan",
+                _ => "strategy_select",
             };
             replies.push(("foreign".into(), peer.call(&id, foreign, json!({}))));
             peer.finish(&id, "ok", "done", 1, 0.0);
@@ -518,8 +515,6 @@ fn every_lane_tool_round_trips_through_the_bridge() {
                 mismatches.push(format!("{lane:?} {name}: {observed:?}"));
             }
         }
-        assert_eq!(turn.plan.is_some(), lane == Lane::Fno);
-        assert_eq!(turn.verdict.is_some(), lane == Lane::Gate);
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
     // Without the decision-evidence policy every intraday call would fail, and
@@ -700,10 +695,10 @@ print(json.dumps({{key: row["market_relative_bps"] - row["spread_bps"]
 }
 
 /// Failure modes: a research request that never reaches a research turn, an
-/// answer that never reaches the next decision brief, an answer delivered
-/// twice, and a plan that skips the existing Rust validation.
+/// answer that never reaches the next equity brief, and an answer delivered
+/// twice.
 #[test]
-fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
+fn request_research_reaches_a_research_turn_and_the_next_equity_brief() {
     let dir = tempfile::tempdir().unwrap();
     let (c, cfg) = all_tools(dir.path());
     let settings = settings(100, 10.0);
@@ -713,16 +708,6 @@ fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
         let (decision, brief) = peer.turn();
         assert_eq!(read_brief(&brief)["research_updates"], json!([]));
         let queued = peer.call(&decision, "research", args("research"));
-        let refused = peer.call(&decision, "plan", json!({"actions":[],"stance":"x"}));
-        let unlisted = peer.call(&decision, "plan", json!({"actions":[{"instrument_key":"NSE_EQ|Z","side":"buy","units":null,"max_price":"10","rationale":"x","exit_intent":{"target":null,"stop":null,"time":null}}],"stance":"x","notes":"y"}));
-        // Cash entries belong to strategies; the fno lane holds instead.
-        let cash = peer.call(&decision, "plan", json!({"actions":[{"instrument_key":"NSE_EQ|A","side":"buy","units":9,"max_price":"100.10","rationale":"momentum","exit_intent":{"target":null,"stop":"95","time":null}}],"stance":"selective","notes":"asked research"}));
-        assert_eq!(cash["error"], "agent_fno_options_only");
-        let plan = peer.call(
-            &decision,
-            "plan",
-            json!({"actions":[],"stance":"selective","notes":"asked research"}),
-        );
         peer.finish(&decision, "ok", "asked research", 4, 0.03);
         let (research, brief) = peer.turn();
         assert_eq!(brief["lane"], "research");
@@ -737,13 +722,8 @@ fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
         peer.finish(&research, "ok", "Gap fades only before costs.", 2, 0.02);
         let (next, brief) = peer.turn();
         let updates = read_brief(&brief)["research_updates"].clone();
-        assert_eq!(peer.call(&next, "plan", args("plan"))["ok"], true);
-        assert_eq!(
-            peer.call(&next, "plan", json!({"actions":[]}))["error"],
-            "planner_json_invalid"
-        );
         peer.finish(&next, "ok", "holding", 1, 0.01);
-        (queued, refused, unlisted, plan, updates)
+        (queued, updates)
     });
     let mut context = context("5000");
     let costs = crate::runtime::tests::test_costs();
@@ -760,38 +740,24 @@ fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
         book["paper_costs_by_segment"]["NSE_FO"],
         serde_json::to_value(&costs).unwrap()
     );
-    let first = runner
-        .fno(json!({"kind":"schedule"}), brief.clone(), &mut context)
+    runner
+        .equity(json!({"kind":"schedule"}), brief.clone(), &mut context)
         .unwrap();
     let research = runner
         .research_requests(&json!({"kind":"request"}), &brief, &mut context)
         .unwrap();
     let next = runner
-        .fno(json!({"kind":"fill"}), brief.clone(), &mut context)
+        .equity(json!({"kind":"quiet"}), brief.clone(), &mut context)
         .unwrap();
-    let (queued, refused, unlisted, plan, updates) = peer.join().unwrap();
+    let (queued, updates) = peer.join().unwrap();
 
     assert_eq!(queued["output"]["state"], "queued");
-    assert_eq!(refused["error"], "planner_json_invalid");
-    assert_eq!(
-        unlisted["output"]["verdicts"][0]["reason"],
-        "action_allowlist"
-    );
-    assert_eq!(plan["ok"], true, "{plan}");
-    assert!(matches!(
-        first.plan,
-        Some(tools::PlanAttempt::Validated { .. })
-    ));
     assert_eq!(research.len(), 1);
     assert_eq!(updates.as_array().unwrap().len(), 1);
     assert_eq!(updates[0]["kind"], "research_result");
     assert_eq!(updates[0]["request_id"], queued["output"]["request_id"]);
     assert_eq!(updates[0]["summary"], "Gap fades only before costs.");
     assert_eq!(next.outcome.status, TurnStatus::Ok);
-    assert!(matches!(
-        next.plan,
-        Some(tools::PlanAttempt::Refused { .. })
-    ));
     let db = lane_queue::open_file(&c.directory.join("model/agent/requests.sqlite")).unwrap();
     let request = lane_queue::load(&db, queued["output"]["request_id"].as_str().unwrap())
         .unwrap()
@@ -813,7 +779,7 @@ fn request_research_reaches_a_research_turn_and_the_next_decision_brief() {
     let spent: Value =
         serde_json::from_slice(&std::fs::read(c.directory.join("model/agent/usage.json")).unwrap())
             .unwrap();
-    assert_eq!(spent["lanes"]["fno"]["calls"], 5);
+    assert_eq!(spent["lanes"]["equity"]["calls"], 5);
     assert_eq!(spent["lanes"]["research"]["calls"], 2);
 }
 
@@ -971,11 +937,11 @@ fn budgets_preemption_and_agent_exit_stop_turns() {
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let spent = runner
-        .turn(Lane::Fno, json!({}), json!({}), &mut context)
+        .turn(Lane::Equity, json!({}), json!({}), &mut context)
         .unwrap();
     assert_eq!(spent.outcome.status, TurnStatus::Aborted);
     let refused = runner
-        .turn(Lane::Fno, json!({}), json!({}), &mut context)
+        .turn(Lane::Equity, json!({}), json!({}), &mut context)
         .err()
         .unwrap();
     assert_eq!(refused.to_string(), "agent_budget_exhausted");
@@ -1143,7 +1109,7 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
         id: "deepseek-v4-1-flash-1017".into(),
         thinking: Some("high".into()),
     };
-    let decision = settings.lanes.get_mut(&Lane::Fno).unwrap();
+    let decision = settings.lanes.get_mut(&Lane::Equity).unwrap();
     decision.fallback = Some(decision.model.clone());
     assert!(
         settings.validate().is_err(),
@@ -1151,12 +1117,12 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
     );
     let mut unknown_level = fallback.clone();
     unknown_level.thinking = Some("max".into());
-    settings.lanes.get_mut(&Lane::Fno).unwrap().fallback = Some(unknown_level);
+    settings.lanes.get_mut(&Lane::Equity).unwrap().fallback = Some(unknown_level);
     assert!(
         settings.validate().is_err(),
         "pi's agent accepts no other level"
     );
-    settings.lanes.get_mut(&Lane::Fno).unwrap().fallback = Some(fallback.clone());
+    settings.lanes.get_mut(&Lane::Equity).unwrap().fallback = Some(fallback.clone());
     settings.validate().unwrap();
     let switch = json!({"kind":"fallback","from":{"provider":"openai-codex","id":"gpt-6.1-sol"},
         "to":{"provider":"mistral","id":"deepseek-v4-1-flash-1017"},"reason":"quota","error":"usage limit"});
@@ -1184,13 +1150,13 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let switched = runner
-        .turn(Lane::Fno, json!({}), json!({}), &mut context)
+        .turn(Lane::Equity, json!({}), json!({}), &mut context)
         .unwrap();
     let after_tool = runner
-        .turn(Lane::Fno, json!({}), json!({}), &mut context)
+        .turn(Lane::Equity, json!({}), json!({}), &mut context)
         .unwrap();
     let unannounced = runner
-        .turn(Lane::Fno, json!({}), json!({}), &mut context)
+        .turn(Lane::Equity, json!({}), json!({}), &mut context)
         .unwrap();
     let (request, refused) = peer.join().unwrap();
     assert_eq!(request["fallback"], json!(fallback));
@@ -1203,7 +1169,7 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
     let spent: Value =
         serde_json::from_slice(&std::fs::read(c.directory.join("model/agent/usage.json")).unwrap())
             .unwrap();
-    assert_eq!(spent["lanes"]["fno"]["cost_usd"], 0.3);
+    assert_eq!(spent["lanes"]["equity"]["cost_usd"], 0.3);
     assert_eq!(refused["type"], "abort");
     assert_eq!(refused["reason"], "agent_fallback_refused");
     assert_eq!(after_tool.outcome.status, TurnStatus::Aborted);
@@ -1248,7 +1214,7 @@ fn next_decision_receives_only_the_sealed_predecessor_review() {
         .unwrap();
     peer.join().unwrap();
 
-    assert!(lanes::memory(&successor, Lane::Fno).is_none());
+    assert!(lanes::memory(&successor, Lane::Equity).is_none());
     let mut report = json!({"session":prior.session,"account":prior.account,"broker":"upstox",
         "paper_only":true,"live_enabled":false,"portfolio":{"closed":true}});
     let path = original.join("report.json");
@@ -1258,27 +1224,27 @@ fn next_decision_receives_only_the_sealed_predecessor_review() {
     let expected = json!({"session":prior.session,"turn_id":turn_id,"text":memory_text});
     let (client, peer) = connect(move |peer| {
         let (id, request) = peer.turn();
-        assert_eq!(request["lane"], "fno");
+        assert_eq!(request["lane"], "equity");
         assert_eq!(read_brief(&request)["memory"], expected);
         peer.finish(&id, "ok", "Using the prior review", 1, 0.01);
     });
     let mut agent = fixture_agent(client);
     let mut first_brief = brief;
     first_brief.session.date = successor.session.to_string();
-    first_brief.memory = lanes::memory(&successor, Lane::Fno);
+    first_brief.memory = lanes::memory(&successor, Lane::Equity);
     LaneRunner::new(&mut agent, &settings, &successor, &cfg, &clock)
-        .fno(json!({"kind":"schedule"}), first_brief, &mut context)
+        .equity(json!({"kind":"schedule"}), first_brief, &mut context)
         .unwrap();
     peer.join().unwrap();
 
     report["account"] = json!("different-paper-book");
     std::fs::write(&path, report.to_string()).unwrap();
-    assert!(lanes::memory(&successor, Lane::Fno).is_none());
+    assert!(lanes::memory(&successor, Lane::Equity).is_none());
 
     report["account"] = json!(prior.account);
     std::fs::write(&path, report.to_string()).unwrap();
     successor.previous_session = "2026-10-15".parse().unwrap();
-    assert!(lanes::memory(&successor, Lane::Fno).is_none());
+    assert!(lanes::memory(&successor, Lane::Equity).is_none());
 }
 
 #[test]
@@ -1294,16 +1260,34 @@ fn pi_paper_config_refuses_retired_model_keys() {
         parse(&cfg).err().unwrap().to_string(),
         "planner_config_invalid"
     );
+    cfg.as_object_mut().unwrap().remove("digest");
+    for lane in ["fno", "gate"] {
+        let mut old = cfg.clone();
+        old["agent"]["lanes"][lane] = old["agent"]["lanes"]["equity"].clone();
+        assert_eq!(
+            parse(&old).err().unwrap().to_string(),
+            "planner_config_invalid",
+            "{lane}"
+        );
+    }
+    // The paper lanes need the equity lane, and the review lane's model screens
+    // strategy code until `strategy_review` names its own.
+    let review = parse(&cfg).unwrap().strategy_review_target().unwrap();
+    assert_eq!(review.model, agent.lanes[&Lane::Review].model);
+    cfg["agent"]["lanes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("equity");
+    assert_eq!(
+        parse(&cfg).err().unwrap().to_string(),
+        "pi_paper_equity_lane_required"
+    );
 }
 
 #[test]
-fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
+fn only_the_equity_lane_chooses_the_strategy_and_its_brief_names_what_runs() {
     use crate::runtime::strategy_library::{Author, Library, acceptance};
     use nivra_cli::canonical_json::bytes as artifact_bytes;
-    use nivra_core::execution::{ExitIntent, Instrument, Portfolio, Quote};
-    use nivra_core::finance::{FeeSchedule, Price};
-    use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract, Segment};
-    use nivra_core::time::ExchangeDate;
 
     let dir = tempfile::tempdir().unwrap();
     let (c, mut cfg) = all_tools(dir.path());
@@ -1367,7 +1351,7 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
             .entry
             .strategy_id
     };
-    let s1 = register(1, 1_000);
+    register(1, 1_000);
     let s2 = register(2, 2_000);
 
     let db = crate::runtime::open_book(&c).unwrap();
@@ -1381,92 +1365,15 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
     )
     .unwrap();
 
-    let mut context = context("10000");
-    // Hold NSE_EQ|A so risk-reducing sell/revise_exit can be tested, and add one
-    // Nifty option contract so option buys remain allowed while cash buys fail.
-    let held_inst = Instrument {
-        key: "NSE_EQ|A".into(),
-        etf: false,
-        symbol: "A".into(),
-        tick: Price::parse("0.05").unwrap(),
-        series: "EQ".into(),
-    };
-    let sleeves = crate::runtime::tests::test_sleeves("5000", "5000");
-    context.portfolio = Portfolio::with_allocations(sleeves.allocations(0));
-    context.portfolio.costs = Some(crate::runtime::tests::test_costs());
-    context.portfolio.sizing = Some(sleeves.policies());
-    let at = 1_760_600_000_000;
-    context
-        .portfolio
-        .execute_plan(
-            at,
-            &held_inst,
-            &Quote {
-                bid: Price::parse("99").unwrap(),
-                ask: Price::parse("100").unwrap(),
-                bid_units: 5,
-                deeper_bids: Vec::new(),
-                ask_units: 5,
-                source: at,
-                receipt: at,
-            },
-            true,
-            5,
-            Price::parse("101").unwrap(),
-            ExitIntent {
-                stop: Some(Price::parse("95").unwrap()),
-                target: Some(Price::parse("110").unwrap()),
-                time: None,
-            },
-            &s2,
-        )
-        .unwrap()
-        .unwrap();
-    let contract = OptionContract {
-        key: "NSE_FO|26000CE".into(),
-        symbol: "NIFTY 26000 CE 20 OCT 26".into(),
-        underlying_key: "NSE_INDEX|Nifty 50".into(),
-        underlying_symbol: "NIFTY".into(),
-        expiry: ExchangeDate::parse("2026-10-20").unwrap(),
-        strike: Price::parse("26000").unwrap(),
-        option: InstrumentKind::Call,
-        lot_size: 65,
-        tick: Price::parse("0.05").unwrap(),
-        freeze_quantity: Some(1800),
-        weekly: true,
-    };
-    let costs = crate::runtime::tests::test_costs();
-    context.portfolio.fee_schedule =
-        Some(FeeSchedule::new(costs.clone()).with_segment(Segment::NseFo, costs));
-    context.portfolio.options = Some(
-        OptionCatalog::try_new(
-            ExchangeDate::parse("2026-10-16").unwrap(),
-            "NSE_INDEX|Nifty 50",
-            "NIFTY",
-            contract.expiry,
-            Price::parse("26000").unwrap(),
-            [contract.clone()],
-        )
-        .unwrap(),
-    );
-    context.instruments.push(Instrument {
-        etf: false,
-        key: contract.key.clone(),
-        symbol: contract.symbol.clone(),
-        tick: contract.tick,
-        series: "FO".into(),
-    });
-
-    let mut brief = fixture_brief(&context, 1_760_600_000_000);
-    brief.strategies =
+    let context = context("10000");
+    let strategies =
         brief::strategy_facts(&db, &c, &cfg, &context.portfolio, 1_760_600_000_000).unwrap();
-    let facts = brief.strategies.as_ref().unwrap();
+    let facts = strategies.as_ref().unwrap();
     assert_eq!(facts.active_strategy_id.as_deref(), Some(s2.as_str()));
     assert_eq!(facts.eligible.len(), 2);
     assert_eq!(facts.active_live_outcomes.get("filled"), Some(&1));
     assert_eq!(facts.active_live_outcomes.get("price_above_max"), Some(&1));
 
-    // Equity owns the strategy choice; neither fno nor research can call it.
     let names = |lane| {
         tools::lane_definitions(&cfg, lane, false)
             .unwrap()
@@ -1475,68 +1382,12 @@ fn fno_lane_trades_options_only_and_cannot_choose_the_strategy() {
             .collect::<Vec<_>>()
     };
     assert!(names(Lane::Equity).contains(&"strategy_select".to_owned()));
-    assert!(!names(Lane::Equity).contains(&"plan".to_owned()));
-    for lane in [Lane::Fno, Lane::Research, Lane::Review, Lane::Gate] {
+    for lane in [Lane::Research, Lane::Review] {
         assert!(
             !names(lane).contains(&"strategy_select".to_owned()),
             "{lane:?}"
         );
     }
-
-    let s1_turn = s1.clone();
-    let (client, peer) = connect(move |peer| {
-        let (id, _) = peer.turn();
-        let selected = peer.call(
-            &id,
-            "strategy_select",
-            json!({"strategy_id": s1_turn, "reason": "up_trend fits s1"}),
-        );
-        // The fno lane trades Nifty options only: a cash buy is refused.
-        let cash_buy = peer.call(
-            &id,
-            "plan",
-            json!({"actions":[{"instrument_key":"NSE_EQ|B","side":"buy","units":9,"max_price":"100","rationale":"cash entry","exit_intent":{"target":"105","stop":"95","time":null}}],"stance":"active","notes":"cash buy"}),
-        );
-        // Risk-reducing cash sell + exit revision + Nifty option buy are allowed.
-        let allowed = peer.call(
-            &id,
-            "plan",
-            json!({"actions":[
-                {"instrument_key":"NSE_EQ|A","side":"sell","units":2,"max_price":"98","rationale":"trim risk","exit_intent":{"target":null,"stop":null,"time":null}},
-                {"instrument_key":"NSE_EQ|A","side":"revise_exit","units":null,"max_price":null,"rationale":"tighten stop","exit_intent":{"target":"108","stop":"97","time":null}},
-                {"instrument_key":"NSE_FO|26000CE","side":"buy","units":65,"max_price":"50","rationale":"hedge/option","exit_intent":{"target":"70","stop":"35","time":null}}
-            ],"stance":"supervise","notes":"risk and option"}),
-        );
-        peer.finish(&id, "ok", "supervised", 3, 0.01);
-        (selected, cash_buy, allowed)
-    });
-    let settings = settings(100, 10.0);
-    let clock = || 1_760_600_000_000_i64;
-    let mut agent = fixture_agent(client);
-    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
-    let turn = runner
-        .fno(
-            json!({"kind":"fo_signal","reason":"premium_move"}),
-            brief,
-            &mut context,
-        )
-        .unwrap();
-    let (selected, cash_buy, allowed) = peer.join().unwrap();
-
-    assert_eq!(selected["ok"], false);
-    assert_eq!(selected["error"], "agent_tool_not_in_lane");
-    assert_eq!(cash_buy["ok"], false);
-    assert_eq!(cash_buy["error"], "agent_fno_options_only");
-    assert_eq!(allowed["ok"], true, "{allowed}");
-    assert_eq!(turn.outcome.status, TurnStatus::Ok);
-    assert!(matches!(
-        turn.plan,
-        Some(tools::PlanAttempt::Validated { .. })
-    ));
-    assert_eq!(
-        library.resolve().unwrap().active.as_deref(),
-        Some(s2.as_str())
-    );
 }
 
 /// A book and policy whose two configured fallbacks are the ones these tests
@@ -2108,7 +1959,7 @@ fn a_reviewer_session_cannot_read_a_reserved_holdout() {
             portfolio: &context.portfolio,
             ranking: &[],
             memory: None,
-            execution: "paper_plan_pending_host_validation",
+            execution: "paper_strategies_execute",
             regime: None,
         },
         brief::budget(Lane::Review, &Default::default(), 100, 10.0),
@@ -2177,14 +2028,8 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
             "strategy_select",
             json!({"strategy_id": "fallback:vwap_reversion", "reason": "regime"}),
         );
-        // Equity names a strategy; it never submits a trade plan.
-        let plan = peer.call(
-            &id,
-            "plan",
-            json!({"actions":[],"stance":"flat","notes":"none"}),
-        );
         peer.finish(&id, "ok", "kept", 1, 0.0);
-        (turn, stand_down, none, switch, plan)
+        (turn, stand_down, none, switch)
     });
     let settings = settings(100, 10.0);
     let clock = || boundary;
@@ -2198,7 +2043,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
             &mut context,
         )
         .unwrap();
-    let (request, stand_down, none, switch, plan) = peer.join().unwrap();
+    let (request, stand_down, none, switch) = peer.join().unwrap();
 
     assert_eq!(request["lane"], "equity");
     assert_eq!(
@@ -2211,9 +2056,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
         switch["output"]["selected"], "fallback:vwap_reversion",
         "{switch}"
     );
-    assert_eq!(plan["error"], "agent_tool_not_in_lane");
     assert_eq!(turn.outcome.status, TurnStatus::Ok);
-    assert!(turn.plan.is_none());
     let line = std::fs::read_to_string(lanes::root(&c).join("turns.ndjson")).unwrap();
     let row: Value = serde_json::from_str(line.trim()).unwrap();
     assert_eq!(row["scope"], json!({"kind":"book","session":c.session}));
@@ -2291,7 +2134,7 @@ fn a_book_whose_sleeve_sums_overflow_fails_the_brief_instead_of_dropping_sleeves
     };
     let error = Brief::build(
         &facts,
-        brief::budget(Lane::Fno, &Default::default(), 100, 10.0),
+        brief::budget(Lane::Equity, &Default::default(), 100, 10.0),
         Value::Null,
         &[],
     )
@@ -2300,19 +2143,17 @@ fn a_book_whose_sleeve_sums_overflow_fails_the_brief_instead_of_dropping_sleeves
 }
 
 #[test]
-fn model_roles_map_three_canonical_roles_while_preserving_pre_cutover_options_lanes() {
+fn the_three_lanes_map_to_the_canonical_roles() {
     use nivra_store::research_memory::{ModelRole, NewHandoff, Store};
 
-    assert_eq!(Lane::Research.model_role(), Some(ModelRole::Researcher));
-    assert_eq!(Lane::Review.model_role(), Some(ModelRole::Reviewer));
-    assert_eq!(Lane::Equity.model_role(), Some(ModelRole::Portfolio));
-    // Pre-cutover options lanes keep their original role names until options
-    // shadow qualification completes.
-    assert_eq!(Lane::Gate.model_role(), None);
-    assert_eq!(Lane::Fno.model_role(), None);
-    assert_eq!(Lane::Gate.role_label(), "gate");
-    assert_eq!(Lane::Fno.role_label(), "fno");
-    assert_eq!(Lane::Equity.role_label(), "portfolio");
+    assert_eq!(
+        Lane::ALL.map(|lane| (lane.as_str(), lane.model_role())),
+        [
+            ("equity", ModelRole::Portfolio),
+            ("research", ModelRole::Researcher),
+            ("review", ModelRole::Reviewer),
+        ]
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let c = crate::runtime::tests::config(dir.path());
@@ -2342,5 +2183,4 @@ fn model_roles_map_three_canonical_roles_while_preserving_pre_cutover_options_la
     assert_eq!(rebuilt["role"], "portfolio");
     assert_eq!(rebuilt["handoff"]["event_id"], "evt-brief-rebuild");
     assert_eq!(rebuilt["handoff"]["run_generation"], 2);
-    assert!(lanes::rebuild_handoff_brief(&c, Lane::Gate).is_none());
 }

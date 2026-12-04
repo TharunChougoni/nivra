@@ -1,0 +1,22 @@
+{
+  "session": "2026-10-16",
+  "underlying_key": "NSE_INDEX|Nifty 50",
+  "underlying_symbol": "NIFTY",
+  "expiry": "2026-10-20",
+  "spot": "26010",
+  "contracts": [
+    {
+      "key": "NSE_FO|26000CE",
+      "symbol": "NIFTY 26000 CE 20 OCT 26",
+      "underlying_key": "NSE_INDEX|Nifty 50",
+      "underlying_symbol": "NIFTY",
+      "expiry": "2026-10-20",
+      "strike": "26000",
+      "option": "call",
+      "lot_size": 65,
+      "tick": "0.05",
+      "freeze_quantity": 1800,
+      "weekly": true
+    }
+  ]
+}

@@ -32,7 +32,7 @@ fn research_route_serves_research_turns_the_trigger_journal_and_the_record() {
         agent.join("turns.ndjson"),
         [
             turn("research-1", "research"),
-            turn("fno-1", "fno"),
+            turn("equity-1", "equity"),
             turn("research-2", "research"),
         ]
         .join("\n"),

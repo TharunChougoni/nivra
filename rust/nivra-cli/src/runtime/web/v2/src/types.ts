@@ -1088,7 +1088,10 @@ export type TurnScope =
   | { kind: "review"; session: string; review_id: string };
 export interface AgentTurn {
   turn_id: string;
-  lane: "equity" | "fno" | "research" | "review" | "gate" | string;
+  lane: "equity" | "research" | "review" | string;
+  /** The canonical role the turn ran under. Null on rows written before roles
+   * were journalled. */
+  role?: "portfolio" | "researcher" | "reviewer" | string | null;
   at_ms?: number;
   scope?: TurnScope | null;
   cutoff_ms?: number | null;
@@ -1139,7 +1142,7 @@ export interface AgentTurn {
     text_sha256?: string | null;
   } | null;
 }
-/** One F&O contract the gate ranked for the fno lane; terms come from the option universe. */
+/** One F&O contract a gate turn ranked, in a journal an older build wrote. */
 export interface GateProspect {
   rank: number;
   instrument_key: string;

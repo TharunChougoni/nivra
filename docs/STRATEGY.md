@@ -7,8 +7,8 @@ profit. Futures, stock options, short options and live orders are out of scope.
 With `strategy_execution` enabled and an accepted active strategy (passing the
 AST + model review gate and executing on the persistent hardened Python worker),
 the paper controller executes cash strategies on every scan while the pi equity lane
-chooses and supervises the strategy and the fno lane trades Nifty options. Only a
-completed turn with a validated `TradePlan` reaches the paper plan.
+chooses and supervises the strategy. Nothing opens Nifty options today: the
+options sleeve has no entry writer. Held options keep their protection.
 [pi agent lanes](AGENT.md) describes triggers, budgets and evidence. Change the
 policy through the reviewed config-apply flow in [operations](OPERATIONS.md).
 See [direction](DIRECTION.md).
@@ -18,13 +18,12 @@ See [direction](DIRECTION.md).
 The paper book stores one entry writer and a generation for each sleeve. With
 `strategy_execution` enabled, the controller assigns cash entry authority to
 the resolved strategy, including an eligible fallback. If no strategy resolves,
-the cash sleeve stands down. With `strategy_execution` disabled, the existing
-Pi paper planner owns cash entries. The F&O lane owns options entries under the
-existing Nifty weekly long mandate. The gate and equity lanes have no entry
-authority of their own.
+the cash sleeve stands down, as it does with `strategy_execution` disabled. The
+options sleeve starts with no writer, so its entries stand down until an options
+strategy claims it. Model lanes have no entry authority of their own.
 
 The controller captures the writer generation before dispatching a cash worker
-call or reserving a paper F&O turn. It checks that generation in the same SQLite
+call. It checks that generation in the same SQLite
 transaction that records the buy outcome. A different generation refuses the
 buy with `sleeve_writer_stale`, even if the original writer has returned. A buy
 without a receipt for its sleeve and writer gets `sleeve_writer_unauthorized`.

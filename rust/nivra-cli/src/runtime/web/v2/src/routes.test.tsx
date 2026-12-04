@@ -54,14 +54,14 @@ test("every route shows its recorded data from the fixture day", async () => {
 
   await page("#/lanes", "Model lanes");
   await waitFor(() => assert.match(text(), /Why lanes woke up/));
-  assert.ok(screen.getByRole("link", { name: "Read the conversation: Gate" }));
-  assert.ok(
-    screen.getByRole("link", { name: "Read the conversation: Equity" }),
-  );
-  // A session where only the research lane ran still shows model activity
-  // here, beside the research page that holds the loop and its record.
-  assert.ok(
-    screen.getByRole("link", { name: "Read the conversation: Research" }),
+  // Three lanes, in order; research also has its own page for the loop.
+  assert.deepEqual(
+    screen
+      .getAllByRole("link", { name: /^Read the conversation: / })
+      .map((link) => link.getAttribute("aria-label")),
+    ["Equity", "Review", "Research"].map(
+      (lane) => `Read the conversation: ${lane}`,
+    ),
   );
 });
 
@@ -71,7 +71,7 @@ test("research shows the loop, its turns, record, workspace and trigger journal"
   await waitFor(() => assert.match(text(), /Waiting for the session to close/));
   assert.match(
     text(),
-    /Kept 128 of 412 gate checks; 284 were left out so the replay stays bounded/,
+    /Kept 128 of 412 option chain checks; 284 were left out so the replay stays bounded/,
   );
   assert.match(text(), /17 \/ 40/);
   await waitFor(() =>
@@ -197,8 +197,8 @@ test("backtest loads the example, replays it and keeps the hashes", async () => 
 });
 
 test("a lane opens in the full reader and closes back to the lanes", async () => {
-  await mountWorkspace({ hash: "#/lanes/fno" });
-  const reader = await screen.findByRole("region", { name: "F&O lane" });
+  await mountWorkspace({ hash: "#/lanes/equity" });
+  const reader = await screen.findByRole("region", { name: "Equity lane" });
   await waitFor(() =>
     assert.ok(within(reader).getAllByText("Brief from Nivra").length > 0),
   );
@@ -216,8 +216,8 @@ test("a lane opens in the full reader and closes back to the lanes", async () =>
   await waitFor(() => assert.equal(win.location.hash, "#/lanes"));
   await screen.findByText("Why lanes woke up");
 
-  await go("#/lanes/gate");
-  await screen.findByRole("region", { name: "Gate lane" });
+  await go("#/lanes/review");
+  await screen.findByRole("region", { name: "Review lane" });
   await act(async () => {
     win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape" }));
   });
@@ -491,19 +491,11 @@ test("lanes group turns by role and show requested versus host decisions", async
   // Recent turns are grouped under the role that made them, each group
   // headed by the lane and its budget left.
   assert.match(text(), /Budget left:/);
-  // An fno decision turn shows what the model asked for beside the paper
-  // desk's committed decision.
-  await waitFor(() =>
-    assert.match(text(), /Asked: Buy [^·]*· Host: Paper desk: Queued for paper execution/),
-  );
   assert.match(text(), /Book 2026-11-23/);
   assert.match(text(), /Evidence cutoff/);
   assert.match(text(), /Budget after turn 8 calls/);
-  // A validated plan whose paper outcome the journal does not hold reports
-  // that fact instead of a decision.
-  assert.match(text(), /Host: Paper desk: Not reported/);
   // The equity lane's recorded choice, applied by the host.
   assert.match(text(), /Asked: Run vwap_trend · Host: Applied vwap_trend/);
-  // The gate's verdict stays its own outcome; no host line is invented.
-  assert.ok(text().includes("Escalated") || text().includes("Declined"));
+  // A choice whose turn did not finish is discarded, never applied.
+  assert.match(text(), /Host: Discarded vwap_reclaim/);
 });

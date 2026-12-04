@@ -1,30 +1,26 @@
 //! The controller's side of the pi lanes. Each scan cycle feeds the trigger
 //! engine; a due lane turn runs on one worker thread that owns the agent
-//! process. The controller settles its claim before a paper plan can execute.
+//! process. Option chain signals go to the archive and start no turn.
 use super::brief::{self, Brief, Facts, RegimeFacts, SessionFacts};
 use super::client::{Agent, AgentClient};
 use super::lanes::{self, LaneRunner, TurnContext};
-use super::paper;
 use super::protocol::{TurnStatus, Usage};
 use super::requests::Requests;
-use super::tools::{PlanAttempt, Prospect, Verdict};
 use super::triggers::{
-    FoObservation, Observation, Phase, Ranked, Trigger, TriggerEngine, TriggerKind, ranker_registry,
+    Observation, Phase, Ranked, Trigger, TriggerEngine, TriggerKind, ranker_registry,
 };
 use super::{AgentMode, AgentSettings, Lane};
-use crate::runtime::market_archive::options::{OptionWriter, spot as archive_spot};
-use crate::runtime::options::{SpotQuote, chain};
+use crate::runtime::market_archive::options::OptionWriter;
+use crate::runtime::options::{SpotQuote, chain, signal};
 use crate::runtime::planner::{self, Backend, PlannerConfig};
 use crate::runtime::strategy_library::{self, Library, choice};
 use crate::runtime::strategy_rotation;
 use crate::runtime::strategy_rotation::selection::SelectionRecord;
 use crate::runtime::wide::strategy_run;
-use crate::runtime::{
-    Config, Connection, Result, autoresearch, decision, decision_evidence, redecision,
-};
+use crate::runtime::{Config, Connection, Result, autoresearch, decision_evidence};
 use nivra_core::execution::{Instrument, Portfolio, Scanner};
 use nivra_core::feature_store::FeatureStore;
-use nivra_store::market_archive::options::{GateCandidate, GateObservation, OptionEvidence};
+use nivra_store::market_archive::options::OptionEvidence;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -127,18 +123,9 @@ pub(crate) struct Cycle<'a> {
     pub(in crate::runtime) option_archive: Option<&'a OptionWriter>,
 }
 
-/// F&O triggers the gate escalated, with its validated prospects; the next
-/// dispatch runs them on the fno lane without screening them again.
-#[derive(Clone, Debug, PartialEq)]
-struct Escalation {
-    triggers: Vec<Trigger>,
-    prospects: Vec<Prospect>,
-}
-
 /// A lane turn ready to hand the worker.
 struct Prepared {
     job: Job,
-    claim: Option<redecision::Claim>,
     consumes_agenda: bool,
 }
 
@@ -153,8 +140,6 @@ struct Work {
     triggers: Vec<Trigger>,
     brief: Brief,
     context: TurnContext,
-    paper_turn_id: Option<String>,
-    option_gate: Option<(i64, GateObservation)>,
     /// One research-loop step instead of a lane turn: today's calendar facts.
     research_loop: Option<(bool, bool, chrono::NaiveDate)>,
 }
@@ -164,14 +149,9 @@ struct Done {
     lane: Lane,
     triggers: Vec<Trigger>,
     turns: Vec<Value>,
-    plan: Option<(String, PlanAttempt)>,
-    paper_input: Option<Value>,
     review: Option<String>,
     /// The after-close research turn's closing text.
     after_close: Option<String>,
-    /// The gate's answer; `None` when the gate turn ended without one.
-    verdict: Option<Verdict>,
-    option_gate: Option<(i64, GateObservation)>,
     error: Option<String>,
     /// The agent is restarting; the batch may run again from this time.
     retry_at_ms: Option<i64>,
@@ -219,12 +199,9 @@ pub(crate) struct LaneService {
     worker: Option<JoinHandle<()>>,
     preempt: Arc<AtomicBool>,
     busy: Option<Lane>,
-    pending_claim: Option<redecision::Claim>,
     hold_until_ms: i64,
     agenda: Option<String>,
-    escalated: Option<Escalation>,
-    /// This scan's near-the-money option chain, for F&O triggers and briefs.
-    chain: Option<chain::Chain>,
+    option_signals: signal::SignalState,
     /// Why the chain could not be built, journalled once per change.
     chain_failure: Option<String>,
     /// This process claimed the after-close marker, so a requeued batch may
@@ -235,12 +212,6 @@ pub(crate) struct LaneService {
     /// The loop state the dashboard reads, refreshed every few seconds.
     loop_status: (i64, Value),
     status: Value,
-}
-
-/// The trigger queue a lane's batch returns to: gate batches are fno
-/// triggers that have not been screened yet.
-fn queue(lane: Lane) -> Lane {
-    if lane == Lane::Gate { Lane::Fno } else { lane }
 }
 
 fn append(c: &Config, file: &str, line: &Value) -> Result<()> {
@@ -290,12 +261,8 @@ fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
         lane: job.lane,
         triggers: job.triggers.clone(),
         turns: Vec::new(),
-        plan: None,
-        paper_input: None,
         review: None,
         after_close: None,
-        verdict: None,
-        option_gate: job.option_gate.take(),
         error: None,
         retry_at_ms: None,
         loop_report: None,
@@ -306,22 +273,6 @@ fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
             return Ok(());
         }
         match job.lane {
-            Lane::Fno => {
-                let brief = job.brief.clone();
-                let turn = if let Some(id) = job.paper_turn_id.take() {
-                    let turn = runner.fno_as(id, trigger, brief, &mut job.context)?;
-                    if turn.outcome.status == TurnStatus::Ok && turn.outcome.error.is_none() {
-                        done.paper_input = Some(std::mem::take(&mut job.context.bundle));
-                    }
-                    turn
-                } else {
-                    runner.fno(trigger, brief, &mut job.context)?
-                };
-                done.turns.push(turn_summary(&turn));
-                if let Some(plan) = turn.plan {
-                    done.plan = Some((turn.outcome.id.clone(), plan));
-                }
-            }
             Lane::Research => {
                 if job.triggers.iter().any(|t| t.kind == TriggerKind::Request) {
                     for turn in runner.research_requests(&trigger, &job.brief, &mut job.context)? {
@@ -350,25 +301,8 @@ fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
                 }
             }
             Lane::Equity => {
-                let turn = runner.turn(
-                    Lane::Equity,
-                    trigger,
-                    json!(job.brief.render()?),
-                    &mut job.context,
-                )?;
+                let turn = runner.equity(trigger, job.brief.clone(), &mut job.context)?;
                 done.turns.push(turn_summary(&turn));
-            }
-            Lane::Gate => {
-                let turn = runner.turn(
-                    Lane::Gate,
-                    trigger,
-                    json!(job.brief.render()?),
-                    &mut job.context,
-                )?;
-                done.turns.push(turn_summary(&turn));
-                if turn.outcome.status == TurnStatus::Ok {
-                    done.verdict = turn.verdict;
-                }
             }
             Lane::Review => {
                 let turn = runner.review(trigger, &job.brief, &mut job.context)?;
@@ -387,9 +321,6 @@ fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
             done.retry_at_ms = runner.agent.retry_at_ms();
         }
         done.error = Some(reason);
-    }
-    if let Some((_, observation)) = &mut done.option_gate {
-        observation.verdict = done.verdict.as_ref().map(|verdict| json!(verdict));
     }
     done
 }
@@ -438,11 +369,9 @@ impl LaneService {
             worker: Some(worker),
             preempt,
             busy: None,
-            pending_claim: None,
             hold_until_ms: 0,
             agenda: None,
-            escalated: None,
-            chain: None,
+            option_signals: signal::SignalState::default(),
             chain_failure: None,
             after_close_claimed: false,
             loop_next_ms: 0,
@@ -465,28 +394,15 @@ impl LaneService {
         self.engine.settings().equity.top_k
     }
 
-    pub(crate) fn pending_claim(&self) -> Option<&redecision::Claim> {
-        self.pending_claim.as_ref()
-    }
-
-    pub(crate) fn cancel_fno(&mut self, db: &mut Connection, c: &Config) -> Result<()> {
-        if let Some(claim) = self.pending_claim.as_ref() {
-            paper::refuse(db, c, claim, "session_closed_no_replay")?;
-            self.pending_claim = None;
-            self.preempt.store(true, Ordering::Release);
-        }
-        Ok(())
-    }
-
-    fn spent(&self, c: &Config) -> BTreeMap<Lane, Usage> {
+    fn spent(&self, c: &Config) -> BTreeMap<String, Usage> {
         lanes::spend(c)
     }
 
-    fn fraction(&self, lane: Lane, spent: &BTreeMap<Lane, Usage>) -> f64 {
+    fn fraction(&self, lane: Lane, spent: &BTreeMap<String, Usage>) -> f64 {
         let Ok(settings) = self.settings.lane(lane) else {
             return 1.0;
         };
-        let used = spent.get(&lane).cloned().unwrap_or_default();
+        let used = spent.get(lane.as_str()).cloned().unwrap_or_default();
         (used.calls as f64 / settings.daily_calls as f64)
             .max(used.cost_usd / settings.daily_cost_usd)
             .clamp(0.0, 1.0)
@@ -497,12 +413,8 @@ impl LaneService {
     pub(crate) fn tick(&mut self, cycle: &Cycle<'_>, db: &mut Connection) -> Result<()> {
         let c = cycle.c;
         match self.done.try_recv() {
-            Ok(done) => self.settle(cycle, db, done)?,
+            Ok(done) => self.settle(cycle, done)?,
             Err(TryRecvError::Disconnected) if self.busy.is_some() => {
-                if let Some(claim) = self.pending_claim.as_ref() {
-                    paper::refuse(db, c, claim, "agent_worker_exited")?;
-                    self.pending_claim = None;
-                }
                 self.busy = None;
                 self.status = json!({"status":"unavailable","reason":"agent_worker_exited"});
             }
@@ -512,21 +424,6 @@ impl LaneService {
             self.loop_status = (cycle.now, autoresearch::status(c, cycle.cfg, cycle.now));
         }
         let spent = self.spent(c);
-        let mut held = brief::held(cycle.portfolio);
-        held.retain(|position| {
-            cycle
-                .portfolio
-                .positions
-                .get(&position.instrument_key)
-                .is_some_and(|position| {
-                    cycle
-                        .now
-                        .checked_sub(position.marked_at)
-                        .is_some_and(|age| {
-                            (0..=nivra_core::market::MAX_FINANCIAL_AGE_MS).contains(&age)
-                        })
-                })
-        });
         let in_session = crate::runtime::local(cycle.now).date_naive() == c.session;
         let phase = if (in_session && cycle.decision_ready) || cycle.sealed {
             Phase::at(
@@ -554,22 +451,13 @@ impl LaneService {
             0
         };
         let supervision = strategy_run::supervision_state(c, cycle.cfg);
-        let option_fills = cycle
-            .portfolio
-            .fills
-            .iter()
-            .filter(|f| super::triggers::is_option(&f.instrument.key))
-            .count();
         let rankers = ranker_registry();
         let fired = self.engine.observe(&Observation {
             now: cycle.now,
             minute: cycle.minute,
             open_minute: c.execution.session_start_minute,
             phase,
-            held: &held,
             fills: cycle.portfolio.fills.len(),
-            option_fills,
-            ranking: cycle.ranking,
             equity_budget_left: self.settings.lanes.contains_key(&Lane::Equity)
                 && self.fraction(Lane::Equity, &spent) < 1.0,
             research_budget_left: research && self.fraction(Lane::Research, &spent) < 1.0,
@@ -589,17 +477,7 @@ impl LaneService {
             }),
             regime: cycle.regime.as_ref().map(|r| r.label.as_str()),
         });
-        let mut fired = fired;
-        self.refresh_chain(cycle)?;
-        if let Some(chain) = &self.chain {
-            fired.extend(self.engine.observe_fo(&FoObservation {
-                now: cycle.now,
-                minute: cycle.minute,
-                phase,
-                fno_spent: self.fraction(Lane::Fno, &spent),
-                chain,
-            }));
-        }
+        self.record_option_signals(cycle, phase)?;
         for trigger in &fired {
             append(
                 c,
@@ -608,15 +486,8 @@ impl LaneService {
             )?;
         }
         self.rotate_on_loss(cycle, db, phase, &fired, supervision.active_id.as_deref())?;
-        // Trading lanes come first: a running research or review turn yields
-        // to a waiting fno or equity turn that can run.
-        let fno_due = self.fraction(Lane::Fno, &spent) < 1.0
-            && self.engine.waiting(Lane::Fno)
-            && (!cycle.ranking.is_empty()
-                || !held.is_empty()
-                || fired
-                    .iter()
-                    .any(|t| matches!(t.kind, TriggerKind::Fill | TriggerKind::FoSignal)));
+        // A running research or review turn yields to a waiting equity turn
+        // that can run.
         let equity_due = self.settings.lanes.contains_key(&Lane::Equity)
             && self.fraction(Lane::Equity, &spent) < 1.0
             && self.engine.waiting(Lane::Equity);
@@ -624,12 +495,12 @@ impl LaneService {
             .busy
             .is_some_and(|lane| matches!(lane, Lane::Research | Lane::Review))
             && (phase.trading() || phase == Phase::PreOpen)
-            && (fno_due || equity_due)
+            && equity_due
         {
             self.preempt.store(true, Ordering::Release);
         }
         if self.busy.is_none() && cycle.now >= self.hold_until_ms {
-            self.dispatch(cycle, db, &held, phase, &spent)?;
+            self.dispatch(cycle, db, phase, &spent)?;
         }
         // Lane turns go first; the loop takes the worker only when it is idle
         // and the book is not trading.
@@ -688,8 +559,6 @@ impl LaneService {
                 triggers: Vec::new(),
                 brief: Brief::build(&facts, budget, Value::Null, &[])?,
                 context,
-                paper_turn_id: None,
-                option_gate: None,
                 research_loop: Some(crate::runtime::autoresearch::cli::calendar(c, cycle.now)),
             },
         };
@@ -918,36 +787,51 @@ impl LaneService {
         }
     }
 
-    /// The near-the-money chain for this scan, when options are enabled and
-    /// the universe and a fresh spot exist.
-    fn refresh_chain(&mut self, cycle: &Cycle<'_>) -> Result<()> {
+    /// Archive this scan's option chain when it moved past a signal threshold.
+    /// Needs options enabled, the universe and a fresh spot.
+    fn record_option_signals(&mut self, cycle: &Cycle<'_>, phase: Phase) -> Result<()> {
         let c = cycle.c;
         let (Some(catalog), Some(spot)) = (cycle.portfolio.options.as_ref(), &cycle.spot) else {
-            self.chain = None;
             return Ok(());
         };
-        let built = chain::near_money(
+        let settings = &self.engine.settings().fo;
+        let chain = match chain::near_money(
             catalog,
             cycle.scanner,
             cycle.portfolio,
             spot,
             c.session,
             cycle.now,
-            self.engine.settings().fo.strikes_near,
+            settings.strikes_near,
+        ) {
+            Ok(chain) => chain,
+            Err(error) => {
+                let failure = crate::runtime::harness::failure_reason(error.as_ref());
+                if self.chain_failure.as_deref() != Some(failure.as_str()) {
+                    append(
+                        c,
+                        "triggers.ndjson",
+                        &json!({"event":"fo_chain_unavailable","at_ms":cycle.now,"reason":failure}),
+                    )?;
+                    self.chain_failure = Some(failure);
+                }
+                return Ok(());
+            }
+        };
+        self.chain_failure = None;
+        let signals = self.option_signals.observe(
+            settings,
+            &chain,
+            cycle.now,
+            cycle.minute,
+            phase == Phase::Open,
         );
-        let failure = built
-            .as_ref()
-            .err()
-            .map(|error| crate::runtime::harness::failure_reason(error.as_ref()));
-        if failure.is_some() && failure != self.chain_failure {
-            append(
-                c,
-                "triggers.ndjson",
-                &json!({"event":"fo_chain_unavailable","at_ms":cycle.now,"reason":failure}),
-            )?;
+        if !signals.is_empty()
+            && let Some(writer) = cycle.option_archive
+        {
+            let observation = signal::observation(settings, &chain, cycle.scanner, spot, &signals);
+            writer.offer(c.session, cycle.now, OptionEvidence::Gate(observation));
         }
-        self.chain_failure = failure;
-        self.chain = built.ok();
         Ok(())
     }
 
@@ -955,16 +839,14 @@ impl LaneService {
         &mut self,
         cycle: &Cycle<'_>,
         db: &mut Connection,
-        held: &[super::triggers::Held],
         phase: Phase,
-        spent: &BTreeMap<Lane, Usage>,
+        spent: &BTreeMap<String, Usage>,
     ) -> Result<()> {
         let c = cycle.c;
         let Some(Prepared {
             job,
-            claim,
             consumes_agenda,
-        }) = self.prepare(cycle, db, held, phase, spent)?
+        }) = self.prepare(cycle, db, phase, spent)?
         else {
             return Ok(());
         };
@@ -976,27 +858,16 @@ impl LaneService {
         match jobs.try_send(job) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
-                if let Some(claim) = &claim {
-                    paper::refuse(db, c, claim, "agent_worker_busy")?;
-                } else {
-                    self.engine.requeue(queue(lane), triggers);
-                }
+                self.engine.requeue(lane, triggers);
                 return Ok(());
             }
             Err(TrySendError::Disconnected(_)) => {
-                if let Some(claim) = &claim {
-                    paper::refuse(db, c, claim, "agent_worker_unavailable")?;
-                }
                 self.jobs = None;
                 return self.skip(c, lane, &triggers, "agent_worker_unavailable");
             }
         }
-        self.pending_claim = claim;
         if consumes_agenda {
             self.agenda = None;
-        }
-        if lane == Lane::Fno {
-            self.engine.fno_started(held);
         }
         self.busy = Some(lane);
         self.status = json!({"status":"running","lane":lane,"since_ms":cycle.now,"triggers":triggers.len(),"mode":self.mode});
@@ -1013,32 +884,12 @@ impl LaneService {
         &mut self,
         cycle: &Cycle<'_>,
         db: &mut Connection,
-        held: &[super::triggers::Held],
         phase: Phase,
-        spent: &BTreeMap<Lane, Usage>,
+        spent: &BTreeMap<String, Usage>,
     ) -> Result<Option<Prepared>> {
         let c = cycle.c;
-        let (lane, mut triggers, prospects) = match self.escalated.take() {
-            Some(escalation) => (Lane::Fno, escalation.triggers, escalation.prospects),
-            None => {
-                let Some((lane, triggers)) = self.engine.next() else {
-                    return Ok(None);
-                };
-                let screened = self.screen(c, lane, &triggers, spent)?;
-                if screened == Lane::Fno
-                    && triggers
-                        .iter()
-                        .all(|trigger| trigger.kind == TriggerKind::FoSignal)
-                    && let Some(writer) = cycle.option_archive
-                {
-                    writer.offer(
-                        c.session,
-                        cycle.now,
-                        crate::runtime::market_archive::options::gap("option_gate_bypassed"),
-                    );
-                }
-                (screened, triggers, Vec::new())
-            }
+        let Some((lane, mut triggers)) = self.engine.next() else {
+            return Ok(None);
         };
         let Ok(settings) = self.settings.lane(lane) else {
             return self
@@ -1053,25 +904,7 @@ impl LaneService {
                 .skip(c, lane, &triggers, "agent_book_not_trading")
                 .map(|()| None);
         }
-        if matches!(lane, Lane::Fno | Lane::Gate) {
-            if !phase.trading() || p.halted || p.stopped || p.closed {
-                return self
-                    .skip(c, lane, &triggers, "agent_book_not_trading")
-                    .map(|()| None);
-            }
-            if held.is_empty()
-                && !triggers.iter().any(|trigger| {
-                    matches!(trigger.kind, TriggerKind::Fill | TriggerKind::FoSignal)
-                })
-            {
-                return self
-                    .skip(c, lane, &triggers, "agent_no_eligible_evidence")
-                    .map(|()| None);
-            }
-        }
-        if self.fraction(lane, spent) >= 1.0
-            || (lane == Lane::Gate && self.fraction(Lane::Fno, spent) >= 1.0)
-        {
+        if self.fraction(lane, spent) >= 1.0 {
             return self
                 .skip(c, lane, &triggers, "agent_budget_exhausted")
                 .map(|()| None);
@@ -1088,7 +921,7 @@ impl LaneService {
                 let entry = json!({"event":"deferred","lane":lane,"at_ms":cycle.now,
                     "reason":crate::runtime::harness::failure_reason(error.as_ref()),
                     "retry_at_ms":self.hold_until_ms,"triggers":triggers});
-                self.engine.requeue(queue(lane), triggers);
+                self.engine.requeue(lane, triggers);
                 return append(c, "triggers.ndjson", &entry).map(|()| None);
             }
         };
@@ -1122,18 +955,14 @@ impl LaneService {
             ranking: cycle.ranking,
             memory: memory.as_ref(),
             execution: if self.mode == AgentMode::Paper {
-                "paper_plan_pending_host_validation"
+                "paper_strategies_execute"
             } else {
                 "shadow_never_executed"
             },
             regime: cycle.regime.as_ref(),
         };
-        let used = spent.get(&lane).cloned().unwrap_or_default();
-        let fno_spent = self.fraction(Lane::Fno, spent);
-        let mut budget = brief::budget(lane, &used, settings.daily_calls, settings.daily_cost_usd);
-        if lane == Lane::Gate {
-            budget.fo_bar = Some(self.engine.settings().fo.bar(fno_spent));
-        }
+        let used = spent.get(lane.as_str()).cloned().unwrap_or_default();
+        let budget = brief::budget(lane, &used, settings.daily_calls, settings.daily_cost_usd);
         let consumes_agenda = lane == Lane::Research
             && triggers
                 .iter()
@@ -1156,16 +985,8 @@ impl LaneService {
             Lane::Research => json!({"kind":triggers[0].kind}),
             Lane::Equity => json!({"kind":triggers[0].kind,"reason":triggers[0].reason}),
             Lane::Review => json!({"kind":"review","session":c.session.to_string()}),
-            Lane::Gate => json!({"kind":"gate"}),
-            Lane::Fno => Value::Null,
         };
         let mut brief = Brief::build(&facts, budget, task, &triggers)?;
-        if matches!(lane, Lane::Fno | Lane::Gate) {
-            brief.fo = self.chain.clone();
-        }
-        if lane == Lane::Fno {
-            brief.gate_prospects = prospects;
-        }
         match lane {
             Lane::Equity => {
                 brief.strategies =
@@ -1175,70 +996,8 @@ impl LaneService {
                     crate::runtime::wide::recent_refusals(db, brief::MAX_REFUSALS)?;
             }
             Lane::Research => brief.research = Some(self.loop_status.1.clone()),
-            Lane::Fno | Lane::Gate | Lane::Review => {}
+            Lane::Review => {}
         }
-        let claim = if lane == Lane::Fno && self.mode == AgentMode::Paper {
-            let claim = paper::reserve(
-                db,
-                c,
-                cycle.cfg,
-                p,
-                cycle.now,
-                &context.bundle,
-                primary(&triggers),
-            )?;
-            let Some(claim) = claim else {
-                return self
-                    .skip(c, lane, &triggers, "agent_paper_authority_unavailable")
-                    .map(|()| None);
-            };
-            Some(claim)
-        } else {
-            None
-        };
-        let option_gate = (lane == Lane::Gate)
-            .then(|| {
-                // A gate turn without a chain or a fresh spot has no input to
-                // replay. Record a refusal instead of an empty observation.
-                let chain = brief.fo.as_ref().filter(|chain| !chain.rows.is_empty())?;
-                let spot = cycle.spot.as_ref()?;
-                let settings = &self.engine.settings().fo;
-                let candidates = chain
-                    .rows
-                    .iter()
-                    .filter_map(|row| {
-                        let quote = cycle
-                            .scanner
-                            .samples
-                            .get(&row.instrument_key)?
-                            .executable
-                            .clone()?;
-                        Some(GateCandidate {
-                            instrument_key: row.instrument_key.clone(),
-                            quote,
-                            offset: row.offset,
-                            spread_ticks: row.spread_ticks,
-                            depth_lots: row.depth_lots,
-                            round_trip_cost_bps: row.round_trip_cost_bps,
-                            tradable: settings.tradable(row),
-                        })
-                    })
-                    .collect();
-                let fno_spent = self.fraction(Lane::Fno, spent);
-                Some((
-                    cycle.now,
-                    GateObservation {
-                        spot: Some(archive_spot(spot)),
-                        candidates,
-                        input: json!({
-                            "chain":brief.fo,"triggers":triggers,"settings":settings,
-                            "fno_spent":fno_spent,"thresholds":settings.bar(fno_spent),
-                        }),
-                        verdict: None,
-                    },
-                ))
-            })
-            .flatten();
         Ok(Some(Prepared {
             job: Job {
                 c: c.clone(),
@@ -1248,44 +1007,11 @@ impl LaneService {
                     triggers,
                     brief,
                     context,
-                    paper_turn_id: claim.as_ref().map(paper::turn_id),
-                    option_gate,
                     research_loop: None,
                 },
             },
-            claim,
             consumes_agenda,
         }))
-    }
-
-    /// The lane an fno batch runs on first: the gate when one is configured
-    /// with budget left and every trigger is an F&O signal. Fills and
-    /// position risk reach the fno lane directly. An exhausted gate passes its
-    /// batches through.
-    fn screen(
-        &self,
-        c: &Config,
-        lane: Lane,
-        triggers: &[Trigger],
-        spent: &BTreeMap<Lane, Usage>,
-    ) -> Result<Lane> {
-        if lane != Lane::Fno
-            || !self.settings.lanes.contains_key(&Lane::Gate)
-            || !triggers
-                .iter()
-                .all(|trigger| trigger.kind == TriggerKind::FoSignal)
-        {
-            return Ok(lane);
-        }
-        if self.fraction(Lane::Gate, spent) >= 1.0 {
-            append(
-                c,
-                "triggers.ndjson",
-                &json!({"event":"gate_bypassed","reason":"agent_budget_exhausted","triggers":triggers}),
-            )?;
-            return Ok(Lane::Fno);
-        }
-        Ok(Lane::Gate)
     }
 
     fn context(&self, cycle: &Cycle<'_>, db: &Connection) -> Result<TurnContext> {
@@ -1317,40 +1043,14 @@ impl LaneService {
             bundle,
             backend: Box::new(LaneBackend(snapshot)),
             portfolio: cycle.portfolio.clone(),
-            instruments: cycle.instruments.to_vec(),
             web: Box::new(crate::runtime::web_tools::Network),
         })
     }
 
-    fn settle(&mut self, cycle: &Cycle<'_>, db: &mut Connection, mut done: Done) -> Result<()> {
+    fn settle(&mut self, cycle: &Cycle<'_>, done: Done) -> Result<()> {
         let c = cycle.c;
         self.busy = None;
         self.preempt.store(false, Ordering::Release);
-        if let Some((at_ms, observation)) = done.option_gate.take()
-            && let Some(writer) = cycle.option_archive
-        {
-            writer.offer(c.session, at_ms, OptionEvidence::Gate(observation));
-        } else if done.lane == Lane::Gate
-            && c.nifty_options.enabled
-            && let Some(writer) = cycle.option_archive
-        {
-            // No chain or no fresh spot: name the missing input instead of
-            // archiving a gate row the replay can only treat as an empty tape.
-            let reason = if self
-                .chain
-                .as_ref()
-                .is_none_or(|chain| chain.rows.is_empty())
-            {
-                "option_gate_chain_missing"
-            } else {
-                "option_gate_spot_missing"
-            };
-            writer.offer(
-                c.session,
-                cycle.now,
-                crate::runtime::market_archive::options::gap(reason),
-            );
-        }
         if done.loop_report.is_some() || (done.triggers.is_empty() && done.error.is_some()) {
             // Back to back while it progresses; otherwise wait as it asked.
             let next = done
@@ -1364,56 +1064,10 @@ impl LaneService {
                 "error":done.error,"settled_ms":cycle.now},"mode":self.mode});
             return Ok(());
         }
-        let paper_fno = done.lane == Lane::Fno && self.mode == AgentMode::Paper;
         if let Some(retry_at) = done.retry_at_ms {
             self.hold_until_ms = retry_at;
-            if !paper_fno {
-                self.engine.requeue(queue(done.lane), done.triggers.clone());
-            }
-        } else if done.lane == Lane::Gate {
-            // A gate that failed or gave no verdict escalates: a broken screen
-            // must not silence F&O triggers. The journal says which it was.
-            let (escalate, reason, prospects) = match &done.verdict {
-                Some(verdict) => (
-                    verdict.escalate,
-                    verdict.reason.as_str(),
-                    verdict.prospects.clone(),
-                ),
-                None => (
-                    true,
-                    done.error.as_deref().unwrap_or("agent_gate_no_verdict"),
-                    Vec::new(),
-                ),
-            };
-            append(
-                c,
-                "triggers.ndjson",
-                &json!({"event":"gated","at_ms":cycle.now,"escalate":escalate,
-                    "verdict":done.verdict.is_some(),"reason":reason,"prospects":prospects,
-                    "triggers":done.triggers}),
-            )?;
-            if escalate {
-                self.escalated = Some(Escalation {
-                    triggers: done.triggers.clone(),
-                    prospects,
-                });
-            }
+            self.engine.requeue(done.lane, done.triggers.clone());
         }
-        let paper_status = if let Some(claim) = self.pending_claim.as_ref() {
-            let result = commit_done(cycle, db, claim, &done);
-            let status = match result {
-                Ok(_) => "committed_for_paper_execution".to_owned(),
-                Err(error) => {
-                    let reason = paper::failure_reason(error.as_ref());
-                    paper::refuse(db, c, claim, &reason)?;
-                    reason
-                }
-            };
-            self.pending_claim = None;
-            Some(status)
-        } else {
-            paper_fno.then(|| "agent_paper_claim_unavailable".to_owned())
-        };
         for (file, text) in [
             ("review.md", &done.review),
             ("after-close.md", &done.after_close),
@@ -1457,20 +1111,8 @@ impl LaneService {
                 cycle.now,
             ));
         }
-        let plan = done.plan.as_ref().map(|(turn_id, attempt)| {
-            let status = paper_status.as_deref().unwrap_or(match attempt {
-                PlanAttempt::Validated { .. } => "shadow_not_executed",
-                PlanAttempt::Refused { .. } => "refused_by_validation",
-            });
-            crate::runtime::transcript::redact(&json!({"status":status,"record":{
-                "turn_id":turn_id,"mode":self.mode,"at_ms":cycle.now,"attempt":attempt
-            }}))
-        });
         self.status = json!({"status":"idle","last":{"lane":done.lane,"turns":done.turns,
-            "error":done.error,"plan":plan,"paper_status":paper_status,"settled_ms":cycle.now},"mode":self.mode});
-        if let Some(plan) = plan {
-            append(c, "plans.ndjson", &plan)?;
-        }
+            "error":done.error,"settled_ms":cycle.now},"mode":self.mode});
         Ok(())
     }
 
@@ -1482,45 +1124,6 @@ impl LaneService {
             let _ = worker.join();
         }
     }
-}
-
-fn commit_done(
-    cycle: &Cycle<'_>,
-    db: &mut Connection,
-    claim: &redecision::Claim,
-    done: &Done,
-) -> Result<Value> {
-    if done.lane != Lane::Fno || !cycle.decision_ready || cycle.sealed {
-        return Err("agent_paper_book_not_ready".into());
-    }
-    let (Some(input), Some((turn_id, PlanAttempt::Validated { plan, .. })), [turn]) =
-        (&done.paper_input, &done.plan, done.turns.as_slice())
-    else {
-        return Err("agent_paper_no_validated_decision".into());
-    };
-    let mut context = decision::Context {
-        db,
-        portfolio: cycle.portfolio,
-        instruments: cycle.instruments,
-    };
-    paper::commit(
-        &mut context,
-        cycle.c,
-        cycle.cfg,
-        claim,
-        paper::Completed {
-            turn_id,
-            provider: turn["provider"]
-                .as_str()
-                .ok_or("agent_paper_turn_binding_invalid")?,
-            model: turn["model"]
-                .as_str()
-                .ok_or("agent_paper_turn_binding_invalid")?,
-            proposal: plan,
-            input,
-        },
-        crate::runtime::millis(),
-    )
 }
 
 #[cfg(test)]
@@ -1575,7 +1178,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prepared_book_chooses_its_strategy_at_nine_without_a_paper_claim() {
+    fn a_prepared_book_chooses_its_strategy_at_nine() {
         let dir = tempfile::tempdir().unwrap();
         let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
         cfg.strategy_execution = Some(planner::StrategyExecution {
@@ -1619,7 +1222,6 @@ mod tests {
         assert!(service.busy.is_none());
         service.tick(&cycle(nine, 540, true), &mut db).unwrap();
         assert_eq!(service.busy, Some(Lane::Equity));
-        assert!(service.pending_claim.is_none());
         let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
         let events: Vec<Value> = journal
             .lines()
@@ -1652,197 +1254,10 @@ mod tests {
         service.stop();
     }
 
+    /// 09:00 to 10:03 on one worker. An option chain move is archived with the
+    /// exact candidates and starts no turn.
     #[test]
-    fn the_gate_screens_fo_signals_and_its_valid_prospects_reach_the_fno_brief() {
-        use crate::runtime::options::chain::tests::{catalog, depth, spot};
-        let dir = tempfile::tempdir().unwrap();
-        let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
-        let agent = cfg.agent.as_mut().unwrap();
-        agent.mode = AgentMode::Shadow;
-        let mut gate = agent.lanes[&Lane::Fno].clone();
-        gate.daily_calls = 2;
-        agent.lanes.insert(Lane::Gate, gate);
-        let settings = agent.clone();
-        let mut service = LaneService::start(&cfg).unwrap();
-        let signal = || vec![Trigger::new(TriggerKind::FoSignal, "premium_move", 1)];
-        let mut spent = BTreeMap::new();
-        let route = |service: &LaneService, triggers: &[Trigger], spent: &BTreeMap<_, _>| {
-            service.screen(&c, Lane::Fno, triggers, spent).unwrap()
-        };
-
-        // Only F&O batches meet the gate; a batch with a fill goes straight
-        // to the fno lane.
-        assert_eq!(route(&service, &signal(), &spent), Lane::Gate);
-        let mut mixed = signal();
-        mixed.push(Trigger::new(TriggerKind::Fill, "fill_batch", 1));
-        assert_eq!(route(&service, &mixed, &spent), Lane::Fno);
-        spent.insert(
-            Lane::Gate,
-            Usage {
-                calls: 2,
-                ..Usage::default()
-            },
-        );
-        assert_eq!(route(&service, &signal(), &spent), Lane::Fno);
-        spent.clear();
-
-        let now = c
-            .session
-            .and_hms_opt(4, 30, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp_millis();
-        let mut portfolio = crate::runtime::tests::test_portfolio();
-        portfolio.cash = nivra_core::finance::Amount::parse("15000").unwrap();
-        portfolio.options = Some(catalog("26040"));
-        let mut scanner = Scanner::default();
-        depth(&mut scanner, "NSE_FO|26000CE", "100", "100.20", now - 100);
-        let store = FeatureStore::new(Default::default()).unwrap();
-        let cycle = Cycle {
-            c: &c,
-            cfg: &cfg,
-            now,
-            minute: 600,
-            sealed: false,
-            portfolio: &portfolio,
-            instruments: &[],
-            ranking: &[],
-            decision_ready: true,
-            prepared: true,
-            scanner: &scanner,
-            store: &store,
-            index: None,
-            regime: None,
-            strategy_health: None,
-            option_archive: None,
-            spot: Some(spot("26040", now - 50)),
-        };
-        let mut db = Connection::open_in_memory().unwrap();
-        service.refresh_chain(&cycle).unwrap();
-        let prepare = |service: &mut LaneService, db: &mut Connection| {
-            service
-                .prepare(&cycle, db, &[], Phase::Open, &spent)
-                .unwrap()
-                .unwrap()
-                .job
-                .work
-        };
-
-        // The gate's brief carries the chain and the F&O thresholds.
-        service.engine.push(signal().remove(0));
-        let mut work = prepare(&mut service, &mut db);
-        assert_eq!(work.lane, Lane::Gate);
-        let chain = work.brief.fo.as_ref().unwrap();
-        assert_eq!(chain.rows[0].instrument_key, "NSE_FO|26000CE");
-        assert_eq!(work.brief.budget.fo_bar.unwrap().spot_move_bps, 30.0);
-
-        // A scripted gate escalates four prospects; the host keeps the one
-        // that names a contract in the universe with a matching idea.
-        let prospect = |key: &str, idea: &str| json!({"instrument_key":key,"idea":idea,"evidence":"premium +20%, 4 ticks, 4 lots","why":"momentum at the money"});
-        let (client, peer) = super::super::tests::connect(move |peer| {
-            let (id, _) = peer.turn();
-            let reply = peer.call(&id, "verdict", json!({"escalate":true,"reason":"ATM call premium jumped",
-                "prospects":[prospect("NSE_FO|26000CE","buy_call"),prospect("NSE_FO|99999CE","buy_call"),
-                    prospect("NSE_FO|26000PE","buy_call"),prospect("NSE_FO|26000CE","buy_call")]}));
-            peer.finish(&id, "ok", "", 1, 0.0);
-            reply
-        });
-        let mut fixture = super::super::tests::fixture_agent(client);
-        let clock = move || now;
-        let mut runner = LaneRunner::new(&mut fixture, &settings, &c, &cfg, &clock);
-        let done = run(&mut runner, &mut work);
-        let (seen_at, observed) = done.option_gate.as_ref().unwrap();
-        assert_eq!(*seen_at, now);
-        assert_eq!(observed.candidates[0].quote.receipt, now - 100);
-        assert_eq!(observed.spot.as_ref().unwrap().receipt_ms, now - 50);
-        let verdict = observed.verdict.as_ref().unwrap();
-        assert_eq!(verdict["prospects"][0]["instrument_key"], "NSE_FO|26000CE");
-        assert_eq!(verdict["dropped"].as_array().unwrap().len(), 3);
-        drop(runner);
-        let reply = peer.join().unwrap();
-        assert_eq!(reply["output"]["prospects"], json!(["NSE_FO|26000CE"]));
-        let dropped: Vec<&str> = reply["output"]["dropped"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| d["reason"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            dropped,
-            [
-                "prospect_not_in_option_universe",
-                "prospect_idea_mismatch",
-                "prospect_duplicate"
-            ]
-        );
-        service.settle(&cycle, &mut db, done).unwrap();
-
-        // The next fno turn runs the escalated batch with the prospect,
-        // its terms taken from the option universe.
-        let work = prepare(&mut service, &mut db);
-        assert_eq!(work.lane, Lane::Fno);
-        assert_eq!(work.triggers[0].kind, TriggerKind::FoSignal);
-        let prospects = &work.brief.gate_prospects;
-        assert_eq!(prospects.len(), 1);
-        let p = &prospects[0];
-        assert_eq!((p.rank, p.instrument_key.as_str()), (1, "NSE_FO|26000CE"));
-        assert_eq!(
-            (p.strike.as_str(), p.expiry.as_str(), p.lot_size),
-            ("26000", "2026-10-20", 65)
-        );
-        assert_eq!(p.idea, super::super::tools::Idea::BuyCall);
-        let brief: Value = serde_json::from_str(&work.brief.render().unwrap()).unwrap();
-        assert_eq!(brief["gate_prospects"][0]["why"], "momentum at the money");
-        assert!(brief["fo"]["rows"].is_array());
-
-        // A declined screen ends the batch; a failed one escalates without prospects.
-        let gated = |verdict: Option<Verdict>, error: Option<&str>| Done {
-            lane: Lane::Gate,
-            triggers: signal(),
-            turns: Vec::new(),
-            plan: None,
-            paper_input: None,
-            review: None,
-            after_close: None,
-            verdict,
-            option_gate: None,
-            error: error.map(str::to_owned),
-            retry_at_ms: None,
-            loop_report: None,
-        };
-        let declined = Verdict {
-            escalate: false,
-            reason: "wide".into(),
-            prospects: Vec::new(),
-            dropped: Vec::new(),
-        };
-        service
-            .settle(&cycle, &mut db, gated(Some(declined), None))
-            .unwrap();
-        assert!(service.escalated.is_none());
-        service
-            .settle(&cycle, &mut db, gated(None, Some("agent_turn_timeout")))
-            .unwrap();
-        assert_eq!(
-            service.escalated.take(),
-            Some(Escalation {
-                triggers: signal(),
-                prospects: Vec::new()
-            })
-        );
-        let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
-        let gated: Vec<Value> = journal
-            .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap())
-            .filter(|e| e["event"] == "gated")
-            .collect();
-        assert_eq!(gated[0]["prospects"][0]["instrument_key"], "NSE_FO|26000CE");
-        assert_eq!(gated[2]["reason"], "agent_turn_timeout");
-        service.stop();
-    }
-
-    #[test]
-    fn the_pre_open_choice_and_a_gated_fo_escalation_share_one_session() {
+    fn a_session_runs_its_lanes_in_order_and_archives_option_signals_without_a_turn() {
         use crate::runtime::options::chain::tests::{allocated, catalog, depth, spot};
         let dir = tempfile::tempdir().unwrap();
         let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
@@ -1851,19 +1266,13 @@ mod tests {
             fallback: vec!["vwap_trend".into()],
             ..Default::default()
         });
-        let agent = cfg.agent.as_mut().unwrap();
-        agent.mode = AgentMode::Shadow;
-        let mut gate = agent.lanes[&Lane::Fno].clone();
-        gate.daily_calls = 2;
-        agent.lanes.insert(Lane::Gate, gate);
         let mut service = LaneService::start(&cfg).unwrap();
         // Hold the worker's channels so each turn is settled by hand.
         let (jobs, inbox) = sync_channel(1);
         let (out, done) = channel();
         service.jobs = Some(jobs);
         service.done = done;
-        // The book is funded per sleeve, as `paper start` opens one: the F&O
-        // screen and execution both read the options sleeve's cash.
+        let (archive, mut recorded) = OptionWriter::fixture();
         let mut portfolio = allocated("5000", "15000");
         portfolio.options = Some(catalog("26040"));
         let store = FeatureStore::new(Default::default()).unwrap();
@@ -1896,38 +1305,24 @@ mod tests {
                     regime: None,
                     strategy_health: None,
                     spot: Some(spot(index, now - 50)),
-                    option_archive: None,
+                    option_archive: Some(&archive),
                 };
                 service.tick(&cycle, &mut db).unwrap();
                 inbox.try_recv().ok().map(|job| job.work)
             };
-        let finish = |work: &Work, verdict: Option<Verdict>| {
+        let finish = |work: &Work| {
             out.send(Done {
                 lane: work.lane,
                 triggers: work.triggers.clone(),
                 turns: Vec::new(),
-                plan: None,
-                paper_input: None,
                 review: None,
                 after_close: None,
-                verdict,
-                option_gate: None,
                 error: None,
                 retry_at_ms: None,
                 loop_report: None,
             })
             .unwrap();
         };
-
-        // 09:00: the pre-open turn chooses the strategy. The chain is visible
-        // but raises nothing before the open.
-        let pre_open = tick(&mut service, at(9, 0), 540, "100", "26040").unwrap();
-        assert_eq!(pre_open.lane, Lane::Equity);
-        assert_eq!(
-            pre_open.triggers.iter().map(|t| t.kind).collect::<Vec<_>>(),
-            [TriggerKind::PreOpen]
-        );
-        assert_eq!(pre_open.brief.task["kind"], "pre_open");
         let names = |work: &Work| {
             work.brief
                 .playbooks
@@ -1935,64 +1330,48 @@ mod tests {
                 .map(|b| b.name)
                 .collect::<Vec<_>>()
         };
+
+        // 09:00: the pre-open turn chooses the strategy. The chain only sets
+        // references before the open.
+        let pre_open = tick(&mut service, at(9, 0), 540, "100", "26040").unwrap();
+        assert_eq!(pre_open.lane, Lane::Equity);
+        assert_eq!(pre_open.brief.task["kind"], "pre_open");
         assert_eq!(names(&pre_open), ["pre_open"]);
         assert!(pre_open.brief.strategies.is_some());
-        assert!(pre_open.brief.fo.is_none());
-        assert!(pre_open.brief.gate_prospects.is_empty());
-        finish(&pre_open, None);
+        assert!(recorded().is_none());
+        finish(&pre_open);
 
-        // 10:01: spot +40 bps and the call premium +20 %. The pre-open turn
-        // did not swallow the move: the F&O batch meets the gate.
-        let screen = tick(&mut service, at(10, 1), 601, "120", "26144").unwrap();
-        assert_eq!(screen.lane, Lane::Gate);
-        assert!(
-            screen
-                .triggers
-                .iter()
-                .all(|t| t.kind == TriggerKind::FoSignal)
-        );
-        assert_eq!(screen.brief.budget.fo_bar.unwrap().spot_move_bps, 30.0);
-        assert_eq!(names(&screen), ["gate"]);
-        let (prospects, dropped) = super::super::tools::validate_prospects(
-            &[json!({"instrument_key":"NSE_FO|26000CE","idea":"buy_call",
-                "evidence":"premium +20%","why":"momentum at the money"})],
-            portfolio.options.as_ref(),
-        );
-        assert!(dropped.is_empty());
-        finish(
-            &screen,
-            Some(Verdict {
-                escalate: true,
-                reason: "ATM call premium jumped".into(),
-                prospects,
-                dropped: Vec::new(),
-            }),
-        );
-
-        // 10:02: the escalated batch reaches the fno lane ahead of the queued
-        // strategy search, with the gate's prospect and the option chain but
-        // no strategy facts.
-        let fno = tick(&mut service, at(10, 2), 602, "120", "26144").unwrap();
-        assert_eq!(fno.lane, Lane::Fno);
-        assert_eq!(fno.triggers, screen.triggers);
-        assert!(fno.brief.task.is_null());
-        assert_eq!(names(&fno), ["fo_signal"]);
-        assert!(fno.brief.fo.is_some() && fno.brief.strategies.is_none());
-        assert_eq!(fno.brief.gate_prospects[0].instrument_key, "NSE_FO|26000CE");
-        finish(&fno, None);
-
-        // 10:03: research runs the search with its loop facts; when it
-        // finishes, equity gets a turn to choose from the new library.
-        let search = tick(&mut service, at(10, 3), 603, "120", "26144").unwrap();
+        // 10:01: spot +40 bps and the call premium +20 %. The chain goes to
+        // the archive; the turn that starts is the queued strategy search.
+        let search = tick(&mut service, at(10, 1), 601, "120", "26144").unwrap();
         assert_eq!(search.lane, Lane::Research);
         assert_eq!(names(&search), ["strategy_search"]);
-        assert_eq!(search.brief.task["kind"], "strategy_search");
         assert!(search.brief.research.is_some() && search.brief.strategies.is_none());
-        finish(&search, None);
-        let after = tick(&mut service, at(10, 4), 604, "120", "26144").unwrap();
+        let (seen_at, OptionEvidence::Gate(observed)) = recorded().unwrap() else {
+            panic!("an option signal archives one gate observation");
+        };
+        assert_eq!(seen_at, at(10, 1));
+        let reasons: Vec<_> = observed.input["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["reason"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(reasons, ["spot_move", "premium_move"]);
+        let candidate = &observed.candidates[0];
+        assert_eq!(candidate.instrument_key, "NSE_FO|26000CE");
+        assert!(candidate.tradable);
+        assert_eq!(candidate.quote.receipt, at(10, 1) - 100);
+        assert_eq!(observed.spot.unwrap().receipt_ms, at(10, 1) - 50);
+        assert_eq!(observed.verdict.unwrap()["escalate"], false);
+        finish(&search);
+
+        // 10:02: equity gets a turn to choose from the new library.
+        let after = tick(&mut service, at(10, 2), 602, "120", "26144").unwrap();
         assert_eq!(after.lane, Lane::Equity);
         assert_eq!(after.brief.task["reason"], "strategy_search_done");
         assert_eq!(names(&after), ["schedule"]);
+        assert!(recorded().is_none(), "an unchanged chain is not archived");
         let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
         let events: Vec<String> = journal
             .lines()
@@ -2008,11 +1387,6 @@ mod tests {
                 "fired pre_open",
                 "fired strategy_search",
                 "dispatched equity",
-                "fired fo_signal",
-                "fired fo_signal",
-                "dispatched gate",
-                "gated ",
-                "dispatched fno",
                 "dispatched research",
                 "dispatched equity",
             ]

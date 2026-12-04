@@ -1,8 +1,8 @@
-//! The near-the-money Nifty option chain the gate screens. Rows hold only
-//! contracts with a recent two-sided depth read, and carry what a long-premium
-//! entry needs: spread in ticks, depth in lots, open interest, the cash one
-//! lot needs and the round-trip cost. Screening only: execution reads its own
-//! quote under the 2 s bound.
+//! The near-the-money Nifty option chain. Rows hold only contracts with a
+//! recent two-sided depth read, and carry what a long-premium entry needs:
+//! spread in ticks, depth in lots, open interest, the cash one lot needs and
+//! the round-trip cost. Screening only: execution reads its own quote under
+//! the 2 s bound.
 use super::SpotQuote;
 use crate::runtime::Result;
 use chrono::NaiveDate;

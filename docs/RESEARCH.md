@@ -78,7 +78,7 @@ become `draft.json`, and everything else goes to `scratch/`. It lists each
 move in `notes/workspace-migration.md` and deletes nothing. Old per-session
 workspaces under `<sessions_root>/<date>/workspace/` stay as they are.
 
-The decision, review and gate lanes keep the book's own workspace
+The review lane keeps the book's own workspace
 (`<book>/<root>`, default `workspace`) with `notes/`, `skills/`, `data/`,
 `reports/`, `journal/` and `tools/` (files installed only when name and SHA-256
 match `install_allowlist`).
@@ -92,7 +92,7 @@ The pi lanes use these workspace tools:
 
 | Tool | Lanes | Effect |
 | --- | --- | --- |
-| `list`, `read` | decision, research, review | Read the lane's workspace |
+| `list`, `read` | equity, research, review | Read the lane's workspace |
 | `write` | research | Write `notes/<topic>.md`, `strategies/<name>/STRATEGY.md`, `draft.json` or `draft.py`, `scratch/<name>.py` or `.md`, `.json`, `.txt`, or `skills-proposed/<name>/SKILL.md` |
 | `run` | research | Run a ranker in the sandbox |
 | `install` | research | Install an allowlisted file into `tools/` |
@@ -304,27 +304,27 @@ consistent SQLite copy, copies every referenced object and verifies them.
 
 The research loop checks the newest sealed session for option evidence under
 `research_loop.options`. It reports `option_tape_unavailable` until the
-archive contains the dated master, gate inputs and verdicts, and the option
-touches needed for replay. Once ready, the loop freezes the archive watermark,
+archive contains the dated master, the `gate` rows that record
+[option chain signals](AGENT.md#option-chain-signals), and the option touches needed for replay. Once ready, the loop freezes the archive watermark,
 the cohort digest, and the fee and sizing policies. It schedules one ranking
 proposal turn per sealed session within the existing research turn budget.
 
 The cohort is bounded instead of refused. A session can record one gate
-observation per F&O signal, far more than a replay should read, so the reader
+observation per option chain signal, far more than a replay should read, so the reader
 keeps one observation per holding window and then an evenly spaced sample of
 at most 128 from the first signal to the last. Every observation already holds
 only the near-money call and put strikes for the session's one expiry, so the
 cap never drops a far strike or another expiry. The seal records the kept and
 dropped counts, `cohort_observations` and `cohort_dropped`, and both arms of
-the comparison replay the same cohort. A gate turn with no chain records an
-`option_gate_chain_missing` gap and one without a fresh spot records
-`option_gate_spot_missing`, instead of an unusable observation. A cohort where
-no observation carries a spot and a candidate refuses with
+the comparison replay the same cohort. The host records a signal only with a
+chain and a fresh spot. A cohort where no observation carries a spot and a candidate refuses with
 `option_cohort_input_missing`. A merely large session never refuses.
 
 The research-only `option_compare` tool takes a hypothesis and a ranking.
 Choose `tightest_spread`, `lowest_cost`, or `deepest_touch` to rank candidates
-that passed the frozen screen, or `gate` to repeat the control. The host stores
+that passed the frozen screen, or `gate` to repeat the control. The control takes
+the pick a gate turn recorded, so it stays in cash on rows the host records
+without a model. The host stores
 a pending hypothesis when the tape is unavailable. Repeat the call for the
 same session and ranking to retrieve its recorded comparison. Each comparison
 reports hypothetical proposed and frozen-gate arms, their individual
@@ -340,7 +340,7 @@ slippage, tick rounding, original quote freshness of at most two seconds,
 and displayed depth on each leg. Expiry-day and expired entries are refused.
 Both legs must fit in the exchange session. Missing, stale, or shallow exit
 touches withhold the paired score. The report carries no paper authority.
-Actual fno-lane choices and equity cash stay in the paper book.
+The paper book's own positions and cash stay out of it.
 
 Audit archived coverage before qualifying a Nifty weekly options sleeve.
 
@@ -389,7 +389,8 @@ nivra archive option-shadow --config PAPER_CONFIG \
 Use a checkpoint path in an existing directory outside the paper books. The
 first run freezes the configured option capital, NSE_FO fees, sizing, mandate,
 and session window. The pinned rule, frozen gate, and cash use those terms for
-every session. The gate uses the archived incumbent verdicts.
+every session. The gate arm uses the archived verdicts and stays in cash on rows
+recorded without a model screen.
 
 Reuse the checkpoint for each later session, in date order. The command pins
 the visible archive tail for the requested date. Pass `--watermark ID` to
@@ -457,7 +458,7 @@ also moves up-front to a **two-stage review gate**:
    rejection of `open`, `exec`, `eval`, `compile`, `__import__`, `globals`,
    `locals`, dunder attribute escapes and format-string attribute traversal.
 2. **Model security review** (`strategy_review`, or fallback to
-   `agent.lanes.gate`): an ephemeral tool-less review checking for escapes or
+   `agent.lanes.review`): an ephemeral tool-less review checking for escapes or
    unbounded loops, returning `{verdict, reasons}` bound to the exact
    `source_sha256`, `runner_sha256` and `review_policy_sha256` in library
    entries (`entry_version: 3`). Both static and review currency are re-verified
@@ -573,7 +574,7 @@ The observation holds:
 | `sizing` | The cash sleeve's policy: `risk_per_trade_bps`, `max_position_bps`, `max_positions`, `min_order_rupees` |
 | `costs` | The `paper_costs` fee schedule |
 
-Each action is a planner action, the same object an fno-lane plan holds:
+Each action is a planner action, the same object a saved plan holds:
 
 ```json
 {"instrument_key":"NSE_EQ|INE000000001","side":"buy","max_price":"100.50",
@@ -1428,13 +1429,13 @@ code, paths, limits or credentials.
 
 | Tool | Lanes | Effect |
 | --- | --- | --- |
-| `analysis` | decision, research, review | Queue a registered analysis. Returns a task and revision, not a result |
-| `research_status` | decision, research, review | Read the task state |
-| `research_result` | decision, research, review | Read the bounded, verified result |
+| `analysis` | equity, research, review | Queue a registered analysis. Returns a task and revision, not a result |
+| `research_status` | equity, research, review | Read the task state |
+| `research_result` | equity, research, review | Read the bounded, verified result |
 | `research_cancel` | research | Request cancellation of that revision |
 
-The controller runs queued work at a lower priority than decision turns, so a
-long analysis never holds a decision turn. A finished task produces one
+The controller runs queued work at a lower priority than equity turns, so a
+long analysis never holds an equity turn. A finished task produces one
 research event. That event is evidence only. It changes no ranking and
 authorizes no fill.
 

@@ -912,6 +912,7 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
     std::fs::write(
         agent.join("turns.ndjson"),
         [
+            // Rows of the fno and gate lanes in a journal an older build wrote.
             turn("gate-1", "gate", serde_json::json!({"verdict":{"escalate":true,"reason":"depth"}})),
             // A decision turn that asked for two actions; the host refused
             // the second one, and the paper desk committed the plan.
@@ -933,6 +934,7 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
             // An equity turn whose choice the host discarded because the
             // turn itself did not finish ok.
             turn("equity-1", "equity", serde_json::json!({
+                "role":"portfolio",
                 "selection":{"status":"discarded","strategy_id":"vwap","previous":"meanrev",
                     "turn_status":"aborted","reason":"turn_not_ok"}
             })),
@@ -969,6 +971,7 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
     assert_eq!(first["next"], "1");
     // The equity turn carries the recorded choice the host discarded.
     assert_eq!(first["turns"][0]["turn_id"], "equity-1");
+    assert_eq!(first["turns"][0]["role"], "portfolio");
     assert_eq!(first["turns"][0]["selection"]["status"], "discarded");
     assert_eq!(first["turns"][0]["selection"]["reason"], "turn_not_ok");
     assert_eq!(first["turns"][0]["trigger"]["instruments"][0], "NSE_EQ|A");
@@ -981,6 +984,7 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
     let second = get("/api/v1/agent?limit=1&cursor=1");
     let decision = &second["turns"][0];
     assert_eq!(decision["turn_id"], "fno-1");
+    assert!(decision["role"].is_null());
     assert_eq!(decision["plan"]["stance"], "flat");
     let requested = decision["plan"]["requested"].as_array().unwrap();
     assert_eq!(requested.len(), 2);
@@ -1113,7 +1117,7 @@ fn transcript_get(
 fn transcript_route_groups_exchanges_across_a_restart_and_joins_turns() {
     let dir = tempfile::tempdir().unwrap();
     let agent = dir.path().join("model/agent");
-    let lane = agent.join("pi/gate");
+    let lane = agent.join("pi/review");
     std::fs::create_dir_all(&lane).unwrap();
     let message = |role: &str, at: i64, extra: serde_json::Value| {
         let mut message = serde_json::json!({"role":role,"timestamp":at});
@@ -1204,9 +1208,21 @@ fn transcript_route_groups_exchanges_across_a_restart_and_joins_turns() {
     std::fs::write(
         agent.join("turns.ndjson"),
         [
-            turn("gate-old", "gate", 900_000, "ok", serde_json::Value::Null),
-            turn("gate-1", "gate", 999_980, "ok", serde_json::Value::Null),
-            turn("gate-2", "gate", 1_999_990, "error", "agent_exited".into()),
+            turn(
+                "review-old",
+                "review",
+                900_000,
+                "ok",
+                serde_json::Value::Null,
+            ),
+            turn("review-1", "review", 999_980, "ok", serde_json::Value::Null),
+            turn(
+                "review-2",
+                "review",
+                1_999_990,
+                "error",
+                "agent_exited".into(),
+            ),
             turn("fno-3", "fno", 2_999_990, "ok", serde_json::Value::Null),
         ]
         .join("\n"),
@@ -1220,7 +1236,7 @@ fn transcript_route_groups_exchanges_across_a_restart_and_joins_turns() {
 
     let (code, page) = transcript_get(
         Some(dir.path()),
-        "/api/v1/agent/transcript?lane=gate&limit=2",
+        "/api/v1/agent/transcript?lane=review&limit=2",
         &settings,
     );
     assert_eq!(code, "200 OK");
@@ -1249,18 +1265,18 @@ fn transcript_route_groups_exchanges_across_a_restart_and_joins_turns() {
     assert_eq!(interrupted["complete"], false);
     assert_eq!(interrupted["items"], serde_json::json!([]));
     assert!(interrupted["ended_ms"].is_null());
-    assert_eq!(interrupted["turn"]["turn_id"], "gate-2");
+    assert_eq!(interrupted["turn"]["turn_id"], "review-2");
     assert_eq!(interrupted["turn"]["error"], "agent_exited");
 
     let (_, older) = transcript_get(
         Some(dir.path()),
-        "/api/v1/agent/transcript?lane=gate&limit=2&cursor=2",
+        "/api/v1/agent/transcript?lane=review&limit=2&cursor=2",
         &settings,
     );
     assert!(older["next"].is_null());
     let exchange = &older["exchanges"][0];
     assert_eq!(exchange["session"], "sess-a");
-    assert_eq!(exchange["turn"]["turn_id"], "gate-1");
+    assert_eq!(exchange["turn"]["turn_id"], "review-1");
     assert_eq!(exchange["complete"], true);
     assert_eq!(exchange["ended_ms"], 1_000_400);
     // The brief keeps its full byte length and is cut on a char boundary.
@@ -1302,7 +1318,7 @@ fn transcript_route_rejects_bad_queries_and_serves_an_empty_missing_lane() {
             "transcript_lane_invalid",
         ),
         (
-            "/api/v1/agent/transcript?lane=Gate".to_owned(),
+            "/api/v1/agent/transcript?lane=Review".to_owned(),
             "transcript_lane_invalid",
         ),
         (
@@ -1314,23 +1330,23 @@ fn transcript_route_rejects_bad_queries_and_serves_an_empty_missing_lane() {
             "transcript_lane_invalid",
         ),
         (
-            "/api/v1/agent/transcript?lane=gate&limit=0".to_owned(),
+            "/api/v1/agent/transcript?lane=review&limit=0".to_owned(),
             "transcript_limit_invalid",
         ),
         (
-            "/api/v1/agent/transcript?lane=gate&limit=51".to_owned(),
+            "/api/v1/agent/transcript?lane=review&limit=51".to_owned(),
             "transcript_limit_invalid",
         ),
         (
-            "/api/v1/agent/transcript?lane=gate&limit=x".to_owned(),
+            "/api/v1/agent/transcript?lane=review&limit=x".to_owned(),
             "transcript_limit_invalid",
         ),
         (
-            "/api/v1/agent/transcript?lane=gate&cursor=100001".to_owned(),
+            "/api/v1/agent/transcript?lane=review&cursor=100001".to_owned(),
             "transcript_cursor_invalid",
         ),
         (
-            "/api/v1/agent/transcript?lane=gate&cursor=-1".to_owned(),
+            "/api/v1/agent/transcript?lane=review&cursor=-1".to_owned(),
             "transcript_cursor_invalid",
         ),
     ] {
@@ -1341,7 +1357,7 @@ fn transcript_route_rejects_bad_queries_and_serves_an_empty_missing_lane() {
             "{target}"
         );
     }
-    let (code, body) = transcript_get(None, "/api/v1/agent/transcript?lane=gate", &settings);
+    let (code, body) = transcript_get(None, "/api/v1/agent/transcript?lane=review", &settings);
     assert_eq!(
         (code.as_str(), body["error"].as_str()),
         ("503 Service Unavailable", Some("session_unavailable"))
@@ -1350,7 +1366,7 @@ fn transcript_route_rejects_bad_queries_and_serves_an_empty_missing_lane() {
     // A lane that never ran, or holds only symlinks and other files, is empty.
     let (code, body) = transcript_get(
         Some(dir.path()),
-        "/api/v1/agent/transcript?lane=gate",
+        "/api/v1/agent/transcript?lane=review",
         &settings,
     );
     assert_eq!(code, "200 OK");
@@ -1363,13 +1379,13 @@ fn transcript_route_rejects_bad_queries_and_serves_an_empty_missing_lane() {
         (serde_json::json!([]), serde_json::json!([]), 0.into())
     );
     assert!(body["next"].is_null());
-    let lane = dir.path().join("model/agent/pi/gate");
+    let lane = dir.path().join("model/agent/pi/review");
     std::fs::create_dir_all(&lane).unwrap();
     std::fs::write(lane.join("notes.txt"), "x").unwrap();
     std::os::unix::fs::symlink("/dev/null", lane.join("2026_linked.jsonl")).unwrap();
     let (code, body) = transcript_get(
         Some(dir.path()),
-        "/api/v1/agent/transcript?lane=gate",
+        "/api/v1/agent/transcript?lane=review",
         &settings,
     );
     assert_eq!(

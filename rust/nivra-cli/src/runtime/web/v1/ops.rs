@@ -280,7 +280,7 @@ pub(super) fn agent_turn_row(turn: serde_json::Value) -> serde_json::Value {
         .and_then(|path| Path::new(path).file_name())
         .and_then(|name| name.to_str());
     serde_json::json!({
-        "turn_id":turn["turn_id"],"lane":turn["lane"],"at_ms":turn["at_ms"],
+        "turn_id":turn["turn_id"],"lane":turn["lane"],"role":turn["role"],"at_ms":turn["at_ms"],
         "status":turn["status"],"error":turn["error"],"provider":turn["provider"],"model":turn["model"],
         "elapsed_ms":turn["elapsed_ms"],"restarts":turn["restarts"],
         "scope":turn["scope"],"cutoff_ms":turn["cutoff_ms"],"budget_left":turn["budget_left"],

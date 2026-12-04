@@ -2,7 +2,7 @@
 use super::*;
 
 #[test]
-fn registered_research_waits_only_for_the_book_and_a_pending_owner_decision() {
+fn registered_research_waits_only_for_the_book() {
     // #236: the launch gate takes no model-worker input, so a busy scorer,
     // aside, review or supervisor turn can never starve registered research.
     let ready = ResearchLaunch::for_book(LaunchBook::default());
@@ -13,13 +13,6 @@ fn registered_research_waits_only_for_the_book_and_a_pending_owner_decision() {
             reason: "ready",
         }
     );
-    // A queued or in-flight owner decision keeps research out of the way.
-    let owner = ResearchLaunch::for_book(LaunchBook {
-        decision_pending: true,
-        ..Default::default()
-    });
-    assert!(!owner.registered);
-    assert_eq!(owner.reason, "owner_decision_pending");
     for (book, reason) in [
         (
             LaunchBook {

@@ -11,9 +11,7 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Terminal {
-    Plan,
     StrategySelect,
-    Verdict,
     /// A short plain-text report; no tool call.
     Report,
     /// Plain-text memory for the next session; no tool call.
@@ -25,9 +23,7 @@ impl Terminal {
     #[cfg(test)]
     pub(crate) const fn tool(self) -> Option<&'static str> {
         match self {
-            Self::Plan => Some("plan"),
             Self::StrategySelect => Some("strategy_select"),
-            Self::Verdict => Some("verdict"),
             Self::Report | Self::Memory => None,
         }
     }
@@ -46,8 +42,6 @@ pub(crate) struct Playbook {
     pub text: &'static str,
 }
 
-const PLAN: &str =
-    "actions:[] to hold, or Nifty option buy, sell and revise_exit actions; a cash buy is refused";
 const SELECT: &str = "an eligible strategy_id from strategies.eligible or fallback:<name> from strategies.fallback; null is refused while fallbacks are configured";
 const REPORT: &str = "plain text under 600 characters: the answer, the evidence ids and paths, what remains uncertain";
 
@@ -64,30 +58,6 @@ macro_rules! playbook {
     };
 }
 
-playbook!(
-    POSITION_RISK,
-    "position_risk",
-    Fno,
-    Plan,
-    PLAN,
-    ["portfolio", "snapshot", "evidence", "intraday", "plan"]
-);
-playbook!(
-    FILL,
-    "fill",
-    Fno,
-    Plan,
-    PLAN,
-    ["portfolio", "snapshot", "plan"]
-);
-playbook!(
-    FO_SIGNAL,
-    "fo_signal",
-    Fno,
-    Plan,
-    PLAN,
-    ["snapshot", "evidence", "intraday", "portfolio", "plan"]
-);
 playbook!(
     SCHEDULE,
     "schedule",
@@ -216,23 +186,9 @@ playbook!(
     "plain text: what worked, what failed, open questions for research",
     ["decisions", "portfolio", "read"]
 );
-playbook!(
-    GATE,
-    "gate",
-    Gate,
-    Verdict,
-    "escalate true with one to five prospects from fo.rows, or false with []",
-    ["evidence", "snapshot", "intraday", "session", "verdict"]
-);
-
-/// The playbook a trigger kind runs under on its own lane. Its lane is the
-/// trigger's queue: an F&O signal queues for fno, and the gate screens it
-/// first under [`GATE`].
+/// The playbook a trigger kind runs under. Its lane is the trigger's queue.
 pub(crate) const fn playbook(kind: TriggerKind) -> &'static Playbook {
     match kind {
-        TriggerKind::PositionRisk => &POSITION_RISK,
-        TriggerKind::Fill => &FILL,
-        TriggerKind::FoSignal => &FO_SIGNAL,
         TriggerKind::Schedule => &SCHEDULE,
         TriggerKind::PreOpen => &PRE_OPEN,
         TriggerKind::StrategyHealth => &STRATEGY_HEALTH,
@@ -247,11 +203,8 @@ pub(crate) const fn playbook(kind: TriggerKind) -> &'static Playbook {
 }
 
 /// The playbooks a lane turn on these triggers follows, in trigger order,
-/// each once. A gate turn screens under its own playbook.
+/// each once.
 pub(crate) fn for_turn(lane: Lane, triggers: &[Trigger]) -> Vec<&'static Playbook> {
-    if lane == Lane::Gate {
-        return vec![&GATE];
-    }
     let mut out: Vec<&'static Playbook> = Vec::new();
     for trigger in triggers {
         let book = playbook(trigger.kind);
@@ -275,9 +228,7 @@ mod tests {
 
     #[test]
     fn every_trigger_kind_has_a_playbook_its_lane_can_follow() {
-        let mut books: Vec<&Playbook> = TriggerKind::ALL.iter().map(|k| playbook(*k)).collect();
-        books.push(&GATE);
-        for book in books {
+        for book in TriggerKind::ALL.map(playbook) {
             let text = book.text.trim();
             assert!(text.len() > 80, "{} has no text", book.name);
             for section in ["Goal:", "Check:", "Finish:"] {
@@ -296,9 +247,7 @@ mod tests {
     #[test]
     fn each_lane_ends_its_turns_with_its_own_call() {
         let expect = |lane| match lane {
-            Lane::Fno => Terminal::Plan,
             Lane::Equity => Terminal::StrategySelect,
-            Lane::Gate => Terminal::Verdict,
             Lane::Research => Terminal::Report,
             Lane::Review => Terminal::Memory,
         };
@@ -306,24 +255,21 @@ mod tests {
             let book = playbook(kind);
             assert_eq!(book.terminal, expect(book.lane), "{kind:?}");
         }
-        assert_eq!(GATE.terminal, expect(Lane::Gate));
     }
 
     #[test]
     fn a_turn_carries_each_playbook_of_its_lane_once() {
         let t = |kind| Trigger::new(kind, "r", 1);
         let batch = [
-            t(TriggerKind::PositionRisk),
-            t(TriggerKind::Fill),
-            t(TriggerKind::PositionRisk),
+            t(TriggerKind::Schedule),
+            t(TriggerKind::Quiet),
+            t(TriggerKind::Schedule),
         ];
-        let names: Vec<_> = for_turn(Lane::Fno, &batch).iter().map(|b| b.name).collect();
-        assert_eq!(names, ["position_risk", "fill"]);
-        let names: Vec<_> = for_turn(Lane::Gate, &[t(TriggerKind::FoSignal)])
+        let names: Vec<_> = for_turn(Lane::Equity, &batch)
             .iter()
             .map(|b| b.name)
             .collect();
-        assert_eq!(names, ["gate"]);
+        assert_eq!(names, ["schedule", "quiet"]);
         assert!(for_turn(Lane::Research, &[t(TriggerKind::Schedule)]).is_empty());
     }
 }

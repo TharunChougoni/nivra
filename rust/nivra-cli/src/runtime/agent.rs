@@ -10,12 +10,10 @@ mod brief;
 pub(crate) mod check;
 mod client;
 pub(crate) mod lanes;
-pub(crate) mod paper;
 pub(crate) mod playbooks;
 pub(crate) mod protocol;
 mod requests;
 pub(crate) mod service;
-pub(crate) mod shadow_report;
 mod tools;
 mod triggers;
 pub(crate) mod turn_cli;
@@ -28,58 +26,33 @@ pub(crate) use triggers::{Ranked, TriggerSettings};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Lane {
-    /// Nifty options: gated F&O signals, option fills and option risk. Ends
-    /// each turn with a `plan`.
-    Fno,
     /// Cash strategy supervision: the pre-open choice, the open and pre-close
     /// reviews, regime changes, strategy health and quiet sessions. Ends each
     /// turn with a `strategy_select`.
     Equity,
     Research,
     Review,
-    /// A cheap screen in front of the fno lane for F&O signals. It only
-    /// answers escalate or not; it never plans or trades.
-    Gate,
 }
 
 impl Lane {
     #[cfg(test)]
-    pub(crate) const ALL: [Lane; 5] = [
-        Lane::Fno,
-        Lane::Equity,
-        Lane::Research,
-        Lane::Review,
-        Lane::Gate,
-    ];
+    pub(crate) const ALL: [Lane; 3] = [Lane::Equity, Lane::Research, Lane::Review];
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Lane::Fno => "fno",
             Lane::Equity => "equity",
             Lane::Research => "research",
             Lane::Review => "review",
-            Lane::Gate => "gate",
         }
     }
 
-    /// Canonical three-role mapping (`researcher` / `reviewer` /
-    /// `portfolio`). Pre-cutover `gate` and `fno` lanes stay wired
-    /// to their options mandate until a long-option algorithm qualifies in
-    /// shadow, preserving transcripts under their original role names.
-    pub(crate) const fn model_role(self) -> Option<nivra_store::research_memory::ModelRole> {
+    /// The canonical role (`portfolio`, `researcher` or `reviewer`) journalled
+    /// beside the lane name.
+    pub(crate) const fn model_role(self) -> nivra_store::research_memory::ModelRole {
         use nivra_store::research_memory::ModelRole;
         match self {
-            Lane::Research => Some(ModelRole::Researcher),
-            Lane::Review => Some(ModelRole::Reviewer),
-            Lane::Equity => Some(ModelRole::Portfolio),
-            Lane::Fno | Lane::Gate => None,
-        }
-    }
-
-    /// Human-readable role label journalled alongside the lane name.
-    pub(crate) const fn role_label(self) -> &'static str {
-        match self.model_role() {
-            Some(role) => role.as_str(),
-            None => self.as_str(),
+            Lane::Equity => ModelRole::Portfolio,
+            Lane::Research => ModelRole::Researcher,
+            Lane::Review => ModelRole::Reviewer,
         }
     }
 }
@@ -141,15 +114,14 @@ fn default_max_tool_calls() -> usize {
     40
 }
 
-/// What a validated fno plan may do.
+/// What the lanes' choices may change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AgentMode {
-    /// Plans are validated and journalled, never executed. The harness keeps
-    /// trading unchanged.
+    /// Turns are journalled and change no paper book.
     #[default]
     Shadow,
-    /// The sealed pi fno lane owns the paper plan head.
+    /// The lanes serve the paper book the controller trades.
     Paper,
 }
 
@@ -189,8 +161,6 @@ impl AgentSettings {
             && self.agent_dir.is_absolute()
             && self.prompts.as_ref().is_none_or(|p| p.is_absolute())
             && !self.lanes.is_empty()
-            // The gate only screens fno turns.
-            && (!self.lanes.contains_key(&Lane::Gate) || self.lanes.contains_key(&Lane::Fno))
             && self.lanes.values().all(|lane| {
                 lane.model.valid()
                     && lane.fallback.as_ref().is_none_or(|fallback| {

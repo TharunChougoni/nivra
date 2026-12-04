@@ -1,5 +1,5 @@
-//! `nivra agent-check`: one offline fno turn, its research request and
-//! the next fno turn, end to end through the real agent process against
+//! `nivra agent-check`: one offline equity turn, its research request and
+//! the next equity turn, end to end through the real agent process against
 //! pi's scripted fake provider. No model network, no book, no trading.
 use super::brief::{self, Brief, Facts, SessionFacts};
 use super::lanes::{LaneRunner, TurnContext};
@@ -9,7 +9,7 @@ use super::{Agent, AgentClient, AgentSettings, Lane, ModelSpec};
 use crate::runtime::planner::{Backend, PlannerConfig};
 use crate::runtime::web_tools::{HttpResponse, Transport};
 use crate::runtime::{Config, Result, millis};
-use nivra_core::execution::{Instrument, Portfolio};
+use nivra_core::execution::Portfolio;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -39,34 +39,6 @@ struct Fixture {
     snapshot: Option<Value>,
     #[serde(default)]
     intraday: Option<Value>,
-    /// A bounded Nifty option catalog, so the fno lane can plan options.
-    #[serde(default)]
-    options: Option<OptionsFixture>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OptionsFixture {
-    session: String,
-    underlying_key: String,
-    underlying_symbol: String,
-    expiry: String,
-    spot: nivra_core::finance::Price,
-    contracts: Vec<nivra_core::market::OptionContract>,
-}
-
-impl OptionsFixture {
-    fn catalog(self) -> Result<nivra_core::market::OptionCatalog> {
-        use nivra_core::time::ExchangeDate;
-        Ok(nivra_core::market::OptionCatalog::try_new(
-            ExchangeDate::parse(&self.session)?,
-            &self.underlying_key,
-            &self.underlying_symbol,
-            ExchangeDate::parse(&self.expiry)?,
-            self.spot,
-            self.contracts,
-        )?)
-    }
 }
 
 /// Serves only the fixture's frozen quote snapshot and intraday context;
@@ -185,8 +157,6 @@ fn check(args: &Args) -> Result<(bool, Value)> {
     portfolio.costs = c.paper_costs.clone();
     portfolio.fee_schedule = Some(c.fee_schedule()?);
     portfolio.sizing = Some(c.sleeves.policies());
-    portfolio.options = fixture.options.map(OptionsFixture::catalog).transpose()?;
-    let instruments: Vec<Instrument> = serde_json::from_value(fixture.bundle["allowlist"].clone())?;
     let mut context = TurnContext {
         bundle: fixture.bundle,
         backend: Box::new(FixtureBackend {
@@ -194,7 +164,6 @@ fn check(args: &Args) -> Result<(bool, Value)> {
             intraday: fixture.intraday,
         }),
         portfolio: portfolio.clone(),
-        instruments,
         web: Box::new(RefusingWeb),
     };
     let clock = millis;
@@ -207,7 +176,7 @@ fn check(args: &Args) -> Result<(bool, Value)> {
     let open = [Trigger::new(TriggerKind::Schedule, "agent_check", millis())];
     let trigger = json!({"kind":"schedule","reason":"agent-check","triggers":open});
     let brief = |lane| fixture_brief(&c, &portfolio, lane, fixture.facts.clone(), &open);
-    let first = runner.fno(trigger.clone(), brief(Lane::Fno)?, &mut context)?;
+    let first = runner.equity(trigger.clone(), brief(Lane::Equity)?, &mut context)?;
     let request = [Trigger::new(TriggerKind::Request, "lane_request", millis())];
     let research = runner.research_requests(
         &json!({"kind":"request","triggers":request}),
@@ -215,7 +184,7 @@ fn check(args: &Args) -> Result<(bool, Value)> {
         &mut context,
     )?;
     let delivered_before = runner.requests.updates(millis())?.len();
-    let second = runner.fno(trigger, brief(Lane::Fno)?, &mut context)?;
+    let second = runner.equity(trigger, brief(Lane::Equity)?, &mut context)?;
     let delivered_after = runner.requests.updates(millis())?.len();
     let busy = memory_kb(pid);
     drop(runner);
@@ -227,20 +196,17 @@ fn check(args: &Args) -> Result<(bool, Value)> {
             "error":turn.outcome.error,"elapsed_ms":turn.outcome.elapsed_ms,"usage":turn.outcome.usage,
             "model":turn.outcome.model,"provider":turn.outcome.provider,
             "tool_calls":turn.outcome.tool_calls,"events":turn.outcome.events.len(),
-            "plan":turn.plan,
             "session_file":turn.outcome.session_file,
         })
     };
     let ok = first.outcome.status == TurnStatus::Ok
-        && matches!(
-            first.plan,
-            Some(super::tools::PlanAttempt::Validated { .. })
-        )
-        && first
-            .outcome
-            .tool_calls
-            .iter()
-            .any(|call| call.name == "research" && call.ok)
+        && ["research", "strategy_select"].iter().all(|name| {
+            first
+                .outcome
+                .tool_calls
+                .iter()
+                .any(|call| call.name == *name && call.ok)
+        })
         && !research.is_empty()
         && research
             .iter()
@@ -255,10 +221,10 @@ fn check(args: &Args) -> Result<(bool, Value)> {
             "scratch":scratch,
             "agent":{"pi_version":ready.pi_version,"node":ready.node,"startup_ms":ready.startup_ms,
                 "memory_idle":idle,"memory_after_turns":busy},
-            "fno":summary(&first),
+            "equity":summary(&first),
             "research":research.iter().map(summary).collect::<Vec<_>>(),
             "research_updates_delivered":delivered_before,
-            "next_fno":summary(&second),
+            "next_equity":summary(&second),
         }),
     ))
 }

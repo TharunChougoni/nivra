@@ -184,7 +184,6 @@ fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepRep
         bundle: json!({}),
         backend: Box::new(LaneBackend(None)),
         portfolio,
-        instruments: Vec::new(),
         web: Box::new(crate::runtime::web_tools::Network),
     };
     let spawn = settings.clone();

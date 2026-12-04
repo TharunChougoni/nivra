@@ -20,7 +20,7 @@ pub struct Action {
     pub instrument_key: String,
     pub side: PlanSide,
     /// Required for a sell. A buy omits it and the sleeve policy sizes it; a
-    /// fno-lane buy may name it, capped by the same policy.
+    /// saved plan's buy may name it, capped by the same policy.
     #[serde(default)]
     pub units: Option<u64>,
     /// Scales a buy's risk budget, in (0, 1]. Absent means 1.

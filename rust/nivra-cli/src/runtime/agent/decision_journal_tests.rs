@@ -69,7 +69,7 @@ fn quote(at: i64, price: Price) -> Quote {
     }
 }
 
-/// A plan attempt exactly as `redecision::reserve_pi` and `settle_pi` leave it.
+/// A plan attempt as a settled attempt leaves it.
 fn record_plan(db: &Connection, at_ms: i64, decision_id: &str) {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS planner_event_log(id TEXT PRIMARY KEY,at INTEGER NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL);
@@ -245,7 +245,6 @@ fn recorded_decisions_reach_a_normal_equity_turn() {
         bundle,
         backend: Box::new(FixtureBackend::default()),
         portfolio: p.clone(),
-        instruments: instruments.clone(),
         web: Box::new(NoWeb),
     };
     let brief = health_brief(&db, &c, &cfg, &p, now);

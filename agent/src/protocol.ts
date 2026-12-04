@@ -3,8 +3,8 @@
 
 export const PROTOCOL_VERSION = 1;
 
-export type Lane = "fno" | "equity" | "research" | "review" | "gate";
-export const LANES: readonly Lane[] = ["fno", "equity", "research", "review", "gate"];
+export type Lane = "equity" | "research" | "review";
+export const LANES: readonly Lane[] = ["equity", "research", "review"];
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };

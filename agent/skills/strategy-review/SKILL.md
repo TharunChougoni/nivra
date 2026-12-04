@@ -24,4 +24,4 @@ Run this checklist when reviewing a session with a newly accepted or active `str
 
 ## 4. Write Concrete Next-Session Memory
 
-- Summarize verified **Worked**, **Failed**, and **Open Research Questions** (e.g., untested regimes, execution refusals, exit-horizon tuning) so the next decision turn and `after_close` research turn act on facts.
+- Summarize verified **Worked**, **Failed**, and **Open Research Questions** (e.g., untested regimes, execution refusals, exit-horizon tuning) so the next equity turn and `after_close` research turn act on facts.

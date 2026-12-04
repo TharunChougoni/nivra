@@ -74,11 +74,11 @@ fn pi_report(c: &Config, settings: &AgentSettings, session: NaiveDate) -> Value 
         Some(Err(_)) => json!({"status":"unavailable","reason":"agent_turns_unreadable"}),
         None => json!({"status":"unknown","reason":"future_session_namespace_not_created"}),
     };
-    let mut decision = ("blocked", "agent_fno_lane_required".to_owned());
+    let mut portfolio = ("blocked", "agent_equity_lane_required".to_owned());
     let mut roles = Vec::new();
     for (lane, lane_settings) in &settings.lanes {
         let spent = match &spend {
-            Some(Ok(by_lane)) => Some(by_lane.get(lane).cloned().unwrap_or_default()),
+            Some(Ok(by_lane)) => Some(by_lane.get(lane.as_str()).cloned().unwrap_or_default()),
             _ => None,
         };
         let issue = runtime_issue.or(usage_issue).or_else(|| {
@@ -96,7 +96,7 @@ fn pi_report(c: &Config, settings: &AgentSettings, session: NaiveDate) -> Value 
         });
         // No evidence means unknown: configuration alone never makes a lane ready.
         let last = match &turns {
-            Some(Ok(latest)) => latest.get(lane),
+            Some(Ok(latest)) => latest.get(lane.as_str()),
             _ => None,
         };
         let (status, reason) = match (issue, &turns, last) {
@@ -105,8 +105,8 @@ fn pi_report(c: &Config, settings: &AgentSettings, session: NaiveDate) -> Value 
             (None, _, Some(turn)) => turn_status(turn),
             (None, _, None) => ("unknown", "agent_provider_not_checked".to_owned()),
         };
-        if *lane == Lane::Fno {
-            decision = (status, reason.clone());
+        if *lane == Lane::Equity {
+            portfolio = (status, reason.clone());
         }
         roles.push(json!({
             "role":lane.as_str(),"enabled":true,"model":lane_settings.model.id,
@@ -124,8 +124,8 @@ fn pi_report(c: &Config, settings: &AgentSettings, session: NaiveDate) -> Value 
             "remaining_cost_usd":spent.as_ref().map(|spent| (lane_settings.daily_cost_usd - spent.cost_usd).max(0.0))
         }));
     }
-    json!({"status":format!("model_roles_{}", decision.0),
-        "reason":decision.1,"harness":"pi",
+    json!({"status":format!("model_roles_{}", portfolio.0),
+        "reason":portfolio.1,"harness":"pi",
         "planner_enabled":true,"roles":roles,"current_usage":usage,"turn_journal":journal,
         "runtime":{"status":if runtime_issue.is_some() {"blocked"} else {"present"},"reason":runtime_issue}})
 }
@@ -309,7 +309,7 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
         planner,
         json!({"enabled":true,"agent":{
             "mode":"paper","node":node,"entry":entry,"agent_dir":agent_dir,
-            "lanes":{"fno":lane,"gate":lane}
+            "lanes":{"equity":lane,"review":lane}
         }})
         .to_string(),
     )
@@ -321,18 +321,21 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
     };
     let now = at("10:00:00");
     let turn = |id: &str, status: &str, error: Value, fallback: Value| {
-        json!({"turn_id":id,"lane":"fno","at_ms":at("09:30:00"),"status":status,
+        json!({"turn_id":id,"lane":"equity","at_ms":at("09:30:00"),"status":status,
             "error":error,"fallback":fallback,"model":"primary","usage":{}})
     };
     let fell_back = json!({"from":{"provider":"fixture","id":"primary"},
         "to":{"provider":"fixture","id":"spare"},"reason":"quota","error":"provider said no"});
-    let yesterday = json!({"turn_id":"decision-old","lane":"fno",
+    // An upgraded book still holds rows of lanes this build no longer runs.
+    let retired = json!({"turn_id":"fno-old","lane":"fno","at_ms":at("09:31:00"),"status":"error"});
+    let yesterday = json!({"turn_id":"decision-old","lane":"equity",
         "at_ms":at("09:00:00") - 86_400_000,"status":"ok"});
     let ok = turn("decision-ok", "ok", Value::Null, Value::Null);
     let spent = |calls: u64| {
-        json!({"date":c.session,"lanes":{"fno":{
+        let used = json!({
             "input":0,"output":0,"cache_read":0,"cache_write":0,"cost_usd":0,"calls":calls
-        }}})
+        });
+        json!({"date":c.session,"lanes":{"equity":used,"fno":used}})
     };
     // (case, journal lines, usage ledger, decision status, reason, evidenced turn, overall)
     let cases = [
@@ -356,7 +359,7 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
         ),
         (
             "ok turn",
-            vec![ok.clone()],
+            vec![ok.clone(), retired],
             Some(spent(1)),
             "ready",
             "agent_turn_ok",
@@ -427,7 +430,7 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
         // Readiness only reads: it never creates the usage ledger.
         assert_eq!(usage.exists(), ledger_written, "{case}");
         let decision = &report["roles"][0];
-        assert_eq!(decision["role"], "fno", "{case}");
+        assert_eq!(decision["role"], "equity", "{case}");
         assert_eq!(
             (decision["status"].as_str(), decision["reason"].as_str()),
             (Some(status), Some(reason)),
@@ -444,8 +447,8 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
             decision["credential_check"]["status"], "not_checked",
             "{case}"
         );
-        // The gate lane ran no turn, so it stays unknown whatever decision did.
-        assert_eq!(report["roles"][1]["role"], "gate", "{case}");
+        // The review lane ran no turn, so it stays unknown whatever equity did.
+        assert_eq!(report["roles"][1]["role"], "review", "{case}");
         assert_eq!(report["roles"][1]["status"], "unknown", "{case}");
         assert!(!report.to_string().contains("opaque provider credentials"));
     }
