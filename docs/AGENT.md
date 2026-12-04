@@ -12,7 +12,9 @@ and the internet; read [what that shell can reach](#research-coding-tools).
 
 With `strategy_execution` enabled, code executes cash entries from the running
 strategy and the equity lane chooses and supervises that strategy. No lane
-trades Nifty options, and the options sleeve has no entry writer. Held options
+trades Nifty options. The strategy in `strategy_execution.options_fallback`
+opens them, and no lane chooses it
+([Nifty option strategies](STRATEGY.md#nifty-option-strategies)). Held options
 keep their stops, targets and expiry handling ([DIRECTION](DIRECTION.md)).
 
 | Lane | Role | Owns | Ends each turn with |

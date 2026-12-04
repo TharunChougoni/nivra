@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod choice_watch;
 mod close;
 mod dispatch;
+mod option_inputs;
 mod prepare;
 pub(super) mod quotes;
 mod sleeves;
@@ -214,6 +215,8 @@ pub(super) struct Controller {
     agent: Option<super::super::agent::service::LaneService>,
     /// The strategy executor, when the planner enables `strategy_execution`.
     strategy: Option<super::strategy_run::StrategyRun>,
+    /// The options sleeve's executor, when `options_fallback` names a strategy.
+    pub(super) option_strategy: Option<super::strategy_run::StrategyRun>,
     /// The built-in ranking the last rank pass produced, best first.
     live_ranking: Vec<super::super::agent::Ranked>,
     /// Top-K names the depth read keeps on the research quote tape.
@@ -614,6 +617,7 @@ impl Controller {
         let (event_config, agent, event_config_reason) = attach_policy(&mut db, c, &mut p, policy)?;
         let events = Inbox::new();
         let strategy = strategy_runner(c, event_config.as_ref(), events.notify())?;
+        let option_strategy = option_inputs::runner(c, event_config.as_ref(), events.notify())?;
         let choice_watch = watch_strategy_choices(c, &strategy, events.notify());
         let quote_reads = quotes::QuoteReads::start(c, events.notify())?;
         if !p.closed {
@@ -782,6 +786,7 @@ impl Controller {
             // The research lane's own slot (#237): never shared with trading turns.
             agent,
             strategy,
+            option_strategy,
             live_ranking: Vec::new(),
             tape: super::tape::TapeWatch::default(),
             event_config_reason,
@@ -1087,7 +1092,10 @@ impl Controller {
     /// Cancel workers, then settle the book for an operator or service stop.
     fn stop(mut self, now: i64) -> Result<()> {
         self.stop_archive()?;
-        if let Some(run) = &mut self.strategy {
+        for run in [&mut self.strategy, &mut self.option_strategy]
+            .into_iter()
+            .flatten()
+        {
             run.retire_call(&self.db, now)?;
         }
         let mut intent = shutdown::intent(&self.config, now);

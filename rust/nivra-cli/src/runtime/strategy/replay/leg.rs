@@ -6,12 +6,13 @@ use super::scan::{RANKED, Scanned};
 use super::{Parameters, TranslationParity, arithmetic, local, median};
 use crate::runtime::Result;
 use crate::runtime::strategy::{
-    ABI, ActionResult, Observation, Prospect, Worker, WorkerConfig, WorkerKey, parse_actions,
+    ABI, ActionResult, Market, Observation, Prospect, Worker, WorkerConfig, WorkerKey,
+    parse_actions,
     selection::{Screen, Selection},
 };
 use chrono::{NaiveDate, Timelike};
 use nivra_core::{
-    decision::{CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy},
+    decision::{CurrentReceipt, Intent, ReceiptPolicy, SleeveDecision, SleeveMaster},
     decision::{ProtectionReceipt, apply_protection_receipt},
     execution::{ExecutionSettings, Instrument, Portfolio, Position, Quote, Scanner},
     finance::{Amount, CostStack},
@@ -469,7 +470,7 @@ impl<'a> Leg<'a> {
         let observation = Observation::new(
             now,
             &self.parameters.params,
-            &prospects,
+            Market::Cash(&prospects),
             &fresh,
             &self.portfolio,
             universe,
@@ -530,8 +531,8 @@ impl<'a> Leg<'a> {
                 }
             }
             Ok(actions) => {
-                let master = CashMaster::at(at, &instruments)?;
-                let outcome = CashDecision {
+                let master = SleeveMaster::at(Sleeve::Cash, at, &instruments)?;
+                let outcome = SleeveDecision {
                     book: std::mem::take(&mut self.portfolio),
                     master,
                     observed_quotes: exec,

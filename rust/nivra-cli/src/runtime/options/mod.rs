@@ -11,6 +11,7 @@ pub(crate) mod chain;
 pub(crate) mod expiry;
 pub(super) mod shadow;
 pub(crate) mod signal;
+pub(crate) mod strategy_view;
 pub(crate) mod universe;
 pub(crate) use universe::{OptionUniverse, SpotQuote, prepare};
 

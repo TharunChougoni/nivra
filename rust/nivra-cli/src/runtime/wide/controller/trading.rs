@@ -105,12 +105,12 @@ impl Controller {
             }
         }
         let reads = at.map(|at| Duration::from_millis(at.saturating_sub(now).max(0) as u64));
-        let worker = self
-            .strategy
-            .as_ref()
+        let workers = [&self.strategy, &self.option_strategy]
+            .into_iter()
+            .flatten()
             .filter(|run| (!self.p.halted && self.universe.is_some()) || run.has_call())
             .map(|run| run.time_until_due(now));
-        reads.into_iter().chain(worker).min()
+        reads.into_iter().chain(workers).min()
     }
 
     pub(super) fn service_strategy_reply(&mut self, now: i64, changed: bool) -> Result<()> {
@@ -118,7 +118,10 @@ impl Controller {
         self.commit_protection()?;
         self.protection_read(now)?;
         let buy_gate = self.buy_gate();
-        if let Some(run) = &mut self.strategy {
+        for run in [&mut self.strategy, &mut self.option_strategy]
+            .into_iter()
+            .flatten()
+        {
             run.refresh_choice(&self.db, &self.config, now, changed)?;
             run.poll(
                 &mut self.db,
@@ -156,6 +159,7 @@ impl Controller {
                 self.reconcile_strategy_inputs(now, false)?;
             }
             self.observe_strategy()?;
+            self.observe_options()?;
         }
         let feed_settings = self.feed_settings().cloned();
         let discovery = self
@@ -215,6 +219,7 @@ impl Controller {
         }
         self.reconcile_strategy_inputs(now, rank_due)?;
         self.observe_strategy()?;
+        self.observe_options()?;
         if let Some(settings) = feed_settings.as_ref()
             && self.depth_rest_wanted()
             && now - self.last_depth >= settings.depth_poll_ms
@@ -266,6 +271,7 @@ impl Controller {
                             ranked: Vec::new(),
                             tape: Vec::new(),
                             notify_strategy: false,
+                            notify_chain: Vec::new(),
                         })?;
                         self.feed_worker = Some(worker);
                     }
@@ -304,12 +310,16 @@ impl Controller {
                     drop(store);
                     feed_fresh = !snapshot.fallback;
                     // The pushed chain replaces the REST chain read while it streams.
+                    let mut chain_moved = false;
                     for instrument in &self.option_instruments {
                         if let Some(point) = snapshot.full.get(&instrument.key) {
                             let sample =
                                 self.scan.samples.entry(instrument.key.clone()).or_default();
-                            market_feed::observe_depth(sample, instrument, point)?;
+                            chain_moved |= market_feed::observe_depth(sample, instrument, point)?;
                         }
+                    }
+                    if chain_moved && let Some(run) = &mut self.option_strategy {
+                        run.request_observation();
                     }
                     self.derivatives_context = snapshot.derivatives.take();
                     if c.index_feeds.enabled {

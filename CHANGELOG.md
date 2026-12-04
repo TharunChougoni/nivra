@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added
+
+- **Nifty option strategies run on paper.** Two shipped long-option strategies,
+  `nifty_option_orb_vwap` and `nifty_option_momentum_pullback`, can open
+  positions in the options sleeve through the same locked worker, execution gate
+  and latency record as the cash strategies. Pushed depth for contracts near the
+  money starts each call. `strategy_execution.options` in `/api/v1/summary` and
+  the dashboard show the run. Neither strategy has been backtested. See
+  [Nifty option strategies](docs/STRATEGY.md#nifty-option-strategies).
+
+  The feature is off until the planner names a strategy. To turn it on:
+
+  1. In the planner, set `strategy_execution.enabled` to `true` and
+     `strategy_execution.options_fallback` to
+     `["nifty_option_orb_vwap", "nifty_option_momentum_pullback"]`. Only the
+     first strategy that passes the static check runs.
+  2. In the paper config, confirm `nifty_options.enabled`, and that the options
+     sleeve can pay for one lot. A 65-unit lot of a ₹120 option costs about
+     ₹7,800.
+  3. Run `nivra planner config-check`, then apply the file as in
+     [change the planner policy](docs/OPERATIONS.md#change-the-planner-policy).
+  4. In `/api/v1/summary`, check that the `options` row of `sleeves` names the
+     strategy and that `strategy_execution.options.coverage.state` is `ready`
+     during the session.
+
 ### Changed
 
 - **Breaking:** the research lane works with pi's own coding tools: `bash`,
@@ -42,8 +67,8 @@
   pi ran. `max_tool_calls` counts bridged calls only.
 - **Breaking:** the `fno` and `gate` model lanes are gone. Nivra runs three
   lanes: `equity`, `research` and `review`. No lane opens, sells or revises
-  Nifty options, and the options sleeve has no entry writer until an options
-  strategy claims it. Held options keep their stops, targets, time exits and
+  Nifty options, and the options sleeve has no entry writer until
+  `strategy_execution.options_fallback` names a strategy. Held options keep their stops, targets, time exits and
   expiry handling. The cash sleeve also has no writer while `strategy_execution`
   is off.
 
@@ -68,7 +93,7 @@
   the new file and opens both sleeves without a writer. Journals and spend from
   the old lanes stay readable.
 - The strategy replay fingerprint changed, because the trade plan parser is no
-  longer part of it. Accepted strategy versions do not run on this build until
+  longer part of it and the decision gate now serves both sleeves. Accepted strategy versions do not run on this build until
   you replay and register them again. The configured fallback runs meanwhile.
 - The equity lane now has the `research` tool. Its question runs as a research
   turn, and the answer arrives in a later equity brief.

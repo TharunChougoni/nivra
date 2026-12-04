@@ -1,23 +1,27 @@
-//! The strategy executor (#42). On each scan the paper controller freezes one
-//! observation and calls the library's active strategy on a worker thread,
-//! outside the book transaction. Only applying the returned actions takes the
+//! The strategy executor (#42). Each sleeve has its own: cash runs the
+//! library's active strategy on ranked prospects, options runs a configured
+//! reference on the Nifty chain. On each scan the paper controller freezes one
+//! observation and calls the strategy on a worker thread, outside the book
+//! transaction. Only applying the returned actions takes the
 //! transaction, and it validates them again against the book at that moment:
 //! the planner checks, then the shared execution gate with the original quote
 //! receipts. A failed call produces no actions and never halts the book.
 //! Paper only.
 use super::*;
 use crate::runtime::controller_events::Notify;
+use crate::runtime::options::strategy_view::OptionView;
 use crate::runtime::strategy::{
-    self, ActionResult, Observation, Prospect, WorkerConfig, WorkerKey,
+    self, ActionResult, Market, Observation, Prospect, WorkerConfig, WorkerKey,
     host::StrategyHost,
     selection::{Screen, Selection, executable},
 };
 use crate::runtime::strategy_library::{
     ChoiceRevision, Library,
     choice::{self, Running},
+    reference,
 };
 use nivra_core::decision::{
-    CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy, StrategyCommitId,
+    CurrentReceipt, Intent, ReceiptPolicy, SleeveDecision, SleeveMaster, StrategyCommitId,
 };
 use nivra_core::sleeve::Sleeve;
 use nivra_store::sleeve_writer::{self, Assignment};
@@ -122,8 +126,44 @@ pub(super) struct Frozen {
     pub prospects: Vec<Prospect>,
     pub quotes: BTreeMap<String, Quote>,
     pub universe: BTreeMap<String, Instrument>,
+    /// The Nifty chain, in place of prospects, on the options sleeve.
+    pub options: Option<Box<OptionView>>,
 }
 impl Frozen {
+    /// The options sleeve's frame: the chain the view offers and the holdings.
+    pub(super) fn options<'a>(
+        scan: &Scanner,
+        now: i64,
+        p: &Portfolio,
+        view: OptionView,
+        instrument: impl Fn(&str) -> Option<&'a Instrument>,
+    ) -> Self {
+        let offered = || {
+            view.chain
+                .rows
+                .iter()
+                .map(|row| row.instrument_key.as_str())
+        };
+        let held = p
+            .positions
+            .keys()
+            .map(String::as_str)
+            .filter(|key| Sleeve::of_key(key) == Sleeve::Options);
+        Self {
+            at_ms: now,
+            cutoff: 0,
+            prospects: Vec::new(),
+            quotes: offered()
+                .chain(held)
+                .filter_map(|key| executable(scan, key, now).map(|quote| (key.to_owned(), quote)))
+                .collect(),
+            universe: offered()
+                .filter_map(|key| instrument(key).map(|i| (key.to_owned(), i.clone())))
+                .collect(),
+            options: Some(Box::new(view)),
+        }
+    }
+
     pub(super) fn capture<'a>(
         scan: &Scanner,
         now: i64,
@@ -159,6 +199,7 @@ impl Frozen {
             prospects,
             quotes,
             universe,
+            options: None,
         }
     }
 }
@@ -203,7 +244,8 @@ pub(super) struct Capture {
 pub(super) struct StrategyRun {
     library: Library,
     host: StrategyHost,
-    /// Reference strategies to run, best first, while no accepted one can.
+    /// The sleeve this run writes, and the reference strategies it may run,
+    /// best first, while no accepted one can.
     policy: choice::ChoicePolicy,
     active: Option<Active>,
     known: BTreeMap<WorkerKey, ActiveMeta>,
@@ -383,7 +425,7 @@ impl StrategyRun {
         if self.resolved_at.is_none_or(|at| now - at >= RESOLVE_MS) {
             let expected_writer = match &self.writer {
                 Some(writer) => Some(writer.clone()),
-                None => sleeve_writer::read(db, Sleeve::Cash)?,
+                None => sleeve_writer::read(db, self.policy.sleeve)?,
             };
             self.resolved_at = Some(now);
             let previous = self.active.take();
@@ -426,7 +468,7 @@ impl StrategyRun {
             if switched || self.writer.is_none() {
                 self.writer = sleeve_writer::assign(
                     db,
-                    Sleeve::Cash,
+                    self.policy.sleeve,
                     expected_writer.as_ref(),
                     self.desired_id(),
                 )?;
@@ -582,18 +624,20 @@ impl StrategyRun {
         };
         flight.timing.writer_generation = flight.writer.as_ref().map(Assignment::generation);
         let outcome = p
-            .costs
-            .as_ref()
-            .ok_or("paper_costs_required")
+            .segment_fees(self.policy.sleeve.segment())
+            .map_err(|_| "paper_costs_required")
             .and_then(|costs| {
                 let observation = Observation::new(
                     frozen.at_ms,
                     &meta.params,
-                    &frozen.prospects,
+                    match &frozen.options {
+                        Some(view) => Market::Options(view),
+                        None => Market::Cash(&frozen.prospects),
+                    },
                     &flight.quotes,
                     p,
                     &frozen.universe,
-                    costs,
+                    &costs,
                 )?;
                 flight.instruments = observation.instruments().cloned().collect();
                 let bytes = serde_json::to_vec(&observation).map_err(|_| "strategy_input_limit")?;
@@ -661,7 +705,7 @@ impl StrategyRun {
         match outcome {
             Ok(actions) if actions.is_empty() => {
                 flight.timing.outcome = "no_actions".into();
-                flight.timing.record(db)?;
+                flight.timing.record(db, self.policy.sleeve)?;
                 self.last_failure = None;
                 if self.desired_id() == Some(flight.strategy_id.as_str()) {
                     self.health.completed(CallOutcome::returned(Vec::new()));
@@ -708,7 +752,7 @@ impl StrategyRun {
         reason: &str,
     ) -> Result<()> {
         flight.timing.outcome = reason.to_owned();
-        flight.timing.record(db)?;
+        flight.timing.record(db, self.policy.sleeve)?;
         if reason != "strategy_activation_stale"
             && self.desired_id() == Some(flight.strategy_id.as_str())
         {
@@ -736,7 +780,7 @@ impl StrategyRun {
             .poll_call(&flight.worker_key, flight.seq, now)
             .and_then(|reply| reply.received_at_ms);
         flight.timing.outcome = "strategy_activation_stale".into();
-        flight.timing.record(db)
+        flight.timing.record(db, self.policy.sleeve)
     }
 
     /// Journal a failure and note it in the day's diagnostics, once per
@@ -759,7 +803,8 @@ impl StrategyRun {
             "INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'strategy_failure')",
             rusqlite::params![
                 now,
-                json!({"strategy_id":strategy_id,"reason":reason}).to_string()
+                json!({"sleeve":self.policy.sleeve,"strategy_id":strategy_id,"reason":reason})
+                    .to_string()
             ],
         )?;
         let stderr_tail = self.host.stderr_tail(None);
@@ -767,7 +812,7 @@ impl StrategyRun {
             &c.directory,
             now,
             "failure",
-            json!({"stage":"strategy","strategy_id":strategy_id,"reason":reason,"stderr_tail":stderr_tail}),
+            json!({"stage":"strategy","sleeve":self.policy.sleeve,"strategy_id":strategy_id,"reason":reason,"stderr_tail":stderr_tail}),
         );
         Ok(())
     }
@@ -830,11 +875,13 @@ impl StrategyRun {
             "stderr_tail": self.host.stderr_tail(None),
             "calls": self.calls, "failures": self.failures, "skipped": self.skipped,
             "last_call_at_ms": self.last_call_at_ms, "last_failure": self.last_failure,
-            "actions": recent_actions(db).unwrap_or_default(),
-            "latency": latency::summary(db).unwrap_or_else(|_| json!({"error":"strategy_latency_unavailable"})),
+            "actions": recent_actions(db, self.policy.sleeve).unwrap_or_default(),
+            "latency": latency::summary(db, self.policy.sleeve).unwrap_or_else(|_| json!({"error":"strategy_latency_unavailable"})),
             "refusals": super::recent_refusals(db, 50)
                 .map(|rows| rows.into_iter()
-                    .filter(|r| r["source"]["kind"] == "strategy")
+                    .filter(|r| r["source"]["kind"] == "strategy"
+                        && r["action"]["instrument_key"].as_str()
+                            .is_some_and(|key| Sleeve::of_key(key) == self.policy.sleeve))
                     .take(RECENT)
                     .collect::<Vec<_>>())
                 .unwrap_or_default(),
@@ -857,6 +904,7 @@ impl StrategyRun {
             scan,
             buy_gate,
         } = book;
+        let sleeve = self.policy.sleeve;
         let strategy_id = &flight.strategy_id;
         let observed_at = flight.observed_at;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -875,16 +923,16 @@ impl StrategyRun {
             .as_ref()
             .ok_or("strategy_commit_identity_missing")?;
         let writer_refusal =
-            sleeve_writer::refusal(&tx, Sleeve::Cash, strategy_id, flight.writer.as_ref())?;
+            sleeve_writer::refusal(&tx, sleeve, strategy_id, flight.writer.as_ref())?;
         if !nivra_store::strategy_commit::claim(&tx, commit_id)? {
             return Ok(None);
         }
         ensure_actions(&tx)?;
         tx.execute_batch(ACTION_TABLE)?;
         let now = clock();
-        let outcome = CashDecision {
+        let outcome = SleeveDecision {
             book: p.clone(),
-            master: CashMaster::at(observed_at, &flight.instruments)?,
+            master: SleeveMaster::at(sleeve, observed_at, &flight.instruments)?,
             observed_quotes: std::mem::take(&mut flight.quotes),
             intents: actions.into_iter().map(Intent::from).collect(),
             run: strategy_id,
@@ -954,7 +1002,7 @@ impl StrategyRun {
             "INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'strategy_actions')",
             rusqlite::params![
                 now,
-                json!({"strategy_id":strategy_id,"observed_at_ms":observed_at,
+                json!({"sleeve":sleeve,"strategy_id":strategy_id,"observed_at_ms":observed_at,
                 "master_revision":outcome.master_revision,
                 "basis":if choice::is_fallback(strategy_id) { "fallback" } else { "accepted" },
                 "outcomes":results.iter().map(|r| r.outcome.as_str()).collect::<Vec<_>>()})
@@ -966,7 +1014,7 @@ impl StrategyRun {
             rusqlite::params![book_binding(c)?, serde_json::to_string(&next)?],
         )?;
         flight.timing.outcome = "actions_evaluated".into();
-        flight.timing.record(&tx)?;
+        flight.timing.record(&tx, self.policy.sleeve)?;
         tx.commit()?;
         for (key, quote) in &remaining {
             if let Some(current) = scan
@@ -982,9 +1030,10 @@ impl StrategyRun {
     }
 }
 
-/// The latest strategy actions with their outcomes, newest first. A book
-/// that never ran a strategy has none.
-pub(super) fn recent_actions(db: &Connection) -> Result<Vec<Value>> {
+/// One sleeve's latest strategy actions with their outcomes, newest first. A
+/// book that never ran a strategy has none. Only a shipped reference trades
+/// options, so its run id names the sleeve.
+pub(super) fn recent_actions(db: &Connection, sleeve: Sleeve) -> Result<Vec<Value>> {
     let present: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='strategy_action')",
         [],
@@ -994,18 +1043,22 @@ pub(super) fn recent_actions(db: &Connection) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     let mut rows = db.prepare(
-        "SELECT at,observed_at,strategy_id,idx,instrument_key,side,units,outcome FROM strategy_action ORDER BY id DESC LIMIT ?",
+        "SELECT at,observed_at,strategy_id,idx,instrument_key,side,units,outcome FROM strategy_action WHERE (strategy_id IN (SELECT value FROM json_each(?)))=? ORDER BY id DESC LIMIT ?",
     )?;
+    let options = serde_json::to_string(&reference::run_ids(Sleeve::Options))?;
     let rows = rows
-        .query_map([RECENT as i64], |r| {
-            Ok(json!({
-                "at_ms": r.get::<_, i64>(0)?, "observed_at_ms": r.get::<_, i64>(1)?,
-                "strategy_id": r.get::<_, String>(2)?, "index": r.get::<_, i64>(3)?,
-                "instrument_key": r.get::<_, Option<String>>(4)?,
-                "side": r.get::<_, Option<String>>(5)?, "units": r.get::<_, i64>(6)?,
-                "outcome": r.get::<_, String>(7)?,
-            }))
-        })?
+        .query_map(
+            rusqlite::params![options, sleeve == Sleeve::Options, RECENT as i64],
+            |r| {
+                Ok(json!({
+                    "at_ms": r.get::<_, i64>(0)?, "observed_at_ms": r.get::<_, i64>(1)?,
+                    "strategy_id": r.get::<_, String>(2)?, "index": r.get::<_, i64>(3)?,
+                    "instrument_key": r.get::<_, Option<String>>(4)?,
+                    "side": r.get::<_, Option<String>>(5)?, "units": r.get::<_, i64>(6)?,
+                    "outcome": r.get::<_, String>(7)?,
+                }))
+            },
+        )?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
 }

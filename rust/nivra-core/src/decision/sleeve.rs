@@ -4,6 +4,7 @@ use super::{
 use crate::execution::{Fill, Instrument, Portfolio, Position, Quote, Refused, Result};
 use crate::finance::Price;
 use crate::market::Segment;
+use crate::sleeve::Sleeve;
 use crate::time::{ExchangeDate, Timestamp};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -26,24 +27,25 @@ impl StrategyCommitId {
     }
 }
 
-/// The effective cash instrument terms handed to one worker on its session.
-pub struct CashMaster<'a> {
+/// The effective instrument terms of one sleeve, as one worker call saw them
+/// on its session.
+pub struct SleeveMaster<'a> {
     session: ExchangeDate,
     instruments: &'a [Instrument],
     revision: String,
 }
 
-impl<'a> CashMaster<'a> {
-    pub fn at(observed_at_ms: i64, instruments: &'a [Instrument]) -> Result<Self> {
+impl<'a> SleeveMaster<'a> {
+    pub fn at(sleeve: Sleeve, observed_at_ms: i64, instruments: &'a [Instrument]) -> Result<Self> {
         let session = Timestamp::from_epoch_millis(observed_at_ms)?.ist_date();
         let mut ordered = BTreeMap::new();
         for instrument in instruments {
-            if Segment::from_key(&instrument.key) != Some(Segment::NseEq)
+            if Segment::from_key(&instrument.key) != Some(sleeve.segment())
                 || ordered
                     .insert(instrument.key.as_str(), instrument)
                     .is_some()
             {
-                return Err("cash_master_instrument_invalid".into());
+                return Err("sleeve_master_instrument_invalid".into());
             }
         }
         let revision = crate::replay::digest(&serde_json::to_vec(&(session, ordered))?);
@@ -59,9 +61,9 @@ impl<'a> CashMaster<'a> {
     }
 }
 
-pub struct CashDecision<'a> {
+pub struct SleeveDecision<'a> {
     pub book: Portfolio,
-    pub master: CashMaster<'a>,
+    pub master: SleeveMaster<'a>,
     pub observed_quotes: BTreeMap<String, Quote>,
     pub intents: Vec<Intent>,
     pub run: &'a str,
@@ -70,7 +72,7 @@ pub struct CashDecision<'a> {
     pub receipt_policy: ReceiptPolicy,
 }
 
-pub struct CashOutcome {
+pub struct SleeveOutcome {
     pub book: Portfolio,
     pub quotes: BTreeMap<String, Quote>,
     pub actions: Vec<ActionResult>,
@@ -78,22 +80,22 @@ pub struct CashOutcome {
     fills: Range<usize>,
 }
 
-impl CashOutcome {
+impl SleeveOutcome {
     pub fn fills(&self) -> &[Fill] {
         &self.book.fills[self.fills.clone()]
     }
 }
 
-impl CashDecision<'_> {
+impl SleeveDecision<'_> {
     /// Apply the frozen intents to the current book and quote depth. Adapters
     /// publish the returned transition only after their commit succeeds.
     pub fn evaluate<'a>(
         self,
         current: impl Fn(&str) -> Option<CurrentReceipt<'a>>,
         gate_clock: &dyn Fn() -> i64,
-    ) -> Result<CashOutcome> {
+    ) -> Result<SleeveOutcome> {
         if Timestamp::from_epoch_millis(self.decision_at_ms)?.ist_date() != self.master.session {
-            return Err("cash_master_session_changed".into());
+            return Err("sleeve_master_session_changed".into());
         }
         let mut book = self.book;
         let mut quotes = self.observed_quotes;
@@ -120,7 +122,7 @@ impl CashDecision<'_> {
             book.reconcile()?;
         }
         let fills = before..book.fills.len();
-        Ok(CashOutcome {
+        Ok(SleeveOutcome {
             book,
             quotes,
             actions,

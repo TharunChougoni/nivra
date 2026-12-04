@@ -143,7 +143,7 @@ test("a sleeve writer reads in plain language and unknown states stay honest", (
       basis: "fallback",
       version: "opening_range_breakout",
     }),
-    "Strategy runner, configured fallback opening_range_breakout",
+    "Strategy runner, configured fallback Opening range breakout",
   );
   assert.equal(
     writerLabel({ kind: "model_plan", id: "plan-7f21" }),

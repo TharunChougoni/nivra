@@ -2,6 +2,7 @@
 use super::*;
 use nivra_core::execution::{Instrument, Portfolio};
 use nivra_core::finance::{Amount, Price};
+use nivra_core::sleeve::Sleeve;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod turn;
@@ -204,6 +205,11 @@ pub(crate) struct StrategyExecution {
     /// this build. Empty runs nothing until a version is accepted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fallback: Vec<String>,
+    /// Reference options strategies, best first. The first one runs on the
+    /// options sleeve while `nifty_options` is enabled. Empty leaves the
+    /// sleeve without an entry writer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options_fallback: Vec<String>,
     /// Per-call monotonic deadline for the persistent strategy worker.
     #[serde(
         default = "default_strategy_call_deadline_ms",
@@ -216,13 +222,16 @@ impl Default for StrategyExecution {
         Self {
             enabled: false,
             fallback: Vec::new(),
+            options_fallback: Vec::new(),
             call_deadline_ms: DEFAULT_STRATEGY_CALL_DEADLINE_MS,
         }
     }
 }
 impl StrategyExecution {
     pub(crate) fn validate(&self) -> Result<()> {
-        super::strategy_library::reference::validate_fallback(&self.fallback)?;
+        use super::strategy_library::reference::validate_fallback;
+        validate_fallback(Sleeve::Cash, &self.fallback)?;
+        validate_fallback(Sleeve::Options, &self.options_fallback)?;
         if !(10..=5_000).contains(&self.call_deadline_ms) {
             return Err("strategy_execution_deadline_invalid".into());
         }
@@ -302,11 +311,23 @@ impl PlannerConfig {
     pub(crate) fn runs_strategies(&self) -> bool {
         self.strategy_execution.as_ref().is_some_and(|s| s.enabled)
     }
-    /// The configured fallback names, best first; empty when execution is off.
-    /// The fallbacks and the policy digest that strategy choices are bound to.
+    /// A strategy may hold entry authority over `sleeve` under this policy.
+    pub(crate) fn runs_sleeve(&self, sleeve: Sleeve) -> bool {
+        self.runs_strategies()
+            && (sleeve == Sleeve::Cash || !self.sleeve_fallback(sleeve).is_empty())
+    }
+    /// The cash fallbacks and the policy digest that strategy choices are
+    /// bound to.
     pub(crate) fn strategy_policy(&self) -> Result<super::strategy_library::choice::ChoicePolicy> {
+        self.sleeve_policy(Sleeve::Cash)
+    }
+    pub(crate) fn sleeve_policy(
+        &self,
+        sleeve: Sleeve,
+    ) -> Result<super::strategy_library::choice::ChoicePolicy> {
         Ok(super::strategy_library::choice::ChoicePolicy {
-            fallback: self.strategy_fallback().to_vec(),
+            sleeve,
+            fallback: self.sleeve_fallback(sleeve).to_vec(),
             policy_sha256: digest(&policy_bytes(self)?),
             python_path: self
                 .research_env
@@ -316,9 +337,14 @@ impl PlannerConfig {
             allow_research_env: self.research_env.is_some(),
         })
     }
+    /// The configured cash fallbacks, best first; empty when execution is off.
     pub(crate) fn strategy_fallback(&self) -> &[String] {
-        match &self.strategy_execution {
-            Some(s) if s.enabled => &s.fallback,
+        self.sleeve_fallback(Sleeve::Cash)
+    }
+    fn sleeve_fallback(&self, sleeve: Sleeve) -> &[String] {
+        match (&self.strategy_execution, sleeve) {
+            (Some(s), Sleeve::Cash) if s.enabled => &s.fallback,
+            (Some(s), Sleeve::Options) if s.enabled => &s.options_fallback,
             _ => &[],
         }
     }

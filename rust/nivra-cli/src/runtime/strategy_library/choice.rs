@@ -6,10 +6,15 @@
 //! build, or no accepted version at all, hands over to the configured
 //! fallback: the lane's chosen fallback when it is still configured, else the
 //! first one. A lane stand-down or an owner pin that cannot run here runs
-//! nothing. Paper only.
+//! nothing.
+//!
+//! The library accepts cash strategies only, so the options sleeve runs the
+//! first configured options reference that passes the static review, and no
+//! library choice reaches it. Paper only.
 use super::reference::{self, FALLBACK_PREFIX, ReferenceAction};
 use super::{Entry, Library, Resolved, build_mismatch};
 use crate::runtime::Result;
+use nivra_core::sleeve::Sleeve;
 use serde_json::Value;
 
 /// What runs and on what authority.
@@ -52,6 +57,7 @@ pub(crate) fn accepted_top_n(report: &Value) -> Result<usize> {
 /// fallbacks, and the planner policy hash that each lane choice is bound to.
 #[derive(Clone, Debug)]
 pub(crate) struct ChoicePolicy {
+    pub sleeve: Sleeve,
     pub fallback: Vec<String>,
     pub policy_sha256: String,
     pub python_path: std::path::PathBuf,
@@ -61,6 +67,7 @@ pub(crate) struct ChoicePolicy {
 impl Default for ChoicePolicy {
     fn default() -> Self {
         Self {
+            sleeve: Sleeve::Cash,
             fallback: Vec::new(),
             policy_sha256: String::new(),
             python_path: std::path::PathBuf::from("/usr/bin/python3"),
@@ -118,6 +125,17 @@ pub(crate) use nivra_core::decision::is_strategy_run;
 
 pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice> {
     let fallback = &policy.fallback;
+    if policy.sleeve == Sleeve::Options {
+        return Ok(Choice {
+            resolved: Resolved::default(),
+            running: fallback
+                .iter()
+                .filter_map(|name| reference::action(name))
+                .find(|reference| reference.is_reviewed(&policy.python_path))
+                .map(Running::Fallback),
+            reason: Some("no_active_strategy"),
+        });
+    }
     let resolved = library.resolve_for(&policy.policy_sha256)?;
     let lane_choice = resolved
         .lane_selection

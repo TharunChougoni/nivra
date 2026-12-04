@@ -919,16 +919,25 @@ impl Portfolio {
     /// selects `paper_costs` for `NSE_EQ` and the configured `NSE_FO` entry for
     /// options; absent a schedule the legacy single cash policy is used.
     pub fn fee_policy(&self, key: &str) -> Result<CostStack> {
-        if let Some(schedule) = &self.fee_schedule {
-            return match Segment::from_key(key) {
-                Some(Segment::NseEq) => Ok(schedule.cash().clone()),
-                Some(segment) => schedule
-                    .for_segment(segment)
-                    .cloned()
-                    .ok_or_else(|| "paper_fee_schedule_missing".into()),
-                None => Err("paper_fee_segment_unknown".into()),
-            };
+        if self.fee_schedule.is_none() {
+            return self.legacy_costs();
         }
+        self.segment_fees(Segment::from_key(key).ok_or("paper_fee_segment_unknown")?)
+    }
+
+    /// The fee policy of one tradeable segment.
+    pub fn segment_fees(&self, segment: Segment) -> Result<CostStack> {
+        match (&self.fee_schedule, segment) {
+            (None, _) => self.legacy_costs(),
+            (Some(schedule), Segment::NseEq) => Ok(schedule.cash().clone()),
+            (Some(schedule), segment) => schedule
+                .for_segment(segment)
+                .cloned()
+                .ok_or_else(|| "paper_fee_schedule_missing".into()),
+        }
+    }
+
+    fn legacy_costs(&self) -> Result<CostStack> {
         self.costs
             .clone()
             .ok_or_else(|| "paper_costs_required".into())

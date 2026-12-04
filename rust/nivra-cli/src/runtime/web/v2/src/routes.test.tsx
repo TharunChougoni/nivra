@@ -144,6 +144,12 @@ test("strategies show the run with its forward test beside it", async () => {
   assert.match(body, /Both books covered the same scans\./);
   assert.match(body, /The strategy ran past its time limit/);
   assert.match(text(), /Refused: no fresh quote/);
+  const options = screen.getByRole("region", { name: "Options strategy" });
+  assert.match(options.textContent ?? "", /Nifty option opening range breakout/);
+  assert.match(
+    options.textContent ?? "",
+    /Watching 14 contracts near the money; 9 affordable/,
+  );
 
   await mountWorkspace({
     hash: "#/strategies",

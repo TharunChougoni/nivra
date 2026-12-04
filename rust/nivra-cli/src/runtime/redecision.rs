@@ -486,15 +486,14 @@ fn initialize_writers(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Suspend a sleeve an older build's plan lane still holds, and the cash
-/// sleeve when no strategy may run.
+/// Suspend a sleeve an older build's plan lane still holds, and one no
+/// strategy may run on under this policy.
 fn suspend_retired_writers(db: &Connection, cfg: &planner::PlannerConfig) -> Result<()> {
     for sleeve in Sleeve::ALL {
         let Some(current) = sleeve_writer::read(db, sleeve)? else {
             continue;
         };
-        let retired = current.writer() == Some(PI_WRITER)
-            || (sleeve == Sleeve::Cash && !cfg.runs_strategies());
+        let retired = current.writer() == Some(PI_WRITER) || !cfg.runs_sleeve(sleeve);
         if retired && current.writer().is_some() {
             sleeve_writer::assign(db, sleeve, Some(&current), None)?
                 .ok_or("sleeve_writer_stale")?;

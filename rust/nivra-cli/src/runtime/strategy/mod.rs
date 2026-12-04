@@ -3,7 +3,7 @@
 //! Deterministic code validates returned planner actions with the planner's
 //! checks and executes them through `Portfolio::execute_plan`, exactly as it
 //! executes a model plan. A strategy owns no cash, fill or protection logic.
-use super::Result;
+use super::{Result, options::strategy_view::OptionView};
 #[cfg(test)]
 use crate::runtime::strategy_library::review;
 pub(crate) use nivra_core::decision::ActionResult;
@@ -78,7 +78,24 @@ struct Held<'a> {
     exit_intent: &'a ExitIntent,
 }
 
-/// The cash sleeve a strategy trades from, as one call sees it.
+/// What one sleeve's strategy may buy: ranked cash prospects, or the Nifty
+/// chain near the money. The sleeve decides the book, policy and segment.
+#[derive(Clone, Copy)]
+pub(crate) enum Market<'a> {
+    Cash(&'a [Prospect]),
+    Options(&'a OptionView),
+}
+
+impl Market<'_> {
+    fn sleeve(self) -> Sleeve {
+        match self {
+            Self::Cash(_) => Sleeve::Cash,
+            Self::Options(_) => Sleeve::Options,
+        }
+    }
+}
+
+/// The sleeve a strategy trades from, as one call sees it.
 #[derive(Debug, Serialize)]
 pub(crate) struct Book {
     sleeve: Sleeve,
@@ -96,8 +113,12 @@ const IST_MS: i64 = 19_800_000;
 const DAY_MS: i64 = 86_400_000;
 
 impl Book {
-    fn new(portfolio: &Portfolio, policy: &SizingPolicy, at_ms: i64) -> Result<Self> {
-        let sleeve = Sleeve::Cash;
+    fn new(
+        portfolio: &Portfolio,
+        sleeve: Sleeve,
+        policy: &SizingPolicy,
+        at_ms: i64,
+    ) -> Result<Self> {
         let equity = portfolio.sleeve_equity(sleeve)?;
         let allocated = portfolio.sleeve_allocation(sleeve)?;
         let day = |ms: i64| (ms + IST_MS).div_euclid(DAY_MS);
@@ -145,7 +166,10 @@ pub(crate) struct Observation<'a> {
     positions: BTreeMap<&'a str, Held<'a>>,
     instruments: BTreeMap<&'a str, &'a Instrument>,
     book: Book,
-    /// The cash sleeve's policy. Rust sizes every buy with it.
+    /// The Nifty chain, for an options strategy only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<&'a OptionView>,
+    /// The sleeve's policy. Rust sizes every buy with it.
     sizing: &'a SizingPolicy,
     costs: &'a CostStack,
 }
@@ -160,35 +184,41 @@ impl<'a> Observation<'a> {
     pub(crate) fn new(
         at_ms: i64,
         params: &'a Value,
-        prospects: &'a [Prospect],
+        market: Market<'a>,
         quotes: &'a BTreeMap<String, Quote>,
         portfolio: &'a Portfolio,
         universe: &'a BTreeMap<String, Instrument>,
         costs: &'a CostStack,
     ) -> std::result::Result<Self, &'static str> {
-        // The call sizes cash only, so the cash sleeve must be funded and
-        // carry its policy; either missing ends the call.
+        let sleeve = market.sleeve();
+        let (prospects, options) = match market {
+            Market::Cash(prospects) => (prospects, None),
+            Market::Options(view) => (&[][..], Some(view)),
+        };
+        // The sleeve must be funded and carry its policy; either missing ends
+        // the call.
         let sizing = portfolio
             .sizing
             .as_ref()
             .ok_or("strategy_sizing_policy_missing")?
-            .get(Sleeve::Cash)
+            .get(sleeve)
             .ok_or("strategy_sizing_policy_missing")?;
-        let book = Book::new(portfolio, sizing, at_ms).map_err(|_| "strategy_book_invalid")?;
+        let book =
+            Book::new(portfolio, sleeve, sizing, at_ms).map_err(|_| "strategy_book_invalid")?;
         let mut instruments = BTreeMap::new();
         for key in prospects
             .iter()
             .map(|p| &p.key)
             .chain(quotes.keys())
             .filter_map(|key| universe.get(key))
-            .filter(|i| Segment::from_key(&i.key) == Some(Segment::NseEq))
+            .filter(|i| Segment::from_key(&i.key) == Some(sleeve.segment()))
         {
             instruments.insert(key.key.as_str(), key);
         }
         let positions = portfolio
             .positions
             .iter()
-            .filter(|(key, _)| Segment::from_key(key) == Some(Segment::NseEq))
+            .filter(|(key, _)| Segment::from_key(key) == Some(sleeve.segment()))
             .map(|(key, p)| {
                 instruments.insert(key.as_str(), &p.instrument);
                 (
@@ -217,6 +247,7 @@ impl<'a> Observation<'a> {
             positions,
             instruments,
             book,
+            options,
             sizing,
             costs,
         })

@@ -75,6 +75,31 @@ const shadowText = (code: string | null | undefined) =>
     ? SHADOW_LABELS[code as keyof typeof SHADOW_LABELS]
     : plain(code);
 
+/** What the options runner has to act on now, and why it may have nothing. */
+function OptionCoverage({ run }: { run: StrategyExecution }) {
+  const c = run.coverage;
+  if (!c) return null;
+  return (
+    <div className="space-y-2">
+      <StatusMark status={c.reason ? "warn" : "ok"}>
+        {c.reason
+          ? plain(c.reason, STRATEGY_LABELS)
+          : STRATEGIES.optionsWatching(
+              c.fresh_contracts ?? 0,
+              c.affordable_contracts ?? 0,
+            )}
+      </StatusMark>
+      <Facts
+        columns={2}
+        items={[
+          { label: STRATEGIES.optionsMinutes, value: count(c.spot_minutes) },
+          { label: STRATEGIES.optionsEntries, value: count(c.entries_today) },
+        ]}
+      />
+    </div>
+  );
+}
+
 function StrategyRun({ run }: { run: StrategyExecution }) {
   const s = run.strategy;
   const summary = s?.summary;
@@ -97,7 +122,9 @@ function StrategyRun({ run }: { run: StrategyExecution }) {
           )}
         </div>
         <p className="text-title font-medium text-text">
-          {s?.name ?? plain(run.reason, STRATEGY_LABELS)}
+          {s?.name
+            ? plain(s.name, REFERENCE_STRATEGY_LABELS)
+            : plain(run.reason, STRATEGY_LABELS)}
         </p>
         {run.reason && s && (
           <p className="text-dense text-text-3">
@@ -573,6 +600,22 @@ function ActionsTable({
 export function StrategiesPage() {
   const [state] = useWorkspace();
   const run = state.summary?.strategy_execution;
+  const options = run?.options;
+  // Both runners share the tables below; the instrument tells them apart.
+  const newest = <T,>(rows: T[], at: (row: T) => unknown) =>
+    [...rows].sort((a, b) => (Number(at(b)) || 0) - (Number(at(a)) || 0));
+  const actions = newest(
+    [...(run?.actions ?? []), ...(options?.actions ?? [])],
+    (a) => a.at_ms,
+  );
+  const refusals = newest(
+    [...(run?.refusals ?? []), ...(options?.refusals ?? [])],
+    (r) => r.at_ms,
+  );
+  const fills = newest(
+    [...(run?.fills ?? []), ...(options?.fills ?? [])],
+    (f) => f.at,
+  );
   const library = state.summary?.research_library;
   const scanRows = state.scanner?.items ?? null;
   const references = useMemo(() => strategyReferences(scanRows), [scanRows]);
@@ -652,19 +695,33 @@ export function StrategiesPage() {
             <ForwardTest shadow={run?.forward_shadow} />
           </Panel>
         </Rise>
+        {options && (options.enabled || options.reason) && (
+          <Rise className="xl:col-span-2">
+            <Panel fill title={STRATEGIES.optionsRun}>
+              {options.enabled ? (
+                <div className="space-y-4">
+                  <OptionCoverage run={options} />
+                  <StrategyRun run={options} />
+                </div>
+              ) : (
+                <Empty title={plain(options.reason, STRATEGY_LABELS)} />
+              )}
+            </Panel>
+          </Rise>
+        )}
       </div>
       {run && run.enabled !== false && (
         <div className="grid gap-4 xl:grid-cols-12">
           <Rise className="xl:col-span-7">
             <Panel fill title={STRATEGIES.actions} flush>
-              <ActionsTable actions={run.actions ?? []} index={index} />
+              <ActionsTable actions={actions} index={index} />
             </Panel>
           </Rise>
           <Rise className="xl:col-span-5">
             <Panel fill title={STRATEGIES.refusals} flush>
-              {run.refusals?.length ? (
+              {refusals.length ? (
                 <ul className="divide-y divide-line-subtle">
-                  {run.refusals.map((r, i) => (
+                  {refusals.map((r, i) => (
                     <li key={i} className="space-y-1 px-4 py-3">
                       <div className="flex items-baseline gap-2 text-body">
                         <span
@@ -703,7 +760,7 @@ export function StrategiesPage() {
       {run && run.enabled !== false && (
         <Rise>
           <Panel title={STRATEGIES.fills} flush>
-            <FillsTable fills={run.fills ?? []} empty={STRATEGIES.noFills} />
+            <FillsTable fills={fills} empty={STRATEGIES.noFills} />
           </Panel>
         </Rise>
       )}

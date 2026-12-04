@@ -1,7 +1,8 @@
 {
 	"strategy_execution": {
 		"enabled": true,
-		"fallback": [],
+		"fallback": ["bollinger_reversion", "vwap_trend", "opening_range_breakout"],
+		"options_fallback": ["nifty_option_orb_vwap", "nifty_option_momentum_pullback"],
 		"call_deadline_ms": 250
 	}
 }

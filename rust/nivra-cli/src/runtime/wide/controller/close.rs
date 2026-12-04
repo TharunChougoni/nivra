@@ -14,6 +14,9 @@ impl Controller {
             run.finish_shadow(&self.db, &self.p);
             run.retire_call(&self.db, now)?;
         }
+        if let Some(run) = &mut self.option_strategy {
+            run.retire_call(&self.db, now)?;
+        }
         self.settle_expiry(day, now)?;
         let c = &self.config;
         if nivra_core::decision::close_portfolio(&mut self.p) {
@@ -304,6 +307,11 @@ impl Controller {
         self.agent = agent;
         // A call still running for the previous book is dropped with it.
         self.strategy = strategy_runner(
+            &self.config,
+            self.event_config.as_ref(),
+            self.events.notify(),
+        )?;
+        self.option_strategy = option_inputs::runner(
             &self.config,
             self.event_config.as_ref(),
             self.events.notify(),

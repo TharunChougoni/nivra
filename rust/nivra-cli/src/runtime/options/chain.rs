@@ -63,6 +63,41 @@ fn date(value: ExchangeDate) -> Result<NaiveDate> {
     Ok(NaiveDate::parse_from_str(&value.to_string(), "%Y-%m-%d")?)
 }
 
+/// The catalog's strikes in order, and the index of the one closest to spot.
+fn ladder(catalog: &OptionCatalog, spot: f64) -> Result<(Vec<Price>, usize)> {
+    let mut strikes: Vec<Price> = catalog.contracts.values().map(|c| c.strike).collect();
+    strikes.sort();
+    strikes.dedup();
+    let atm = strikes
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            (number(a.amount()) - spot)
+                .abs()
+                .total_cmp(&(number(b.amount()) - spot).abs())
+        })
+        .map(|(index, _)| index)
+        .ok_or("option_chain_empty")?;
+    Ok((strikes, atm))
+}
+
+/// The contracts within `strikes_near` strikes of the strike closest to spot.
+pub(crate) fn near_keys(
+    catalog: &OptionCatalog,
+    spot: Price,
+    strikes_near: usize,
+) -> Result<Vec<String>> {
+    let (strikes, atm) = ladder(catalog, number(spot.amount()))?;
+    let near =
+        &strikes[atm.saturating_sub(strikes_near)..(atm + strikes_near + 1).min(strikes.len())];
+    Ok(catalog
+        .contracts
+        .values()
+        .filter(|contract| near.contains(&contract.strike))
+        .map(|contract| contract.key.clone())
+        .collect())
+}
+
 /// The chain within `strikes_near` strikes of the strike closest to spot.
 pub(crate) fn near_money(
     catalog: &OptionCatalog,
@@ -74,19 +109,7 @@ pub(crate) fn near_money(
     strikes_near: usize,
 ) -> Result<Chain> {
     let spot_value = number(spot.price.amount());
-    let mut strikes: Vec<Price> = catalog.contracts.values().map(|c| c.strike).collect();
-    strikes.sort();
-    strikes.dedup();
-    let atm = strikes
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            (number(a.amount()) - spot_value)
-                .abs()
-                .total_cmp(&(number(b.amount()) - spot_value).abs())
-        })
-        .map(|(index, _)| index)
-        .ok_or("option_chain_empty")?;
+    let (strikes, atm) = ladder(catalog, spot_value)?;
     let mut rows = Vec::new();
     for contract in catalog.contracts.values() {
         let index = strikes.binary_search(&contract.strike).unwrap_or(atm);

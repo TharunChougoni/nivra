@@ -1,8 +1,14 @@
 use super::*;
 
 const CALL_WINDOW: i64 = 256;
-const TABLE: &str =
-    "CREATE TABLE IF NOT EXISTS strategy_call_timing(id INTEGER PRIMARY KEY, body TEXT NOT NULL);";
+
+/// Each sleeve keeps its own window, so a busy one never evicts the other's.
+fn table(sleeve: Sleeve) -> &'static str {
+    match sleeve {
+        Sleeve::Cash => "strategy_call_timing",
+        Sleeve::Options => "option_strategy_call_timing",
+    }
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub(super) struct QuoteTime {
@@ -67,24 +73,28 @@ impl Timing {
         }
     }
 
-    pub(super) fn record(&self, db: &Connection) -> Result<()> {
-        db.execute_batch(TABLE)?;
+    pub(super) fn record(&self, db: &Connection, sleeve: Sleeve) -> Result<()> {
+        let table = table(sleeve);
+        db.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {table}(id INTEGER PRIMARY KEY, body TEXT NOT NULL);"
+        ))?;
         db.execute(
-            "INSERT INTO strategy_call_timing(body) VALUES(?)",
+            &format!("INSERT INTO {table}(body) VALUES(?)"),
             [serde_json::to_string(self)?],
         )?;
         db.execute(
-            "DELETE FROM strategy_call_timing WHERE id <= last_insert_rowid() - ?",
+            &format!("DELETE FROM {table} WHERE id <= last_insert_rowid() - ?"),
             [CALL_WINDOW],
         )?;
         Ok(())
     }
 }
 
-pub(super) fn summary(db: &Connection) -> Result<Value> {
+pub(super) fn summary(db: &Connection, sleeve: Sleeve) -> Result<Value> {
+    let table = table(sleeve);
     let present: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='strategy_call_timing')",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+        [table],
         |row| row.get(0),
     )?;
     let mut hops: [(&str, Vec<i64>); 9] = [
@@ -100,8 +110,9 @@ pub(super) fn summary(db: &Connection) -> Result<Value> {
     ];
     let mut calls = 0;
     if present {
-        let mut query =
-            db.prepare("SELECT body FROM strategy_call_timing ORDER BY id DESC LIMIT ?")?;
+        let mut query = db.prepare(&format!(
+            "SELECT body FROM {table} ORDER BY id DESC LIMIT ?"
+        ))?;
         let rows = query.query_map([CALL_WINDOW], |row| row.get::<_, String>(0))?;
         for row in rows {
             let call: Timing = serde_json::from_str(&row?)?;

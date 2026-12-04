@@ -26,7 +26,8 @@ impl Writer {
 }
 
 /// One row per funded sleeve. `strategy` is the controller's
-/// `strategy_execution` projection, `risk` its `risk_status`, `entry_status`
+/// `strategy_execution` projection, whose `options` block is the options
+/// sleeve's own executor, `risk` its `risk_status`, `entry_status`
 /// the book-wide entry gate and `plan` the active model plan, if any.
 pub(in crate::runtime::wide) fn rows(
     db: &Connection,
@@ -37,20 +38,21 @@ pub(in crate::runtime::wide) fn rows(
     entry_status: &str,
     plan: Option<&Value>,
 ) -> Result<Value> {
-    let run = strategy_run_writer(strategy);
     let mut rows = Vec::new();
     for view in p.sleeve_views()? {
+        let run = strategy_run_writer(match view.sleeve {
+            Sleeve::Cash => strategy,
+            Sleeve::Options => &strategy["options"],
+        });
         let receipt = sleeve_writer::read(db, view.sleeve)?;
         let owner = receipt.as_ref().and_then(Assignment::writer);
-        let cash_run = run
-            .as_ref()
-            .filter(|run| view.sleeve == Sleeve::Cash && owner == Some(run.id.as_str()));
+        let run = run.as_ref().filter(|run| owner == Some(run.id.as_str()));
         let plan =
             plan.filter(|plan| entry_status == "model_plan_ready" && plan_buys(plan, view.sleeve));
         let plan_receipt = plan.and_then(|plan| redecision::writer_receipt(plan, view.sleeve));
         let plan_allowed = owner == Some(redecision::PI_WRITER) && plan_receipt == receipt;
         let model_writer = plan.filter(|_| plan_allowed).map(plan_writer);
-        let writer = cash_run.or(model_writer.as_ref()).map(Writer::json);
+        let writer = run.or(model_writer.as_ref()).map(Writer::json);
         let blocked = blocking_reason(p, risk, entry_status, writer.is_some()).map(|reason| {
             if reason == "plan_has_no_action_here" && plan.is_some() {
                 "sleeve_writer_unauthorized".into()
@@ -63,7 +65,7 @@ pub(in crate::runtime::wide) fn rows(
         } else {
             "standing_down"
         };
-        let inherited = cash_run.map(|run| inherited_positions(p, view.sleeve, &run.id));
+        let inherited = run.map(|run| inherited_positions(p, view.sleeve, &run.id));
         rows.push(json!({
             "sleeve": view.sleeve,
             "capital": view.capital,
@@ -82,9 +84,8 @@ pub(in crate::runtime::wide) fn rows(
     Ok(Value::Array(rows))
 }
 
-/// The strategy run that may open new cash risk, as the controller reports it.
-/// Its frozen universe is the cash scanner, so it writes only that sleeve. A
-/// run that is calling a worker still holds the sleeve; only a blocked one
+/// The strategy run that may open new risk in its sleeve, as the controller
+/// reports it. A run that is calling a worker still holds the sleeve; only a blocked one
 /// with nothing to run writes nothing.
 fn strategy_run_writer(strategy: &Value) -> Option<Writer> {
     if strategy["enabled"] != true || strategy["state"] == "blocked" {

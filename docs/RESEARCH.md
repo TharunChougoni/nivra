@@ -1187,6 +1187,11 @@ list, the default, runs nothing until a version is accepted. The planner
 refuses a name that is not a shipped `strategy_actions_v1` script with
 `strategy_fallback_invalid`.
 
+The options sleeve has its own list, `strategy_execution.options_fallback`. Its
+first strategy that passes the static check runs, and the library and the lanes
+do not change that choice. See
+[Nifty option strategies](STRATEGY.md#nifty-option-strategies).
+
 Every build embeds `strategies/`. The lane workspace holds a read-only copy
 under `reference/strategies/`, rewritten when the shipped bytes change.
 

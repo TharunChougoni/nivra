@@ -244,6 +244,12 @@ impl Controller {
                         self.archive.as_ref(),
                         gate,
                     )?;
+                    if matches!(kind, ReadKind::Options)
+                        && outcome.failure.is_none()
+                        && let Some(run) = self.option_strategy.as_mut()
+                    {
+                        run.request_observation();
+                    }
                     let full = self.full_strategy_depth();
                     if outcome.failure.is_none()
                         && !matches!(kind, ReadKind::Plan)

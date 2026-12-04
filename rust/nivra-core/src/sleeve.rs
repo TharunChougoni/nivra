@@ -35,6 +35,14 @@ impl Sleeve {
         }
     }
 
+    /// The only segment a strategy of this sleeve may trade.
+    pub fn segment(self) -> Segment {
+        match self {
+            Self::Cash => Segment::NseEq,
+            Self::Options => Segment::NseFo,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Cash => "cash",

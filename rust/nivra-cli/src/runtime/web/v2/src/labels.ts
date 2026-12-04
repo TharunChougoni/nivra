@@ -82,7 +82,10 @@ export function writerLabel(writer: SleeveWriter | null | undefined): string {
         : writer.basis === "accepted"
           ? "accepted version"
           : plain(writer.basis);
-    return `Strategy runner, ${basis} ${writer.version ?? shortId(writer.id).text}`;
+    const name = writer.version
+      ? plain(writer.version, REFERENCE_STRATEGY_LABELS)
+      : shortId(writer.id).text;
+    return `Strategy runner, ${basis} ${name}`;
   }
   if (writer.kind === "model_plan") {
     return `Model plan ${shortId(writer.id).text}`;
@@ -306,6 +309,8 @@ export const REFERENCE_STRATEGY_LABELS: Record<string, string> = {
   volume_climax_reversal: "Volume climax reversal",
   vwap_trend: "VWAP trend",
   vwap_reclaim: "VWAP reclaim",
+  nifty_option_orb_vwap: "Nifty option opening range breakout",
+  nifty_option_momentum_pullback: "Nifty option momentum pullback",
 };
 
 export const SHADOW_LABELS = {
@@ -344,6 +349,13 @@ export const STRATEGY_LABELS: Record<string, string> = {
   ready: "Running on each scan",
   calling: "Running a call",
   blocked: "Not running",
+  nifty_options_disabled: "Nifty options are switched off in the paper config",
+  option_catalog_unavailable: "Waiting for today's Nifty contracts",
+  option_spot_unavailable: "Waiting for a fresh Nifty price",
+  option_quotes_stale: "Waiting for fresh option quotes near the money",
+  option_expiry_day: "No new options on expiry day",
+  option_lot_unaffordable:
+    "One lot near the money costs more than the options cash",
   no_active_strategy: "No accepted strategy yet",
   strategy_lane_stood_down: "The equity lane chose to run no strategy",
   accepted: "Accepted by research",
@@ -1222,6 +1234,11 @@ export const SESSION_STATUS_LABELS: Record<string, string> = {
 
 export const STRATEGIES = {
   run: "Paper strategy",
+  optionsRun: "Options strategy",
+  optionsWatching: (contracts: number, affordable: number) =>
+    `Watching ${contracts} contracts near the money; ${affordable} affordable`,
+  optionsMinutes: "Minutes of Nifty prices",
+  optionsEntries: "Buys today",
   notReported: "This controller does not report a strategy runner.",
   off: "The strategy runner is switched off in the paper config.",
   basis: "Basis",

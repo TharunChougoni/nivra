@@ -191,7 +191,7 @@ struct HoldoutLog {
 }
 
 /// The library folded with its control log.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Resolved {
     /// In registration order, oldest first.
     pub entries: Vec<Entry>,

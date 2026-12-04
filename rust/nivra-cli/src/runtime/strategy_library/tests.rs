@@ -20,6 +20,7 @@ fn review_for(source: &[u8], now: i64) -> EntryReview {
 /// A planner policy with these fallbacks; `tag` stands in for its digest.
 fn policy(fallback: &[&str], tag: char) -> choice::ChoicePolicy {
     choice::ChoicePolicy {
+        sleeve: nivra_core::sleeve::Sleeve::Cash,
         fallback: fallback.iter().map(|f| (*f).to_owned()).collect(),
         policy_sha256: tag.to_string().repeat(64),
         python_path: std::path::PathBuf::from("/usr/bin/python3"),

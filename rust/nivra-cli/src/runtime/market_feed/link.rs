@@ -281,6 +281,7 @@ impl Link {
                             depth_changed |= match class {
                                 Some(DepthClass::Held) => true,
                                 Some(DepthClass::Shortlist) => c.strategy_keys.contains(&key),
+                                Some(DepthClass::Chain) => true,
                                 None => false,
                             };
                             class
@@ -300,7 +301,7 @@ impl Link {
                                 Some(DepthClass::Shortlist) => {
                                     pushed_shortlist.push((key.clone(), point.clone()));
                                 }
-                                None => {}
+                                Some(DepthClass::Chain) | None => {}
                             }
                         }
                         c.socket(self.mode).points.insert(key, point);

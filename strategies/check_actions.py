@@ -7,7 +7,9 @@ malformed and untradable observations must print `{"actions": []}` and exit
 0. A trigger observation, built to meet the strategy's own rule, must yield
 exactly one well-formed buy whose target is above `max_price`, whose stop
 is below the bid and whose time exit is in the future. A buy never names
-units: the runtime sizes it from `obs.book` and `obs.sizing`.
+units: the runtime sizes it from `obs.book` and `obs.sizing`. An options
+strategy gets a Nifty chain and spot bars instead of prospects, and must buy
+the call on a rise and the put on the mirrored fall.
 """
 import json
 import pathlib
@@ -68,6 +70,57 @@ def observation(params, features, bid='499.95', ask='500.00', bid_units=900):
                          'source': 'fixture', 'receipt': AT_MS - 500}},
         'positions': {}, 'instruments': {KEY: {'symbol': 'FIXTURE', 'tick': '0.05'}},
         'book': book(), 'sizing': SIZING, 'costs': COSTS,
+    }
+
+
+SPOT = 25000.0
+OPEN = 555
+OPTION_SIZING = {'risk_per_trade_bps': 3000, 'max_position_bps': 10000, 'max_positions': 1,
+                 'min_order_rupees': '200'}
+# One-minute closes as bps from 25000, from 09:15, that satisfy each entry rule.
+OPTION_TRIGGERS = {
+    # A 15-minute range of 12 bps, then drift under its high, then a breakout.
+    'nifty_option_orb_vwap': [0, 3, 6, 8, 9, 10, 8, 6, 4, 2, 0, -2, 0, 2, 4] + [4] * 24
+                             + [5, 6, 8, 10, 12, 15],
+    # A flat open, a 35 bps impulse, a 12 bps pullback and a first bar back up.
+    'nifty_option_momentum_pullback': [0] * 20 + [1.5 * i for i in range(1, 25)]
+                                      + [32, 28, 24, 25],
+}
+
+
+def option_observation(params, closes, sign=1, age_ms=500, ask='100.00', **book_edits):
+    """The closes end on the last completed minute; spot trades just past it."""
+    minute = OPEN + len(closes)
+    at = AT_MS + (minute - 660) * 60000 + 5000
+    price = [SPOT * (1 + sign * c / 10000) for c in closes]
+    bars = [{'minute': OPEN + i, 'open': o, 'high': max(o, c), 'low': min(o, c), 'close': c}
+            for i, (o, c) in enumerate(zip([price[0]] + price, price))]
+    spot = price[-1] * (1 + sign * 1.5 / 10000)
+    bars.append({'minute': minute, 'open': price[-1], 'high': max(spot, price[-1]),
+                 'low': min(spot, price[-1]), 'close': spot})
+    bid = str(Decimal(ask) - Decimal('0.20'))
+    rows, quotes, instruments = [], {}, {}
+    for offset in range(-3, 4):
+        for option in ('call', 'put'):
+            key = f'NSE_FO|{offset}{option}'
+            rows.append({'instrument_key': key, 'option': option, 'offset': offset,
+                         'strike': str(25000 + 50 * offset), 'lot_size': 65, 'bid': bid, 'ask': ask,
+                         'spread_ticks': 4, 'depth_lots': 10, 'quote_age_ms': age_ms,
+                         'open_interest': 1000000, 'lot_cash': '6524', 'affordable_lots': 2,
+                         'round_trip_cost_bps': 110.0})
+            quotes[key] = {'bid': bid, 'ask': ask, 'bid_units': 650, 'ask_units': 650,
+                           'source': at - age_ms, 'receipt': at - age_ms}
+            instruments[key] = {'key': key, 'symbol': key, 'series': 'CE', 'tick': '0.05'}
+    return {
+        'abi': 'strategy_actions_v1', 'at_ms': at, 'params': params, 'prospects': [],
+        'quotes': quotes, 'positions': {}, 'instruments': instruments,
+        'book': {'sleeve': 'options', 'equity': '15000', 'cash': '15000', 'open_positions': 0,
+                 'max_positions': 1, 'realised_today': '0', 'drawdown_bps': 0} | book_edits,
+        'options': {'underlying_key': 'NSE_INDEX|Nifty 50', 'spot': str(spot), 'spot_age_ms': 100,
+                    'expiry': '2026-11-24', 'days_to_expiry': 5, 'expiry_day': False,
+                    'atm_strike': '25000', 'rows': rows, 'open_minute': OPEN, 'spot_bars': bars,
+                    'entries_today': 0, 'last_exit_at_ms': None},
+        'sizing': OPTION_SIZING, 'costs': COSTS,
     }
 
 
@@ -133,13 +186,67 @@ def check(name):
     return f"buy @ <= {max_price}, target {target}, stop {stop}"
 
 
+def check_option(name):
+    script = HERE / f'{name}.py'
+    params = json.loads((HERE / f'{name}.params.json').read_text())['params']
+    closes = OPTION_TRIGGERS[name]
+    good = option_observation(params, closes)
+
+    def view(**edits):
+        return good | {'options': good['options'] | edits}
+
+    def rows(**edits):
+        return view(rows=[row | edits for row in good['options']['rows']])
+
+    def quotes(**edits):
+        return good | {'quotes': {k: q | edits for k, q in good['quotes'].items()}}
+
+    quiet = {
+        'not json': '{"abi":',
+        'top-level array': [],
+        'empty object': {},
+        'cash observation': observation(params, BASE),
+        'no contracts': view(rows=[]),
+        'no spot bars': view(spot_bars=[]),
+        'flat spot': option_observation(params, [0] * len(closes)),
+        'missed the open': view(spot_bars=good['options']['spot_bars'][25:]),
+        'garbage bars': view(spot_bars=[{'minute': 'x'}]),
+        'expiry day': view(days_to_expiry=0, expiry_day=True),
+        'entries used': view(entries_today=99),
+        'cooling down': view(last_exit_at_ms=good['at_ms'] - 1000),
+        'wide spread': quotes(bid='95.00'),
+        'crossed quote': quotes(bid='101.00'),
+        'thin depth': quotes(ask_units=65),
+        'unaffordable': rows(affordable_lots=0),
+        'costs too high': rows(round_trip_cost_bps=2000.0),
+        'risk over budget': option_observation(params, closes, equity='3000'),
+        'slots full': option_observation(params, closes, open_positions=1),
+        'after last entry': good | {'at_ms': good['at_ms'] + 5 * 3600000},
+    }
+    for label, payload in quiet.items():
+        actions = run(script, payload)
+        assert actions == [], f'{label}: expected no actions, got {actions}'
+    for option, sign in (('call', 1), ('put', -1)):
+        obs = option_observation(params, closes, sign)
+        actions = run(script, obs)
+        assert len(actions) == 1, f'{option} trigger: expected one buy, got {actions}'
+        buy, intent = actions[0], actions[0]['exit_intent']
+        assert buy['side'] == 'buy' and buy['instrument_key'] == f'NSE_FO|0{option}'
+        assert 'units' not in buy, 'the runtime sizes every buy'
+        prices = [Decimal(v) for v in (intent['stop'], buy['max_price'], intent['target'])]
+        assert all(v % Decimal('0.05') == 0 for v in prices), 'off the tick grid'
+        assert 0 < prices[0] < Decimal('99.80') and Decimal(100) <= prices[1] < prices[2]
+        assert obs['at_ms'] < intent['time'], 'time exit must be in the future'
+    return f'buy @ <= {prices[1]}, target {prices[2]}, stop {prices[0]}'
+
+
 def main():
     names = sorted(p.name[:-len('.params.json')] for p in HERE.glob('*.params.json')
                    if json.loads(p.read_text()).get('version') == 1)
     failed = 0
     for name in names:
         try:
-            print(f'ok   {name}: {check(name)}')
+            print(f'ok   {name}: {(check_option if name in OPTION_TRIGGERS else check)(name)}')
         except AssertionError as error:
             failed += 1
             print(f'FAIL {name}: {error}')

@@ -1,12 +1,13 @@
 use nivra_core::{
-    decision::{CashDecision, CashMaster, ReceiptPolicy},
+    decision::{ReceiptPolicy, SleeveDecision, SleeveMaster},
     execution::{Instrument, Portfolio},
     finance::Price,
+    sleeve::Sleeve,
 };
 use std::collections::BTreeMap;
 
 #[test]
-fn cash_decisions_bind_the_dated_terms_and_exclude_options() {
+fn sleeve_decisions_bind_the_dated_terms_and_exclude_the_other_segment() {
     let at = 1_795_578_600_000;
     let cash = Instrument {
         key: "NSE_EQ|FIXTURE".into(),
@@ -17,21 +18,27 @@ fn cash_decisions_bind_the_dated_terms_and_exclude_options() {
     };
     let mut option = cash.clone();
     option.key = "NSE_FO|FIXTURE".into();
-    assert!(CashMaster::at(at, &[option]).is_err());
+    assert!(SleeveMaster::at(Sleeve::Options, at, std::slice::from_ref(&cash)).is_err());
+    assert!(SleeveMaster::at(Sleeve::Options, at, std::slice::from_ref(&option)).is_ok());
+    assert!(SleeveMaster::at(Sleeve::Cash, at, &[option]).is_err());
     let original = [cash.clone()];
-    let master = CashMaster::at(at, &original).unwrap();
+    let master = SleeveMaster::at(Sleeve::Cash, at, &original).unwrap();
     let mut changed = cash.clone();
     changed.tick = Price::parse("0.10").unwrap();
     assert_ne!(
-        CashMaster::at(at, &[changed]).unwrap().revision(),
+        SleeveMaster::at(Sleeve::Cash, at, &[changed])
+            .unwrap()
+            .revision(),
         master.revision()
     );
     let tomorrow = at + 86_400_000;
     assert_ne!(
-        CashMaster::at(tomorrow, &original).unwrap().revision(),
+        SleeveMaster::at(Sleeve::Cash, tomorrow, &original)
+            .unwrap()
+            .revision(),
         master.revision()
     );
-    let result = CashDecision {
+    let result = SleeveDecision {
         book: Portfolio::new(),
         master,
         observed_quotes: BTreeMap::new(),
@@ -44,7 +51,7 @@ fn cash_decisions_bind_the_dated_terms_and_exclude_options() {
     .evaluate(|_| None, &|| tomorrow);
     assert_eq!(
         result.err().unwrap().to_string(),
-        "cash_master_session_changed"
+        "sleeve_master_session_changed"
     );
 }
 

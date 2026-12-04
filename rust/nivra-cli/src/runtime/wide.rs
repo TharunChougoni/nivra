@@ -87,7 +87,36 @@ struct IndexRegime {
     inputs: nivra_core::regime::RegimeInputs,
 }
 
+impl IndexObservation {
+    fn of(point: &super::market_feed::Point, fresh: bool) -> Self {
+        let change_bps = point.prior_close.and_then(|prior| {
+            let price = price_f64(point.price)?;
+            let change = (price / price_f64(prior)? - 1.0) * 10_000.0;
+            change.is_finite().then_some(change)
+        });
+        Self {
+            price: point.price,
+            source: point.source,
+            receipt: point.receipt,
+            prior_close: point.prior_close,
+            change_bps,
+            fresh,
+        }
+    }
+}
+
 impl IndexContext {
+    /// Replace one captured index point with a newer tick.
+    pub(super) fn refresh(&mut self, key: &str, point: &super::market_feed::Point) {
+        if self
+            .point(key)
+            .is_none_or(|(_, _, receipt)| point.receipt > receipt)
+        {
+            self.observations
+                .insert(key.to_owned(), IndexObservation::of(point, true));
+        }
+    }
+
     /// Capture configured index points from the existing feed snapshot. Missing
     /// keys stay missing; nothing is invented or promoted to a trade candidate.
     pub(super) fn capture(
@@ -107,22 +136,7 @@ impl IndexContext {
             let Some(point) = points.get(key) else {
                 continue;
             };
-            let change_bps = point.prior_close.and_then(|prior| {
-                let price = price_f64(point.price)?;
-                let change = (price / price_f64(prior)? - 1.0) * 10_000.0;
-                change.is_finite().then_some(change)
-            });
-            observations.insert(
-                key.clone(),
-                IndexObservation {
-                    price: point.price,
-                    source: point.source,
-                    receipt: point.receipt,
-                    prior_close: point.prior_close,
-                    change_bps,
-                    fresh,
-                },
-            );
+            observations.insert(key.clone(), IndexObservation::of(point, fresh));
         }
         let regime = c
             .index_feeds

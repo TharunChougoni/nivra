@@ -455,6 +455,19 @@ export interface StrategyExecution {
   refusals?: StrategyRefusal[];
   fills?: Fill[];
   forward_shadow?: ForwardShadow | null;
+  /** The options sleeve's own runner, present on the top-level run only. */
+  options?: StrategyExecution | null;
+  /** What the options runner has to act on. */
+  coverage?: {
+    state?: string;
+    reason?: string | null;
+    spot?: Decimal;
+    spot_minutes?: number;
+    expiry?: string;
+    fresh_contracts?: number;
+    affordable_contracts?: number;
+    entries_today?: number;
+  } | null;
 }
 export interface SummaryResponse extends Envelope {
   revisions?: Revisions;

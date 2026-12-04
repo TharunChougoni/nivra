@@ -337,7 +337,9 @@ impl Controller {
             c.idle_poll_interval_ms
         };
         let research_context_status = research_context_status(research_context_unavailable);
-        let strategy_execution = match &self.strategy {
+        let options = self.option_strategy_status()?;
+        let c = &self.config;
+        let mut strategy_execution = match &self.strategy {
             Some(run) => {
                 let mut status = run.status(&self.db, &self.p);
                 status["coverage"] = self.strategy_inputs.coverage(
@@ -349,6 +351,7 @@ impl Controller {
             }
             None => serde_json::json!({"enabled":false}),
         };
+        strategy_execution["options"] = options;
         let risk = risk_status(&self.p, completed_at_ms)?;
         let plan = redecision::active_plan(&self.db, c)?;
         let sleeves = sleeves::rows(

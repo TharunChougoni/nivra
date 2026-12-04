@@ -1,5 +1,5 @@
 use super::*;
-use nivra_core::decision::{CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy};
+use nivra_core::decision::{CurrentReceipt, Intent, ReceiptPolicy, SleeveDecision, SleeveMaster};
 use nivra_core::decision::{ProtectionReceipt, apply_protection_receipt};
 use nivra_core::market::MAX_FINANCIAL_AGE_MS;
 use std::collections::VecDeque;
@@ -211,7 +211,7 @@ impl Session<'_> {
         let observation = Observation::new(
             frozen.at_ms,
             &self.plan.params,
-            &frozen.prospects,
+            strategy::Market::Cash(&frozen.prospects),
             &quotes,
             &self.ledger.book,
             &frozen.universe,
@@ -272,14 +272,14 @@ impl Session<'_> {
             }
         };
         let decision_at = clock();
-        let master = match CashMaster::at(flight.observed_at, &flight.instruments) {
+        let master = match SleeveMaster::at(Sleeve::Cash, flight.observed_at, &flight.instruments) {
             Ok(master) => master,
             Err(error) => {
                 self.failure(&failure_code(error.as_ref()));
                 return;
             }
         };
-        let outcome = match (CashDecision {
+        let outcome = match (SleeveDecision {
             book: self.ledger.book.clone(),
             master,
             observed_quotes: flight.quotes,

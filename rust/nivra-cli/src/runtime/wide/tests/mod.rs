@@ -5,6 +5,7 @@ mod depth_poll;
 mod equity_points;
 mod expiry;
 mod history_attempts;
+mod option_strategy;
 mod quote_reads;
 mod recovery;
 mod resume;

@@ -1,0 +1,31 @@
+{
+ "version": 1,
+ "sleeve": "options",
+ "params": {
+  "cooldown_ms": 900000,
+  "edge_margin": "3",
+  "fast_span": 9,
+  "first_entry_minute": 586,
+  "flat_minute": 915,
+  "headroom_bps": "30",
+  "hold_ms": 2700000,
+  "last_entry_minute": 870,
+  "max_chase_bps": "10",
+  "max_entries_per_day": 3,
+  "max_itm_strikes": 1,
+  "max_otm_strikes": 2,
+  "max_premium": "400",
+  "max_retrace": "0.6",
+  "max_spread_bps": "75",
+  "min_days_to_expiry": 1,
+  "min_depth_lots": 2,
+  "min_impulse_bps": "20",
+  "min_premium": "15",
+  "min_pullback_minutes": 2,
+  "min_retrace": "0.2",
+  "slow_span": 21,
+  "stop_bps": "2000",
+  "target_bps": "3000",
+  "trend_minutes": 30
+ }
+}

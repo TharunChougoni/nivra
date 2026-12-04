@@ -78,6 +78,9 @@ pub(super) struct Demand<'a> {
     pub tape: Vec<String>,
     /// Route shortlist depth to the strategy inputs.
     pub notify_strategy: bool,
+    /// Route these chain contracts' depth to the options strategy as it
+    /// arrives. The rest of the chain follows the snapshot cadence.
+    pub notify_chain: Vec<String>,
 }
 
 /// One read of both sockets for the book writer.
@@ -264,7 +267,12 @@ impl Worker {
             cache.held = held;
             for instrument in demand.held {
                 // A receipt can arrive between the entry fill and pinning.
-                if let Some(point) = cache.depth_updates.prospects.remove(&instrument.key) {
+                let updates = &mut cache.depth_updates;
+                if let Some(point) = updates
+                    .prospects
+                    .remove(&instrument.key)
+                    .or_else(|| updates.chain.remove(&instrument.key))
+                {
                     cache.queue_held(instrument.key.clone(), point);
                 }
             }
@@ -273,14 +281,19 @@ impl Worker {
             } else {
                 BTreeSet::new()
             };
+            cache.option_strategy_keys = demand.notify_chain.into_iter().collect();
             let Cache {
                 strategy_keys,
+                option_strategy_keys,
                 depth_updates,
                 ..
             } = &mut *cache;
             depth_updates
                 .prospects
                 .retain(|key, _| strategy_keys.contains(key));
+            depth_updates
+                .chain
+                .retain(|key, _| option_strategy_keys.contains(key));
         }
         let mut wanted = wanted.lock().map_err(|_| "feed_promotions_unavailable")?;
         if wanted.demand != next {
@@ -288,6 +301,12 @@ impl Worker {
             wanted.generation = wanted.generation.wrapping_add(1);
         }
         Ok(())
+    }
+
+    /// The newest screening price of one key, without a whole snapshot.
+    pub fn price(&self, key: &str) -> Result<Option<Point>> {
+        let cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
+        Ok(cache.ltpc.points.get(key).cloned())
     }
 
     pub fn drain_depth(&self) -> Result<DepthUpdates> {

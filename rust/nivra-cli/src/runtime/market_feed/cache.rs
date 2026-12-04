@@ -8,6 +8,8 @@ use nivra_core::time::ExchangeDate;
 #[derive(Default)]
 pub(in crate::runtime) struct DepthUpdates {
     pub prospects: BTreeMap<String, Point>,
+    /// Near-the-money contracts an options strategy watches, latest receipt each.
+    pub chain: BTreeMap<String, Point>,
     pub held: VecDeque<(String, Point)>,
     /// Frames dropped because the held queue was full. The newest frames stay:
     /// protection needs the current touch, not the oldest one, and the count
@@ -19,11 +21,14 @@ pub(in crate::runtime) struct DepthUpdates {
 pub(super) const HELD_QUEUE_LIMIT: usize = 256;
 
 /// Who needs a pushed touch. Held depth protects a position; shortlist depth
-/// is a strategy observation.
+/// is a strategy observation, and so is the near-the-money chain. Chain
+/// evidence reaches the option archive on its own cadence, not through the
+/// pushed cash tape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::runtime) enum DepthClass {
     Held,
     Shortlist,
+    Chain,
 }
 
 /// Pushed receipts waiting for the book writer to stage them. The spool, not
@@ -247,6 +252,8 @@ pub(super) struct Cache {
     /// when no strategy observation is active.
     pub shortlist_keys: BTreeSet<String>,
     pub strategy_keys: BTreeSet<String>,
+    /// Near-the-money contracts an options strategy is called on.
+    pub option_strategy_keys: BTreeSet<String>,
     /// The research tape's watched names this socket carries. Their frames are
     /// archived as evidence; the book acts only on the shortlist.
     pub tape_keys: BTreeSet<String>,
@@ -292,6 +299,11 @@ impl Cache {
                 .prospects
                 .insert(key.to_owned(), point.clone());
             Some(DepthClass::Shortlist)
+        } else if self.option_strategy_keys.contains(key) {
+            self.depth_updates
+                .chain
+                .insert(key.to_owned(), point.clone());
+            Some(DepthClass::Chain)
         } else if self.tape_keys.contains(key) {
             Some(DepthClass::Shortlist)
         } else {

@@ -1,6 +1,6 @@
 //! Pure paper decision cycles and executable receipt rules.
 //!
-//! Each cash adapter (paper controller, paper shadow, historical replay)
+//! Each adapter (paper controller, paper shadow, historical replay)
 //! freezes observed executable quotes when a strategy worker call starts and
 //! revalidates them at decision time against current receipts, availability
 //! bounds, remaining depth, and the configured two-second freshness policy.
@@ -27,25 +27,25 @@ pub fn close_portfolio(book: &mut crate::execution::Portfolio) -> bool {
     true
 }
 
-mod cash;
 mod intent;
 mod option_entry;
 mod protection;
+mod sleeve;
 
-pub use cash::{
-    ActionResult, CashDecision, CashMaster, CashOutcome, FALLBACK_PREFIX, StrategyCommitId,
-    is_strategy_run, position_origin,
-};
 pub use intent::{Action, Intent, PlanSide, Proposer, Verdict, validate_actions};
 pub use option_entry::OptionEntryTerms;
 pub(crate) use protection::apply_receipt_with_entries;
 pub use protection::{
     ExpiryOutcome, ProtectionOutcome, ProtectionReceipt, apply_protection_receipt,
 };
+pub use sleeve::{
+    ActionResult, FALLBACK_PREFIX, SleeveDecision, SleeveMaster, SleeveOutcome, StrategyCommitId,
+    is_strategy_run, position_origin,
+};
 
 pub(crate) const SOURCES: &[&[u8]] = &[
     include_bytes!("decision.rs"),
-    include_bytes!("decision/cash.rs"),
+    include_bytes!("decision/sleeve.rs"),
     include_bytes!("decision/intent.rs"),
     include_bytes!("decision/option_entry.rs"),
     include_bytes!("decision/protection.rs"),

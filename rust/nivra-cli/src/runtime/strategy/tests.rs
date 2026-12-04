@@ -104,7 +104,9 @@ fn fixture_strategy_replays_with_hand_checked_fills_and_fees() {
 
 #[test]
 fn a_degraded_admission_refuses_new_buys_and_keeps_the_book_untouched() {
-    use nivra_core::decision::{CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy};
+    use nivra_core::decision::{
+        CurrentReceipt, Intent, ReceiptPolicy, SleeveDecision, SleeveMaster,
+    };
     let instrument: Instrument = serde_json::from_value(
         json!({"key":"NSE_EQ|TESTA","symbol":"TESTA","series":"EQ","tick":"0.05"}),
     )
@@ -118,10 +120,10 @@ fn a_degraded_admission_refuses_new_buys_and_keeps_the_book_untouched() {
     )]);
     let buy = json!({"instrument_key":instrument.key,"side":"buy","max_price":"100",
         "rationale":"fixture","exit_intent":{"stop":"99"}});
-    let outcome = CashDecision {
+    let outcome = SleeveDecision {
         book: portfolio.clone(),
         observed_quotes: quotes.clone(),
-        master: CashMaster::at(1_000, std::slice::from_ref(&instrument)).unwrap(),
+        master: SleeveMaster::at(Sleeve::Cash, 1_000, std::slice::from_ref(&instrument)).unwrap(),
         intents: vec![Intent::from(buy)],
         run: "strategy:fixture",
         buy_gate: Some("archive_unavailable"),
@@ -167,8 +169,16 @@ fn invalid_strategy_output_fails_with_a_reason_and_no_actions() {
     let mut portfolio = Portfolio::new();
     portfolio.sizing = Some(crate::runtime::tests::test_sleeves("5000", "0").policies());
     let params = json!({});
-    let observation =
-        Observation::new(1_000, &params, &[], &quotes, &portfolio, &universe, &costs).unwrap();
+    let observation = Observation::new(
+        1_000,
+        &params,
+        Market::Cash(&[]),
+        &quotes,
+        &portfolio,
+        &universe,
+        &costs,
+    )
+    .unwrap();
     let buy = |key: &str| {
         format!(
             "def on_observation(obs):\n    return {{\"actions\":[{{\"instrument_key\":\"{key}\",\"side\":\"buy\",\"max_price\":\"100\",\"rationale\":\"\",\"exit_intent\":{{\"stop\":\"99\"}}}}]}}\n"

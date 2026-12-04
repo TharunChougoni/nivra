@@ -9,6 +9,7 @@ use crate::runtime::{
     strategy::WorkerConfig,
 };
 use nivra_core::execution::ExitIntent;
+use nivra_core::sleeve::Sleeve;
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -266,7 +267,7 @@ fn active_strategy_fills_refuses_and_exits_through_the_gate() {
             .all(|f| f.decision_id.as_deref() == Some(id.as_str()))
     );
     assert!(tape.p.positions.is_empty() && !tape.p.halted);
-    let outcomes: Vec<_> = recent_actions(&tape.db)
+    let outcomes: Vec<_> = recent_actions(&tape.db, Sleeve::Cash)
         .unwrap()
         .iter()
         .map(|a| a["outcome"].as_str().unwrap().to_owned())
@@ -375,7 +376,7 @@ fn worker_reply_applies_fixture_on_one_notification() {
     )
     .unwrap();
 
-    let actions = recent_actions(&tape.db).unwrap();
+    let actions = recent_actions(&tape.db, Sleeve::Cash).unwrap();
     assert_eq!(actions[0]["outcome"], "price_above_max");
     assert_eq!(actions[1]["outcome"], "filled");
     assert_eq!(tape.p.fills.len(), 1);
@@ -511,7 +512,7 @@ fn failed_strategy_calls_trade_nothing_and_protection_continues() {
     // Only the seed buy and the protective stop traded; the book runs on.
     assert_eq!(tape.p.fills.len(), 2);
     assert!(!tape.p.fills[1].buy && !tape.p.halted && !tape.p.stopped);
-    assert!(recent_actions(&tape.db).unwrap().is_empty());
+    assert!(recent_actions(&tape.db, Sleeve::Cash).unwrap().is_empty());
 }
 
 #[test]
@@ -731,7 +732,7 @@ fn a_published_stand_down_fences_a_reply_before_notification_dispatch() {
     )
     .unwrap();
     assert!(tape.p.fills.is_empty());
-    assert!(recent_actions(&tape.db).unwrap().is_empty());
+    assert!(recent_actions(&tape.db, Sleeve::Cash).unwrap().is_empty());
     assert_eq!(tape.failures(), ["\"strategy_activation_stale\""]);
 }
 
@@ -780,7 +781,7 @@ fn a_cash_reply_from_an_earlier_writer_generation_cannot_buy() {
     )
     .unwrap();
     assert!(tape.p.fills.is_empty());
-    let actions = recent_actions(&tape.db).unwrap();
+    let actions = recent_actions(&tape.db, Sleeve::Cash).unwrap();
     assert_eq!(actions.len(), 2);
     assert!(
         actions
@@ -791,7 +792,9 @@ fn a_cash_reply_from_an_earlier_writer_generation_cannot_buy() {
 
 #[test]
 fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_them() {
-    use nivra_core::decision::{CashDecision, CashMaster, CurrentReceipt, Intent, ReceiptPolicy};
+    use nivra_core::decision::{
+        CurrentReceipt, Intent, ReceiptPolicy, SleeveDecision, SleeveMaster,
+    };
     let mut tape = Tape::new();
     let at = tape.protect(0);
     let key = "NSE_EQ|TESTA";
@@ -800,9 +803,9 @@ fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_
     let buy = json!({"instrument_key":key,"side":"buy","max_price":"100",
         "rationale":"fixture","exit_intent":{"target":"100.50","stop":"99.50"}});
     let evaluate_action = |book: &Portfolio, quotes: &BTreeMap<String, Quote>, action, run| {
-        CashDecision {
+        SleeveDecision {
             book: book.clone(),
-            master: CashMaster::at(at, &tape.universe).unwrap(),
+            master: SleeveMaster::at(Sleeve::Cash, at, &tape.universe).unwrap(),
             observed_quotes: quotes.clone(),
             intents: vec![Intent::from(action)],
             run,
@@ -867,7 +870,7 @@ fn restarted_controller_commits_each_strategy_observation_once() {
     );
     assert_eq!(tape.p.fills.len(), 1);
     let committed = tape.p.clone();
-    let actions = recent_actions(&tape.db).unwrap();
+    let actions = recent_actions(&tape.db, Sleeve::Cash).unwrap();
 
     tape.db = open_book(&tape.c).unwrap();
     let mut restarted = StrategyRun::new(tape.library(), worker, Default::default(), None);
@@ -890,7 +893,7 @@ fn restarted_controller_commits_each_strategy_observation_once() {
         )
         .unwrap();
     assert_eq!(tape.p, committed);
-    assert_eq!(recent_actions(&tape.db).unwrap(), actions);
+    assert_eq!(recent_actions(&tape.db, Sleeve::Cash).unwrap(), actions);
     assert!(tape.failures().is_empty());
 }
 
@@ -1536,7 +1539,7 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
         replay_report["action_outcomes"],
         json!({"filled": 2, "insufficient_depth": 1, "quote_unavailable": 2, "risk_reducing": 1, "action_revise_unheld": 1})
     );
-    let controller_actions = recent_actions(&tape.db).unwrap();
+    let controller_actions = recent_actions(&tape.db, Sleeve::Cash).unwrap();
     let controller_outcomes: Vec<_> = controller_actions
         .iter()
         .map(|row| row["outcome"].as_str().unwrap())

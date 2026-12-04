@@ -65,8 +65,9 @@ Trigger thresholds are optional and live under `agent.triggers`:
 ## Capital sleeves and sizing
 
 The book splits its capital into two sleeves. The cash sleeve funds the
-cash-equity action strategies. The options sleeve funds Nifty options. No writer
-opens options today, so its capital stays in cash. A buy spends only its own sleeve's cash, and the book refuses
+cash-equity action strategies. The options sleeve funds Nifty options. The
+strategy named by `strategy_execution.options_fallback` opens them. With that
+list empty, the sleeve stays in cash. A buy spends only its own sleeve's cash, and the book refuses
 it with `insufficient_cash` when that sleeve cannot pay. `capital` must equal
 the sum of the sleeve capitals, or the config fails with
 `sleeve_capital_sum_mismatch`. A config without `sleeves` is invalid.
@@ -289,6 +290,7 @@ the open.
 | --- | --- | --- |
 | `strategy_execution.enabled` | absent (off) | Run the library's active strategy on each scan |
 | `strategy_execution.fallback` | `[]` | Shipped action strategies (`strategies/<name>.py`), best first, that run labelled as fallback while no accepted version can run |
+| `strategy_execution.options_fallback` | `[]` | Shipped Nifty option strategies, best first. The first one that passes the static check opens long options in the options sleeve. Needs `nifty_options.enabled` in the paper config. A cash strategy here fails with `strategy_options_fallback_invalid`, and an option strategy in `fallback` fails with `strategy_fallback_invalid` |
 | `strategy_execution.call_deadline_ms` | `250` | Per-call monotonic deadline (ms, `10..=30000`) enforced on the persistent hardened Python strategy worker (no bubblewrap) |
 | `strategy_review.model` | absent (falls back to `agent.lanes.review.model`) | Model spec (`provider`, `id`, optional `thinking`) used for the security review gate before a candidate `strategy_actions_v1` script is registered |
 | `strategy_review.fallback` | absent (falls back to `agent.lanes.review.fallback`) | Optional fallback model for strategy review on pre-output quota/auth/rejected errors |
@@ -300,9 +302,25 @@ the open.
 
 ```json
 {
-	"strategy_execution": {"enabled": true, "fallback": ["vwap_trend"], "call_deadline_ms": 250}
+	"strategy_execution": {
+		"enabled": true,
+		"fallback": ["vwap_trend"],
+		"options_fallback": ["nifty_option_orb_vwap"],
+		"call_deadline_ms": 250
+	}
 }
 ```
+
+The options sleeve trades only when all of these hold:
+
+- `nifty_options.enabled` is true, `index_feeds` carries the underlying key,
+  and `paper_costs_by_segment` and `quote_keys` admit `NSE_FO`.
+- The options sleeve can pay for one lot. A 65-unit lot of a ₹120 option costs
+  about ₹7,800, so a ₹5,000 sleeve usually finds nothing near the money.
+- Socket B streams (`market_feed.depth_mode` `full`, two connections). Without
+  it the chain is read every 5 s, and the strategy runs once per read.
+
+The shipped `strategy-execution.fragment.json` names strategies for both sleeves.
 
 The keys below go under `agent.triggers.equity.strategy_health`. Existing
 planner files use the defaults with their current policy hash.

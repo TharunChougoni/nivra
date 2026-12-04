@@ -7,8 +7,9 @@ profit. Futures, stock options, short options and live orders are out of scope.
 With `strategy_execution` enabled and an accepted active strategy (passing the
 AST + model review gate and executing on the persistent hardened Python worker),
 the paper controller executes cash strategies on every scan while the pi equity lane
-chooses and supervises the strategy. Nothing opens Nifty options today: the
-options sleeve has no entry writer. Held options keep their protection.
+chooses and supervises the strategy. The first strategy in
+`strategy_execution.options_fallback` opens Nifty options through the same
+worker and execution gate (see [Nifty option strategies](#nifty-option-strategies)).
 [pi agent lanes](AGENT.md) describes triggers, budgets and evidence. Change the
 policy through the reviewed config-apply flow in [operations](OPERATIONS.md).
 See [direction](DIRECTION.md).
@@ -19,10 +20,10 @@ The paper book stores one entry writer and a generation for each sleeve. With
 `strategy_execution` enabled, the controller assigns cash entry authority to
 the resolved strategy, including an eligible fallback. If no strategy resolves,
 the cash sleeve stands down, as it does with `strategy_execution` disabled. The
-options sleeve starts with no writer, so its entries stand down until an options
-strategy claims it. Model lanes have no entry authority of their own.
+options sleeve has its own writer: the running strategy from `options_fallback`.
+With that list empty or `nifty_options` disabled, its entries stand down. Model lanes have no entry authority of their own.
 
-The controller captures the writer generation before dispatching a cash worker
+The controller captures the writer generation before dispatching a worker
 call. It checks that generation in the same SQLite
 transaction that records the buy outcome. A different generation refuses the
 buy with `sleeve_writer_stale`, even if the original writer has returned. A buy
@@ -110,6 +111,45 @@ The option universe prepares from the Nifty spot on the index feed
 two seconds old by its original receipt. Until a fresh point arrives, the status
 stays `waiting_for_spot`. One lot is the premium times the contract lot size (65 for Nifty), so
 a ₹5,000 options sleeve can afford only premiums below about ₹76.
+
+### Nifty option strategies
+
+Each build ships two long-option strategies. Both pass the static review and run
+in the locked worker, with no network, files or shell. They are fallbacks: they
+test the options path end to end on paper and have not passed acceptance. The
+tape replay and the shadow cover cash only, so there is no backtest of either.
+
+| Name | Signal on Nifty spot | Contract | Exits |
+| --- | --- | --- | --- |
+| `nifty_option_orb_vwap` | The last one-minute bar closes outside the first 15 minutes' range, on the same side of the session average and with 5-minute momentum | At the money, else one strike in | 20% premium stop, 35% target, 60 minutes or 15:15 |
+| `nifty_option_momentum_pullback` | In a 30-minute trend, spot gives back 20% to 60% of the move and then resumes it | Nearest the money, one strike in to two out | 20% premium stop, 30% target, 45 minutes or 15:15 |
+
+A rise buys a call and a fall buys a put. Both strategies refuse a wide spread,
+thin depth, an unaffordable lot, and a target that does not clear three times
+the round-trip cost. They cap entries per day and wait 15 minutes after an exit.
+The limits are in `strategies/<name>.params.json`.
+
+The index trades no volume, so the "VWAP" filter is the average price of the
+session's one-minute spot bars. The host builds the bars from the ticks it
+receives and does not reload them. After a restart later than 09:15 the
+breakout strategy stays out for the day, and the pullback strategy waits for 30
+new bars.
+
+The strategy runs when the depth of a contract within three strikes of the money
+changes. It sees only contracts with a quote no more than two seconds old.
+Rust then sizes the buy in whole lots from the options sleeve's policy, and the
+gate checks the original quote, depth, cash, fees, stop and target again. The
+stop, target, time exit and expiry handling run in Rust on each held quote, with
+no strategy call.
+
+The mandate admits weekly contracts and no buy on expiry day. The options sleeve
+therefore opens nothing on expiry day, or while the current contracts are
+monthly.
+
+`/api/v1/summary` reports this run under `strategy_execution.options`, with its
+own calls, latency, actions, refusals and fills. Its `coverage.reason` says why
+the strategy has nothing to act on, for example `option_spot_unavailable` or
+`option_lot_unaffordable`.
 
 ## Fees
 

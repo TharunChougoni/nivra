@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime::{
     controller_events::{Event, Inbox},
     strategy::{
-        Observation,
+        Market, Observation,
         selection::{Screen, Selection, executable},
     },
 };
@@ -275,8 +275,16 @@ fn sample(loaded: bool) {
             .filter_map(|p| executable(&scan, &p.key, now).map(|q| (p.key.clone(), q)))
             .collect::<BTreeMap<_, _>>();
         if !quotes.is_empty() {
-            let obs =
-                Observation::new(now, &params, &prospects, &quotes, &p, &index, &costs).unwrap();
+            let obs = Observation::new(
+                now,
+                &params,
+                Market::Cash(&prospects),
+                &quotes,
+                &p,
+                &index,
+                &costs,
+            )
+            .unwrap();
             std::hint::black_box(serde_json::to_vec(&obs).unwrap());
             observations += 1;
         }

@@ -8,7 +8,8 @@ fallback, while no accepted version can run. See
 [fallback strategies](../docs/RESEARCH.md#fallback-strategies). Each
 `<name>.py` is self-contained and uses the standard library only. Its
 `<name>.params.json` file holds its parameters. All strategies are long
-only, because the paper book holds cash equity.
+only. `"sleeve":"options"` in the params file marks a strategy that buys Nifty
+options; `strategy_execution.options_fallback` names it.
 
 - **Action strategies** (`strategy_actions_v1`) define `on_observation(obs)`
   and run on each live or replayed observation inside the persistent hardened
@@ -46,6 +47,25 @@ strategies, "range" and "band" mean the scanner's lookback window
 | `circuit_magnet` | Cho, Russell, Tiao and Tsay magnet effect: buy strong names 100 to 400 bps under the upper price band, target just short of the band | `min_circuit_bps`, `max_circuit_bps`, `band_buffer_bps`, `min_move_bps` | Banded small and mid caps on news with buyers racing the lock | F&O names (no fixed band), and reversals off the band |
 | `volume_climax_reversal` | Campbell, Grossman and Wang: buy a sharp, stock-specific drop on heavy volume; target half the drop, capped at VWAP | `min_drop_bps`, `min_relative_drop_bps`, `min_rel_volume`, `target_retrace` | Forced or liquidity selling in otherwise sound names | Drops on real news, and market-wide selloffs |
 | `vwap_trend` | Zarattini and Aziz VWAP trend: buy names holding a little above VWAP with positive momentum; stop just under VWAP | `min_above_bps`, `max_above_bps`, `stop_below_vwap_bps` | Steady trend days | Chop around VWAP, which stops out repeatedly |
+
+### Nifty option strategies
+
+An options strategy gets `obs.options` in place of prospects: `spot`,
+`spot_bars` (one-minute `minute`, `open`, `high`, `low`, `close`), `open_minute`,
+`days_to_expiry`, `entries_today`, `last_exit_at_ms`, and `rows`. Each row is a
+contract within three strikes of the money: `instrument_key`, `option`,
+`offset` in strikes, `lot_size`, `depth_lots`, `affordable_lots` and
+`round_trip_cost_bps`. `obs.quotes`, `obs.book`, `obs.sizing` and `obs.costs`
+hold the options sleeve's facts. Rules and exits are in
+[the paper mandate](../docs/STRATEGY.md#nifty-option-strategies).
+
+| Name | Idea | Should work | Should not work |
+| --- | --- | --- | --- |
+| `nifty_option_orb_vwap` | Crabel ORB on spot with a session-average filter; buys the call or put nearest the money | Trend days that leave the opening range early | Range days, where false breakouts pay premium and spread |
+| `nifty_option_momentum_pullback` | Trend, pullback, resumption on spot | Steady trends with shallow pullbacks | Reversals, and slow drifts where time decay wins |
+
+They cannot run in `replay-strategy`, `action-bench` or the research backtest,
+which replay cash tapes. No backtest supports their parameters yet.
 
 [BENCHMARK.md](BENCHMARK.md#action-strategies-on-real-quote-tapes) replays them
 over archived quote tapes with `action-bench`

@@ -31,7 +31,7 @@ signal, adds cost and noise without an edge we can measure.
 | Strategy switches | The book records the run that opened each strategy position. A replacement strategy leaves inherited positions to their existing protection. |
 | Strategy executor | The paper controller runs the active strategy on eligible quote updates. It sends that strategy's actions through the execution gate: identity, cash, fees and quotes no more than 2 s old. |
 | Equity lane | Supervises the cash strategy. It picks the active strategy before the open, reviews it at the open, on regime changes, on health triggers and before the close. |
-| Options sleeve | No writer opens options. The host records option chain signals in the archive, and the options shadow replays deterministic rules on that tape. A rule that qualifies will claim the sleeve in code. |
+| Options sleeve | The strategy named by `strategy_execution.options_fallback` opens long Nifty options in code. It is a shipped fallback with no backtest. The host records option chain signals in the archive, and the options shadow replays deterministic rules on that tape. |
 | Review lane | Reviews the day after the seal and leaves an agenda for research. |
 
 Deterministic code still owns validation, credentials, cash and fees, fills and

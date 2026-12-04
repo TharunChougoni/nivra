@@ -215,6 +215,11 @@ impl Controller {
                 tape: self.tape.watched().cloned().collect(),
                 notify_strategy: id.is_some()
                     || run.as_ref().is_some_and(|run| run.shadow_slot().is_some()),
+                notify_chain: if self.option_strategy.is_some() {
+                    option_inputs::strategy_keys(&self.p, &self.index_context, &self.config)
+                } else {
+                    Vec::new()
+                },
             })?;
         }
         if let Some(run) = run
@@ -386,7 +391,7 @@ impl Controller {
         if changed && let Some(run) = &mut self.strategy {
             run.request_observation();
         }
-        Ok(())
+        self.commit_pushed_chain(updates.chain)
     }
 
     pub(super) fn observe_strategy(&mut self) -> Result<()> {

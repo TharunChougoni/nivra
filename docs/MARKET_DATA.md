@@ -350,7 +350,8 @@ A pushed Full touch is an executable quote. It feeds:
   shortlist evidence, so the after-close replay reads the same pushed depth
   the strategy saw.
 - **The Nifty chain.** While socket B streams, the pushed chain replaces the
-  5 s REST chain read. Every 5 s Nivra archives one option poll built from
+  5 s REST chain read. Each frame for a contract
+  within three strikes of the money also calls the options strategy. Every 5 s Nivra archives one option poll built from
   the pushed touches, each with its original receipt (see
   [Nifty option tape](#nifty-option-tape)).
 
