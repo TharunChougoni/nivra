@@ -1374,6 +1374,100 @@ fn day_ideas_and_findings_without_campaign_reach_history_and_proposal_brief() {
     assert!(open(&c).unwrap().unassigned_ideas(10).unwrap().is_empty());
 }
 
+/// The 2026-12-04 outage: the primary was out of quota and the fallback's key
+/// was refused, so every turn ended in error before the model did any work.
+#[test]
+fn a_model_outage_backs_off_and_spends_no_research_turns_or_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = loop_config(dir.path(), |_| {});
+    let loop_settings = cfg.autoresearch.as_ref().unwrap();
+    let sealed = "2026-11-26".parse().unwrap();
+    let manifest = super::jobs::campaign_manifest(&c, &cfg, loop_settings, sealed).unwrap();
+    open(&c)
+        .unwrap()
+        .ensure_campaign(&nivra_store::research_memory::NewCampaign {
+            name: &loop_settings.campaign.name,
+            segment: super::SEGMENT,
+            manifest: &serde_json::to_vec(&manifest).unwrap(),
+            development_from: manifest.window.from,
+            development_to: manifest.window.to,
+            selection_from: "2026-08-01".parse().unwrap(),
+            trial_cap: loop_settings.campaign.trial_cap,
+            now: 1,
+        })
+        .unwrap();
+
+    let start = ist("2026-11-28", 0, 28);
+    let now = Arc::new(AtomicI64::new(start));
+    let clock_now = now.clone();
+    let clock = move || clock_now.load(Ordering::SeqCst);
+    let turn_minutes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (peer_now, peer_minutes) = (now.clone(), turn_minutes.clone());
+    let (client, peer) = connect(move |peer| {
+        for turn_number in 0..5 {
+            let (id, turn) = peer.turn();
+            let minute = (peer_now.load(Ordering::SeqCst) - start) / 60_000;
+            peer_minutes.lock().unwrap().push(minute);
+            if turn_number < 4 {
+                peer.finish(&id, "error", "", 2, 0.0);
+                continue;
+            }
+            // The draft that arrived during the outage is still up for review.
+            let draft = brief(&turn)["drafts"][0].clone();
+            peer.call(
+                &id,
+                "skill_verdict",
+                json!({"name":"fold-check","digest":draft["digest"],"approve":true,
+                    "reason":"reproducible","finding_ids":[]}),
+            );
+            peer.finish(&id, "ok", "approved", 1, 0.01);
+        }
+    });
+    let agent_settings = settings(100, 10.0);
+    let mut agent = fixture_agent(client);
+    let mut jobs = ScriptedJobs(Vec::new());
+    let mut waits = std::collections::BTreeSet::new();
+    let mut last = None;
+    // The controller asks again every 30 s for two and a half hours. Each step
+    // gets a new runner, as after a restart.
+    for step in 0..=300 {
+        now.store(start + step * 30_000, Ordering::SeqCst);
+        if step == 100 {
+            open(&c)
+                .unwrap()
+                .propose_skill("fold-check", b"---\nname: fold-check\n---\n", &[], 2)
+                .unwrap();
+        }
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
+        let report = run_step(
+            &mut runner,
+            &mut Run {
+                c: &c,
+                cfg: &cfg,
+                now: &clock,
+                jobs: &mut jobs,
+                tape: true,
+            },
+        );
+        if report.state == "waiting" {
+            waits.extend(report.reason.clone());
+        }
+        last = Some(report);
+    }
+    assert_eq!(*turn_minutes.lock().unwrap(), [0, 10, 30, 70, 150]);
+    assert_eq!(last.unwrap().state, "skills_reviewed");
+    assert_eq!(
+        waits.into_iter().collect::<Vec<_>>(),
+        ["research_model_unavailable"]
+    );
+    peer.join().unwrap();
+    let store = open(&c).unwrap();
+    assert_eq!(store.skills(Some("approved")).unwrap().len(), 1);
+    // The refused calls stay on the record; only the answered turn is a turn.
+    let spent = store.day_spend("2026-11-28".parse().unwrap()).unwrap();
+    assert_eq!((spent.turns, spent.calls), (1, 9));
+}
+
 /// One loop observation with the calendar facts and tape the controller passes.
 #[allow(clippy::too_many_arguments)]
 fn observe(

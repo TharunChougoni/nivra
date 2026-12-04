@@ -31,6 +31,11 @@
   preparation for every later instrument. The archive keeps its bar, the pass
   continues, and the coverage report names the instrument in
   `conflicting_instruments`. Manual downloads finish the pass and then fail.
+- The research loop backs off when the model does not answer, for example on
+  exhausted quota or a refused key. It waits from 10 minutes up to two hours
+  instead of retrying at once. These turns no longer use up `day.turns`,
+  discard an interpretation or reject a skill draft. No config or data change
+  is needed.
 
 ## 0.26.1 — 2026-12-04
 

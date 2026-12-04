@@ -1,7 +1,7 @@
 //! `nivra research-loop`: the off-hours entry point the systemd timer runs,
 //! plus status and backup. It runs the same coordinator as the controller,
 //! against the last sealed session, under the same lease.
-use super::coordinator::{Step, StepReport, TurnEnd, TurnPlan, Turns, status, step};
+use super::coordinator::{Step, StepReport, TurnEnd, TurnPlan, TurnResult, Turns, status, step};
 use super::{QueueJobs, enabled, open};
 use crate::runtime::agent::lanes::{LaneRunner, TurnContext};
 use crate::runtime::agent::protocol::TurnStatus;
@@ -24,7 +24,11 @@ impl Turns for RunnerTurns<'_, '_> {
     fn run(&mut self, plan: &TurnPlan) -> Result<TurnEnd> {
         let turn = self.runner.autonomous_turn(plan, self.context)?;
         Ok(TurnEnd {
-            ok: turn.outcome.status == TurnStatus::Ok,
+            result: match turn.outcome.status {
+                TurnStatus::Ok => TurnResult::Ok,
+                TurnStatus::Error if turn.outcome.tool_calls.is_empty() => TurnResult::Unanswered,
+                TurnStatus::Error | TurnStatus::Aborted => TurnResult::Failed,
+            },
             calls: turn.outcome.usage.calls,
             cost_usd: turn.outcome.usage.cost_usd,
             skill_verdicts: turn.skill_verdicts,

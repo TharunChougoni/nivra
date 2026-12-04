@@ -27,12 +27,13 @@
 //! policy, shared-wallet collateral isolation, and continuous series (#96).
 //! Two verify canonical three-role mapping, persisted handoffs, brief
 //! reconstruction, and expired/stale-generation refusal (#98).
+//! One drives the research loop through a model outage and its backoff.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 590;
+pub const LIMIT: usize = 591;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

@@ -354,7 +354,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `campaign.instruments` | absent | up to 500 `NSE_EQ` keys | Universe; absent uses the archived cash universe |
 | `campaign.trial_cap` | 60 | 1 to 10000 | Scored variants the campaign may spend, every trial counted |
 | `day.variants` | 30 | 1 to 1000 | New variants per IST research day |
-| `day.turns` | 60 | 1 to 1000 | Autonomous turns per IST day, reviews included |
+| `day.turns` | 60 | 1 to 1000 | Autonomous turns per IST day, reviews included. A turn that the model never answered does not count |
 | `day.calls` | 200 | 1 to 100000 | Billed model calls per IST day |
 | `day.usd` | 8.0 | above 0 to 1000 | Model cost per IST day in USD |
 | `turn.calls` | 8 | 1 to 200 | Worst-case calls reserved before each turn |

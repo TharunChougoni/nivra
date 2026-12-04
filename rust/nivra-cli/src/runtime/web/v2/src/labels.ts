@@ -234,6 +234,7 @@ export const RESEARCH_LOOP_LABELS: Record<string, string> = {
   day_usd_exhausted: "Today's research spend is used up",
   trial_allowance_spent: "Campaign trials are used up",
   infrastructure_failures: "Paused after repeated failures",
+  research_model_unavailable: "The research model is not answering; it will be asked again later",
   lease_held: "Another runner is working",
   decision_preempted: "Paused for trading work",
   no_eligible_work: "Nothing to do",

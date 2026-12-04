@@ -1,6 +1,6 @@
 use super::*;
 use chrono::NaiveDate;
-use nivra_core::autoresearch::{Comparator, Verdict, keep, usd_micros};
+use nivra_core::autoresearch::{Comparator, ModelOutage, Verdict, keep, usd_micros};
 use nivra_core::autoresearch::{Regime, Score, Stage};
 use nivra_core::finance::Amount;
 use std::os::unix::fs::PermissionsExt;
@@ -375,6 +375,26 @@ fn leases_survive_expiry_while_their_holder_lives_and_budgets_settle_once() {
         (spent.turns, spent.calls, spent.usd_micros),
         (1, 3, 120_000)
     );
+    // An unanswered turn keeps its calls but is not one of the day's turns, and
+    // the next answered turn ends the outage.
+    let outage = |turns, last_ms| ModelOutage { turns, last_ms };
+    for (key, now) in [("turn-3", 30), ("turn-4", 40)] {
+        store
+            .reserve_turn(key, day(), 1, 0, &self::limits(9), now)
+            .unwrap()
+            .unwrap();
+        assert!(store.settle_unanswered_turn(key, 2, 0).unwrap());
+        assert!(!store.settle_turn(key, 8, 0).unwrap());
+    }
+    assert_eq!(store.model_outage().unwrap(), outage(2, 40));
+    let spent = store.day_spend(day()).unwrap();
+    assert_eq!((spent.turns, spent.calls), (1, 7));
+    store
+        .reserve_turn("turn-5", day(), 1, 0, &self::limits(9), 50)
+        .unwrap()
+        .unwrap();
+    store.settle_turn("turn-5", 1, 0).unwrap();
+    assert_eq!(store.model_outage().unwrap(), outage(0, 0));
     let tomorrow = day().succ_opt().unwrap();
     assert_eq!(store.day_spend(tomorrow).unwrap(), DaySpend::default());
 }

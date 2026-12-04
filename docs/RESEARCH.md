@@ -258,6 +258,13 @@ live policy. Nivra trades on paper.
 the paper host, so the default day of 60 turns and 200 calls stays inside
 USD 8. Each turn still reserves its configured worst case first.
 
+**Model outage.** A turn that ends in error before the model uses a tool, for
+example on exhausted quota or a refused key, does not count against
+`day.turns`. Its calls and cost still count. The loop waits 10 minutes, then
+doubles the wait after each further failure up to two hours, and reports
+`research_model_unavailable`. The wait survives a restart. The experiment or
+skill draft that the turn was for stays queued.
+
 Inspect the loop with `nivra research-loop --config PAPER_CONFIG status`, or in
 `/api/v1/summary` under `research_loop`. Both show only the latest step and its
 reason detail, when the loop next works (`next_work_ms`) and the configured

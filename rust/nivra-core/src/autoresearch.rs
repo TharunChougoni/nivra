@@ -282,6 +282,26 @@ impl DayLimits {
     }
 }
 
+/// Consecutive autonomous turns the model never answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelOutage {
+    pub turns: u32,
+    pub last_ms: i64,
+}
+
+impl ModelOutage {
+    const FIRST_RETRY_MS: i64 = 10 * 60_000;
+    const MAX_RETRY_MS: i64 = 2 * 60 * 60_000;
+
+    /// When the loop may ask the model again: 10 minutes after the first
+    /// unanswered turn, doubling to two hours.
+    pub fn retry_at_ms(&self) -> Option<i64> {
+        let doublings = self.turns.checked_sub(1)?.min(16);
+        let wait = (Self::FIRST_RETRY_MS << doublings).min(Self::MAX_RETRY_MS);
+        Some(self.last_ms.saturating_add(wait))
+    }
+}
+
 /// Convert a configured USD amount to whole micro-dollars, rounding up so a
 /// reservation never understates cost.
 pub fn usd_micros(usd: f64) -> i64 {
@@ -462,6 +482,12 @@ mod tests {
             limits.variant_refusal(&spent),
             Some("day_variants_exhausted")
         );
+        let retry = |turns| ModelOutage { turns, last_ms: 7 }.retry_at_ms();
+        assert_eq!(retry(0), None);
+        assert_eq!(retry(1), Some(600_007));
+        assert_eq!(retry(4), Some(4_800_007));
+        assert_eq!(retry(5), Some(7_200_007));
+        assert_eq!(retry(u32::MAX), Some(7_200_007));
         assert_eq!(window(true, false, 600, 510), Err("waiting_for_seal"));
         assert_eq!(window(true, true, 1200, 510), Ok(()));
         assert_eq!(window(true, false, 300, 510), Ok(()));

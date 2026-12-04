@@ -2,6 +2,7 @@
 //! loop's published state and the import ledger.
 use super::{DayLimits, DaySpend, Error, Lease, Result, SKILL, SkillRevision, Store, skill_row};
 use chrono::NaiveDate;
+use nivra_core::autoresearch::ModelOutage;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 
@@ -137,6 +138,37 @@ impl Store {
         )? == 1)
     }
 
+    /// Settle a turn the model never answered. Its calls and cost stay on the
+    /// day, but it is not one of the day's turns.
+    pub fn settle_unanswered_turn(
+        &mut self,
+        key: &str,
+        calls: u64,
+        usd_micros: i64,
+    ) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE reservation SET calls=?2, usd_micros=?3, settled=2 WHERE key=?1 AND kind='turn' AND settled=0",
+            params![key, calls as i64, usd_micros],
+        )? == 1)
+    }
+
+    /// The unanswered turns since the last one that settled normally. It is
+    /// read from the reservations, so a restart keeps the backoff.
+    pub fn model_outage(&self) -> Result<ModelOutage> {
+        Ok(self.db.query_row(
+            "SELECT count(*), coalesce(max(created_at_ms),0) FROM reservation
+             WHERE kind='turn' AND settled=2 AND rowid >
+                 (SELECT coalesce(max(rowid),0) FROM reservation WHERE kind='turn' AND settled=1)",
+            [],
+            |row| {
+                Ok(ModelOutage {
+                    turns: row.get(0)?,
+                    last_ms: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
     /// Settle every reservation a dead turn left open at its worst case.
     pub fn settle_abandoned_turns(&mut self, except: Option<&str>) -> Result<usize> {
         Ok(self.db.execute(
@@ -261,7 +293,7 @@ impl Store {
 
 pub(super) fn day_spend(db: &Connection, day: NaiveDate) -> Result<DaySpend> {
     Ok(db.query_row(
-        "SELECT coalesce(sum(kind='variant'),0), coalesce(sum(kind='turn'),0), coalesce(sum(calls),0), coalesce(sum(usd_micros),0)
+        "SELECT coalesce(sum(kind='variant'),0), coalesce(sum(kind='turn' AND settled<>2),0), coalesce(sum(calls),0), coalesce(sum(usd_micros),0)
          FROM reservation WHERE day=?1",
         [day.to_string()],
         |row| {

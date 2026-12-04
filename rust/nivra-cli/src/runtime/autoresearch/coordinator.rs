@@ -23,6 +23,8 @@ const REVIEW_TASK: &str = "Review each learned skill draft below for the researc
 /// sealed session's daily bars are not archived yet.
 pub(crate) const MAX_TAPE_LOOKBACK_SESSIONS: usize = 5;
 
+const MODEL_UNAVAILABLE: &str = "research_model_unavailable";
+
 /// One turn the step asks for.
 pub(crate) struct TurnPlan {
     pub lane: Lane,
@@ -55,9 +57,19 @@ pub(crate) struct SkillVerdict {
     pub finding_ids: Vec<i64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurnResult {
+    Ok,
+    /// The turn ended early after the model started work, or was stopped.
+    Failed,
+    /// The turn ended in error before the model used a tool: exhausted quota,
+    /// refused credentials or an unreachable provider.
+    Unanswered,
+}
+
 /// How a turn ended, as far as the loop's budget and records care.
 pub(crate) struct TurnEnd {
-    pub ok: bool,
+    pub result: TurnResult,
     pub calls: u64,
     pub cost_usd: f64,
     pub skill_verdicts: Vec<SkillVerdict>,
@@ -373,7 +385,7 @@ fn advance(
         if let Ok(end) = gated_turn(s, settings, store, plan, now)? {
             store.mark_option_proposed(s.last_sealed, now)?;
             return Ok(done_with(
-                if end.ok {
+                if end.result == TurnResult::Ok {
                     "options_turn_finished"
                 } else {
                     "options_turn_failed"
@@ -547,7 +559,7 @@ fn advance(
     );
     Ok(match gated_turn(s, settings, store, plan, now)? {
         Err(reason) => wait(reason),
-        Ok(end) if end.ok => done("proposed", None),
+        Ok(end) if end.result == TurnResult::Ok => done("proposed", None),
         Ok(_) => done("proposal_turn_failed", None),
     })
 }
@@ -577,7 +589,8 @@ fn plan(
 }
 
 /// Reserve the turn's worst case against today's ceilings, run it, then
-/// settle the reservation to what the provider reported, once.
+/// settle the reservation to what the provider reported, once. `Ok(Err)` means
+/// the model did no work, so the caller keeps its item for a later turn.
 fn gated_turn(
     s: &mut Step<'_>,
     settings: &AutoresearchSettings,
@@ -585,6 +598,13 @@ fn gated_turn(
     mut plan: TurnPlan,
     now: i64,
 ) -> Result<std::result::Result<TurnEnd, &'static str>> {
+    if store
+        .model_outage()?
+        .retry_at_ms()
+        .is_some_and(|retry_at| now < retry_at)
+    {
+        return Ok(Err(MODEL_UNAVAILABLE));
+    }
     let key = format!(
         "turn:{}:{now}:{}",
         s.owner,
@@ -602,6 +622,10 @@ fn gated_turn(
         usd_micros: limits.usd_micros.saturating_sub(spent.usd_micros),
     });
     match s.turns.run(&plan) {
+        Ok(end) if end.result == TurnResult::Unanswered => {
+            store.settle_unanswered_turn(&key, end.calls, usd_micros(end.cost_usd))?;
+            Ok(Err(MODEL_UNAVAILABLE))
+        }
         Ok(end) => {
             store.settle_turn(&key, end.calls, usd_micros(end.cost_usd))?;
             Ok(Ok(end))
