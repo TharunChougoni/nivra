@@ -30,6 +30,7 @@ import {
   turnOutcome,
   writerLabel,
 } from "../labels";
+import { fromMarketOpen, isCheckpoint } from "../series";
 import { TimeChart } from "../charts/TimeChart";
 import { LaneTimeline } from "../charts/small";
 import { Tween } from "../ui/controls";
@@ -77,8 +78,14 @@ export function OverviewPage() {
     equity !== null && capital !== null ? equity - capital : null;
   const series = current ? state.series.equity : [];
   const stats = useMemo(() => equityStats(series), [series]);
+  const session = record?.id?.date;
+  const plotted = useMemo(
+    () => fromMarketOpen(series, session),
+    [series, session],
+  );
+  const plottedStats = useMemo(() => equityStats(plotted), [plotted]);
   // The latest recorded checkpoint says whether its equity used older marks.
-  const latest = series.at(-1);
+  const latest = series.findLast(isCheckpoint);
   const marksStale = latest?.marksStale === true;
   const staleMarks = latest?.staleMarkCount ?? 0;
   const lanes = useMemo(
@@ -208,12 +215,12 @@ export function OverviewPage() {
             }
           >
             <TimeChart
-              points={series}
+              points={plotted}
               label={OVERVIEW.equityChart}
               summary={`${OVERVIEW.equitySummary(
-                stats.count,
-                clock(stats.first?.at),
-                clock(stats.last?.at),
+                plottedStats.count,
+                clock(plottedStats.first?.at),
+                clock(plottedStats.last?.at),
               )}${marksStale ? ` ${OVERVIEW.staleValuation(staleMarks)}` : ""}`}
               format={compactInr}
               baseline={capital}

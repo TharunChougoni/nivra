@@ -330,6 +330,9 @@ test("equityStats reads drawdown and day net only from recorded checkpoints", ()
     ]).maxDrawdownPct,
     0,
   );
+  // neither is a live point between checkpoints
+  const live = { at: 4000, value: 50, source: "price_batch" };
+  assert.deepEqual(equityStats([...pts, live]), stats);
 });
 test("a truncated journal is reported as newest N with the rest not loaded, never as a total", () => {
   const rows = [turn("equity"), turn("equity")];

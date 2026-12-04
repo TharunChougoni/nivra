@@ -515,6 +515,11 @@ test("a stalled controller shows as stalled within the watchdog bound while SSE 
   let status = "healthy";
   const health: string[] = [];
   const all = projections({});
+  Object.assign(all["/api/v1/portfolio"] as object, {
+    positions: [
+      { instrument: { key: "A" }, units: "1", mark: "100", marked_at: 900 },
+    ],
+  });
   const fetch = async (url: string) => {
     if (url === "/api/v1/events") {
       const body = new ReadableStream<Uint8Array>({
@@ -569,6 +574,13 @@ test("a stalled controller shows as stalled within the watchdog bound while SSE 
     );
     assert.match(banner, /The controller has stopped updating/);
     assert.match(banner, /Its last update was at 01 Jan, 05:30 IST/);
+    // Prices keep flowing, but the stalled book gets no live value.
+    const equity = app.getSnapshot().series.equity;
+    push(
+      `event: price_batch\ndata: {"batch_seq":1,"items":[{"instrument_key":"A","receipt_ms":5000,"last_price":"200"}]}\n\n`,
+    );
+    await wait(() => app.getSnapshot().quotes.A);
+    assert.deepEqual(app.getSnapshot().series.equity, equity);
     // A summary announcement means the loop published again.
     push(`event: summary_changed\ndata: {"seq":1}\n\n`);
     await wait(() => app.getSnapshot().stalled === null);
@@ -682,4 +694,97 @@ test("a snapshot with older held marks records an older-valuation point", async 
   assert.equal(point.staleMarkCount, 1);
   app.stop();
   dom.window.close();
+});
+test("price batches move equity for held positions until the next checkpoint", async () => {
+  const dom = new JSDOM("", {
+    url: "http://localhost",
+    pretendToBeVisual: true,
+  });
+  let push: (text: string) => void = () => {};
+  let book = {
+    as_of_ms: 1000,
+    cash: "4000",
+    equity: "5000",
+    positions: [
+      { instrument: { key: "A" }, units: "10", mark: "100", marked_at: 900 },
+    ],
+  };
+  const fetch = async (url: string) => {
+    if (url === "/api/v1/events")
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            push = (text) => c.enqueue(new TextEncoder().encode(text));
+          },
+        }),
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+    const path = url.split("?")[0];
+    if (path === "/api/v1/meta") return json({ mode: "paper" });
+    if (path === "/api/v1/series") return json({ points: [] });
+    const all = projections({ as_of_ms: book.as_of_ms });
+    if (path === "/api/v1/portfolio")
+      return json({ ...(all[path] as object), ...book });
+    return json(all[path] || {});
+  };
+  const app = createController(dom.window, { fetch });
+  const line = () =>
+    app.getSnapshot().series.equity.map((p) => [p.at, p.value]);
+  let seq = 0;
+  const tick = async (key: string, at: number, price: string) => {
+    seq++;
+    const items = [{ instrument_key: key, receipt_ms: at, last_price: price }];
+    push(
+      `event: price_batch\ndata: ${JSON.stringify({ batch_seq: seq, full: seq === 1, items })}\n\n`,
+    );
+    await wait(() => app.getSnapshot().priceBatchSeq === seq);
+  };
+  try {
+    await app.authenticate("fixture");
+    await wait(() => app.getSnapshot().series.equityState === "ready");
+    await wait(() => app.getSnapshot().connection === "live");
+    assert.deepEqual(line(), [[1000, 5000]]);
+
+    await tick("A", 2000, "101");
+    await tick("A", 2500, "99.5");
+    const live = [
+      [1000, 5000],
+      [2000, 5010],
+      [2500, 4995],
+    ];
+    assert.deepEqual(line(), live);
+    // Not held, invalid or older prices add nothing.
+    await tick("B", 3000, "50");
+    await tick("A", 3000, "0");
+    await tick("A", 3000, "NaN");
+    await tick("A", 2400, "120");
+    assert.deepEqual(line(), live);
+    assert.deepEqual(
+      app.getSnapshot().equityPoints.map((p) => [p.at, p.value]),
+      live,
+    );
+
+    // The checkpoint is older than the newest tick. It still lands, and the
+    // newest tick values the book that came with it.
+    book = { ...book, as_of_ms: 2200, cash: "3990", equity: "4990" };
+    await app.refresh();
+    assert.deepEqual(line(), [
+      [1000, 5000],
+      [2200, 4990],
+      [2500, 4985],
+    ]);
+
+    // Flat: the line holds recorded checkpoints only, whatever ticks arrive.
+    book = { as_of_ms: 4000, cash: "4980", equity: "4980", positions: [] };
+    await app.refresh();
+    await tick("A", 5000, "130");
+    assert.deepEqual(line(), [
+      [1000, 5000],
+      [2200, 4990],
+      [4000, 4980],
+    ]);
+  } finally {
+    app.stop();
+    dom.window.close();
+  }
 });

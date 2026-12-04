@@ -1,5 +1,20 @@
 # Source snapshot
 
+## Unreleased
+
+### Changed
+
+- **The equity chart moves with each price batch.** Between checkpoints, the
+  browser values the recorded cash and units at the newest receipt prices and
+  draws that as the end of **Equity through the session**. The next checkpoint
+  replaces it. A checkpoint marks holdings at the bid and the live end uses the
+  last traded price, so the two can differ by the spread. The equity, change and
+  drawdown figures still read recorded checkpoints only. The host does no extra
+  work.
+- The equity chart starts at 09:15 IST once the session has market-hours values,
+  so a book opened overnight no longer squeezes the trading day. Before the open
+  it shows every checkpoint.
+
 ## 0.27.0 — 2026-12-04
 
 ### Added

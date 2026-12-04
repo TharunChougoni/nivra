@@ -505,3 +505,31 @@ test("lanes group turns by role and show requested versus host decisions", async
   // A choice whose turn did not finish is discarded, never applied.
   assert.match(text(), /Host: Discarded vwap_reclaim/);
 });
+
+test("the equity chart starts at the open for a book opened overnight", async () => {
+  await mountWorkspace({
+    patch: {
+      series: (b) => ({
+        ...b,
+        points: [
+          ["00:28:00", "25000"],
+          ["09:14:00", "25000"],
+          ["09:15:00", "25000"],
+          ["09:15:15", "25010"],
+        ].map(([time, equity]) => ({
+          at: Date.parse(`${b.session}T${time}+05:30`),
+          equity,
+        })),
+      }),
+    },
+  });
+  const chart = await screen.findByRole("figure", {
+    name: "Equity through the session",
+  });
+  await waitFor(() =>
+    assert.match(
+      chart.textContent ?? "",
+      /^2 recorded checkpoints, from 09:15 to 09:15\./,
+    ),
+  );
+});

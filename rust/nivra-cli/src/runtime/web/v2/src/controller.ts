@@ -37,6 +37,7 @@ import {
   sessions,
   sessionKey,
 } from "./data";
+import { isCheckpoint, liveEquityPoint, withLivePoint } from "./series";
 
 const emptySeries = (): ChartSeries => ({
   price: [],
@@ -279,16 +280,22 @@ export function createController(
     const valuation = summary?.valuation;
     const marksStale = valuation?.marks_fresh === false;
     const staleMarkCount = numeric(valuation?.stale_mark_count) ?? 0;
+    // Live points only bridge the time to the next checkpoint. Drop them here
+    // and value the book just read, so an old book never outlasts its checkpoint
+    // and ticks never push checkpoints out of the bounded series.
+    const tabCheckpoints = state.equityPoints.filter(isCheckpoint);
+    const checkpoints = state.series.equity.filter(isCheckpoint);
+    const live = liveEquityPoint(portfolio, state.quotes);
     const equityPoints = valid
       ? appendPoint(
-          state.equityPoints,
+          tabCheckpoints,
           { at, value: equity, marksStale, staleMarkCount },
           gap,
         )
-      : state.equityPoints;
+      : tabCheckpoints;
     const equitySeries = valid
       ? appendPoint(
-          state.series.equity,
+          checkpoints,
           {
             at,
             value: equity,
@@ -299,12 +306,12 @@ export function createController(
           },
           gap,
         )
-      : state.series.equity;
+      : checkpoints;
     gap = false;
     return {
       points,
-      equityPoints,
-      series: { ...state.series, equity: equitySeries },
+      equityPoints: withLivePoint(equityPoints, live),
+      series: { ...state.series, equity: withLivePoint(equitySeries, live) },
     };
   }
   function clearProjections(
@@ -622,11 +629,22 @@ export function createController(
         state.watch,
         state.priceBatchSeq,
       );
+      const quotes = mergeQuotes(state.quotes, event);
+      // A stalled controller's book is a past one, so it gets no live value.
+      const live =
+        state.portfolioState === "ready" && !state.stalled
+          ? liveEquityPoint(state.portfolio, quotes)
+          : null;
       set({
         priceBatchSeq: merged.seq,
         points: tab.points,
-        series: { ...state.series, price: merged.points },
-        quotes: mergeQuotes(state.quotes, event),
+        equityPoints: withLivePoint(state.equityPoints, live),
+        series: {
+          ...state.series,
+          price: merged.points,
+          equity: withLivePoint(state.series.equity, live),
+        },
+        quotes,
       });
       if (merged.gap) void loadSeries();
       return;

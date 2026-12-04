@@ -1,0 +1,85 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fromMarketOpen, liveEquityPoint, withLivePoint } from "./series";
+
+const SESSION = "2026-12-04";
+const ist = (time: string) => Date.parse(`${SESSION}T${time}+05:30`);
+const held = (key: string, units: string, mark: string | null, at = 1000) => ({
+  instrument: { key },
+  units,
+  mark,
+  marked_at: at,
+});
+
+test("live equity is recorded cash plus units at the newest receipt prices", () => {
+  const portfolio = {
+    cash: "1000",
+    positions: [held("A", "10", "100"), held("B", "5", "40")],
+  };
+  // B has no receipt, so it keeps its recorded mark.
+  assert.deepEqual(
+    liveEquityPoint(portfolio, { A: { at: 2000, price: 101 } }),
+    { at: 2000, value: 2210, source: "price_batch" },
+  );
+  // Both moved: the point carries the newest receipt time.
+  const both = liveEquityPoint(portfolio, {
+    A: { at: 2000, price: 101 },
+    B: { at: 2500, price: 42 },
+  });
+  assert.equal(both?.at, 2500);
+  assert.equal(both?.value, 2220);
+});
+
+test("live equity is unknown without a newer receipt for a fully priced book", () => {
+  const quotes = { A: { at: 2000, price: 101 } };
+  const flat = { cash: "1000", positions: [] };
+  const point = (positions: object[], cash: string | null = "1000") =>
+    liveEquityPoint({ cash, positions }, quotes);
+  assert.ok(point([held("A", "10", "100")]));
+  assert.equal(liveEquityPoint(null, quotes), null);
+  assert.equal(liveEquityPoint(flat, quotes), null);
+  assert.equal(point([held("A", "0", "100")]), null);
+  assert.equal(point([held("B", "10", "100")]), null);
+  assert.equal(point([held("A", "10", "100", 2000)]), null);
+  assert.equal(point([held("A", "10", "100"), held("B", "5", null)]), null);
+  assert.equal(point([held("A", "NaN", "100")]), null);
+  assert.equal(point([held("A", "10", "100")], null), null);
+});
+
+test("a live point revises only the live tail at its own receipt time", () => {
+  const live = (at: number, value: number) => ({
+    at,
+    value,
+    source: "price_batch",
+  });
+  const checkpoint = { at: 2000, value: 50, source: "snapshot_checkpoint" };
+  assert.deepEqual(withLivePoint([checkpoint], live(2000, 60)), [checkpoint]);
+  assert.deepEqual(withLivePoint([checkpoint], live(1500, 60)), [checkpoint]);
+  const tail = withLivePoint([checkpoint], live(3000, 60));
+  assert.deepEqual(withLivePoint(tail, live(3000, 61)), [
+    checkpoint,
+    live(3000, 61),
+  ]);
+});
+
+test("the session chart starts at the open once it has market-hours values", () => {
+  const night = ["00:28:00", "04:00:00", "09:14:59"].map((time) => ({
+    at: ist(time),
+    value: 100,
+  }));
+  const day = [
+    { at: ist("09:15:00"), value: 100 },
+    { at: ist("09:15:15"), value: 102 },
+  ];
+  assert.deepEqual(fromMarketOpen([...night, ...day], SESSION), day);
+  assert.deepEqual(fromMarketOpen([...night, day[1]], SESSION), [day[1]]);
+  assert.deepEqual(fromMarketOpen(night, SESSION), night);
+  // A gap marker after the open is not a value to start from.
+  const gap = { at: ist("09:15:05"), value: null, gap: true };
+  assert.deepEqual(fromMarketOpen([...night, gap], SESSION), [...night, gap]);
+  // Without a session date there is no open to frame on.
+  assert.deepEqual(fromMarketOpen([...night, ...day], null), [
+    ...night,
+    ...day,
+  ]);
+});

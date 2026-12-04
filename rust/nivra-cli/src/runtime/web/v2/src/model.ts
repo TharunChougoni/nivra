@@ -16,6 +16,7 @@ import type {
   WorkspaceState,
 } from "./types";
 import { count, executionText, numeric } from "./data";
+import { isCheckpoint } from "./series";
 import { validTimestampMs } from "./operational";
 
 // ----------------------------------------------------------- condition
@@ -438,7 +439,7 @@ export interface EquityStats {
 }
 export function equityStats(points: Point[] | null | undefined): EquityStats {
   const valid = (points ?? []).filter(
-    (p) => p.value !== null && !p.carried && !p.gap,
+    (p) => p.value !== null && !p.carried && !p.gap && isCheckpoint(p),
   );
   const first = valid[0] ?? null,
     last = valid.at(-1) ?? null;
