@@ -48,3 +48,6 @@ token*.txt
 
 # Local framework architecture study
 /framework-plan/
+
+# Local implementation plans
+/docs/plans/
