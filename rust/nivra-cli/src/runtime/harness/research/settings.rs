@@ -642,23 +642,13 @@ pub(crate) fn status(settings: &ResearchSettings) -> Value {
     let mut candidate_configured_unverified = false;
     let candidate_compute = settings.candidate_compute.as_ref().map(|candidate| {
         let enabled = candidate.enabled && settings.admission_limits.is_some();
-        let unit = if enabled
-            && (!candidate.sandbox.python_path.is_file() || !candidate.sandbox.bwrap_path.is_file())
-        {
-            json!("candidate_sandbox_unavailable")
-        } else {
-            Value::Null
-        };
-        let ready = enabled && unit.is_null();
-        if enabled && !ready {
-            blocked = true;
-        }
+        let ready = enabled;
         if ready {
             candidate_configured_unverified = true;
         }
         json!({
-            "status":if ready {"configured"} else if enabled {"blocked"} else {"disabled"},
-            "reason":if ready {Value::Null} else if enabled {unit} else {json!("candidate_compute_disabled")},
+            "status":if ready {"configured"} else {"disabled"},
+            "reason":if ready {Value::Null} else {json!("candidate_compute_disabled")},
             "runtime_verified":false,
             "host_qualified":false,
             "network":candidate.sandbox.network,

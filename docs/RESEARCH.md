@@ -5,7 +5,7 @@ places an order or changes a running session.
 
 A strategy is one of two kinds of script:
 
-- A **ranker** (Python) scores scanner prospects. The top prospects become the
+- A **ranker** (`ranker_luau_v1`) scores scanner prospects. The top prospects become the
   candidates the lanes see. It cannot buy, sell, size or exit.
 - An **action strategy** (`strategy_actions_luau_v1`) returns buys, sells and exit
   revisions. It runs in an after-cost replay, an accepted version is
@@ -15,8 +15,8 @@ A strategy is one of two kinds of script:
 
 | Stage | What runs today | Where |
 | --- | --- | --- |
-| Write | The research lane writes `strategies/<name>/draft.py` or a `scratch/<name>.py` ranker in the workspace | [Workspace](#workspace) |
-| Test | The research lane runs the ranker on a feature file in its shell | [Rankers](#rankers) |
+| Write | The research lane writes `strategies/<name>/draft.luau` or a `scratch/<name>.luau` ranker in the workspace | [Workspace](#workspace) |
+| Test | The research lane checks a script with `nivra strategy-check` | [Rankers](#rankers) |
 | Backtest | An action strategy trades a recorded quote tape, or archived bars, after costs | [Action strategies](#action-strategies) |
 | Accept | An accepted replay registers the action strategy with no operator step | [Acceptance and the library](#acceptance-and-the-library) |
 | Register | An operator copies a reviewed script into the strategy library | [Registering a ranker](#registering-a-ranker) |
@@ -39,17 +39,17 @@ rewrites `README.md`, a map of the tree, each time it opens the workspace.
 | --- | --- | --- |
 | `reference/strategies/` | Shipped strategies, costs and benchmark notes, refreshed on upgrade | host, read-only |
 | `strategies/<name>/STRATEGY.md` | Idea, regime fit, params and status: `draft`, `replayed`, `accepted`, `retired` or `fallback` | research |
-| `strategies/<name>/draft.py`, `draft.json` | The working source and params | research |
-| `strategies/<name>/versions/<sha8>.py`, `<sha8>.json` | Each source and params file the host backtested, named by the first 8 hex digits of its SHA-256 | host |
+| `strategies/<name>/draft.luau`, `draft.json` | The working source and params | research |
+| `strategies/<name>/versions/<sha8>.luau`, `<sha8>.json` | Each source and params file the host backtested, named by the first 8 hex digits of its SHA-256 | host |
 | `strategies/<name>/replays/<id>.json` | Replay reports, and archive bar jobs with their verified result | host |
 | `strategies/<name>/live.md` | Live paper outcomes per session | host (not yet written; see below) |
-| `experiments/<campaign>/<n>/` | Each overnight loop experiment: `source.py`, `params.json`, `experiment.json` with its state and verdict | host |
+| `experiments/<campaign>/<n>/` | Each overnight loop experiment: `source.luau`, `params.json`, `experiment.json` with its state and verdict | host |
 | `ideas/`, `findings/` | Exports of research memory | host (not yet written) |
 | `notes/<topic>.md` | Working notes, with the date inside; `notes/imported/<date>/` holds notes copied from old books | research |
 | `journal/<date>/` | `review.md` and `after-close.md` for that session | host |
 | `skills-proposed/<name>/SKILL.md` | Learned procedures waiting for review | research |
 | `skills/` | Reviewed procedures | host |
-| `scratch/` | Probes and rankers (`scratch/<name>.py`) | research |
+| `scratch/` | Probes and rankers (`scratch/<name>.luau`) | research |
 | `tools/` | Virtual environments, packages and clones for exploration | research |
 
 The "written by" column is a convention for the research lane, which has a
@@ -77,7 +77,7 @@ written.
 The workspace used to keep flat `scripts/` and `params/` directories. The
 first time the host opens the workspace it moves them into the tree: a
 strategy source (one that defines `on_observation` or `on_bars`) becomes
-`strategies/<stem>/draft.py` with a hashed copy in `versions/`, its params
+`strategies/<stem>/draft.luau` with a hashed copy in `versions/`, its params
 become `draft.json`, and everything else goes to `scratch/`. It lists each
 move in `notes/workspace-migration.md` and deletes nothing. Old per-session
 workspaces under `<sessions_root>/<date>/workspace/` stay as they are.
@@ -411,11 +411,18 @@ requires adequate coverage on the paper host.
 
 ## Rankers
 
-A ranker reads one JSON object from the file named by `sys.argv[1]`. Each key is
-an instrument key, and each value is that instrument's feature object. The
-ranker prints one JSON object to stdout. The output keys must be a subset of
-the input keys, and each value must be a finite number. A higher score ranks
-higher. To reject an instrument, leave it out. An empty object is valid.
+A ranker (`ranker_luau_v1`) is a Luau script that defines `score(snapshot)` and
+returns a table mapping instrument keys to finite numeric scores. `snapshot` is
+frozen and carries:
+
+- `snapshot.abi`: `"ranker_luau_v1"`
+- `snapshot.rows`: array of `{ key = "<instrument_key>", features = { ... } }`
+- `snapshot.features`: map from instrument key to its feature table
+- `snapshot.params`: optional parameter table (omitted when none is supplied)
+
+The output keys must be a subset of the input instrument keys, and each value
+must be a finite number. A higher score ranks higher. To reject an instrument,
+leave it out. An empty table is valid.
 
 Feature names are the core scanner features: `price`, `move_bps`,
 `absolute_move_bps`, `market_relative_bps`, `absolute_market_relative_bps`,
@@ -426,25 +433,25 @@ feature with no evidence is absent, never zero. Price features are exact
 prices inside core and widen to the nearest `f64` only when they enter this
 feature map, so the mapping is the one place a strategy sees a float.
 
-The key `params` is reserved. When present, it holds the strategy's parameter
-object, not an instrument.
+The key `params` is reserved in feature inputs. When present, it populates
+`snapshot.params`, not an instrument row.
 
 ### Sandbox and action worker
 
-Rankers run as one-shot `python3 -I -S -B`
-processes under `bwrap --unshare-all` with a cleared environment, read-only
-mounts of the system Python, script, input and optional research environment,
-no network, seccomp denying `fork`/`vfork`/`clone`/`clone3`, and bounded CPU,
-memory, open files, output and wall time. Missing `bwrap`, Python or a
-configured environment fails closed with a typed error.
+Rankers run as one-shot Luau evaluations in a hardened worker process, the
+hidden `nivra ranker-worker` command, over length-prefixed binary frames.
+Before reading the first frame it drops its environment, descriptors past
+stdio, every filesystem path (Landlock), sockets, file opens, new processes and
+`ptrace` (seccomp), and caps its address space. The Luau VM runs with no
+clock, files, modules, network or random numbers, bounded by `SandboxConfig`
+(`memory_mb`, `wall_ms`, `max_keys`, `max_output_bytes`) and per-call
+instruction limits.
 
 An action strategy runs in a **persistent hardened worker**, the hidden
 `nivra strategy-worker` command. The worker hosts one Luau VM and talks to the
-controller in length-prefixed binary frames. Before it reads the first frame it
-drops its environment, its descriptors past stdio, every path (Landlock), TCP,
-sockets, opening files, new processes and programs, signals and `ptrace`
-(seccomp), and it limits its address space. A fault in the VM cannot reach the
-process that owns the book and the held exits.
+controller in length-prefixed binary frames under the same hardening
+(Landlock, seccomp, rlimits, cleared environment). A fault in the VM cannot
+reach the process that owns the book and the held exits.
 
 - The VM gets 16 MiB, 10 million loop steps per call and
   `strategy_execution.call_deadline_ms` (default 250 ms) per call. The script
@@ -459,88 +466,19 @@ process that owns the book and the held exits.
   last call spent in the VM as `strategy_execution.last_call_us`.
 - A replay runs the same VM inside its own process, so it pays for no frames.
 
-Two checks run before a script is accepted:
-
-1. **Compile check.** The script must compile in the same VM, run its top level
-   within its limits and define `on_observation`. The reason names the line.
-2. **Model security review** (`strategy_review`, or fallback to
-   `agent.lanes.review`): an ephemeral tool-less review returning
-   `{verdict, reasons}`, bound to the exact `source_sha256`, `runner_sha256` and
-   `review_policy_sha256` in library entries (`entry_version: 3`). Both checks
-   are verified again before replay and execution.
-
-Without `research_env` (or `env_dir`), the sandbox runs standard library only
-with the historical defaults (`memory_mb` 128, `cpu_seconds` 1, `wall_ms` 2,000
-in `SandboxConfig`, and 256 MiB for workspace `scratch/` rankers).
-
-#### Research Python environment
-
-Configure `research_env` in `planner.json` (or `env_dir` / `env_sha256` on
-`workspace` or `SandboxConfig`) to mount a pinned read-only analysis
-environment at `/research-env`:
-
-```json
-"research_env": {
-  "env_dir": "/opt/nivra/research-env",
-  "env_sha256": "<64-hex-sha256>",
-  "memory_mb": 512,
-  "cpu_seconds": 10,
-  "wall_ms": 15000
-}
-```
-
-To keep `-I -S -B` intact, the sandbox invokes a tiny `-c` wrapper that appends
-`/research-env` to `sys.path` after the standard library and sets
-`OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`,
-`NUMEXPR_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1` and `BLIS_NUM_THREADS=1` so
-BLAS/OpenMP libraries stay single-threaded inside the seccomp policy and avoid
-multi-thread virtual memory bloat under `RLIMIT_AS`. Network remains disabled for
-all rankers. Action strategies are Luau and do not use this environment.
-
-Pinned packages in
-[`packaging/research/requirements.txt`](../packaging/research/requirements.txt)
-(Python 3.14, Linux x86_64 binary wheels, ~293 MiB unpacked):
-
-| Package | Version | Notes |
-| --- | --- | --- |
-| `numpy` | `2.5.5` | Array math (`numpy.libs` OpenBLAS) |
-| `pandas` | `3.1.1` | DataFrames and rolling window statistics |
-| `scipy` | `1.18.1` | Hypothesis tests, distributions, optimization |
-| `statsmodels` | `0.15.0` | OLS, time-series and regression diagnostics |
-| `scikit-learn` | `1.9.1` | Linear models and cross-validation utilities (`joblib` serial mode) |
-
-Excluded from the candidate list: `polars` (~170 MiB unpacked; panics on import
-by spawning a background thread via `clone`/`clone3` which seccomp denies, and
-breaks `statsmodels` when co-installed), `numba` (~188 MiB unpacked with
-`llvmlite` LLVM JIT footprint) and `ta` (sdist-only on PyPI with no Linux x86_64
-wheel for `--only-binary=:all:`).
-
-Measured limits: importing `numpy` + `pandas` takes ~1.1–1.3 s CPU and ~90 MiB
-RSS; importing all five libraries and fitting models requires `RLIMIT_AS` >=
-512 MiB (~206 MiB peak RSS; 256 MiB fails mapping `scipy` shared objects and
-384 MiB fails OpenBLAS allocation in `statsmodels`) and ~4.0 s CPU / ~4.2 s wall
-time. The defaults for `research_env` are `memory_mb` 512 (`32..=2048`),
-`cpu_seconds` 10 (`1..=30`) and `wall_ms` 15,000 (`1..=30,000`).
-
-To build or rebuild the environment from the committed hash-pinned lockfile
-(`pip install --require-hashes --only-binary=:all: --no-compile`), and verify
-its content hash:
-
-```sh
-nivra research-env build --config CFG
-nivra research-env verify --config CFG
-```
-
-`CFG` can be a paper config (following `planner_config`), a planner config with
-`research_env`, or a standalone JSON containing `{"env_dir": "..."}`. Copy the
-printed `env_sha256` into `research_env.env_sha256` (or `sandbox.env_sha256`) to
-pin the exact installed bytes.
+Before an action strategy is accepted, replayed or executed, it must pass the
+deterministic **Luau static review** (`luau_static_check`): the script must
+compile in the same sandboxed VM, run its top level within its limits, define
+`on_observation`, and complete a bounded smoke call without runtime error. The
+verdict is cached in library entries (`entry_version: 3`) bound to the exact
+`source_sha256`, `runner_sha256` and `review_policy_sha256`, and verified again
+before replay and execution.
 
 ### Test a ranker
 
-The research lane runs `python3 -I -S -B scratch/<name>.py features.json` in its
-shell and reports the script's `sha256sum`. Use that hash when you register the
-ranker. The scanner runs a registered ranker in the no-network sandbox.
+Test a Luau ranker locally with `nivra strategy-check --source scratch/<name>.luau --kind ranker`
+and record its `sha256sum`. Use that hash when you register the ranker. The
+scanner runs a registered ranker in the locked `nivra ranker-worker` sandbox.
 
 Every session, the research lane also gets one `after_close` turn after the
 review (see [AGENT](AGENT.md#triggers)). It writes or revises strategies from
@@ -550,7 +488,7 @@ To ask for a ranker by hand, stop the controller and run one research turn:
 
 ```sh
 nivra agent-turn --config PAPER_CONFIG --lane research \
-  --research-question 'Write and test a Python prospect ranker in scratch/. Report its source hash and any replay evidence.'
+  --research-question 'Write and test a Luau prospect ranker in scratch/. Report its source hash and any replay evidence.'
 ```
 
 The turn uses the research lane's budget.
@@ -561,8 +499,8 @@ An action strategy is a Luau script that defines `on_observation(obs)` and
 returns an array of actions, or `{ actions = {...} }`. It may define
 `on_start(params)`, which runs once when the script loads. It runs in the
 persistent hardened [action worker](#sandbox-and-action-worker), reused across
-scans per `(source_sha256, params_sha256)`, after it passes the compile check and
-the model review. A restart loses the script's globals, so each call must be
+scans per `(source_sha256, params_sha256)`, after it passes the deterministic
+`luau_static_check` review. A restart loses the script's globals, so each call must be
 able to act from its observation alone.
 
 ```lua
@@ -1175,9 +1113,9 @@ The library sits beside the dated session books, at
 | Path | Contents |
 | --- | --- |
 | `entries/<strategy_id>.json` | Schema v3: source, report, review hashes & verdict, `params`, author lane, model and turn, summary, tape dates, verdict and thresholds, plus the typed `metadata` below |
-| `sources/<source_sha256>.py` | The exact source bytes |
+| `sources/<source_sha256>.luau` | The exact source bytes |
 | `reports/<report_sha256>.json` | The accepted replay report |
-| `reviews/<source_sha256>.json` | Cached passing model review bound to source, runner and review-policy digests |
+| `reviews/<source_sha256>.json` | Cached passing deterministic `luau_static_check` review bound to source, runner and review-policy digests |
 | `controls.json` | The owner's pin, disable, enable and rollback log, plus desk-lane `lane_select` entries |
 | `holdouts.json` | The held-out dates each strategy was graded on, with its verdict and hashes |
 
@@ -1425,7 +1363,7 @@ script version by SHA-256.
 
    ```sh
    nivra planner register-ranker --planner PLANNER_CONFIG --session YYYY-MM-DD \
-     --sessions-root SESSIONS_ROOT --script scratch/ranker.py \
+     --sessions-root SESSIONS_ROOT --script scratch/ranker.luau \
      --expected-sha256 REVIEWED_SHA256 --author-model PROVIDER/MODEL
    ```
 
@@ -1561,9 +1499,11 @@ input hashes. Failed jobs keep their artifacts. Missing containment makes the
 worker unavailable, never a plain subprocess.
 
 Archive bar jobs use the same queue, lease, and systemd limits. The trusted
-`nivra-analysis` worker reads the archive outside Bubblewrap. Only the Python
-strategy runs inside Bubblewrap. It receives bar batches over a pipe and has
-no archive connection or credentials.
+`nivra-analysis` worker reads the archive directly inside its transient systemd
+unit and spawns the hardened Luau `bar-worker` child process (rlimits,
+Landlock, seccomp). The strategy receives bar batches over binary frames and
+has no archive connection, filesystem access or credentials; neither Bubblewrap
+nor Python is used.
 
 The `nivra-analysis` runtime supports two registered analyses. `shared_core_backtest_v1` replays an
 exact manifest and quote events. `daily_history_summary_v1` gives descriptive,

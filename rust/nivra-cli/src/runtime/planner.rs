@@ -137,10 +137,6 @@ pub(crate) struct PlannerConfig {
     /// leaves the paper controller exactly as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_execution: Option<StrategyExecution>,
-    /// Optional read-only Python research environment (`nivra research-env build`).
-    /// Omitted when absent so existing policy bytes and stdlib-only behaviour are unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub research_env: Option<super::research_env::ResearchEnvSettings>,
     /// The autonomous research loop. Operational: it never enters the policy bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoresearch: Option<super::autoresearch::AutoresearchSettings>,
@@ -234,7 +230,6 @@ impl Default for PlannerConfig {
             exit_policy: None,
             strategy_acceptance: None,
             strategy_execution: None,
-            research_env: None,
             autoresearch: None,
             risk: None,
         }
@@ -404,9 +399,6 @@ impl PlannerConfig {
         }
         if let Some(execution) = &c.strategy_execution {
             execution.validate()?;
-        }
-        if let Some(env) = &c.research_env {
-            env.validate()?;
         }
         if let Some(loop_settings) = &c.autoresearch {
             loop_settings.validate()?;

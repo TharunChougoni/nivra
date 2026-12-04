@@ -11,8 +11,8 @@ no live order path.
 | `nivra-core` | Decimal finance, fees, instruments and calendar, quotes, paper execution and replay |
 | `nivra-store` | SQLite ledger, durable journals and writer bindings |
 | `nivra-cli` | The `nivra` and `nivra-analysis` binaries: controller, scanner, pi lanes, history, dashboard, recovery and updater |
-| `nivra-research` | Research jobs, leases, the bubblewrap sandbox worker and result contracts |
-| `nivra-sandbox` | Strategy and replay containment API, with no CLI |
+| `nivra-research` | Research jobs, leases, the systemd/bubblewrap worker for registered analyses, Luau archive bar jobs and result contracts |
+| `nivra-sandbox` | Embedded Luau VM, hardened worker containment and strategy/ranker library API, with no CLI |
 | `nivra-tools` | Release assembly, repository checks and offline replay tools |
 
 The paper controller and offline replay share one financial engine,

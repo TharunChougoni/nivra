@@ -113,16 +113,10 @@ pub(crate) struct WorkspaceSettings {
     /// trigger never enables it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub network: bool,
-    /// Optional memory cap (MiB) for `scratch/` rankers. When absent, stdlib-only
-    /// rankers stay capped at 256 MiB and env-backed rankers use `memory_mb` (512 MiB default).
+    /// Optional memory cap (MiB) for `scratch/` rankers. When absent, rankers
+    /// stay capped at `min(memory_mb, 256)` MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranker_memory_mb: Option<u64>,
-    /// Optional read-only Python environment directory; overrides `planner.research_env`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env_dir: Option<PathBuf>,
-    /// Optional pinned SHA-256 content hash for `env_dir`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env_sha256: Option<String>,
 }
 
 impl WorkspaceSettings {
@@ -151,15 +145,6 @@ impl WorkspaceSettings {
         if self
             .ranker_memory_mb
             .is_some_and(|mb| !(32..=2048).contains(&mb))
-            || (self.env_sha256.is_some() && self.env_dir.is_none())
-            || self
-                .env_dir
-                .as_deref()
-                .is_some_and(|dir| !nivra_sandbox::env::path_ok(dir))
-            || self
-                .env_sha256
-                .as_deref()
-                .is_some_and(|hash| !nivra_sandbox::env::valid_hash(hash))
         {
             return Err("workspace_sandbox_invalid".into());
         }
@@ -431,14 +416,13 @@ pub(crate) fn execute_scoped(
     scope: WorkspaceScope,
     op: WorkspaceOp,
 ) -> Result<Value> {
-    execute_scoped_with_env(&test_root(book, settings, scope), settings, scope, None, op)
+    execute_in_root(&test_root(book, settings, scope), settings, scope, op)
 }
 
-pub(crate) fn execute_scoped_with_env(
+pub(crate) fn execute_in_root(
     root: &WorkspaceRoot,
     settings: &WorkspaceSettings,
     scope: WorkspaceScope,
-    env: Option<&super::research_env::ResearchEnvSettings>,
     op: WorkspaceOp,
 ) -> Result<Value> {
     settings.validate()?;
@@ -463,7 +447,6 @@ pub(crate) fn execute_scoped_with_env(
             &root,
             settings,
             scope,
-            env,
             &script,
             input,
             input_path.as_deref(),
@@ -646,7 +629,6 @@ fn run_script(
     root: &Path,
     settings: &WorkspaceSettings,
     scope: WorkspaceScope,
-    env: Option<&super::research_env::ResearchEnvSettings>,
     script: &str,
     input: Option<Value>,
     input_path: Option<&str>,
@@ -655,11 +637,7 @@ fn run_script(
         return Err("workspace_run_input_ambiguous".into());
     }
     let rel = normalize_rel(script)?;
-    let base = sandbox_config(settings);
-    let mut sandbox = match env {
-        Some(env) if base.env_dir.is_none() => env.apply_to(&base),
-        _ => base,
-    };
+    let mut sandbox = sandbox_config(settings);
     if scope == WorkspaceScope::ResearchSandbox {
         sandbox.network = false;
     }
@@ -667,11 +645,9 @@ fn run_script(
         if scope != WorkspaceScope::ResearchSandbox {
             return Err("workspace_run_not_allowlisted".into());
         }
-        sandbox.memory_mb = match settings.ranker_memory_mb {
-            Some(cap) => cap,
-            None if sandbox.env_dir.is_some() => sandbox.memory_mb,
-            None => sandbox.memory_mb.min(256),
-        };
+        sandbox.memory_mb = settings
+            .ranker_memory_mb
+            .unwrap_or_else(|| sandbox.memory_mb.min(256));
         return run_ranker(root, settings, &sandbox, &rel, input);
     }
     let allowed = settings.run_allowlist.iter().any(|entry| {
@@ -886,8 +862,6 @@ fn sandbox_config(settings: &WorkspaceSettings) -> ScorerSandboxConfig {
         wall_ms: settings.wall_ms,
         max_output_bytes: settings.max_write_bytes.min(262_144) as usize,
         network: settings.network,
-        env_dir: settings.env_dir.clone(),
-        env_sha256: settings.env_sha256.clone(),
         ..ScorerSandboxConfig::default()
     }
 }
@@ -919,8 +893,8 @@ fn write_allowed(rel: &Path) -> bool {
 
 /// What research may write. `reference/`, `versions/`, `replays/`,
 /// `live.md`, `experiments/`, `ideas/`, `findings/`, `journal/`, `skills/`
-/// and the README stay host-written. Python sources need the sandbox scope.
-fn research_write_allowed(rel: &Path, python: bool) -> bool {
+/// and the README stay host-written. Luau sources need the sandbox scope.
+fn research_write_allowed(rel: &Path, sandbox: bool) -> bool {
     let parts: Vec<_> = rel
         .components()
         .filter_map(|part| match part {
@@ -932,13 +906,12 @@ fn research_write_allowed(rel: &Path, python: bool) -> bool {
     match parts.as_slice() {
         ["notes", _, ..] => true,
         ["scratch", _] => {
-            matches!(ext, Some("md" | "json" | "txt"))
-                || (python && matches!(ext, Some("py" | "luau")))
+            matches!(ext, Some("md" | "json" | "txt")) || (sandbox && ext == Some("luau"))
         }
         ["skills-proposed", _, "SKILL.md"] => true,
         ["strategies", name, file] if research::strategy_name_ok(name) => match *file {
             "STRATEGY.md" | "draft.json" => true,
-            "draft.luau" => python,
+            "draft.luau" => sandbox,
             _ => false,
         },
         _ => false,
@@ -946,7 +919,7 @@ fn research_write_allowed(rel: &Path, python: bool) -> bool {
 }
 
 fn ranker_script(rel: &Path) -> bool {
-    rel.parent() == Some(Path::new("scratch")) && rel.extension().is_some_and(|ext| ext == "py")
+    rel.parent() == Some(Path::new("scratch")) && rel.extension().is_some_and(|ext| ext == "luau")
 }
 
 pub(crate) fn normalize_rel(path: &str) -> Result<PathBuf> {

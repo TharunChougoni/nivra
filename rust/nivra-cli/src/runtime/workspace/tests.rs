@@ -26,7 +26,7 @@ fn workspace_seeds_layout_without_touching_the_book() {
         assert!(
             parse_tool(
                 "workspace_run",
-                json!({"script":"scratch/rank.py","input":input,"input_path":null})
+                json!({"script":"scratch/rank.luau","input":input,"input_path":null})
             )
             .is_ok()
         );
@@ -35,7 +35,7 @@ fn workspace_seeds_layout_without_touching_the_book() {
         assert!(
             parse_tool(
                 "workspace_run",
-                json!({"script":"scratch/rank.py","input":input,"input_path":null})
+                json!({"script":"scratch/rank.luau","input":input,"input_path":null})
             )
             .is_err()
         );
@@ -102,16 +102,16 @@ fn workspace_installs_and_refreshes_read_only_strategy_references() {
     for name in [
         "README.md",
         "BENCHMARK.md",
-        "vwap_trend.py",
+        "vwap_trend.luau",
         "vwap_trend.params.json",
-        "minute_gap_fade.py",
+        "minute_gap_fade.luau",
         "minute_gap_fade.params.json",
         "costs/nse-intraday.json",
     ] {
         let metadata = fs::metadata(reference.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(metadata.mode() & 0o777, 0o400, "{name}");
     }
-    let path = "reference/strategies/vwap_trend.py";
+    let path = "reference/strategies/vwap_trend.luau";
     let script = root.join(path);
     let shipped = fs::read(&script).unwrap();
     assert!(
@@ -146,7 +146,7 @@ fn workspace_run_allowlist_and_install_gate() {
     let book = dir.path();
     fs::create_dir_all(_root.join("tools")).unwrap();
     fs::write(
-        _root.join("tools/rank.py"),
+        _root.join("tools/rank.luau"),
         r#"function score(snapshot)
     local out = {}
     for _, row in snapshot.rows do
@@ -159,7 +159,7 @@ end
 "#,
     )
     .unwrap();
-    settings.run_allowlist = vec!["tools/rank.py".into()];
+    settings.run_allowlist = vec!["tools/rank.luau".into()];
     assert!(
         execute(
             book,
@@ -203,7 +203,7 @@ end
         &settings,
         parse_tool(
             "workspace_run",
-            json!({"script":"tools/rank.py", "input":input.to_string(), "input_path":null}),
+            json!({"script":"tools/rank.luau", "input":input.to_string(), "input_path":null}),
         )
         .unwrap(),
     )
@@ -215,7 +215,7 @@ end
         parse_tool(
             "workspace_run",
             json!({
-                "script":"tools/rank.py", "input":null, "input_path":"data/input.json"
+                "script":"tools/rank.luau", "input":null, "input_path":"data/input.json"
             }),
         )
         .unwrap(),
@@ -223,7 +223,7 @@ end
     .unwrap();
     assert_eq!(path_scored["scores"], scored["scores"]);
     assert!(execute(book, &settings, parse_tool("workspace_run", json!({
-        "script":"tools/rank.py", "input":input.to_string(), "input_path":"data/input.json"
+        "script":"tools/rank.luau", "input":input.to_string(), "input_path":"data/input.json"
     })).unwrap()).is_err(), "inline and path inputs must not be combined");
     assert_eq!(scored["execution_authorized"], false);
     assert_eq!(scored["authority"], "advisory_scores_not_orders");
@@ -272,11 +272,11 @@ end
 }
 
 #[test]
-fn workspace_ranker_with_research_env_and_report_hashes() {
+fn workspace_luau_ranker_records_source_hash_and_refuses_host_globals() {
     let (dir, _root, mut settings) = enabled_book();
     let book = dir.path();
 
-    let script = "scratch/env_ranker.py";
+    let script = "scratch/luau_ranker.luau";
     let source = r#"function score(snapshot)
     assert(snapshot.abi == "ranker_luau_v1")
     assert(snapshot.features["NSE_EQ|MISSING"] == nil)
@@ -302,11 +302,10 @@ end
     // Even if workspace.network is true, rankers run in the locked Luau worker
     // with no network or filesystem access and record their source hash.
     settings.network = true;
-    let scored = execute_scoped_with_env(
+    let scored = execute_in_root(
         &test_root(book, &settings, WorkspaceScope::ResearchSandbox),
         &settings,
         WorkspaceScope::ResearchSandbox,
-        None,
         WorkspaceOp::Run {
             script: script.into(),
             input: Some(input),
@@ -318,7 +317,7 @@ end
     assert_eq!(scored["source_sha256"], json!(digest(source.as_bytes())));
 
     // Forbidden host/OS globals and invalid outputs are refused cleanly.
-    let probe_script = "scratch/net_probe.py";
+    let probe_script = "scratch/net_probe.luau";
     execute_scoped(
         book,
         &settings,
@@ -330,11 +329,10 @@ end
     )
     .unwrap();
     assert_eq!(
-        execute_scoped_with_env(
+        execute_in_root(
             &test_root(book, &settings, WorkspaceScope::ResearchSandbox),
             &settings,
             WorkspaceScope::ResearchSandbox,
-            None,
             WorkspaceOp::Run {
                 script: probe_script.into(),
                 input: Some(json!({"NSE_EQ|A": {"move_bps": 1.0}})),

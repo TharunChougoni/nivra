@@ -30,11 +30,10 @@ fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 fn write_as(root: &WorkspaceRoot, scope: WorkspaceScope, path: &str) -> Result<Value> {
-    execute_scoped_with_env(
+    execute_in_root(
         root,
         &settings(),
         scope,
-        None,
         WorkspaceOp::Write {
             path: path.into(),
             text: "x\n".into(),
@@ -65,11 +64,10 @@ fn research_tree_seeds_fallback_strategies_and_converges() {
     let version = folder.join(format!("versions/{}.luau", &digest(source)[..8]));
     assert_eq!(fs::read(version).unwrap(), source);
     // A strategy with no report yet lists an empty folder, not a missing one.
-    let replays = execute_scoped_with_env(
+    let replays = execute_in_root(
         &root,
         &settings(),
         WorkspaceScope::ResearchSandbox,
-        None,
         WorkspaceOp::List(Some("strategies/vwap_trend/replays".into())),
     )
     .unwrap();
@@ -184,7 +182,7 @@ fn research_writes_drafts_and_notes_but_not_host_records() {
     assert!(write_as(&root, Research, "strategies/gap_fade/draft.luau").is_err());
     assert!(write_as(&root, ResearchSandbox, "strategies/gap_fade/draft.luau").is_ok());
     assert!(write_as(&root, ResearchSandbox, "scratch/rank.luau").is_ok());
-    assert!(write_as(&root, ResearchSandbox, "scratch/rank.py").is_ok());
+    assert!(write_as(&root, ResearchSandbox, "scratch/rank.py").is_err());
     for path in [
         "README.md",
         "reference/strategies/bollinger_reversion.luau",

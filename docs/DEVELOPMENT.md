@@ -19,15 +19,15 @@ in this order:
 cargo fmt --all --check
 cargo build --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-NIVRA_REQUIRE_SCORER_SANDBOX=1 cargo test --workspace --locked
+cargo test --workspace --locked
 target/debug/nivra-tools test-budget
 target/debug/nivra-tools check-release
 target/debug/nivra-tools golden-check
 npm test --prefix rust/nivra-cli/src/runtime/web/v2
 ```
 
-The test environment variable makes sandbox tests fail instead of skip when
-`python3` or bubblewrap is missing. [Testing](TESTING.md) has the test rules.
+Strategies and rankers run in the embedded Luau VM, so the test suite needs no
+external Python or bubblewrap installation. [Testing](TESTING.md) has the test rules.
 
 If you changed files under `agent/`, also run the pi agent gate:
 

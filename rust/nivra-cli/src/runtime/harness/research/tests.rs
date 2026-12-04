@@ -195,21 +195,6 @@ fn candidate_submit_args(task_key: &str, source: &str) -> BacktestArgs {
     }
 }
 
-fn candidate_sandbox_ready(settings: &ResearchSettings) -> bool {
-    let Some(candidate) = settings.candidate_compute.as_ref() else {
-        return false;
-    };
-    let sandbox = &candidate.sandbox;
-    sandbox.python_path.is_file()
-        && sandbox.bwrap_path.is_file()
-        && std::process::Command::new(&sandbox.bwrap_path)
-            .args(["--unshare-all", "--ro-bind", "/", "/", "/usr/bin/true"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-}
-
 fn candidate_execution_book(c: &Config) {
     write_verified_universe(c, "2026-10-16", "2026-10-15");
     let db = super::super::super::open_book(c).unwrap();
@@ -390,21 +375,13 @@ fn candidate_strategy_contract(
 // a fresh fixture, and a failure names each scenario that broke.
 type Contract = fn(&Path, &ResearchSettings, &PlannerConfig);
 
-fn run_contracts(cases: &[(&str, Contract)], sandboxed: bool) {
+fn run_contracts(cases: &[(&str, Contract)]) {
     let mut failed = Vec::new();
     for (name, case) in cases {
         let root = tempfile::tempdir().unwrap();
         let runtime = root.path().join("nivra-analysis");
         fs::write(&runtime, b"nivra-analysis-fixture").unwrap();
         let current = settings(root.path(), &runtime);
-        if sandboxed && !candidate_sandbox_ready(&candidate_settings(root.path(), &current)) {
-            assert!(
-                std::env::var_os("NIVRA_REQUIRE_SCORER_SANDBOX").is_none(),
-                "candidate sandbox required but python3 or bubblewrap is unavailable"
-            );
-            eprintln!("skipping {name}: python3 or bwrap unavailable on host");
-            continue;
-        }
         let owner_dir = tempfile::tempdir().unwrap();
         let (_owner_config, owner_policy) = owner_fixture(owner_dir.path(), &current);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -419,7 +396,7 @@ fn run_contracts(cases: &[(&str, Contract)], sandboxed: bool) {
 
 #[test]
 fn strategy_replay_contracts() {
-    run_contracts(&[("strategy", candidate_strategy_contract)], true);
+    run_contracts(&[("strategy", candidate_strategy_contract)]);
 }
 
 /// Session fixtures for the replay queue: the strategy settings on, nothing

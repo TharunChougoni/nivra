@@ -100,11 +100,10 @@ fn read_script(c: &Config, cfg: &PlannerConfig, path: &str) -> Result<String> {
         return Err("research_source_path_invalid".into());
     }
     let settings = cfg.workspace.as_ref().ok_or("harness_workspace_disabled")?;
-    let read = workspace::execute_scoped_with_env(
+    let read = workspace::execute_in_root(
         &WorkspaceRoot::research(c, cfg)?,
         settings,
         WorkspaceScope::ResearchSandbox,
-        None,
         WorkspaceOp::Read(path.to_owned()),
     )?;
     Ok(read["text"]

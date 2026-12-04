@@ -1,5 +1,5 @@
 //! A bounded, lockstep process transport of length-prefixed frames.
-use super::{Failure, cleanup};
+use super::Failure;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     os::fd::{AsFd, AsRawFd},
@@ -57,8 +57,7 @@ impl Stream {
         let (input, output) = match pipes {
             Ok(pipes) => pipes,
             Err(error) => {
-                let pid = child.id() as i32;
-                cleanup(&mut child, pid, false);
+                kill_and_reap(&mut child);
                 return Err(error);
             }
         };
@@ -155,11 +154,21 @@ impl Stream {
     }
 }
 
+fn kill_and_reap(child: &mut Child) {
+    let pid = child.id() as i32;
+    // SAFETY: the child owns its process group and has not been reaped yet; no
+    // memory is touched.
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Drop for Stream {
     fn drop(&mut self) {
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            let pid = self.child.id() as i32;
-            cleanup(&mut self.child, pid, false);
+            kill_and_reap(&mut self.child);
         }
     }
 }

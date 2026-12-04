@@ -242,7 +242,7 @@ fn reviewed_research_ranker_scores_from_the_registered_source() {
     };
     fs::write(&planner_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
     let workspace = cfg.workspace.as_ref().unwrap();
-    let script = "scratch/ranker.py";
+    let script = "scratch/ranker.luau";
     let write = |source: &str| {
         workspace::execute_scoped(
             book,

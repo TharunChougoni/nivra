@@ -541,11 +541,10 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
     assert!(skills_dir.join("fold-check/SKILL.md").is_file());
     // A new draft is staged for review and stays out of discovery.
     let workspace_settings = cfg.workspace.as_ref().unwrap();
-    workspace::execute_scoped_with_env(
+    workspace::execute_in_root(
         &research,
         workspace_settings,
         WorkspaceScope::ResearchSandbox,
-        None,
         WorkspaceOp::Write {
             path: "skills-proposed/regime-gate/SKILL.md".into(),
             text: "---\nname: regime-gate\ndescription: Skip range days.\n---\n".into(),

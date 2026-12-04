@@ -583,8 +583,10 @@ impl SandboxRunner for Runner {
         launch: &Launch,
         registered: &crate::worker::RegisteredRun,
     ) -> Result<(), RunnerError> {
+        let needs_bwrap =
+            launch.spec.capability != nivra_store::research_jobs::SpecCapability::ArchiveBars;
         if effective_uid()? == 0
-            || !Path::new(BWRAP).is_file()
+            || (needs_bwrap && !Path::new(BWRAP).is_file())
             || !Path::new(SYSTEMD_RUN).is_file()
             || !Path::new(SYSTEMCTL).is_file()
         {

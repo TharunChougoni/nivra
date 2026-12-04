@@ -265,7 +265,7 @@ configured or its budget is spent. Each outcome goes to `triggers.ndjson` as
 ### Who enters cash positions
 
 Cash entries belong to the strategies: an accepted schema-v3 library version that
-has passed the compile check and the `strategy_review` gate and runs in the
+has passed the deterministic `luau_static_check` review gate and runs in the
 persistent hardened [action worker](RESEARCH.md#sandbox-and-action-worker), or a configured fallback.
 The desk lane chooses and supervises them: `pre_open`, `open`,
 `regime_changed`, `pre_close`, `strategy_search_done`, `strategy_health` and

@@ -11,50 +11,66 @@
 
 ### Changed
 
-- **Action strategies are Luau.** `strategy_actions_luau_v1` replaces
-  `strategy_actions_v1`, and a Python action strategy no longer runs. Prices are
-  whole paise, times are epoch milliseconds, and a field name that does not exist
-  is an error with its line. See
-  [the contract](docs/RESEARCH.md#action-strategies). All ten shipped action
-  strategies and fallbacks run as Luau with the same parameters.
-- A live or shadow strategy runs in `nivra strategy-worker`, a child process with
-  no files, network, environment or children, over binary frames. A replay runs
-  the same VM in its own process. Neither needs Python or the research
-  environment.
-- The compile check replaces the Python AST check before the model review.
+- **All strategies and rankers are embedded Luau (breaking ABI change).**
+  `archive_bars_luau_v1`, `strategy_actions_luau_v1` and `ranker_luau_v1`
+  replace the Python bar, action and ranker contracts. Python strategies and
+  rankers no longer run.
+- **Action strategies (`strategy_actions_luau_v1`).** Prices are whole paise,
+  times are epoch milliseconds, and a field name that does not exist is an error
+  with its line. See [the contract](docs/RESEARCH.md#action-strategies). All ten
+  shipped action strategies and fallbacks run as Luau with the same parameters.
+  Live and shadow strategies run in `nivra strategy-worker`, a child process
+  with no files, network, environment or children, over binary frames; replays
+  run the same VM in-process.
+- **Deterministic Luau review replaces LLM `strategy_review`.** Action
+  strategies are checked by `luau_static_check` (compiling in the sandboxed VM,
+  verifying `on_observation`, and running a bounded smoke call) rather than a
+  model review turn. The `strategy_review` planner config block is removed.
+- **Bar strategies (`archive_bars_luau_v1`).** A script defines
+  `on_bars(at_ms, split, bars, execution, params, state)`, reads column arrays
+  and the trusted book, and returns `{ id, units }` targets. See
+  [the contract](docs/RESEARCH.md#backtest-years-of-archived-bars). Bar jobs run
+  in `nivra bar-worker` without Bubblewrap or Python. Failure codes report the
+  exact failure (such as `archive_bars_strategy_runtime_error` or
+  `archive_bars_strategy_output_invalid`). `nivra-tools bar-bench` runs
+  `<name>.luau` strategies and reports strategy time and peak memory.
+- **Rankers (`ranker_luau_v1`).** Workspace (`scratch/<name>.luau`) and live
+  library rankers define `score(snapshot)` and run in `nivra ranker-worker`
+  (hardened Luau child process, no files, network, environment or children).
 - The summary API reports `strategy_execution.script_error` in place of
   `stderr_tail`, and adds `last_call_us`. A replay report's
   `first_strategy_failures` carry the script's error and line. The report's
   `worker` block holds only `call_deadline_ms` and `runner_sha256`.
-- `strategy_output_non_finite`, `strategy_output_schema` and
+  `strategy_output_non_finite`, `strategy_output_schema` and
   `strategy_output_limit` are now `strategy_output_invalid`.
-- **Bar strategies are Luau.** `archive_bars_luau_v1` replaces `archive_bars_v1`,
-  and a Python bar strategy no longer runs. A script defines
-  `on_bars(at_ms, split, bars, execution, params, state)`, reads column arrays and
-  the trusted book, and returns `{ id, units }` targets. See
-  [the contract](docs/RESEARCH.md#backtest-years-of-archived-bars).
-- A bar strategy runs in `nivra bar-worker`, a child process with no files,
-  network, environment or children. Bar jobs, holdout confirmations and
-  translation probes no longer need Bubblewrap or Python.
-- A bar strategy that fails says why in its code, such as
-  `archive_bars_strategy_runtime_error` or `archive_bars_strategy_output_invalid`,
-  instead of `archive_bars_strategy_exchange_failed`.
-- `nivra-tools bar-bench` runs `<name>.luau` strategies, at most two at once. It
-  also reports the time spent in the strategy and its peak memory.
+
+### Removed
+
+- Legacy Python strategy files (`strategies/*.py`, `strategies/check_actions.py`,
+  `rust/nivra-research/src/strategy_python.py`), the `bwrap` Python scorer
+  launcher in `nivra-sandbox`, and the `research_env` Python virtualenv builder
+  (`nivra research-env build|verify`, `packaging/research/requirements.txt`).
+- Removed planner/workspace/sandbox config keys: `research_env`,
+  `strategy_review`, `python_path`, `bwrap_path`, `env_dir`, and `env_sha256`.
 
 ### Upgrade
 
-1. Set `autoresearch.campaign.name` to a new name. An old campaign pins the old
+1. Remove `research_env`, `strategy_review`, `python_path`, `bwrap_path`,
+   `env_dir`, and `env_sha256` from your planner config (including nested
+   `workspace` and `sandbox` blocks), and set `candidate_compute.strategy.abi`
+   to `strategy_actions_luau_v1`. Validate with `nivra planner config-check` and
+   apply with `config-apply`. Removed keys and the old ABI value are refused.
+2. Set `autoresearch.campaign.name` to a new name. An old campaign pins the old
    runner and holds Python bar strategies, so its bar jobs are refused with
    `archive_bars_runner_changed`.
-2. Set `candidate_compute.strategy.abi` to `strategy_actions_luau_v1` in the
-   planner config, then run `nivra planner config-check` and `config-apply`. The
-   old value is refused.
 3. Stop the controller and move the paper host's `strategy-library` directory
-   aside. It holds Python versions whose IDs name the old contract, and the
-   library refuses to open with `strategy_library_entry_invalid`, so not even a
-   fallback would run. The configured fallbacks run until research accepts a new
-   version.
+   aside (and any Python ranker library configured under
+   `discovery.strategy_selection.library_path`). Old libraries hold Python
+   entries whose IDs name the old contracts and fail to load, so not even a
+   fallback would run. Configured fallbacks run until research accepts a new
+   Luau version.
+4. Any previously built `/opt/nivra/research-env` directory on the paper host is
+   no longer read and may be removed once upgraded.
 
 ## 0.28.0 — 2026-12-04
 

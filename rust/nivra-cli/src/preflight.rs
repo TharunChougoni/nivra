@@ -289,12 +289,6 @@ fn inspect(config: &Path, unit: Option<&Path>) -> Result<Vec<Degraded>, &'static
                 degraded.push(Degraded::new(code));
             }
         }
-        if let Some(env) = planner.as_ref().and_then(|p| p.research_env.as_ref())
-            && nivra_sandbox::env::verified_site_packages(&env.env_dir, env.env_sha256.as_deref())
-                .is_err()
-        {
-            degraded.push(Degraded::new("preflight_research_env_unavailable"));
-        }
         if let Some(settings) = planner.as_ref().and_then(|p| p.agent.as_ref()) {
             let check = agent(settings);
             if let Some(dir) = check.dir {

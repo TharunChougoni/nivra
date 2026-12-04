@@ -23,8 +23,8 @@ const MAX_IDEAS: usize = 30;
 const MAX_COMPARISONS: usize = 10;
 const MAX_ENTRIES: usize = 500;
 const MAX_FILE_BYTES: u64 = 512 * 1024;
-const TEXT_EXTENSIONS: [&str; 9] = [
-    "md", "txt", "json", "py", "csv", "yaml", "yml", "toml", "ndjson",
+const TEXT_EXTENSIONS: [&str; 10] = [
+    "md", "txt", "json", "luau", "py", "csv", "yaml", "yml", "toml", "ndjson",
 ];
 
 /// The research root beside the session directories.

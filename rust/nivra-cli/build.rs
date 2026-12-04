@@ -11,7 +11,7 @@ fn main() -> io::Result<()> {
             if entry.file_type()?.is_file()
                 && matches!(
                     path.extension().and_then(|ext| ext.to_str()),
-                    Some("md" | "luau" | "py" | "json")
+                    Some("md" | "luau" | "json")
                 )
             {
                 files.push(path);

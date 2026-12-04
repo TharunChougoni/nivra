@@ -43,12 +43,14 @@
 //! after the pickle parity test went with the Python worker.
 //! Three more cover Luau rankers (`ranker_luau_v1`): the frozen snapshot contract,
 //! output/input/resource enforcement, and the hardened worker frames.
+//! Removing the legacy Python/bwrap sandbox launcher and `research_env` lowered
+//! the limit by six.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 630;
+pub const LIMIT: usize = 624;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

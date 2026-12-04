@@ -242,7 +242,7 @@ impl<'a> Bridge<'a> {
             }
             Tool::Workspace(op) => {
                 let settings = cfg.workspace.as_ref().ok_or("harness_workspace_disabled")?;
-                super::workspace::execute_scoped_with_env(
+                super::workspace::execute_in_root(
                     &super::workspace::WorkspaceRoot::for_scope(
                         c,
                         cfg,
@@ -251,7 +251,6 @@ impl<'a> Bridge<'a> {
                     )?,
                     settings,
                     self.grant.workspace,
-                    cfg.research_env.as_ref(),
                     op,
                 )?
             }

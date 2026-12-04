@@ -47,7 +47,6 @@
 1	orchestrator	rust/nivra-cli/src/strategy_approval.rs
 7	orchestrator	rust/nivra-cli/src/strategy_lab.rs
 4	orchestrator	rust/nivra-cli/src/strategy_pipeline.rs
-1	orchestrator	rust/nivra-sandbox/src/lib.rs
 11	orchestrator	rust/nivra-store/src/strategy_results.rs
 2	orchestrator	rust/nivra-tools/src/retired.rs
 3	order_rupees	rust/nivra-tools/src/retired.rs
@@ -64,14 +63,12 @@
 2	owner_lane	rust/nivra-cli/src/runtime/workspace/mod.rs
 1	owner_lane	rust/nivra-store/src/research_jobs/scoped.rs
 15	owner_lane	rust/nivra-tools/src/retired.rs
-1	scorer	docs/DEVELOPMENT.md
 2	scorer	packaging/rust/scanner-discovery.fragment.json
 1	scorer	rust/nivra-cli/src/runtime/agent/tests.rs
 3	scorer	rust/nivra-cli/src/runtime/discovery/projection.rs
 16	scorer	rust/nivra-cli/src/runtime/discovery/settings.rs
 1	scorer	rust/nivra-cli/src/runtime/discovery/strategy_tests.rs
 1	scorer	rust/nivra-cli/src/runtime/harness/lane_tool_tests.rs
-1	scorer	rust/nivra-cli/src/runtime/harness/research/tests.rs
 24	scorer	rust/nivra-cli/src/runtime/paper_replay/receipts.rs
 3	scorer	rust/nivra-cli/src/runtime/strategy_results.rs
 1	scorer	rust/nivra-cli/src/runtime/wide.rs
@@ -86,7 +83,7 @@
 7	scorer	rust/nivra-cli/src/runtime/workspace/mod.rs
 2	scorer	rust/nivra-cli/src/strategy_lab.rs
 6	scorer	rust/nivra-core/src/strategy.rs
-41	scorer	rust/nivra-sandbox/src/lib.rs
+4	scorer	rust/nivra-sandbox/src/lib.rs
 19	scorer	rust/nivra-sandbox/src/selector.rs
 25	scorer	rust/nivra-store/src/strategy_results.rs
 2	scorer	rust/nivra-tools/src/retired.rs

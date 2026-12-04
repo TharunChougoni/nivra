@@ -5,7 +5,7 @@ and ETFs, and buy-only long-premium Nifty weekly options. The objective is
 profit. Futures, stock options, short options and live orders are out of scope.
 
 With `strategy_execution` enabled and an accepted active strategy (passing the
-compile check and the model review and executing on the persistent hardened worker),
+deterministic `luau_static_check` review and executing on the persistent hardened worker),
 the paper controller executes cash strategies on every scan while the pi desk lane
 chooses and supervises the strategy. The lane's choice from
 `strategy_execution.options_fallback`, or the first one listed, opens Nifty

@@ -78,8 +78,6 @@ batches and print the two checkpointed book sizes.
 
 Set `NIVRA_ARCHIVE_WINDOW_PERF=1` and pass `--nocapture` to seed 22,000
 synthetic quote batches and time a one-hour tape slice across five sessions.
-The strategy replay integration test requires the same bubblewrap support
-as the research lane.
 
 ### Synthetic feed load
 
