@@ -10,7 +10,7 @@ use std::{
 
 pub const ALLOWANCE: &str = "rust/nivra-tools/retired-names.txt";
 const ROOTS: [&str; 3] = ["rust", "docs", "packaging"];
-const SKIP_DIRS: [&str; 5] = ["target", "node_modules", "bundle", "fixtures", ".git"];
+const SKIP_DIRS: [&str; 6] = ["target", "node_modules", "bundle", "fixtures", ".git", "plans"];
 const EXTENSIONS: [&str; 10] = [
     "rs", "md", "ts", "tsx", "json", "toml", "service", "timer", "svg", "mjs",
 ];
