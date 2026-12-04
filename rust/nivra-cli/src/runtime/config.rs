@@ -554,7 +554,8 @@ pub struct NiftyOptionSettings {
     /// Sanity check against the contract/BOD payload; never used to invent a lot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_lot_size: Option<u64>,
-    /// Only `current_week` is supported in Phase 2.
+    /// `current_week`, the only value, is the nearest weekly expiry that has
+    /// not passed: next week's from the day after an expiry.
     pub expiries: Vec<String>,
     /// Strikes kept on each side of spot.
     pub strike_window: u32,

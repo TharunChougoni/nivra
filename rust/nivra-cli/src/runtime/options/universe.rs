@@ -1,10 +1,10 @@
 //! Bounded Nifty weekly option universe from the contract API plus a BOD join.
 //!
 //! This is deliberately not `wide::universe` and never streams the 41,220-row
-//! NSE_FO catalog into the cash builder: the contract API already names the
-//! current-week chain, the strike window bounds it to roughly 40 strikes x
-//! CE/PE, and the BOD is streamed only to join the kept keys' lot, tick,
-//! freeze and weekly fields. Every joined identity is cross-checked; a
+//! NSE_FO catalog into the cash builder: the contract API lists every Nifty
+//! contract, the nearest weekly expiry and the strike window bound that to
+//! roughly 40 strikes x CE/PE, and the BOD is streamed only to join the kept
+//! keys' lot, tick, freeze and weekly fields. Every joined identity is cross-checked; a
 //! disagreement refuses the row instead of inventing contract terms.
 use super::*;
 use nivra_core::execution::Portfolio;
@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const CONTRACT_URL: &str = "https://api.upstox.com/v2/option/contract";
 const BOD_URL: &str = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz";
-const MAX_CONTRACT_BYTES: u64 = 2_000_000;
+/// About 2,100 rows over every expiry come to roughly 1 MB; the row bound
+/// below is reached before this one.
+const MAX_CONTRACT_BYTES: u64 = 4_000_000;
 pub(crate) const MAX_BOD_BYTES: u64 = 10_000_000;
 pub(crate) const MAX_BOD_DECODED: u64 = 100_000_000;
 const MAX_CONTRACT_ROWS: usize = 5_000;
@@ -475,23 +477,24 @@ pub(crate) fn build(
         .filter(|rows| !rows.is_empty() && rows.len() <= MAX_CONTRACT_ROWS)
         .ok_or("option_contract_rows")?;
     let mut exclusions = BTreeMap::<String, usize>::new();
-    let mut parsed = Vec::new();
-    let mut expiries = BTreeSet::new();
-    for row in rows {
-        if let Some(row) = parse_contract_row(row, settings, &mut exclusions) {
-            expiries.insert(row.expiry);
-            parsed.push(row);
-        }
-    }
+    let mut parsed: Vec<ContractRow> = rows
+        .iter()
+        .filter_map(|row| parse_contract_row(row, settings, &mut exclusions))
+        .collect();
     if parsed.is_empty() {
         return Err("option_contracts_empty".into());
     }
-    if expiries.len() != 1 {
-        return Err("option_expiry_ambiguous".into());
-    }
-    let expiry = *expiries.iter().next().expect("one expiry");
-    if expiry < session {
-        return Err("option_expiry_past".into());
+    // The catalog holds one expiry: the nearest weekly that has not passed.
+    let expiry = parsed
+        .iter()
+        .map(|row| row.expiry)
+        .filter(|expiry| *expiry >= session)
+        .min()
+        .ok_or("option_expiry_past")?;
+    let listed = parsed.len();
+    parsed.retain(|row| row.expiry == expiry);
+    if parsed.len() < listed {
+        exclusions.insert("other_expiry".into(), listed - parsed.len());
     }
     // Bound the chain before joining the BOD: roughly 40 strikes x CE/PE.
     // Every strike the book holds joins the window whatever the spot did, so a
@@ -571,8 +574,10 @@ pub(crate) fn build(
     })
 }
 
-/// Read-only preparation: contract API for the current week plus the session
-/// BOD join. Callers fail closed on any error; nothing is persisted here.
+/// Read-only preparation: the contract API plus the session BOD join. Callers
+/// fail closed on any error; nothing is persisted here. The read names no
+/// expiry: `current_week` is the calendar week, which holds no Nifty weekly
+/// once Tuesday's has expired, so `build` picks the nearest one instead.
 pub(crate) fn prepare(
     client: &data::Client,
     c: &Config,
@@ -587,7 +592,7 @@ pub(crate) fn prepare(
     // The authenticated contract read shares the existing market-read journal.
     data::reserve(c, millis())?;
     let url = format!(
-        "{}?instrument_key={}&expiry_date=current_week",
+        "{}?instrument_key={}",
         CONTRACT_URL,
         data::encode_key_path(&c.nifty_options.underlying_key)
     );
@@ -883,6 +888,94 @@ mod tests {
         )
         .unwrap();
         assert_eq!(universe.exclusions["missing_freeze_quantity"], 1);
+    }
+
+    /// Nifty weeklies expire on Tuesday, so on a Friday the nearest one is next
+    /// week's and the provider lists every later expiry beside it.
+    #[test]
+    fn a_friday_chain_of_several_expiries_takes_the_nearest_weekly() {
+        let session = "2026-12-04";
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T10:00:00+05:30")
+            .unwrap()
+            .timestamp_millis();
+        let mut c = config();
+        c.session = session.parse().unwrap();
+        let (mut rows, mut bod) = (Vec::new(), Vec::new());
+        // Out of order on purpose: an expired row, two later weeklies and a
+        // monthly that is nearer than either of them.
+        for (expiry, weekly) in [
+            ("2026-12-15", true),
+            ("2026-12-01", true),
+            ("2026-12-07", false),
+            ("2026-12-08", true),
+            ("2026-12-22", true),
+        ] {
+            let expiry_ms =
+                chrono::DateTime::parse_from_rfc3339(&format!("{expiry}T23:59:59+05:30"))
+                    .unwrap()
+                    .timestamp_millis();
+            for step in 0..210u64 {
+                let strike = 20_750 + step * 50;
+                for kind in ["CE", "PE"] {
+                    let key = format!("NSE_FO|{expiry}-{strike}{kind}");
+                    let mut row = contract_row(strike, kind, 65, 5, weekly);
+                    row["instrument_key"] = serde_json::json!(key);
+                    row["expiry"] = serde_json::json!(expiry);
+                    rows.push(row);
+                    let mut master = bod_row(strike, kind, 65, 5);
+                    master["instrument_key"] = serde_json::json!(key);
+                    master["expiry"] = serde_json::json!(expiry_ms);
+                    master["weekly"] = serde_json::json!(weekly);
+                    bod.push(master);
+                }
+            }
+        }
+        assert_eq!(
+            rows.len(),
+            2_100,
+            "the size of the live unfiltered response"
+        );
+        let body = serde_json::json!({"status":"success","data":rows}).to_string();
+        let bod = zip(&serde_json::Value::Array(bod).to_string());
+        let weekly = ExchangeDate::parse("2026-12-08").unwrap();
+        let universe = build(&c, spot(now), &body, &bod, now, &HeldContracts::default()).unwrap();
+        assert_eq!(universe.expiry, weekly);
+        assert_eq!(universe.contracts.len(), 41 * 2);
+        assert!(universe.contracts.iter().all(|row| row.expiry == weekly));
+        assert_eq!(universe.exclusions["other_expiry"], 3 * 420);
+        assert_eq!(universe.exclusions["not_weekly"], 420);
+        assert_eq!(universe.catalog().unwrap().expiry, weekly);
+
+        // A held strike of that expiry stays outside the window, and one the
+        // chain no longer lists keeps its recorded contract. A held later
+        // expiry never widens the catalog: the position keeps its own contract.
+        let recorded = |key: &str, expiry: &str| OptionContract {
+            key: key.into(),
+            expiry: ExchangeDate::parse(expiry).unwrap(),
+            ..held_contract(21_000, "CE")
+        };
+        let (listed, unlisted, later) = (
+            "NSE_FO|2026-12-08-21000CE",
+            "NSE_FO|unlisted",
+            "NSE_FO|2026-12-15-21000CE",
+        );
+        let recorded: BTreeMap<_, _> = [
+            (listed, "2026-12-08"),
+            (unlisted, "2026-12-08"),
+            (later, "2026-12-15"),
+        ]
+        .into_iter()
+        .map(|(key, expiry)| (key.to_owned(), recorded(key, expiry)))
+        .collect();
+        let held = HeldContracts {
+            keys: recorded.keys().cloned().collect(),
+            recorded,
+        };
+        let universe = build(&c, spot(now), &body, &bod, now, &held).unwrap();
+        assert!(universe.contract(listed).is_some());
+        assert_eq!(universe.held_retained, [unlisted]);
+        assert!(universe.contract(later).is_none());
+        assert_eq!(universe.catalog().unwrap().expiry, weekly);
     }
 
     fn held_chain() -> (String, Vec<u8>) {

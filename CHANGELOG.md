@@ -15,6 +15,16 @@
   so a book opened overnight no longer squeezes the trading day. Before the open
   it shows every checkpoint.
 
+### Fixed
+
+- **The options sleeve had no chain from Wednesday to Friday.** The contract
+  request asked for `current_week`, which is empty once Tuesday's Nifty weekly
+  has expired, so preparation failed with `option_contract_rows` and the sleeve
+  stayed on `option_catalog_unavailable`. The request now reads every expiry and
+  the host keeps the nearest weekly that has not passed. In a monthly expiry
+  week that is the following weekly, where the sleeve used to open nothing. The
+  response limit is 4 MB. No configuration change is needed.
+
 ## 0.27.0 — 2026-12-04
 
 ### Added

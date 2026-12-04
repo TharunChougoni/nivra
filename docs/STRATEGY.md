@@ -74,8 +74,12 @@ calendar and source caveats are in
 
 ### Nifty options
 
-The option gate is separate from the cash gate. Only the current-week Nifty
-shortlist, resolved from the contract API and the BOD join, is tradeable. Each
+The option gate is separate from the cash gate. Only the
+shortlist of one Nifty weekly expiry, resolved from the contract API and the BOD
+join, is tradeable: the nearest weekly that has not expired. Nifty weeklies
+expire on Tuesday, so from Wednesday that is next week's. Monthly contracts are
+not weekly and never enter it, so in a monthly expiry week the shortlist is the
+following weekly. Each
 option order must:
 
 - be a Call or Put on the configured Nifty underlying,
@@ -143,8 +147,8 @@ stop, target, time exit and expiry handling run in Rust on each held quote, with
 no strategy call.
 
 The mandate admits weekly contracts and no buy on expiry day. The options sleeve
-therefore opens nothing on expiry day, or while the current contracts are
-monthly.
+therefore opens nothing on expiry day. In a monthly expiry week it trades the
+following weekly.
 
 `/api/v1/summary` reports this run under `strategy_execution.options`, with its
 own calls, latency, actions, refusals and fills. Its `coverage.reason` says why
