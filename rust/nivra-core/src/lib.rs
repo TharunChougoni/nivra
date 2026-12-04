@@ -9,6 +9,7 @@ pub mod intraday;
 pub mod market;
 pub mod native;
 pub mod prefilter;
+pub mod quant;
 pub mod regime;
 pub mod release;
 pub mod time;

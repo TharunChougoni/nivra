@@ -31,12 +31,14 @@
 //! Removing the fno and gate lanes lowered the limit by three.
 //! Three cover the nearest weekly expiry of a multi-expiry option chain, and the
 //! desk lane's options choice in a turn and in the options executor.
+//! Nine cover the quant prelude for embedded strategy scripts: exact tick prices,
+//! IST time, statistics, option pricing and rolling windows.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 596;
+pub const LIMIT: usize = 605;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
