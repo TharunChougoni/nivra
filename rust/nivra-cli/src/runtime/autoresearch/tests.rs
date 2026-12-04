@@ -93,8 +93,10 @@ fn report(net: &str, snapshot: &nivra_store::market_archive::BarSnapshot) -> Job
         "closed_trades":12,"open_positions":0,"daily_net_pnl":[[day,net]]})
     };
     JobEnd::Report(
-        serde_json::to_vec(&json!({"abi":"archive_bars_v1","bar_snapshot":snapshot,
-        "test":fold("2026-08-03"),"folds":[fold("2026-09-01"),fold("2026-10-01")]}))
+        serde_json::to_vec(
+            &json!({"abi":nivra_research::archive_bars::ABI,"bar_snapshot":snapshot,
+        "test":fold("2026-08-03"),"folds":[fold("2026-09-01"),fold("2026-10-01")]}),
+        )
         .unwrap(),
     )
 }
@@ -227,7 +229,7 @@ fn coverage_names_the_missing_and_extra_days() {
 }
 
 #[test]
-#[ignore = "requires NIVRA_ARCHIVE_TEST_URL and bubblewrap"]
+#[ignore = "requires NIVRA_ARCHIVE_TEST_URL and a built nivra"]
 fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate::runtime::Result<()>
 {
     use nivra_core::autoresearch::{ExperimentIdentity, qualification};
@@ -266,14 +268,19 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
     // The terminal high looks profitable only if a fill can use the same
     // bar. A signal on the fold's last bar fills at the next observed open in
     // the shared test book, never on the signal bar itself.
-    let source = r#"def on_bars(at, split, rows, params, state):
-    return [[0, 1]] if at in params['last'] and rows[0][2] > rows[0][1] else []
-"#;
+    let source = r#"function on_bars(at_ms, _, bars, _, params)
+        if table.find(params.last, at_ms) and bars.high_paise[1] > bars.open_paise[1] then
+            return { { id = bars.id[1], units = 1 } }
+        end
+        return {}
+    end"#;
+    let worker = crate::runtime::harness::research::bar_worker_program()?;
     let run =
         |db: &mut nivra_store::market_archive::ArchiveClient| -> crate::runtime::Result<Value> {
             Ok(serde_json::from_slice(&nivra_research::archive_bars::run(
                 &request,
                 source,
+                &worker,
                 db,
                 std::time::Duration::from_secs(30),
             )?)?)
@@ -299,12 +306,13 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
     // The strategy must receive the same boundary. It signals once per
     // reset, which is impossible when the runtime keeps its holdings to
     // itself or carries the strategy book across a fresh Rust book.
-    let reset_source = r#"def on_bars(at, split, rows, params, state):
-    return [[0, 1]] if (state.get('execution') or {}).get('reset') else []
-"#;
+    let reset_source = r#"function on_bars(_, _, bars, execution)
+        return if execution.reset then { { id = bars.id[1], units = 1 } } else {}
+    end"#;
     let reset_report: Value = serde_json::from_slice(&nivra_research::archive_bars::run(
         &request,
         reset_source,
+        &worker,
         &mut db,
         std::time::Duration::from_secs(30),
     )?)?;
@@ -321,20 +329,21 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
     // A strategy that believes its refused buy filled must not keep the
     // phantom. Without the trusted book it never retries; with it, the empty
     // held set at the next batch prompts one affordable buy.
-    let phantom_source = r#"def on_bars(at, split, rows, params, state):
-    if at == params['first']:
-        state['phantom'] = True
-        return [[0, 1000000]]
-    if 'execution' not in state or state.get('retried'):
-        return []
-    if state.get('phantom') and not state['execution']['held']:
-        state['retried'] = True
-        return [[0, 1]]
-    return []
-"#;
+    let phantom_source = r#"function on_bars(at_ms, _, bars, execution, params, state)
+        if at_ms == params.first then
+            state.phantom = true
+            return { { id = bars.id[1], units = 1000000 } }
+        end
+        if state.phantom and not state.retried and next(execution.held) == nil then
+            state.retried = true
+            return { { id = bars.id[1], units = 1 } }
+        end
+        return {}
+    end"#;
     let phantom_report: Value = serde_json::from_slice(&nivra_research::archive_bars::run(
         &request,
         phantom_source,
+        &worker,
         &mut db,
         std::time::Duration::from_secs(30),
     )?)?;
@@ -383,7 +392,7 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
     let identity = |digest: &str| {
         ExperimentIdentity {
             stage: Stage::Bars,
-            abi: "archive_bars_v1",
+            abi: nivra_research::archive_bars::ABI,
             source_sha256: "same-source",
             params_sha256: "same-params",
             manifest_sha256: digest,
@@ -759,7 +768,7 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
     for lane in agent_settings.lanes.values_mut() {
         lane.turn_timeout_ms = 120_000;
     }
-    let source = "def on_bars(at_ms, split, bars, params, state):\n    return []\n";
+    let source = "function on_bars() return {} end\n";
     let (client, peer) = connect(move |peer| {
         let (id, turn) = peer.turn();
         assert_eq!(
@@ -1059,7 +1068,7 @@ fn previous_tape_fallback_is_bounded_and_reported() {
 }
 
 #[test]
-#[ignore = "requires NIVRA_ARCHIVE_TEST_URL and bubblewrap"]
+#[ignore = "requires NIVRA_ARCHIVE_TEST_URL and a built nivra"]
 fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
 -> crate::runtime::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1094,8 +1103,7 @@ fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
         parent_experiment_id: None,
         now: 2,
     })?;
-    let source_blob =
-        store.put_object(b"def on_bars(at, split, rows, params, state): return []")?;
+    let source_blob = store.put_object(b"function on_bars() return {} end")?;
     let params_blob = store.put_object(b"{}")?;
     let generation = store
         .acquire_lease(super::LEASE, "test", 1, 3, 1000, &|_| true)?

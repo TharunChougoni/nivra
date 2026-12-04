@@ -2,7 +2,9 @@
 //! engine (`nivra_research::archive_bars::run_traced`) and write a leaderboard.
 use chrono::NaiveDate;
 use nivra_core::finance::{Amount, CostStack};
-use nivra_research::archive_bars::{ABI, Request, Trace, run_traced};
+use nivra_research::archive_bars::{
+    ABI, MAX_BAR_WORKERS, Request, StrategyFailure, Trace, WorkerUsage, run_traced,
+};
 use nivra_sandbox::SandboxConfig;
 use nivra_store::{
     market_archive::{self, BarUnit, BarWindow, ist_midnight},
@@ -22,7 +24,12 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// One worker per job, and no more than the paper host may run.
+pub const MAX_JOBS: usize = MAX_BAR_WORKERS;
+
 pub struct Options {
+    /// A binary that serves `bar-worker`.
+    pub worker: PathBuf,
     pub archive_url: String,
     pub password_file: PathBuf,
     pub strategies: PathBuf,
@@ -43,7 +50,10 @@ pub struct Options {
 pub struct Entry {
     pub name: String,
     pub result: std::result::Result<[Stats; 2], String>,
+    /// The whole run: archive read, books and strategy.
     pub seconds: f64,
+    /// What the strategy worker cost, when it finished.
+    pub usage: Option<WorkerUsage>,
     report: Option<Value>,
 }
 
@@ -108,7 +118,7 @@ fn stats(summary: &Value, trace: &Trace, capital: f64) -> Stats {
 }
 
 /// `<name>.params.json` declares a bar strategy with
-/// `{"abi":"archive_bars_v1","unit":"day"|"minute","params":{...}}`.
+/// `{"abi":"archive_bars_luau_v1","unit":"day"|"minute","params":{...}}`.
 fn discover(options: &Options) -> Result<Vec<(String, String, Value)>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(&options.strategies)? {
@@ -127,7 +137,7 @@ fn discover(options: &Options) -> Result<Vec<(String, String, Value)>> {
         {
             continue;
         }
-        let source = fs::read_to_string(path.with_file_name(format!("{name}.py")))?;
+        let source = fs::read_to_string(path.with_file_name(format!("{name}.luau")))?;
         let params = declared["params"].clone();
         if !params.is_object() {
             return Err(format!("bar_bench_params_not_object {name}").into());
@@ -183,31 +193,44 @@ fn run_one(
 ) -> Entry {
     let started = Instant::now();
     let capital: f64 = options.capital.to_string().parse().unwrap_or(f64::NAN);
-    let outcome = (|| -> Result<(Value, [Stats; 2])> {
+    let outcome = (|| -> Result<(Value, [Stats; 2], WorkerUsage)> {
         let request = request(options, costs, item.2.clone())?;
         let mut db =
             market_archive::connect(&options.archive_url, password).map_err(|e| e.to_string())?;
-        let (bytes, [training, test]) =
-            run_traced(&request, &item.1, &mut db, options.budget).map_err(|e| e.to_string())?;
-        let report: Value = serde_json::from_slice(&bytes)?;
+        let run = run_traced(
+            &request,
+            &item.1,
+            &options.worker,
+            &mut db,
+            options.budget,
+            &|| false,
+        )
+        .map_err(|error| match error.downcast_ref::<StrategyFailure>() {
+            Some(failure) => format!("{failure}: {}", failure.0.message),
+            None => error.to_string(),
+        })?;
+        let [training, test] = run.traces;
+        let report: Value = serde_json::from_slice(&run.report)?;
         let split = [
             stats(&report["training"], &training, capital),
             stats(&report["test"], &test, capital),
         ];
-        Ok((report, split))
+        Ok((report, split, run.usage))
     })();
     let seconds = started.elapsed().as_secs_f64();
     match outcome {
-        Ok((report, split)) => Entry {
+        Ok((report, split, usage)) => Entry {
             name: item.0.clone(),
             result: Ok(split),
             seconds,
+            usage: Some(usage),
             report: Some(report),
         },
         Err(error) => Entry {
             name: item.0.clone(),
             result: Err(error.to_string()),
             seconds,
+            usage: None,
             report: None,
         },
     }
@@ -235,9 +258,14 @@ pub fn run(options: &Options) -> Result<Vec<Entry>> {
                 while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let entry = run_one(options, &password, &costs, item);
                     eprintln!(
-                        "bar_bench {} {:.1}s {}",
+                        "bar_bench {} {:.1}s{} {}",
                         entry.name,
                         entry.seconds,
+                        entry.usage.map_or_else(String::new, |usage| format!(
+                            " strategy={:.1}s rss={:.0}MiB",
+                            usage.strategy_time.as_secs_f64(),
+                            rss_mib(&usage).unwrap_or(f64::NAN),
+                        )),
                         entry.result.as_ref().err().map_or("ok", String::as_str)
                     );
                     entries.lock().expect("bench results").push(entry);
@@ -262,6 +290,10 @@ pub fn run(options: &Options) -> Result<Vec<Entry>> {
         )?;
     }
     Ok(entries)
+}
+
+fn rss_mib(usage: &WorkerUsage) -> Option<f64> {
+    usage.peak_rss_kib.map(|kib| kib as f64 / 1024.0)
 }
 
 fn unit_name(unit: BarUnit) -> &'static str {
@@ -315,6 +347,18 @@ fn markdown(options: &Options, costs: &CostStack, entries: &[Entry]) -> String {
             }
         }
     }
+    out.push_str("\n| Strategy | Run s | In strategy s | Strategy peak RSS MiB |\n");
+    out.push_str("| --- | ---: | ---: | ---: |\n");
+    for (entry, usage) in entries.iter().filter_map(|e| Some((e, e.usage?))) {
+        let _ = writeln!(
+            out,
+            "| `{}` | {:.1} | {:.1} | {:.0} |",
+            entry.name,
+            entry.seconds,
+            usage.strategy_time.as_secs_f64(),
+            rss_mib(&usage).unwrap_or(f64::NAN),
+        );
+    }
     out
 }
 
@@ -334,6 +378,8 @@ fn json_report(options: &Options, entries: &[Entry]) -> Value {
         "strategies": entries.iter().map(|e| match &e.result {
             Ok([train, test]) => json!({
                 "name": e.name, "seconds": e.seconds,
+                "strategy_seconds": e.usage.map(|usage| usage.strategy_time.as_secs_f64()),
+                "strategy_peak_rss_mib": e.usage.as_ref().and_then(rss_mib),
                 "training": split(train), "test": split(test),
                 "source_sha256": e.report.as_ref().map(|r| r["source_sha256"].clone()),
                 "input_bars_sha256": e.report.as_ref().map(|r| r["input_bars_sha256"].clone()),
@@ -341,6 +387,14 @@ fn json_report(options: &Options, entries: &[Entry]) -> Value {
             Err(error) => json!({"name": e.name, "seconds": e.seconds, "error": error}),
         }).collect::<Vec<_>>(),
     })
+}
+
+/// Parse `--jobs` for clap.
+pub fn parse_jobs(text: &str) -> std::result::Result<usize, String> {
+    text.parse()
+        .ok()
+        .filter(|jobs| (1..=MAX_JOBS).contains(jobs))
+        .ok_or_else(|| format!("expected 1 to {MAX_JOBS}"))
 }
 
 /// Parse `--unit` for clap.
@@ -355,17 +409,16 @@ mod tests {
 
     /// Buys on the first bar of each split and sells on the third, so each
     /// split closes one trade on a rising fixture.
-    const STRATEGY: &str = r#"def on_bars(at_ms, split, bars, params, state):
-    n = state[split] = state.get(split, 0) + 1
-    if n == 1:
-        return [[0, params["units"]]]
-    if n == 3:
-        return [[0, 0]]
-    return []
-"#;
+    const STRATEGY: &str = r#"function on_bars(_, split, bars, _, params, state)
+    local n = (state[split] or 0) + 1
+    state[split] = n
+    if n == 1 then return { { id = bars.id[1], units = params.units } } end
+    if n == 3 then return { { id = bars.id[1], units = 0 } } end
+    return {}
+end"#;
 
     #[test]
-    #[ignore = "requires NIVRA_ARCHIVE_TEST_URL (a Postgres server it may create a database on) and bubblewrap"]
+    #[ignore = "requires NIVRA_ARCHIVE_TEST_URL (a Postgres server it may create a database on) and a built nivra-tools"]
     fn bench_ranks_a_strategy_over_a_fixture_archive() -> Result<()> {
         let url = std::env::var("NIVRA_ARCHIVE_TEST_URL")?;
         let (scheme, rest) = url.split_once("://").ok_or("fixture_url")?;
@@ -411,10 +464,10 @@ mod tests {
             let dir = tempfile::tempdir()?;
             let strategies = dir.path().join("strategies");
             fs::create_dir(&strategies)?;
-            fs::write(strategies.join("fixture_round_trip.py"), STRATEGY)?;
+            fs::write(strategies.join("fixture_round_trip.luau"), STRATEGY)?;
             fs::write(
                 strategies.join("fixture_round_trip.params.json"),
-                r#"{"abi":"archive_bars_v1","unit":"day","params":{"units":10}}"#,
+                r#"{"abi":"archive_bars_luau_v1","unit":"day","params":{"units":10}}"#,
             )?;
             // An action strategy params file is not a bar strategy.
             fs::write(
@@ -434,7 +487,11 @@ mod tests {
                 r#"{"brokerage_per_order":"1","brokerage_bps":"0","exchange_bps":"0","sebi_bps":"0","stamp_duty_buy_bps":"0","gst_bps":"0","dp_charge_per_sell":"0","stt":{"equity":{"delivery_buy_bps":"0","delivery_sell_bps":"0","intraday_sell_bps":"0"}},"stt_rounding":"exact","slippage_bps":"0","rounding_increment":"0.01"}"#,
             )?;
             let output = dir.path().join("leaderboard.md");
+            // This test binary is target/<profile>/deps/nivra_tools-<hash>.
+            let deps = std::env::current_exe()?;
+            let worker = deps.parent().and_then(std::path::Path::parent);
             let options = Options {
+                worker: worker.ok_or("worker_path")?.join("nivra-tools"),
                 archive_url: fixture_url.clone(),
                 password_file,
                 strategies,
@@ -453,6 +510,9 @@ mod tests {
             let entries = run(&options)?;
             assert_eq!(entries.len(), 1);
             let [train, test] = entries[0].result.clone()?;
+            let usage = entries[0].usage.ok_or("usage")?;
+            assert!(usage.strategy_time.as_secs_f64() < entries[0].seconds);
+            assert!(usage.peak_rss_kib.is_some_and(|kib| kib > 0));
             // Test: the Jan 8 buy fills at the Jan 9 open, 106 plus the one
             // paise allowance; the Jan 10 sell fills at the Jan 11 open, 108
             // minus one paise. Ten units, one rupee per fill.

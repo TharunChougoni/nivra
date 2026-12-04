@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt};
 
+/// A release `nivra-analysis` is about 6 MB. A debug one, with the symbols of
+/// the Luau VM, is over 150.
+pub const ARCHIVE_BARS_RUNTIME_LIMIT: usize = 256 * 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DevelopmentSplit {
@@ -153,7 +157,7 @@ impl RegisteredRun {
             || self.runtime.is_empty()
             || self.runtime.len()
                 > match self.spec.capability {
-                    jobs::SpecCapability::ArchiveBars => 128 * 1024 * 1024,
+                    jobs::SpecCapability::ArchiveBars => ARCHIVE_BARS_RUNTIME_LIMIT,
                     _ => 32 * 1024 * 1024,
                 }
             || self.input.is_empty()

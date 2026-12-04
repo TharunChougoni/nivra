@@ -876,44 +876,68 @@ Each split needs data. For daily bars, the timestamp is midnight IST on the
 bar's date. For minute bars, it is the archived minute start. Exits come
 from the strategy's signals. Pass `params` as a JSON-object string.
 
-The worker keeps one sandboxed Python process for the job. Implement
-`on_bars(at_ms, split, bars, params, state)`. Each call receives the complete
-batch of observed instruments at that timestamp in key order. Each row is
-`[instrument_key, open_paise, high_paise, low_paise, close_paise, volume]`.
-The `split` is `"training"` or `"test"`. Use `state` to carry fitted
-parameters or rolling features forward. Return an empty list to hold.
+The strategy is a [Luau](https://luau.org) script under the
+`archive_bars_luau_v1` contract. It runs in a `bar-worker` process that has no
+network, files or environment, so it never shares memory with the process that
+reads the archive. Define one global function:
 
-```python
-def on_bars(at_ms, split, bars, params, state):
-    for i, bar in enumerate(bars):
-        if bar[0] != params["instrument"]:
-            continue
-        if split == "training":
-            state["prior_close"] = bar[4]
-            return []
-        if "prior_close" in state:
-            return [[i, int(bar[4] > state["prior_close"])]]
-    return []
+```lua
+function on_bars(at_ms, split, bars, execution, params, state)
+    local targets = {}
+    for i = 1, bars.len do
+        local id, close = bars.id[i], bars.close_paise[i]
+        local rising = close > (state[id] or close)
+        state[id] = close
+        if rising ~= (execution.held[id] ~= nil) then
+            table.insert(targets, { id = id, units = if rising then params.units else 0 })
+        end
+    end
+    return targets
+end
 ```
 
-Each action is `[row_index, units]`. Positive whole shares enter a long
-position when flat. Zero closes the held position. Rust validates the actions,
-checks available cash, and fills at the instrument's next observed open
-within the same split. The worker releases the next batch after it collects
-the previous actions. Each split starts with the book's capital and an empty
-portfolio, and the test split keeps that book across its folds. The runtime
-tells the strategy at a split boundary: `state["book"]` is dropped, so a
-simulated book cannot carry a holding the Rust book has reset. The report
-lists each split boundary in `book_resets`. The test can reuse other Python
-state fitted during training.
+Each call receives the complete batch of observed instruments at one timestamp:
 
-Before every batch the runtime publishes the trusted book in
-`state["execution"]`: `cash_paise`, the filled `held` units with their
-`entry_paise`, and a `reset` flag. Strategies that keep an execution estimate
-must reconcile it from this value before choosing. A refused buy never
-becomes a holding, and a sell of an unfilled position is refused, not
-invented. The report repeats the evidence: each open holding carries the fill
-that created it, and `reconciliation.unmatched_fills` stays at zero.
+| Argument | Contents |
+| --- | --- |
+| `at_ms` | The bar's timestamp in epoch milliseconds |
+| `split` | `"training"` or `"test"` |
+| `bars` | `len`, and the arrays `id`, `open_paise`, `high_paise`, `low_paise`, `close_paise` and `volume`, each with `len` rows from 1 |
+| `execution` | The trusted paper book: `reset`, `cash_paise`, and the maps `held` (units) and `entry_paise` by instrument ID |
+| `params` | The `params` object. A null member is absent |
+| `state` | A table the script owns. It lasts from the first training batch to the last test batch |
+
+An instrument ID is a positive integer that stays the same for the whole job,
+and IDs sort as instrument keys do. Everything but `state` is read-only, and a
+field that does not exist is an error instead of `nil`. `held` and
+`entry_paise` are the exception: an instrument that is not held reads `nil`.
+The `bars` tables are reused, so copy what you want to keep into `state`.
+
+Return an array of targets, `{ id = <instrument ID>, units = <whole shares> }`,
+or an empty array to hold. Positive units enter a long position when flat. Zero
+closes the held position. An ID without a bar in the batch, a second target for
+one ID, or units outside 0 to 1,000,000 fail the run. Rust checks available cash
+and fills at the instrument's next observed open within the same split. The
+engine releases the next batch after it has the previous targets.
+
+Each split starts with the book's capital and an empty portfolio, and the test
+split keeps that book across its folds. The first batch of a split arrives with
+`execution.reset` set. Drop any simulated book in `state` then. Rolling history
+and fitted parameters can stay. The report lists each split boundary in
+`book_resets`. A refused buy never becomes a holding, and a sell of an unfilled
+position is refused, not invented, so size from `execution` instead of from what
+you asked for. The report repeats the evidence: each open holding carries the
+fill that created it, and `reconciliation.unmatched_fills` stays at zero.
+
+A call may take `sandbox.wall_ms` and 50 million loop steps. The script's memory
+is `sandbox.memory_mb`, and never more than 128 MiB. A failure stops the run
+with a code such as `archive_bars_strategy_runtime_error` or
+`archive_bars_strategy_output_invalid`.
+
+A translation probe checks whether a minute strategy can run on live quotes. It
+passes `execution = false`, and runs the script a second time with `open_paise`,
+`high_paise`, `low_paise` and `volume` set to `false`. The targets of both runs
+must agree.
 
 The fill model applies the paper schedule's adverse slippage, rounded away
 from the open to whole paise with a minimum allowance of one paise. It charges
@@ -922,8 +946,8 @@ instrument key order. A gap can delay a fill until a later observed bar. Open
 positions at the end are marked to their last observed close and reported
 separately from realized P&L. The report gives bar and fill counts, fees, and
 P&L for each split. It records the source, parameters, and input bar hashes.
-Use deterministic source to reproduce the report hash on the same archive
-data. The worker reads one archive snapshot per job.
+The script has no clock or random numbers, so the same archive data reproduces
+the report. The worker reads one archive snapshot per job.
 
 A row whose open, high, low or close is not a positive price is dropped at
 the read boundary under `archive_bars_zero_price_bar`. It never marks a
@@ -959,7 +983,7 @@ set `NIVRA_ARCHIVE_TEST_URL` to a local TimescaleDB, and run:
 cargo test -p nivra-cli --bin nivra --locked archive_bar_job_replays_closed_splits -- --ignored --test-threads=1
 ```
 
-The fixture needs Bubblewrap and a systemd user bus. To time the large
+The fixture needs a systemd user bus. To time the large
 fixtures, build `nivra-analysis` with `cargo build --release --locked -p
 nivra-cli --bin nivra-analysis`. Set `NIVRA_ARCHIVE_BAR_PERF=day` or
 `NIVRA_ARCHIVE_BAR_PERF=minute` on the test command and add `--nocapture`.
@@ -970,18 +994,20 @@ through verified report retrieval.
 
 `nivra-tools bar-bench` runs every bar strategy in a directory through the
 same `archive_bars` engine, against an archive URL and a password file you
-name. A bar strategy is a `<name>.py` file with a `<name>.params.json`
-file that holds `{"abi":"archive_bars_v1","unit":"day","params":{...}}`.
+name. A bar strategy is a `<name>.luau` file with a `<name>.params.json`
+file that holds `{"abi":"archive_bars_luau_v1","unit":"day","params":{...}}`.
 Use `"minute"` as the unit for a minute strategy. The bench calls the
-engine directly, with no research job queue, and runs strategies in
-parallel. It writes a Markdown leaderboard of return, Sharpe, maximum
-drawdown, turnover, trades and fees for each split, and with `--json` all
-metrics and the report hashes. Training runs from `--from` to the day
+engine directly, with no research job queue, and runs two strategies at a
+time, the most workers the paper host has memory for. It writes a Markdown
+leaderboard of return, Sharpe, maximum drawdown, turnover, trades and fees for
+each split, and with `--json` all metrics and the report hashes. A second table
+gives each run's total time, the part of it spent waiting for the strategy, and
+the strategy process's peak memory. Training runs from `--from` to the day
 before `--test-from`, and the test runs from `--test-from` to `--to`. See
 [the library benchmark](../strategies/BENCHMARK.md) for the commands and
 the results on the local archive copy.
 
-To check the bench itself, point `NIVRA_ARCHIVE_TEST_URL` at a Postgres
+To check the bench itself, build all targets and point `NIVRA_ARCHIVE_TEST_URL` at a Postgres
 server with a password in the URL. The test creates and drops its own
 database:
 

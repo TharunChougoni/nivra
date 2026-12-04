@@ -19,7 +19,8 @@ accepted version in the library.
     `order_book_imbalance`, `circuit_magnet`, `volume_climax_reversal`,
     `vwap_trend`. Each `<name>.py` has a `<name>.params.json` file shaped
     `{"version":1,"params":{...}}`.
-  - Bar strategies (`archive_bars_v1`, params with `"abi":"archive_bars_v1"`)
+  - Bar strategies (`archive_bars_luau_v1`, params with
+    `"abi":"archive_bars_luau_v1"`)
     cannot run on the executor. Use them only for regime research.
   - `README.md` gives each strategy's idea and when it should and should not
     work. `BENCHMARK.md` gives the bar results on real NSE data.

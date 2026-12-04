@@ -108,7 +108,7 @@ pub(super) fn backtest_tool_definitions(
         "selection_to_ms":{"type":"integer","minimum":0},
         "archive_bars":{
             "type":["object","null"],"additionalProperties":false,
-            "description":"With dataset_id=archive_bars, choose a closed historical date range. Use day bars for years or minute bars for intraday patterns across many sessions. Returns a job. Implement on_bars(at_ms, split, bars, params, state); each row is [key, open_paise, high_paise, low_paise, close_paise, volume]. state.execution carries the trusted cash_paise, filled held units, entry_paise and reset flag; reconcile any simulated book from it. Return [row_index, units] pairs (positive units enter long, zero exits). Fills use the next observed open plus costs. Train/test boundaries use the training and selection timestamps.",
+            "description":"With dataset_id=archive_bars, choose a closed historical date range. Use day bars for years or minute bars for intraday patterns across many sessions. Returns a job. Write Luau (archive_bars_luau_v1) that defines on_bars(at_ms, split, bars, execution, params, state). bars.len counts the rows of the 1-based arrays bars.id, open_paise, high_paise, low_paise, close_paise and volume. execution carries the trusted cash_paise, held units and entry_paise by id, and a reset flag; drop any simulated book in state when it is set. Return an array of { id = id, units = units } (positive units enter long, zero exits) or an empty one. Fills use the next observed open plus costs. Train/test boundaries use the training and selection timestamps.",
             "properties":{
                 "unit":{"type":"string","enum":["day","minute"]},
                 "from":{"type":"string","description":"First IST session date, YYYY-MM-DD, inclusive."},
@@ -145,7 +145,7 @@ pub(super) fn backtest_tool_definitions(
     vec![
         function(
             "candidate_submit",
-            "Backtest one Python strategy after costs in the no-network sandbox. A quote-tape dataset (the current session or an archive window) replays strategy_actions_v1 over recorded depth receipts as a background job that can take minutes; an accepted replay registers the strategy in the paper library. A replay needs at least two sessions: the most recent third is held out, acceptance is graded on it, and one held-out date grades one strategy. archive_bars runs an archive_bars_v1 strategy over years of archived bars as a queued job. Both answer with a task_id: check backtest_status and read backtest_result when it is finished, in this turn or a later one. Nothing here places an order.",
+            "Backtest one strategy after costs in the no-network sandbox: Python for quote tapes, Luau for archive_bars. A quote-tape dataset (the current session or an archive window) replays strategy_actions_v1 over recorded depth receipts as a background job that can take minutes; an accepted replay registers the strategy in the paper library. A replay needs at least two sessions: the most recent third is held out, acceptance is graded on it, and one held-out date grades one strategy. archive_bars runs an archive_bars_luau_v1 strategy over years of archived bars as a queued job. Both answer with a task_id: check backtest_status and read backtest_result when it is finished, in this turn or a later one. Nothing here places an order.",
             properties,
             json!(required),
         ),

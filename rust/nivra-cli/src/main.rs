@@ -270,6 +270,9 @@ enum Command {
         #[arg(long)]
         confirm_paper_review: bool,
     },
+    /// Internal: serve one bar strategy over stdin and stdout, without files or network.
+    #[command(hide = true)]
+    BarWorker,
     /// Settle one interrupted current-session history attempt as reviewed failed/no-replay.
     HistoryRecover {
         #[arg(long)]
@@ -352,6 +355,13 @@ fn main() -> ExitCode {
             }
         },
         Command::Planner { command } => runtime::planner::entry(command),
+        Command::BarWorker => match nivra_sandbox::luau::bar::run_bar_worker_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(code) => {
+                eprintln!("{code}");
+                ExitCode::FAILURE
+            }
+        },
         Command::Strategy { config, command } => runtime::strategy_library::entry(&config, command),
         Command::Alert {
             config,

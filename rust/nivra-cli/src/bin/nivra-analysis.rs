@@ -147,16 +147,13 @@ fn run() -> Result<(), ()> {
     Ok(())
 }
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    let ok = if args.next().as_deref() == Some(std::ffi::OsStr::new("--archive-bars")) {
-        match (args.next(), args.next()) {
-            (Some(stage), None) => {
-                nivra_research::archive_bars::worker_entry(Path::new(&stage)).is_ok()
-            }
-            _ => false,
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let ok = match args.iter().map(|arg| arg.to_str()).collect::<Vec<_>>()[..] {
+        [Some("bar-worker")] => nivra_sandbox::luau::bar::run_bar_worker_stdio().is_ok(),
+        [Some("--archive-bars"), _] => {
+            nivra_research::archive_bars::worker_entry(Path::new(&args[1])).is_ok()
         }
-    } else {
-        run().is_ok()
+        _ => run().is_ok(),
     };
     if ok {
         ExitCode::SUCCESS

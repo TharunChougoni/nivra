@@ -14,6 +14,7 @@
 //! `tostring` of a table or function prints its address, and `pairs` orders
 //! such keys by address. Nothing else a script can read differs between runs.
 
+pub mod bar;
 mod prelude;
 #[cfg(test)]
 mod tests;
@@ -101,6 +102,10 @@ pub enum LuauErrorCode {
     WallDeadline,
     MemoryLimit,
     Runtime,
+    /// The host passed something the script cannot be shown exactly.
+    InputInvalid,
+    /// The script returned something its contract does not allow.
+    OutputInvalid,
 }
 
 impl LuauErrorCode {
@@ -114,6 +119,8 @@ impl LuauErrorCode {
             Self::WallDeadline => "wall_deadline_exceeded",
             Self::MemoryLimit => "memory_limit_exceeded",
             Self::Runtime => "runtime_error",
+            Self::InputInvalid => "input_invalid",
+            Self::OutputInvalid => "output_invalid",
         }
     }
 }

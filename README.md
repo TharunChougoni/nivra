@@ -36,7 +36,7 @@ Nivra is an experimental Rust paper-trading engine and research platform for **N
 | Layer | Technology | Responsibility |
 | --- | --- | --- |
 | **Controller & execution gate** | Rust (`nivra-cli`, `nivra-core`) | Upstox WebSocket/REST feeds, universe & option-chain prep, paper fills, stops/targets/expiry, sleeve fencing |
-| **Strategy workers** | Locked Python (`nivra-sandbox`) | Landlock-isolated, no-network `strategy_actions_v1` and `archive_bars_v1` execution & replay |
+| **Strategy workers** | Locked Python and Luau (`nivra-sandbox`) | Landlock-isolated, no-network `strategy_actions_v1` (Python) and `archive_bars_luau_v1` (Luau) execution & replay |
 | **Model lanes** | TypeScript (`agent/` on `pi`) | **Desk**, **Review**, and **Research** turns with isolated sessions, budgets, and tool bridges |
 | **Market archive & books** | TimescaleDB + SQLite (`nivra-store`) | Market data archive in Postgres/TimescaleDB; paper ledger, journals, and research memory in SQLite |
 | **Dashboard** | React + Vite (`web/v2`) | Embedded authenticated read-only workspace served over SSE |

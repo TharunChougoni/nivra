@@ -1,9 +1,9 @@
-//! A bounded, lockstep JSON-lines process transport, with a bubblewrap launcher.
-use super::{Failure, SandboxConfig, cleanup, prepare_program};
+//! A bounded, lockstep process transport of JSON lines or length-prefixed frames.
+use super::{Failure, cleanup};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     os::fd::{AsFd, AsRawFd},
-    process::{Child, ChildStdin, ChildStdout, Stdio},
+    process::{Child, ChildStdin, ChildStdout},
     time::{Duration, Instant},
 };
 
@@ -76,32 +76,6 @@ impl Stream {
         })
     }
 
-    pub fn start(
-        config: &SandboxConfig,
-        program: &[u8],
-        initialization: &[u8],
-        cpu_seconds: u64,
-    ) -> Result<Self, Failure> {
-        if config.network || !(1..=600).contains(&cpu_seconds) {
-            return Err(Failure::Config);
-        }
-        let mut prepared = prepare_program(config, program, initialization, cpu_seconds)?;
-        // Keep the mounted files until bwrap has consumed them.
-        prepared.cmd.stdin(Stdio::piped());
-        let child = prepared.cmd.spawn().map_err(|_| Failure::Setup)?;
-        let mut stream = Self::from_pipes(
-            child,
-            Duration::from_millis(config.wall_ms),
-            config.max_output_bytes,
-        )?;
-        let mut line = Vec::new();
-        stream.read_line_within(&mut line, stream.wall)?;
-        if line != b"ready\n" {
-            return Err(Failure::OutputInvalid);
-        }
-        Ok(stream)
-    }
-
     /// Read one newline-delimited frame before `timeout` elapses.
     pub fn read_line_within(
         &mut self,
@@ -130,29 +104,74 @@ impl Stream {
         }
     }
 
-    /// Send one complete timestamp batch and wait for its actions.
-    pub fn exchange(&mut self, line: &[u8], response: &mut Vec<u8>) -> Result<(), Failure> {
-        self.exchange_within(line, response, self.wall)
-    }
-
     /// Send one request line and read one response line before `timeout` elapses.
     pub fn exchange_within(
         &mut self,
-        mut line: &[u8],
+        line: &[u8],
         response: &mut Vec<u8>,
         timeout: Duration,
     ) -> Result<(), Failure> {
         let until = Instant::now() + timeout;
+        self.send(line, until)?;
+        self.read_line(response, until)
+    }
+
+    /// Send one length-prefixed frame and read the body of one length-prefixed
+    /// reply of at most `max_reply` bytes before `timeout` elapses. The length
+    /// is a little-endian `u32`.
+    pub fn exchange_frame(
+        &mut self,
+        frame: &[u8],
+        reply: &mut Vec<u8>,
+        max_reply: usize,
+        timeout: Duration,
+    ) -> Result<(), Failure> {
+        let until = Instant::now() + timeout;
+        self.send(frame, until)?;
+        let mut len = [0; 4];
+        self.read_exact(&mut len, until)?;
+        let len = u32::from_le_bytes(len) as usize;
+        if len > max_reply {
+            return Err(Failure::OutputLimit);
+        }
+        reply.resize(len, 0);
+        self.read_exact(reply, until)
+    }
+
+    fn send(&mut self, mut bytes: &[u8], until: Instant) -> Result<(), Failure> {
         let input = self.input.as_mut().ok_or(Failure::Setup)?;
-        while !line.is_empty() {
+        while !bytes.is_empty() {
             ready(input, libc::POLLOUT, until)?;
-            match input.write(line) {
-                Ok(n) if n > 0 => line = &line[n..],
+            match input.write(bytes) {
+                Ok(n) if n > 0 => bytes = &bytes[n..],
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
                 _ => return Err(Failure::Exit),
             }
         }
-        self.read_line(response, until)
+        Ok(())
+    }
+
+    fn read_exact(&mut self, mut buffer: &mut [u8], until: Instant) -> Result<(), Failure> {
+        while !buffer.is_empty() {
+            match self.output.read(buffer) {
+                Ok(0) => return Err(Failure::Exit),
+                Ok(n) => buffer = &mut buffer[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    ready(self.output.get_ref(), libc::POLLIN, until)?;
+                }
+                Err(_) => return Err(Failure::Exit),
+            }
+        }
+        Ok(())
+    }
+
+    /// The child's largest resident set so far.
+    pub fn peak_rss_kib(&self) -> Option<u64> {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).ok()?;
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))?;
+        line.trim().strip_suffix(" kB")?.trim().parse().ok()
     }
 
     pub fn finish(mut self) -> Result<(), Failure> {

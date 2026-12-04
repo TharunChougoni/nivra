@@ -1,8 +1,9 @@
-//! One-time OS hardening applied in `pre_exec` before loading any Python
-//! strategy: close inherited fds, rlimits (memory, open files, file size — no
-//! lifetime CPU limit), `no_new_privs`, Landlock (read-only Python/stdlib/runner,
-//! TCP bind/connect denied), and seccomp blocking sockets, process creation,
-//! and ptrace.
+//! One-time OS hardening, applied in `pre_exec` before loading any Python
+//! strategy or by a Luau worker to itself: close inherited fds, rlimits (memory,
+//! open files, file size — no lifetime CPU limit), `no_new_privs`, Landlock
+//! (read-only Python/stdlib/runner or no path at all, TCP bind/connect denied),
+//! and seccomp blocking sockets, process creation, and ptrace. A Luau worker
+//! also loses opening files, starting programs and sending signals.
 use std::{
     collections::BTreeSet,
     ffi::CString,
@@ -94,7 +95,25 @@ fn cstring(path: &Path) -> Option<CString> {
     CString::new(path.as_os_str().as_bytes()).ok()
 }
 
-fn seccomp_program() -> Result<Vec<libc::sock_filter>, &'static str> {
+/// Calls a worker never needs once it runs. Landlock already refuses the paths
+/// where the kernel has it, and io_uring would bypass the filter itself.
+const SELF_CONTAINED_DENIED: [libc::c_long; 13] = [
+    libc::SYS_open,
+    libc::SYS_openat,
+    libc::SYS_openat2,
+    libc::SYS_creat,
+    libc::SYS_execve,
+    libc::SYS_execveat,
+    libc::SYS_io_uring_setup,
+    libc::SYS_kill,
+    libc::SYS_tkill,
+    libc::SYS_tgkill,
+    libc::SYS_rt_sigqueueinfo,
+    libc::SYS_rt_tgsigqueueinfo,
+    libc::SYS_pidfd_send_signal,
+];
+
+fn seccomp_program(denied: &[libc::c_long]) -> Result<Vec<libc::sock_filter>, &'static str> {
     #[cfg(not(target_arch = "x86_64"))]
     {
         Err("strategy_sandbox_setup")
@@ -158,12 +177,15 @@ fn seccomp_program() -> Result<Vec<libc::sock_filter>, &'static str> {
             libc::SYS_ptrace,
             libc::SYS_process_vm_readv,
             libc::SYS_process_vm_writev,
-        ] {
+        ]
+        .iter()
+        .chain(denied)
+        {
             insns.push(libc::sock_filter {
                 code: 0x15,
                 jt: 0,
                 jf: 1,
-                k: nr as u32,
+                k: *nr as u32,
             });
             insns.push(libc::sock_filter {
                 code: 0x06,
@@ -231,11 +253,23 @@ impl HardeningPlan {
             landlock_abi: probe_landlock_abi(),
             ro_dirs,
             ro_files,
-            seccomp_filter: seccomp_program()?,
+            seccomp_filter: seccomp_program(&[])?,
         })
     }
 
-    unsafe fn apply_in_pre_exec(&self) -> std::io::Result<()> {
+    /// A plan for a running process that needs no file again.
+    fn self_contained(memory_bytes: u64) -> Result<Self, &'static str> {
+        Ok(Self {
+            memory_bytes,
+            max_open_files: 8,
+            landlock_abi: probe_landlock_abi(),
+            ro_dirs: Vec::new(),
+            ro_files: Vec::new(),
+            seccomp_filter: seccomp_program(&SELF_CONTAINED_DENIED)?,
+        })
+    }
+
+    unsafe fn apply(&self) -> std::io::Result<()> {
         // 1. Close any inherited descriptors beyond stdio (0, 1, 2).
         if unsafe {
             libc::syscall(
@@ -402,11 +436,22 @@ impl HardeningPlan {
 
 /// Install full OS hardening + process-group isolation on `cmd`.
 pub fn install_pre_exec(cmd: &mut Command, plan: HardeningPlan) {
-    // SAFETY: `apply_in_pre_exec` uses only async-signal-safe syscalls on
+    // SAFETY: `apply` uses only async-signal-safe syscalls on
     // pre-allocated buffers owned by `plan`.
     unsafe {
-        cmd.pre_exec(move || plan.apply_in_pre_exec());
+        cmd.pre_exec(move || plan.apply());
     }
+}
+
+/// Harden the calling process for good: no files, network, children or
+/// descriptors beyond stdio, and at most `memory_bytes` of address space.
+/// Call it before the process starts a thread or reads untrusted input,
+/// because the filters cover only the calling thread and its descendants.
+pub fn apply_worker_hardening(memory_bytes: u64) -> std::io::Result<()> {
+    let plan = HardeningPlan::self_contained(memory_bytes).map_err(std::io::Error::other)?;
+    // SAFETY: the calls read only buffers that `plan` owns. A worker calls this
+    // before it opens a descriptor of its own, so none it closes is in use.
+    unsafe { plan.apply() }
 }
 
 /// Install process-group isolation only (without rlimits/Landlock/seccomp).

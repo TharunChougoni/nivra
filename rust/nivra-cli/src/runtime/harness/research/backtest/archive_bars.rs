@@ -3,11 +3,11 @@ use nivra_research::archive_bars::{ABI, EVIDENCE, Request};
 use nivra_store::market_archive::BarWindow;
 
 pub(crate) const ARCHIVE_BARS_DATASET_ID: &str = "archive_bars";
-const RUNTIME_LIMIT: u64 = 128 * 1024 * 1024;
 const INPUT_LIMIT: u64 = 4 * 1024 * 1024;
 const OUTPUT_LIMIT: u64 = 48_000;
 
-fn runtime_path() -> Result<PathBuf> {
+/// The binary `name` that was built and installed with this one.
+fn sibling(name: &str) -> Result<PathBuf> {
     let bin = std::env::current_exe()?;
     #[cfg(test)]
     if let Some(profile) = bin
@@ -16,16 +16,23 @@ fn runtime_path() -> Result<PathBuf> {
         .and_then(Path::parent)
     {
         if std::env::var_os("NIVRA_ARCHIVE_BAR_PERF").is_some() {
-            return Ok(profile.with_file_name("release").join("nivra-analysis"));
+            return Ok(profile.with_file_name("release").join(name));
         }
-        return Ok(profile.join("nivra-analysis"));
+        return Ok(profile.join(name));
     }
-    Ok(bin.with_file_name("nivra-analysis"))
+    Ok(bin.with_file_name(name))
+}
+
+/// The binary this process starts as `bar-worker`.
+pub(crate) fn bar_worker_program() -> Result<PathBuf> {
+    sibling("nivra")
 }
 
 fn runtime_image() -> Result<Vec<u8>> {
-    let path = fs::canonicalize(runtime_path()?).map_err(|_| "archive_bars_worker_unavailable")?;
-    crate::read_bounded(&path, RUNTIME_LIMIT).map_err(|_| "archive_bars_worker_unavailable".into())
+    let path = fs::canonicalize(sibling("nivra-analysis")?)
+        .map_err(|_| "archive_bars_worker_unavailable")?;
+    crate::read_bounded(&path, worker::ARCHIVE_BARS_RUNTIME_LIMIT as u64)
+        .map_err(|_| "archive_bars_worker_unavailable".into())
 }
 
 fn ensure_private_dir(path: &Path) -> std::result::Result<(), &'static str> {

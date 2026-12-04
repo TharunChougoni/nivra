@@ -97,6 +97,9 @@ enum Task {
         #[arg(default_value = ".")]
         root: PathBuf,
     },
+    /// Internal: serve one bar strategy over stdin and stdout, without files or network.
+    #[command(hide = true)]
+    BarWorker,
     /// Backtest every bar strategy in a directory against an archive and write a leaderboard.
     BarBench {
         /// Archive URL without a password, as in `market_archive.url`.
@@ -129,7 +132,8 @@ enum Task {
         /// Wall budget per strategy in seconds (at most 600).
         #[arg(long, default_value_t = 600)]
         budget_secs: u64,
-        #[arg(long, default_value_t = std::thread::available_parallelism().map_or(1, |n| n.get()))]
+        /// Strategies that run at once, each in a worker of its own.
+        #[arg(long, default_value_t = bar_bench::MAX_JOBS, value_parser = bar_bench::parse_jobs)]
         jobs: usize,
         /// Markdown leaderboard path.
         #[arg(long)]
@@ -141,6 +145,15 @@ enum Task {
 }
 fn main() -> ExitCode {
     let root = match Args::parse().command {
+        Task::BarWorker => {
+            return match nivra_sandbox::luau::bar::run_bar_worker_stdio() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(code) => {
+                    eprintln!("{code}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Task::WatchProgress { root } => {
             return match progress::run(&root) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -292,7 +305,15 @@ fn main() -> ExitCode {
             output,
             json,
         } => {
+            let worker = match std::env::current_exe() {
+                Ok(worker) => worker,
+                Err(error) => {
+                    eprintln!("bar_bench_worker_unavailable {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let options = bar_bench::Options {
+                worker,
                 archive_url,
                 password_file,
                 strategies,

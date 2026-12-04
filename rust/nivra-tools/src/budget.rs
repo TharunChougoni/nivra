@@ -35,12 +35,15 @@
 //! IST time, statistics, option pricing and rolling windows.
 //! Eleven cover the embedded Luau VM: limits, the frozen environment, strict
 //! input tables, the `nivra` helpers, determinism and the compile check.
+//! Six cover Luau bar strategies: the script contract, refused targets, the worker's
+//! frames, the hardened worker process, translation probes and exact parity with a
+//! recorded Python run.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 616;
+pub const LIMIT: usize = 622;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

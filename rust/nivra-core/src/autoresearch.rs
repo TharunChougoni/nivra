@@ -430,7 +430,7 @@ mod tests {
         let (a, b, c, d) = (hash('a'), hash('b'), hash('c'), hash('d'));
         let base = ExperimentIdentity {
             stage: Stage::Bars,
-            abi: "archive_bars_v1",
+            abi: "archive_bars_luau_v1",
             source_sha256: &a,
             params_sha256: &b,
             manifest_sha256: &c,

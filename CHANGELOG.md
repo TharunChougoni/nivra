@@ -1,5 +1,29 @@
 # Source snapshot
 
+## Unreleased
+
+### Changed
+
+- **Bar strategies are Luau.** `archive_bars_luau_v1` replaces `archive_bars_v1`,
+  and a Python bar strategy no longer runs. A script defines
+  `on_bars(at_ms, split, bars, execution, params, state)`, reads column arrays and
+  the trusted book, and returns `{ id, units }` targets. See
+  [the contract](docs/RESEARCH.md#backtest-years-of-archived-bars).
+- A bar strategy runs in `nivra bar-worker`, a child process with no files,
+  network, environment or children. Bar jobs, holdout confirmations and
+  translation probes no longer need Bubblewrap or Python.
+- A bar strategy that fails says why in its code, such as
+  `archive_bars_strategy_runtime_error` or `archive_bars_strategy_output_invalid`,
+  instead of `archive_bars_strategy_exchange_failed`.
+- `nivra-tools bar-bench` runs `<name>.luau` strategies, at most two at once. It
+  also reports the time spent in the strategy and its peak memory.
+
+### Upgrade
+
+1. Set `autoresearch.campaign.name` to a new name. An old campaign pins the old
+   runner and holds Python bar strategies, so its bar jobs are refused with
+   `archive_bars_runner_changed`.
+
 ## 0.28.0 — 2026-12-04
 
 ### Fixed

@@ -14,7 +14,7 @@ options; `strategy_execution.options_fallback` names it.
 - **Action strategies** (`strategy_actions_v1`) define `on_observation(obs)`
   and run on each live or replayed observation inside the persistent hardened
   Python worker. See [Action strategies](../docs/RESEARCH.md#action-strategies).
-- **Bar strategies** (`archive_bars_v1`) run over archived daily or minute
+- **Bar strategies** (`archive_bars_luau_v1`) run over archived daily or minute
   bars. See [archived bars](../docs/RESEARCH.md#backtest-years-of-archived-bars).
   [BENCHMARK.md](BENCHMARK.md) holds their results on real NSE data.
 
@@ -89,7 +89,7 @@ nivra strategy-lab replay-strategy --source strategies/vwap_reversion.py \
 ## Bar strategies
 
 A bar strategy's params file is
-`{"abi":"archive_bars_v1","unit":"day"|"minute","params":{...}}`. The
+`{"abi":"archive_bars_luau_v1","unit":"day"|"minute","params":{...}}`. The
 research lane takes the `params` object. Each strategy works out its own
 cash and holdings, because the engine does not report fills, from
 `capital_rupees` and a `cost_bps` allowance. Daily strategies trade names

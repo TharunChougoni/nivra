@@ -1204,7 +1204,7 @@ fn archive_replay_scopes_the_tape_to_the_ranked_universe() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires NIVRA_ARCHIVE_TEST_URL, bubblewrap, a systemd user bus and a built nivra-analysis"]
+#[ignore = "requires NIVRA_ARCHIVE_TEST_URL, a systemd user bus and a built nivra-analysis"]
 fn archive_bar_job_replays_closed_splits() -> Result<()> {
     use nivra_core::finance::Amount;
     use nivra_store::market_archive::{BarUnit, BarWindow, init, ist_midnight};
@@ -1311,17 +1311,15 @@ fn archive_bar_job_replays_closed_splits() -> Result<()> {
         }))?);
     }
     // One small round trip per split after the strategy has inspected a full batch.
-    let source = r#"from statistics import mean
-def on_bars(at, split, bars, params, state):
-    n = state.get(split, 0)
+    let source = r#"function on_bars(_, split, bars, _, params, state)
+    local n = state[split] or 0
     state[split] = n + 1
-    average_close = mean(row[4] for row in bars)
-    if n == 0 and average_close > params["minimum"]:
-        return [[0, 1]]
-    if n == 1:
-        return [[0, 0]]
-    return []
-"#;
+    if n == 0 and nivra.stats.mean(bars.close_paise) > params.minimum then
+        return { { id = bars.id[1], units = 1 } }
+    end
+    if n == 1 then return { { id = bars.id[1], units = 0 } } end
+    return {}
+end"#;
     let mut args = candidate_submit_args("archive-bars-integration", source);
     args.params = json!({"minimum":0});
     args.dataset_id = ARCHIVE_BARS_DATASET_ID.into();

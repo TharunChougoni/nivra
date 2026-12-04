@@ -156,8 +156,8 @@ pub(crate) fn command_plan(launch: &Launch, root: &Path) -> Result<CommandPlan, 
     ];
     let stage = stage.as_os_str().to_str().ok_or(RunnerError::Unavailable)?;
     if launch.spec.capability == nivra_store::research_jobs::SpecCapability::ArchiveBars {
-        // Only the fixed Rust worker runs with archive access. It launches
-        // Python inside the separate no-network strategy sandbox.
+        // Only the fixed Rust worker runs with archive access. It runs
+        // the strategy in a hardened process of its own.
         argv.pop(); // Insert the properties before the command separator.
         argv.extend([
             "--property".into(),
