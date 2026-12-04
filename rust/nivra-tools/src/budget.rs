@@ -41,12 +41,14 @@
 //! Five more cover Luau action strategies: the script contract, refused actions,
 //! limits, the worker's frames, rounding to paise and the `strategy-check` command,
 //! after the pickle parity test went with the Python worker.
+//! Three more cover Luau rankers (`ranker_luau_v1`): the frozen snapshot contract,
+//! output/input/resource enforcement, and the hardened worker frames.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 627;
+pub const LIMIT: usize = 630;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

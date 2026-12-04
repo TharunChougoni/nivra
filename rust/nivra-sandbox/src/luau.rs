@@ -17,6 +17,7 @@
 pub mod action;
 pub mod bar;
 mod prelude;
+pub mod ranker;
 #[cfg(test)]
 mod tests;
 mod wire;

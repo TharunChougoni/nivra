@@ -81,7 +81,7 @@
 1	scorer	rust/nivra-cli/src/runtime/wide/controller/trading.rs
 1	scorer	rust/nivra-cli/src/runtime/wide/controller/view.rs
 25	scorer	rust/nivra-cli/src/runtime/wide/shadow.rs
-13	scorer	rust/nivra-cli/src/runtime/wide/tests/selection.rs
+9	scorer	rust/nivra-cli/src/runtime/wide/tests/selection.rs
 21	scorer	rust/nivra-cli/src/runtime/wide/tests/shadow_scoring.rs
 7	scorer	rust/nivra-cli/src/runtime/workspace/mod.rs
 2	scorer	rust/nivra-cli/src/strategy_lab.rs

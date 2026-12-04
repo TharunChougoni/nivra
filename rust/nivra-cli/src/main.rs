@@ -276,6 +276,9 @@ enum Command {
     /// Internal: serve one action strategy over stdin and stdout, without files or network.
     #[command(hide = true)]
     StrategyWorker,
+    /// Internal: serve one ranker script over stdin and stdout, without files or network.
+    #[command(hide = true)]
+    RankerWorker,
     /// Compile a Luau strategy in its sandbox and run it on a synthetic market; never trades.
     StrategyCheck(runtime::strategy::check::Args),
     /// Settle one interrupted current-session history attempt as reviewed failed/no-replay.
@@ -372,6 +375,7 @@ fn main() -> ExitCode {
         Command::Planner { command } => runtime::planner::entry(command),
         Command::BarWorker => served(nivra_sandbox::luau::bar::run_bar_worker_stdio()),
         Command::StrategyWorker => served(nivra_sandbox::luau::action::run_action_worker_stdio()),
+        Command::RankerWorker => served(nivra_sandbox::luau::ranker::run_ranker_worker_stdio()),
         Command::StrategyCheck(args) => runtime::strategy::check::entry(&args),
         Command::Strategy { config, command } => runtime::strategy_library::entry(&config, command),
         Command::Alert {

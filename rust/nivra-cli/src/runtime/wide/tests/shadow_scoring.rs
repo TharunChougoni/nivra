@@ -288,13 +288,12 @@ fn shadow_inputs_use_receipt_minutes_and_skip_missing_references() {
 #[test]
 fn shadow_scorer_is_disabled_without_io_and_failure_preserves_live_projection() {
     let dir = tempfile::tempdir().unwrap();
-    let scorer = dir.path().join("scorer.py");
+    let scorer = dir.path().join("scorer.luau");
     let params = dir.path().join("params.json");
     let mut settings: super::super::super::discovery::Settings =
         serde_json::from_value(serde_json::json!({
             "max_scan_age_ms":2000,"max_prospects":10,
-            "shadow_scorer":{"scorer_path":scorer,"params_path":params},
-            "scorer_sandbox":{"bwrap_path":"/nonexistent/nivra-bwrap"}
+            "shadow_scorer":{"scorer_path":scorer,"params_path":params}
         }))
         .unwrap();
     settings.validate().unwrap();
@@ -345,15 +344,12 @@ fn shadow_scorer_is_disabled_without_io_and_failure_preserves_live_projection() 
     assert!(status.unwrap().get("shadow_scorer").is_none());
     assert!(shadow.last_evaluation.is_none());
     assert!(!scorer.exists() && !params.exists());
-    std::fs::write(&scorer, "print('{}')").unwrap();
+    std::fs::write(&scorer, "function score(snapshot) error('fail') end").unwrap();
     std::fs::write(&params, "{}").unwrap();
     settings.shadow_scorer.as_mut().unwrap().enabled = true;
     settings.validate().unwrap();
     shadow.evaluate(&settings, &scan, &instruments, now, None);
-    assert_eq!(
-        shadow.status.as_ref().unwrap()["fallback_reason"],
-        "unavailable"
-    );
+    assert_eq!(shadow.status.as_ref().unwrap()["fallback_reason"], "exit");
     assert_eq!(shadow.status.as_ref().unwrap()["ineligible_count"], 1);
     let mut status = Some(projection.clone());
     shadow.attach(&mut status);
@@ -416,7 +412,30 @@ fn shadow_scorer_is_disabled_without_io_and_failure_preserves_live_projection() 
         status["comparison"]["default_top"],
         serde_json::json!([instruments[0].key, two_instruments[1].key])
     );
-    assert_eq!(status["fallback_reason"], "unavailable");
+    assert_eq!(status["fallback_reason"], "exit");
+    // A valid Luau ranker scores the shortlisted row in the hardened worker.
+    std::fs::write(
+        &scorer,
+        r#"
+        function score(snapshot)
+            assert(snapshot.abi == "ranker_luau_v1")
+            local out = {}
+            for _, row in snapshot.rows do
+                out[row.key] = (row.features.move_bps or 0) + snapshot.params.bias
+            end
+            return out
+        end
+        "#,
+    )
+    .unwrap();
+    std::fs::write(&params, r#"{"bias": 5.0}"#).unwrap();
+    shadow.last_evaluation = None;
+    shadow.evaluate(&settings, &scan, &two_instruments, now, Some(&keys));
+    let status = shadow.status.as_ref().unwrap();
+    assert!(status.get("fallback_reason").is_none(), "{status}");
+    assert_eq!(status["top"][0]["instrument_key"], instruments[0].key);
+    assert_eq!(status["comparison"]["input_rows"], 1);
+    assert_eq!(status["comparison"]["overlap_top_n"], 1);
     let all_features = nivra_sandbox::Features::from([
         ("A".into(), serde_json::json!({"move_bps":1})),
         ("B".into(), serde_json::json!({"move_bps":2})),

@@ -147,10 +147,6 @@ fn strategy_selection_mode_defaults_parses_and_rejects_unsafe_live() {
 }
 #[test]
 fn live_selection_scores_reorder_filter_and_change_candidates() {
-    if !std::path::Path::new("/usr/bin/bwrap").is_file() {
-        eprintln!("skipping live ranking fixture: bwrap unavailable");
-        return;
-    }
     let now = start();
     let (scan, instruments) = live_scan(now);
     let dir = tempfile::tempdir().unwrap();
@@ -158,7 +154,7 @@ fn live_selection_scores_reorder_filter_and_change_candidates() {
     let label = live_label(&scan, now);
     let version = add_live_version(
         &path,
-        "print('{\"A\": 1, \"C\": 9}')",
+        "function score(s) return { A = 1, C = 9 } end",
         serde_json::json!({}),
         &label,
     );
@@ -259,7 +255,7 @@ fn reviewed_research_ranker_scores_from_the_registered_source() {
         )
         .unwrap();
     };
-    let source = "print('{\"A\": 1, \"C\": 9}')\n";
+    let source = "function score(s) return { A = 1, C = 9 } end\n";
     write(source);
     let sha = digest(source.as_bytes());
     let register = |expected_sha256: String| {
@@ -287,7 +283,7 @@ fn reviewed_research_ranker_scores_from_the_registered_source() {
     );
 
     // A subsequent workspace edit cannot change the reviewed source.
-    write("print('{}')\n");
+    write("function score(s) return {} end\n");
     discovery
         .strategy_selection
         .as_mut()
@@ -300,9 +296,6 @@ fn reviewed_research_ranker_scores_from_the_registered_source() {
         observer.status.as_ref().unwrap()["reason"],
         "ReviewedPaperTrial"
     );
-    if !Path::new("/usr/bin/bwrap").is_file() {
-        return;
-    }
     let live = observer
         .live_ranking(&discovery, &scan, &instruments, &baseline, now)
         .unwrap();
@@ -410,147 +403,84 @@ fn live_fallbacks_cover_selection_sandbox_and_source_failures() {
         observer.status.as_ref().unwrap()["fallback"]["detail"],
         "missing_source"
     );
-    // Sandbox setup failure is typed and never falls back to direct execution.
-    let path = dir.path().join("sandbox-failure.sqlite");
-    let label = live_label(&scan, now);
-    let version = add_live_version(&path, "print('{\"A\": 1}')", serde_json::json!({}), &label);
-    let mut settings = live_settings(&path);
-    settings.scorer_sandbox = Some(nivra_sandbox::ScorerSandboxConfig {
-        bwrap_path: "/nonexistent/nivra-bwrap".into(),
-        ..Default::default()
-    });
-    let mut observer = ShadowSelection {
-        status: Some(serde_json::json!({"regime":label})),
-        state: nivra_sandbox::selector::SelectorState {
-            active: version.sha256,
-            last_switch_ms: None,
-        },
-        ..Default::default()
-    };
-    assert!(
-        observer
-            .live_ranking(&settings, &scan, &instruments, &projection, now)
-            .is_none()
-    );
-    assert_eq!(
-        observer.status.as_ref().unwrap()["fallback"]["detail"],
-        "sandbox_unavailable"
-    );
-    assert_eq!(observer.status.as_ref().unwrap()["live_applied"], false);
-    // Invalid and empty score maps fail closed. Real execution needs bwrap.
-    if std::path::Path::new("/usr/bin/bwrap").is_file() {
-        for (source, inputs, detail) in [
-            (
-                "print('{\"params\": 1}')",
-                serde_json::json!({"x":1}),
-                "invalid_scores",
-            ),
-            ("print('{}')", serde_json::json!({}), "no_scored_candidates"),
-        ] {
-            let path = dir.path().join(format!("{detail}.sqlite"));
-            let label = live_label(&scan, now);
-            let version = add_live_version(&path, source, inputs, &label);
-            let settings = live_settings(&path);
-            let mut observer = ShadowSelection {
-                status: Some(serde_json::json!({"regime":label})),
-                state: nivra_sandbox::selector::SelectorState {
-                    active: version.sha256,
-                    last_switch_ms: None,
-                },
-                ..Default::default()
-            };
-            assert!(
-                observer
-                    .live_ranking(&settings, &scan, &instruments, &projection, now)
-                    .is_none()
-            );
-            let fallback = &observer.status.as_ref().unwrap()["fallback"];
-            assert_eq!(fallback["detail"], detail);
-            assert_eq!(observer.status.as_ref().unwrap()["live_applied"], false);
-        }
-        // Every typed sandbox failure and a score set with no eligible
-        // prospect has a stable fallback reason.
+    // Invalid and empty score maps fail closed in the hardened Luau ranker worker.
+    for (source, inputs, detail) in [
+        (
+            "function score(s) return { params = 1 } end",
+            serde_json::json!({"x":1}),
+            "sandbox_output_invalid",
+        ),
+        (
+            "function score(s) return {} end",
+            serde_json::json!({}),
+            "no_scored_candidates",
+        ),
+    ] {
+        let path = dir.path().join(format!("{detail}.sqlite"));
         let label = live_label(&scan, now);
-        let cases = [
-            (
-                "sandbox_config",
-                "print('{\"A\":1}')",
-                nivra_sandbox::ScorerSandboxConfig {
-                    max_keys: 0,
-                    ..Default::default()
-                },
-            ),
-            (
-                "sandbox_input",
-                "print('{\"A\":1}')",
-                nivra_sandbox::ScorerSandboxConfig {
-                    max_keys: 1,
-                    ..Default::default()
-                },
-            ),
-            (
-                "sandbox_setup",
-                "print('{\"A\":1}')",
-                nivra_sandbox::ScorerSandboxConfig {
-                    python_path: "/nonexistent/nivra-python".into(),
-                    ..Default::default()
-                },
-            ),
-            (
-                "sandbox_exit",
-                "raise SystemExit(2)",
-                nivra_sandbox::ScorerSandboxConfig::default(),
-            ),
-            (
-                "sandbox_wall_timeout",
-                "import time; time.sleep(5)",
-                nivra_sandbox::ScorerSandboxConfig {
-                    wall_ms: 1,
-                    ..Default::default()
-                },
-            ),
-            (
-                "sandbox_output_limit",
-                "print('{\"A\":1}')",
-                nivra_sandbox::ScorerSandboxConfig {
-                    max_output_bytes: 4,
-                    ..Default::default()
-                },
-            ),
-            (
-                "sandbox_output_invalid",
-                "print('[]')",
-                nivra_sandbox::ScorerSandboxConfig::default(),
-            ),
-        ];
-        for (detail, source, sandbox) in cases {
-            let path = dir.path().join(format!("{detail}.sqlite"));
-            let version = add_live_version(&path, source, serde_json::json!({}), &label);
-            let mut settings = live_settings(&path);
-            settings.scorer_sandbox = Some(sandbox);
-            let mut observer = ShadowSelection {
-                regime: Some(label.clone()),
-                status: Some(serde_json::json!({"regime":label.clone()})),
-                state: nivra_sandbox::selector::SelectorState {
-                    active: version.sha256,
-                    last_switch_ms: None,
-                },
-                ..Default::default()
-            };
-            assert!(
-                observer
-                    .live_ranking(&settings, &scan, &instruments, &projection, now)
-                    .is_none()
-            );
-            assert_eq!(
-                observer.status.as_ref().unwrap()["fallback"]["detail"],
-                detail
-            );
-        }
-        let path = dir.path().join("no-overlap.sqlite");
-        let version = add_live_version(&path, "print('{\"A\": 1}')", serde_json::json!({}), &label);
+        let version = add_live_version(&path, source, inputs, &label);
         let settings = live_settings(&path);
-        let restricted = serde_json::json!({"prospects":[{"instrument_key":"Z"}]});
+        let mut observer = ShadowSelection {
+            status: Some(serde_json::json!({"regime":label})),
+            state: nivra_sandbox::selector::SelectorState {
+                active: version.sha256,
+                last_switch_ms: None,
+            },
+            ..Default::default()
+        };
+        assert!(
+            observer
+                .live_ranking(&settings, &scan, &instruments, &projection, now)
+                .is_none()
+        );
+        let fallback = &observer.status.as_ref().unwrap()["fallback"];
+        assert_eq!(fallback["detail"], detail);
+        assert_eq!(observer.status.as_ref().unwrap()["live_applied"], false);
+    }
+    // Every typed sandbox failure and a score set with no eligible
+    // prospect has a stable fallback reason.
+    let label = live_label(&scan, now);
+    let cases = [
+        (
+            "sandbox_config",
+            "function score(s) return { A = 1 } end",
+            nivra_sandbox::ScorerSandboxConfig {
+                max_keys: 0,
+                ..Default::default()
+            },
+        ),
+        (
+            "sandbox_input",
+            "function score(s) return { A = 1 } end",
+            nivra_sandbox::ScorerSandboxConfig {
+                max_keys: 1,
+                ..Default::default()
+            },
+        ),
+        (
+            "sandbox_exit",
+            "function score(s) error('boom') end",
+            nivra_sandbox::ScorerSandboxConfig::default(),
+        ),
+        (
+            "sandbox_wall_timeout",
+            "function score(s) while true do end end",
+            nivra_sandbox::ScorerSandboxConfig {
+                wall_ms: 1,
+                ..Default::default()
+            },
+        ),
+        (
+            "sandbox_output_invalid",
+            "function score(s) return 123 end",
+            nivra_sandbox::ScorerSandboxConfig::default(),
+        ),
+    ];
+    for (detail, source, sandbox) in cases {
+        let path = dir.path().join(format!("{detail}.sqlite"));
+        let version = add_live_version(&path, source, serde_json::json!({}), &label);
+        let mut settings = live_settings(&path);
+        settings.scorer_sandbox = Some(sandbox);
         let mut observer = ShadowSelection {
             regime: Some(label.clone()),
             status: Some(serde_json::json!({"regime":label.clone()})),
@@ -562,20 +492,47 @@ fn live_fallbacks_cover_selection_sandbox_and_source_failures() {
         };
         assert!(
             observer
-                .live_ranking(&settings, &scan, &instruments, &restricted, now)
+                .live_ranking(&settings, &scan, &instruments, &projection, now)
                 .is_none()
         );
         assert_eq!(
             observer.status.as_ref().unwrap()["fallback"]["detail"],
-            "no_scored_candidates"
+            detail
         );
     }
-    // The exact-source path is still exercised without the hostile sandbox.
+    let path = dir.path().join("no-overlap.sqlite");
+    let version = add_live_version(
+        &path,
+        "function score(s) return { A = 1 } end",
+        serde_json::json!({}),
+        &label,
+    );
+    let settings = live_settings(&path);
+    let restricted = serde_json::json!({"prospects":[{"instrument_key":"Z"}]});
+    let mut observer = ShadowSelection {
+        regime: Some(label.clone()),
+        status: Some(serde_json::json!({"regime":label.clone()})),
+        state: nivra_sandbox::selector::SelectorState {
+            active: version.sha256,
+            last_switch_ms: None,
+        },
+        ..Default::default()
+    };
+    assert!(
+        observer
+            .live_ranking(&settings, &scan, &instruments, &restricted, now)
+            .is_none()
+    );
+    assert_eq!(
+        observer.status.as_ref().unwrap()["fallback"]["detail"],
+        "no_scored_candidates"
+    );
+    // The exact-source path succeeds in the hardened Luau ranker worker.
     let path = dir.path().join("valid.sqlite");
     let label = live_label(&scan, now);
     let version = add_live_version(
         &path,
-        "print('{\"A\": 1, \"C\": 9}')",
+        "function score(s) return { A = 1, C = 9 } end",
         serde_json::json!({}),
         &label,
     );
@@ -589,13 +546,11 @@ fn live_fallbacks_cover_selection_sandbox_and_source_failures() {
         },
         ..Default::default()
     };
-    if std::path::Path::new("/usr/bin/bwrap").is_file() {
-        assert!(
-            observer
-                .live_ranking(&settings, &scan, &instruments, &projection, now)
-                .is_some()
-        );
-    }
+    assert!(
+        observer
+            .live_ranking(&settings, &scan, &instruments, &projection, now)
+            .is_some()
+    );
     // Selector-level fallbacks keep their existing reasons plus live detail.
     for (stale, path, detail) in [
         (true, empty.clone(), "stale_data"),
@@ -635,7 +590,12 @@ fn live_fallbacks_cover_selection_sandbox_and_source_failures() {
     // Active paper floor breach falls back before new evidence is considered.
     let path = dir.path().join("floor.sqlite");
     let label = live_label(&scan, now);
-    let version = add_live_version(&path, "print('{}')", serde_json::json!({}), &label);
+    let version = add_live_version(
+        &path,
+        "function score(s) return {} end",
+        serde_json::json!({}),
+        &label,
+    );
     {
         let db = Library::open(&path).unwrap();
         db.record_result(&RunResult {

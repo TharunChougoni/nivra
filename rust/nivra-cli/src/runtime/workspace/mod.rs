@@ -817,9 +817,24 @@ fn score_script(
     features: &nivra_sandbox::Features,
     params_source: Value,
 ) -> Result<Value> {
-    let env_sha256 = nivra_sandbox::env_sha256(sandbox).map_err(sandbox_error)?;
-    let scores = nivra_sandbox::score_source(sandbox, source, features).map_err(sandbox_error)?;
-    let mut out = json!({
+    sandbox.validate().map_err(sandbox_error)?;
+    let source = std::str::from_utf8(source).map_err(|_| "workspace_run_input_invalid")?;
+    let row_count = features
+        .len()
+        .saturating_sub(usize::from(features.contains_key("params")));
+    if row_count > sandbox.max_keys {
+        return Err("workspace_run_input_invalid".into());
+    }
+    let worker = crate::runtime::harness::research::worker_program()
+        .map_err(|_| "workspace_run_sandbox_unavailable")?;
+    let scores = nivra_sandbox::luau::ranker::score_luau_in_worker(
+        &worker,
+        source,
+        features,
+        std::time::Duration::from_millis(sandbox.wall_ms),
+    )
+    .map_err(sandbox_error)?;
+    Ok(json!({
         "script": rel_display(rel),
         "status": "ok",
         "scores": scores,
@@ -828,11 +843,7 @@ fn score_script(
         "execution_authorized": false,
         "evidence_only": true,
         "authority": "advisory_scores_not_orders"
-    });
-    if let Some(hash) = env_sha256 {
-        out["env_sha256"] = json!(hash);
-    }
-    Ok(out)
+    }))
 }
 
 fn install_tool(

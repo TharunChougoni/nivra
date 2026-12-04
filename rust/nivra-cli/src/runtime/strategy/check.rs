@@ -28,7 +28,7 @@ use nivra_sandbox::{
             BAR_ENTRYPOINT, BarDetail, BarExecution, BarPosition, BarSplit, BarVm, BarWorkerBatch,
             BarWorkerInit,
         },
-        check_finite_f64, freeze_strict_table,
+        ranker::{RANKER_ABI, RANKER_ENTRYPOINT, RankerRow, RankerSnapshot, RankerVm},
     },
 };
 use serde_json::{Value, json};
@@ -36,9 +36,9 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
-const RANKER_ENTRYPOINT: &str = "score";
 /// The shipped fee schedule and sizing policies.
 const EXAMPLE_CONFIG: &str =
     include_str!("../../../../../packaging/rust/paper-current.example.json");
@@ -215,7 +215,7 @@ fn check(source: &str, declared: &Declared, kind: Option<Kind>) -> Checked {
         Kind::Action if declared.file["sleeve"] == "options" => options(source, &declared.params),
         Kind::Action => cash(source, &declared.params),
         Kind::Bar => bars(source, declared),
-        Kind::Ranker => ranker(source),
+        Kind::Ranker => ranker(source, &declared.params),
     }
 }
 
@@ -659,41 +659,36 @@ fn bars(source: &str, declared: &Declared) -> Checked {
 
 // ---- Rankers ----
 
-/// One snapshot: `rows` holds each name's features by instrument key.
-fn ranker(source: &str) -> Checked {
-    let vm = LuauVm::new(&LuauLimits::default())?;
-    vm.load(source)?;
+/// One snapshot under `ranker_luau_v1`: 12 synthetic names from falling to rising.
+fn ranker(source: &str, params: &Value) -> Checked {
     const NAMES: i64 = 12;
-    let key = |n: i64| format!("NSE_EQ|CHECK{n:02}");
-    let snapshot = vm.run(|lua| {
-        let rows = lua.create_table()?;
-        for n in 0..NAMES {
-            let row = lua.create_table()?;
+    let mut vm = RankerVm::load(
+        source,
+        &params.to_string(),
+        Duration::from_millis(SandboxConfig::default().wall_ms),
+    )?;
+    let rows = (0..NAMES)
+        .map(|n| {
             let strength = n as f64 / (NAMES - 1) as f64 * 2.0 - 1.0;
-            for (feature, value) in features(10_000 + 5_000 * n, strength, 60) {
-                row.raw_set(feature.as_str(), value)?;
+            let row_features = features(10_000 + 5_000 * n, strength, 60)
+                .into_iter()
+                .map(|(feature, value)| (feature.as_str().to_owned(), value))
+                .collect();
+            RankerRow {
+                key: format!("NSE_EQ|CHECK{n:02}"),
+                features: row_features,
             }
-            rows.raw_set(key(n), row)?;
-        }
-        let snapshot = lua.create_table()?;
-        snapshot.raw_set("at_ms", (MIDNIGHT_MS + 615 * MINUTE_MS) as f64)?;
-        snapshot.raw_set("rows", rows)?;
-        freeze_strict_table(lua, snapshot)
-    })?;
-    let scores: BTreeMap<String, f64> = vm.call(RANKER_ENTRYPOINT, snapshot)?;
+        })
+        .collect();
+    let scores = vm.score(&RankerSnapshot { rows })?;
     if scores.is_empty() {
         return Err(Broken::new("output_invalid", "no name was scored"));
     }
-    for (name, score) in &scores {
-        if !(0..NAMES).any(|n| key(n) == *name) {
-            return Err(Broken::new(
-                "output_invalid",
-                format!("{name} is not in snapshot.rows"),
-            ));
-        }
-        check_finite_f64(*score, name).map_err(|message| Broken::new("output_invalid", message))?;
-    }
-    Ok(json!({"kind": "ranker", "scored": scores.len()}))
+    Ok(json!({
+        "kind": "ranker",
+        "abi": RANKER_ABI,
+        "scored": scores.len(),
+    }))
 }
 
 #[cfg(test)]
@@ -729,6 +724,34 @@ mod tests {
             );
             assert!(report[traded].as_u64() > Some(0), "{report}");
         }
+        let ranker_report = run(
+            r#"function score(snapshot)
+                assert(snapshot.abi == "ranker_luau_v1")
+                assert(snapshot.features["NSE_EQ|MISSING"] == nil)
+                local out = {}
+                for _, row in snapshot.rows do
+                    if row.features.move_bps and row.features.move_bps > 0 then
+                        out[row.key] = row.features.move_bps * (rawget(snapshot.params, "scale") or 1)
+                    end
+                end
+                return out
+            end"#,
+            json!({"params": {"scale": 2}}),
+            Some(Kind::Ranker),
+        );
+        assert_eq!(
+            (
+                &ranker_report["status"],
+                &ranker_report["kind"],
+                &ranker_report["abi"],
+            ),
+            (&json!("ok"), &json!("ranker"), &json!(RANKER_ABI))
+        );
+        assert!(
+            ranker_report["scored"].as_u64() > Some(0),
+            "{ranker_report}"
+        );
+
         let buy = |price: &str, exit: &str| {
             format!(
                 "function on_observation(obs) for _, p in obs.prospects do
@@ -775,6 +798,12 @@ mod tests {
                 "output_invalid",
                 json!(null),
                 "not in snapshot.rows",
+            ),
+            (
+                "function score(s) return {} end".into(),
+                "output_invalid",
+                json!(null),
+                "no name was scored",
             ),
         ] {
             let report = run(&source, json!({}), None);

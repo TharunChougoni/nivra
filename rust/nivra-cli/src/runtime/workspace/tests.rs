@@ -147,7 +147,16 @@ fn workspace_run_allowlist_and_install_gate() {
     fs::create_dir_all(_root.join("tools")).unwrap();
     fs::write(
         _root.join("tools/rank.py"),
-        "import json,sys\nrows=json.load(open(sys.argv[1]))\nprint(json.dumps({k:v['move_bps'] for k,v in rows.items() if k!='params' and v['move_bps']>0}))\n",
+        r#"function score(snapshot)
+    local out = {}
+    for _, row in snapshot.rows do
+        if row.features.move_bps and row.features.move_bps > 0 then
+            out[row.key] = row.features.move_bps
+        end
+    end
+    return out
+end
+"#,
     )
     .unwrap();
     settings.run_allowlist = vec!["tools/rank.py".into()];
@@ -266,24 +275,17 @@ fn workspace_run_allowlist_and_install_gate() {
 fn workspace_ranker_with_research_env_and_report_hashes() {
     let (dir, _root, mut settings) = enabled_book();
     let book = dir.path();
-    let probe = nivra_sandbox::SandboxConfig::default();
-    if !probe.bwrap_path.is_file()
-        || !probe.python_path.is_file()
-        || nivra_sandbox::score_source(&Default::default(), b"print('{}')", &Default::default())
-            .is_err()
-    {
-        assert!(!nivra_sandbox::sandbox_required());
-        return;
-    }
 
     let script = "scratch/env_ranker.py";
-    let source = r#"import json, os, resource, sys
-import numpy
-assert resource.getrlimit(resource.RLIMIT_AS)[0] >= 512 * 1024 * 1024
-assert os.environ.get("OPENBLAS_NUM_THREADS") == "1"
-with open(sys.argv[1]) as f:
-    rows = json.load(f)
-print(json.dumps({k: numpy.score(v["move_bps"]) for k, v in rows.items()}))
+    let source = r#"function score(snapshot)
+    assert(snapshot.abi == "ranker_luau_v1")
+    assert(snapshot.features["NSE_EQ|MISSING"] == nil)
+    local out = {}
+    for _, row in snapshot.rows do
+        out[row.key] = row.features.move_bps * 2.0
+    end
+    return out
+end
 "#;
     execute_scoped(
         book,
@@ -297,45 +299,14 @@ print(json.dumps({k: numpy.score(v["move_bps"]) for k, v in rows.items()}))
     .unwrap();
     let input = json!({"NSE_EQ|A": {"move_bps": 12.0}});
 
-    // Without research_env: ranker fails cleanly (no numpy on sys.path and 256 MiB cap).
-    let no_env = execute_scoped(
-        book,
-        &settings,
-        WorkspaceScope::ResearchSandbox,
-        WorkspaceOp::Run {
-            script: script.into(),
-            input: Some(input.clone()),
-            input_path: None,
-        },
-    )
-    .unwrap_err()
-    .to_string();
-    assert_eq!(no_env, "workspace_run_script_exit");
-
-    // With research_env configured: ranker succeeds, network is refused, and env_sha256 is recorded.
-    let env_dir = tempfile::tempdir().unwrap();
-    fs::write(
-        env_dir.path().join("numpy.py"),
-        b"def score(v):\n    return v * 2.0\n",
-    )
-    .unwrap();
-    let env_sha256 = nivra_sandbox::env::compute_dir_hash(env_dir.path()).unwrap();
-    let env = crate::runtime::research_env::ResearchEnvSettings {
-        env_dir: env_dir.path().to_path_buf(),
-        env_sha256: Some(env_sha256.clone()),
-        memory_mb: 512,
-        cpu_seconds: 10,
-        wall_ms: 15_000,
-        ..Default::default()
-    };
-    env.validate().unwrap();
-    // Even if workspace.network is true, ResearchSandbox keeps network disabled for rankers.
+    // Even if workspace.network is true, rankers run in the locked Luau worker
+    // with no network or filesystem access and record their source hash.
     settings.network = true;
     let scored = execute_scoped_with_env(
         &test_root(book, &settings, WorkspaceScope::ResearchSandbox),
         &settings,
         WorkspaceScope::ResearchSandbox,
-        Some(&env),
+        None,
         WorkspaceOp::Run {
             script: script.into(),
             input: Some(input),
@@ -344,17 +315,17 @@ print(json.dumps({k: numpy.score(v["move_bps"]) for k, v in rows.items()}))
     )
     .unwrap();
     assert_eq!(scored["scores"], json!({"NSE_EQ|A": 24.0}));
-    assert_eq!(scored["env_sha256"], json!(env_sha256));
+    assert_eq!(scored["source_sha256"], json!(digest(source.as_bytes())));
 
-    // Network call is refused inside ResearchSandbox even with research_env configured.
-    let net_script = "scratch/net_probe.py";
+    // Forbidden host/OS globals and invalid outputs are refused cleanly.
+    let probe_script = "scratch/net_probe.py";
     execute_scoped(
         book,
         &settings,
         WorkspaceScope::ResearchSandbox,
         WorkspaceOp::Write {
-            path: net_script.into(),
-            text: "import socket; s=socket.socket(); s.settimeout(.1); s.connect(('1.1.1.1', 53)); print('{}')\n".into(),
+            path: probe_script.into(),
+            text: "function score(snapshot) return { ['NSE_EQ|A'] = os.time() } end\n".into(),
         },
     )
     .unwrap();
@@ -363,9 +334,9 @@ print(json.dumps({k: numpy.score(v["move_bps"]) for k, v in rows.items()}))
             &test_root(book, &settings, WorkspaceScope::ResearchSandbox),
             &settings,
             WorkspaceScope::ResearchSandbox,
-            Some(&env),
+            None,
             WorkspaceOp::Run {
-                script: net_script.into(),
+                script: probe_script.into(),
                 input: Some(json!({"NSE_EQ|A": {"move_bps": 1.0}})),
                 input_path: None,
             },

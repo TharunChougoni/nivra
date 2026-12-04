@@ -477,6 +477,28 @@ fn live_overlaps(
         })
 }
 
+fn score_luau_source(
+    sandbox: &nivra_sandbox::SandboxConfig,
+    source: &str,
+    features: &nivra_sandbox::Features,
+) -> std::result::Result<nivra_sandbox::Scores, nivra_sandbox::Failure> {
+    sandbox.validate()?;
+    let row_count = features
+        .len()
+        .saturating_sub(usize::from(features.contains_key("params")));
+    if row_count > sandbox.max_keys {
+        return Err(nivra_sandbox::Failure::Input);
+    }
+    let worker = crate::runtime::harness::research::worker_program()
+        .map_err(|_| nivra_sandbox::Failure::Unavailable)?;
+    nivra_sandbox::luau::ranker::score_luau_in_worker(
+        &worker,
+        source,
+        features,
+        std::time::Duration::from_millis(sandbox.wall_ms),
+    )
+}
+
 fn score_live(
     settings: &super::super::discovery::Settings,
     version: &nivra_sandbox::library::Version,
@@ -520,9 +542,9 @@ fn score_live(
     if version.inputs.is_object() {
         features.insert("params".into(), version.inputs.clone());
     }
-    let scores = nivra_sandbox::score_source(
+    let scores = score_luau_source(
         &settings.scorer_sandbox.clone().unwrap_or_default(),
-        version.file_body.as_bytes(),
+        &version.file_body,
         &features,
     )
     .map_err(LiveFailure::Sandbox)?;
@@ -697,9 +719,19 @@ impl ShadowScorer {
                 return Err(nivra_sandbox::Failure::Input);
             }
             features.insert("params".into(), params);
-            let scores = nivra_sandbox::score(
+            let file =
+                std::fs::File::open(&cfg.scorer_path).map_err(|_| nivra_sandbox::Failure::Input)?;
+            let mut bytes = Vec::new();
+            file.take(262_145)
+                .read_to_end(&mut bytes)
+                .map_err(|_| nivra_sandbox::Failure::Input)?;
+            if bytes.len() > 262_144 {
+                return Err(nivra_sandbox::Failure::Input);
+            }
+            let source = String::from_utf8(bytes).map_err(|_| nivra_sandbox::Failure::Input)?;
+            let scores = score_luau_source(
                 &settings.scorer_sandbox.clone().unwrap_or_default(),
-                std::path::Path::new(&cfg.scorer_path),
+                &source,
                 &features,
             )?;
             if scores.contains_key("params") {
