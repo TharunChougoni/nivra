@@ -279,6 +279,7 @@ pub(super) fn window_end(from: NaiveDate, end: NaiveDate, unit: &str) -> Result<
 }
 
 mod download;
+pub(crate) use download::Pass;
 pub(super) use download::prepare_daily;
 use download::{DownloadWindow, download};
 
@@ -357,7 +358,8 @@ pub fn backfill_entry(
                 sessions: Some(&request.required_sessions),
             },
             None,
-        )?;
+        )?
+        .require_no_conflicts()?;
         println!("history_backfill_complete");
         Ok(true)
     })();
@@ -377,7 +379,7 @@ pub fn entry(
     end: Option<NaiveDate>,
     interval: Interval,
 ) -> ExitCode {
-    let result = (|| {
+    let result = (|| -> Result<()> {
         let c: Config = serde_json::from_slice(
             &crate::read_bounded(config, 32768).map_err(|_| "history_config")?,
         )?;
@@ -398,10 +400,11 @@ pub fn entry(
                 sessions: None,
             },
             None,
-        )
+        )?
+        .require_no_conflicts()
     })();
     match result {
-        Ok(_) => {
+        Ok(()) => {
             println!("history_download_complete");
             ExitCode::SUCCESS
         }

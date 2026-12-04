@@ -27,6 +27,10 @@
   A finished replay's result now carries `workspace.path`, the report's path.
   No upgrade step: the next workspace access adds the folder to each configured
   fallback.
+- A candle that contradicts an archived one no longer ends history
+  preparation for every later instrument. The archive keeps its bar, the pass
+  continues, and the coverage report names the instrument in
+  `conflicting_instruments`. Manual downloads finish the pass and then fail.
 
 ## 0.26.1 — 2026-12-04
 

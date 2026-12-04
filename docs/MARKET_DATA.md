@@ -781,7 +781,16 @@ restart. The cooldown is at least 10 minutes and honors longer
 waits at least 20 minutes. The existing cutoff and attempt limit still apply.
 For other transient fetch errors, preparation skips at most
 `history_preparation_max_fetch_failures` (default 25) instruments
-whose fetch fails. A manual download fails on the first error.
+whose fetch fails. A manual download fails on the first fetch error.
+
+One request can span days that are already archived. If the provider has since
+restated one of them, the archive refuses the whole response with
+`archive_candle_conflict` and keeps its own bars. The pass continues with the
+other instruments. The report lists the refused ones in
+`conflicting_instruments`, sets `failure` to `archive_candle_conflicts:N`, and
+leaves their missing days in `retryable_missing_bars`. Each conflict also
+prints one `archive_candle_conflict` line with the instrument and dates. A
+manual download or backfill finishes its pass, then exits with a failure.
 
 ## Coverage gaps
 

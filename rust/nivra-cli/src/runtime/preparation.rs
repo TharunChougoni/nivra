@@ -114,6 +114,9 @@ pub struct CoverageReport {
     /// Exact unobserved sessions per instrument; never infer bars from exclusions.
     #[serde(default)]
     pub missing_sessions: BTreeMap<String, Vec<NaiveDate>>,
+    /// Instruments whose provider bars contradict the archived ones in this pass.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub conflicting_instruments: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +143,7 @@ pub(super) fn base_report(
         excluded_bars: 0,
         retryable_missing_bars: required_bars,
         missing_sessions: BTreeMap::new(),
+        conflicting_instruments: BTreeSet::new(),
         failure: None,
         retry_at_ms: None,
     }
@@ -362,16 +366,24 @@ fn preparation_failure_code(error: &(dyn std::error::Error + 'static)) -> String
 
 pub(crate) fn apply_run_outcome(
     mut report: CoverageReport,
-    result: Result<usize>,
+    result: Result<history_download::Pass>,
 ) -> CoverageReport {
     if report.failure.as_deref() == Some("history_preparation_cancelled_or_expired") {
         report.status = CoverageStatus::Failed;
     }
     match result {
-        Ok(skipped) if skipped > 0 && report.failure.is_none() => {
-            report.failure = Some(format!("history_fetch_failures_skipped:{skipped}"));
+        Ok(pass) => {
+            if report.failure.is_none() {
+                report.failure = if !pass.conflicts.is_empty() {
+                    Some(format!("archive_candle_conflicts:{}", pass.conflicts.len()))
+                } else if pass.skipped > 0 {
+                    Some(format!("history_fetch_failures_skipped:{}", pass.skipped))
+                } else {
+                    None
+                };
+            }
+            report.conflicting_instruments = pass.conflicts;
         }
-        Ok(_) => {}
         Err(error) => {
             report.status = CoverageStatus::Failed;
             report.failure = Some(preparation_failure_code(error.as_ref()));
@@ -413,7 +425,7 @@ mod tests {
         }
         let mut inventory = report();
         inventory.failure = Some("history_preparation_cancelled_or_expired".into());
-        let finished = apply_run_outcome(inventory, Ok(0));
+        let finished = apply_run_outcome(inventory, Ok(Default::default()));
         assert_eq!(finished.status, CoverageStatus::Failed);
         assert_eq!(
             finished.failure.as_deref(),

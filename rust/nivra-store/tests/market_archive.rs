@@ -223,7 +223,6 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     assert!(write_quotes(&mut db, &batch).is_err());
     assert_eq!(check(&mut db)?, before_bad);
 
-    let final_base = check(&mut db)?;
     let day = NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
     let bar = || CandleBar {
         day,
@@ -235,6 +234,20 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         volume: 200,
         oi: 0,
     };
+    // One response repeating a bar is not a conflict, new or archived.
+    for pass in 0..2 {
+        let body = format!("synthetic repeated bar {nonce} {pass}");
+        let repeated = CandleBatch {
+            receipt: Receipt::new(now - 10, now, body.as_bytes()),
+            instrument_key: format!("{instrument}-repeated"),
+            unit: CandleUnit::Daily,
+            start: day,
+            end: day,
+            bars: vec![bar(), bar()],
+        };
+        assert!(write_candles(&mut db, &repeated)?);
+    }
+    let final_base = check(&mut db)?;
     let daily_body = format!("synthetic daily receipt {nonce}");
     let mut candles = CandleBatch {
         receipt: Receipt::new(now - 10, now, daily_body.as_bytes()),
@@ -419,9 +432,9 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
 
     let final_counts = check(&mut db)?;
     assert_eq!(final_counts.receipts - final_base.receipts, 3);
-    assert_eq!(final_counts.daily_bars - before.daily_bars, 1);
+    assert_eq!(final_counts.daily_bars - before.daily_bars, 2);
     assert_eq!(final_counts.minute_bars - before.minute_bars, 1);
-    assert_eq!(final_counts.coverage - before.coverage, 4);
+    assert_eq!(final_counts.coverage - before.coverage, 5);
     assert_eq!(final_counts.session_universes - before.session_universes, 1);
     for (table, field) in [
         ("receipts", "requested_ms"),

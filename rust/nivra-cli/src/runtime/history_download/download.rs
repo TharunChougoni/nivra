@@ -8,6 +8,28 @@ pub(super) struct DownloadWindow<'a> {
     pub sessions: Option<&'a [NaiveDate]>,
 }
 
+/// What a completed pass could not archive, per instrument.
+#[derive(Debug, Default)]
+pub(crate) struct Pass {
+    /// Instruments skipped after a transient provider failure.
+    pub skipped: usize,
+    /// Instruments whose provider bars contradict the archived ones. The
+    /// archived bars stay; the contradicting response is refused whole.
+    pub conflicts: BTreeSet<String>,
+}
+
+impl Pass {
+    /// A manual download ends in failure when it left a conflict behind.
+    pub(super) fn require_no_conflicts(self) -> Result<()> {
+        if self.conflicts.is_empty() {
+            return Ok(());
+        }
+        Err(CANDLE_CONFLICT.into())
+    }
+}
+
+const CANDLE_CONFLICT: &str = "archive_candle_conflict";
+
 /// Coalesce daily preparation gaps over reviewed sessions. Explicit downloads
 /// keep disjoint gaps and split them at the provider's request limit.
 pub(super) fn gaps(
@@ -60,7 +82,7 @@ pub(super) fn download(
     instruments: &[Instrument],
     window: DownloadWindow<'_>,
     control: Option<&PreparationControl>,
-) -> Result<usize> {
+) -> Result<Pass> {
     let today = local(millis()).date_naive();
     let end = window
         .end
@@ -110,7 +132,7 @@ pub(super) fn download(
         plans.push((unit, covered));
     }
 
-    let mut failures = 0;
+    let mut pass = Pass::default();
     let empty = CoveredDays::default();
     'instrument: for key in keys {
         for (unit, covered) in &plans {
@@ -155,8 +177,8 @@ pub(super) fn download(
                                 millis(),
                                 FailedAttempt::Retryable,
                             )?;
-                            if failures < transport.max_fetch_failures() {
-                                failures += 1;
+                            if pass.skipped < transport.max_fetch_failures() {
+                                pass.skipped += 1;
                                 continue 'instrument;
                             }
                         }
@@ -164,14 +186,31 @@ pub(super) fn download(
                     }
                 };
                 let raw = serde_json::to_string(&receipt)?;
-                archive::write_candles(
-                    &mut db,
-                    &super::super::market_archive::normalize::candles(&raw)?,
-                )?;
+                let batch = super::super::market_archive::normalize::candles(&raw)?;
+                match archive::write_candles(&mut db, &batch) {
+                    Ok(_) => {}
+                    // A coalesced request can repeat archived days the provider
+                    // has since restated. That is one instrument's evidence.
+                    Err(error) if failure_code(error.as_ref()) == CANDLE_CONFLICT => {
+                        archive::write_failed_range(
+                            &mut db,
+                            (key, *unit, from, to),
+                            receipt.requested_ms,
+                            FailedAttempt::Retryable,
+                        )?;
+                        // Named now: a later failure ends the pass without its report.
+                        eprintln!(
+                            "{CANDLE_CONFLICT} instrument={key} unit={} from={from} to={to}",
+                            unit_name(*unit)
+                        );
+                        pass.conflicts.insert(key.into());
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
     }
-    Ok(failures)
+    Ok(pass)
 }
 
 pub(crate) fn prepare_daily(
@@ -179,7 +218,7 @@ pub(crate) fn prepare_daily(
     instruments: &[Instrument],
     sessions: &[NaiveDate],
     control: &PreparationControl,
-) -> Result<usize> {
+) -> Result<Pass> {
     let db = super::super::market_archive::open(config)?;
     let mut provider = Provider::new(config, Some(control.clone()))?;
     download(

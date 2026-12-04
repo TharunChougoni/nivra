@@ -168,6 +168,12 @@ impl Transport for FixtureProvider {
             }
             .into());
         }
+        if key.ends_with("-restated") && start != end {
+            // The wider request repeats an archived day with another volume.
+            let days: Vec<_> = start.iter_days().take_while(|day| *day <= end).collect();
+            let body = bars_body(&days).replace("500", "501");
+            return Ok((millis(), millis(), body));
+        }
         Ok((millis(), millis(), bars_body(&[start])))
     }
 }
@@ -320,10 +326,76 @@ fn import_history_twice_and_measure_coverage() -> Result<()> {
             &inputs[..5],
             window(),
             Some(&control)
-        )?,
+        )?
+        .skipped,
         1
     );
     assert_eq!(provider.calls, [(inputs[3].key.clone(), first, previous)]);
+
+    // One restated instrument is refused by name; the rest still download.
+    let restated = instrument(&format!("{namespace}-restated"));
+    let later = instrument(&format!("{namespace}-later"));
+    download(
+        market_archive::open(&config)?,
+        &mut provider,
+        std::slice::from_ref(&restated),
+        DownloadWindow {
+            start: Some(middle),
+            end: Some(middle),
+            interval: Interval::Days,
+            sessions: Some(&[middle]),
+        },
+        Some(&control),
+    )?;
+    provider.calls.clear();
+    let universe = [restated.clone(), later.clone(), inputs[0].clone()];
+    let pass = download(
+        market_archive::open(&config)?,
+        &mut provider,
+        &universe,
+        window(),
+        Some(&control),
+    )?;
+    assert_eq!(
+        provider.calls,
+        [
+            (restated.key.clone(), first, previous),
+            (later.key.clone(), first, previous),
+        ]
+    );
+    let archived = archive::daily_bars(&mut db, &[&restated.key], None, None)?;
+    assert_eq!(
+        archived
+            .iter()
+            .map(|bar| (bar.day, bar.volume))
+            .collect::<Vec<_>>(),
+        [(middle, 500)],
+        "the archived bar is neither overwritten nor joined by restated ones"
+    );
+    assert_eq!(
+        archive::daily_bars(&mut db, &[&later.key], None, None)?.len(),
+        1
+    );
+    let report = preparation::apply_run_outcome(
+        preparation::coverage_report(&config, &universe, &sessions, target, previous),
+        Ok(pass),
+    );
+    assert_eq!(report.status, preparation::CoverageStatus::Partial);
+    assert_eq!(report.ready_instruments, 1);
+    assert_eq!(
+        report.failure.as_deref(),
+        Some("archive_candle_conflicts:1")
+    );
+    assert_eq!(
+        json!(report)["conflicting_instruments"],
+        json!([restated.key])
+    );
+    assert_eq!(
+        report.missing_sessions[&restated.key],
+        [first, previous],
+        "the refused days stay missing"
+    );
+
     let csv = archive::latest_daily_bars(&mut db, &[&inputs[0].key], target, 2)?;
     assert_eq!(
         csv.iter().map(|bar| bar.day).collect::<Vec<_>>(),
