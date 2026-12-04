@@ -100,15 +100,18 @@ pub(crate) struct Version {
     pub params_sha8: Option<String>,
 }
 
-/// Keep `versions/<sha8>.py` and `versions/<sha8>.json`. Content-addressed,
-/// so an existing file already holds the same bytes.
+/// Open a strategy folder: `replays/`, empty until a report lands, and
+/// `versions/<sha8>.py` with `versions/<sha8>.json`. Versions are
+/// content-addressed, so an existing file already holds the same bytes.
 fn write_version(
     root: &Path,
     name: &str,
     source: &[u8],
     params: Option<&Value>,
 ) -> Result<Version> {
-    let dir = root.join("strategies").join(name).join("versions");
+    let folder = root.join("strategies").join(name);
+    ensure_private_dir(root, &folder.join("replays"))?;
+    let dir = folder.join("versions");
     ensure_private_dir(root, &dir)?;
     let source_sha8 = digest(source)[..8].to_owned();
     write_if_missing(root, &dir.join(format!("{source_sha8}.py")), source)?;
@@ -315,6 +318,30 @@ fn host_write(root: &Path, rel: &Path, bytes: &[u8]) -> Result<String> {
     Ok(rel_display(rel))
 }
 
+/// Open the folder of a strategy that is about to be backtested and keep the
+/// version it runs with.
+pub(crate) fn keep_version(
+    root: &WorkspaceRoot,
+    strategy: &str,
+    source: &[u8],
+    params: &Value,
+) -> Result<Version> {
+    if !root.research || !strategy_name_ok(strategy) {
+        return Err("workspace_strategy_name_invalid".into());
+    }
+    write_version(&host_tree(root)?, strategy, source, Some(params))
+}
+
+/// What a backtest answer's `workspace` says: the report's path, null when
+/// there is no report, or why the write failed. The mirror never changes the
+/// result itself.
+pub(crate) fn mirrored(written: Result<Option<String>>) -> Value {
+    match written {
+        Ok(path) => json!({"path":path}),
+        Err(error) => json!({"error":crate::runtime::failure_code(error.as_ref())}),
+    }
+}
+
 /// A finished backtest of one strategy, as the host saw it.
 pub(crate) struct Replay<'a> {
     pub strategy: &'a str,
@@ -329,11 +356,7 @@ pub(crate) struct Replay<'a> {
 /// so `record_bar_result` can replace it when the job finishes. Returns the
 /// replay path, or `None` when the backtest never started.
 pub(crate) fn record_replay(root: &WorkspaceRoot, replay: &Replay<'_>) -> Result<Option<String>> {
-    if !root.research || !strategy_name_ok(replay.strategy) {
-        return Err("workspace_strategy_name_invalid".into());
-    }
-    let tree = host_tree(root)?;
-    let version = write_version(&tree, replay.strategy, replay.source, Some(replay.params))?;
+    let version = keep_version(root, replay.strategy, replay.source, replay.params)?;
     let id = match replay.result["status"].as_str() {
         Some("completed") => replay.result["report_sha256"]
             .as_str()
@@ -359,7 +382,7 @@ pub(crate) fn record_replay(root: &WorkspaceRoot, replay: &Replay<'_>) -> Result
         .join(replay.strategy)
         .join("replays")
         .join(format!("{id}.json"));
-    host_write(&tree, &rel, &pretty(&record)?).map(Some)
+    host_write(root.path(), &rel, &pretty(&record)?).map(Some)
 }
 
 fn bar_file_id(task_id: &str, revision: u64) -> String {

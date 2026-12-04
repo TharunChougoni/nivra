@@ -205,7 +205,7 @@ impl<'a> Bridge<'a> {
                 {
                     let written = super::workspace::WorkspaceRoot::research(c, cfg)
                         .and_then(|root| super::workspace::research::record_replay(&root, &replay));
-                    result["workspace"] = mirror(written);
+                    result["workspace"] = super::workspace::research::mirrored(written);
                 }
                 result
             }
@@ -221,7 +221,7 @@ impl<'a> Bridge<'a> {
                                 &root, &task_id, revision, &result,
                             )
                         });
-                    result["workspace"] = mirror(written);
+                    result["workspace"] = super::workspace::research::mirrored(written);
                 }
                 result
             }
@@ -284,14 +284,5 @@ impl<'a> Bridge<'a> {
             }
             other => return Ok(Err(other)),
         }))
-    }
-}
-
-/// Where the host mirrored a result in the research workspace, or why it
-/// could not. The mirror never changes the result itself.
-fn mirror(written: Result<Option<String>>) -> Value {
-    match written {
-        Ok(path) => json!({"path":path}),
-        Err(error) => json!({"error":crate::runtime::failure_code(error.as_ref())}),
     }
 }

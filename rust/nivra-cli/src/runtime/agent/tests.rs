@@ -361,6 +361,32 @@ fn args(name: &str) -> Value {
     }
 }
 
+/// Whether a published string property takes `value`: its length bounds and a
+/// pattern of `|` alternatives, each a literal prefix and `[a-f0-9]{n}`.
+fn schema_accepts(tool: &Value, property: &str, value: &str) -> bool {
+    let schema = &tool["parameters"]["properties"][property];
+    let length = value.len() as u64;
+    let pattern = schema["pattern"].as_str().unwrap();
+    let pattern = pattern
+        .strip_prefix('^')
+        .unwrap()
+        .strip_suffix('$')
+        .unwrap();
+    let pattern = pattern
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or(pattern);
+    schema["minLength"].as_u64().is_none_or(|min| length >= min)
+        && schema["maxLength"].as_u64().is_none_or(|max| length <= max)
+        && pattern.split('|').any(|part| {
+            let (prefix, count) = part.split_once("[a-f0-9]{").unwrap();
+            let count: usize = count.strip_suffix('}').unwrap().parse().unwrap();
+            value.strip_prefix(prefix).is_some_and(|id| {
+                id.len() == count && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+        })
+}
+
 /// Failure modes: a lane allowlisted tool missing from what pi registers, a
 /// pi name that no Rust executor serves, a tool leaking into another lane,
 /// and a bridge that answers without reaching the existing executor (or
@@ -390,8 +416,9 @@ fn every_lane_tool_round_trips_through_the_bridge() {
     let expected = |name: &str| -> std::result::Result<(), &'static str> {
         match name {
             "analysis" => Err("research_unregistered_alias"),
-            "research_status" | "research_result" | "research_cancel" | "backtest_status"
-            | "backtest_result" | "backtest_cancel" => Err("research_queue_unavailable"),
+            "research_status" | "research_result" | "research_cancel" | "bar_job" => {
+                Err("research_queue_unavailable")
+            }
             // A comparison needs a running strategy to be the incumbent, and
             // reads only a comparison task this book queued.
             "strategy_compare" => Err("comparison_incumbent_required"),
@@ -432,9 +459,34 @@ fn every_lane_tool_round_trips_through_the_bridge() {
         let (client, peer) = connect(|peer| {
             let (id, turn) = peer.turn();
             let mut replies = Vec::new();
+            let mut replay = Value::Null;
             for tool in turn["tools"].as_array().unwrap() {
                 let name = tool["name"].as_str().unwrap();
-                replies.push((name.to_owned(), peer.call(&id, name, args(name))));
+                let mut input = args(name);
+                // The job tools read the task `backtest` just answered with, and
+                // pi checks that ID against the published schema first.
+                if name.starts_with("backtest_") {
+                    let bars = input["task_id"].as_str().unwrap();
+                    assert!(schema_accepts(tool, "task_id", bars), "{name} {bars}");
+                    if name == "backtest_status" {
+                        replies.push(("bar_job".into(), peer.call(&id, name, input.clone())));
+                    }
+                    input = json!({"task_id":replay["task_id"],"revision":replay["revision"]});
+                    let task = input["task_id"].as_str().unwrap();
+                    assert!(schema_accepts(tool, "task_id", task), "{name} {task}");
+                }
+                let reply = peer.call(&id, name, input);
+                if name == "backtest" {
+                    replay = reply["output"].clone();
+                }
+                replies.push((name.to_owned(), reply));
+            }
+            // The strategy folder of an accepted backtest lists at once, with or
+            // without a report.
+            if turn["lane"] == "research" {
+                for path in ["strategies/cand-1/versions", "strategies/cand-1/replays"] {
+                    replies.push(("list".into(), peer.call(&id, "list", json!({"path":path}))));
+                }
             }
             // A tool from outside the lane is refused before any executor.
             let foreign = match turn["lane"].as_str().unwrap() {

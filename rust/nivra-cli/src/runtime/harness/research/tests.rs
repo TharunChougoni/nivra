@@ -334,6 +334,15 @@ fn candidate_strategy_contract(
     assert_eq!(done["summary"]["trades"], 1, "{done}");
     assert_eq!(done["trades"][0]["exit_reason"], "time");
     let sha = done["report_sha256"].as_str().unwrap();
+    // The result names its report in the strategy's workspace folder.
+    let report = done["workspace"]["path"].as_str().unwrap_or_default();
+    assert_eq!(
+        report,
+        format!("strategies/candidate-strategy/replays/{}.json", &sha[..12]),
+        "{done}"
+    );
+    let workspace = crate::runtime::workspace::WorkspaceRoot::research(&c, &cfg).unwrap();
+    assert!(workspace.path().join(report).is_file());
     let kept = fs::read(
         c.directory
             .join(format!("model/strategy-replays/{sha}.json")),

@@ -65,7 +65,9 @@ fn research_task_tool_definitions() -> Vec<Value> {
 pub(super) fn backtest_tool_definitions(
     backtest: &research::CandidateComputeSettings,
 ) -> Vec<Value> {
-    let task = || json!({"task_id":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[a-f0-9]{64}$"},"revision":{"type":"integer","minimum":1,"maximum":u32::MAX}});
+    // A strategy replay's ID or an archive bar job's; `checked_call_with`
+    // accepts the same two.
+    let task = || json!({"task_id":{"type":"string","pattern":"^(replay-[a-f0-9]{16}|[a-f0-9]{64})$"},"revision":{"type":"integer","minimum":1,"maximum":u32::MAX}});
     let mut dataset_ids: Vec<_> = backtest
         .datasets
         .iter()
@@ -540,7 +542,8 @@ pub(super) fn checked_call_with(
         | "candidate_result"
         | "candidate_cancel" => {
             let ResearchTaskArgs { task_id, revision } = serde_json::from_value(args)?;
-            if !task_id_ok(&task_id) || revision == 0 {
+            let replay = name.starts_with("candidate_") && research::is_replay_job(&task_id);
+            if !(replay || task_id_ok(&task_id)) || revision == 0 {
                 return Err("harness_owner_research_task_id_invalid".into());
             }
             match name {

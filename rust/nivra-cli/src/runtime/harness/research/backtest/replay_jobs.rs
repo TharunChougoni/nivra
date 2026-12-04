@@ -12,6 +12,7 @@
 //! when its process stops is abandoned, exactly like a running one.
 use super::*;
 use crate::runtime::strategy_library::Author;
+use crate::runtime::workspace::{WorkspaceRoot, research as workspace};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex};
@@ -89,8 +90,18 @@ struct Queue {
 
 static QUEUE: LazyLock<(Mutex<Queue>, Condvar)> = LazyLock::new(Default::default);
 
+/// The 16 lowercase hex digits that follow `prefix` in a job's task ID.
+fn job_id<'a>(task_id: &'a str, prefix: &str) -> Option<&'a str> {
+    task_id.strip_prefix(prefix).filter(|id| {
+        id.len() == 16
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 pub(crate) fn is_replay_job(task_id: &str) -> bool {
-    task_id.starts_with(PREFIX)
+    job_id(task_id, PREFIX).is_some()
 }
 
 /// Whether this task ID names a diagnostic comparison. Only comparisons carry
@@ -108,10 +119,7 @@ fn comparison_root(c: &Config) -> Result<PathBuf> {
 }
 
 fn compare_path(c: &Config, task_id: &str) -> Result<PathBuf> {
-    let id = task_id
-        .strip_prefix(COMPARISON_PREFIX)
-        .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("candidate_task_unavailable")?;
+    let id = job_id(task_id, COMPARISON_PREFIX).ok_or("candidate_task_unavailable")?;
     Ok(comparison_root(c)?.join(format!("{id}.json")))
 }
 
@@ -119,10 +127,7 @@ fn record_path(c: &Config, task_id: &str) -> Result<PathBuf> {
     if is_comparison_job(task_id) {
         return compare_path(c, task_id);
     }
-    let id = task_id
-        .strip_prefix(PREFIX)
-        .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("candidate_task_unavailable")?;
+    let id = job_id(task_id, PREFIX).ok_or("candidate_task_unavailable")?;
     Ok(root(c)?.join(format!("{id}.json")))
 }
 
@@ -151,6 +156,11 @@ pub(crate) fn start(
     let task_id = format!("{PREFIX}{id}");
     let directory = root(c)?;
     let (lane, session) = requester(&author);
+    // The strategy folder exists before the worker can write to it, so the
+    // lane can list it while the replay is still queued.
+    let kept = WorkspaceRoot::research(c, cfg).and_then(|root| {
+        workspace::keep_version(&root, &strategy, args.source.as_bytes(), &args.params)
+    });
     let record = json!({
         "task_id":task_id,"revision":REVISION,"task_key":args.task_key,"strategy":strategy,
         "dataset_id":args.dataset_id,
@@ -175,6 +185,7 @@ pub(crate) fn start(
     match enqueue(&directory, queued, lane, session)? {
         Ok(ahead) => Ok(json!({
             "status":"pending","task_id":task_id,"revision":REVISION,"queued_ahead":ahead,
+            "workspace":workspace::mirrored(kept.map(|_| None)),
             "next_condition":"call backtest_status, then backtest_result once it reports finished"
         })),
         Err(reason) => Ok(not_dispatched(reason)),
@@ -385,7 +396,7 @@ fn run(queued: Queued, slot: AdvisoryLock) {
     }
     // A graded replay and a diagnostic comparison share the slot and the tape
     // reader; only the diagnostic path skips grading, holdout and registration.
-    let result = match &queued.work {
+    let mut result = match &queued.work {
         Work::Backtest {
             candidate,
             author,
@@ -425,7 +436,7 @@ fn run(queued: Queued, slot: AdvisoryLock) {
     // research job is not held up by this one's bookkeeping.
     drop(slot);
     if let Work::Backtest { args, strategy, .. } = &queued.work {
-        mirror(&queued.c, &queued.cfg, strategy, args, &result);
+        result["workspace"] = mirror(&queued.c, &queued.cfg, strategy, args, &result);
     }
     record["status"] = json!("finished");
     record["finished_ms"] = json!(crate::runtime::millis());
@@ -469,16 +480,24 @@ fn abandon(job: &Queued, reason: &str) -> Result<()> {
     write_record(&job.path, &record)
 }
 
-/// Keep the finished replay in the research workspace beside its source.
-fn mirror(c: &Config, cfg: &PlannerConfig, strategy: &str, args: &BacktestArgs, result: &Value) {
-    let replay = crate::runtime::workspace::research::Replay {
+/// Keep the finished replay in the research workspace beside its source and
+/// say where its report went.
+fn mirror(
+    c: &Config,
+    cfg: &PlannerConfig,
+    strategy: &str,
+    args: &BacktestArgs,
+    result: &Value,
+) -> Value {
+    let replay = workspace::Replay {
         strategy,
         source: args.source.as_bytes(),
         params: &args.params,
         result,
     };
-    let _ = crate::runtime::workspace::WorkspaceRoot::research(c, cfg)
-        .and_then(|root| crate::runtime::workspace::research::record_replay(&root, &replay));
+    workspace::mirrored(
+        WorkspaceRoot::research(c, cfg).and_then(|root| workspace::record_replay(&root, &replay)),
+    )
 }
 
 fn load(c: &Config, task_id: &str) -> Result<Value> {

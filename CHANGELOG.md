@@ -18,6 +18,15 @@
   streamed no family. It now reads the manifest as the type that writes it.
   Upgrade the binary and restart `nivra-paper.service`; the saved manifest
   needs no change.
+- `backtest_status`, `backtest_result` and `backtest_cancel` accept the
+  `replay-…` task ID that a quote-tape `backtest` returns. The tool schema and
+  the host took only the 64-digit ID of an archive bar job, so a lane could not
+  read its own replays.
+- `strategies/<name>/replays/` exists as soon as the host seeds a fallback or
+  accepts a `backtest`, so listing it no longer fails with `workspace_missing`.
+  A finished replay's result now carries `workspace.path`, the report's path.
+  No upgrade step: the next workspace access adds the folder to each configured
+  fallback.
 
 ## 0.26.1 — 2026-12-04
 

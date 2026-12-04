@@ -60,9 +60,11 @@ never overwrites a `STRATEGY.md` that exists.
 
 A `backtest` call takes an optional `strategy` name; the host keeps the
 version and the report under `strategies/<strategy>/`, or under the
-`task_key` when `strategy` is null. The result's `workspace.path` names the
-report file, and `workspace.error` names a failed write; the backtest result
-itself is unchanged. The overnight loop writes each experiment when it
+`task_key` when `strategy` is null. The host opens the strategy folder and
+keeps the version when it accepts the call, so `replays/` is empty until a
+report lands. The result's `workspace.path` names the report file, or is null
+when there is no report, and `workspace.error` names a failed write; the
+backtest result itself is unchanged. The overnight loop writes each experiment when it
 reserves the trial and again after each step. The review and after-close
 turns' text also lands in `journal/<date>/`; the book keeps its own copy.
 `live.md` and the `ideas/` and `findings/` exports are reserved and not yet

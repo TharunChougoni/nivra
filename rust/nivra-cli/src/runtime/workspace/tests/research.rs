@@ -64,6 +64,16 @@ fn research_tree_seeds_fallback_strategies_and_converges() {
     );
     let version = folder.join(format!("versions/{}.py", &digest(source)[..8]));
     assert_eq!(fs::read(version).unwrap(), source);
+    // A strategy with no report yet lists an empty folder, not a missing one.
+    let replays = execute_scoped_with_env(
+        &root,
+        &settings(),
+        WorkspaceScope::ResearchSandbox,
+        None,
+        WorkspaceOp::List(Some("strategies/vwap_trend/replays".into())),
+    )
+    .unwrap();
+    assert_eq!(replays["entries"], json!([]));
     let params: Vec<_> = fs::read_dir(folder.join("versions"))
         .unwrap()
         .filter(|e| {
