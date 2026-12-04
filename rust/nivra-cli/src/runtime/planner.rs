@@ -137,10 +137,6 @@ pub(crate) struct PlannerConfig {
     /// leaves the paper controller exactly as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_execution: Option<StrategyExecution>,
-    /// Model settings for the strategy code-review gate. When absent, falls
-    /// back to `agent.lanes.review`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strategy_review: Option<StrategyReviewSettings>,
     /// Optional read-only Python research environment (`nivra research-env build`).
     /// Omitted when absent so existing policy bytes and stdlib-only behaviour are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,40 +156,6 @@ fn default_strategy_call_deadline_ms() -> u64 {
 }
 fn is_default_strategy_call_deadline_ms(value: &u64) -> bool {
     *value == DEFAULT_STRATEGY_CALL_DEADLINE_MS
-}
-const DEFAULT_STRATEGY_REVIEW_TIMEOUT_MS: u64 = 30_000;
-fn default_strategy_review_timeout_ms() -> u64 {
-    DEFAULT_STRATEGY_REVIEW_TIMEOUT_MS
-}
-/// Dedicated model settings for the strategy review gate.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct StrategyReviewSettings {
-    pub model: super::agent::ModelSpec,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback: Option<super::agent::ModelSpec>,
-    #[serde(
-        default = "default_strategy_review_timeout_ms",
-        skip_serializing_if = "is_default_strategy_review_timeout_ms"
-    )]
-    pub timeout_ms: u64,
-}
-fn is_default_strategy_review_timeout_ms(value: &u64) -> bool {
-    *value == DEFAULT_STRATEGY_REVIEW_TIMEOUT_MS
-}
-impl StrategyReviewSettings {
-    pub(crate) fn validate(&self) -> Result<()> {
-        if !self.model.valid()
-            || self.fallback.as_ref().is_some_and(|fallback| {
-                !fallback.valid()
-                    || (&fallback.provider, &fallback.id) == (&self.model.provider, &self.model.id)
-            })
-            || !(1_000..=120_000).contains(&self.timeout_ms)
-        {
-            return Err("strategy_review_settings_invalid".into());
-        }
-        Ok(())
-    }
 }
 /// The owner's switch for the strategy executor. Paper only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -272,7 +234,6 @@ impl Default for PlannerConfig {
             exit_policy: None,
             strategy_acceptance: None,
             strategy_execution: None,
-            strategy_review: None,
             research_env: None,
             autoresearch: None,
             risk: None,
@@ -286,19 +247,6 @@ impl PlannerConfig {
             cfg.call_deadline_ms = exec.call_deadline_ms;
         }
         cfg
-    }
-    pub(crate) fn strategy_review_target(&self) -> Option<StrategyReviewSettings> {
-        if let Some(review) = &self.strategy_review {
-            return Some(review.clone());
-        }
-        self.agent
-            .as_ref()
-            .and_then(|agent| agent.lanes.get(&super::agent::Lane::Review))
-            .map(|review| StrategyReviewSettings {
-                model: review.model.clone(),
-                fallback: review.fallback.clone(),
-                timeout_ms: review.turn_timeout_ms.min(60_000),
-            })
     }
     pub(crate) fn runs_strategies(&self) -> bool {
         self.strategy_execution.as_ref().is_some_and(|s| s.enabled)
@@ -456,9 +404,6 @@ impl PlannerConfig {
         }
         if let Some(execution) = &c.strategy_execution {
             execution.validate()?;
-        }
-        if let Some(review) = &c.strategy_review {
-            review.validate()?;
         }
         if let Some(env) = &c.research_env {
             env.validate()?;

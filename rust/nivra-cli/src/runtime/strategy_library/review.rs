@@ -1,28 +1,27 @@
-//! Strategy review gate: a deterministic compile check plus cheap model
-//! review, bound to exact source bytes, runner bytes and review-policy version.
+//! Strategy review gate: deterministic Luau static check bound to exact source
+//! bytes, runner bytes, Luau runtime fingerprint and review-policy version.
 use super::super::strategy::{WorkerConfig, runner_sha256};
-use crate::runtime::agent::{AgentClient, AgentSettings};
-use crate::runtime::planner::StrategyReviewSettings;
 use nivra_core::replay::digest;
 use nivra_sandbox::luau::{
     ACTION_MEMORY_LIMIT, LuauLimits, action::ACTION_ENTRYPOINT, compile_check,
+    luau_runtime_fingerprint,
 };
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 
-pub(crate) const REVIEW_POLICY_VERSION: u32 = 2;
+pub(crate) const REVIEW_POLICY_VERSION: u32 = 3;
+pub(crate) const STATIC_CHECK_MODEL: &str = "luau_static_check";
 
-/// Content hash of the review gate itself (policy version and runner).
+/// Content hash of the review gate itself (policy version, Luau runtime
+/// fingerprint, and action runner).
 pub(crate) fn review_policy_sha256() -> String {
-    digest(format!("v={REVIEW_POLICY_VERSION}\n{}", runner_sha256()).as_bytes())
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ReviewVerdict {
-    pub verdict: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reasons: Vec<String>,
+    digest(
+        format!(
+            "v={REVIEW_POLICY_VERSION}\npolicy={STATIC_CHECK_MODEL}\nruntime={}\nrunner={}",
+            luau_runtime_fingerprint(),
+            runner_sha256()
+        )
+        .as_bytes(),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,87 +46,48 @@ impl EntryReview {
     }
 }
 
-/// Compile `source` in the strategy sandbox, run its top level and check that
-/// it defines its entrypoint. The sandbox takes away everything else a review
-/// would look for: files, network, clocks, modules and bytecode.
-pub(crate) fn static_check(source: &[u8]) -> Result<(), Vec<String>> {
-    let source = std::str::from_utf8(source).map_err(|_| vec!["invalid_utf8".to_owned()])?;
+/// Validate UTF-8 and source size, compile `source` in the strategy sandbox,
+/// run its top level and check that it defines its entrypoint. The sandbox
+/// removes everything else a review would look for: files, network, clocks,
+/// modules and bytecode.
+pub(crate) fn luau_static_check(source: &[u8]) -> Result<(), Vec<String>> {
     let limits = LuauLimits {
         memory_limit_bytes: ACTION_MEMORY_LIMIT,
         wall_deadline: Some(WorkerConfig::default().budget().startup),
         ..LuauLimits::default()
     };
+    if source.len() > limits.max_source_bytes {
+        return Err(vec![format!(
+            "source_too_large: {} bytes, limit {}",
+            source.len(),
+            limits.max_source_bytes
+        )]);
+    }
+    let source = std::str::from_utf8(source).map_err(|_| vec!["invalid_utf8".to_owned()])?;
     compile_check(source, &[ACTION_ENTRYPOINT], &limits).map_err(|error| vec![error.to_string()])
 }
 
-/// Review gate result combining both the compile check and model review.
-pub(crate) trait ModelReviewer {
-    fn review_source(
-        &mut self,
-        source: &str,
-    ) -> std::result::Result<(String, ReviewVerdict), String>;
-}
-
-/// Model reviewer backed by a short-lived `nivra-agent` process in an
-/// ephemeral in-memory session (`review_strategy`).
-pub(crate) struct PiModelReviewer<'a> {
-    pub settings: &'a AgentSettings,
-    pub target: &'a StrategyReviewSettings,
-    pub request_id: String,
-    pub source_sha256: String,
-}
-
-impl ModelReviewer for PiModelReviewer<'_> {
-    fn review_source(
-        &mut self,
-        source: &str,
-    ) -> std::result::Result<(String, ReviewVerdict), String> {
-        let mut client = AgentClient::spawn(self.settings, &[])
-            .map_err(|e| crate::runtime::failure_code(e.as_ref()))?;
-        let outcome = client.review_strategy(
-            &self.request_id,
-            &self.target.model,
-            self.target.fallback.as_ref(),
-            source,
-            &self.source_sha256,
-            Duration::from_millis(self.target.timeout_ms),
-        );
-        let _ = client.shutdown();
-        outcome.map_err(|e| crate::runtime::failure_code(e.as_ref()))
-    }
-}
-
-/// Run both the compile check and model review (reusing a cached safe review if
-/// `cached` matches current source, runner, and policy hashes).
+/// Run the deterministic Luau static check and return a current review record
+/// (reusing `cached` if it matches current source, runner, and policy hashes).
 pub(crate) fn review_source(
     source: &[u8],
     cached: Option<&EntryReview>,
-    reviewer: &mut dyn ModelReviewer,
     now_ms: i64,
 ) -> std::result::Result<EntryReview, Vec<String>> {
-    static_check(source)?;
+    luau_static_check(source)?;
     let source_sha256 = digest(source);
     if let Some(existing) = cached
         && existing.is_current(&source_sha256)
     {
         return Ok(existing.clone());
     }
-    let text = std::str::from_utf8(source).map_err(|_| vec!["invalid_utf8".to_owned()])?;
-    let (model, verdict) = reviewer.review_source(text).map_err(|err| vec![err])?;
-    if verdict.verdict != "safe" {
-        return Err(if verdict.reasons.is_empty() {
-            vec!["strategy_review_model_unsafe".to_owned()]
-        } else {
-            verdict.reasons
-        });
-    }
     Ok(EntryReview {
         verdict: "safe".into(),
-        model,
+        model: STATIC_CHECK_MODEL.into(),
         source_sha256,
         runner_sha256: runner_sha256(),
         policy_sha256: review_policy_sha256(),
-        reasons: verdict.reasons,
+        reasons: Vec::new(),
         reviewed_at_ms: now_ms,
     })
 }
@@ -138,7 +98,7 @@ mod tests {
 
     #[test]
     fn the_compile_check_names_the_line_and_needs_the_entrypoint() {
-        let check = |source: &str| static_check(source.as_bytes()).map_err(|r| r.join(","));
+        let check = |source: &str| luau_static_check(source.as_bytes()).map_err(|r| r.join(","));
         assert_eq!(check("function on_observation(obs) return {} end"), Ok(()));
         for (source, reason) in [
             ("", "entrypoint_missing"),
@@ -153,62 +113,34 @@ mod tests {
             let refused = check(source).unwrap_err();
             assert!(refused.contains(reason), "{source}: {refused}");
         }
-        assert_eq!(static_check(&[0xff]), Err(vec!["invalid_utf8".into()]));
-    }
-
-    struct StubReviewer {
-        calls: usize,
-        verdict: &'static str,
-        reasons: Vec<&'static str>,
-    }
-
-    impl ModelReviewer for StubReviewer {
-        fn review_source(
-            &mut self,
-            _source: &str,
-        ) -> std::result::Result<(String, ReviewVerdict), String> {
-            self.calls += 1;
-            Ok((
-                "fake:gate".into(),
-                ReviewVerdict {
-                    verdict: self.verdict.into(),
-                    reasons: self.reasons.iter().map(|s| (*s).to_owned()).collect(),
-                },
-            ))
-        }
+        assert_eq!(luau_static_check(&[0xff]), Err(vec!["invalid_utf8".into()]));
+        let oversized = vec![b' '; LuauLimits::default().max_source_bytes + 1];
+        let refused = luau_static_check(&oversized).unwrap_err();
+        assert!(refused[0].starts_with("source_too_large"), "{}", refused[0]);
     }
 
     #[test]
-    fn model_review_caches_by_source_runner_and_policy_and_blocks_unsafe() {
+    fn deterministic_review_caches_by_source_runner_and_policy_and_blocks_unsafe() {
         let safe_src = b"function on_observation(obs) return {} end";
-        let mut ok_reviewer = StubReviewer {
-            calls: 0,
-            verdict: "safe",
-            reasons: Vec::new(),
-        };
-        let review = review_source(safe_src, None, &mut ok_reviewer, 10).unwrap();
-        assert_eq!(ok_reviewer.calls, 1);
+        let review = review_source(safe_src, None, 10).unwrap();
+        assert_eq!(review.model, STATIC_CHECK_MODEL);
+        assert_eq!(review.policy_sha256, review_policy_sha256());
         assert!(review.is_current(&digest(safe_src)));
 
-        // Cached safe review skips a second model call for identical source+runner+policy.
-        let again = review_source(safe_src, Some(&review), &mut ok_reviewer, 20).unwrap();
+        // Cached safe review keeps its original timestamp for identical source+runner+policy.
+        let again = review_source(safe_src, Some(&review), 20).unwrap();
         assert_eq!(again, review);
-        assert_eq!(ok_reviewer.calls, 1);
+        assert_eq!(again.reviewed_at_ms, 10);
 
-        // Editing source bytes invalidates the cache and triggers re-review.
+        // Editing source bytes invalidates the cache and records a new review.
         let modified = b"function on_observation(obs) return { actions = {} } end";
         assert!(!review.is_current(&digest(modified)));
-        let updated = review_source(modified, Some(&review), &mut ok_reviewer, 30).unwrap();
-        assert_eq!(ok_reviewer.calls, 2);
+        let updated = review_source(modified, Some(&review), 30).unwrap();
         assert_eq!(updated.source_sha256, digest(modified));
+        assert_eq!(updated.reviewed_at_ms, 30);
 
-        // Model flagging unsafe blocks approval.
-        let mut bad_reviewer = StubReviewer {
-            calls: 0,
-            verdict: "unsafe",
-            reasons: vec!["suspicious_loop"],
-        };
-        let err = review_source(safe_src, None, &mut bad_reviewer, 40).unwrap_err();
-        assert_eq!(err, vec!["suspicious_loop".to_owned()]);
+        // Invalid or sandbox-escaping source is refused deterministically.
+        let err = review_source(b"os.execute('id')", None, 40).unwrap_err();
+        assert!(err[0].contains("runtime_error"), "{err:?}");
     }
 }

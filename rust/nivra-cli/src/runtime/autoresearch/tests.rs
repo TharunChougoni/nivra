@@ -588,7 +588,7 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
             idea_id: idea.id,
             stage: Stage::Bars,
             quote_window: None,
-            source_path: "strategies/gap_fade/draft.py",
+            source_path: "strategies/gap_fade/draft.luau",
             source_blob: &blob,
             params_blob: &blob,
             manifest_blob: &campaign.manifest_digest,
@@ -791,8 +791,8 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
             .mode(0o700)
             .create(workspace.join("strategies/breakout"))
             .unwrap();
-        std::fs::write(workspace.join("strategies/breakout/draft.py"), source).unwrap();
-        let submit = json!({"idea_id":idea_id,"source_path":"strategies/breakout/draft.py",
+        std::fs::write(workspace.join("strategies/breakout/draft.luau"), source).unwrap();
+        let submit = json!({"idea_id":idea_id,"source_path":"strategies/breakout/draft.luau",
             "params":"{\"lookback\":20}","stage":"bars"});
         let first = peer.call(&id, "backtest", submit.clone());
         // A duplicate submission spends nothing.
@@ -897,13 +897,13 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
         .path()
         .join(format!("experiments/bars-v2/{:04}", experiment.ordinal));
     assert_eq!(
-        std::fs::read_to_string(mirrored.join("source.py")).unwrap(),
+        std::fs::read_to_string(mirrored.join("source.luau")).unwrap(),
         source
     );
     let record: Value =
         serde_json::from_slice(&std::fs::read(mirrored.join("experiment.json")).unwrap()).unwrap();
     assert_eq!(record["verdict"], "keep", "{record}");
-    assert_eq!(record["source_path"], "strategies/breakout/draft.py");
+    assert_eq!(record["source_path"], "strategies/breakout/draft.luau");
     // The restarted attempt bound the job already queued: no second job.
     let (research, _) = super::jobs::loop_settings(&c, &cfg).unwrap();
     let mut queue = crate::runtime::harness::research::open_queue(
@@ -1114,7 +1114,7 @@ fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
         idea_id: idea.id,
         stage: Stage::Bars,
         quote_window: None,
-        source_path: "strategies/finalist/draft.py",
+        source_path: "strategies/finalist/draft.luau",
         source_blob: &source_blob,
         params_blob: &params_blob,
         manifest_blob: &campaign.manifest_digest,

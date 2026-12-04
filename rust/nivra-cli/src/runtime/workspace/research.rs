@@ -36,8 +36,8 @@ sandbox without the network or anything installed here. Leave the paths marked
 | --- | --- | --- |
 | `reference/strategies/` | Shipped strategy sources, params, costs and benchmark notes | host, read-only |
 | `strategies/<name>/STRATEGY.md` | Idea, regime fit, params and status (`draft`, `replayed`, `accepted`, `retired`, `fallback`) | research |
-| `strategies/<name>/draft.py`, `draft.json` | The working source and its params | research |
-| `strategies/<name>/versions/<sha8>.py`, `<sha8>.json` | Every source and params file the host backtested, named by content hash | host |
+| `strategies/<name>/draft.luau`, `draft.json` | The working source and its params | research |
+| `strategies/<name>/versions/<sha8>.luau`, `<sha8>.json` | Every source and params file the host backtested, named by content hash | host |
 | `strategies/<name>/replays/<id>.json` | Replay and backtest reports | host |
 | `strategies/<name>/live.md` | Live paper outcomes per session | host |
 | `experiments/<campaign>/<n>/` | Overnight loop experiment specs and results | host |
@@ -46,7 +46,7 @@ sandbox without the network or anything installed here. Leave the paths marked
 | `journal/<date>/` | Review, after-close report and lane summaries for one session | host |
 | `skills-proposed/<name>/SKILL.md` | Learned procedures waiting for review | research |
 | `skills/` | Reviewed procedures | host |
-| `scratch/` | Probes and rankers (`scratch/<name>.py`) | research |
+| `scratch/` | Probes and rankers (`scratch/<name>.luau`) | research |
 | `tools/` | Virtual environments, packages and clones for exploration | research |
 
 Experiments, verdicts and findings live in `../research.sqlite`; edits to a
@@ -107,7 +107,7 @@ pub(crate) struct Version {
 }
 
 /// Open a strategy folder: `replays/`, empty until a report lands, and
-/// `versions/<sha8>.py` with `versions/<sha8>.json`. Versions are
+/// `versions/<sha8>.luau` with `versions/<sha8>.json`. Versions are
 /// content-addressed, so an existing file already holds the same bytes.
 fn write_version(
     root: &Path,
@@ -120,7 +120,7 @@ fn write_version(
     let dir = folder.join("versions");
     ensure_private_dir(root, &dir)?;
     let source_sha8 = digest(source)[..8].to_owned();
-    write_if_missing(root, &dir.join(format!("{source_sha8}.py")), source)?;
+    write_if_missing(root, &dir.join(format!("{source_sha8}.luau")), source)?;
     let params_sha8 = match params {
         Some(params) => {
             let bytes = pretty(params)?;
@@ -190,7 +190,7 @@ fn fallback_doc(name: &str, version: &Version, params: &Value) -> Result<String>
     Ok(format!(
         "# {name}\n\nStatus: fallback\n\nShipped reference strategy. The paper controller \
 runs it, labelled as a fallback, while no accepted strategy can run \
-(`strategy_execution.fallback`). Source: `versions/{source}.py`{params_file}, the same \
+(`strategy_execution.fallback`). Source: `versions/{source}.luau`{params_file}, the same \
 bytes as `reference/strategies/{name}.luau`.\n\n## Idea\n\n{idea}\n\n## Regime fit\n\n\
 - Should work: {works}\n- Should not work: {fails}\n\n## Params\n\n```json\n{params_text}```\n\n\
 ## Benchmark notes\n\n{benchmark}\n\n## Replays and live outcomes\n\nThe host writes replay \
@@ -203,7 +203,7 @@ reports to `replays/` and live paper outcomes per session to `live.md`.\n",
 }
 
 /// Move the pre-tree `scripts/` and `params/` into the tree once. Strategy
-/// sources (`on_observation` or `on_bars`) become `strategies/<stem>/draft.py`
+/// sources (`on_observation` or `on_bars`) become `strategies/<stem>/draft.luau`
 /// with a hashed version; their params become `draft.json`; everything else
 /// goes to `scratch/`. Each move is listed in `notes/workspace-migration.md`.
 fn migrate(root: &Path) -> Result<()> {
@@ -261,25 +261,25 @@ into the research tree. Nothing was deleted.\n"
 
 fn strategy_source(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes);
-    text.contains("def on_observation(") || text.contains("def on_bars(")
+    text.contains("function on_observation(") || text.contains("function on_bars(")
 }
 
 fn destination(root: &Path, legacy: &str, name: &str, bytes: &[u8]) -> Result<PathBuf> {
     let strategies = root.join("strategies");
-    if let Some(stem) = name.strip_suffix(".py")
+    if let Some(stem) = name.strip_suffix(".luau")
         && legacy == "scripts"
         && strategy_name_ok(stem)
         && strategy_source(bytes)
     {
         write_version(root, stem, bytes, None)?;
-        return Ok(strategies.join(stem).join("draft.py"));
+        return Ok(strategies.join(stem).join("draft.luau"));
     }
     let stem = name
         .strip_suffix(".params.json")
         .or_else(|| name.strip_suffix(".json"));
     if let Some(stem) = stem
         && strategy_name_ok(stem)
-        && strategies.join(stem).join("draft.py").exists()
+        && strategies.join(stem).join("draft.luau").exists()
     {
         return Ok(strategies.join(stem).join("draft.json"));
     }
@@ -378,7 +378,7 @@ pub(crate) fn record_replay(root: &WorkspaceRoot, replay: &Replay<'_>) -> Result
     };
     let mut record = replay.result.clone();
     record["strategy"] = json!(replay.strategy);
-    record["source_version"] = json!(format!("versions/{}.py", version.source_sha8));
+    record["source_version"] = json!(format!("versions/{}.luau", version.source_sha8));
     record["params_version"] = json!(
         version
             .params_sha8

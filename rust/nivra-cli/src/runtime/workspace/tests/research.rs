@@ -62,7 +62,7 @@ fn research_tree_seeds_fallback_strategies_and_converges() {
         doc.contains("Should work:") && doc.contains("band_z"),
         "{doc}"
     );
-    let version = folder.join(format!("versions/{}.py", &digest(source)[..8]));
+    let version = folder.join(format!("versions/{}.luau", &digest(source)[..8]));
     assert_eq!(fs::read(version).unwrap(), source);
     // A strategy with no report yet lists an empty folder, not a missing one.
     let replays = execute_scoped_with_env(
@@ -116,9 +116,9 @@ fn research_tree_moves_the_flat_layout_once() {
     fs::create_dir_all(path.join("scripts")).unwrap();
     fs::create_dir_all(path.join("params")).unwrap();
     fs::create_dir_all(path.join("notes")).unwrap();
-    let strategy = "def on_observation(obs):\n    return []\n";
-    fs::write(path.join("scripts/gap_fade.py"), strategy).unwrap();
-    fs::write(path.join("scripts/probe.py"), "print(1)\n").unwrap();
+    let strategy = "function on_observation(obs)\n    return {}\nend\n";
+    fs::write(path.join("scripts/gap_fade.luau"), strategy).unwrap();
+    fs::write(path.join("scripts/probe.luau"), "return 1\n").unwrap();
     fs::write(path.join("params/gap_fade.json"), "{\"k\":1}").unwrap();
     fs::write(path.join("params/loose.json"), "{}").unwrap();
     fs::write(path.join("notes/keep.md"), "note\n").unwrap();
@@ -137,11 +137,11 @@ fn research_tree_moves_the_flat_layout_once() {
     ensure(&root, &settings()).unwrap();
 
     assert_eq!(
-        fs::read_to_string(path.join("strategies/gap_fade/draft.py")).unwrap(),
+        fs::read_to_string(path.join("strategies/gap_fade/draft.luau")).unwrap(),
         strategy
     );
     let version = format!(
-        "strategies/gap_fade/versions/{}.py",
+        "strategies/gap_fade/versions/{}.luau",
         &digest(strategy.as_bytes())[..8]
     );
     assert!(path.join(version).is_file());
@@ -149,17 +149,17 @@ fn research_tree_moves_the_flat_layout_once() {
         fs::read_to_string(path.join("strategies/gap_fade/draft.json")).unwrap(),
         "{\"k\":1}"
     );
-    assert!(path.join("scratch/probe.py").is_file());
+    assert!(path.join("scratch/probe.luau").is_file());
     assert!(path.join("scratch/loose.json").is_file());
     assert!(path.join("notes/keep.md").is_file());
     assert!(!path.join("scripts").exists() && !path.join("params").exists());
     let note = fs::read_to_string(path.join("notes/workspace-migration.md")).unwrap();
     assert!(
-        note.contains("`scripts/gap_fade.py` -> `strategies/gap_fade/draft.py`"),
+        note.contains("`scripts/gap_fade.luau` -> `strategies/gap_fade/draft.luau`"),
         "{note}"
     );
     assert!(
-        note.contains("`scripts/probe.py` -> `scratch/probe.py`"),
+        note.contains("`scripts/probe.luau` -> `scratch/probe.luau`"),
         "{note}"
     );
 
@@ -181,13 +181,14 @@ fn research_writes_drafts_and_notes_but_not_host_records() {
     ] {
         assert!(write_as(&root, Research, path).is_ok(), "{path}");
     }
-    assert!(write_as(&root, Research, "strategies/gap_fade/draft.py").is_err());
-    assert!(write_as(&root, ResearchSandbox, "strategies/gap_fade/draft.py").is_ok());
+    assert!(write_as(&root, Research, "strategies/gap_fade/draft.luau").is_err());
+    assert!(write_as(&root, ResearchSandbox, "strategies/gap_fade/draft.luau").is_ok());
+    assert!(write_as(&root, ResearchSandbox, "scratch/rank.luau").is_ok());
     assert!(write_as(&root, ResearchSandbox, "scratch/rank.py").is_ok());
     for path in [
         "README.md",
-        "reference/strategies/bollinger_reversion.py",
-        "strategies/bollinger_reversion/versions/x.py",
+        "reference/strategies/bollinger_reversion.luau",
+        "strategies/bollinger_reversion/versions/x.luau",
         "strategies/bollinger_reversion/replays/x.json",
         "strategies/bollinger_reversion/live.md",
         "experiments/bars-v2/0001/experiment.json",
@@ -195,7 +196,7 @@ fn research_writes_drafts_and_notes_but_not_host_records() {
         "ideas/1.json",
         "findings/1.json",
         "skills/fold-check/SKILL.md",
-        "scripts/old.py",
+        "scripts/old.luau",
     ] {
         assert_eq!(
             write_as(&root, ResearchSandbox, path)
@@ -210,7 +211,7 @@ fn research_writes_drafts_and_notes_but_not_host_records() {
 #[test]
 fn host_mirrors_replays_journal_and_experiments() {
     let (_dir, root, path) = research_book(&[]);
-    let source = b"def on_observation(obs):\n    return []\n";
+    let source = b"function on_observation(obs)\n    return {}\nend\n";
     let params = json!({"band_z":"2"});
     let completed = json!({"status":"completed","report_sha256":"abcdef0123456789abcdef","summary":{"net_pnl":"1"}});
     let written = tree::record_replay(

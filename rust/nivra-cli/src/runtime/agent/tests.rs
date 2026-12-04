@@ -1250,10 +1250,14 @@ fn pi_paper_config_refuses_retired_model_keys() {
             "{lane}"
         );
     }
-    // The paper lanes need the desk lane, and the review lane's model screens
-    // strategy code until `strategy_review` names its own.
-    let review = parse(&cfg).unwrap().strategy_review_target().unwrap();
-    assert_eq!(review.model, agent.lanes[&Lane::Review].model);
+    // Retired LLM strategy review config is refused; review is deterministic
+    // Luau static checking.
+    let mut old_review = cfg.clone();
+    old_review["strategy_review"] = json!({"model":{"provider":"fake","id":"gate"}});
+    assert_eq!(
+        parse(&old_review).err().unwrap().to_string(),
+        "planner_config_invalid"
+    );
     cfg["agent"]["lanes"]
         .as_object_mut()
         .unwrap()

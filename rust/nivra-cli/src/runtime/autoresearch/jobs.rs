@@ -92,8 +92,8 @@ fn read_script(c: &Config, cfg: &PlannerConfig, path: &str) -> Result<String> {
         })
         .collect();
     let script = match parts.as_slice() {
-        ["strategies", name, "draft.py"] => workspace::research::strategy_name_ok(name),
-        ["scratch", file] => file.ends_with(".py"),
+        ["strategies", name, "draft.luau"] => workspace::research::strategy_name_ok(name),
+        ["scratch", file] => file.ends_with(".luau"),
         _ => false,
     };
     if !script {
@@ -153,7 +153,7 @@ pub(super) fn mirror_experiment(
             bytes,
         )
     };
-    write("source.py", &store.object(&experiment.source_blob)?)?;
+    write("source.luau", &store.object(&experiment.source_blob)?)?;
     write("params.json", &store.object(&experiment.params_blob)?)?;
     let mut record = view(&experiment);
     record["campaign"] = json!(campaign.name);

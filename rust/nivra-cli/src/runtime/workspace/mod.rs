@@ -921,12 +921,13 @@ fn research_write_allowed(rel: &Path, python: bool) -> bool {
     match parts.as_slice() {
         ["notes", _, ..] => true,
         ["scratch", _] => {
-            matches!(ext, Some("md" | "json" | "txt")) || (python && ext == Some("py"))
+            matches!(ext, Some("md" | "json" | "txt"))
+                || (python && matches!(ext, Some("py" | "luau")))
         }
         ["skills-proposed", _, "SKILL.md"] => true,
         ["strategies", name, file] if research::strategy_name_ok(name) => match *file {
             "STRATEGY.md" | "draft.json" => true,
-            "draft.py" => python,
+            "draft.luau" => python,
             _ => false,
         },
         _ => false,

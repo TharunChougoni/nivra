@@ -173,7 +173,7 @@ pub(super) fn preflight(
     if source.is_empty() || source.len() > 262_144 {
         return Err("strategy_replay_input_limit".into());
     }
-    if let Err(reasons) = crate::runtime::strategy_library::review::static_check(source) {
+    if let Err(reasons) = crate::runtime::strategy_library::review::luau_static_check(source) {
         return Err(format!("strategy_review_unsafe: {}", reasons.join(",")));
     }
     Ok(screen)

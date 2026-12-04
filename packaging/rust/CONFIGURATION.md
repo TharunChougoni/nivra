@@ -292,9 +292,6 @@ the open.
 | `strategy_execution.fallback` | `[]` | Shipped action strategies (`strategies/<name>.luau`), best first, that run labelled as fallback while no accepted version can run |
 | `strategy_execution.options_fallback` | `[]` | Shipped Nifty option strategies, best first. The desk lane's choice, else the first one that passes the static check, opens long options in the options sleeve. Needs `nifty_options.enabled` in the paper config. A cash strategy here fails with `strategy_options_fallback_invalid`, and an option strategy in `fallback` fails with `strategy_fallback_invalid` |
 | `strategy_execution.call_deadline_ms` | `250` | Per-call monotonic deadline (ms, `10..=30000`) enforced on the persistent hardened strategy worker, and on each call of a replay |
-| `strategy_review.model` | absent (falls back to `agent.lanes.review.model`) | Model spec (`provider`, `id`, optional `thinking`) used for the security review gate before a candidate `strategy_actions_luau_v1` script is registered |
-| `strategy_review.fallback` | absent (falls back to `agent.lanes.review.fallback`) | Optional fallback model for strategy review on pre-output quota/auth/rejected errors |
-| `strategy_review.timeout_ms` | `30000`, or the review lane's `turn_timeout_ms` up to `60000` when `strategy_review` is absent | Per-review timeout in milliseconds (`1000..=120000`) |
 | `agent.triggers.desk.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the desk lane, after history preparation |
 | `research_tools.candidate_compute.strategy.recent_archive_sessions` | 3 | Closed sessions in the rolling `recent_archive` replay dataset (3 to 20) |
 | `research_tools.candidate_compute.strategy.decision_latency_ms` | absent | Time between freezing an observation and applying a strategy's actions (`0..=60000`) on a quote-tape replay. A receipt inside the window that replaces a key's quote makes that action `quote_unavailable`, as the paper controller does. Absent fills at the observed quote |
@@ -341,7 +338,7 @@ Use `strategy-health.fragment.json` as a reference. Merge custom values
 into the existing planner's `agent` block. See [strategy health](../../docs/AGENT.md#strategy-health)
 for the measurement windows.
 
-> **Sandbox:** `strategy_actions_luau_v1` strategies run in a persistent hardened worker, `nivra strategy-worker` (rlimits, Landlock, seccomp), after passing a compile check and the `strategy_review` model review. See [research](../../docs/RESEARCH.md#sandbox-and-action-worker).
+> **Sandbox:** `strategy_actions_luau_v1` strategies run in a persistent hardened worker, `nivra strategy-worker` (rlimits, Landlock, seccomp), after passing the deterministic `luau_static_check` review gate. See [research](../../docs/RESEARCH.md#sandbox-and-action-worker).
 
 `packaging/rust/strategy-execution.fragment.json` holds the block with an
 empty fallback list. A fallback name that is not a shipped

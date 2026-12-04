@@ -38,7 +38,7 @@ impl ReferenceAction {
         if passed().contains(self.name) {
             return true;
         }
-        let reviewed = super::review::static_check(self.source).is_ok();
+        let reviewed = super::review::luau_static_check(self.source).is_ok();
         if reviewed {
             passed().insert(self.name);
         }

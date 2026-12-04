@@ -202,7 +202,7 @@ pub(crate) fn strategy_backtest(
     let worker = gate
         .as_ref()
         .map_or_else(|| cfg.effective_strategy_worker(), |g| g.worker.clone());
-    if let Err(reasons) = review::static_check(args.source.as_bytes()) {
+    if let Err(reasons) = review::luau_static_check(args.source.as_bytes()) {
         return Ok(json!({
             "status": "not_dispatched",
             "reason": "strategy_review_unsafe",
@@ -430,7 +430,7 @@ pub(crate) fn strategy_backtest(
             .map_err(|_| "strategy_holdout_unrecorded")?;
     }
     let acceptance = match graded {
-        Ok(accepted) => register_accepted(c, cfg, &accepted, author, now),
+        Ok(accepted) => register_accepted(c, &accepted, author, now),
         Err(refusal) => refusal,
     };
     Ok(json!({
@@ -730,12 +730,11 @@ fn build_tape(
     }
 }
 
-/// Review gate (AST + model review) and registration for a report that already
+/// Deterministic Luau static check and registration for a report that already
 /// passed acceptance. The verdict goes back to the model; failures are
 /// reported, never hidden.
 fn register_accepted(
     c: &Config,
-    cfg: &PlannerConfig,
     accepted: &acceptance::Accepted<'_>,
     author: Author,
     now: i64,
@@ -753,36 +752,16 @@ fn register_accepted(
         }
     };
     let cached = library.cached_review(&accepted.source_sha256);
-    let entry_review = if let Some(cached) = cached {
-        cached
-    } else {
-        let (Some(agent_settings), Some(target)) =
-            (cfg.agent.as_ref(), cfg.strategy_review_target())
-        else {
+    let entry_review = match review::review_source(accepted.source, cached.as_ref(), now) {
+        Ok(review) => review,
+        Err(reasons) => {
             return json!({
                 "verdict": "accepted",
                 "registration": "failed",
-                "reason": "strategy_review_model_unavailable",
+                "reason": "strategy_review_unsafe",
+                "review_reasons": reasons,
                 "thresholds": thresholds,
             });
-        };
-        let mut reviewer = review::PiModelReviewer {
-            settings: agent_settings,
-            target: &target,
-            request_id: format!("review-{}-{now}", &accepted.source_sha256[..12]),
-            source_sha256: accepted.source_sha256.clone(),
-        };
-        match review::review_source(accepted.source, None, &mut reviewer, now) {
-            Ok(review) => review,
-            Err(reasons) => {
-                return json!({
-                    "verdict": "accepted",
-                    "registration": "failed",
-                    "reason": "strategy_review_unsafe",
-                    "review_reasons": reasons,
-                    "thresholds": thresholds,
-                });
-            }
         }
     };
     match library.register(accepted, &entry_review, author, now) {

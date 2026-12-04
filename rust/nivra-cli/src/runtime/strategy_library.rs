@@ -588,7 +588,7 @@ impl Library {
             return Ok(Some("strategy_review_changed"));
         }
         let source = self.source(entry)?;
-        if review::static_check(&source).is_err() {
+        if review::luau_static_check(&source).is_err() {
             return Ok(Some("strategy_review_unsafe"));
         }
         Ok(None)
