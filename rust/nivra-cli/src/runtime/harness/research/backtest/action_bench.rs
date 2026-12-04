@@ -1,4 +1,4 @@
-//! `action-bench`: replay every `strategy_actions_v1` reference strategy over
+//! `action-bench`: replay every `strategy_actions_luau_v1` reference strategy over
 //! archived quote tapes and rank them after costs. It runs the production
 //! pieces of the research lane's `backtest` call, in order: the archive-window
 //! tape (`archive_window_tape`), the sandboxed after-cost replay
@@ -363,14 +363,11 @@ pub(super) fn run_plan(
         });
         tapes.push((plan_tape, window, tape));
     }
-    let worker = crate::runtime::strategy::WorkerConfig {
-        call_deadline_ms: 250,
-        ..crate::runtime::strategy::WorkerConfig::default()
-    };
+    let worker = crate::runtime::strategy::WorkerConfig::default();
     let mut sources = BTreeMap::<String, (Vec<u8>, Value)>::new();
     for variant in &plan.variants {
         let dir = root.join(&plan.strategies_dir);
-        let source = std::fs::read(dir.join(format!("{}.py", variant.strategy)))?;
+        let source = std::fs::read(dir.join(format!("{}.luau", variant.strategy)))?;
         let declared: Value = serde_json::from_slice(&std::fs::read(
             dir.join(format!("{}.params.json", variant.strategy)),
         )?)?;
@@ -623,7 +620,7 @@ fn json_report(results: &Results) -> Value {
 /// without a password), `NIVRA_ACTION_BENCH_PASSWORD_FILE` and
 /// `NIVRA_ACTION_BENCH_OUT` (directory for `leaderboard.md` and `results.json`).
 #[test]
-#[ignore = "requires an archive with quote tapes and python; see strategies/BENCHMARK.md"]
+#[ignore = "requires an archive with quote tapes; see strategies/BENCHMARK.md"]
 fn action_bench() -> Res<()> {
     // A runner, not a check: without a plan it has nothing to run.
     if std::env::var_os("NIVRA_ACTION_BENCH_PLAN").is_none() {
@@ -662,7 +659,7 @@ fn action_bench_runs_a_strategy_over_a_fixture_archive() -> Res<()> {
     use nivra_store::market_archive::{init, write_quotes};
     const MANIFEST: &str = include_str!("../../../../../../../fixtures/strategy/manifest.json");
     const EVENTS: &str = include_str!("../../../../../../../fixtures/strategy/events.jsonl");
-    const SOURCE: &str = include_str!("../../../../../../../fixtures/strategy/strategy.py");
+    const SOURCE: &str = include_str!("../../../../../../../fixtures/strategy/strategy.luau");
     const PARAMETERS: &str = include_str!("../../../../../../../fixtures/strategy/parameters.json");
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
@@ -716,7 +713,7 @@ fn action_bench_runs_a_strategy_over_a_fixture_archive() -> Res<()> {
     )?;
     let manifest: Value = serde_json::from_str(MANIFEST)?;
     std::fs::create_dir_all(dir.join("strategies"))?;
-    std::fs::write(dir.join("strategies/fixture.py"), SOURCE)?;
+    std::fs::write(dir.join("strategies/fixture.luau"), SOURCE)?;
     std::fs::write(dir.join("strategies/fixture.params.json"), PARAMETERS)?;
     std::fs::write(
         dir.join("costs.json"),

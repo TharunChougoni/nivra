@@ -191,7 +191,7 @@ fn fallback_doc(name: &str, version: &Version, params: &Value) -> Result<String>
         "# {name}\n\nStatus: fallback\n\nShipped reference strategy. The paper controller \
 runs it, labelled as a fallback, while no accepted strategy can run \
 (`strategy_execution.fallback`). Source: `versions/{source}.py`{params_file}, the same \
-bytes as `reference/strategies/{name}.py`.\n\n## Idea\n\n{idea}\n\n## Regime fit\n\n\
+bytes as `reference/strategies/{name}.luau`.\n\n## Idea\n\n{idea}\n\n## Regime fit\n\n\
 - Should work: {works}\n- Should not work: {fails}\n\n## Params\n\n```json\n{params_text}```\n\n\
 ## Benchmark notes\n\n{benchmark}\n\n## Replays and live outcomes\n\nThe host writes replay \
 reports to `replays/` and live paper outcomes per session to `live.md`.\n",

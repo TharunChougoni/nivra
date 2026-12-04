@@ -23,9 +23,9 @@ struct Args {
 
 #[derive(Subcommand)]
 enum StrategyLabCommand {
-    /// Replay a strategy_actions_v1 strategy over a quote tape after costs.
+    /// Replay a strategy_actions_luau_v1 strategy over a quote tape after costs.
     ReplayStrategy {
-        /// The strategy's Python source.
+        /// The strategy's Luau source.
         #[arg(long)]
         source: PathBuf,
         #[arg(long)]
@@ -273,6 +273,11 @@ enum Command {
     /// Internal: serve one bar strategy over stdin and stdout, without files or network.
     #[command(hide = true)]
     BarWorker,
+    /// Internal: serve one action strategy over stdin and stdout, without files or network.
+    #[command(hide = true)]
+    StrategyWorker,
+    /// Compile a Luau strategy in its sandbox and run it on a synthetic market; never trades.
+    StrategyCheck(runtime::strategy::check::Args),
     /// Settle one interrupted current-session history attempt as reviewed failed/no-replay.
     HistoryRecover {
         #[arg(long)]
@@ -328,6 +333,16 @@ enum DashboardTokenCommand {
     },
 }
 
+fn served(outcome: Result<(), String>) -> ExitCode {
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(code) => {
+            eprintln!("{code}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let Args { command } = Args::parse();
     match command {
@@ -355,13 +370,9 @@ fn main() -> ExitCode {
             }
         },
         Command::Planner { command } => runtime::planner::entry(command),
-        Command::BarWorker => match nivra_sandbox::luau::bar::run_bar_worker_stdio() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(code) => {
-                eprintln!("{code}");
-                ExitCode::FAILURE
-            }
-        },
+        Command::BarWorker => served(nivra_sandbox::luau::bar::run_bar_worker_stdio()),
+        Command::StrategyWorker => served(nivra_sandbox::luau::action::run_action_worker_stdio()),
+        Command::StrategyCheck(args) => runtime::strategy::check::entry(&args),
         Command::Strategy { config, command } => runtime::strategy_library::entry(&config, command),
         Command::Alert {
             config,

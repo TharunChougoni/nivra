@@ -291,7 +291,7 @@ fn the_worker_answers_each_frame_and_refuses_a_malformed_one() {
     serve(frames.as_slice(), &mut output).unwrap();
     let mut replies = Vec::new();
     let (mut rest, mut body) = (output.as_slice(), Vec::new());
-    while wire::read_frame(&mut rest, &mut body).unwrap() {
+    while read_frame(&mut rest, &mut body).unwrap() {
         assert!(body.len() <= max_reply_bytes(2));
         replies.push(decode_reply(&body).unwrap());
     }

@@ -166,9 +166,6 @@ impl Desk {
 
 #[test]
 fn shipped_option_strategies_buy_whole_lots_and_keep_their_protection() {
-    if !WorkerConfig::default().python_path.is_file() {
-        return;
-    }
     for name in ["nifty_option_orb_vwap", "nifty_option_momentum_pullback"] {
         let id = format!("fallback:{name}");
         for (sign, key) in [(1., CALL), (-1., PUT)] {
@@ -250,9 +247,6 @@ fn shipped_option_strategies_buy_whole_lots_and_keep_their_protection() {
 
 #[test]
 fn an_option_action_is_refused_on_a_stale_quote_or_an_unaffordable_lot() {
-    if !WorkerConfig::default().python_path.is_file() {
-        return;
-    }
     let name = "nifty_option_orb_vwap";
     let path = closes(name);
     // The quote ages past two seconds while the reply waits for the book.

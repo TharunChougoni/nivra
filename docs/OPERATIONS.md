@@ -404,7 +404,7 @@ that run labelled as fallback while no accepted version can run (see
 sleeve and also defaults to empty. The desk lane picks one of them or stands
 the sleeve down. Library pins and rollbacks do not affect it. To stop option
 entries yourself, remove the list. Accepting a
-new script requires passing both the static Python AST check and the
+new script requires passing both the compile check and the
 `strategy_review` (or `agent.lanes.review`) model review. At
 `agent.triggers.desk.pre_open_minute` (540, 09:00 IST) on the session
 day, once history is prepared, the desk lane chooses the day's strategy

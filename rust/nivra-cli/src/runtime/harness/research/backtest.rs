@@ -16,8 +16,8 @@ mod recent_archive;
 mod replay_jobs;
 mod strategy_replay;
 pub(crate) use archive_bars::{
-    ARCHIVE_BARS_DATASET_ID, Admit, Admitted, admit, bar_request, bar_worker_program,
-    bar_worker_run, runtime_sha256,
+    ARCHIVE_BARS_DATASET_ID, Admit, Admitted, admit, bar_request, bar_worker_run, runtime_sha256,
+    worker_program,
 };
 pub(crate) use comparison::Plan;
 pub(crate) use recent_archive::{RECENT_ARCHIVE_DATASET_ID, RecentArchiveWindow};

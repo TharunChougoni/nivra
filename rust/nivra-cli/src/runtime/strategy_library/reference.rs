@@ -4,11 +4,7 @@
 use super::super::Result;
 use nivra_core::sleeve::Sleeve;
 use serde_json::Value;
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::{collections::BTreeSet, sync::Mutex};
 
 /// `(path under strategies/, bytes)`, sorted by path.
 pub(crate) const FILES: &[(&str, &[u8])] =
@@ -17,7 +13,7 @@ pub(crate) const FILES: &[(&str, &[u8])] =
 /// The run id a fallback carries in strategy actions, fills and refusals.
 pub(crate) use nivra_core::decision::FALLBACK_PREFIX;
 
-/// A `strategy_actions_v1` reference: `<name>.py` with a
+/// A `strategy_actions_luau_v1` reference: `<name>.luau` with a
 /// `{"version":1,"params":{...}}` parameter file. `"sleeve":"options"` marks
 /// one that buys Nifty options; every other reference trades cash.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,21 +29,18 @@ impl ReferenceAction {
         format!("{FALLBACK_PREFIX}{}", self.name)
     }
 
-    /// Build-time embedded action strategies are verified by the static AST
-    /// unit test (`reference_action_strategies_pass_static_review`). Here we
-    /// re-verify the static check is satisfied before running as fallback.
-    /// A pass is kept for the process: the bytes are embedded, and every
-    /// executor asks again on each library refresh from the controller thread.
-    pub(crate) fn is_reviewed(&self, python_path: &Path) -> bool {
-        static PASSED: Mutex<BTreeSet<(&'static str, PathBuf)>> = Mutex::new(BTreeSet::new());
-        let key = (self.name, python_path.to_path_buf());
+    /// The embedded source passes the same static check as a library entry. A
+    /// pass is kept for the process: the bytes are embedded, and every executor
+    /// asks again on each library refresh from the controller thread.
+    pub(crate) fn is_reviewed(&self) -> bool {
+        static PASSED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
         let passed = || PASSED.lock().unwrap_or_else(|e| e.into_inner());
-        if passed().contains(&key) {
+        if passed().contains(self.name) {
             return true;
         }
-        let reviewed = super::review::static_check(python_path, self.source, false).is_ok();
+        let reviewed = super::review::static_check(self.source).is_ok();
         if reviewed {
-            passed().insert(key);
+            passed().insert(self.name);
         }
         reviewed
     }
@@ -63,7 +56,7 @@ fn file(path: &str) -> Option<&'static [u8]> {
 /// The named action reference, or `None` when it is missing or a bar strategy.
 pub(crate) fn action(name: &str) -> Option<ReferenceAction> {
     let (name, source) = FILES.iter().find_map(|(path, bytes)| {
-        let stem = path.strip_suffix(".py")?;
+        let stem = path.strip_suffix(".luau")?;
         (stem == name && !stem.contains('/')).then_some((stem, *bytes))
     })?;
     let params: Value = serde_json::from_slice(file(&format!("{name}.params.json"))?).ok()?;
@@ -83,7 +76,7 @@ pub(crate) fn action(name: &str) -> Option<ReferenceAction> {
 pub(crate) fn run_ids(sleeve: Sleeve) -> Vec<String> {
     FILES
         .iter()
-        .filter_map(|(path, _)| action(path.strip_suffix(".py")?))
+        .filter_map(|(path, _)| action(path.strip_suffix(".luau")?))
         .filter(|reference| reference.sleeve == sleeve)
         .map(|reference| reference.run_id())
         .collect()
@@ -133,13 +126,9 @@ mod tests {
 
     #[test]
     fn reference_action_strategies_pass_static_review() {
-        let python = std::path::Path::new("/usr/bin/python3");
-        if !python.is_file() {
-            return;
-        }
         let mut count = 0;
         for (path, _) in FILES {
-            let Some(name) = path.strip_suffix(".py") else {
+            let Some(name) = path.strip_suffix(".luau") else {
                 continue;
             };
             if name.contains('/') {
@@ -150,8 +139,8 @@ mod tests {
             };
             count += 1;
             assert!(
-                reference.is_reviewed(python),
-                "shipped action reference {name} failed static AST review"
+                reference.is_reviewed(),
+                "shipped action reference {name} failed static review"
             );
         }
         assert!(

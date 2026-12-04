@@ -15,18 +15,17 @@ use std::time::Instant;
 
 const MANIFEST: &str = include_str!("../../../../../../fixtures/strategy/manifest.json");
 const EVENTS: &str = include_str!("../../../../../../fixtures/strategy/events.jsonl");
-const SOURCE: &[u8] = include_bytes!("../../../../../../fixtures/strategy/strategy.py");
+const SOURCE: &[u8] = include_bytes!("../../../../../../fixtures/strategy/strategy.luau");
 const PARAMETERS: &str = include_str!("../../../../../../fixtures/strategy/parameters.json");
 
-fn worker_config() -> Option<WorkerConfig> {
-    let c = WorkerConfig::default();
-    c.python_path.is_file().then_some(c)
+fn worker_config() -> WorkerConfig {
+    WorkerConfig::default()
 }
 
 /// Register `source` with a report naming this build, edited by `edit`.
 fn register(library: &Library, source: &[u8], params: Value, edit: fn(&mut Value)) -> String {
     let mut report = json!({
-        "abi": "strategy_actions_v1",
+        "abi": "strategy_actions_luau_v1",
         "paper_only": true,
         "manifest_sha256": "ab".repeat(32),
         "events_sha256": "cd".repeat(32),
@@ -219,9 +218,7 @@ impl Tape {
 
 #[test]
 fn active_strategy_fills_refuses_and_exits_through_the_gate() {
-    let Some(worker) = worker_config() else {
-        return;
-    };
+    let worker = worker_config();
     let mut tape = Tape::new();
     let params: Value = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"].clone();
     let id = register(&tape.library(), SOURCE, params, |report| {
@@ -320,7 +317,7 @@ fn active_strategy_fills_refuses_and_exits_through_the_gate() {
 
 #[test]
 fn worker_reply_applies_fixture_on_one_notification() {
-    let worker = worker_config().expect("fixture requires python3");
+    let worker = worker_config();
     let mut tape = Tape::new();
     let inbox = Inbox::new();
     let policy = crate::runtime::strategy_library::choice::ChoicePolicy {
@@ -392,9 +389,7 @@ fn worker_reply_applies_fixture_on_one_notification() {
 
 #[test]
 fn failed_strategy_calls_trade_nothing_and_protection_continues() {
-    let Some(worker) = worker_config() else {
-        return;
-    };
+    let worker = worker_config();
     let mut tape = Tape::new();
     let at = tape.protect(0);
     // A held position with a stop at 100.00, as an earlier fill left it.
@@ -411,7 +406,7 @@ fn failed_strategy_calls_trade_nothing_and_protection_continues() {
         .unwrap();
     register(
         &tape.library(),
-        b"def on_observation(obs):\n    return {'actions': []}\nraise SystemExit(3)\n",
+        b"function on_observation(obs) return {} end\nfunction on_start() error('no') end",
         json!({}),
         |_| {},
     );
@@ -435,7 +430,7 @@ fn failed_strategy_calls_trade_nothing_and_protection_continues() {
     let library = Library::at(tape.c.directory.join("slow-library"));
     register(
         &library,
-        b"def on_observation(obs):\n    while True:\n        pass\n",
+        b"function on_observation() while true do end end",
         json!({}),
         |_| {},
     );
@@ -517,9 +512,7 @@ fn failed_strategy_calls_trade_nothing_and_protection_continues() {
 
 #[test]
 fn a_fallback_runs_labelled_until_a_strategy_is_accepted_and_survives_stand_down() {
-    let Some(worker) = worker_config() else {
-        return;
-    };
+    let worker = worker_config();
     let mut tape = Tape::new();
     let policy = crate::runtime::strategy_library::choice::ChoicePolicy {
         fallback: vec!["vwap_trend".into()],
@@ -600,11 +593,9 @@ fn a_fallback_runs_labelled_until_a_strategy_is_accepted_and_survives_stand_down
 
 #[test]
 fn idle_health_needs_fresh_executable_prospects_and_resets_after_a_gap() {
-    let Some(worker) = worker_config() else {
-        return;
-    };
+    let worker = worker_config();
     let mut tape = Tape::new();
-    let source = b"def on_observation(obs):\n    return {'actions': []}\n";
+    let source = b"function on_observation(obs) return {} end";
     register(&tape.library(), source, json!({}), |_| {});
     let mut run = StrategyRun::new(tape.library(), worker, Default::default(), None);
     let start = tape.protect(0);
@@ -638,7 +629,7 @@ fn busy_updates_request_one_call_with_the_latest_receipt() {
     let library = tape.library();
     let params: Value = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"].clone();
     register(&library, SOURCE, params, |_| {});
-    let worker = worker_config().expect("fixture requires python3");
+    let worker = worker_config();
     let mut run = StrategyRun::new(library, worker, Default::default(), None);
     let first = tape.protect(0);
     assert!(
@@ -709,7 +700,7 @@ fn a_published_stand_down_fences_a_reply_before_notification_dispatch() {
     let policy = crate::runtime::strategy_library::choice::ChoicePolicy::default();
     let params: Value = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"].clone();
     register(&library, SOURCE, params, |_| {});
-    let worker = worker_config().expect("fixture requires python3");
+    let worker = worker_config();
     let mut run = StrategyRun::new(tape.library(), worker, policy.clone(), None);
     let now = tape.protect(0);
     assert!(
@@ -744,7 +735,7 @@ fn a_cash_reply_from_an_earlier_writer_generation_cannot_buy() {
     let mut tape = Tape::new();
     let params: Value = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"].clone();
     register(&tape.library(), SOURCE, params, |_| {});
-    let worker = worker_config().expect("fixture requires python3");
+    let worker = worker_config();
     let mut run = StrategyRun::new(tape.library(), worker, Default::default(), None);
     let now = tape.protect(0);
     assert!(
@@ -857,7 +848,7 @@ fn switched_strategy_cannot_change_inherited_holdings_until_protection_flattens_
 
 #[test]
 fn restarted_controller_commits_each_strategy_observation_once() {
-    let worker = worker_config().expect("fixture requires python3");
+    let worker = worker_config();
     let mut tape = Tape::new();
     let params = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"].clone();
     register(&tape.library(), SOURCE, params, |_| {});
@@ -1022,11 +1013,9 @@ fn wait_for(mut done: impl FnMut() -> bool) {
 
 #[test]
 fn shadow_and_live_reconcile_identical_stream_and_seal_one_session() {
-    let Some(worker) = worker_config() else {
-        return;
-    };
+    let worker = worker_config();
     let mut source = SOURCE.to_vec();
-    source.extend_from_slice(b"\n# Independent version of the fixture.\n");
+    source.extend_from_slice(b"\n-- Independent version of the fixture.\n");
     let mut f = ShadowFixture::new(worker, &source);
     for step in 0..f.tape.events.len() {
         let at = f.input(step);
@@ -1100,9 +1089,7 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
     use crate::runtime::strategy::replay;
     use crate::runtime::strategy_library::{Control, ControlRecord};
 
-    let Some(worker) = worker_config() else {
-        return;
-    };
+    let worker = worker_config();
     let worker = WorkerConfig {
         call_deadline_ms: 5_000,
         ..worker
@@ -1198,41 +1185,38 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
     manifest["events_sha256"] = json!(digest(events_jsonl.as_bytes()));
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
 
-    let source = b"def on_observation(obs):
-    at = obs['at_ms']
-    base = obs['params']['base_ms']
-    key = 'NSE_EQ|TESTA'
-    if at == base:
-        for _ in range(15000000):
-            pass
-        return {'actions': [{'instrument_key': key, 'side': 'buy', 'max_price': '100.00',
-            'rationale': 'superseded', 'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
-    if at == base + 1000:
-        return {'actions': [
-            {'instrument_key': key, 'side': 'buy', 'max_price': '100.00', 'conviction': '0.4',
-                'rationale': 'slice 1', 'exit_intent': {'stop': '99.50', 'target': '101.00'}},
-            {'instrument_key': key, 'side': 'buy', 'max_price': '100.00', 'conviction': '0.6',
-                'rationale': 'slice 2', 'exit_intent': {'stop': '99.50', 'target': '101.00'}},
-            {'instrument_key': key, 'side': 'buy', 'max_price': '100.00', 'conviction': '0.9',
-                'rationale': 'exhausted', 'exit_intent': {'stop': '99.50', 'target': '101.00'}},
-        ]}
-    if at == base + 2000:
-        for _ in range(15000000):
-            pass
-        return {'actions': [{'instrument_key': key, 'side': 'revise_exit',
-            'rationale': 'revise after partial', 'exit_intent': {'target': '110.00'}}]}
-    if at == base + 4000:
-        return {'actions': [{'instrument_key': key, 'side': 'buy', 'max_price': '100.00',
-            'rationale': 'reducing', 'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
-    if at == base + 10000:
-        for _ in range(15000000):
-            pass
-        return {'actions': [{'instrument_key': key, 'side': 'buy', 'max_price': '100.00',
-            'rationale': 'stale', 'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
-    return {'actions': []}
-";
+    let source = br#"
+        local KEY = "NSE_EQ|TESTA"
+        local function buy(rationale, conviction)
+            return { instrument_key = KEY, side = "buy", max_price_paise = 10000,
+                rationale = rationale, conviction = conviction,
+                exit_intent = { stop_paise = 9950, target_paise = 10100 } }
+        end
+        -- Stay busy while the next receipt arrives.
+        local function work() for _ = 1, 3000000 do end end
+
+        function on_observation(obs)
+            local at = obs.at_ms - obs.params.base_ms
+            if at == 0 then
+                work()
+                return { buy("superseded") }
+            elseif at == 1000 then
+                return { buy("slice 1", 0.4), buy("slice 2", 0.6), buy("exhausted", 0.9) }
+            elseif at == 2000 then
+                work()
+                return { { instrument_key = KEY, side = "revise_exit",
+                    rationale = "revise after partial", exit_intent = { target_paise = 11000 } } }
+            elseif at == 4000 then
+                return { buy("reducing") }
+            elseif at == 10000 then
+                work()
+                return { buy("stale") }
+            end
+            return {}
+        end
+    "#;
     let mut shadow_source = source.to_vec();
-    shadow_source.extend_from_slice(b"\n# Independent shadow candidate\n");
+    shadow_source.extend_from_slice(b"\n-- Independent shadow candidate\n");
     let params = json!({"base_ms": base});
     let mut parameters: replay::Parameters = serde_json::from_str(PARAMETERS).unwrap();
     parameters.params = params.clone();
@@ -1606,10 +1590,8 @@ fn cash_receipt_revalidation_parity_across_replay_shadow_and_controller() {
 #[test]
 fn slow_shadow_skips_a_scan_and_disable_leaves_live_protection_running() {
     use crate::runtime::strategy_library::{Control, ControlRecord};
-    let Some(worker) = worker_config() else {
-        return;
-    };
-    let slow = b"def on_observation(obs):\n    for i in range(100000000):\n        pass\n    return {'actions': []}\n";
+    let worker = worker_config();
+    let slow = b"function on_observation() while true do end end";
     let mut f = ShadowFixture::new(worker, slow);
     let first = f.input(0);
     f.settle(first);
@@ -1635,11 +1617,9 @@ fn slow_shadow_skips_a_scan_and_disable_leaves_live_protection_running() {
 
 #[test]
 fn abandoned_shadow_is_inconclusive_on_restart() {
-    let Some(worker) = worker_config() else {
-        return;
-    };
+    let worker = worker_config();
     let mut source = SOURCE.to_vec();
-    source.extend_from_slice(b"\n# Restart fixture.\n");
+    source.extend_from_slice(b"\n-- Restart fixture.\n");
     let f = ShadowFixture::new(worker, &source);
     let clock = f.clock.clone();
     // A running row is the durable state after an unclean controller exit.
@@ -1656,14 +1636,16 @@ fn abandoned_shadow_is_inconclusive_on_restart() {
 
 #[test]
 fn shadow_rechecks_original_receipt_age_after_worker_reply() {
-    let Some(worker) = worker_config() else {
-        return;
-    };
+    let worker = worker_config();
     let worker = WorkerConfig {
-        call_deadline_ms: 2_000,
+        call_deadline_ms: 5_000,
         ..worker
     };
-    let source = b"def on_observation(obs):\n    for i in range(8000000):\n        pass\n    return {'actions': [{'instrument_key':'NSE_EQ|TESTA','side':'buy','max_price':'100','rationale':'fixture','exit_intent':{'stop':'99.50'}}]}\n";
+    let source = br#"function on_observation(obs)
+        for _ = 1, 3000000 do end
+        return { { instrument_key = "NSE_EQ|TESTA", side = "buy", max_price_paise = 10000,
+            rationale = "fixture", exit_intent = { stop_paise = 9950 } } }
+    end"#;
     let mut f = ShadowFixture::new(worker, source);
     let first = f.input(0);
     wait_for(|| {
@@ -1688,7 +1670,7 @@ fn shadow_rechecks_original_receipt_age_after_worker_reply() {
 }
 
 /// Peak summed RSS and CPU of the process tree, sampled from `/proc`. The
-/// Python workers are grandchildren of the test binary.
+/// strategy workers are children of the test binary.
 struct TreeSampler {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     peak_rss_kib: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -1801,11 +1783,9 @@ fn proc_cpu_ticks(pid: u32) -> Option<u64> {
 #[test]
 #[ignore = "measurement: reports peak memory and CPU of the live and shadow workers"]
 fn shadow_fixture_resource_use() {
-    let Some(worker) = worker_config() else {
-        return;
-    };
+    let worker = worker_config();
     let mut source = SOURCE.to_vec();
-    source.extend_from_slice(b"\n# Resource fixture.\n");
+    source.extend_from_slice(b"\n-- Resource fixture.\n");
     let mut f = ShadowFixture::new(worker, &source);
     let sampler = TreeSampler::start();
     let mut scans = 0u64;

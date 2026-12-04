@@ -8,15 +8,10 @@ use nivra_core::market::{OptionCatalog, OptionContract};
 use nivra_core::sleeve::Sleeve;
 use serde_json::json;
 
-const SOURCE: &[u8] = include_bytes!("../../../../../../fixtures/strategy/strategy.py");
+const SOURCE: &[u8] = include_bytes!("../../../../../../fixtures/strategy/strategy.luau");
 const MANIFEST: &[u8] = include_bytes!("../../../../../../fixtures/strategy/manifest.json");
 const PARAMETERS: &[u8] = include_bytes!("../../../../../../fixtures/strategy/parameters.json");
 const FIRST_AT_MS: i64 = 1_795_578_600_000;
-
-fn worker_config() -> Option<WorkerConfig> {
-    let c = WorkerConfig::default();
-    c.python_path.is_file().then_some(c)
-}
 
 fn catalog() -> OptionCatalog {
     let options: serde_json::Value = serde_json::from_slice(include_bytes!(
@@ -36,7 +31,7 @@ fn catalog() -> OptionCatalog {
 
 #[test]
 fn a_replay_funds_cash_only_and_no_sleeve_inherits_its_sizing() {
-    let Some(c) = worker_config() else { return };
+    let c = WorkerConfig::default();
     let parameters: Parameters = serde_json::from_slice(PARAMETERS).unwrap();
     let manifest: serde_json::Value = serde_json::from_slice(MANIFEST).unwrap();
     let capital = serde_json::from_value(manifest["capital"].clone()).ok();
@@ -50,10 +45,9 @@ fn a_replay_funds_cash_only_and_no_sleeve_inherits_its_sizing() {
         capital,
         costs,
         execution: ExecutionSettings::default(),
-        env_sha256: c.env_sha256().unwrap(),
         first_at_ms: FIRST_AT_MS,
     };
-    let screen = preflight(SOURCE, &parameters, &c).unwrap();
+    let screen = preflight(SOURCE, &parameters).unwrap();
     let leg = Leg::start(SOURCE, parameters.clone(), screen, None, &shared).unwrap();
     let policies = leg.portfolio.sizing.as_ref().unwrap();
     assert_eq!(

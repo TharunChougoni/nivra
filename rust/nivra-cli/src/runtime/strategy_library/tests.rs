@@ -3,7 +3,7 @@ use super::review::{EntryReview, review_policy_sha256};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-const SOURCE: &[u8] = b"def on_observation(obs):\n    return {'actions': []}\n";
+const SOURCE: &[u8] = b"function on_observation(obs) return {} end";
 
 fn review_for(source: &[u8], now: i64) -> EntryReview {
     EntryReview {
@@ -23,8 +23,6 @@ fn policy(fallback: &[&str], tag: char) -> choice::ChoicePolicy {
         sleeve: nivra_core::sleeve::Sleeve::Cash,
         fallback: fallback.iter().map(|f| (*f).to_owned()).collect(),
         policy_sha256: tag.to_string().repeat(64),
-        python_path: std::path::PathBuf::from("/usr/bin/python3"),
-        allow_research_env: false,
     }
 }
 
@@ -36,7 +34,7 @@ fn policy(fallback: &[&str], tag: char) -> choice::ChoicePolicy {
 fn report(edit: impl FnOnce(&mut Value)) -> (Vec<u8>, String) {
     let holdout = midnight("2026-11-26");
     let mut value = json!({
-        "abi":"strategy_actions_v1","report_version":1,"paper_only":true,
+        "abi":"strategy_actions_luau_v1","report_version":1,"paper_only":true,
         "source_sha256":digest(SOURCE),"parameters":{"version":1,"params":{"n":1}},
         "manifest_sha256":"ab".repeat(32),"events_sha256":"cd".repeat(32),
         "engine_sha256":nivra_core::replay::engine_fingerprint(),
@@ -646,7 +644,7 @@ fn registration_is_immutable_and_controls_change_the_active_strategy() {
     fs::write(
         dir.path()
             .join("strategy-library/sources")
-            .join(format!("{}.py", first.entry.source_sha256)),
+            .join(format!("{}.luau", first.entry.source_sha256)),
         b"print(1)\n",
     )
     .unwrap();
@@ -676,7 +674,7 @@ fn a_configured_fallback_runs_only_until_an_accepted_version_can() {
     assert_eq!(reference.run_id(), "fallback:vwap_trend");
     assert_eq!(
         reference.source,
-        &include_bytes!("../../../../../strategies/vwap_trend.py")[..]
+        &include_bytes!("../../../../../strategies/vwap_trend.luau")[..]
     );
     assert_eq!(reference.params["hold_ms"], 3_600_000);
     assert_eq!(choice.reason, Some("no_active_strategy"));
@@ -869,19 +867,13 @@ fn unreviewed_or_stale_review_entries_are_refused() {
 
     let ok_review = review_for(SOURCE, 1);
     let reg = library.register(&accepted, &ok_review, author, 1).unwrap();
-    let py = std::path::Path::new("/usr/bin/python3");
-    assert_eq!(
-        library
-            .entry_review_mismatch(&reg.entry, py, false)
-            .unwrap(),
-        None
-    );
+    assert_eq!(library.entry_review_mismatch(&reg.entry).unwrap(), None);
 
     // Tampering with the stored entry's review policy version refuses execution in choice::choose.
     let mut entry = reg.entry.clone();
     entry.review.policy_sha256 = "0".repeat(64);
     assert_eq!(
-        library.entry_review_mismatch(&entry, py, false).unwrap(),
+        library.entry_review_mismatch(&entry).unwrap(),
         Some("strategy_review_changed")
     );
     let path = dir

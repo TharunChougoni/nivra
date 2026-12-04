@@ -1,4 +1,4 @@
-//! Deterministic after-cost acceptance of a `strategy_actions_v1` replay
+//! Deterministic after-cost acceptance of a `strategy_actions_luau_v1` replay
 //! report. Pure: the same report bytes, source bytes and thresholds give the
 //! same verdict. Integrity checks run first and stop at the first failure;
 //! the threshold checks then report every rule the report misses.

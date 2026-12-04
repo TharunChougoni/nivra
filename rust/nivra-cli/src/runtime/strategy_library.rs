@@ -1,10 +1,10 @@
-//! The action-strategy library: accepted `strategy_actions_v1` versions,
+//! The action-strategy library: accepted `strategy_actions_luau_v1` versions,
 //! kept beside the dated session books so no session archive holds them.
 //!
 //! ```text
 //! <sessions_root>/strategy-library/
 //!   entries/<strategy_id>.json   accepted replay for each (source, params)
-//!   sources/<source_sha256>.py   content-addressed strategy source
+//!   sources/<source_sha256>.luau   content-addressed strategy source
 //!   reports/<report_sha256>.json content-addressed acceptance replay
 //!   controls.json                owner pin/disable/rollback log, append-only
 //!   holdouts.json                which strategy each held-out date graded
@@ -534,7 +534,7 @@ impl Library {
         let reports = self.dir("reports")?;
         write_new(
             &sources,
-            &format!("{}.py", accepted.source_sha256),
+            &format!("{}.luau", accepted.source_sha256),
             accepted.source,
         )?;
         write_new(
@@ -583,17 +583,12 @@ impl Library {
         self.report(entry).map(|report| build_mismatch(&report))
     }
 
-    pub(crate) fn entry_review_mismatch(
-        &self,
-        entry: &Entry,
-        python_path: &Path,
-        allow_research_env: bool,
-    ) -> Result<Option<&'static str>> {
+    pub(crate) fn entry_review_mismatch(&self, entry: &Entry) -> Result<Option<&'static str>> {
         if !entry.review.is_current(&entry.source_sha256) {
             return Ok(Some("strategy_review_changed"));
         }
         let source = self.source(entry)?;
-        if review::static_check(python_path, &source, allow_research_env).is_err() {
+        if review::static_check(&source).is_err() {
             return Ok(Some("strategy_review_unsafe"));
         }
         Ok(None)
@@ -631,7 +626,7 @@ impl Library {
         let path = self
             .root
             .join("sources")
-            .join(format!("{}.py", entry.source_sha256));
+            .join(format!("{}.luau", entry.source_sha256));
         Ok(crate::read_bounded(&path, MAX_SOURCE_BYTES)
             .map_err(|_| "strategy_library_source_unreadable")?)
     }
@@ -800,7 +795,7 @@ impl Library {
                     return Err("strategy_fallback_not_configured".into());
                 }
                 let reference = reference::action(name).ok_or("strategy_fallback_invalid")?;
-                if !reference.is_reviewed(&policy.python_path) {
+                if !reference.is_reviewed() {
                     return Err("strategy_review_unsafe".into());
                 }
                 Some(id.to_owned())
@@ -821,11 +816,7 @@ impl Library {
                 if let Some(reason) = self.entry_build_mismatch(entry)? {
                     return Err(reason.into());
                 }
-                if let Some(reason) = self.entry_review_mismatch(
-                    entry,
-                    &policy.python_path,
-                    policy.allow_research_env,
-                )? {
+                if let Some(reason) = self.entry_review_mismatch(entry)? {
                     return Err(reason.into());
                 }
                 Some(full)

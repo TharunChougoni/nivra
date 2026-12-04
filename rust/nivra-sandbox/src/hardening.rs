@@ -1,25 +1,14 @@
-//! One-time OS hardening, applied in `pre_exec` before loading any Python
-//! strategy or by a Luau worker to itself: close inherited fds, rlimits (memory,
-//! open files, file size — no lifetime CPU limit), `no_new_privs`, Landlock
-//! (read-only Python/stdlib/runner or no path at all, TCP bind/connect denied),
-//! and seccomp blocking sockets, process creation, and ptrace. A Luau worker
-//! also loses opening files, starting programs and sending signals.
-use std::{
-    collections::BTreeSet,
-    ffi::CString,
-    fs,
-    os::unix::{ffi::OsStrExt, process::CommandExt},
-    path::{Path, PathBuf},
-    process::Command,
-};
+//! One-time OS hardening that a Luau worker applies to itself before it reads a
+//! strategy: close inherited fds, rlimits (memory, open files, file size, no
+//! lifetime CPU limit), `no_new_privs`, Landlock (no path at all, TCP bind and
+//! connect denied), and seccomp blocking sockets, opening files, starting
+//! processes or programs, sending signals and ptrace.
 
 const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
-const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
 const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
 const SYS_CLOSE_RANGE: libc::c_long = 436;
 
 const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
-const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 
 const LANDLOCK_ACCESS_FS_EXECUTE: u64 = 1 << 0;
 const LANDLOCK_ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
@@ -50,12 +39,6 @@ struct LandlockRulesetAttr {
     scoped: u64,
 }
 
-#[repr(C, packed)]
-struct LandlockPathBeneathAttr {
-    allowed_access: u64,
-    parent_fd: i32,
-}
-
 /// Lower the calling Linux thread's scheduling priority. Children inherit it.
 pub fn lower_worker_priority() -> std::io::Result<()> {
     // SAFETY: zero targets the calling thread and setpriority takes no pointers.
@@ -67,7 +50,7 @@ pub fn lower_worker_priority() -> std::io::Result<()> {
 }
 
 /// Probe the host kernel's Landlock ABI version, if supported.
-pub fn probe_landlock_abi() -> Option<u32> {
+fn probe_landlock_abi() -> Option<u32> {
     // SAFETY: syscall with null attr and LANDLOCK_CREATE_RULESET_VERSION only
     // queries the kernel's ABI version.
     let version = unsafe {
@@ -81,18 +64,11 @@ pub fn probe_landlock_abi() -> Option<u32> {
     (version >= 1).then_some(version as u32)
 }
 
-#[derive(Clone)]
-pub struct HardeningPlan {
+struct HardeningPlan {
     memory_bytes: u64,
     max_open_files: u64,
     landlock_abi: Option<u32>,
-    ro_dirs: Vec<CString>,
-    ro_files: Vec<CString>,
     seccomp_filter: Vec<libc::sock_filter>,
-}
-
-fn cstring(path: &Path) -> Option<CString> {
-    CString::new(path.as_os_str().as_bytes()).ok()
 }
 
 /// Calls a worker never needs once it runs. Landlock already refuses the paths
@@ -205,66 +181,12 @@ fn seccomp_program(denied: &[libc::c_long]) -> Result<Vec<libc::sock_filter>, &'
 }
 
 impl HardeningPlan {
-    pub fn prepare(
-        python_path: &Path,
-        workdir: &Path,
-        env_site_packages: Option<&Path>,
-        memory_mb: u64,
-        max_open_files: u64,
-    ) -> Result<Self, &'static str> {
-        let mut dirs = BTreeSet::<PathBuf>::new();
-        let mut files = BTreeSet::<PathBuf>::new();
-        dirs.insert(workdir.to_path_buf());
-        if let Ok(canon) = fs::canonicalize(workdir) {
-            dirs.insert(canon);
-        }
-        for candidate in ["/usr/lib", "/usr/lib64", "/lib", "/lib64"] {
-            let path = Path::new(candidate);
-            if path.is_dir() {
-                dirs.insert(path.to_path_buf());
-                if let Ok(canon) = fs::canonicalize(path)
-                    && canon.is_dir()
-                {
-                    dirs.insert(canon);
-                }
-            }
-        }
-        if let Some(site) = env_site_packages {
-            dirs.insert(site.to_path_buf());
-            if let Ok(canon) = fs::canonicalize(site) {
-                dirs.insert(canon);
-            }
-        }
-        files.insert(python_path.to_path_buf());
-        if let Ok(canon) = fs::canonicalize(python_path) {
-            files.insert(canon);
-        }
-        for candidate in ["/etc/ld.so.cache", "/dev/null", "/dev/urandom"] {
-            let path = Path::new(candidate);
-            if path.exists() {
-                files.insert(path.to_path_buf());
-            }
-        }
-        let ro_dirs = dirs.iter().filter_map(|p| cstring(p)).collect();
-        let ro_files = files.iter().filter_map(|p| cstring(p)).collect();
-        Ok(Self {
-            memory_bytes: memory_mb.saturating_mul(1024 * 1024),
-            max_open_files,
-            landlock_abi: probe_landlock_abi(),
-            ro_dirs,
-            ro_files,
-            seccomp_filter: seccomp_program(&[])?,
-        })
-    }
-
     /// A plan for a running process that needs no file again.
     fn self_contained(memory_bytes: u64) -> Result<Self, &'static str> {
         Ok(Self {
             memory_bytes,
             max_open_files: 8,
             landlock_abi: probe_landlock_abi(),
-            ro_dirs: Vec::new(),
-            ro_files: Vec::new(),
             seccomp_filter: seccomp_program(&SELF_CONTAINED_DENIED)?,
         })
     }
@@ -388,40 +310,6 @@ impl HardeningPlan {
             return Err(std::io::Error::last_os_error());
         }
         let ruleset_fd = ruleset_fd as i32;
-        let dir_access =
-            LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-        let file_access = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE;
-        for (paths, access) in [(&self.ro_dirs, dir_access), (&self.ro_files, file_access)] {
-            for path in paths {
-                let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-                if fd < 0 {
-                    continue;
-                }
-                let rule = LandlockPathBeneathAttr {
-                    allowed_access: access,
-                    parent_fd: fd,
-                };
-                let rc = unsafe {
-                    libc::syscall(
-                        SYS_LANDLOCK_ADD_RULE,
-                        ruleset_fd,
-                        LANDLOCK_RULE_PATH_BENEATH,
-                        &rule as *const LandlockPathBeneathAttr,
-                        0u32,
-                    )
-                };
-                unsafe {
-                    libc::close(fd);
-                }
-                if rc != 0 {
-                    let err = std::io::Error::last_os_error();
-                    unsafe {
-                        libc::close(ruleset_fd);
-                    }
-                    return Err(err);
-                }
-            }
-        }
         let rc = unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0u32) };
         let err = std::io::Error::last_os_error();
         unsafe {
@@ -431,15 +319,6 @@ impl HardeningPlan {
             return Err(err);
         }
         Ok(())
-    }
-}
-
-/// Install full OS hardening + process-group isolation on `cmd`.
-pub fn install_pre_exec(cmd: &mut Command, plan: HardeningPlan) {
-    // SAFETY: `apply` uses only async-signal-safe syscalls on
-    // pre-allocated buffers owned by `plan`.
-    unsafe {
-        cmd.pre_exec(move || plan.apply());
     }
 }
 
@@ -454,19 +333,6 @@ pub fn apply_worker_hardening(memory_bytes: u64) -> std::io::Result<()> {
     unsafe { plan.apply() }
 }
 
-/// Install process-group isolation only (without rlimits/Landlock/seccomp).
-pub fn install_setpgid_only(cmd: &mut Command) {
-    // SAFETY: `setpgid` is async-signal-safe.
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setpgid(0, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 /// Send `SIGKILL` to the process group `-pgid` when `pgid > 0`.
 pub fn kill_process_group(pgid: i32) {
     if pgid > 0 {
@@ -475,14 +341,4 @@ pub fn kill_process_group(pgid: i32) {
             libc::kill(-pgid, libc::SIGKILL);
         }
     }
-}
-
-pub use tempfile::TempDir;
-
-/// Create a `0700` temporary working directory for a worker process.
-pub fn private_workdir(prefix: &str) -> std::io::Result<TempDir> {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::Builder::new().prefix(prefix).tempdir()?;
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
-    Ok(dir)
 }

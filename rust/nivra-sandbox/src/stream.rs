@@ -1,4 +1,4 @@
-//! A bounded, lockstep process transport of JSON lines or length-prefixed frames.
+//! A bounded, lockstep process transport of length-prefixed frames.
 use super::{Failure, cleanup};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -12,7 +12,6 @@ pub struct Stream {
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     wall: Duration,
-    max_output: usize,
 }
 
 fn nonblocking(fd: &impl AsFd) -> Result<(), Failure> {
@@ -47,11 +46,7 @@ fn ready(fd: &impl AsFd, events: i16, until: Instant) -> Result<(), Failure> {
 
 impl Stream {
     /// Wrap an already-spawned child whose stdin and stdout are piped.
-    pub fn from_pipes(
-        mut child: Child,
-        wall: Duration,
-        max_output: usize,
-    ) -> Result<Self, Failure> {
+    pub fn from_pipes(mut child: Child, wall: Duration) -> Result<Self, Failure> {
         let pipes = (|| {
             let input = child.stdin.take().ok_or(Failure::Setup)?;
             let output = child.stdout.take().ok_or(Failure::Setup)?;
@@ -72,48 +67,7 @@ impl Stream {
             input: Some(input),
             output: BufReader::new(output),
             wall,
-            max_output,
         })
-    }
-
-    /// Read one newline-delimited frame before `timeout` elapses.
-    pub fn read_line_within(
-        &mut self,
-        response: &mut Vec<u8>,
-        timeout: Duration,
-    ) -> Result<(), Failure> {
-        self.read_line(response, Instant::now() + timeout)
-    }
-
-    fn read_line(&mut self, response: &mut Vec<u8>, until: Instant) -> Result<(), Failure> {
-        response.clear();
-        loop {
-            let cap = self.max_output + 1 - response.len();
-            match (&mut self.output)
-                .take(cap as u64)
-                .read_until(b'\n', response)
-            {
-                _ if response.len() > self.max_output => return Err(Failure::OutputLimit),
-                Ok(_) if response.ends_with(b"\n") => return Ok(()),
-                Ok(_) => return Err(Failure::Exit),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    ready(self.output.get_ref(), libc::POLLIN, until)?;
-                }
-                Err(_) => return Err(Failure::Exit),
-            }
-        }
-    }
-
-    /// Send one request line and read one response line before `timeout` elapses.
-    pub fn exchange_within(
-        &mut self,
-        line: &[u8],
-        response: &mut Vec<u8>,
-        timeout: Duration,
-    ) -> Result<(), Failure> {
-        let until = Instant::now() + timeout;
-        self.send(line, until)?;
-        self.read_line(response, until)
     }
 
     /// Send one length-prefixed frame and read the body of one length-prefixed

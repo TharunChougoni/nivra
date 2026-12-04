@@ -289,10 +289,10 @@ the open.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `strategy_execution.enabled` | absent (off) | Run the library's active strategy on each scan |
-| `strategy_execution.fallback` | `[]` | Shipped action strategies (`strategies/<name>.py`), best first, that run labelled as fallback while no accepted version can run |
+| `strategy_execution.fallback` | `[]` | Shipped action strategies (`strategies/<name>.luau`), best first, that run labelled as fallback while no accepted version can run |
 | `strategy_execution.options_fallback` | `[]` | Shipped Nifty option strategies, best first. The desk lane's choice, else the first one that passes the static check, opens long options in the options sleeve. Needs `nifty_options.enabled` in the paper config. A cash strategy here fails with `strategy_options_fallback_invalid`, and an option strategy in `fallback` fails with `strategy_fallback_invalid` |
-| `strategy_execution.call_deadline_ms` | `250` | Per-call monotonic deadline (ms, `10..=30000`) enforced on the persistent hardened Python strategy worker (no bubblewrap) |
-| `strategy_review.model` | absent (falls back to `agent.lanes.review.model`) | Model spec (`provider`, `id`, optional `thinking`) used for the security review gate before a candidate `strategy_actions_v1` script is registered |
+| `strategy_execution.call_deadline_ms` | `250` | Per-call monotonic deadline (ms, `10..=30000`) enforced on the persistent hardened strategy worker, and on each call of a replay |
+| `strategy_review.model` | absent (falls back to `agent.lanes.review.model`) | Model spec (`provider`, `id`, optional `thinking`) used for the security review gate before a candidate `strategy_actions_luau_v1` script is registered |
 | `strategy_review.fallback` | absent (falls back to `agent.lanes.review.fallback`) | Optional fallback model for strategy review on pre-output quota/auth/rejected errors |
 | `strategy_review.timeout_ms` | `30000`, or the review lane's `turn_timeout_ms` up to `60000` when `strategy_review` is absent | Per-review timeout in milliseconds (`1000..=120000`) |
 | `agent.triggers.desk.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the desk lane, after history preparation |
@@ -341,11 +341,11 @@ Use `strategy-health.fragment.json` as a reference. Merge custom values
 into the existing planner's `agent` block. See [strategy health](../../docs/AGENT.md#strategy-health)
 for the measurement windows.
 
-> **Owner override of sandbox guard:** `strategy_actions_v1` strategies no longer run under per-call bubblewrap (`bwrap`); they run inside a persistent hardened Python worker (`python3 -I -S -B`, rlimits, Landlock, seccomp) after passing a static Python AST check and `strategy_review` model review. See [research](../../docs/RESEARCH.md#sandbox-and-action-worker).
+> **Sandbox:** `strategy_actions_luau_v1` strategies run in a persistent hardened worker, `nivra strategy-worker` (rlimits, Landlock, seccomp), after passing a compile check and the `strategy_review` model review. See [research](../../docs/RESEARCH.md#sandbox-and-action-worker).
 
 `packaging/rust/strategy-execution.fragment.json` holds the block with an
 empty fallback list. A fallback name that is not a shipped
-`strategy_actions_v1` script refuses with `strategy_fallback_invalid`.
+`strategy_actions_luau_v1` script refuses with `strategy_fallback_invalid`.
 
 ## Autonomous research loop
 

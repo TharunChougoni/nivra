@@ -41,7 +41,7 @@ pub(super) struct Session<'a> {
     pub(super) shared: &'a Shared,
     pub(super) quotes: BTreeMap<String, Quote>,
     pub(super) flight: Option<Flight>,
-    pub(super) worker: Option<strategy::worker::Worker>,
+    pub(super) worker: Option<strategy::Worker>,
 }
 
 impl Drop for Session<'_> {
@@ -77,28 +77,13 @@ impl Session<'_> {
         if !allowed {
             self.release_worker();
         } else if self.worker.is_none() {
-            let key = WorkerKey {
-                source_sha256: self.plan.source_blob.clone(),
-                params_sha256: digest(self.plan.params.to_string().as_bytes()),
-            };
-            match strategy::worker::Worker::start(
-                key,
+            self.worker = Some(strategy::Worker::start(
                 source.to_vec(),
                 self.plan.params.clone(),
                 config.clone(),
                 now,
                 None,
-            ) {
-                Ok(worker) => self.worker = Some(worker),
-                Err(code) => {
-                    self.shared
-                        .permit
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .reserved = false;
-                    self.failure(code);
-                }
-            }
+            ));
         }
     }
 
@@ -210,17 +195,16 @@ impl Session<'_> {
             .ok_or("paper_costs_required")?;
         let observation = Observation::new(
             frozen.at_ms,
-            &self.plan.params,
             strategy::Market::Cash(&frozen.prospects),
             &quotes,
             &self.ledger.book,
             &frozen.universe,
             costs,
         )?;
-        let instruments = observation.instruments().cloned().collect();
-        let bytes = serde_json::to_vec(&observation).map_err(|_| "strategy_input_limit")?;
+        let instruments = observation.instruments();
+        let frame = observation.frame();
         let started = std::time::Instant::now();
-        let seq = worker.submit(&bytes, now)?;
+        let seq = worker.submit(frame, now)?;
         self.shared.worker_ready.store(false, Relaxed);
         self.ledger.counts.submitted += 1;
         self.flight = Some(Flight {
@@ -261,10 +245,7 @@ impl Session<'_> {
             self.failure("strategy_output_invalid");
             return;
         }
-        let actions = match reply
-            .outcome
-            .and_then(|bytes| strategy::parse_actions(&bytes, &flight.instruments))
-        {
+        let actions = match reply.actions(&flight.instruments) {
             Ok(actions) => actions,
             Err(code) => {
                 self.failure(code);

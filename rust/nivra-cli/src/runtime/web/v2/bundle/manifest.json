@@ -23,7 +23,7 @@
     "src/events.test.ts": "3a327b543ae1a705d329e2d572f87aa83c403b70a275b20953e19c557ea78a27",
     "src/events.ts": "fe3286e008a6f6c91c613b7489b41885a29d952020aa8cabefb207e0ea4a8f49",
     "src/labels.test.ts": "77dfc593311cb2e7ba74cd0437481177d1bc1adb6d7cb0bc8d4caa1a2909176b",
-    "src/labels.ts": "95c3c3177ba34f023164d72401b5e937e62737fc9cfe37a7bf7071b76df0d3cc",
+    "src/labels.ts": "fafb4514e403cb51642dae353acde3f18ca28f02b96d601963691b26f8f705aa",
     "src/main.tsx": "d04080234600b175f135c8c3a1ea5f93a61862a30f812d44aea758b4978fbe17",
     "src/model.test.ts": "3e10bae7dad506be62a85ba2ab122b6502885273f80c479be410242085653ab7",
     "src/model.ts": "e5d1ef2d2324aec6cc8374d8693700529e527d141c05e02b1a2ef9a11d32fa1d",
@@ -84,7 +84,7 @@
   "assets": {
     "LICENSES.txt": "5dba9b6c112c034d9791e89d9efedd03b03b5e34a3c4c1f7b516693d0c3f79d1",
     "app.css": "04e6eeb2a1b6eaa9b476fb40e54f983fcb1e8f2d163300715eecbe96df4e9eff",
-    "app.js": "79102a90f0f0d40d5e898079c67e621ada91f899fe51d715250445bc63ce3f2f",
+    "app.js": "58bb0c3482c18d50d2f8abefa6b1a0c2852c17dcdfe347de602beb7e5d3e90d0",
     "index.html": "a75b8d41facbde06eb81e1addc1273dfb05db5f2f212be00e4a51db9ec63f3a8",
     "inter.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
     "uPlot.esm.js": "068506d72590b07d0e53e012ff1541813c52c09bded848b3f97fcd1d4b0fd3b2"

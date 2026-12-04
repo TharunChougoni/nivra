@@ -374,31 +374,6 @@ print(json.dumps({k: numpy.score(v["move_bps"]) for k, v in rows.items()}))
         .to_string(),
         "workspace_run_script_exit"
     );
-
-    // Strategy replay report records the environment hash.
-    let worker_config = crate::runtime::strategy::WorkerConfig {
-        env_dir: Some(env.env_dir.clone()),
-        env_sha256: Some(env_sha256.clone()),
-        memory_mb: env.memory_mb,
-        ..crate::runtime::strategy::WorkerConfig::default()
-    };
-    let manifest = include_bytes!("../../../../../fixtures/strategy/manifest.json");
-    let events = include_bytes!("../../../../../fixtures/strategy/events.jsonl");
-    let params: crate::runtime::strategy::replay::Parameters = serde_json::from_slice(
-        include_bytes!("../../../../../fixtures/strategy/parameters.json"),
-    )
-    .unwrap();
-    let strategy_report = crate::runtime::strategy::replay::run(
-        &worker_config,
-        b"import numpy\ndef on_observation(obs):\n    return {'actions': []}\n",
-        &params,
-        manifest,
-        crate::runtime::strategy::replay::EventSource::journal(events),
-        &|| None,
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(strategy_report["worker"]["env_sha256"], json!(env_sha256));
 }
 
 mod research;

@@ -14,13 +14,15 @@
 //! `tostring` of a table or function prints its address, and `pairs` orders
 //! such keys by address. Nothing else a script can read differs between runs.
 
+pub mod action;
 pub mod bar;
 mod prelude;
 #[cfg(test)]
 mod tests;
+mod wire;
 
 use mlua::{
-    FromLuaMulti, Function, IntoLuaMulti, Lua, LuaOptions, StdLib, Table,
+    FromLuaMulti, Function, IntoLuaMulti, Lua, LuaOptions, StdLib, Table, Value,
     chunk::ChunkMode,
     state::{GcIncParams, GcMode},
 };
@@ -109,6 +111,24 @@ pub enum LuauErrorCode {
 }
 
 impl LuauErrorCode {
+    const ALL: [Self; 10] = [
+        Self::LimitsInvalid,
+        Self::SourceTooLarge,
+        Self::Syntax,
+        Self::EntrypointMissing,
+        Self::InstructionLimit,
+        Self::WallDeadline,
+        Self::MemoryLimit,
+        Self::Runtime,
+        Self::InputInvalid,
+        Self::OutputInvalid,
+    ];
+
+    /// The code a worker named.
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.as_str() == name)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::LimitsInvalid => "limits_invalid",
@@ -210,7 +230,8 @@ fn script_position(text: &str) -> Option<(u32, &str)> {
 /// `pcall` its way past one.
 struct Meter {
     max_ticks: u64,
-    wall: Option<Duration>,
+    /// Nanoseconds one invocation may take, or `u64::MAX` for no deadline.
+    wall: AtomicU64,
     ticks: AtomicU64,
     origin: Instant,
     /// Nanoseconds after `origin`.
@@ -222,7 +243,7 @@ impl Meter {
     fn new(limits: &LuauLimits) -> Self {
         Self {
             max_ticks: limits.max_interrupt_ticks,
-            wall: limits.wall_deadline,
+            wall: AtomicU64::new(limits.wall_deadline.map_or(u64::MAX, nanos)),
             ticks: AtomicU64::new(0),
             origin: Instant::now(),
             deadline: AtomicU64::new(u64::MAX),
@@ -236,10 +257,9 @@ impl Meter {
 
     fn restart(&self) {
         self.ticks.store(0, Relaxed);
-        if let Some(wall) = self.wall {
-            self.deadline
-                .store(self.now().saturating_add(nanos(wall)), Relaxed);
-        }
+        let wall = self.wall.load(Relaxed);
+        self.deadline
+            .store(self.now().saturating_add(wall), Relaxed);
     }
 
     fn charge(&self, ticks: u64) -> mlua::Result<()> {
@@ -346,6 +366,11 @@ impl LuauVm {
         Arc::clone(&self.meter.tripped)
     }
 
+    /// Change the wall time of every later invocation.
+    fn set_wall(&self, wall: Duration) {
+        self.meter.wall.store(nanos(wall), Relaxed);
+    }
+
     /// Compile a script and run its top level, which defines its entrypoints.
     pub fn load(&self, source: &str) -> Result<(), LuauError> {
         if source.len() > self.max_source_bytes {
@@ -428,29 +453,31 @@ pub fn compile_check(
 /// value is nil is absent, so a script reads an optional one with
 /// `rawget(t, key)`. `table.clone` gives the script a copy it can change.
 pub fn freeze_strict_table(lua: &Lua, table: Table) -> mlua::Result<Table> {
-    let metatable = match lua.named_registry_value::<Option<Table>>(STRICT_METATABLE)? {
-        Some(metatable) => metatable,
-        None => {
-            // Written in Luau because only a Luau error can carry the position
-            // of the script line that read the key.
-            let metatable: Table = lua
-                .load(
-                    r#"
-                    return table.freeze({
-                        __index = function(_, key)
-                            error("unknown field: " .. tostring(key), 2)
-                        end,
-                    })
-                    "#,
-                )
-                .set_name("=nivra")
-                .eval()?;
-            lua.set_named_registry_value(STRICT_METATABLE, &metatable)?;
-            metatable
-        }
-    };
-    freeze_with(&table, &metatable)?;
+    freeze_with(&table, &strict_metatable(lua)?)?;
     Ok(table)
+}
+
+/// The metatable that makes reading a missing key an error.
+fn strict_metatable(lua: &Lua) -> mlua::Result<Table> {
+    if let Some(metatable) = lua.named_registry_value::<Option<Table>>(STRICT_METATABLE)? {
+        return Ok(metatable);
+    }
+    // Written in Luau because only a Luau error can carry the position of the
+    // script line that read the key.
+    let metatable: Table = lua
+        .load(
+            r#"
+            return table.freeze({
+                __index = function(_, key)
+                    error("unknown field: " .. tostring(key), 2)
+                end,
+            })
+            "#,
+        )
+        .set_name("=nivra")
+        .eval()?;
+    lua.set_named_registry_value(STRICT_METATABLE, &metatable)?;
+    Ok(metatable)
 }
 
 fn freeze_with(table: &Table, metatable: &Table) -> mlua::Result<()> {
@@ -486,6 +513,69 @@ pub fn check_exact_i64(value: f64, label: &str) -> Result<i64, String> {
         return Err(format!("{label} is too large to be exact, got {value}"));
     }
     Ok(value as i64)
+}
+
+/// Parse a strategy's parameters into the strict read-only table it sees.
+fn params_table(vm: &LuauVm, json: &str) -> Result<Table, LuauError> {
+    let params = serde_json::from_str(json)
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .ok_or_else(|| LuauError::new(LuauErrorCode::InputInvalid, "params must be an object"))?;
+    vm.run(|lua| match json_value(lua, &params)? {
+        Value::Table(params) => freeze_strict_table(lua, params),
+        _ => Err(mlua::Error::runtime("params must be an object")),
+    })
+}
+
+/// A null member is absent, as a nil field is. A null in an array would leave
+/// a hole, so it is refused.
+fn json_value(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
+    use serde_json::Value as Json;
+    Ok(match value {
+        Json::Null => Value::Nil,
+        Json::Bool(value) => Value::Boolean(*value),
+        Json::Number(number) => {
+            let exact = number.is_f64()
+                || number
+                    .as_i64()
+                    .is_some_and(|value| value.unsigned_abs() <= MAX_EXACT.unsigned_abs());
+            if !exact {
+                return Err(mlua::Error::runtime(format!(
+                    "params number {number} is too large to be exact"
+                )));
+            }
+            Value::Number(number.as_f64().unwrap_or(f64::NAN))
+        }
+        Json::String(value) => Value::String(lua.create_string(value)?),
+        Json::Array(values) => {
+            let table = lua.create_table()?;
+            for (index, value) in values.iter().enumerate() {
+                if value.is_null() {
+                    return Err(mlua::Error::runtime("params arrays cannot hold null"));
+                }
+                table.raw_set(index + 1, json_value(lua, value)?)?;
+            }
+            Value::Table(table)
+        }
+        Json::Object(members) => {
+            let table = lua.create_table()?;
+            for (name, value) in members {
+                table.raw_set(name.as_str(), json_value(lua, value)?)?;
+            }
+            Value::Table(table)
+        }
+    })
+}
+
+fn whole(value: &Value, label: &str) -> Result<i64, String> {
+    match value {
+        Value::Integer(value) => check_exact_i64(*value as f64, label),
+        Value::Number(value) => check_exact_i64(*value, label),
+        other => Err(format!(
+            "{label} must be a number, got {}",
+            other.type_name()
+        )),
+    }
 }
 
 /// The script engine's version, for hashing into what a strategy was accepted

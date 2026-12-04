@@ -206,7 +206,6 @@ fn sample(loaded: bool) {
     let mut selection = Selection::default();
     let screen =
         Screen::parse(&json!({"promotion":{"order":"rising","min_move_bps":300}})).unwrap();
-    let params = json!({});
     let costs =
         serde_json::from_str(include_str!("../../../../../../fixtures/paper-costs.json")).unwrap();
     let mut p = Portfolio::new();
@@ -275,17 +274,9 @@ fn sample(loaded: bool) {
             .filter_map(|p| executable(&scan, &p.key, now).map(|q| (p.key.clone(), q)))
             .collect::<BTreeMap<_, _>>();
         if !quotes.is_empty() {
-            let obs = Observation::new(
-                now,
-                &params,
-                Market::Cash(&prospects),
-                &quotes,
-                &p,
-                &index,
-                &costs,
-            )
-            .unwrap();
-            std::hint::black_box(serde_json::to_vec(&obs).unwrap());
+            let obs = Observation::new(now, Market::Cash(&prospects), &quotes, &p, &index, &costs)
+                .unwrap();
+            std::hint::black_box(obs.frame());
             observations += 1;
         }
     }

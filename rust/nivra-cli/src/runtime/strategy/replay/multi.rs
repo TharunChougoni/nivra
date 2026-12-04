@@ -2,7 +2,7 @@
 //! checks and digests the events once and advances every candidate over them in
 //! tape order, so comparing N strategies costs one read instead of N and all of
 //! them finish together. Each candidate keeps its own book, selection, depth
-//! ledger, worker and counters; a candidate that refuses or fails leaves its
+//! ledger, script and counters; a candidate that refuses or fails leaves its
 //! siblings untouched.
 use super::leg::{Leg, Shared, Step, preflight};
 use super::scan::Scan;
@@ -72,7 +72,7 @@ pub(crate) fn run_candidates<'a>(
     let mut screens = Vec::with_capacity(candidates.len());
     let mut refused: BTreeMap<usize, String> = BTreeMap::new();
     for (index, candidate) in candidates.iter().enumerate() {
-        match preflight(candidate.source, &candidate.parameters, worker_config) {
+        match preflight(candidate.source, &candidate.parameters) {
             Ok(screen) => screens.push(screen),
             Err(reason) => {
                 screens.push(None);
@@ -149,16 +149,12 @@ fn pass<'scope, 'a>(
     execution
         .validate()
         .map_err(|_| "strategy_replay_execution_invalid")?;
-    let env_sha256 = worker_config
-        .env_sha256()
-        .map_err(|_| "strategy_replay_env_invalid")?;
     let shared = Shared {
         worker_config,
         manifest,
         capital,
         costs,
         execution,
-        env_sha256,
         first_at_ms,
     };
     let mut legs: Vec<(usize, Leg<'_>)> = Vec::with_capacity(candidates.len());

@@ -130,7 +130,6 @@ pub(crate) struct Plan {
     pub execution: ExecutionSettings,
     pub policy_sha256: String,
     pub worker: strategy::WorkerConfig,
-    worker_env_available: bool,
     pub decision_latency_ms: Option<i64>,
     /// The strategy window the caller asked for. The tape bounds it further.
     pub from_ms: Option<i64>,
@@ -166,7 +165,6 @@ impl Plan {
             "execution": self.execution,
             "policy_sha256": self.policy_sha256,
             "worker": self.worker,
-            "worker_env_available": self.worker_env_available,
             "limits": {
                 "max_quote_events": settings.max_quote_events,
                 "max_observations": settings.max_observations,
@@ -560,7 +558,7 @@ pub(crate) fn roster(c: &Config, cfg: &PlannerConfig, data: Data) -> Result<Plan
             top_n: 20,
         });
     }
-    for entry in choice.runnable(&library, &policy) {
+    for entry in choice.runnable(&library) {
         if legs.len() == MAX_LEGS {
             break;
         }
@@ -576,12 +574,6 @@ pub(crate) fn roster(c: &Config, cfg: &PlannerConfig, data: Data) -> Result<Plan
         });
     }
     let costs = c.paper_costs.clone().ok_or("paper_costs_required")?;
-    let mut worker = cfg.effective_strategy_worker();
-    let worker_env = worker.env_sha256();
-    let worker_env_available = worker_env.is_ok();
-    if let Ok(sha256) = worker_env {
-        worker.env_sha256 = sha256;
-    }
     Ok(Plan {
         legs,
         capital: c.sleeves.cash.capital,
@@ -591,8 +583,7 @@ pub(crate) fn roster(c: &Config, cfg: &PlannerConfig, data: Data) -> Result<Plan
         risk_policy: cfg.risk.clone(),
         execution: c.execution.clone(),
         policy_sha256: policy_sha256(c, &policy.policy_sha256)?,
-        worker,
-        worker_env_available,
+        worker: cfg.effective_strategy_worker(),
         decision_latency_ms: cfg
             .research_tools
             .as_ref()
@@ -707,9 +698,6 @@ pub(crate) fn run(
         .or_else(|| protection.refuses_sessions(plan.data))
     {
         return Ok(refused(plan, plan_sha256, reason));
-    }
-    if !plan.worker_env_available {
-        return Ok(refused(plan, plan_sha256, "strategy_replay_env_invalid"));
     }
     let started = Instant::now();
     let budget = Duration::from_millis(settings.max_wall_ms);

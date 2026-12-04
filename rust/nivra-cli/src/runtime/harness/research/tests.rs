@@ -265,7 +265,7 @@ fn candidate_execution_book(c: &Config) {
     drop(db);
 }
 
-/// `backtest` on a quote dataset replays a strategy_actions_v1 strategy
+/// `backtest` on a quote dataset replays a strategy_actions_luau_v1 strategy
 /// over the session tape now and keeps the report by its content hash.
 fn candidate_strategy_contract(
     root: &Path,
@@ -277,11 +277,17 @@ fn candidate_strategy_contract(
     let mut settings = candidate_settings(&dir, base_settings);
     let (c, cfg) = candidate_config(&dir, base_policy, settings.clone());
     candidate_execution_book(&c);
-    let source = r#"def on_observation(o):
-    a=[{"instrument_key":k,"side":"buy","max_price":"120","rationale":"","conviction":"0.02",
-        "exit_intent":{"stop":"90","time":o["at_ms"]+500}} for k,q in o["quotes"].items()
-       if k.endswith("INE000000001") and k not in o["positions"]]
-    return {"actions":a}"#;
+    let source = r#"function on_observation(obs)
+        local actions = {}
+        for _, key in nivra.sorted_keys(obs.quotes) do
+            if string.find(key, "INE000000001$") and not obs.positions[key] then
+                table.insert(actions, { instrument_key = key, side = "buy", max_price_paise = 12000,
+                    rationale = "", conviction = 0.02,
+                    exit_intent = { stop_paise = 9000, time_ms = obs.at_ms + 500 } })
+            end
+        end
+        return actions
+    end"#;
     let submit = |cfg: &PlannerConfig| {
         let args = candidate_submit_args("candidate-strategy", source);
         let submitted = backtest_submit(
@@ -302,7 +308,7 @@ fn candidate_strategy_contract(
         recent_archive_sessions: 3,
         replay_universe_size: 100,
         enabled: true,
-        abi: "strategy_actions_v1".into(),
+        abi: "strategy_actions_luau_v1".into(),
         max_quote_events: 100,
         max_observations: 1_000,
         max_tape_bytes: 1_048_576,
@@ -426,7 +432,7 @@ fn queue_fixture(root: &Path, source: &ResearchSettings) -> (Config, PlannerConf
         recent_archive_sessions: 3,
         replay_universe_size: 100,
         enabled: true,
-        abi: "strategy_actions_v1".into(),
+        abi: "strategy_actions_luau_v1".into(),
         max_quote_events: 100,
         max_observations: 1_000,
         max_tape_bytes: 1_048_576,
@@ -439,9 +445,7 @@ fn queue_fixture(root: &Path, source: &ResearchSettings) -> (Config, PlannerConf
     candidate_config(root, &policy, settings)
 }
 
-const EMPTY_SOURCE: &str = r#"def on_observation(o):
-    return {"actions": []}
-"#;
+const EMPTY_SOURCE: &str = "function on_observation(obs) return {} end";
 
 #[test]
 fn a_replay_queues_behind_the_compute_slot_and_starts_when_it_frees() {
@@ -553,7 +557,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
 
     const MANIFEST: &str = include_str!("../../../../../../fixtures/strategy/manifest.json");
     const EVENTS: &str = include_str!("../../../../../../fixtures/strategy/events.jsonl");
-    const SOURCE: &str = include_str!("../../../../../../fixtures/strategy/strategy.py");
+    const SOURCE: &str = include_str!("../../../../../../fixtures/strategy/strategy.luau");
     const PARAMETERS: &str = include_str!("../../../../../../fixtures/strategy/parameters.json");
     // The reviewed calendar excludes November 24 and the intervening weekend.
     let days = [
@@ -589,7 +593,7 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         max_archive_window_days: default_archive_window_days(),
         recent_archive_sessions: 3,
         enabled: true,
-        abi: "strategy_actions_v1".into(),
+        abi: "strategy_actions_luau_v1".into(),
         max_wall_ms,
         max_quote_events: limits.max_quote_events,
         max_observations: limits.max_observations,
@@ -597,12 +601,6 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
         decision_latency_ms: None,
         replay_universe_size: 100,
     });
-    assert!(
-        crate::runtime::strategy::WorkerConfig::default()
-            .python_path
-            .is_file(),
-        "fixture needs python3"
-    );
     let (mut c, cfg) = candidate_config(dir, &base, research);
     c.session = days[3].parse()?;
     c.paper_costs = Some(serde_json::from_value(manifest["paper_costs"].clone())?);
@@ -1065,7 +1063,7 @@ fn archive_replay_scopes_the_tape_to_the_ranked_universe() -> Result<()> {
             recent_archive_sessions: 3,
             replay_universe_size: 20,
             enabled: true,
-            abi: "strategy_actions_v1".into(),
+            abi: "strategy_actions_luau_v1".into(),
             max_wall_ms: 20_000,
             max_quote_events: limits.max_quote_events,
             max_observations: limits.max_observations,
@@ -1159,12 +1157,6 @@ fn archive_replay_scopes_the_tape_to_the_ranked_universe() -> Result<()> {
     drop(tape);
 
     // The production path runs the scoped tape and reports its universe.
-    assert!(
-        crate::runtime::strategy::WorkerConfig::default()
-            .python_path
-            .is_file(),
-        "fixture needs python3"
-    );
     let mut scoped_cfg = cfg.clone();
     scoped_cfg
         .research_tools
@@ -1177,7 +1169,7 @@ fn archive_replay_scopes_the_tape_to_the_ranked_universe() -> Result<()> {
         .as_mut()
         .unwrap()
         .replay_universe_size = 5;
-    const SOURCE: &str = include_str!("../../../../../../fixtures/strategy/strategy.py");
+    const SOURCE: &str = include_str!("../../../../../../fixtures/strategy/strategy.luau");
     const PARAMETERS: &str = include_str!("../../../../../../fixtures/strategy/parameters.json");
     let mut args = candidate_submit_args("scoped-archive", SOURCE);
     args.params = serde_json::from_str::<Value>(PARAMETERS)?["params"].clone();
@@ -1645,7 +1637,7 @@ fn a_spent_holdout_date_seals_a_comparison_window() -> Result<()> {
     let (c, mut cfg) = owner_fixture(root, &base);
     let mut research = candidate_settings(root, &base);
     research.candidate_compute.as_mut().unwrap().strategy = Some(serde_json::from_value(json!({
-        "enabled":true,"abi":"strategy_actions_v1","max_quote_events":100,
+        "enabled":true,"abi":"strategy_actions_luau_v1","max_quote_events":100,
         "max_observations":1000,"max_tape_bytes":1048576
     }))?);
     cfg.research_tools = Some(research);

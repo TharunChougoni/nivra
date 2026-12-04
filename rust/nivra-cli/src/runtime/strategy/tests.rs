@@ -1,19 +1,28 @@
 use super::*;
-use serde_json::json;
+use nivra_core::{
+    execution::{Portfolio, Quote},
+    finance::CostStack,
+    sleeve::Sleeve,
+};
+use nivra_sandbox::luau::action::ActionSide;
 
-const SOURCE: &[u8] = include_bytes!("../../../../../fixtures/strategy/strategy.py");
+const SOURCE: &[u8] = include_bytes!("../../../../../fixtures/strategy/strategy.luau");
 const MANIFEST: &[u8] = include_bytes!("../../../../../fixtures/strategy/manifest.json");
 const EVENTS: &[u8] = include_bytes!("../../../../../fixtures/strategy/events.jsonl");
 const PARAMETERS: &[u8] = include_bytes!("../../../../../fixtures/strategy/parameters.json");
 
-fn worker_config() -> Option<WorkerConfig> {
-    let c = WorkerConfig::default();
-    c.python_path.is_file().then_some(c)
+/// Generous, so that a busy machine never stands in for a slow script.
+fn worker_config() -> WorkerConfig {
+    WorkerConfig {
+        call_deadline_ms: 10_000,
+        startup_timeout_ms: 10_000,
+        ..WorkerConfig::default()
+    }
 }
 
 #[test]
 fn fixture_strategy_replays_with_hand_checked_fills_and_fees() {
-    let Some(c) = worker_config() else { return };
+    let c = worker_config();
     let parameters: replay::Parameters = serde_json::from_slice(PARAMETERS).unwrap();
     let report = replay::run(
         &c,
@@ -147,7 +156,7 @@ fn a_degraded_admission_refuses_new_buys_and_keeps_the_book_untouched() {
 
 #[test]
 fn invalid_strategy_output_fails_with_a_reason_and_no_actions() {
-    let Some(c) = worker_config() else { return };
+    let c = worker_config();
     let instrument: Instrument = serde_json::from_value(
         json!({"key":"NSE_EQ|TESTA","symbol":"TESTA","series":"EQ","tick":"0.05"}),
     )
@@ -168,10 +177,8 @@ fn invalid_strategy_output_fails_with_a_reason_and_no_actions() {
     .unwrap();
     let mut portfolio = Portfolio::new();
     portfolio.sizing = Some(crate::runtime::tests::test_sleeves("5000", "0").policies());
-    let params = json!({});
     let observation = Observation::new(
         1_000,
-        &params,
         Market::Cash(&[]),
         &quotes,
         &portfolio,
@@ -179,89 +186,105 @@ fn invalid_strategy_output_fails_with_a_reason_and_no_actions() {
         &costs,
     )
     .unwrap();
-    let buy = |key: &str| {
-        format!(
-            "def on_observation(obs):\n    return {{\"actions\":[{{\"instrument_key\":\"{key}\",\"side\":\"buy\",\"max_price\":\"100\",\"rationale\":\"\",\"exit_intent\":{{\"stop\":\"99\"}}}}]}}\n"
-        )
+    let instruments = observation.instruments();
+    let start = |source: &str, config: WorkerConfig| {
+        Worker::start(source.into(), json!({}), config, 1_000, None)
     };
+    let buy = "return { { instrument_key = 'NSE_EQ|TESTA', side = 'buy', max_price_paise = 10005,
+        rationale = '', exit_intent = { stop_paise = 9900 } } }";
+    let source = |body: &str| format!("function on_observation(obs) {body} end");
+    let mut worker = start(&source(buy), c.clone());
+    let reply = worker.call_sync(observation.frame(), 1_000);
     assert_eq!(
-        call(&c, buy("NSE_EQ|TESTA").as_bytes(), &observation)
-            .unwrap()
-            .len(),
-        1
+        reply.actions(&instruments).unwrap(),
+        [
+            json!({"instrument_key":"NSE_EQ|TESTA","side":"buy","units":null,"conviction":null,
+            "max_price":"100.05","rationale":"",
+            "exit_intent":{"target":null,"stop":"99","time":null}})
+        ]
     );
-    for (source, reason) in [
-        (buy("NSE_EQ|UNKNOWN"), "strategy_unknown_instrument"),
-        (
-            "def on_observation(obs):\n    return {'actions':[{'instrument_key':'NSE_EQ|TESTA','units':float('nan')}]}\n".into(),
-            "strategy_output_non_finite",
-        ),
-        (
-            "def on_observation(obs):\n    return {'actions': ['x' * 70000]}\n".into(),
-            "strategy_output_limit",
-        ),
-        (
-            "import socket\ndef on_observation(obs):\n    return {'actions':[]}\n".into(),
-            "strategy_review_unsafe",
-        ),
-        (
-            "def on_observation(obs):\n    raise SystemExit(3)\n".into(),
-            "strategy_exit",
-        ),
-        (
-            "def on_observation(obs):\n    return {'actions':[], 'notes':1}\n".into(),
-            "strategy_output_schema",
-        ),
-    ] {
-        assert_eq!(call(&c, source.as_bytes(), &observation), Err(reason), "{source}");
+    // The worker shares nothing with this process: no environment, files,
+    // network or children.
+    let pid = worker.pid().unwrap();
+    let proc = |name| std::fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap();
+    let status = proc("status");
+    for line in ["Seccomp:\t2", "NoNewPrivs:\t1", "Threads:\t1"] {
+        assert!(status.contains(line), "{line}\n{status}");
     }
-    let slow_cfg = WorkerConfig {
+    assert_eq!(proc("environ"), "");
+    let descriptors = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
+    assert_eq!(descriptors.count(), 3);
+
+    let hasty = WorkerConfig {
         call_deadline_ms: 100,
         ..c.clone()
     };
-    assert_eq!(
-        call(
-            &slow_cfg,
-            b"def on_observation(obs):\n    while True:\n        pass\n",
-            &observation
+    for (script, config, code, message) in [
+        (
+            source("return { { instrument_key = 'NSE_EQ|UNKNOWN' } }"),
+            &c,
+            "strategy_output_invalid",
+            "NSE_EQ|UNKNOWN is not in obs.instruments",
         ),
-        Err("strategy_wall_timeout")
+        (
+            source("return { actions = {}, notes = 1 }"),
+            &c,
+            "strategy_output_invalid",
+            "unknown field notes",
+        ),
+        (
+            source("\nerror('no')"),
+            &c,
+            "strategy_exit",
+            "runtime_error at line 2: no",
+        ),
+        (
+            source("\nlocal q = obs.qoutes"),
+            &c,
+            "strategy_exit",
+            "line 2: unknown field: qoutes",
+        ),
+        (
+            source("\nwhile true do end"),
+            &hasty,
+            "strategy_wall_timeout",
+            "at line 2",
+        ),
+        (
+            "x = 1".into(),
+            &c,
+            "strategy_missing_on_observation",
+            "must define function on_observation",
+        ),
+    ] {
+        let mut worker = start(&script, config.clone());
+        let reply = worker.call_sync(observation.frame(), 1_000);
+        assert_eq!(reply.outcome, Err(code), "{script}");
+        assert!(worker.error().contains(message), "{}", worker.error());
+    }
+    // A worker that skipped the VM's checks is still refused.
+    let output = ActionOutput {
+        instrument_key: "NSE_EQ|UNKNOWN".into(),
+        side: ActionSide::Sell,
+        limit_price_paise: Some(1),
+        units: Some(1),
+        conviction: None,
+        rationale: String::new(),
+        exit_intent: ActionExitIntent::default(),
+    };
+    assert_eq!(
+        accept(vec![output.clone()], &instruments),
+        Err("strategy_unknown_instrument")
     );
-    // OS hardening blocks file reads, file writes, sockets, and forks even if
-    // a Worker is started directly without the AST review gate.
-    let mut hardened = Worker::start(
-        WorkerKey {
-            source_sha256: "test".into(),
-            params_sha256: "test".into(),
-        },
-        br#"import os, socket
-def on_observation(obs):
-    results = []
-    for fn in (lambda: open('/etc/passwd').read(), lambda: socket.socket(), lambda: os.fork()):
-        try:
-            fn()
-            results.append('ALLOWED')
-        except OSError:
-            results.append('blocked')
-    return {'actions': results}
-"#
-        .to_vec(),
-        json!({}),
-        c,
-        1_000,
-        None,
-    )
-    .unwrap();
-    let raw = hardened
-        .call_sync(&serde_json::to_vec(&observation).unwrap(), 1_000)
-        .unwrap();
-    let parsed: Value = serde_json::from_slice(&raw).unwrap();
-    assert_eq!(parsed["actions"], json!(["blocked", "blocked", "blocked"]));
+    assert_eq!(
+        accept(vec![output; MAX_ACTIONS + 1], &instruments),
+        Err("strategy_too_many_actions")
+    );
 }
 
 #[test]
 fn tape_dates_count_only_sessions_the_strategy_ran_on() {
-    let Some(c) = worker_config() else { return };
+    let c = worker_config();
     let mut parameters: replay::Parameters = serde_json::from_slice(PARAMETERS).unwrap();
     // The window opens after the last receipt, so the strategy never runs.
     parameters.from_ms = Some(1_795_578_700_000);
@@ -278,46 +301,6 @@ fn tape_dates_count_only_sessions_the_strategy_ran_on() {
     .unwrap();
     assert_eq!(report["tape"]["strategy_calls"], 0);
     assert_eq!(report["tape"]["dates"], json!([]));
-}
-
-#[test]
-fn a_strategy_receives_exactly_what_json_loads_builds() {
-    let Some(c) = worker_config() else { return };
-    // Key order, signed zero, subnormal and extreme floats, integers on each
-    // side of the 32- and 64-bit limits, escapes and non-ASCII text.
-    let observation = r#"{"z":-0.0,"at_ms":1796012143430,"floats":[0.1,1e-7,1e16,2.5e-310,
-        1.7976931348623157e308,123456.789,-3.0,5e-324],"ints":[0,-1,2147483647,2147483648,
-        -2147483648,-2147483649,9223372036854775807,-9223372036854775808,18446744073709551615],
-        "text":["","NSE_EQ|INE002A01018","\u00e9 \u2603 \n\t\"\\","\ud83d\ude00"],
-        "flags":[true,false,null],"nested":{"b":{},"a":[[]]}}"#;
-    let mut worker = Worker::start(
-        WorkerKey {
-            source_sha256: "test".into(),
-            params_sha256: "test".into(),
-        },
-        b"def on_observation(obs):\n    return {'actions': [], 'seen': repr(obs)}\n".to_vec(),
-        json!({}),
-        c.clone(),
-        1_000,
-        None,
-    )
-    .unwrap();
-    let raw = worker.call_sync(observation.as_bytes(), 1_000).unwrap();
-    let seen: Value = serde_json::from_slice(&raw).unwrap();
-    let mut python = std::process::Command::new(&c.python_path)
-        .args([
-            "-I",
-            "-c",
-            "import json, sys; sys.stdout.write(repr(json.loads(sys.stdin.read())))",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(&mut python.stdin.take().unwrap(), observation.as_bytes()).unwrap();
-    let expected = python.wait_with_output().unwrap();
-    assert!(expected.status.success());
-    assert_eq!(seen["seen"], String::from_utf8(expected.stdout).unwrap());
 }
 
 // ---------------------------------------------------------------------------
@@ -385,34 +368,30 @@ fn parameters(edit: impl FnOnce(&mut Value)) -> Value {
     parameters
 }
 
-fn replay_tape(source: &str, parameters: &Value, manifest: &[u8], events: &[u8]) -> Option<Value> {
-    let c = worker_config()?;
+fn replay_tape(source: &str, parameters: &Value, manifest: &[u8], events: &[u8]) -> Value {
     let parameters: replay::Parameters = serde_json::from_value(parameters.clone()).unwrap();
-    Some(
-        replay::run(
-            &c,
-            source.as_bytes(),
-            &parameters,
-            manifest,
-            replay::EventSource::journal(events),
-            &|| None,
-        )
-        .unwrap()
-        .unwrap(),
+    replay::run(
+        &worker_config(),
+        source.as_bytes(),
+        &parameters,
+        manifest,
+        replay::EventSource::journal(events),
+        &|| None,
     )
+    .unwrap()
+    .unwrap()
 }
 
 /// Hold TESTA once, then report nothing: the exits under test are held exits.
-const HOLD_TESTA: &str = "def on_observation(obs):
-    key = 'NSE_EQ|TESTA'
-    if key in obs['positions']:
-        return {'actions': []}
-    return {'actions': [{
-        'instrument_key': key, 'side': 'buy', 'max_price': obs['quotes'][key]['ask'],
-        'rationale': 'fixture entry',
-        'exit_intent': {'stop': '99.50', 'target': '101.00',
-                        'time': obs['at_ms'] + 600000}}]}
-";
+const HOLD_TESTA: &str = r#"function on_observation(obs)
+    local key = "NSE_EQ|TESTA"
+    if obs.positions[key] then return {} end
+    return { {
+        instrument_key = key, side = "buy", max_price_paise = obs.quotes[key].ask_paise,
+        rationale = "fixture entry",
+        exit_intent = { stop_paise = 9950, target_paise = 10100, time_ms = obs.at_ms + 600000 },
+    } }
+end"#;
 
 const AT: i64 = 1_795_578_600_000;
 
@@ -421,17 +400,7 @@ fn a_held_exit_fills_only_on_a_receipt_that_carries_its_quote() {
     // The paper controller protects the keys of the receipt it committed: a
     // scan receipt for another name cannot price a held exit from an older
     // quote. The exit intent here expires one receipt early.
-    let Some(_c) = worker_config() else { return };
-    let source = "def on_observation(obs):
-    key = 'NSE_EQ|TESTA'
-    if key in obs['positions']:
-        return {'actions': []}
-    return {'actions': [{
-        'instrument_key': key, 'side': 'buy', 'max_price': obs['quotes'][key]['ask'],
-        'rationale': 'fixture entry',
-        'exit_intent': {'stop': '99.50', 'target': '101.00',
-                        'time': obs['at_ms'] + 500}}]}
-";
+    let source = HOLD_TESTA.replace("600000", "500");
     let events = tape_events(&[
         event(
             AT,
@@ -474,8 +443,12 @@ fn a_held_exit_fills_only_on_a_receipt_that_carries_its_quote() {
             )],
         ),
     ]);
-    let report =
-        replay_tape(source, &parameters(|_| {}), &tape_manifest(|_| {}), &events).expect("replay");
+    let report = replay_tape(
+        &source,
+        &parameters(|_| {}),
+        &tape_manifest(|_| {}),
+        &events,
+    );
     let trades: Vec<_> = report["trades"]
         .as_array()
         .unwrap()
@@ -492,18 +465,15 @@ fn an_action_whose_quote_moved_while_the_strategy_ran_does_not_fill() {
     // executable quote is still the one it observed; a receipt that replaced
     // it makes the action `quote_unavailable`. `decision_latency_ms` is the
     // time between freezing the observation and applying its actions.
-    let Some(_c) = worker_config() else { return };
-    let source = "from decimal import Decimal
-
-def on_observation(obs):
-    key = 'NSE_EQ|TESTA'
-    if obs['positions'] or Decimal(obs['quotes'][key]['ask']) != Decimal('100.00'):
-        return {'actions': []}
-    return {'actions': [{
-        'instrument_key': key, 'side': 'buy', 'max_price': '100.00',
-        'rationale': 'fixture entry',
-        'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
-";
+    let source = r#"function on_observation(obs)
+        local key = "NSE_EQ|TESTA"
+        if obs.positions[key] or obs.quotes[key].ask_paise ~= 10000 then return {} end
+        return { {
+            instrument_key = key, side = "buy", max_price_paise = 10000,
+            rationale = "fixture entry",
+            exit_intent = { stop_paise = 9950, target_paise = 10100 },
+        } }
+    end"#;
     let events = tape_events(&[
         event(
             AT,
@@ -535,18 +505,18 @@ def on_observation(obs):
     let manifest = tape_manifest(|_| {});
     let latency = |ms: i64| parameters(|p| p["decision_latency_ms"] = json!(ms));
     // The receipt at +400 replaced the observed quote before the call returned.
-    let moved = replay_tape(source, &latency(600), &manifest, &events).expect("replay");
+    let moved = replay_tape(source, &latency(600), &manifest, &events);
     assert_eq!(moved["fills"], json!([]), "{moved}");
     assert_eq!(moved["summary"]["open_positions"], json!(0));
     assert_eq!(moved["action_outcomes"], json!({"quote_unavailable": 1}));
     // A call that returns first fills at the observed quote, stamped with the
     // gate's clock, exactly as the paper book stamps an execution.
-    let quick = replay_tape(source, &latency(100), &manifest, &events).expect("replay");
+    let quick = replay_tape(source, &latency(100), &manifest, &events);
     assert_eq!(quick["fills"][0]["at"], json!(AT + 100));
     assert_eq!(quick["fills"][0]["price"], json!("100"));
     assert_eq!(quick["fills"][0]["units"], json!(10));
     // An absent latency keeps the report byte-for-byte what it was.
-    let default = replay_tape(source, &parameters(|_| {}), &manifest, &events).expect("replay");
+    let default = replay_tape(source, &parameters(|_| {}), &manifest, &events);
     assert_eq!(default["fills"][0]["at"], json!(AT));
     assert_eq!(default["fills"][0]["price"], json!("100"));
     // A gate past the freshness bound refuses the quote it would have used:
@@ -564,7 +534,7 @@ def on_observation(obs):
             AT - 50,
         )],
     )]);
-    let late = replay_tape(source, &latency(2_500), &manifest, &aged).expect("replay");
+    let late = replay_tape(source, &latency(2_500), &manifest, &aged);
     assert_eq!(late["fills"], json!([]), "{late}");
     assert_eq!(late["action_outcomes"], json!({"quote_unavailable": 1}));
     // Latency is a bounded input.
@@ -585,7 +555,6 @@ fn the_tape_records_the_session_window_the_controller_traded() {
     // The paper book keeps its session window in `execution`, so a replay with
     // the default 09:15 open would call a strategy and fill outside the window
     // the controller actually traded.
-    let Some(_c) = worker_config() else { return };
     let events = tape_events(&[event(
         AT,
         "protection",
@@ -600,14 +569,14 @@ fn the_tape_records_the_session_window_the_controller_traded() {
         )],
     )]);
     let open = tape_manifest(|_| {});
-    let traded = replay_tape(HOLD_TESTA, &parameters(|_| {}), &open, &events).expect("replay");
+    let traded = replay_tape(HOLD_TESTA, &parameters(|_| {}), &open, &events);
     assert_eq!(traded["tape"]["strategy_calls"], json!(1), "{traded}");
     assert_eq!(traded["fills"].as_array().unwrap().len(), 1, "{traded}");
     // 09:20 is outside a window that opens at 09:30.
     let windowed = tape_manifest(|manifest| {
         manifest["execution"] = json!({"session_start_minute": 570, "session_end_minute": 930});
     });
-    let late = replay_tape(HOLD_TESTA, &parameters(|_| {}), &windowed, &events).expect("replay");
+    let late = replay_tape(HOLD_TESTA, &parameters(|_| {}), &windowed, &events);
     assert_eq!(late["tape"]["strategy_calls"], json!(0), "{late}");
     assert_eq!(late["fills"], json!([]), "{late}");
 
@@ -639,8 +608,7 @@ fn the_tape_records_the_session_window_the_controller_traded() {
         &parameters(|p| p["decision_latency_ms"] = json!(1_500)),
         &closing,
         &events,
-    )
-    .expect("replay");
+    );
     assert_eq!(revoked["tape"]["strategy_calls"], 1);
     assert_eq!(revoked["summary"]["book_closed"], true);
     assert_eq!(revoked["action_trace"], json!([]));
@@ -652,7 +620,6 @@ fn a_delayed_quote_never_moves_a_held_mark_or_prices_its_stop() {
     // A REST read delayed behind a pushed price can be inside the two-second
     // window and still be older than the mark. It may neither move the mark
     // nor trigger the stop.
-    let Some(_c) = worker_config() else { return };
     let events = tape_events(&[
         event(
             AT,
@@ -700,8 +667,7 @@ fn a_delayed_quote_never_moves_a_held_mark_or_prices_its_stop() {
         &parameters(|_| {}),
         &tape_manifest(|_| {}),
         &events,
-    )
-    .expect("replay");
+    );
     assert_eq!(report["trades"], json!([]), "{report}");
     assert_eq!(report["summary"]["open_positions"], json!(1));
     assert_eq!(
@@ -719,16 +685,15 @@ fn a_protective_sweep_walks_the_receipt_bids_and_keeps_its_latched_stop() {
     // 3 bps of slippage on a 100.00 ask rounds adversely to the 0.05 tick, the
     // stop walks two displayed bids as one order with one charge, and the
     // trigger stays latched for the units the receipt could not fill.
-    let Some(_c) = worker_config() else { return };
-    let source = "def on_observation(obs):
-    key = 'NSE_EQ|TESTA'
-    if obs['positions']:
-        return {'actions': []}
-    return {'actions': [{
-        'instrument_key': key, 'side': 'buy', 'max_price': '100.05',
-        'rationale': 'fixture entry',
-        'exit_intent': {'stop': '99.50', 'target': '101.00'}}]}
-";
+    let source = r#"function on_observation(obs)
+        local key = "NSE_EQ|TESTA"
+        if obs.positions[key] then return {} end
+        return { {
+            instrument_key = key, side = "buy", max_price_paise = 10005,
+            rationale = "fixture entry",
+            exit_intent = { stop_paise = 9950, target_paise = 10100 },
+        } }
+    end"#;
     let events = tape_events(&[
         event(
             AT,
@@ -775,8 +740,7 @@ fn a_protective_sweep_walks_the_receipt_bids_and_keeps_its_latched_stop() {
         &parameters(|_| {}),
         &tape_manifest(|manifest| manifest["paper_costs"]["slippage_bps"] = json!("3")),
         &events,
-    )
-    .expect("replay");
+    );
     let fills = report["fills"].as_array().unwrap();
     // 3 bps over the 100.00 ask is 100.03, rounded adversely to 100.05; the
     // sells round the same way, so each level fills a tick lower.
@@ -869,7 +833,7 @@ fn comparing_strategies_in_one_pass_matches_their_reports_run_alone() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let Some(c) = worker_config() else { return };
+    let c = worker_config();
     let manifest = streamed_manifest();
     let events = fixture_events();
     let parameters = [
@@ -942,7 +906,7 @@ fn comparing_strategies_in_one_pass_matches_their_reports_run_alone() {
 
 #[test]
 fn a_refused_candidate_never_spoils_a_sibling_and_a_stopped_pass_reports_nothing() {
-    let Some(c) = worker_config() else { return };
+    let c = worker_config();
     let manifest = streamed_manifest();
     let parameters = params_with("0.9", "100.40");
     let expected = replay::run(
@@ -957,7 +921,7 @@ fn a_refused_candidate_never_spoils_a_sibling_and_a_stopped_pass_reports_nothing
     .unwrap();
     let mut candidates = [
         replay::Candidate {
-            source: b"import socket\ndef on_observation(obs):\n    return {'actions':[]}\n",
+            source: b"local socket = require('socket')\nfunction on_observation(obs) return {} end",
             parameters: parameters.clone(),
             parity: None,
         },

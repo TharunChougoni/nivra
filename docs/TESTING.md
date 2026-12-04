@@ -94,7 +94,7 @@ The probe alternates six-second idle and 540-message-per-second samples.
 It measures CPU time on the feed reader and observation preparation threads,
 and counts each time either thread returns from its wait. It runs the
 protobuf decoder, screening snapshot, selection, and observation encoder
-with 2,000 keys, 20 in full mode. The Python worker, book transaction, and
+with 2,000 keys, 20 in full mode. The strategy worker, book transaction, and
 network are outside this probe.
 
 

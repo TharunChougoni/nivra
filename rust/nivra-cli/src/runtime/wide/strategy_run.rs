@@ -207,7 +207,6 @@ impl Frozen {
 #[derive(Clone)]
 struct ActiveMeta {
     run_id: String,
-    params: Value,
     top_n: usize,
     status_json: Value,
 }
@@ -328,9 +327,7 @@ impl StrategyRun {
 
     fn resolve(&self) -> Result<Resolution> {
         let choice = choice::choose(&self.library, &self.policy)?;
-        let eligible_strategy_id = choice
-            .eligible_id(&self.library, &self.policy)
-            .map(str::to_owned);
+        let eligible_strategy_id = choice.eligible_id(&self.library).map(str::to_owned);
         let active = match choice.running {
             Some(running) => Some(Active {
                 top_n: running.top_n()?,
@@ -492,7 +489,6 @@ impl StrategyRun {
                         key,
                         ActiveMeta {
                             run_id: active.run_id.clone(),
-                            params: active.running.params().clone(),
                             top_n: active.top_n,
                             status_json: Self::status_json(&active.running, &active.run_id),
                         },
@@ -629,7 +625,6 @@ impl StrategyRun {
             .and_then(|costs| {
                 let observation = Observation::new(
                     frozen.at_ms,
-                    &meta.params,
                     match &frozen.options {
                         Some(view) => Market::Options(view),
                         None => Market::Cash(&frozen.prospects),
@@ -639,12 +634,12 @@ impl StrategyRun {
                     &frozen.universe,
                     &costs,
                 )?;
-                flight.instruments = observation.instruments().cloned().collect();
-                let bytes = serde_json::to_vec(&observation).map_err(|_| "strategy_input_limit")?;
-                flight.commit_id = Some(StrategyCommitId::new(flight.strategy_id.clone(), &bytes));
+                flight.instruments = observation.instruments();
+                let frame = observation.frame();
+                flight.commit_id = Some(StrategyCommitId::new(flight.strategy_id.clone(), &frame));
                 let now = clock();
                 flight.timing.submitted_at_ms = Some(now);
-                self.host.submit_live(&bytes, now)
+                self.host.submit_live(frame, now)
             });
         match outcome {
             Ok((activation_generation, seq)) => {
@@ -695,13 +690,11 @@ impl StrategyRun {
             let Some(reply) = self.host.poll_call(&flight.worker_key, flight.seq, clock()) else {
                 return Ok(());
             };
-            (reply.received_at_ms, reply.outcome)
+            (reply.received_at_ms, reply.actions(&flight.instruments))
         };
         let mut flight = self.in_flight.take().expect("in_flight checked");
         flight.timing.reply_received_at_ms = received_at_ms;
-        let outcome = outcome
-            .and_then(|bytes| strategy::parse_actions(&bytes, &flight.instruments))
-            .map_err(str::to_owned);
+        let outcome = outcome.map_err(str::to_owned);
         match outcome {
             Ok(actions) if actions.is_empty() => {
                 flight.timing.outcome = "no_actions".into();
@@ -807,12 +800,11 @@ impl StrategyRun {
                     .to_string()
             ],
         )?;
-        let stderr_tail = self.host.stderr_tail(None);
         diagnostics::note(
             &c.directory,
             now,
             "failure",
-            json!({"stage":"strategy","sleeve":self.policy.sleeve,"strategy_id":strategy_id,"reason":reason,"stderr_tail":stderr_tail}),
+            json!({"stage":"strategy","sleeve":self.policy.sleeve,"strategy_id":strategy_id,"reason":reason,"script_error":self.host.script_error()}),
         );
         Ok(())
     }
@@ -872,7 +864,8 @@ impl StrategyRun {
             "fallback": self.policy.fallback,
             "activation_generation": self.host.activation_generation(),
             "pool_size": self.host.pool_len(),
-            "stderr_tail": self.host.stderr_tail(None),
+            "script_error": self.host.script_error(),
+            "last_call_us": self.host.last_call_us(),
             "calls": self.calls, "failures": self.failures, "skipped": self.skipped,
             "last_call_at_ms": self.last_call_at_ms, "last_failure": self.last_failure,
             "actions": recent_actions(db, self.policy.sleeve).unwrap_or_default(),

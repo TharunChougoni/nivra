@@ -265,9 +265,8 @@ configured or its budget is spent. Each outcome goes to `triggers.ndjson` as
 ### Who enters cash positions
 
 Cash entries belong to the strategies: an accepted schema-v3 library version that
-has passed the AST + `strategy_review` gate and runs in the persistent hardened
-Python worker without bubblewrap (an owner override documented in
-[research](RESEARCH.md#sandbox-and-action-worker)), or a configured fallback.
+has passed the compile check and the `strategy_review` gate and runs in the
+persistent hardened [action worker](RESEARCH.md#sandbox-and-action-worker), or a configured fallback.
 The desk lane chooses and supervises them: `pre_open`, `open`,
 `regime_changed`, `pre_close`, `strategy_search_done`, `strategy_health` and
 `quiet` run on desk, which ends each turn with `strategy_select`. While
@@ -351,7 +350,7 @@ tools. There is no other setting.
   `research`, and the agent refuses it on any other lane with
   `protocol_native_tools_refused`. It also refuses a bridged tool that repeats
   a native name (`protocol_tool_duplicate`).
-- **Strategies stay locked.** The AST check, the model review and the
+- **Strategies stay locked.** The compile check, the model review and the
   no-network [sandbox and action worker](RESEARCH.md#sandbox-and-action-worker)
   apply to every script that `backtest` or the paper controller runs. Packages
   installed in the workspace do not exist there.

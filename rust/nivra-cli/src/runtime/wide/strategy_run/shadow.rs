@@ -158,7 +158,6 @@ struct Policy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     risk_policy: Option<nivra_core::risk::RiskPolicy>,
     costs: CostStack,
-    env_sha256: Option<String>,
     top_n: usize,
 }
 
@@ -359,13 +358,7 @@ fn pinned(setup: &Setup, store: &Store, library: &Library) -> Result<Option<Shad
         }
         let report = library.report(entry)?;
         if crate::runtime::strategy_library::build_mismatch(&report).is_some()
-            || library
-                .entry_review_mismatch(
-                    entry,
-                    &setup.worker.python_path,
-                    setup.worker.env_dir.is_some(),
-                )?
-                .is_some()
+            || library.entry_review_mismatch(entry)?.is_some()
         {
             continue;
         }
@@ -400,7 +393,6 @@ fn pinned(setup: &Setup, store: &Store, library: &Library) -> Result<Option<Shad
                 .paper_costs
                 .clone()
                 .ok_or("paper_costs_required")?,
-            env_sha256: setup.worker.env_sha256()?,
             top_n,
         };
         return Ok(Some(ShadowPlan {
@@ -526,13 +518,12 @@ fn run(
         || plan.engine_sha256 != nivra_core::replay::engine_fingerprint()
         || plan.adapter_sha256 != strategy::replay::adapter_sha256()
         || plan.review_sha256 != crate::runtime::strategy_library::review::review_policy_sha256()
-        || policy.env_sha256 != setup.worker.env_sha256()?
     {
         store.interrupt_shadow(id, "strategy_shadow_build_changed")?;
         return publish_stored(&store, shared);
     }
 
-    // On Linux niceness is per thread. The Python child and its I/O threads
+    // On Linux niceness is per thread. The worker process and its I/O thread
     // inherit this priority, while the paper controller retains its priority.
     if nivra_sandbox::hardening::lower_worker_priority().is_err() {
         store.interrupt_shadow(id, "strategy_shadow_priority_failed")?;

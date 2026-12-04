@@ -281,7 +281,7 @@ fn translation_parity(
     let probes = nivra_research::archive_bars::translation_probes(
         &request,
         &source,
-        &harness::bar_worker_program()?,
+        &harness::worker_program()?,
         &mut db,
         Duration::from_millis(candidate.wall_millis.into()).min(Duration::from_secs(300)),
         stop,

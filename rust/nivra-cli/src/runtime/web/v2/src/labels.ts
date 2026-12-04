@@ -366,7 +366,11 @@ export const STRATEGY_LABELS: Record<string, string> = {
   strategy_exit: "The strategy crashed",
   strategy_wall_timeout: "The strategy ran past its time limit",
   strategy_output_limit: "The strategy printed too much",
-  strategy_output_invalid: "The strategy printed something unreadable",
+  strategy_output_invalid: "The strategy returned actions Nivra cannot use",
+  strategy_missing_on_observation:
+    "The strategy has no function to answer a scan",
+  strategy_worker_build_changed:
+    "Nivra was upgraded while running; restart it to run strategies",
   strategy_output_non_finite:
     "The strategy printed a number that is not finite",
   strategy_output_schema: "The strategy's reply had the wrong shape",

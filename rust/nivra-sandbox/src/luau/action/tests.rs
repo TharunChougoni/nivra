@@ -1,0 +1,449 @@
+use super::*;
+
+const BUDGET: ActionBudget = ActionBudget {
+    startup: Duration::from_secs(30),
+    call: Duration::from_secs(30),
+};
+
+fn load(source: &str) -> Result<ActionVm, LuauError> {
+    ActionVm::load(source, r#"{"edge": "1.5", "steps": [1, 2]}"#, BUDGET)
+}
+
+fn cash() -> ActionObservation<'static> {
+    ActionObservation {
+        at_ms: 1_795_578_600_000,
+        prospects: vec![ActionProspect {
+            key: "NSE_EQ|A",
+            rank: 1,
+            score: 2.5,
+            features: vec![("price", 100.05), ("move_bps", f64::NAN)],
+        }],
+        quotes: vec![(
+            "NSE_EQ|A",
+            ActionQuote {
+                bid_paise: Some(10_000),
+                ask_paise: Some(10_005),
+                last_paise: None,
+                bid_units: 7,
+                ask_units: 9,
+                at_ms: 1_795_578_599_900,
+            },
+        )],
+        positions: vec![(
+            "NSE_EQ|B",
+            ActionHeld {
+                units: 3,
+                entry_paise: 5_000,
+                mark_paise: 5_100,
+                marked_at_ms: 1_795_578_599_000,
+                exit_intent: ActionExitIntent {
+                    stop_paise: Some(4_900),
+                    ..ActionExitIntent::default()
+                },
+            },
+        )],
+        instruments: ["NSE_EQ|A", "NSE_EQ|B"]
+            .map(|key| ActionInstrument {
+                key,
+                tick_paise: 5,
+                lot_size: 1,
+            })
+            .to_vec(),
+        book: ActionBook {
+            sleeve: Sleeve::Cash,
+            equity_paise: 500_000,
+            cash_paise: 485_000,
+            open_positions: 1,
+            max_positions: 3,
+            realised_today_paise: -120,
+            drawdown_bps: 4,
+        },
+        options: None,
+        sizing: ActionSizing {
+            risk_per_trade_bps: 50,
+            max_position_bps: 4_000,
+            max_positions: 3,
+        },
+        costs: ActionCosts {
+            slippage_bps: 0.5,
+            ..ActionCosts::default()
+        },
+    }
+}
+
+fn options() -> ActionObservation<'static> {
+    let mut obs = cash();
+    obs.prospects.clear();
+    obs.book.sleeve = Sleeve::Options;
+    obs.options = Some(ActionOptionView {
+        underlying_key: "NSE_INDEX|Nifty 50",
+        spot_paise: 2_600_510,
+        spot_age_ms: 200,
+        expiry: "2026-12-08".into(),
+        days_to_expiry: 3,
+        expiry_day: false,
+        atm_strike_paise: 2_600_000,
+        open_minute: 555,
+        entries_today: 0,
+        last_exit_at_ms: None,
+        spot_bars: vec![ActionSpotBar {
+            minute: 555,
+            open_paise: 2_600_000,
+            high_paise: 2_600_900,
+            low_paise: 2_599_500,
+            close_paise: 2_600_500,
+        }],
+        rows: vec![ActionChainRow {
+            instrument_key: "NSE_EQ|A",
+            option: OptionKind::Put,
+            strike_paise: 2_595_000,
+            offset: -1,
+            lot_size: 65,
+            bid_paise: 10_000,
+            ask_paise: 10_020,
+            spread_ticks: 4,
+            depth_lots: 12,
+            quote_age_ms: 100,
+            open_interest: Some(42),
+            lot_cash_paise: 651_900,
+            affordable_lots: 2,
+            round_trip_cost_bps: 45.5,
+        }],
+    });
+    obs
+}
+
+#[test]
+fn an_action_script_sees_the_observation_exactly_and_cannot_change_it() {
+    let mut vm = load(
+        r#"
+        local started
+        function on_start(params) started = tonumber(params.edge) end
+        calls = 0
+
+        local function fails(f, text)
+            local ok, message = pcall(f)
+            assert(not ok and string.find(message, text), tostring(message))
+        end
+
+        function on_observation(obs)
+            calls += 1
+            assert(started == 1.5 and obs.params.edge == "1.5" and obs.params.steps[2] == 2)
+            assert(obs.abi == "strategy_actions_luau_v1" and obs.at_ms == 1795578600000)
+            fails(function() return obs.qoutes end, "unknown field: qoutes")
+            fails(function() return obs.params.egde end, "unknown field")
+            fails(function() return obs.book.equity end, "unknown field")
+            fails(function() obs.at_ms = 1 end, "readonly")
+            fails(function() obs.quotes["NSE_EQ|A"] = nil end, "readonly")
+            fails(function() obs.instruments["NSE_EQ|A"].tick_paise = 1 end, "readonly")
+
+            -- A key that is not there reads nil, so a script can test for it.
+            assert(obs.quotes["NSE_EQ|B"] == nil and obs.positions["NSE_EQ|A"] == nil)
+            local q = obs.quotes["NSE_EQ|A"]
+            assert(q.bid_paise == 10000 and q.ask_paise == 10005 and q.last_paise == false)
+            assert(q.bid_units == 7 and q.ask_units == 9 and q.at_ms == 1795578599900)
+            local held = obs.positions["NSE_EQ|B"]
+            assert(held.units == 3 and held.entry_paise == 5000 and held.mark_paise == 5100)
+            assert(held.marked_at_ms == 1795578599000 and held.exit_intent.stop_paise == 4900)
+            assert(held.exit_intent.target_paise == false and held.exit_intent.time_ms == false)
+            assert(obs.instruments["NSE_EQ|B"].key == "NSE_EQ|B")
+            assert(obs.instruments["NSE_EQ|B"].tick_paise == 5)
+            assert(obs.book.equity_paise == 500000 and obs.book.realised_today_paise == -120)
+            assert(obs.sizing.max_position_bps == 4000)
+            assert(obs.costs.slippage_bps == 0.5 and obs.costs.buy_bps == 0)
+
+            if calls == 1 then
+                assert(obs.book.sleeve == "cash" and obs.options == false)
+                assert(#obs.prospects == 1 and obs.prospects[2] == nil)
+                local p = obs.prospects[1]
+                assert(p.key == "NSE_EQ|A" and p.rank == 1 and p.score == 2.5)
+                -- A feature that is missing or not finite reads nil.
+                assert(p.features.price == 100.05)
+                assert(p.features.move_bps == nil and p.features.session_vwap == nil)
+                return {}
+            end
+            assert(obs.book.sleeve == "options" and #obs.prospects == 0)
+            local view = obs.options
+            assert(view.underlying_key == "NSE_INDEX|Nifty 50" and view.spot_paise == 2600510)
+            assert(view.expiry == "2026-12-08" and view.days_to_expiry == 3 and not view.expiry_day)
+            assert(view.atm_strike_paise == 2600000 and view.open_minute == 555)
+            assert(view.entries_today == 0 and view.last_exit_at_ms == false)
+            assert(view.spot_age_ms == 200 and #view.spot_bars == 1)
+            local bar = view.spot_bars[1]
+            assert(bar.minute == 555 and bar.open_paise == 2600000 and bar.high_paise == 2600900)
+            assert(bar.low_paise == 2599500 and bar.close_paise == 2600500)
+            local row = view.rows[1]
+            assert(row.option == "PE" and row.strike_paise == 2595000 and row.offset == -1)
+            assert(row.lot_size == 65 and row.bid_paise == 10000 and row.ask_paise == 10020)
+            assert(row.spread_ticks == 4 and row.depth_lots == 12 and row.quote_age_ms == 100)
+            assert(row.open_interest == 42 and row.lot_cash_paise == 651900)
+            assert(row.affordable_lots == 2 and row.round_trip_cost_bps == 45.5)
+            fails(function() return row.strike end, "unknown field")
+            return { actions = {} }
+        end
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.on_observation(&cash()), Ok(vec![]));
+    assert_eq!(vm.on_observation(&options()), Ok(vec![]));
+
+    let mut inexact = cash();
+    inexact.book.equity_paise = (1 << 53) + 2;
+    let error = vm.on_observation(&inexact).unwrap_err();
+    assert_eq!(error.code, LuauErrorCode::InputInvalid, "{error}");
+}
+
+#[test]
+fn returned_actions_are_read_exactly_or_refused_with_the_reason() {
+    let run = |body: &str| {
+        load(&format!("function on_observation(obs) {body} end"))
+            .unwrap()
+            .on_observation(&cash())
+    };
+    let actions = run(r#"
+        local buy = nivra.buy {
+            instrument_key = "NSE_EQ|A", reference_paise = 10005, bps = 5, tick_paise = 5,
+            rationale = "up", conviction = 0.4,
+            exit_intent = { stop_paise = 9900, target_paise = false, time_ms = obs.at_ms + 1 },
+        }
+        return {
+            buy,
+            nivra.sell { instrument_key = "NSE_EQ|B", limit_price_paise = 5095, units = 3, rationale = "" },
+            { instrument_key = "NSE_EQ|A", side = "buy", max_price_paise = 10005, rationale = "",
+              exit_intent = {} },
+            { instrument_key = "NSE_EQ|B", side = "sell", min_price_paise = 5095, units = 1,
+              rationale = "", exit_intent = false },
+            { instrument_key = "NSE_EQ|B", side = "revise_exit", rationale = "",
+              exit_intent = { stop_paise = 5000 } },
+        }
+    "#)
+    .unwrap();
+    let action = |key: &str, side, price, units, stop| ActionOutput {
+        instrument_key: key.into(),
+        side,
+        limit_price_paise: price,
+        units,
+        conviction: None,
+        rationale: String::new(),
+        exit_intent: ActionExitIntent {
+            stop_paise: stop,
+            ..ActionExitIntent::default()
+        },
+    };
+    let mut buy = action("NSE_EQ|A", ActionSide::Buy, Some(10_015), None, Some(9_900));
+    buy.conviction = Some(0.4);
+    buy.rationale = "up".into();
+    buy.exit_intent.time_ms = Some(1_795_578_600_001);
+    assert_eq!(
+        actions,
+        [
+            buy,
+            action("NSE_EQ|B", ActionSide::Sell, Some(5_095), Some(3), None),
+            action("NSE_EQ|A", ActionSide::Buy, Some(10_005), None, None),
+            action("NSE_EQ|B", ActionSide::Sell, Some(5_095), Some(1), None),
+            action("NSE_EQ|B", ActionSide::ReviseExit, None, None, Some(5_000)),
+        ]
+    );
+
+    let one = "instrument_key = 'NSE_EQ|A', side = 'buy', rationale = ''";
+    let full = format!("{one}, max_price_paise = 5, exit_intent = {{}}");
+    let many = format!("local t = {{}} for i = 1, 33 do t[i] = {{ {full} }} end return t");
+    for (body, reason) in [
+        ("return nil", "must return an array of actions, got nil"),
+        ("return { actions = 1 }", "actions must be an array"),
+        (
+            "return { actions = {}, notes = 1 }",
+            "unknown field notes beside actions",
+        ),
+        ("return { 1 }", "action 1: must be a table"),
+        (many.as_str(), "more than 32 actions"),
+        (&format!("return {{ [2] = {{ {full} }} }}"), "without gaps"),
+        (
+            &format!("return {{ {{ {full}, limit = 1 }} }}"),
+            "action 1: unknown field limit",
+        ),
+        (
+            &format!("return {{ {{ {one}, max_price_paise = 5, exit_intent = {{ stop = 1 }} }} }}"),
+            "unknown field exit_intent.stop",
+        ),
+        (
+            &format!("return {{ {{ {one}, max_price_paise = 5 }} }}"),
+            "exit_intent is missing",
+        ),
+        (
+            &format!("return {{ {{ {one}, exit_intent = {{}} }} }}"),
+            "max_price_paise is missing",
+        ),
+        (
+            &format!("return {{ {{ {one}, min_price_paise = 5, exit_intent = {{}} }} }}"),
+            "price a buy with max_price_paise",
+        ),
+        (
+            &format!("return {{ {{ {full}, limit_price_paise = 5 }} }}"),
+            "not both",
+        ),
+        (
+            &format!("return {{ {{ {one}, max_price_paise = 10.5, exit_intent = {{}} }} }}"),
+            "max_price_paise must be a whole number, got 10.5",
+        ),
+        (
+            &format!("return {{ {{ {one}, max_price_paise = 0/0, exit_intent = {{}} }} }}"),
+            "max_price_paise must be finite",
+        ),
+        (
+            &format!("return {{ {{ {one}, max_price_paise = -5, exit_intent = {{}} }} }}"),
+            "max_price_paise must be positive",
+        ),
+        (
+            &format!("return {{ {{ {one}, max_price_paise = '5', exit_intent = {{}} }} }}"),
+            "max_price_paise must be a number, got string",
+        ),
+        (
+            &format!("return {{ {{ {full}, conviction = math.huge }} }}"),
+            "conviction must be finite",
+        ),
+        (
+            "return { { instrument_key = 'NSE_EQ|C', side = 'buy' } }",
+            "NSE_EQ|C is not in obs.instruments",
+        ),
+        (
+            "return { { instrument_key = 'NSE_EQ|A', side = 'short' } }",
+            "side must be buy, sell or revise_exit",
+        ),
+        (
+            "return { { instrument_key = 'NSE_EQ|A', side = 'sell', limit_price_paise = 5,
+               units = 1, rationale = string.rep('x', 2049) } }",
+            "rationale is longer than 2048 bytes",
+        ),
+    ] {
+        let error = run(body).unwrap_err();
+        assert_eq!(error.code, LuauErrorCode::OutputInvalid, "{body}");
+        assert!(error.message.contains(reason), "{body}: {error}");
+    }
+}
+
+#[test]
+fn an_action_script_is_bounded_while_it_loads_and_on_every_call() {
+    let failure = |source: &str| {
+        let budget = ActionBudget {
+            startup: Duration::from_secs(30),
+            call: Duration::from_millis(20),
+        };
+        let error = ActionVm::load(source, "{}", budget)
+            .and_then(|mut vm| vm.on_observation(&cash()))
+            .unwrap_err();
+        (error.code, error.line)
+    };
+    let empty = "function on_observation() return {} end\n";
+    for (source, code, line) in [
+        ("x = 1".into(), LuauErrorCode::EntrypointMissing, None),
+        (
+            "\nfunction on_observation(".into(),
+            LuauErrorCode::Syntax,
+            Some(2),
+        ),
+        (
+            format!("{empty}function on_start(p)\nerror('no') end"),
+            LuauErrorCode::Runtime,
+            Some(3),
+        ),
+        (
+            format!("{empty}while true do end"),
+            LuauErrorCode::InstructionLimit,
+            Some(2),
+        ),
+        (
+            "function on_observation()\nwhile true do end end".into(),
+            LuauErrorCode::WallDeadline,
+            Some(2),
+        ),
+        (
+            "function on_observation()\nlocal t = table.create(2000000, 0) return t end".into(),
+            LuauErrorCode::MemoryLimit,
+            None,
+        ),
+    ] {
+        assert_eq!(failure(&source), (code, line), "{source}");
+    }
+}
+
+#[test]
+fn the_action_worker_answers_each_frame_and_refuses_a_malformed_one() {
+    let source = r#"
+        local calls = 0
+        function on_observation(obs)
+            calls += 1
+            if calls == 3 then error("no more") end
+            return {
+                nivra.buy { instrument_key = "NSE_EQ|A", limit_price_paise = calls, rationale = "é",
+                            conviction = 0.5, exit_intent = { stop_paise = 1, time_ms = 2 } },
+                { instrument_key = "NSE_EQ|B", side = "revise_exit", rationale = "",
+                  exit_intent = { target_paise = obs.options and obs.options.spot_paise or 9 } },
+            }
+        end
+    "#;
+    let mut frames = Vec::new();
+    let init = |source: &str| ActionWorkerInit {
+        source: source.into(),
+        params_json: "{}".into(),
+        budget: BUDGET,
+    };
+    init(source).encode(&mut frames);
+    for obs in [cash(), options(), cash(), cash()] {
+        obs.encode(&mut frames);
+    }
+    let mut output = Vec::new();
+    serve(frames.as_slice(), &mut output).unwrap();
+    let (mut rest, mut body) = (output.as_slice(), Vec::new());
+    assert!(read_frame(&mut rest, &mut body).unwrap());
+    assert_eq!(decode_ready(&body), Ok((action_runner_sha256(), Ok(()))));
+    let mut replies = Vec::new();
+    while read_frame(&mut rest, &mut body).unwrap() {
+        assert!(body.len() <= max_reply_bytes());
+        replies.push(decode_reply(&body).unwrap().outcome);
+    }
+    // Two answers, the ones the same VM gives in process, then the failure
+    // that ends the worker.
+    let mut vm = ActionVm::load(source, "{}", BUDGET).unwrap();
+    let expected = [cash(), options(), cash()].map(|obs| vm.on_observation(&obs));
+    assert_eq!(replies, expected);
+    assert_eq!(replies[0].as_ref().unwrap().len(), 2);
+    assert_eq!(replies[2].as_ref().unwrap_err().line, Some(5));
+
+    let mut output = Vec::new();
+    let mut broken = Vec::new();
+    init("function on_observation(").encode(&mut broken);
+    serve(broken.as_slice(), &mut output).unwrap();
+    let (_, loaded) = decode_ready(&output[4..]).unwrap();
+    assert_eq!(loaded.unwrap_err().code, LuauErrorCode::Syntax);
+
+    for end in (1..frames.len()).step_by(7) {
+        // A cut anywhere is an error or, between frames, a clean end.
+        let _ = serve(&frames[..end], std::io::sink());
+    }
+    for obs in [cash(), options()] {
+        let mut frame = Vec::new();
+        obs.encode(&mut frame);
+        // NaN is not equal to itself, so compare what the bytes say.
+        let mut again = Vec::new();
+        ActionObservation::decode(&frame[4..])
+            .unwrap()
+            .encode(&mut again);
+        assert_eq!(frame, again);
+        assert!(ActionObservation::decode(&frame[4..frame.len() - 1]).is_err());
+    }
+    // A count with no bytes behind it allocates nothing.
+    let mut count = vec![1];
+    count.extend([0; 8]);
+    count.extend(u32::MAX.to_le_bytes());
+    for hostile in [
+        &count[..],
+        &[2],
+        &[],
+        &[0; 9],
+        &[0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, b'A'],
+    ] {
+        assert!(decode_reply(hostile).is_err());
+        assert!(decode_ready(hostile).is_err());
+    }
+}

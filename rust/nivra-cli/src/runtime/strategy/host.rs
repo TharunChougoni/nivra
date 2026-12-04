@@ -67,12 +67,20 @@ impl StrategyHost {
         })
     }
 
-    pub(crate) fn stderr_tail(&self, key: Option<&WorkerKey>) -> Option<String> {
-        key.or(self.live.as_ref())
-            .or(self.desired_live.as_ref())
-            .and_then(|k| self.workers.get(k))
-            .map(Worker::stderr_tail)
+    fn current(&self) -> Option<&Worker> {
+        let key = self.live.as_ref().or(self.desired_live.as_ref())?;
+        self.workers.get(key)
+    }
+
+    /// What the current script said when it last failed, with its line.
+    pub(crate) fn script_error(&self) -> Option<&str> {
+        self.current()
+            .map(Worker::error)
             .filter(|text| !text.is_empty())
+    }
+
+    pub(crate) fn last_call_us(&self) -> Option<u64> {
+        self.current()?.last_call_us()
     }
 
     pub(crate) fn pool_len(&self) -> usize {
@@ -263,10 +271,10 @@ impl StrategyHost {
         self.advance_activation(now_ms)
     }
 
-    /// Submit `observation_json` to the live worker. Returns `(generation, seq)`.
+    /// Submit an encoded observation to the live worker. Returns `(generation, seq)`.
     pub(crate) fn submit_live(
         &mut self,
-        observation_json: &[u8],
+        frame: Vec<u8>,
         now_ms: i64,
     ) -> Result<(u64, u64), &'static str> {
         let Some(live_key) = self.live.clone() else {
@@ -276,7 +284,7 @@ impl StrategyHost {
             .workers
             .get_mut(&live_key)
             .ok_or("strategy_worker_unavailable")?;
-        let seq = worker.submit(observation_json, now_ms)?;
+        let seq = worker.submit(frame, now_ms)?;
         Ok((self.activation_generation, seq))
     }
 

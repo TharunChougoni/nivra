@@ -200,7 +200,7 @@ impl StrategyReviewSettings {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct StrategyExecution {
     pub enabled: bool,
-    /// Reference action strategies (`strategies/<name>.py`), best first, that
+    /// Reference action strategies (`strategies/<name>.luau`), best first, that
     /// run labelled as fallback while no accepted library version can run on
     /// this build. Empty runs nothing until a version is accepted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -285,14 +285,6 @@ impl PlannerConfig {
         if let Some(exec) = &self.strategy_execution {
             cfg.call_deadline_ms = exec.call_deadline_ms;
         }
-        if let Some(env) = &self.research_env {
-            cfg.env_dir = Some(env.env_dir.clone());
-            cfg.env_sha256 = env.env_sha256.clone();
-            if cfg.python_path == Path::new("/usr/bin/python3") {
-                cfg.python_path = env.python_path.clone();
-            }
-            cfg.memory_mb = cfg.memory_mb.max(env.memory_mb);
-        }
         cfg
     }
     pub(crate) fn strategy_review_target(&self) -> Option<StrategyReviewSettings> {
@@ -334,12 +326,6 @@ impl PlannerConfig {
             sleeve,
             fallback: self.sleeve_fallback(sleeve).to_vec(),
             policy_sha256: digest(&policy_bytes(self)?),
-            python_path: self
-                .research_env
-                .as_ref()
-                .map(|e| e.python_path.clone())
-                .unwrap_or_else(|| PathBuf::from("/usr/bin/python3")),
-            allow_research_env: self.research_env.is_some(),
         })
     }
     /// The configured cash fallbacks, best first; empty when execution is off.

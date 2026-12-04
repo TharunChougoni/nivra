@@ -1,7 +1,7 @@
 # Native strategy rules — proposal
 
 Status: proposal, 27 November 2026. Not built. The current path is the
-persistent Python worker described in [research](../RESEARCH.md#in-the-paper-controller).
+persistent Luau worker described in [research](../RESEARCH.md#in-the-paper-controller).
 
 ## The idea
 
@@ -76,6 +76,6 @@ Python stays for ideas the format cannot express.
 1. Port three shipped strategies to rules and prove identical actions on the
    archived tapes with the action-bench.
 2. Add the evaluator in `nivra-core` (pure, no I/O) and a `strategy_rules_v1`
-   ABI beside `strategy_actions_v1` in the library and the chooser.
+   ABI beside `strategy_actions_luau_v1` in the library and the chooser.
 3. Let research author rules, with a schema-checked tool, and shadow them.
-4. Measure tick-to-gate latency and CPU against the Python worker.
+4. Measure tick-to-gate latency and CPU against the Luau worker.

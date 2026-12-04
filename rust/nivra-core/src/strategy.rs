@@ -26,6 +26,32 @@ pub enum Feature {
     MinutesSinceOpen,
     RelVolumeTod,
 }
+
+impl Feature {
+    /// The name a strategy reads, equal to the serialized one.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Price => "price",
+            Self::MoveBps => "move_bps",
+            Self::AbsoluteMoveBps => "absolute_move_bps",
+            Self::MarketRelativeBps => "market_relative_bps",
+            Self::AbsoluteMarketRelativeBps => "absolute_market_relative_bps",
+            Self::TradedValue => "traded_value",
+            Self::CircuitDistanceBps => "circuit_distance_bps",
+            Self::VolatilityBps => "volatility_bps",
+            Self::RangePosition => "range_position",
+            Self::BestBid => "best_bid",
+            Self::BestAsk => "best_ask",
+            Self::BestBidQty => "best_bid_qty",
+            Self::BestAskQty => "best_ask_qty",
+            Self::SpreadFraction => "spread_fraction",
+            Self::BookImbalance => "book_imbalance",
+            Self::SessionVwap => "session_vwap",
+            Self::MinutesSinceOpen => "minutes_since_open",
+            Self::RelVolumeTod => "rel_volume_tod",
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeatureRow {

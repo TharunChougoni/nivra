@@ -3,11 +3,11 @@
 Research writes and tests strategies away from the paper book. Nothing here
 places an order or changes a running session.
 
-A strategy is one of two kinds of Python script:
+A strategy is one of two kinds of script:
 
-- A **ranker** scores scanner prospects. The top prospects become the
+- A **ranker** (Python) scores scanner prospects. The top prospects become the
   candidates the lanes see. It cannot buy, sell, size or exit.
-- An **action strategy** (`strategy_actions_v1`) returns buys, sells and exit
+- An **action strategy** (`strategy_actions_luau_v1`) returns buys, sells and exit
   revisions. It runs in an after-cost replay, an accepted version is
   registered in the action-strategy library, and when `strategy_execution` is
   enabled the paper controller runs the active version on every scan. See
@@ -431,40 +431,43 @@ object, not an instrument.
 
 ### Sandbox and action worker
 
-Rankers and research bar scripts continue to run as one-shot `python3 -I -S -B`
+Rankers run as one-shot `python3 -I -S -B`
 processes under `bwrap --unshare-all` with a cleared environment, read-only
 mounts of the system Python, script, input and optional research environment,
 no network, seccomp denying `fork`/`vfork`/`clone`/`clone3`, and bounded CPU,
 memory, open files, output and wall time. Missing `bwrap`, Python or a
 configured environment fails closed with a typed error.
 
-**Owner override for action strategies (`strategy_actions_v1`):** by owner
-decision, action strategies no longer run under per-call bubblewrap (`bwrap`
-user-namespace `clone` failed with `EPERM` when launched by the controller on
-the paper host, and added ~30–130 ms of startup overhead per scan). Instead,
-they run in a **persistent hardened Python worker** (`python3 -I -S -B` with an
-empty env, private `0700` working directory, closed file descriptors `>= 3`,
-dedicated process group, `PR_SET_NO_NEW_PRIVS`, rlimits for `RLIMIT_AS`,
-`RLIMIT_FSIZE`, `RLIMIT_NOFILE`, `RLIMIT_CORE` — no `RLIMIT_CPU` on the
-persistent process — Landlock read-only FS + TCP bind/connect denial when
-supported, seccomp blocking sockets, `fork`/`clone` and `ptrace`, monotonic
-Rust per-call deadlines (`strategy_execution.call_deadline_ms`, default 250 ms),
-bounded framing — a JSON header line, then the observation as a pickle of
-plain values that loads into exactly what `json.loads` would build, and one
-JSON reply line — and backoff/quarantine on repeated failures). Safety
-also moves up-front to a **two-stage review gate**:
+An action strategy runs in a **persistent hardened worker**, the hidden
+`nivra strategy-worker` command. The worker hosts one Luau VM and talks to the
+controller in length-prefixed binary frames. Before it reads the first frame it
+drops its environment, its descriptors past stdio, every path (Landlock), TCP,
+sockets, opening files, new processes and programs, signals and `ptrace`
+(seccomp), and it limits its address space. A fault in the VM cannot reach the
+process that owns the book and the held exits.
 
-1. **Deterministic Python AST check** (`ast_check.py`): import allowlist
-   (standard numeric/collection modules plus `numpy`/`pandas` only when
-   `research_env` is active; `sys` restricted to `argv`/`stdin`/`stdout`), and
-   rejection of `open`, `exec`, `eval`, `compile`, `__import__`, `globals`,
-   `locals`, dunder attribute escapes and format-string attribute traversal.
+- The VM gets 16 MiB, 10 million loop steps per call and
+  `strategy_execution.call_deadline_ms` (default 250 ms) per call. The script
+  has no clock, files, modules or random numbers. The controller kills a worker
+  that is still silent 25 ms after the deadline.
+- The worker's first frame names the code it runs. After an upgrade that
+  replaced the binary under a running controller, the start fails with
+  `strategy_worker_build_changed` until the controller restarts.
+- A failed call ends the worker. The next one starts after a backoff, and
+  repeated failures quarantine it. The summary API reports the script's last
+  error, with its line, as `strategy_execution.script_error`, and the time the
+  last call spent in the VM as `strategy_execution.last_call_us`.
+- A replay runs the same VM inside its own process, so it pays for no frames.
+
+Two checks run before a script is accepted:
+
+1. **Compile check.** The script must compile in the same VM, run its top level
+   within its limits and define `on_observation`. The reason names the line.
 2. **Model security review** (`strategy_review`, or fallback to
-   `agent.lanes.review`): an ephemeral tool-less review checking for escapes or
-   unbounded loops, returning `{verdict, reasons}` bound to the exact
-   `source_sha256`, `runner_sha256` and `review_policy_sha256` in library
-   entries (`entry_version: 3`). Both static and review currency are re-verified
-   before replay and execution.
+   `agent.lanes.review`): an ephemeral tool-less review returning
+   `{verdict, reasons}`, bound to the exact `source_sha256`, `runner_sha256` and
+   `review_policy_sha256` in library entries (`entry_version: 3`). Both checks
+   are verified again before replay and execution.
 
 Without `research_env` (or `env_dir`), the sandbox runs standard library only
 with the historical defaults (`memory_mb` 128, `cpu_seconds` 1, `wall_ms` 2,000
@@ -492,7 +495,7 @@ To keep `-I -S -B` intact, the sandbox invokes a tiny `-c` wrapper that appends
 `NUMEXPR_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1` and `BLIS_NUM_THREADS=1` so
 BLAS/OpenMP libraries stay single-threaded inside the seccomp policy and avoid
 multi-thread virtual memory bloat under `RLIMIT_AS`. Network remains disabled for
-all rankers and strategies.
+all rankers. Action strategies are Luau and do not use this environment.
 
 Pinned packages in
 [`packaging/research/requirements.txt`](../packaging/research/requirements.txt)
@@ -531,8 +534,7 @@ nivra research-env verify --config CFG
 `CFG` can be a paper config (following `planner_config`), a planner config with
 `research_env`, or a standalone JSON containing `{"env_dir": "..."}`. Copy the
 printed `env_sha256` into `research_env.env_sha256` (or `sandbox.env_sha256`) to
-pin the exact installed bytes. Strategy replay reports (`sandbox.env_sha256`)
-record this hash on every run.
+pin the exact installed bytes.
 
 ### Test a ranker
 
@@ -555,64 +557,131 @@ The turn uses the research lane's budget.
 
 ## Action strategies
 
-An action strategy defines a top-level `on_observation(obs)` function that
-receives the decoded observation dict and returns `{"actions":[...]}`. It runs
-inside the persistent hardened [action worker](#sandbox-and-action-worker)
-(reused across scans/steps per `(source_sha256, params_sha256)`), after
-passing the AST check and model review gate. Strategies must treat each
-`on_observation(obs)` call as deterministic and stateless.
+An action strategy is a Luau script that defines `on_observation(obs)` and
+returns an array of actions, or `{ actions = {...} }`. It may define
+`on_start(params)`, which runs once when the script loads. It runs in the
+persistent hardened [action worker](#sandbox-and-action-worker), reused across
+scans per `(source_sha256, params_sha256)`, after it passes the compile check and
+the model review. A restart loses the script's globals, so each call must be
+able to act from its observation alone.
 
-The observation holds:
+```lua
+function on_observation(obs)
+    local actions = {}
+    for _, p in obs.prospects do
+        local quote, instrument = obs.quotes[p.key], obs.instruments[p.key]
+        if quote and (p.features.move_bps or 0) > 50 then
+            table.insert(actions, nivra.buy {
+                instrument_key = p.key,
+                reference_paise = quote.ask_paise, bps = 10, tick_paise = instrument.tick_paise,
+                rationale = "breakout",
+                exit_intent = {
+                    stop_paise = nivra.adjust_tick_paise(quote.ask_paise, -100, instrument.tick_paise, "down"),
+                    time_ms = obs.at_ms + 30 * 60000,
+                },
+            })
+        end
+    end
+    return actions
+end
+```
+
+Every price is whole paise and every time is epoch milliseconds. `obs` is
+read-only, and reading a field that does not exist is an error instead of `nil`.
+The maps `quotes`, `positions`, `instruments` and `features` are the exception: a
+key that is not there reads `nil`. A field that has no value reads `false`. In
+Luau `0` and `""` are true, and arrays start at 1.
 
 | Field | Contents |
 | --- | --- |
-| `abi`, `at_ms` | `strategy_actions_v1` and the observation time |
-| `params` | The strategy's parameter object |
-| `prospects` | Up to 20 ranked prospects, best first: `key`, `rank`, `score` and `features` |
-| `quotes` | Depth quotes no more than two seconds old: `bid`, `ask`, `bid_units`, `ask_units`, `source`, `receipt` |
-| `positions` | Held `units`, `entry`, `mark`, `marked_at_ms` and `exit_intent` |
-| `instruments` | Each key above with its `symbol` and `tick`. Only these keys may be traded |
-| `book` | The cash sleeve: `sleeve`, `equity`, `cash`, `open_positions`, `max_positions`, `realised_today` (net realised P&L on this IST date) and `drawdown_bps` (equity below the sleeve's allocated capital) |
-| `sizing` | The cash sleeve's policy: `risk_per_trade_bps`, `max_position_bps`, `max_positions`, `min_order_rupees` |
-| `costs` | The `paper_costs` fee schedule |
+| `abi`, `at_ms` | `strategy_actions_luau_v1` and the observation time |
+| `params` | The strategy's parameter object. A null member is absent |
+| `prospects` | Up to 20 ranked prospects, best first: `key`, `rank`, `score` and `features` by `snake_case` name. Feature prices are rupees |
+| `quotes` | Depth quotes no more than two seconds old, by key: `bid_paise`, `ask_paise`, `bid_units`, `ask_units` and `at_ms`, the older of the exchange and receipt times. `last_paise` is `false`, because an executable quote is depth alone |
+| `positions` | By key: `units`, `entry_paise`, `mark_paise`, `marked_at_ms` and `exit_intent` (`target_paise`, `stop_paise`, `time_ms`) |
+| `instruments` | By key: `key`, `tick_paise` and `lot_size`. Only these keys may be traded |
+| `book` | The strategy's sleeve: `sleeve`, `equity_paise`, `cash_paise`, `open_positions`, `max_positions`, `realised_today_paise` (net realised P&L on this IST date) and `drawdown_bps` (equity below the sleeve's allocated capital) |
+| `options` | `false` for a cash strategy. See [Nifty option strategies](STRATEGY.md#nifty-option-strategies) |
+| `sizing` | The sleeve's policy: `risk_per_trade_bps`, `max_position_bps` and `max_positions` |
+| `costs` | Rates of the fee schedule in bps: `slippage_bps`, `brokerage_bps`, `exchange_bps`, `sebi_bps`, `stamp_duty_buy_bps` and `gst_bps`. `buy_bps` and `sell_bps` are 0 |
 
-Each action is a planner action, the same object a saved plan holds:
+An amount with a fraction of a paisa rounds against the strategy: a bid, cash and
+equity go down, and an ask and the cash one lot needs go up.
 
-```json
-{"instrument_key":"NSE_EQ|INE000000001","side":"buy","max_price":"100.50",
- "conviction":"0.8","rationale":"breakout",
- "exit_intent":{"target":"102.00","stop":"99.50","time":1795579200000}}
-```
+`options` holds `underlying_key`, `spot_paise`, `spot_age_ms`, `expiry`,
+`days_to_expiry`, `expiry_day`, `atm_strike_paise`, `open_minute`,
+`entries_today`, `last_exit_at_ms`, and two arrays. `spot_bars` has `minute`,
+`open_paise`, `high_paise`, `low_paise` and `close_paise`. `rows` has
+`instrument_key`, `option` (`"CE"` or `"PE"`), `strike_paise`, `offset`,
+`lot_size`, `bid_paise`, `ask_paise`, `spread_ticks`, `depth_lots`,
+`quote_age_ms`, `open_interest`, `lot_cash_paise`, `affordable_lots` and
+`round_trip_cost_bps`.
 
-- `buy` needs a `max_price` and an exit intent with a `stop` below it. A
-  strategy never names units. The runtime sizes the buy from the sleeve
-  policy: the most shares whose loss to the stop, with both fees and exit
+An action is a table:
+
+| Field | Contents |
+| --- | --- |
+| `instrument_key` | A key of `obs.instruments` |
+| `side` | `"buy"`, `"sell"` or `"revise_exit"`, in any case |
+| `max_price_paise`, `min_price_paise` | The limit of a buy and of a sell. `limit_price_paise` works for either |
+| `units` | Shares to sell. A buy never names units |
+| `conviction` | Optional on a buy: a number in (0, 1] that scales the risk budget |
+| `rationale` | Text of up to 2,048 bytes |
+| `exit_intent` | `target_paise`, `stop_paise` and `time_ms`. Required except on a sell |
+
+- A buy needs a `stop_paise` below its limit. The runtime sizes the buy from the
+  sleeve policy: the most shares whose loss to the stop, with both fees and exit
   slippage, fits `risk_per_trade_bps` of sleeve equity, within
   `max_position_bps`, the sleeve's cash and the displayed ask depth. A wider
-  stop buys fewer shares. The optional `conviction`, a decimal in (0, 1],
-  scales the risk budget. A fill adds the cost policy's slippage, so leave
+  stop buys fewer shares. A fill adds the cost policy's slippage, so leave
   headroom above the ask. See
   [capital sleeves](../packaging/rust/CONFIGURATION.md#capital-sleeves-and-sizing).
-- `sell` needs `units` and `max_price`. On a sell, `max_price` is the
-  minimum acceptable execution price after slippage and tick rounding.
-  Later actions on the same quote use the remaining depth.
-- `revise_exit` needs only the fields to update in `exit_intent`.
+- The limit of a sell is the minimum acceptable execution price after slippage
+  and tick rounding. Later actions on the same quote use the remaining depth.
+- `revise_exit` takes no price and needs only the `exit_intent` fields to update.
   Omitted fields retain their values. A wider stop must fit the sleeve's
   risk budget for the whole holding.
 - An add-on merges the exit fields and sizes the buy against the stop risk
   of the whole holding, including its remaining acquisition cost.
 
-Prices and rupee amounts are decimal strings. `time` is absolute epoch milliseconds.
-At most 32 actions are allowed per call.
+A call may return at most 32 actions. `nivra.buy` and `nivra.sell` fill in `side`
+and compute the limit on the tick grid in exact arithmetic from
+`reference_paise`, `bps` and `tick_paise`. A price computed in Luau can miss the
+grid by a tick.
 
 Deterministic code runs each action through the planner checks and then the
-shared execution gate, the same path as a model plan. A failed call produces
-no actions and one reason: `strategy_exit` (a crash or a blocked network
-call), `strategy_wall_timeout`, `strategy_output_limit`,
-`strategy_output_invalid`, `strategy_output_non_finite`,
-`strategy_output_schema`, `strategy_too_many_actions`,
-`strategy_unknown_instrument`, `strategy_missing_on_observation`,
-`strategy_review_unsafe` or `strategy_worker_quarantined`.
+shared execution gate, the same path as a model plan. A failed call produces no
+actions and one reason:
+
+| Reason | Cause |
+| --- | --- |
+| `strategy_exit` | A script error, a script over its memory, or a worker that died |
+| `strategy_wall_timeout` | The call ran past its deadline or its loop steps |
+| `strategy_output_invalid` | The returned actions break the shape above |
+| `strategy_missing_on_observation` | No `on_observation` function |
+| `strategy_worker_build_changed` | The installed binary is not the running one |
+
+A replay report lists the first 20 failures with the script's own error and line.
+
+#### Check a strategy
+
+```sh
+nivra strategy-check --source strategies/vwap_trend.luau
+```
+
+The command compiles the script in its sandbox and runs it on a synthetic
+market under the limits of a paper call. An action strategy goes through the
+same observation, VM and planner checks as a paper call, for 40 cash scans, or
+for 200 option scans when the params file says `"sleeve":"options"`. A bar
+strategy reads 400 daily batches, or 1,500 minute batches when the file says
+`"unit":"minute"`. `--params` names the parameter file, which is
+`<name>.params.json` beside the source when absent. `--kind action|bar|ranker`
+overrides the kind that the entrypoint implies.
+
+It prints one JSON object. `status` is `ok` with what the script did, or `failed`
+with a `code`, a `message` and the `location` as `file:line`, and then the exit
+status is 1. A strategy that returned no action on the synthetic market still
+passes, so read the `actions` count. The check says nothing about profit.
 
 Use the optional `params.promotion` object to nominate cash candidates before
 they have depth. Set `order` to `rising`, `falling`, or `largest_move`.
@@ -682,7 +751,7 @@ One pass can compare several strategies (#77). The reader decodes the tape once
 and feeds the same typed events to every candidate in tape order, so a
 comparison of N strategies costs one read of the window instead of N, and all
 of them finish together. Each candidate owns its book, selection, depth ledger
-and Python worker, so its report is byte-identical to the report of replaying
+and VM, so its report is byte-identical to the report of replaying
 it alone on the same window. A candidate whose source fails the review gate, or
 whose parameters are invalid, is refused with its own reason and does not stop
 its siblings. A pass the host stops on budget or preemption returns no report
@@ -704,7 +773,7 @@ Each entry pairs the observation time with its action result.
 Offline, replay a tape from `scanner-archive --tape`:
 
 ```sh
-nivra strategy-lab replay-strategy --source strategy.py --parameters parameters.json \
+nivra strategy-lab replay-strategy --source strategy.luau --parameters parameters.json \
   --manifest manifest.json --events events.jsonl --output new-report.json
 ```
 
@@ -726,13 +795,13 @@ needs an explicit sizing policy when replay starts. A buy for an unfunded
 sleeve is refused with `action_sleeve_unfunded`.
 
 The command prints the summary and the `report_sha256`, which is the SHA-256
-of the report file. [`fixtures/strategy/`](../fixtures/strategy/strategy.py) has an
+of the report file. [`fixtures/strategy/`](../fixtures/strategy/strategy.luau) has an
 example strategy, tape and parameters.
 
 In the research lane, enable `candidate_compute.strategy`:
 
 ```json
-"strategy": {"enabled": true, "abi": "strategy_actions_v1", "max_wall_ms": 900000,
+"strategy": {"enabled": true, "abi": "strategy_actions_luau_v1", "max_wall_ms": 900000,
   "max_quote_events": 10000, "max_observations": 100000, "max_tape_bytes": 33554432}
 ```
 
@@ -1021,7 +1090,7 @@ NIVRA_ARCHIVE_TEST_URL=postgresql://postgres:PASSWORD@127.0.0.1:5432/postgres \
 When the research `backtest` finishes a strategy replay, deterministic code
 checks the stored report. It refuses a report whose bytes do not hash to
 `report_sha256` (`report_hash_mismatch`), that cannot be read
-(`report_invalid`), that is not `strategy_actions_v1` version 1
+(`report_invalid`), that is not `strategy_actions_luau_v1` version 1
 (`report_abi_unsupported`), that is not `paper_only`
 (`report_not_paper_only`), whose source does not hash to `source_sha256`
 (`source_hash_mismatch`), or whose fill ledger traded an instrument outside
@@ -1183,7 +1252,7 @@ action that reaches the execution gate, including refused actions.
 The controller runs a version only when its report names this build's
 `engine_sha256` and `adapter_sha256` AND its review record matches the current
 `source_sha256`, `runner_sha256` and `review_policy_sha256` (plus passes the
-static AST check). Otherwise it reports `strategy_engine_changed`,
+compile check). Otherwise it reports `strategy_engine_changed`,
 `strategy_adapter_changed`, `strategy_review_changed` or
 `strategy_review_unsafe`. Published decisions and library changes notify the
 controller to resolve the selection again. A 30-second refresh covers missed
@@ -1213,7 +1282,7 @@ The fallback stops at the next library read once an accepted version can run.
 An owner pin still wins; a pin on a version that cannot run here runs
 nothing. A lane stand-down (`null`) runs nothing, fallback included. An empty
 list, the default, runs nothing until a version is accepted. The planner
-refuses a name that is not a shipped `strategy_actions_v1` script with
+refuses a name that is not a shipped `strategy_actions_luau_v1` script with
 `strategy_fallback_invalid`.
 
 The options sleeve has its own list, `strategy_execution.options_fallback`. The

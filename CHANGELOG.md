@@ -2,8 +2,32 @@
 
 ## Unreleased
 
+### Added
+
+- `nivra strategy-check --source FILE.luau` compiles an action, bar or ranker
+  script in its sandbox, runs it on a synthetic market and prints JSON: what it
+  did, or the code, message and `file:line` of what it broke. See
+  [check a strategy](docs/RESEARCH.md#check-a-strategy).
+
 ### Changed
 
+- **Action strategies are Luau.** `strategy_actions_luau_v1` replaces
+  `strategy_actions_v1`, and a Python action strategy no longer runs. Prices are
+  whole paise, times are epoch milliseconds, and a field name that does not exist
+  is an error with its line. See
+  [the contract](docs/RESEARCH.md#action-strategies). All ten shipped action
+  strategies and fallbacks run as Luau with the same parameters.
+- A live or shadow strategy runs in `nivra strategy-worker`, a child process with
+  no files, network, environment or children, over binary frames. A replay runs
+  the same VM in its own process. Neither needs Python or the research
+  environment.
+- The compile check replaces the Python AST check before the model review.
+- The summary API reports `strategy_execution.script_error` in place of
+  `stderr_tail`, and adds `last_call_us`. A replay report's
+  `first_strategy_failures` carry the script's error and line. The report's
+  `worker` block holds only `call_deadline_ms` and `runner_sha256`.
+- `strategy_output_non_finite`, `strategy_output_schema` and
+  `strategy_output_limit` are now `strategy_output_invalid`.
 - **Bar strategies are Luau.** `archive_bars_luau_v1` replaces `archive_bars_v1`,
   and a Python bar strategy no longer runs. A script defines
   `on_bars(at_ms, split, bars, execution, params, state)`, reads column arrays and
@@ -23,6 +47,14 @@
 1. Set `autoresearch.campaign.name` to a new name. An old campaign pins the old
    runner and holds Python bar strategies, so its bar jobs are refused with
    `archive_bars_runner_changed`.
+2. Set `candidate_compute.strategy.abi` to `strategy_actions_luau_v1` in the
+   planner config, then run `nivra planner config-check` and `config-apply`. The
+   old value is refused.
+3. Stop the controller and move the paper host's `strategy-library` directory
+   aside. It holds Python versions whose IDs name the old contract, and the
+   library refuses to open with `strategy_library_entry_invalid`, so not even a
+   fallback would run. The configured fallbacks run until research accepts a new
+   version.
 
 ## 0.28.0 — 2026-12-04
 

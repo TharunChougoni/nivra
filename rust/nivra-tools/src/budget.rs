@@ -38,12 +38,15 @@
 //! Six cover Luau bar strategies: the script contract, refused targets, the worker's
 //! frames, the hardened worker process, translation probes and exact parity with a
 //! recorded Python run.
+//! Five more cover Luau action strategies: the script contract, refused actions,
+//! limits, the worker's frames, rounding to paise and the `strategy-check` command,
+//! after the pickle parity test went with the Python worker.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 622;
+pub const LIMIT: usize = 627;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

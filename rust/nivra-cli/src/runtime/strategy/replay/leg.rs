@@ -1,13 +1,12 @@
 //! One strategy's state in a replay pass. A pass walks the tape once and
 //! advances every leg over the same decoded events, so a leg reads the shared
 //! scanner and universe and writes only its own book, selection, depth ledger,
-//! worker and counters. Nothing one leg does reaches a sibling.
+//! script and counters. Nothing one leg does reaches a sibling.
 use super::scan::{RANKED, Scanned};
-use super::{Parameters, TranslationParity, arithmetic, local, median};
+use super::{Parameters, TranslationParity, arithmetic, local, median, script::Script};
 use crate::runtime::Result;
 use crate::runtime::strategy::{
-    ABI, ActionResult, Market, Observation, Prospect, Worker, WorkerConfig, WorkerKey,
-    parse_actions,
+    ABI, ActionResult, Failure, Market, Observation, Prospect, WorkerConfig, accept,
     selection::{Screen, Selection},
 };
 use chrono::{NaiveDate, Timelike};
@@ -37,8 +36,6 @@ pub(super) struct Shared<'a> {
     pub costs: Option<CostStack>,
     /// The phase boundaries the recording controller traded under.
     pub execution: ExecutionSettings,
-    /// The pinned research environment's hash; the same for every leg.
-    pub env_sha256: Option<String>,
     pub first_at_ms: i64,
 }
 
@@ -67,6 +64,9 @@ struct Refusal {
 struct CallFailure {
     at_ms: i64,
     reason: &'static str,
+    /// The script's own error, with its line.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    message: String,
 }
 
 #[derive(Default, Serialize)]
@@ -100,11 +100,10 @@ impl Coverage {
 
 const MAX_LISTED: usize = 2_000;
 
-/// One call whose reply the pass has not read yet. The tape's receipts between
-/// the observation and the gate arrive while the strategy works.
+/// One call whose actions have not reached the gate yet. The tape's receipts
+/// between the observation and the gate arrive in the meantime.
 struct Pending {
-    /// The event the call was made on: the worker's reply and the parity
-    /// probe both read it.
+    /// The event the call was made on, for the parity probe.
     at: i64,
     gate_at: i64,
     /// The keys the call's actions may name.
@@ -114,7 +113,7 @@ struct Pending {
     /// The book the call was made on, for each sell fill's entry price.
     held: BTreeMap<String, Position>,
     prospects: Vec<Prospect>,
-    seq: std::result::Result<u64, &'static str>,
+    called: std::result::Result<Vec<Value>, Failure>,
 }
 
 /// What one leg's step reported to the pass.
@@ -125,13 +124,13 @@ pub(super) enum Step {
     Stop(&'static str),
 }
 
-/// One strategy replaying the shared tape on its own book and worker.
+/// One strategy replaying the shared tape on its own book and VM.
 pub(super) struct Leg<'a> {
     source_sha256: String,
     parameters: Parameters,
     parity: Option<&'a mut TranslationParity>,
     screen: Option<Screen>,
-    worker: Worker,
+    script: Script,
     capital: Amount,
     costs: CostStack,
     sizing: SizingPolicy,
@@ -168,25 +167,20 @@ pub(super) struct Leg<'a> {
 pub(super) fn preflight(
     source: &[u8],
     parameters: &Parameters,
-    worker_config: &WorkerConfig,
 ) -> std::result::Result<Option<Screen>, String> {
     parameters.validate().map_err(str::to_owned)?;
     let screen = Screen::parse(&parameters.params).map_err(str::to_owned)?;
     if source.is_empty() || source.len() > 262_144 {
         return Err("strategy_replay_input_limit".into());
     }
-    if let Err(reasons) = crate::runtime::strategy_library::review::static_check(
-        &worker_config.python_path,
-        source,
-        worker_config.env_dir.is_some(),
-    ) {
+    if let Err(reasons) = crate::runtime::strategy_library::review::static_check(source) {
         return Err(format!("strategy_review_unsafe: {}", reasons.join(",")));
     }
     Ok(screen)
 }
 
 impl<'a> Leg<'a> {
-    /// Start one candidate's worker and book. The candidate already passed
+    /// Start one candidate's script and book. The candidate already passed
     /// [`preflight`].
     pub(super) fn start(
         source: &[u8],
@@ -208,24 +202,11 @@ impl<'a> Leg<'a> {
             .validate()
             .map_err(|_| "strategy_replay_costs_required")?;
         let source_sha256 = digest(source);
-        let params_bytes = serde_json::to_vec(&parameters.params)
-            .map_err(|_| "strategy_replay_parameters_invalid")?;
-        let replay_worker_cfg = WorkerConfig {
-            backoff_base_ms: 0,
-            quarantine_failures: 0,
-            ..shared.worker_config.clone()
-        };
-        let worker = Worker::start(
-            WorkerKey {
-                source_sha256: source_sha256.clone(),
-                params_sha256: digest(&params_bytes),
-            },
-            source.to_vec(),
-            parameters.params.clone(),
-            replay_worker_cfg,
-            shared.first_at_ms,
-            None,
-        )?;
+        let script = Script::new(
+            String::from_utf8(source.to_vec()).map_err(|_| "strategy_replay_input_limit")?,
+            parameters.params.to_string(),
+            shared.worker_config.budget(),
+        );
         let mut portfolio = Portfolio::with_capital(capital);
         portfolio.costs = Some(costs.clone());
         let sizing = parameters
@@ -250,7 +231,7 @@ impl<'a> Leg<'a> {
             parameters,
             parity,
             screen,
-            worker,
+            script,
             capital,
             costs,
             sizing,
@@ -302,7 +283,7 @@ impl<'a> Leg<'a> {
     }
 
     /// Advance this leg by one scanned tape event: depth, held protection, the
-    /// selection and the worker. A pending call sees the book after receipts
+    /// selection and the script. A pending call sees the book after receipts
     /// through its gate, including any fills from held protection.
     pub(super) fn advance(
         &mut self,
@@ -469,7 +450,6 @@ impl<'a> Leg<'a> {
         self.last_call_at = Some(now);
         let observation = Observation::new(
             now,
-            &self.parameters.params,
             Market::Cash(&prospects),
             &fresh,
             &self.portfolio,
@@ -477,10 +457,11 @@ impl<'a> Leg<'a> {
             &self.costs,
         )?;
         self.coverage.observe(&prospects, &fresh);
-        let seq = serde_json::to_vec(&observation)
-            .map_err(|_| "strategy_input_limit")
-            .and_then(|input| self.worker.send(&input, now));
-        let instruments: Vec<Instrument> = observation.instruments().cloned().collect();
+        let instruments = observation.instruments();
+        let called = self
+            .script
+            .call(&observation.input)
+            .and_then(|outputs| Ok(accept(outputs, &instruments)?));
         let gate_at = now.saturating_add(self.parameters.decision_latency_ms.unwrap_or(0));
         self.pending = Some(Pending {
             at: now,
@@ -489,7 +470,7 @@ impl<'a> Leg<'a> {
             held: self.portfolio.positions.clone(),
             exec: fresh,
             prospects,
-            seq,
+            called,
         });
         if gate_at == now {
             self.settle()?;
@@ -507,14 +488,11 @@ impl<'a> Leg<'a> {
             exec,
             held,
             prospects,
-            seq,
+            called,
         }) = self.pending.take()
         else {
             return Ok(());
         };
-        let called = seq
-            .and_then(|seq| self.worker.reply(seq, at))
-            .and_then(|bytes| parse_actions(&bytes, &instruments));
         let time = local(gate_at)?;
         if time.hour() * 60 + time.minute() >= self.portfolio.settings.session_end_minute {
             nivra_core::decision::close_portfolio(&mut self.portfolio);
@@ -524,10 +502,14 @@ impl<'a> Leg<'a> {
             parity.observe(at, &prospects, called.as_deref().ok());
         }
         match called {
-            Err(reason) => {
-                *self.failures.entry(reason).or_default() += 1;
+            Err(Failure { code, message }) => {
+                *self.failures.entry(code).or_default() += 1;
                 if self.first_failures.len() < 20 {
-                    self.first_failures.push(CallFailure { at_ms: at, reason });
+                    self.first_failures.push(CallFailure {
+                        at_ms: at,
+                        reason: code,
+                        message,
+                    });
                 }
             }
             Ok(actions) => {
@@ -685,9 +667,6 @@ impl<'a> Leg<'a> {
             "adapter_sha256": super::adapter_sha256(),
             "worker": {
                 "call_deadline_ms": shared.worker_config.call_deadline_ms,
-                "memory_mb": shared.worker_config.memory_mb,
-                "max_output_bytes": shared.worker_config.max_output_bytes,
-                "env_sha256": shared.env_sha256,
                 "runner_sha256": super::super::runner_sha256(),
             },
             "capital": self.capital,

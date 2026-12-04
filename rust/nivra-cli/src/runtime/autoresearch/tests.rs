@@ -274,7 +274,7 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
         end
         return {}
     end"#;
-    let worker = crate::runtime::harness::research::bar_worker_program()?;
+    let worker = crate::runtime::harness::research::worker_program()?;
     let run =
         |db: &mut nivra_store::market_archive::ArchiveClient| -> crate::runtime::Result<Value> {
             Ok(serde_json::from_slice(&nivra_research::archive_bars::run(

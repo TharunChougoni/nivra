@@ -1,6 +1,6 @@
 use super::*;
 
-const SOURCE: &[u8] = include_bytes!("../../../../../../../../fixtures/strategy/strategy.py");
+const SOURCE: &[u8] = include_bytes!("../../../../../../../../fixtures/strategy/strategy.luau");
 const MANIFEST: &[u8] = include_bytes!("../../../../../../../../fixtures/strategy/manifest.json");
 const EVENTS: &[u8] = include_bytes!("../../../../../../../../fixtures/strategy/events.jsonl");
 const PARAMETERS: &[u8] =
@@ -45,7 +45,6 @@ fn plan(legs: Vec<Leg>) -> Plan {
         execution: ExecutionSettings::default(),
         policy_sha256: "fixture".into(),
         worker: strategy::WorkerConfig::default(),
-        worker_env_available: true,
         decision_latency_ms: None,
         from_ms: None,
         to_ms: None,
@@ -95,9 +94,6 @@ fn net(outcome: &LegOutcome) -> Amount {
 /// beside its alternatives, so a batch never changes what a leg means.
 #[test]
 fn a_leg_reports_the_same_alone_and_in_a_batch() {
-    if !strategy::WorkerConfig::default().python_path.is_file() {
-        return;
-    }
     let tmp = tempfile::tempdir().unwrap();
     let alone = plan(vec![leg("incumbent", "0.9", "100.40")]);
     let alone = pass_over(&alone, tmp.path()).unwrap();
@@ -128,13 +124,10 @@ fn a_leg_reports_the_same_alone_and_in_a_batch() {
 /// reports, and a stopped pass publishes nothing at all.
 #[test]
 fn a_pass_publishes_one_batch_or_none() {
-    if !strategy::WorkerConfig::default().python_path.is_file() {
-        return;
-    }
     let tmp = tempfile::tempdir().unwrap();
     let mut unsafe_leg = leg("unsafe", "0.9", "100.40");
     unsafe_leg.source =
-        b"import socket\ndef on_observation(o):\n    return {'actions':[]}\n".to_vec();
+        b"local socket = require('socket')\nfunction on_observation(obs) return {} end".to_vec();
     let outcomes = pass_over(
         &plan(vec![leg("incumbent", "0.9", "100.40"), unsafe_leg]),
         tmp.path(),

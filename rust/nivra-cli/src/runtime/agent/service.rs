@@ -57,7 +57,7 @@ pub(super) fn rotation_alternatives(
     let library = Library::at(strategy_library::root(c)?);
     let choice = choice::choose(&library, policy)?;
     let mut alternatives: Vec<String> = choice
-        .runnable(&library, policy)
+        .runnable(&library)
         .into_iter()
         .map(|entry| entry.strategy_id.clone())
         .collect();

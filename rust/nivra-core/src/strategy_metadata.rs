@@ -3,7 +3,7 @@
 //! bound, and where it may run.
 //!
 //! Rankers score prospects and never trade; bar strategies run on archived
-//! bars in research; an executable version is an accepted `strategy_actions_v1`
+//! bars in research; an executable version is an accepted `strategy_actions_luau_v1`
 //! replay and is the only kind whose paper deployment places orders. The
 //! metadata is a property of the version itself. Whether a version runs is
 //! the control log's choice: eligibility here never says "runs now".
@@ -31,7 +31,7 @@ pub enum StrategyKind {
     /// Runs on archived bars. The paper controller has no bar feed, so a bar
     /// strategy never deploys past research.
     Bar,
-    /// An accepted `strategy_actions_v1` replay. The only kind whose paper
+    /// An accepted `strategy_actions_luau_v1` replay. The only kind whose paper
     /// deployment places orders.
     Executable,
 }
@@ -94,7 +94,7 @@ pub struct DataVersion {
 #[serde(deny_unknown_fields)]
 pub struct StrategyVersions {
     /// The action contract the evidence was graded under, for example
-    /// `strategy_actions_v1`.
+    /// `strategy_actions_luau_v1`.
     pub abi: String,
     /// The tape the evidence read.
     pub data: DataVersion,
@@ -175,7 +175,7 @@ mod tests {
             mandate: Some(PaperMandate::CashEquity),
             signal_horizon: SignalHorizon::ObservedReceipt,
             versions: StrategyVersions {
-                abi: "strategy_actions_v1".into(),
+                abi: "strategy_actions_luau_v1".into(),
                 data: DataVersion {
                     manifest_sha256: "ab".repeat(32),
                     events_sha256: "cd".repeat(32),

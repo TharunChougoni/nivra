@@ -95,7 +95,7 @@ impl BarWorkerProcess {
             .spawn()
             .map_err(|_| StrategyFailure::worker("worker_unavailable"))?;
         let mut worker = Self {
-            stream: Stream::from_pipes(child, wall, 0).map_err(StrategyFailure::process)?,
+            stream: Stream::from_pipes(child, wall).map_err(StrategyFailure::process)?,
             wall,
             waited: Duration::ZERO,
             frame: Vec::new(),

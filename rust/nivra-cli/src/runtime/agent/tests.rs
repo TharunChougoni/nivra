@@ -206,7 +206,7 @@ pub(crate) fn all_tools(dir: &std::path::Path) -> (Config, planner::PlannerConfi
             strategy: Some(
                 crate::runtime::harness::research::CandidateStrategySettings {
                     enabled: true,
-                    abi: "strategy_actions_v1".into(),
+                    abi: "strategy_actions_luau_v1".into(),
                     max_quote_events: 100,
                     max_observations: 1_000,
                     max_tape_bytes: 1_048_576,
@@ -1282,10 +1282,10 @@ fn only_the_desk_lane_chooses_the_strategy_and_its_brief_names_what_runs() {
     .unwrap();
     let library = Library::at(crate::runtime::strategy_library::root(&c).unwrap());
     let register = |n: u64, at: i64| {
-        let source = b"def on_observation(obs):\n    return {'actions': []}\n";
+        let source = b"function on_observation(obs) return {} end";
         let params = json!({"n": n});
         let report_value = json!({
-            "abi": "strategy_actions_v1",
+            "abi": "strategy_actions_luau_v1",
             "paper_only": true,
             "manifest_sha256": "ab".repeat(32),
             "events_sha256": "cd".repeat(32),
@@ -1613,7 +1613,7 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
             task_key: "compare-vwap".into(),
             strategy: Some("fallback:vwap_trend".into()),
             hypothesis: "vwap_trend should beat the alternatives after costs".into(),
-            source: "def on_observation(o):\n    return {\"actions\": []}\n".into(),
+            source: "function on_observation(obs) return {} end".into(),
             params: json!({}),
             dataset_id: "current_session_features_v1".into(),
             training_from_ms: now - 3,

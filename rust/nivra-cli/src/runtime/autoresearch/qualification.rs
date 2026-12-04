@@ -183,7 +183,7 @@ fn confirm(
         let report = nivra_research::archive_bars::run_stoppable(
             &request,
             &source,
-            &harness::bar_worker_program()?,
+            &harness::worker_program()?,
             &mut db,
             deadline.saturating_duration_since(Instant::now()),
             stop,

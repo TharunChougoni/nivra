@@ -1,4 +1,4 @@
-//! After-cost replay of `strategy_actions_v1` strategies over a recorded quote
+//! After-cost replay of `strategy_actions_luau_v1` strategies over a recorded quote
 //! tape. Selected depth receipts drive calls after held protection. The same
 //! selection and executable freshness rules apply to paper calls. Only
 //! original receipts fill; nothing is interpolated or carried forward.
@@ -112,21 +112,23 @@ fn median(mut values: Vec<Amount>) -> std::result::Result<Option<Amount>, &'stat
 }
 
 /// The hash of the code that turns strategy actions into fills: these files, the
-/// Python worker runner, and the digest of the core contracts they read. The paper
+/// Luau runner, and the digest of the core contracts they read. The paper
 /// controller runs an entry only when its report names this build's hash.
 pub(crate) fn adapter_sha256() -> String {
     let mut sources = [
         include_str!("mod.rs"),
+        include_str!("observation.rs"),
         include_str!("replay.rs"),
         include_str!("replay/leg.rs"),
         include_str!("replay/multi.rs"),
         include_str!("replay/prefetch.rs"),
         include_str!("replay/scan.rs"),
+        include_str!("replay/script.rs"),
         include_str!("../paper_replay/archive_window.rs"),
         include_str!("selection.rs"),
-        include_str!("runner.py"),
     ]
     .concat();
+    sources.push_str(&super::runner_sha256());
     sources.push_str(&nivra_core::rules::contract_fingerprint());
     digest(sources.as_bytes())
 }
@@ -143,6 +145,7 @@ mod leg;
 mod multi;
 mod prefetch;
 mod scan;
+mod script;
 #[cfg(test)]
 mod tests;
 mod translation;
@@ -198,7 +201,7 @@ pub(crate) fn run(
     )
 }
 
-/// Replay `source` over the tape on a persistent strategy worker. The report is
+/// Replay `source` over the tape in one strategy VM. The report is
 /// deterministic for the same source, parameters, tape, engine and worker limits,
 /// holds no floats, and is hashed with the canonical artifact encoding. `stop`
 /// is asked before each strategy call; a reason ends the replay with no report.

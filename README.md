@@ -17,7 +17,7 @@ Nivra is an experimental Rust paper-trading engine and research platform for **N
 
 ## Highlights
 
-- **Algorithms-first, low-latency execution:** Sandboxed Python strategy workers (`nivra-sandbox` + Landlock, zero network) run accepted or shipped reference strategies on both funded sleeves — **Cash** (`bollinger_reversion`, `vwap_trend`, `opening_range_breakout`) and **Options** (`nifty_option_orb_vwap`, `nifty_option_momentum_pullback`) — with full stage-by-stage latency histograms from quote receipt to fill gate.
+- **Algorithms-first, low-latency execution:** Sandboxed Luau strategy workers (`nivra-sandbox` + Landlock, zero network) run accepted or shipped reference strategies on both funded sleeves — **Cash** (`bollinger_reversion`, `vwap_trend`, `opening_range_breakout`) and **Options** (`nifty_option_orb_vwap`, `nifty_option_momentum_pullback`) — with full stage-by-stage latency histograms from quote receipt to fill gate.
 - **Three canonical model lanes (`pi` agent):**
   - **Desk** (`desk` / `portfolio` role) — supervises strategy selection across both cash and options sleeves.
   - **Review** (`reviewer` role) — grades closed sessions and approves or rejects learned research skills.
@@ -36,7 +36,7 @@ Nivra is an experimental Rust paper-trading engine and research platform for **N
 | Layer | Technology | Responsibility |
 | --- | --- | --- |
 | **Controller & execution gate** | Rust (`nivra-cli`, `nivra-core`) | Upstox WebSocket/REST feeds, universe & option-chain prep, paper fills, stops/targets/expiry, sleeve fencing |
-| **Strategy workers** | Locked Python and Luau (`nivra-sandbox`) | Landlock-isolated, no-network `strategy_actions_v1` (Python) and `archive_bars_luau_v1` (Luau) execution & replay |
+| **Strategy workers** | Locked Luau (`nivra-sandbox`) | Landlock-isolated, no-network `strategy_actions_luau_v1` and `archive_bars_luau_v1` execution & replay |
 | **Model lanes** | TypeScript (`agent/` on `pi`) | **Desk**, **Review**, and **Research** turns with isolated sessions, budgets, and tool bridges |
 | **Market archive & books** | TimescaleDB + SQLite (`nivra-store`) | Market data archive in Postgres/TimescaleDB; paper ledger, journals, and research memory in SQLite |
 | **Dashboard** | React + Vite (`web/v2`) | Embedded authenticated read-only workspace served over SSE |

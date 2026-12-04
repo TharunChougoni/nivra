@@ -23,8 +23,8 @@ fn sibling(name: &str) -> Result<PathBuf> {
     Ok(bin.with_file_name(name))
 }
 
-/// The binary this process starts as `bar-worker`.
-pub(crate) fn bar_worker_program() -> Result<PathBuf> {
+/// The binary this process starts as `bar-worker` or `strategy-worker`.
+pub(crate) fn worker_program() -> Result<PathBuf> {
     sibling("nivra")
 }
 

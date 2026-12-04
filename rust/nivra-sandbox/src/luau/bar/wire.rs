@@ -1,122 +1,19 @@
-//! Frames between a bar worker and its launcher: a little-endian `u32` length,
-//! then that many bytes. Integers are little-endian and text is UTF-8 behind
-//! its `u32` length. Both ends are the same build, so there is no version.
+//! The frames of a bar worker. Both ends are the same build, so there is no
+//! version.
 
+use super::super::wire::{Decoded, INVALID, Reader, frame, put_len, put_text};
 use super::{
     BarDetail, BarExecution, BarPosition, BarSplit, BarWorkerBatch, BarWorkerFailure,
     BarWorkerInit, BarWorkerReply,
 };
-use std::io::{ErrorKind, Read};
 
-/// More than any batch the archive can produce.
-const MAX_FRAME: usize = 32 * 1024 * 1024;
 const MAX_CODE: usize = 64;
 const MAX_MESSAGE: usize = 8 * 1024;
 const TARGET_BYTES: usize = 12;
 
-const INVALID: &str = "bar_worker_frame_invalid";
-
-type Decoded<T> = Result<T, &'static str>;
-
-/// Append one frame whose body `body` writes.
-fn frame(out: &mut Vec<u8>, body: impl FnOnce(&mut Vec<u8>)) {
-    let start = out.len();
-    out.extend([0; 4]);
-    body(out);
-    let len = u32::try_from(out.len() - start - 4).unwrap_or(u32::MAX);
-    out[start..start + 4].copy_from_slice(&len.to_le_bytes());
-}
-
-/// `false` when the input ended before a frame began.
-pub(super) fn read_frame(input: &mut impl Read, body: &mut Vec<u8>) -> Result<bool, String> {
-    let mut len = [0; 4];
-    let mut read = 0;
-    while read < len.len() {
-        match input.read(&mut len[read..]) {
-            Ok(0) if read == 0 => return Ok(false),
-            Ok(0) => return Err("bar_worker_input_truncated".into()),
-            Ok(n) => read += n,
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(_) => return Err("bar_worker_input_unreadable".into()),
-        }
-    }
-    let len = u32::from_le_bytes(len) as usize;
-    if len > MAX_FRAME {
-        return Err(INVALID.into());
-    }
-    body.resize(len, 0);
-    input
-        .read_exact(body)
-        .map_err(|_| "bar_worker_input_truncated")?;
-    Ok(true)
-}
-
-fn put_len(out: &mut Vec<u8>, len: usize) {
-    out.extend(u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
-}
-
-fn put_text(out: &mut Vec<u8>, text: &str) {
-    put_len(out, text.len());
-    out.extend(text.as_bytes());
-}
-
 fn put_column(out: &mut Vec<u8>, values: &[i64]) {
     for value in values {
         out.extend(value.to_le_bytes());
-    }
-}
-
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Decoded<&'a [u8]> {
-        let (head, rest) = self.0.split_at_checked(len).ok_or(INVALID)?;
-        self.0 = rest;
-        Ok(head)
-    }
-
-    fn array<const N: usize>(&mut self) -> Decoded<[u8; N]> {
-        self.take(N)?.try_into().map_err(|_| INVALID)
-    }
-
-    fn flag(&mut self) -> Decoded<bool> {
-        match self.array()? {
-            [0] => Ok(false),
-            [1] => Ok(true),
-            _ => Err(INVALID),
-        }
-    }
-
-    fn len(&mut self) -> Decoded<usize> {
-        Ok(u32::from_le_bytes(self.array()?) as usize)
-    }
-
-    fn u64(&mut self) -> Decoded<u64> {
-        Ok(u64::from_le_bytes(self.array()?))
-    }
-
-    fn i64(&mut self) -> Decoded<i64> {
-        Ok(i64::from_le_bytes(self.array()?))
-    }
-
-    fn text(&mut self) -> Decoded<String> {
-        let len = self.len()?;
-        String::from_utf8(self.take(len)?.to_vec()).map_err(|_| INVALID)
-    }
-
-    /// `len` values, whose bytes must exist before anything is allocated.
-    fn column(&mut self, len: usize) -> Decoded<Vec<i64>> {
-        let bytes = self.take(len.checked_mul(8).ok_or(INVALID)?)?;
-        let (values, _) = bytes.as_chunks();
-        Ok(values.iter().map(|v| i64::from_le_bytes(*v)).collect())
-    }
-
-    fn end(&self) -> Decoded<()> {
-        if self.0.is_empty() {
-            Ok(())
-        } else {
-            Err(INVALID)
-        }
     }
 }
 
@@ -133,8 +30,8 @@ impl BarWorkerInit {
     pub(super) fn decode(body: &[u8]) -> Decoded<Self> {
         let mut input = Reader(body);
         let init = Self {
-            source: input.text()?,
-            params_json: input.text()?,
+            source: input.text()?.into(),
+            params_json: input.text()?.into(),
             memory_limit: input.u64()?,
             wall_ms: input.u64()?,
         };
@@ -259,8 +156,8 @@ pub fn decode_reply(body: &[u8]) -> Result<BarWorkerReply, &'static str> {
             .collect::<Decoded<_>>()?)
     } else {
         let failure = BarWorkerFailure {
-            code: input.text()?,
-            message: input.text()?,
+            code: input.text()?.into(),
+            message: input.text()?.into(),
         };
         let named = |b: u8| b.is_ascii_lowercase() || b == b'_';
         if failure.code.len() > MAX_CODE || !failure.code.bytes().all(named) {

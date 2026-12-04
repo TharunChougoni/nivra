@@ -23,7 +23,7 @@ pub(crate) struct ReplayGate<'a> {
 }
 
 /// `backtest` over a quote tape: replay the source as a
-/// `strategy_actions_v1` strategy over a frozen quote tape with the book's
+/// `strategy_actions_luau_v1` strategy over a frozen quote tape with the book's
 /// capital, costs and exit policy. The
 /// report is kept by content hash under `model/strategy-replays/`.
 #[allow(clippy::too_many_arguments)]
@@ -202,11 +202,7 @@ pub(crate) fn strategy_backtest(
     let worker = gate
         .as_ref()
         .map_or_else(|| cfg.effective_strategy_worker(), |g| g.worker.clone());
-    if let Err(reasons) = review::static_check(
-        &worker.python_path,
-        args.source.as_bytes(),
-        worker.env_dir.is_some(),
-    ) {
+    if let Err(reasons) = review::static_check(args.source.as_bytes()) {
         return Ok(json!({
             "status": "not_dispatched",
             "reason": "strategy_review_unsafe",
@@ -445,7 +441,6 @@ pub(crate) fn strategy_backtest(
         "hypothesis":args.hypothesis,
         "report_sha256":report_sha256,
         "source_sha256":report["source_sha256"],
-        "env_sha256":report["worker"]["env_sha256"],
         "summary":report["summary"],
         "tape":report["tape"],
         "holdout":report["holdout"],
@@ -757,7 +752,6 @@ fn register_accepted(
             });
         }
     };
-    let worker = cfg.effective_strategy_worker();
     let cached = library.cached_review(&accepted.source_sha256);
     let entry_review = if let Some(cached) = cached {
         cached
@@ -778,14 +772,7 @@ fn register_accepted(
             request_id: format!("review-{}-{now}", &accepted.source_sha256[..12]),
             source_sha256: accepted.source_sha256.clone(),
         };
-        match review::review_source(
-            &worker.python_path,
-            accepted.source,
-            worker.env_dir.is_some(),
-            None,
-            &mut reviewer,
-            now,
-        ) {
+        match review::review_source(accepted.source, None, &mut reviewer, now) {
             Ok(review) => review,
             Err(reasons) => {
                 return json!({

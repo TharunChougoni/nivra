@@ -61,8 +61,6 @@ pub(crate) struct ChoicePolicy {
     pub sleeve: Sleeve,
     pub fallback: Vec<String>,
     pub policy_sha256: String,
-    pub python_path: std::path::PathBuf,
-    pub allow_research_env: bool,
 }
 
 impl Default for ChoicePolicy {
@@ -71,8 +69,6 @@ impl Default for ChoicePolicy {
             sleeve: Sleeve::Cash,
             fallback: Vec::new(),
             policy_sha256: String::new(),
-            python_path: std::path::PathBuf::from("/usr/bin/python3"),
-            allow_research_env: false,
         }
     }
 }
@@ -87,7 +83,7 @@ pub(crate) struct Choice {
 impl Choice {
     /// Every entry the lane could select on this build with the current review
     /// policy, newest first.
-    pub(crate) fn runnable(&self, library: &Library, policy: &ChoicePolicy) -> Vec<&Entry> {
+    pub(crate) fn runnable(&self, library: &Library) -> Vec<&Entry> {
         self.resolved
             .eligible()
             .rev()
@@ -96,22 +92,18 @@ impl Choice {
                     .entry_build_mismatch(entry)
                     .is_ok_and(|reason| reason.is_none())
                     && library
-                        .entry_review_mismatch(
-                            entry,
-                            &policy.python_path,
-                            policy.allow_research_env,
-                        )
+                        .entry_review_mismatch(entry)
                         .is_ok_and(|reason| reason.is_none())
             })
             .collect()
     }
 
     /// An entry the lane could select on this build with the current review policy.
-    pub(crate) fn eligible_id(&self, library: &Library, policy: &ChoicePolicy) -> Option<&str> {
+    pub(crate) fn eligible_id(&self, library: &Library) -> Option<&str> {
         if let Some(Running::Accepted { entry, .. }) = &self.running {
             return Some(&entry.strategy_id);
         }
-        self.runnable(library, policy)
+        self.runnable(library)
             .first()
             .map(|entry| entry.strategy_id.as_str())
     }
@@ -142,7 +134,7 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
             .chain(fallback.iter().map(String::as_str))
             .filter(|_| !stood_down)
             .filter_map(reference::action)
-            .find(|reference| reference.is_reviewed(&policy.python_path))
+            .find(|reference| reference.is_reviewed())
             .map(Running::Fallback);
         return Ok(Choice {
             resolved,
@@ -163,11 +155,7 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
                 .ok_or("strategy_not_found")?
                 .clone();
             let report = library.report(&entry)?;
-            let mismatch = build_mismatch(&report).or(library.entry_review_mismatch(
-                &entry,
-                &policy.python_path,
-                policy.allow_research_env,
-            )?);
+            let mismatch = build_mismatch(&report).or(library.entry_review_mismatch(&entry)?);
             match mismatch {
                 None => {
                     return Ok(Choice {
@@ -206,7 +194,7 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
     let running = preferred
         .or(fallback.first().map(String::as_str))
         .and_then(reference::action)
-        .filter(|reference| reference.is_reviewed(&policy.python_path))
+        .filter(|reference| reference.is_reviewed())
         .map(Running::Fallback);
     Ok(Choice {
         resolved,

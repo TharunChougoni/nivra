@@ -8,8 +8,8 @@
 mod wire;
 
 use super::{
-    BAR_MEMORY_LIMIT, LuauError, LuauErrorCode, LuauLimits, LuauVm, MAX_EXACT, check_exact_i64,
-    freeze_strict_table,
+    BAR_MEMORY_LIMIT, LuauError, LuauErrorCode, LuauLimits, LuauVm, MAX_EXACT, freeze_strict_table,
+    params_table, whole, wire::read_frame,
 };
 use mlua::{Function, Lua, Table, Value};
 use std::{
@@ -244,12 +244,6 @@ impl BarVm {
                 "memory_limit or wall_ms is out of range",
             ));
         }
-        let params = serde_json::from_str(&init.params_json)
-            .ok()
-            .filter(serde_json::Value::is_object)
-            .ok_or_else(|| {
-                LuauError::new(LuauErrorCode::InputInvalid, "params must be an object")
-            })?;
         let vm = LuauVm::new(&LuauLimits {
             memory_limit_bytes: init.memory_limit as usize,
             max_interrupt_ticks: BAR_TICK_LIMIT,
@@ -257,17 +251,13 @@ impl BarVm {
             max_rings: BAR_MAX_RINGS,
             ..LuauLimits::default()
         })?;
+        let params = params_table(&vm, &init.params_json)?;
         vm.load(&init.source)?;
         vm.require(BAR_ENTRYPOINT)?;
-        let (on_bars, bars, params, state) = vm.run(|lua| {
-            let params = match json_value(lua, &params)? {
-                Value::Table(params) => freeze_strict_table(lua, params)?,
-                _ => return Err(mlua::Error::runtime("params must be an object")),
-            };
+        let (on_bars, bars, state) = vm.run(|lua| {
             Ok((
                 lua.globals().get(BAR_ENTRYPOINT)?,
                 Bars::new(lua)?,
-                params,
                 lua.create_table()?,
             ))
         })?;
@@ -325,46 +315,6 @@ fn execution_table(lua: &Lua, execution: &BarExecution) -> mlua::Result<Table> {
     table.raw_set("held", held)?;
     table.raw_set("entry_paise", entry)?;
     freeze_strict_table(lua, table)
-}
-
-/// A null member is absent, as a nil field is. A null in an array would leave
-/// a hole, so it is refused.
-fn json_value(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
-    use serde_json::Value as Json;
-    Ok(match value {
-        Json::Null => Value::Nil,
-        Json::Bool(value) => Value::Boolean(*value),
-        Json::Number(number) => {
-            let exact = number.is_f64()
-                || number
-                    .as_i64()
-                    .is_some_and(|value| value.unsigned_abs() <= MAX_EXACT.unsigned_abs());
-            if !exact {
-                return Err(mlua::Error::runtime(format!(
-                    "params number {number} is too large to be exact"
-                )));
-            }
-            Value::Number(number.as_f64().unwrap_or(f64::NAN))
-        }
-        Json::String(value) => Value::String(lua.create_string(value)?),
-        Json::Array(values) => {
-            let table = lua.create_table()?;
-            for (index, value) in values.iter().enumerate() {
-                if value.is_null() {
-                    return Err(mlua::Error::runtime("params arrays cannot hold null"));
-                }
-                table.raw_set(index + 1, json_value(lua, value)?)?;
-            }
-            Value::Table(table)
-        }
-        Json::Object(members) => {
-            let table = lua.create_table()?;
-            for (name, value) in members {
-                table.raw_set(name.as_str(), json_value(lua, value)?)?;
-            }
-            Value::Table(table)
-        }
-    })
 }
 
 /// Resolve returned `{ id, units }` targets to batch rows. The inner error
@@ -426,17 +376,6 @@ fn target(entry: &Value, ids: &[i64]) -> Result<(usize, u64), String> {
     }
 }
 
-fn whole(value: &Value, label: &str) -> Result<i64, String> {
-    match value {
-        Value::Integer(value) => check_exact_i64(*value as f64, label),
-        Value::Number(value) => check_exact_i64(*value, label),
-        other => Err(format!(
-            "{label} must be a number, got {}",
-            other.type_name()
-        )),
-    }
-}
-
 /// Serve one strategy over stdin and stdout until stdin closes or the script
 /// fails. Call it first in a process of its own: it takes away the process's
 /// files, network and children before it reads anything.
@@ -456,7 +395,7 @@ fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
             .and_then(|()| output.flush())
             .map_err(|_| "bar_worker_output_closed".to_owned())
     };
-    if !wire::read_frame(&mut input, &mut frame)? {
+    if !read_frame(&mut input, &mut frame)? {
         return Err("bar_worker_init_missing".into());
     }
     let mut vm = match BarVm::new(&BarWorkerInit::decode(&frame)?) {
@@ -464,7 +403,7 @@ fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
         Err(error) => return send(&Err(error.into())),
     };
     send(&Ok(Vec::new()))?;
-    while wire::read_frame(&mut input, &mut frame)? {
+    while read_frame(&mut input, &mut frame)? {
         let reply = vm
             .on_bars(&BarWorkerBatch::decode(&frame)?)
             .map_err(BarWorkerFailure::from);

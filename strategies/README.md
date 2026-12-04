@@ -6,14 +6,14 @@ under `reference/strategies/`. The planner's `strategy_execution.fallback`
 list names the action strategies the paper controller may run, labelled as
 fallback, while no accepted version can run. See
 [fallback strategies](../docs/RESEARCH.md#fallback-strategies). Each
-`<name>.py` is self-contained and uses the standard library only. Its
+`<name>.luau` is self-contained. Its
 `<name>.params.json` file holds its parameters. All strategies are long
 only. `"sleeve":"options"` in the params file marks a strategy that buys Nifty
 options; `strategy_execution.options_fallback` names it.
 
-- **Action strategies** (`strategy_actions_v1`) define `on_observation(obs)`
-  and run on each live or replayed observation inside the persistent hardened
-  Python worker. See [Action strategies](../docs/RESEARCH.md#action-strategies).
+- **Action strategies** (`strategy_actions_luau_v1`) define `on_observation(obs)`
+  and run on each live or replayed observation, live ones in the persistent
+  hardened worker. `nivra strategy-check --source <file>` checks one. See [Action strategies](../docs/RESEARCH.md#action-strategies).
 - **Bar strategies** (`archive_bars_luau_v1`) run over archived daily or minute
   bars. See [archived bars](../docs/RESEARCH.md#backtest-years-of-archived-bars).
   [BENCHMARK.md](BENCHMARK.md) holds their results on real NSE data.
@@ -71,17 +71,16 @@ which replay cash tapes. No backtest supports their parameters yet.
 over archived quote tapes with `action-bench`
 (`strategies/action-bench.plan.json`).
 
-Check every action strategy against empty, malformed, untradable and
-trigger observations:
+Check every strategy on a synthetic market:
 
 ```sh
-python3 strategies/check_actions.py
+for source in strategies/*.luau; do nivra strategy-check --source "$source" || break; done
 ```
 
 Replay one offline:
 
 ```sh
-nivra strategy-lab replay-strategy --source strategies/vwap_reversion.py \
+nivra strategy-lab replay-strategy --source strategies/vwap_reversion.luau \
   --parameters strategies/vwap_reversion.params.json \
   --manifest manifest.json --events events.jsonl --output report.json
 ```
