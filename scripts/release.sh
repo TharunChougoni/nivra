@@ -5,7 +5,7 @@
 #
 # Requires:
 # - Clean git tree on annotated tag vX.Y.Z matching Cargo.toml and CHANGELOG.md
-# - x86_64-unknown-linux-musl rustup target + musl-tools
+# - x86_64-unknown-linux-musl rustup target + zig
 # - Offline signing key (~/.ssh/nivra-release-signing, or NIVRA_SIGNING_KEY)
 # - Public allowed_signers (~/.config/nivra/release-allowed-signers, or NIVRA_ALLOWED_SIGNERS)
 # - Authenticated `gh` CLI
@@ -31,8 +31,18 @@ if [ -n "$(git ls-remote origin "$asset_ref")" ]; then
   exit 1
 fi
 
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+zig_cc="$repo_root/scripts/zig-cc-musl"
+zig_cxx="$repo_root/scripts/zig-cxx-musl"
+command -v zig >/dev/null 2>&1 || { echo "missing zig compiler on PATH" >&2; exit 1; }
+
 target/debug/nivra-tools check-release
-CARGO_INCREMENTAL=0 cargo build --release --locked --target x86_64-unknown-linux-musl \
+CARGO_INCREMENTAL=0 \
+CC_x86_64_unknown_linux_musl="$zig_cc" \
+CXX_x86_64_unknown_linux_musl="$zig_cxx" \
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="$zig_cc" \
+RUSTFLAGS="-C link-self-contained=no" \
+cargo build --release --locked --target x86_64-unknown-linux-musl \
   -p nivra-cli --bin nivra --bin nivra-analysis
 target/x86_64-unknown-linux-musl/release/nivra self-check --expected-version "$tag"
 

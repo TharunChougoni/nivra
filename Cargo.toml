@@ -22,6 +22,7 @@ rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled
 postgres = { version = "=0.19.14", features = ["with-chrono-0_4", "with-serde_json-1"] }
 zstd = "=0.14.5"
 csv = "=1.4.0"
+mlua = { version = "=0.12.3", features = ["luau", "vendored"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

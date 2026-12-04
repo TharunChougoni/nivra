@@ -126,19 +126,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: steps.publication.outputs.resume_assets != 'true'
         with:
-          shared-key: release-musl-v1
+          shared-key: release-musl-v2
           cache-workspace-crates: 'true'
+      - name: Install zig
+        if: steps.publication.outputs.resume_assets != 'true'
+        uses: mlugg/setup-zig@v2
       - name: Install musl target
         if: steps.publication.outputs.resume_assets != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
       - name: Build musl binaries and assemble unsigned staging assets
         if: steps.publication.outputs.resume_assets != 'true'
         shell: bash
         run: |
           set -euo pipefail
+          zig_cc="$GITHUB_WORKSPACE/scripts/zig-cc-musl"
+          zig_cxx="$GITHUB_WORKSPACE/scripts/zig-cxx-musl"
+          CC_x86_64_unknown_linux_musl="$zig_cc" \
+          CXX_x86_64_unknown_linux_musl="$zig_cxx" \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="$zig_cc" \
+          RUSTFLAGS="-C link-self-contained=no" \
           cargo build --release --locked --target x86_64-unknown-linux-musl -p nivra-cli --bin nivra --bin nivra-analysis
           target/x86_64-unknown-linux-musl/release/nivra self-check --expected-version "$RELEASE_TAG"
           chmod +x "$RUNNER_TEMP/release-tools/nivra-tools"

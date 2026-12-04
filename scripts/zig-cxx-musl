@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+args=()
+skip_next=0
+for arg in "$@"; do
+  if ((skip_next)); then
+    skip_next=0
+    continue
+  fi
+  case "$arg" in
+    --target|-target)
+      skip_next=1
+      ;;
+    --target=*|-target=*)
+      ;;
+    *)
+      args+=("$arg")
+      ;;
+  esac
+done
+
+exec zig c++ -target x86_64-linux-musl ${args[@]+"${args[@]}"}
