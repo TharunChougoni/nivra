@@ -20,6 +20,7 @@ use chrono::NaiveDate;
 use fs2::FileExt;
 use nivra_cli::canonical_json::{bytes as artifact_bytes, sha256 as artifact_sha256};
 use nivra_core::replay::digest;
+use nivra_core::sleeve::Sleeve;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -113,9 +114,19 @@ pub(crate) fn build_mismatch(report: &Value) -> Option<&'static str> {
     }
 }
 
+/// Records written before lane choices named a sleeve chose the cash strategy,
+/// and a cash choice is still written without one.
+fn cash_sleeve() -> Sleeve {
+    Sleeve::Cash
+}
+fn is_cash_sleeve(sleeve: &Sleeve) -> bool {
+    *sleeve == Sleeve::Cash
+}
+
 /// A control record. `rollback` disables `from` and pins `to`; `lane_select`
-/// is the equity lane's strategy choice (`strategy_id: None` stands down)
-/// and is always overridden by an owner pin, rollback or disable.
+/// is the equity lane's strategy choice for one sleeve (`strategy_id: None`
+/// stands down). An owner pin, rollback or disable always overrides a cash
+/// choice; the library holds no options versions to pin.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Control {
@@ -134,6 +145,8 @@ pub(crate) enum Control {
         to: String,
     },
     LaneSelect {
+        #[serde(default = "cash_sleeve", skip_serializing_if = "is_cash_sleeve")]
+        sleeve: Sleeve,
         strategy_id: Option<String>,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,8 +163,32 @@ pub(crate) struct ControlRecord {
     pub at_ms: i64,
     pub control: Control,
 }
+impl ControlRecord {
+    fn lane_selection(&self) -> Option<LaneSelection> {
+        let Control::LaneSelect {
+            sleeve,
+            strategy_id,
+            reason,
+            turn_id,
+            policy_sha256,
+        } = &self.control
+        else {
+            return None;
+        };
+        Some(LaneSelection {
+            sleeve: *sleeve,
+            strategy_id: strategy_id.clone(),
+            reason: reason.clone(),
+            at_ms: self.at_ms,
+            turn_id: turn_id.clone(),
+            policy_sha256: policy_sha256.clone(),
+        })
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LaneSelection {
+    #[serde(default = "cash_sleeve", skip_serializing_if = "is_cash_sleeve")]
+    pub sleeve: Sleeve,
     pub strategy_id: Option<String>,
     pub reason: String,
     pub at_ms: i64,
@@ -226,8 +263,26 @@ impl Resolved {
     }
 }
 
-/// Pure fold of the entries and the control log. With `policy`, a lane
-/// choice made under another planner policy (or none recorded) is ignored.
+/// The lane's latest choice for `sleeve`. With `policy`, a choice made under
+/// another planner policy (or none recorded) is ignored.
+fn latest_choice(
+    controls: &[ControlRecord],
+    sleeve: Sleeve,
+    policy: Option<&str>,
+) -> Option<LaneSelection> {
+    controls
+        .iter()
+        .rev()
+        .filter_map(ControlRecord::lane_selection)
+        .find(|choice| {
+            choice.sleeve == sleeve
+                && policy.is_none_or(|policy| choice.policy_sha256.as_deref() == Some(policy))
+        })
+}
+
+/// Pure fold of the entries and the control log for the cash sleeve, the only
+/// one the library holds versions for. `policy` binds the lane choice as in
+/// [`latest_choice`].
 pub(crate) fn resolve(
     mut entries: Vec<Entry>,
     controls: &[ControlRecord],
@@ -236,7 +291,8 @@ pub(crate) fn resolve(
     entries.sort_by(|a, b| {
         (a.registered_at_ms, &a.strategy_id).cmp(&(b.registered_at_ms, &b.strategy_id))
     });
-    let (mut disabled, mut pinned, mut lane_selection) = (BTreeSet::new(), None, None);
+    let lane_selection = latest_choice(controls, Sleeve::Cash, policy);
+    let (mut disabled, mut pinned) = (BTreeSet::new(), None);
     for record in controls {
         match &record.control {
             Control::Pin { strategy_id } => pinned = Some(strategy_id.clone()),
@@ -251,24 +307,7 @@ pub(crate) fn resolve(
                 disabled.insert(from.clone());
                 pinned = Some(to.clone());
             }
-            Control::LaneSelect {
-                policy_sha256: chosen_under,
-                ..
-            } if policy.is_some_and(|p| chosen_under.as_deref() != Some(p)) => {}
-            Control::LaneSelect {
-                strategy_id,
-                reason,
-                turn_id,
-                policy_sha256,
-            } => {
-                lane_selection = Some(LaneSelection {
-                    strategy_id: strategy_id.clone(),
-                    reason: reason.clone(),
-                    at_ms: record.at_ms,
-                    turn_id: turn_id.clone(),
-                    policy_sha256: policy_sha256.clone(),
-                });
-            }
+            Control::LaneSelect { .. } => {}
         }
     }
     let eligible =
@@ -668,23 +707,9 @@ impl Library {
     ) -> Result<Vec<LaneSelection>> {
         let mut selections: Vec<LaneSelection> = self
             .controls()?
-            .into_iter()
+            .iter()
             .filter(|record| record.at_ms >= since_ms)
-            .filter_map(|record| match record.control {
-                Control::LaneSelect {
-                    strategy_id,
-                    reason,
-                    turn_id,
-                    policy_sha256,
-                } => Some(LaneSelection {
-                    strategy_id,
-                    reason,
-                    at_ms: record.at_ms,
-                    turn_id,
-                    policy_sha256,
-                }),
-                _ => None,
-            })
+            .filter_map(ControlRecord::lane_selection)
             .collect();
         let skip = selections.len().saturating_sub(limit);
         Ok(selections.split_off(skip))
@@ -711,18 +736,23 @@ impl Library {
         Ok(resolve(self.entries()?, &self.controls()?, None))
     }
 
-    /// The library as the executor sees it under one planner policy.
-    pub(crate) fn resolve_for(&self, policy_sha256: &str) -> Result<Resolved> {
-        Ok(resolve(
-            self.entries()?,
-            &self.controls()?,
-            Some(policy_sha256),
-        ))
+    /// The library as `policy`'s executor sees it. The options sleeve has no
+    /// versions here, only the lane's choice, so an entry the cash sleeve
+    /// cannot read never stops it.
+    pub(crate) fn resolve_for(&self, policy: &choice::ChoicePolicy) -> Result<Resolved> {
+        let digest = Some(policy.policy_sha256.as_str());
+        Ok(match policy.sleeve {
+            Sleeve::Cash => resolve(self.entries()?, &self.controls()?, digest),
+            Sleeve::Options => Resolved {
+                lane_selection: latest_choice(&self.controls()?, Sleeve::Options, digest),
+                ..Resolved::default()
+            },
+        })
     }
 
     /// Append one control under the library lock. Earlier records are kept
     /// byte for byte; the file is replaced atomically.
-    pub(crate) fn append(&self, record: ControlRecord) -> Result<Resolved> {
+    pub(crate) fn append(&self, record: ControlRecord) -> Result<()> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -744,21 +774,25 @@ impl Library {
         let tmp = write_temp(&self.root, "controls.json", &bytes)?;
         fs::rename(&tmp, self.root.join("controls.json"))?;
         fs::File::open(&self.root)?.sync_all()?;
-        self.resolve()
+        Ok(())
     }
 
-    /// Validate a lane choice without recording it: an accepted id, or
-    /// `fallback:<name>` for a configured fallback; `None` runs no strategy.
-    /// Disabled or unknown ids are refused; owner pins and disables still win,
-    /// and any runnable accepted version wins over a fallback. The equity lane
-    /// checks the choice with the tool, then records it once its turn ends ok.
+    /// Validate a lane choice for `policy.sleeve` without recording it: an
+    /// accepted id (cash only), or `fallback:<name>` for a fallback configured
+    /// for that sleeve; `None` runs no strategy. Disabled or unknown ids are
+    /// refused; owner pins and disables still win, and any runnable accepted
+    /// version wins over a fallback. The equity lane checks the choice with the
+    /// tool, then records it once its turn ends ok.
     pub(crate) fn check_lane_choice(
         &self,
         strategy_id: Option<&str>,
         policy: &choice::ChoicePolicy,
     ) -> Result<Checked> {
         let fallback = &policy.fallback;
-        let resolved = self.resolve()?;
+        let resolved = match policy.sleeve {
+            Sleeve::Cash => self.resolve()?,
+            Sleeve::Options => Resolved::default(),
+        };
         let strategy_id = match strategy_id {
             Some(id) if choice::is_fallback(id) => {
                 let name = &id[reference::FALLBACK_PREFIX.len()..];
@@ -770,6 +804,9 @@ impl Library {
                     return Err("strategy_review_unsafe".into());
                 }
                 Some(id.to_owned())
+            }
+            Some(_) if policy.sleeve == Sleeve::Options => {
+                return Err("strategy_options_fallback_required".into());
             }
             Some(id) => {
                 let full = find(&resolved, id)?;
@@ -801,7 +838,8 @@ impl Library {
         })
     }
 
-    /// Record the equity lane's strategy choice (`None` to run no strategy).
+    /// Record the equity lane's strategy choice for `policy.sleeve` (`None` to
+    /// run no strategy).
     pub(crate) fn select_by_lane(
         &self,
         strategy_id: Option<&str>,
@@ -814,13 +852,14 @@ impl Library {
         self.append(ControlRecord {
             at_ms: now,
             control: Control::LaneSelect {
+                sleeve: policy.sleeve,
                 strategy_id: checked.strategy_id,
                 reason: reason.to_owned(),
                 turn_id: turn_id.map(str::to_owned),
                 policy_sha256: Some(policy.policy_sha256.clone()),
             },
         })?;
-        self.resolve_for(&policy.policy_sha256)
+        self.resolve_for(policy)
     }
 
     fn dir(&self, name: &str) -> Result<PathBuf> {
@@ -990,10 +1029,11 @@ pub(crate) fn run(library: &Library, command: Command, now: i64) -> Result<Value
             Control::Rollback { from, to }
         }
     };
-    let resolved = library.append(ControlRecord {
+    library.append(ControlRecord {
         at_ms: now,
         control: control.clone(),
     })?;
+    let resolved = library.resolve()?;
     Ok(json!({
         "status": "strategy_control_recorded",
         "control": control,

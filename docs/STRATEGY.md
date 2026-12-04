@@ -7,9 +7,9 @@ profit. Futures, stock options, short options and live orders are out of scope.
 With `strategy_execution` enabled and an accepted active strategy (passing the
 AST + model review gate and executing on the persistent hardened Python worker),
 the paper controller executes cash strategies on every scan while the pi equity lane
-chooses and supervises the strategy. The first strategy in
-`strategy_execution.options_fallback` opens Nifty options through the same
-worker and execution gate (see [Nifty option strategies](#nifty-option-strategies)).
+chooses and supervises the strategy. The lane's choice from
+`strategy_execution.options_fallback`, or the first one listed, opens Nifty
+options through the same worker and execution gate (see [Nifty option strategies](#nifty-option-strategies)).
 [pi agent lanes](AGENT.md) describes triggers, budgets and evidence. Change the
 policy through the reviewed config-apply flow in [operations](OPERATIONS.md).
 See [direction](DIRECTION.md).
@@ -21,7 +21,7 @@ The paper book stores one entry writer and a generation for each sleeve. With
 the resolved strategy, including an eligible fallback. If no strategy resolves,
 the cash sleeve stands down, as it does with `strategy_execution` disabled. The
 options sleeve has its own writer: the running strategy from `options_fallback`.
-With that list empty or `nifty_options` disabled, its entries stand down. Model lanes have no entry authority of their own.
+With that list empty, `nifty_options` disabled or a lane stand-down in force, its entries stand down. Model lanes have no entry authority of their own.
 
 The controller captures the writer generation before dispatching a worker
 call. It checks that generation in the same SQLite
@@ -149,6 +149,9 @@ no strategy call.
 The mandate admits weekly contracts and no buy on expiry day. The options sleeve
 therefore opens nothing on expiry day. In a monthly expiry week it trades the
 following weekly.
+
+The equity lane chooses which of the configured strategies runs, or stands the
+sleeve down. See [who enters option positions](AGENT.md#who-enters-option-positions).
 
 `/api/v1/summary` reports this run under `strategy_execution.options`, with its
 own calls, latency, actions, refusals and fills. Its `coverage.reason` says why

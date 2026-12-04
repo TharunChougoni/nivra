@@ -1,6 +1,6 @@
 # Scheduled strategy review
 
-Goal: keep the right cash strategy running. The trigger reason says when:
+Goal: keep the right strategy running on each sleeve. The trigger reason says when:
 - `open`: the session just opened. Confirm the pre-open choice against the opening gap and breadth.
 - `regime_changed`: the intraday regime label changed. Check that the running strategy suits the new regime.
 - `pre_close`: the close is near. Judge the day so far; switch only when the evidence says the rest of the session needs it.
@@ -9,6 +9,7 @@ Goal: keep the right cash strategy running. The trigger reason says when:
 Check:
 - `strategies`: `active_strategy_id`, `active_basis`, `eligible`, `active_live_outcomes`, `fallback` and `session_results`, what each strategy that ran today did after costs.
 - `regime` and `strategy_health`: fills, net result, idle time, failures.
+- `strategies.options`, when present: its `status` and whether the regime suits its strategy.
 - `execution_refusals` for actions the gate refused.
 
 Tools: `session`, `prospects`, `decisions`, `strategy_compare`, `strategy_comparison` (a comparison runs in the background over the session tape; read it in a later turn).

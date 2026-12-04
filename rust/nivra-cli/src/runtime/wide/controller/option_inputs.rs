@@ -15,8 +15,7 @@ pub(super) fn runner(
     cfg: Option<&planner::PlannerConfig>,
     notify: Notify,
 ) -> Result<Option<super::super::strategy_run::StrategyRun>> {
-    let Some(cfg) = cfg.filter(|cfg| c.nifty_options.enabled && cfg.runs_sleeve(Sleeve::Options))
-    else {
+    let Some(cfg) = cfg.filter(|cfg| cfg.runs_options(c)) else {
         return Ok(None);
     };
     Ok(Some(super::super::strategy_run::StrategyRun::new(

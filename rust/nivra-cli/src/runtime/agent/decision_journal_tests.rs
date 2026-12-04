@@ -122,6 +122,7 @@ fn record_selection(c: &Config, at_ms: i64, id: &str, reason: &str) {
         .append(ControlRecord {
             at_ms,
             control: Control::LaneSelect {
+                sleeve: nivra_core::sleeve::Sleeve::Cash,
                 strategy_id: Some(id.into()),
                 reason: reason.into(),
                 turn_id: Some("decision-fixture".into()),

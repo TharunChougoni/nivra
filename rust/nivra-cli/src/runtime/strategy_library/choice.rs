@@ -8,9 +8,10 @@
 //! first one. A lane stand-down or an owner pin that cannot run here runs
 //! nothing.
 //!
-//! The library accepts cash strategies only, so the options sleeve runs the
-//! first configured options reference that passes the static review, and no
-//! library choice reaches it. Paper only.
+//! The library accepts cash strategies only, so the options sleeve runs a
+//! configured options reference that passes the static review: the lane's
+//! choice, else the first one. Every one of them is unproven, so a lane
+//! stand-down there does run nothing. Paper only.
 use super::reference::{self, FALLBACK_PREFIX, ReferenceAction};
 use super::{Entry, Library, Resolved, build_mismatch};
 use crate::runtime::Result;
@@ -125,22 +126,34 @@ pub(crate) use nivra_core::decision::is_strategy_run;
 
 pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice> {
     let fallback = &policy.fallback;
-    if policy.sleeve == Sleeve::Options {
-        return Ok(Choice {
-            resolved: Resolved::default(),
-            running: fallback
-                .iter()
-                .filter_map(|name| reference::action(name))
-                .find(|reference| reference.is_reviewed(&policy.python_path))
-                .map(Running::Fallback),
-            reason: Some("no_active_strategy"),
-        });
-    }
-    let resolved = library.resolve_for(&policy.policy_sha256)?;
+    let resolved = library.resolve_for(policy)?;
     let lane_choice = resolved
         .lane_selection
         .as_ref()
         .map(|s| s.strategy_id.as_deref());
+    let preferred = lane_choice
+        .flatten()
+        .and_then(|id| id.strip_prefix(FALLBACK_PREFIX))
+        .filter(|name| fallback.iter().any(|f| f == name));
+    if policy.sleeve == Sleeve::Options {
+        let stood_down = lane_choice == Some(None);
+        let running = preferred
+            .into_iter()
+            .chain(fallback.iter().map(String::as_str))
+            .filter(|_| !stood_down)
+            .filter_map(reference::action)
+            .find(|reference| reference.is_reviewed(&policy.python_path))
+            .map(Running::Fallback);
+        return Ok(Choice {
+            resolved,
+            running,
+            reason: Some(if stood_down {
+                "strategy_lane_stood_down"
+            } else {
+                "no_active_strategy"
+            }),
+        });
+    }
     let reason = match resolved.active.as_deref() {
         Some(id) => {
             let entry = resolved
@@ -190,10 +203,6 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
         }
         None => "no_active_strategy",
     };
-    let preferred = lane_choice
-        .flatten()
-        .and_then(|id| id.strip_prefix(FALLBACK_PREFIX))
-        .filter(|name| fallback.iter().any(|f| f == name));
     let running = preferred
         .or(fallback.first().map(String::as_str))
         .and_then(reference::action)

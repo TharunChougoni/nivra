@@ -14,6 +14,7 @@ use crate::runtime::workspace::{self, WorkspaceRoot, WorkspaceScope};
 use crate::runtime::{Config, Result, digest, rollover};
 use chrono::NaiveDate;
 use nivra_core::execution::Portfolio;
+use nivra_core::sleeve::Sleeve;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -324,11 +325,31 @@ fn model_id(model: &ModelSpec) -> String {
         .collect()
 }
 
-/// Record the equity lane's validated choice, now that its turn completed ok.
-/// The control record carries the turn id, so rotation evidence names the turn
-/// that chose it. The per-sleeve selection record carries the decision with
-/// its evidence: the authority that proposed, the incumbent it was made
-/// against, and the reason it stands. Cash is the only sleeve for now.
+/// Record the equity lane's validated options choice, now that its turn
+/// completed ok. Comparisons and the selection policy cover cash strategies
+/// only, so this choice rests on the lane's reason alone.
+fn apply_options_selection(
+    c: &Config,
+    cfg: &PlannerConfig,
+    selection: &Selection,
+    turn_id: &str,
+    now: i64,
+) -> Result<crate::runtime::strategy_library::Resolved> {
+    crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?)
+        .select_by_lane(
+            selection.strategy_id.as_deref(),
+            &cfg.sleeve_policy(Sleeve::Options)?,
+            &selection.reason,
+            Some(turn_id),
+            now,
+        )
+}
+
+/// Record the equity lane's validated cash choice, now that its turn completed
+/// ok. The control record carries the turn id, so rotation evidence names the
+/// turn that chose it. The per-sleeve selection record carries the decision
+/// with its evidence: the authority that proposed, the incumbent it was made
+/// against, and the reason it stands.
 fn apply_selection(
     c: &Config,
     cfg: &PlannerConfig,
@@ -637,7 +658,7 @@ impl<'a> LaneRunner<'a> {
                 },
                 context.web.as_mut(),
             )?,
-            selection: None,
+            selections: BTreeMap::new(),
             autonomous: auto.map(|plan| plan.kind),
             skill_verdicts: Vec::new(),
             on_usage: Some(Box::new(move |usage: &Usage| {
@@ -691,7 +712,7 @@ impl<'a> LaneRunner<'a> {
             .run_turn(now, &request, &mut host, &spent, allowance, &|| {
                 preempt.load(Ordering::Acquire)
             });
-        let selection = host.selection.take();
+        let selections = std::mem::take(&mut host.selections);
         let skill_verdicts = std::mem::take(&mut host.skill_verdicts);
         drop(host);
         let scope = match (lane, auto.and_then(|plan| plan.campaign_id)) {
@@ -736,40 +757,59 @@ impl<'a> LaneRunner<'a> {
         };
         // A strategy choice takes effect only after the turn that made it
         // completes ok. A failed, aborted or cut-off turn leaves the running
-        // strategy alone and journals what it wanted.
-        let applied = selection.map(|selection| {
-            let strategy_id = selection.strategy_id.clone();
-            let previous = selection.previous.clone();
-            if outcome.status != TurnStatus::Ok {
-                return json!({
-                    "status":"discarded","strategy_id":strategy_id,"previous":previous,
-                    "turn_status":outcome.status,"reason":"turn_not_ok"
-                });
-            }
-            match apply_selection(
-                self.c,
-                self.cfg,
-                &context.portfolio,
-                &selection,
-                &id,
-                now,
-                cutoff.unwrap_or(now),
-            ) {
-                Ok(resolved) => json!({
-                    "status":"applied","strategy_id":strategy_id,"previous":previous,
-                    "active":resolved.active,"lane_selection":resolved.lane_selection
-                }),
-                Err(error) => {
-                    let code = crate::runtime::harness::failure_reason(error.as_ref());
-                    outcome.status = TurnStatus::Error;
-                    outcome.error = Some("agent_strategy_select_apply_failed".into());
-                    json!({
-                        "status":"failed","strategy_id":strategy_id,"previous":previous,
-                        "error":code,"turn_error":"agent_strategy_select_apply_failed"
-                    })
+        // strategy alone and journals what it wanted. The sleeves are
+        // independent: one refused choice never discards the other.
+        let turn_status = outcome.status;
+        let applied = selections
+            .into_iter()
+            .map(|(sleeve, selection)| {
+                let strategy_id = selection.strategy_id.clone();
+                let previous = selection.previous.clone();
+                if turn_status != TurnStatus::Ok {
+                    return (
+                        sleeve,
+                        json!({
+                            "status":"discarded","strategy_id":strategy_id,"previous":previous,
+                            "turn_status":turn_status,"reason":"turn_not_ok"
+                        }),
+                    );
                 }
-            }
-        });
+                let result = match sleeve {
+                    Sleeve::Cash => apply_selection(
+                        self.c,
+                        self.cfg,
+                        &context.portfolio,
+                        &selection,
+                        &id,
+                        now,
+                        cutoff.unwrap_or(now),
+                    ),
+                    Sleeve::Options => {
+                        apply_options_selection(self.c, self.cfg, &selection, &id, now)
+                    }
+                };
+                let line = match result {
+                    Ok(resolved) => json!({
+                        "status":"applied","strategy_id":strategy_id,"previous":previous,
+                        "active":match sleeve {
+                            Sleeve::Cash => &resolved.active,
+                            Sleeve::Options => &strategy_id,
+                        },
+                        "lane_selection":resolved.lane_selection
+                    }),
+                    Err(error) => {
+                        let code = crate::runtime::harness::failure_reason(error.as_ref());
+                        outcome.status = TurnStatus::Error;
+                        outcome.error = Some("agent_strategy_select_apply_failed".into());
+                        json!({
+                            "status":"failed","strategy_id":strategy_id,"previous":previous,
+                            "error":code,"turn_error":"agent_strategy_select_apply_failed"
+                        })
+                    }
+                };
+                (sleeve, line)
+            })
+            .collect::<Vec<_>>();
         let mut events = Vec::new();
         for event in &outcome.events {
             events.extend_from_slice(
@@ -808,8 +848,12 @@ impl<'a> LaneRunner<'a> {
             "tool_calls":outcome.tool_calls,"elapsed_ms":outcome.elapsed_ms,
             "restarts":self.agent.restarts(),"text_sha256":digest(outcome.text.as_bytes())
         });
-        if let Some(applied) = applied {
-            line["selection"] = applied;
+        for (sleeve, applied) in applied {
+            let key = match sleeve {
+                Sleeve::Cash => "selection",
+                Sleeve::Options => "options_selection",
+            };
+            line[key] = applied;
         }
         if let Some(fallback) = &outcome.fallback {
             line["fallback"] = json!(fallback);

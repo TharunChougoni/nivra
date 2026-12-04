@@ -6,10 +6,12 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
     use nivra_core::finance::Amount;
 
     let dir = tempfile::tempdir().unwrap();
-    let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
+    let (mut c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
+    c.nifty_options.enabled = true;
     cfg.agent.as_mut().unwrap().mode = AgentMode::Shadow;
     cfg.strategy_execution = Some(planner::StrategyExecution {
         enabled: true,
+        options_fallback: vec!["nifty_option_orb_vwap".into()],
         ..Default::default()
     });
     let mut service = LaneService::start(&cfg).unwrap();
@@ -55,6 +57,7 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
         index: None,
         regime: None,
         strategy_health: Some(&health),
+        options_status: json!({"state":"ready","coverage":{"state":"waiting"}}),
         spot: None,
         option_archive: None,
     };
@@ -67,7 +70,12 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
     // The equity brief carries the strategy facts and the health playbook.
     assert_eq!(brief["playbooks"][0]["name"], "strategy_health");
     assert_eq!(brief["playbooks"][0]["terminal"], "strategy_select");
-    assert!(brief["strategies"].is_object());
+    let options = &brief["strategies"]["options"];
+    assert_eq!(
+        options["active_strategy_id"],
+        "fallback:nifty_option_orb_vwap"
+    );
+    assert_eq!(options["status"]["coverage"]["state"], "waiting");
     assert!(brief.get("research").is_none());
     let reasons = |work: &Work| {
         work.triggers
@@ -253,6 +261,7 @@ fn assert_host_rotation(refused: bool) {
         index: None,
         regime: None,
         strategy_health: Some(&health),
+        options_status: Value::Null,
         spot: None,
         option_archive: None,
     };
@@ -406,6 +415,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
         index: None,
         regime: None,
         strategy_health: Some(&health),
+        options_status: Value::Null,
         spot: None,
         option_archive: None,
     };
@@ -487,6 +497,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
         index: None,
         regime: None,
         strategy_health: None,
+        options_status: Value::Null,
         spot: None,
         option_archive: None,
     };

@@ -29,13 +29,14 @@
 //! reconstruction, and expired/stale-generation refusal (#98).
 //! One drives the research loop through a model outage and its backoff.
 //! Removing the fno and gate lanes lowered the limit by three.
-//! One covers the nearest weekly expiry of a multi-expiry option chain.
+//! Three cover the nearest weekly expiry of a multi-expiry option chain, and the
+//! equity lane's options choice in a turn and in the options executor.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 594;
+pub const LIMIT: usize = 596;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

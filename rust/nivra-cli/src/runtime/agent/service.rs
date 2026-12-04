@@ -118,6 +118,8 @@ pub(crate) struct Cycle<'a> {
     pub index: Option<Value>,
     pub regime: Option<RegimeFacts>,
     pub strategy_health: Option<&'a strategy_run::StrategyHealth>,
+    /// The options executor's last published status, for the equity brief.
+    pub options_status: Value,
     /// Fresh Nifty spot when the option universe is enabled.
     pub spot: Option<SpotQuote>,
     pub(in crate::runtime) option_archive: Option<&'a OptionWriter>,
@@ -689,7 +691,7 @@ impl LaneService {
                 last_switch_session: prior.and_then(|record| record.last_switch_session),
                 capital: cycle.c.sleeves.cash.capital,
             },
-            owner_pinned: library.resolve_for(&policy.policy_sha256)?.pinned.is_some(),
+            owner_pinned: library.resolve_for(&policy)?.pinned.is_some(),
             proposal: step.clone(),
             stand_down: None,
             now_ms: cycle.now,
@@ -991,6 +993,13 @@ impl LaneService {
             Lane::Equity => {
                 brief.strategies =
                     brief::strategy_facts(db, c, cycle.cfg, cycle.portfolio, cycle.now)?;
+                if let Some(options) = brief
+                    .strategies
+                    .as_mut()
+                    .and_then(|strategies| strategies.options.as_mut())
+                {
+                    options.status = cycle.options_status.clone();
+                }
                 brief.strategy_health = cycle.strategy_health.cloned();
                 brief.execution_refusals =
                     crate::runtime::wide::recent_refusals(db, brief::MAX_REFUSALS)?;
@@ -1160,6 +1169,7 @@ mod tests {
             index: None,
             regime: None,
             strategy_health: None,
+            options_status: Value::Null,
             spot: None,
             option_archive: None,
         };
@@ -1209,6 +1219,7 @@ mod tests {
             index: None,
             regime: None,
             strategy_health: None,
+            options_status: Value::Null,
             spot: None,
             option_archive: None,
         };
@@ -1304,6 +1315,7 @@ mod tests {
                     index: None,
                     regime: None,
                     strategy_health: None,
+                    options_status: Value::Null,
                     spot: Some(spot(index, now - 50)),
                     option_archive: Some(&archive),
                 };

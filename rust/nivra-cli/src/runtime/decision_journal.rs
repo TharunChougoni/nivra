@@ -2,7 +2,7 @@
 //!
 //! The book already records every choice the runtime made: the planner's event
 //! and attempt logs for F&O plans, the executor's `strategy_actions` lines for
-//! cash strategy runs, and the library control log for each `strategy_select`.
+//! strategy runs, and the library control log for each `strategy_select`.
 //! This module folds them into bounded typed records for one session, with the
 //! book's own after-cost attribution per decision id. It writes nothing, opens
 //! no source and never invents a fill, a mark or a session.
@@ -37,6 +37,9 @@ pub(crate) enum DecisionKind {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct RecordedDecision {
     pub kind: DecisionKind,
+    /// The sleeve a strategy choice was for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sleeve: Option<nivra_core::sleeve::Sleeve>,
     pub at_ms: i64,
     /// The plan's decision id, a strategy id, a fallback run id, or `none` for
     /// a stand-down.
@@ -78,7 +81,7 @@ pub(crate) struct StrategySessionResult {
     pub refused_actions: u64,
     /// Fills the book attributed to this strategy this session.
     pub fills: u64,
-    /// Session net after costs. Absent until it opened a cash lot.
+    /// Session net after costs. Absent until it opened a lot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub net_pnl_after_costs: Option<String>,
     /// It was chosen, evaluated or filled this session.
@@ -268,6 +271,7 @@ fn selection_record(
     };
     Ok(RecordedDecision {
         kind: DecisionKind::StrategySelect,
+        sleeve: Some(selection.sleeve),
         at_ms: selection.at_ms,
         fills: id
             .as_deref()
@@ -325,6 +329,7 @@ fn plan_decisions(
             .to_owned();
         out.push(RecordedDecision {
             kind: DecisionKind::Plan,
+            sleeve: None,
             at_ms: at,
             fills: fills.get(&id).copied().unwrap_or(0),
             net_pnl_after_costs: net_pnl(p, open, &id)?,

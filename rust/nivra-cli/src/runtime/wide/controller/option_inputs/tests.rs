@@ -67,7 +67,10 @@ fn config(dir: &Path, nifty_options: bool) -> Config {
     c.nifty_options.enabled = nifty_options;
     cfg.strategy_execution = Some(planner::StrategyExecution {
         enabled: true,
-        options_fallback: vec!["nifty_option_orb_vwap".into()],
+        options_fallback: vec![
+            "nifty_option_orb_vwap".into(),
+            "nifty_option_momentum_pullback".into(),
+        ],
         ..Default::default()
     });
     fs::write(
@@ -167,6 +170,46 @@ fn a_pushed_chain_receipt_calls_the_options_strategy_that_owns_the_sleeve() {
         json!({"kind":"strategy_run","id":"fallback:nifty_option_orb_vwap",
             "basis":"fallback","version":"nifty_option_orb_vwap"})
     );
+    controller.stop_archive().unwrap();
+}
+
+#[test]
+fn the_options_executor_follows_the_lanes_choice_and_its_stand_down() {
+    use crate::runtime::strategy_library::{Library, root};
+    let dir = tempfile::tempdir().unwrap();
+    let c = config(dir.path(), true);
+    let mut controller = Controller::start_for_test(&c).unwrap();
+    let cfg = controller.event_config.as_ref().unwrap();
+    let policy = cfg.sleeve_policy(Sleeve::Options).unwrap();
+    let library = Library::at(root(&c).unwrap());
+    let (orb, pullback) = (
+        "fallback:nifty_option_orb_vwap",
+        "fallback:nifty_option_momentum_pullback",
+    );
+    let mut resolve = |choice: Option<Option<&str>>| {
+        let now = millis();
+        if let Some(id) = choice {
+            library
+                .select_by_lane(id, &policy, "regime", None, now)
+                .unwrap();
+        }
+        let run = controller.option_strategy.as_mut().unwrap();
+        run.refresh_choice(&controller.db, &c, now, true).unwrap();
+        let writer = nivra_store::sleeve_writer::read(&controller.db, Sleeve::Options)
+            .unwrap()
+            .and_then(|receipt| receipt.writer().map(str::to_owned));
+        let status = controller.option_strategy_status().unwrap();
+        (writer, status["reason"].clone(), status["failures"].clone())
+    };
+    let runs = |id: &str| (Some(id.to_owned()), json!("no_active_strategy"), json!(0));
+    assert_eq!(resolve(None), runs(orb));
+    assert_eq!(resolve(Some(Some(pullback))), runs(pullback));
+    // A stand-down leaves the sleeve without an entry writer, and is no failure.
+    assert_eq!(
+        resolve(Some(None)),
+        (None, json!("strategy_lane_stood_down"), json!(0))
+    );
+    assert_eq!(resolve(Some(Some(orb))), runs(orb));
     controller.stop_archive().unwrap();
 }
 

@@ -50,6 +50,25 @@ pub(crate) struct EligibleStrategyFacts {
     pub blocked_reason: Option<&'static str>,
 }
 
+/// The options sleeve's strategy and what its executor reports.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct OptionsStrategyFacts {
+    /// `fallback:<name>`, or null when the sleeve stands down.
+    pub active_strategy_id: Option<String>,
+    /// Why nothing runs, when nothing does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<&'static str>,
+    /// Configured options references, best first.
+    pub fallback: Vec<String>,
+    /// The lane's standing choice; it lasts across sessions until the next one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane_selection: Option<crate::runtime::strategy_library::LaneSelection>,
+    pub active_live_outcomes: BTreeMap<String, u64>,
+    /// The executor's last published state, chain coverage and counters. Null
+    /// when no controller reports it.
+    pub status: Value,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct StrategyLibraryFacts {
     pub execution_enabled: bool,
@@ -75,6 +94,9 @@ pub(crate) struct StrategyLibraryFacts {
     /// library entry or restarting does not reset it mid-session.
     pub session_results: Vec<crate::runtime::decision_journal::StrategySessionResult>,
     pub eligible: Vec<EligibleStrategyFacts>,
+    /// The options sleeve, when it has an executor to supervise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<OptionsStrategyFacts>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -347,6 +369,39 @@ impl Brief {
     }
 }
 
+/// The options sleeve's choice and today's live outcome counts.
+fn options_facts(
+    db: &crate::runtime::Connection,
+    c: &crate::runtime::Config,
+    cfg: &crate::runtime::planner::PlannerConfig,
+    library: &crate::runtime::strategy_library::Library,
+) -> Result<Option<OptionsStrategyFacts>> {
+    if !cfg.runs_options(c) {
+        return Ok(None);
+    }
+    let policy = cfg.sleeve_policy(nivra_core::sleeve::Sleeve::Options)?;
+    let (active_strategy_id, blocked_reason, lane_selection) =
+        match crate::runtime::strategy_library::choice::choose(library, &policy) {
+            Ok(choice) => {
+                let active = choice.running.map(|running| running.run_id());
+                let blocked = choice.reason.filter(|_| active.is_none());
+                (active, blocked, choice.resolved.lane_selection)
+            }
+            Err(_) => (None, Some("strategy_library_unavailable"), None),
+        };
+    Ok(Some(OptionsStrategyFacts {
+        active_live_outcomes: active_strategy_id
+            .as_deref()
+            .map(|id| crate::runtime::wide::strategy_run::outcome_counts(db, id))
+            .unwrap_or_default(),
+        active_strategy_id,
+        blocked_reason,
+        fallback: policy.fallback,
+        lane_selection,
+        status: Value::Null,
+    }))
+}
+
 /// Factual library summary, today's live outcome counts and per-strategy
 /// session results for equity turns.
 pub(crate) fn strategy_facts(
@@ -361,6 +416,7 @@ pub(crate) fn strategy_facts(
     }
     let root = crate::runtime::strategy_library::root(c)?;
     let library = crate::runtime::strategy_library::Library::at(root);
+    let options = options_facts(db, c, cfg, &library)?;
     let fallback = cfg.strategy_fallback().to_vec();
     let choice = match cfg
         .strategy_policy()
@@ -382,6 +438,7 @@ pub(crate) fn strategy_facts(
                     db, c, p, None, now,
                 )?,
                 eligible: Vec::new(),
+                options,
             }));
         }
     };
@@ -437,6 +494,7 @@ pub(crate) fn strategy_facts(
         }),
         session_results,
         eligible,
+        options,
     }))
 }
 

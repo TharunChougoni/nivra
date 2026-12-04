@@ -297,6 +297,7 @@ pub(super) fn agent_turn_row(turn: serde_json::Value) -> serde_json::Value {
         },
         "verdict":turn["verdict"],
         "selection":turn["selection"],
+        "options_selection":turn["options_selection"],
         "artifact":{"session_file":session_file,"prompt_sha256":turn["prompt_sha256"],
             "text_sha256":turn["text_sha256"]}
     })

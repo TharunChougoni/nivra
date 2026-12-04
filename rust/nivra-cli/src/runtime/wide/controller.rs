@@ -887,6 +887,23 @@ impl Controller {
             let close = session_end_ms(&self.config)?;
             Some(run.health(&self.p, t.now, open..close))
         });
+        let options_status = self.view.lock().map_or(serde_json::Value::Null, |view| {
+            let options = &view["strategy_execution"]["options"];
+            [
+                "enabled",
+                "state",
+                "reason",
+                "coverage",
+                "calls",
+                "failures",
+                "skipped",
+                "last_call_at_ms",
+                "last_failure",
+            ]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), options.get(key)?.clone())))
+            .collect()
+        });
         let cycle = super::super::agent::service::Cycle {
             c: &self.config,
             cfg,
@@ -904,6 +921,7 @@ impl Controller {
                 .then(|| market_context(&self.index_context, self.derivatives_context.as_ref())),
             regime,
             strategy_health: strategy_health.as_ref(),
+            options_status,
             option_archive: self.archive.as_ref().map(|writer| &writer.options),
             spot: super::super::options::spot_quote(&self.index_context, &self.config, t.now),
         };

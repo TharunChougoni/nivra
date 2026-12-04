@@ -571,7 +571,7 @@ fn run(
             break Some("strategy_library_unavailable");
         };
         if revision.as_ref() != Some(&current) {
-            match library.resolve_for(&setup.choice.policy_sha256) {
+            match library.resolve_for(&setup.choice) {
                 Ok(resolved) if resolved.disabled.contains(&runner.plan.strategy_id) => {
                     break Some("strategy_shadow_disabled");
                 }

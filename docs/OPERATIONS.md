@@ -401,8 +401,9 @@ that run labelled as fallback while no accepted version can run (see
 [research](RESEARCH.md#fallback-strategies)). It defaults to empty.
 `options_fallback` names the shipped
 [Nifty option strategies](STRATEGY.md#nifty-option-strategies) for the options
-sleeve and also defaults to empty. Library pins, rollbacks and lane choices do
-not affect it. To stop option entries, remove the list. Accepting a
+sleeve and also defaults to empty. The equity lane picks one of them or stands
+the sleeve down. Library pins and rollbacks do not affect it. To stop option
+entries yourself, remove the list. Accepting a
 new script requires passing both the static Python AST check and the
 `strategy_review` (or `agent.lanes.review`) model review. At
 `agent.triggers.equity.pre_open_minute` (540, 09:00 IST) on the session

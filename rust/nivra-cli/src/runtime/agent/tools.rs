@@ -7,8 +7,10 @@ use crate::runtime::autoresearch::TurnKind;
 use crate::runtime::autoresearch::coordinator::SkillVerdict;
 use crate::runtime::harness::{Bridge, bridge_definitions, failure_reason};
 use crate::runtime::planner::PlannerConfig;
+use nivra_core::sleeve::Sleeve;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// pi's coding tools on the research lane, as `agent/src/protocol.ts` names them.
 #[cfg(test)]
@@ -108,14 +110,19 @@ pub(crate) fn autonomous_definitions(cfg: &PlannerConfig, kind: TurnKind) -> Res
 fn strategy_select_definition() -> Value {
     json!({
         "name":"strategy_select",
-        "description":"Select the action strategy the executor runs: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback. strategy_id: null runs no strategy and is refused while fallbacks are configured. The choice takes effect only when this turn completes ok. An unfinished replay or comparison in this session holds a switch. When a diagnostic is finished, a switch requires the challenger named by its comparable evidence; refusals name the reason. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
+        "description":"Select the action strategy one sleeve's executor runs. Cash, the default sleeve: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback; strategy_id: null runs no strategy and is refused while fallbacks are configured. Options: fallback:<name> from strategies.options.fallback, or null to stand the sleeve down; held options keep their exits. Each sleeve keeps its last choice of the turn, and it takes effect only when this turn completes ok. The rest applies to cash. An unfinished replay or comparison in this session holds a switch. When a diagnostic is finished, a switch requires the challenger named by its comparable evidence; refusals name the reason. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
         "parameters":{
             "type":"object",
             "properties":{
+                "sleeve":{
+                    "type":"string",
+                    "enum":["cash","options"],
+                    "description":"The sleeve this choice is for. Omitted means cash."
+                },
                 "strategy_id":{
                     "type":["string","null"],
                     "maxLength":64,
-                    "description":"Strategy ID (or unique 8+ char prefix) from strategies.eligible, or fallback:<name> from strategies.fallback. null stands down only when no fallback is configured."
+                    "description":"Cash: strategy ID (or unique 8+ char prefix) from strategies.eligible, or fallback:<name> from strategies.fallback; null stands down only when no fallback is configured. Options: fallback:<name> from strategies.options.fallback, or null to stand down."
                 },
                 "reason":{
                     "type":"string",
@@ -153,7 +160,7 @@ pub(crate) fn lane_definitions(
 
 type UsageCheckpoint<'a> = Box<dyn FnMut(&Usage) + Send + 'a>;
 
-/// The equity lane's strategy choice, validated by `strategy_select` and
+/// The equity lane's strategy choice for one sleeve, validated by `strategy_select` and
 /// recorded by the host once the turn that made it completes ok. A failed or
 /// abandoned turn never switches the running strategy.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -171,9 +178,9 @@ pub(crate) struct LaneHost<'a> {
     pub lane: Lane,
     pub clock: &'a (dyn Fn() -> i64 + Send + Sync),
     pub bridge: Bridge<'a>,
-    /// The equity lane's last `strategy_select` this turn, applied when the
-    /// turn completes ok.
-    pub selection: Option<Selection>,
+    /// The equity lane's last `strategy_select` this turn for each sleeve,
+    /// applied when the turn completes ok.
+    pub selections: BTreeMap<Sleeve, Selection>,
     /// The research-loop step an autonomous turn serves; it replaces the
     /// lane's tool table with the step's own.
     pub autonomous: Option<TurnKind>,
@@ -191,6 +198,7 @@ impl LaneHost<'_> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Args {
+            sleeve: Option<Sleeve>,
             strategy_id: Option<String>,
             reason: String,
         }
@@ -217,14 +225,22 @@ impl LaneHost<'_> {
             Some(s) if s.eq_ignore_ascii_case("none") => None,
             other => other,
         };
+        let sleeve = parsed.sleeve.unwrap_or(Sleeve::Cash);
         let policy = self
             .bridge
             .cfg
-            .strategy_policy()
+            .sleeve_policy(sleeve)
             .map_err(|e| failure_reason(e.as_ref()))?;
-        // Some strategy always runs while fallbacks are configured.
-        if target.is_none() && !policy.fallback.is_empty() {
-            return Err("agent_strategy_select_fallback_required".into());
+        match sleeve {
+            // Some cash strategy always runs while fallbacks are configured.
+            Sleeve::Cash if target.is_none() && !policy.fallback.is_empty() => {
+                return Err("agent_strategy_select_fallback_required".into());
+            }
+            // Without an executor a recorded choice would change nothing.
+            Sleeve::Options if !self.bridge.cfg.runs_options(self.bridge.c) => {
+                return Err("agent_strategy_select_options_disabled".into());
+            }
+            Sleeve::Cash | Sleeve::Options => {}
         }
         let root = crate::runtime::strategy_library::root(self.bridge.c)
             .map_err(|_| "strategy_library_unavailable".to_owned())?;
@@ -238,14 +254,18 @@ impl LaneHost<'_> {
             .map_err(|e| failure_reason(e.as_ref()))?
             .running
             .map(|running| running.run_id());
-        crate::runtime::strategy_rotation::check_lane_switch(
-            self.bridge.c,
-            previous.as_deref(),
-            checked.strategy_id.as_deref(),
-            &policy.policy_sha256,
-            (self.clock)(),
-        )
-        .map_err(|error| error.to_string())?;
+        // Comparisons replay cash strategies, so only a cash switch has one to
+        // wait for.
+        if sleeve == Sleeve::Cash {
+            crate::runtime::strategy_rotation::check_lane_switch(
+                self.bridge.c,
+                previous.as_deref(),
+                checked.strategy_id.as_deref(),
+                &policy.policy_sha256,
+                (self.clock)(),
+            )
+            .map_err(|error| error.to_string())?;
+        }
         let pinned = checked.resolved.pinned.clone();
         let overridden = pinned.is_some() && pinned != checked.strategy_id;
         let intent = Selection {
@@ -253,10 +273,11 @@ impl LaneHost<'_> {
             reason: reason.to_owned(),
             previous: previous.clone(),
         };
-        self.selection = Some(intent);
+        self.selections.insert(sleeve, intent);
         Ok(json!({
             "status": "recorded",
             "applies": "when_this_turn_completes_ok",
+            "sleeve": sleeve,
             "selected": checked.strategy_id,
             "active_now": previous,
             "owner_pinned": pinned,

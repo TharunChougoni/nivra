@@ -1951,6 +1951,119 @@ fn a_reviewer_session_cannot_read_a_reserved_holdout() {
     assert!(verdict.is_none());
 }
 
+/// One equity turn that makes `selects` and ends with `status`; the replies.
+fn select_turn(
+    c: &Config,
+    cfg: &planner::PlannerConfig,
+    at: i64,
+    selects: Vec<Value>,
+    status: &'static str,
+) -> Vec<Value> {
+    let (client, peer) = connect(move |peer| {
+        let (id, _) = peer.turn();
+        let replies: Vec<Value> = selects
+            .into_iter()
+            .map(|args| peer.call(&id, "strategy_select", args))
+            .collect();
+        peer.finish(&id, status, "chose", 1, 0.0);
+        replies
+    });
+    let mut context = context("100000");
+    let brief = fixture_brief(&context, at);
+    let (settings, clock) = (settings(100, 10.0), || at);
+    LaneRunner::new(&mut fixture_agent(client), &settings, c, cfg, &clock)
+        .turn(
+            Lane::Equity,
+            json!({"kind":"schedule","reason":"open"}),
+            json!(brief.render().unwrap()),
+            &mut context,
+        )
+        .unwrap();
+    peer.join().unwrap()
+}
+
+#[test]
+fn equity_switches_and_stands_down_the_options_sleeve_beside_cash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, mut cfg) = fallback_policy(dir.path());
+    cfg.strategy_execution.as_mut().unwrap().options_fallback = vec![
+        "nifty_option_orb_vwap".into(),
+        "nifty_option_momentum_pullback".into(),
+    ];
+    let (orb, pullback) = (
+        "fallback:nifty_option_orb_vwap",
+        "fallback:nifty_option_momentum_pullback",
+    );
+    let now = 1_760_600_000_000_i64;
+    let options = |id: Option<&str>| json!({"sleeve":"options","strategy_id":id,"reason":"regime"});
+    let refused = select_turn(&c, &cfg, now, vec![options(Some(pullback))], "ok");
+    assert_eq!(
+        refused[0]["error"],
+        "agent_strategy_select_options_disabled"
+    );
+
+    c.nifty_options.enabled = true;
+    let db = crate::runtime::open_book(&c).unwrap();
+    let facts = || {
+        brief::strategy_facts(&db, &c, &cfg, &context("100000").portfolio, now)
+            .unwrap()
+            .unwrap()
+    };
+    let running = || facts().options.unwrap().active_strategy_id;
+    assert_eq!(running().as_deref(), Some(orb));
+    assert_eq!(
+        facts().options.unwrap().fallback,
+        ["nifty_option_orb_vwap", "nifty_option_momentum_pullback"]
+    );
+
+    // One turn chooses for both sleeves. The options choice needs no cash
+    // comparison, and only a configured options reference is accepted.
+    let replies = select_turn(
+        &c,
+        &cfg,
+        now + 1_000,
+        vec![
+            options(Some("fallback:vwap_trend")),
+            options(Some("0123456789abcdef")),
+            options(Some(pullback)),
+            json!({"strategy_id":"fallback:vwap_trend","reason":"keep"}),
+        ],
+        "ok",
+    );
+    assert_eq!(replies[0]["error"], "strategy_fallback_not_configured");
+    assert_eq!(replies[1]["error"], "strategy_options_fallback_required");
+    assert_eq!(replies[2]["output"]["active_now"], orb, "{}", replies[2]);
+    assert_eq!(replies[3]["output"]["sleeve"], "cash", "{}", replies[3]);
+    assert_eq!(running().as_deref(), Some(pullback));
+    assert_eq!(
+        running_strategy(&c, &cfg).as_deref(),
+        Some("fallback:vwap_trend")
+    );
+    let journal = std::fs::read_to_string(lanes::root(&c).join("turns.ndjson")).unwrap();
+    let row: Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+    assert_eq!(row["selection"]["strategy_id"], "fallback:vwap_trend");
+    assert_eq!(row["options_selection"]["status"], "applied");
+    assert_eq!(row["options_selection"]["previous"], orb);
+    assert_eq!(row["options_selection"]["active"], pullback);
+
+    // A failed turn changes nothing; a completed one stands only options down.
+    select_turn(&c, &cfg, now + 2_000, vec![options(None)], "error");
+    assert_eq!(running().as_deref(), Some(pullback));
+    select_turn(&c, &cfg, now + 3_000, vec![options(None)], "ok");
+    let stood_down = facts();
+    assert_eq!(
+        stood_down.active_strategy_id.as_deref(),
+        Some("fallback:vwap_trend")
+    );
+    assert_eq!(
+        stood_down.lane_selection.unwrap().strategy_id.as_deref(),
+        Some("fallback:vwap_trend")
+    );
+    let stood_down = stood_down.options.unwrap();
+    assert_eq!(stood_down.active_strategy_id, None);
+    assert_eq!(stood_down.blocked_reason, Some("strategy_lane_stood_down"));
+}
+
 #[test]
 fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     let dir = tempfile::tempdir().unwrap();

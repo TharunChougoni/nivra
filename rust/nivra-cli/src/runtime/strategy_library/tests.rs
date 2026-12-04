@@ -828,6 +828,7 @@ fn a_lane_choice_counts_only_under_the_policy_it_was_made_under() {
         .append(ControlRecord {
             at_ms: 3,
             control: Control::LaneSelect {
+                sleeve: nivra_core::sleeve::Sleeve::Cash,
                 strategy_id: None,
                 reason: "stand down".into(),
                 turn_id: None,

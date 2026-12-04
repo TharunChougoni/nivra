@@ -12,14 +12,14 @@ and the internet; read [what that shell can reach](#research-coding-tools).
 
 With `strategy_execution` enabled, code executes cash entries from the running
 strategy and the equity lane chooses and supervises that strategy. No lane
-trades Nifty options. The strategy in `strategy_execution.options_fallback`
-opens them, and no lane chooses it
+trades Nifty options. A strategy from `strategy_execution.options_fallback`
+opens them, and the equity lane chooses which one or stands the sleeve down
 ([Nifty option strategies](STRATEGY.md#nifty-option-strategies)). Held options
 keep their stops, targets and expiry handling ([DIRECTION](DIRECTION.md)).
 
 | Lane | Role | Owns | Ends each turn with |
 | --- | --- | --- | --- |
-| `equity` | `portfolio` | Cash strategy supervision: the pre-open choice, the open and pre-close reviews, `regime_changed`, `strategy_health`, `quiet` | `strategy_select` (never null while fallbacks are configured) |
+| `equity` | `portfolio` | Strategy supervision on the cash and options sleeves: the pre-open choice, the open and pre-close reviews, `regime_changed`, `strategy_health`, `quiet` | `strategy_select` for cash (never null while cash fallbacks are configured) |
 | `research` | `researcher` | Requests, `strategy_search`, after-close, agenda, drift and the research loop | A short report and workspace files |
 | `review` | `reviewer` | Once, after the session seal | Memory carried into the next session |
 
@@ -276,6 +276,25 @@ that names the challenger. The host checks the evidence against the turn's
 cutoff before it publishes the choice. A missing comparison returns
 `agent_strategy_select_comparison_held: comparison_required`.
 
+### Who enters option positions
+
+The equity lane also supervises the options sleeve. When `nifty_options` is
+enabled and `strategy_execution.options_fallback` names a strategy, the equity
+brief has `strategies.options`: the running strategy, the configured list, the
+lane's standing choice, live outcomes, and the executor's state, chain coverage
+and counters. `strategy_select` with `sleeve: "options"` takes one of those
+strategies as `fallback:<name>`, or `null` to stand the sleeve down. Without an
+options executor it fails with `agent_strategy_select_options_disabled`.
+
+A turn can choose for both sleeves. Each choice applies on its own after the
+turn completes ok. The turn journal records the cash choice in `selection` and
+the options choice in `options_selection`. Comparisons replay cash strategies
+only, so an options choice waits for none.
+
+The choice, a stand-down included, stays in force across sessions until the
+lane makes another one or the planner policy changes. With no choice in force,
+the first strategy in the list that passes the static check runs.
+
 ## Tools
 
 Rust publishes a JSON schema per tool and lane, and only for tools the planner
@@ -289,7 +308,7 @@ config enables. A call to a tool outside the lane fails with
 | `decisions` | All | This session's recorded decisions: strategy choices, any saved plan attempts, each one's fills and net result after costs, and what each strategy that ran did |
 | `analysis`, `research_status`, `research_result` | All | Queue and read registered analysis tasks and research answers |
 | `list`, `read` | Equity, review | Read the workspace. Equity reads the research workspace (strategy documents, references and notes) |
-| `strategy_select` | Equity | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. Only with `strategy_execution.enabled`. Applies after a successful turn. A switch follows the session's comparison once requested. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
+| `strategy_select` | Equity | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. With `sleeve: "options"`, pick from `options_fallback` or stand that sleeve down with `null`. Only with `strategy_execution.enabled`. Applies after a successful turn. A cash switch follows the session's comparison once requested. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
 | `research` | Equity | Queue a research request with up to eight `refs` |
 | `bash`, `read`, `write`, `edit`, `grep`, `find`, `ls` | Research | pi's own coding tools in the research workspace. They are not bridged: see [research coding tools](#research-coding-tools) |
 | `backtest`, `backtest_status`, `backtest_result` | Equity, research | Strategy backtests: a quote-tape replay queues behind the running replay and answers with a task ID, and an `archive_bars` run queues in the research queue; read the result when the job finishes |

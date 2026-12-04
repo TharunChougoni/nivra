@@ -43,7 +43,7 @@ pub(crate) struct Playbook {
     pub text: &'static str,
 }
 
-const SELECT: &str = "an eligible strategy_id from strategies.eligible or fallback:<name> from strategies.fallback; null is refused while fallbacks are configured";
+const SELECT: &str = "an eligible strategy_id from strategies.eligible or fallback:<name> from strategies.fallback; null is refused while fallbacks are configured. With sleeve options, fallback:<name> from strategies.options.fallback or null";
 const REPORT: &str = "plain text under 600 characters: the answer, the evidence ids and paths, what remains uncertain";
 
 macro_rules! playbook {

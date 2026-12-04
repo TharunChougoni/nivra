@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- **The equity lane supervises the options sleeve.** `strategy_select` takes an
+  optional `sleeve`, `cash` by default. With `sleeve: "options"` the lane runs
+  any strategy in `strategy_execution.options_fallback`, or stands the sleeve
+  down with `null`. The choice applies after a successful turn, the running
+  controller picks it up at once, and it stays in force across sessions until
+  the next choice or a planner policy change. The equity brief has
+  `strategies.options` with the running strategy, the configured list and the
+  executor's chain coverage. Turn journals and `/api/v1/agent` record the choice
+  in `options_selection`. See
+  [who enters option positions](docs/AGENT.md#who-enters-option-positions).
+
+  To move an installed host forward, install the binary together with its
+  `agent/` package. Name both shipped strategies in
+  `strategy_execution.options_fallback` so the lane has something to switch
+  between. An options choice adds a `sleeve` field to
+  `strategy-library/controls.json`, which 0.27.0 and earlier refuse with
+  `strategy_controls_invalid`. Before a downgrade, remove the `lane_select`
+  records that have `"sleeve": "options"`.
+
 ### Changed
 
 - **The equity chart moves with each price batch.** Between checkpoints, the

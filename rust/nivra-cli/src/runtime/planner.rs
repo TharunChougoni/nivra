@@ -205,8 +205,8 @@ pub(crate) struct StrategyExecution {
     /// this build. Empty runs nothing until a version is accepted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fallback: Vec<String>,
-    /// Reference options strategies, best first. The first one runs on the
-    /// options sleeve while `nifty_options` is enabled. Empty leaves the
+    /// Reference options strategies, best first. The equity lane's choice, else
+    /// the first one, runs on the options sleeve while `nifty_options` is enabled. Empty leaves the
     /// sleeve without an entry writer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options_fallback: Vec<String>,
@@ -315,6 +315,11 @@ impl PlannerConfig {
     pub(crate) fn runs_sleeve(&self, sleeve: Sleeve) -> bool {
         self.runs_strategies()
             && (sleeve == Sleeve::Cash || !self.sleeve_fallback(sleeve).is_empty())
+    }
+    /// The options sleeve has an executor: this policy names an options
+    /// reference and the book has the option mandate.
+    pub(crate) fn runs_options(&self, c: &Config) -> bool {
+        c.nifty_options.enabled && self.runs_sleeve(Sleeve::Options)
     }
     /// The cash fallbacks and the policy digest that strategy choices are
     /// bound to.
