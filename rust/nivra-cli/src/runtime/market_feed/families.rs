@@ -7,6 +7,7 @@ use super::*;
 use crate::runtime::options::universe::{
     MAX_BOD_BYTES, MAX_BOD_DECODED, MAX_BOD_ROWS, bod_expiry_date, number, text,
 };
+use crate::runtime::wide::universe::Universe;
 use nivra_core::finance::{Amount, Price};
 use nivra_core::market::Segment;
 use nivra_core::time::ExchangeDate;
@@ -191,16 +192,16 @@ const MAX_SUSPENDED_ROWS: usize = 300_000;
 /// The session manifest that dates and hashes the instrument master. A file
 /// prepared for another day, or one that changed after preparation, cannot
 /// speak for this session's ticks, lots or suspensions.
-fn session_manifest(c: &Config, bod: &[u8]) -> Result<Value> {
+fn session_manifest(c: &Config, bod: &[u8]) -> Result<Universe> {
     let path = c.directory.join("wide-universe.json");
     let bytes =
         crate::read_bounded(&path, MAX_MANIFEST_BYTES).map_err(|_| "feed_bod_unavailable")?;
-    let manifest: Value =
+    let manifest: Universe =
         serde_json::from_slice(&bytes).map_err(|_| "feed_bod_master_unrecorded")?;
-    if manifest["session"].as_str() != Some(&c.session.to_string()) {
+    if manifest.session != c.session {
         return Err("feed_bod_session_mismatch".into());
     }
-    if manifest["source_hashes"]["upstox_nse_bod_sha256"].as_str() != Some(&digest(bod)) {
+    if manifest.broker_sha256 != digest(bod) {
         return Err("feed_bod_master_changed".into());
     }
     Ok(manifest)
@@ -208,13 +209,13 @@ fn session_manifest(c: &Config, bod: &[u8]) -> Result<Value> {
 
 /// The contracts the session's suspended list blocks. The list is dated and
 /// hashed with the same manifest as the BOD.
-fn suspended_contracts(c: &Config, manifest: &Value) -> Result<BTreeSet<String>> {
+fn suspended_contracts(c: &Config, manifest: &Universe) -> Result<BTreeSet<String>> {
     let bytes = fs::read(c.directory.join("upstox-suspended.json.gz"))
         .map_err(|_| "feed_suspended_unavailable")?;
     if bytes.len() as u64 > MAX_BOD_BYTES {
         return Err("feed_suspended_size".into());
     }
-    if manifest["source_hashes"]["upstox_suspended_bod_sha256"].as_str() != Some(&digest(&bytes)) {
+    if manifest.suspended_sha256 != digest(&bytes) {
         return Err("feed_suspended_master_changed".into());
     }
     struct Rows {

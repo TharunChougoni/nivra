@@ -10,6 +10,15 @@
   and removed the obsolete `0.25.0` pre-signature migration ceremony from
   `docs/OPERATIONS.md` and `docs/DEVELOPMENT.md`.
 
+### Fixed
+
+- Derivative families load on the Full socket again. The loader looked for the
+  master's hashes under a `source_hashes` key that `wide-universe.json` never
+  had, so every session since `0.26.0` reported `feed_bod_master_changed` and
+  streamed no family. It now reads the manifest as the type that writes it.
+  Upgrade the binary and restart `nivra-paper.service`; the saved manifest
+  needs no change.
+
 ## 0.26.1 — 2026-12-04
 
 ### Fixed

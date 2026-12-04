@@ -28,7 +28,7 @@ use projection::execution_projection;
 use shadow::{ShadowScorer, ShadowSelection};
 #[cfg(test)]
 use shadow::{sandbox_failure_detail, shadow_regime_inputs};
-mod universe;
+pub(in crate::runtime) mod universe;
 use alerts::{scanner_fresh_drop, scanner_fresh_drop_feed_ready};
 use nivra_core::execution::{Portfolio, Scanner, a};
 use nivra_core::feature_store::FeatureStore;

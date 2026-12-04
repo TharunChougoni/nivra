@@ -71,7 +71,11 @@ fn bod() -> Vec<u8> {
     let mut bad_tick = row("NSE_FO|BADTICK", "CE", 26_000, WEEKLY, nifty);
     bad_tick["tick_size"] = json!(0);
     rows.push(bad_tick);
-    rows.push(json!({"segment":"NSE_EQ","exchange":"NSE","instrument_key":"NSE_EQ|INE0","underlying_key":nifty}));
+    rows.push(json!({
+        "segment":"NSE_EQ","exchange":"NSE","trading_symbol":"AAA","instrument_type":"EQ",
+        "isin":"INE000000001","instrument_key":"NSE_EQ|INE000000001","lot_size":1,
+        "tick_size":5,"security_type":"NORMAL","underlying_key":nifty
+    }));
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     std::io::Write::write_all(
         &mut encoder,
@@ -232,58 +236,29 @@ fn gzip(text: &str) -> Vec<u8> {
 
 /// A derivative contract's tick, lot and suspension come from the session's
 /// dated master, never from whatever file is lying in the directory. The
-/// manifest records the session and the file hashes; a BOD for another day,
-/// a BOD that changed after preparation and a suspended contract are all
-/// refused instead of being streamed as live context (#76).
+/// universe preparation writes the manifest here, as it does on a host: a BOD
+/// for another day, a BOD or suspended list that changed after preparation and
+/// a suspended contract are all refused instead of being streamed as live
+/// context (#76).
 #[test]
 fn a_bod_that_is_not_the_sessions_master_never_supplies_contracts() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = crate::runtime::tests::config(dir.path());
     c.session = "2026-10-16".parse().unwrap();
+    let security =
+        gzip("TckrSymb,SctySrs,ISIN,NewBrdLotQty,ElgbltyNrmlMkt\nAAA,EQ,INE000000001,1,1\n");
     let bod = bod();
-    let suspended = gzip("[]");
-    fs::write(c.directory.join("upstox-NSE.json.gz"), &bod).unwrap();
-    fs::write(c.directory.join("upstox-suspended.json.gz"), &suspended).unwrap();
-    let manifest = |session: &str, bod_hash: &str, suspended_hash: &str| {
-        json!({
-            "session":session,"file_date":session,
-            "source_hashes":{
-                "upstox_nse_bod_sha256":bod_hash,
-                "upstox_suspended_bod_sha256":suspended_hash
-            }
-        })
-        .to_string()
+    let freeze = |c: &Config, suspended: &[u8]| {
+        crate::runtime::wide::universe::freeze(c, &security, &bod, suspended).unwrap();
     };
-    // A master prepared for another session cannot date today's ticks.
-    fs::write(
-        c.directory.join("wide-universe.json"),
-        manifest("2026-10-15", &digest(&bod), &digest(&suspended)),
-    )
-    .unwrap();
-    assert_eq!(
-        Families::load(&c, &settings())
+    let refusal = |c: &Config| {
+        Families::load(c, &settings())
             .err()
-            .map(|e| failure_code(e.as_ref())),
-        Some("feed_bod_session_mismatch".into())
-    );
-    // A file that changed after the session recorded it is not the master.
-    fs::write(
-        c.directory.join("wide-universe.json"),
-        manifest("2026-10-16", &"0".repeat(64), &digest(&suspended)),
-    )
-    .unwrap();
-    assert_eq!(
-        Families::load(&c, &settings())
-            .err()
-            .map(|e| failure_code(e.as_ref())),
-        Some("feed_bod_master_changed".into())
-    );
+            .map(|e| failure_code(e.as_ref()))
+    };
     // The session's own master always carries its date.
-    fs::write(
-        c.directory.join("wide-universe.json"),
-        manifest("2026-10-16", &digest(&bod), &digest(&suspended)),
-    )
-    .unwrap();
+    freeze(&c, &gzip("[]"));
+    assert_eq!(refusal(&c), None);
     let families = Families::load(&c, &settings()).unwrap();
     assert_eq!(
         families.session(),
@@ -291,17 +266,23 @@ fn a_bod_that_is_not_the_sessions_master_never_supplies_contracts() {
     );
     assert_eq!(families.suspended_contracts(), 0);
     assert!(families.contracts().contains_key("NSE_FO|NFUT1"));
-    // A suspended contract is recorded and never streamed, sized or traded.
+    // A master prepared for another session cannot date today's ticks.
+    let mut next = c.clone();
+    next.session = "2026-10-19".parse().unwrap();
+    assert_eq!(refusal(&next), Some("feed_bod_session_mismatch".into()));
+    // A file that changed after the session recorded it is not the master.
+    let bod_path = c.directory.join("upstox-NSE.json.gz");
+    fs::write(&bod_path, gzip("[]")).unwrap();
+    assert_eq!(refusal(&c), Some("feed_bod_master_changed".into()));
+    fs::write(&bod_path, &bod).unwrap();
     let blocked = gzip(
         &json!([{"segment":"NSE_FO","instrument_type":"FUT","instrument_key":"NSE_FO|NFUT1"}])
             .to_string(),
     );
     fs::write(c.directory.join("upstox-suspended.json.gz"), &blocked).unwrap();
-    fs::write(
-        c.directory.join("wide-universe.json"),
-        manifest("2026-10-16", &digest(&bod), &digest(&blocked)),
-    )
-    .unwrap();
+    assert_eq!(refusal(&c), Some("feed_suspended_master_changed".into()));
+    // A suspended contract is recorded and never streamed, sized or traded.
+    freeze(&c, &blocked);
     let families = Families::load(&c, &settings()).unwrap();
     assert_eq!(families.suspended_contracts(), 1);
     assert!(!families.contracts().contains_key("NSE_FO|NFUT1"));

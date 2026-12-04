@@ -6,14 +6,14 @@ const SUSPENDED: &str =
     "https://assets.upstox.com/market-quote/instruments/exchange/suspended-instrument.json.gz";
 pub(super) use nivra_core::execution::Instrument;
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct Universe {
+pub(in crate::runtime) struct Universe {
     pub instruments: Vec<Instrument>,
     pub exclusions: BTreeMap<String, usize>,
     file_date: NaiveDate,
-    pub(super) session: NaiveDate,
+    pub(in crate::runtime) session: NaiveDate,
     security_sha256: String,
-    broker_sha256: String,
-    suspended_sha256: String,
+    pub(in crate::runtime) broker_sha256: String,
+    pub(in crate::runtime) suspended_sha256: String,
     received_ms: i64,
     /// The dated master every instrument's tick, lot and suspension came
     /// from. A manifest prepared before this field existed is filled from the
@@ -343,6 +343,32 @@ pub(super) fn store_in_archive(c: &Config, u: &Universe) -> Result<()> {
     Ok(())
 }
 
+/// Validate the session's three source files, then save them with the manifest
+/// that dates and hashes them. `wide-universe.json` is the serialized
+/// [`Universe`]; `dashboard_projection` is never written to disk.
+pub(in crate::runtime) fn freeze(
+    c: &Config,
+    security: &[u8],
+    broker: &[u8],
+    suspended: &[u8],
+) -> Result<Universe> {
+    let u = build(c, security, broker, suspended)?;
+    for (path, bytes) in [
+        (security_path(c), security),
+        (c.directory.join("upstox-NSE.json.gz"), broker),
+        (c.directory.join("upstox-suspended.json.gz"), suspended),
+    ] {
+        fs::write(&path, bytes)?;
+        fs::File::open(path)?.sync_all()?;
+    }
+    let tmp = c.directory.join("wide-universe.tmp");
+    fs::write(&tmp, serde_json::to_vec(&u)?)?;
+    fs::File::open(&tmp)?.sync_all()?;
+    fs::rename(tmp, c.directory.join("wide-universe.json"))?;
+    fs::File::open(&c.directory)?.sync_all()?;
+    Ok(u)
+}
+
 pub(super) fn prepare(client: &data::Client, c: &Config) -> Result<Universe> {
     if let Ok(u) = cached(c) {
         store_in_archive(c, &u)?;
@@ -359,20 +385,7 @@ pub(super) fn prepare(client: &data::Client, c: &Config) -> Result<Universe> {
     let security = download(client, &url, 5_000_000)?;
     let broker = download(client, BOD, 10_000_000)?;
     let suspended = download(client, SUSPENDED, 5_000_000)?;
-    let u = build(c, &security, &broker, &suspended)?;
-    for (path, bytes) in [
-        (security_path(c), security),
-        (c.directory.join("upstox-NSE.json.gz"), broker),
-        (c.directory.join("upstox-suspended.json.gz"), suspended),
-    ] {
-        fs::write(&path, bytes)?;
-        fs::File::open(path)?.sync_all()?;
-    }
-    let tmp = c.directory.join("wide-universe.tmp");
-    fs::write(&tmp, serde_json::to_vec(&u)?)?;
-    fs::File::open(&tmp)?.sync_all()?;
-    fs::rename(tmp, c.directory.join("wide-universe.json"))?;
-    fs::File::open(&c.directory)?.sync_all()?;
+    let u = freeze(c, &security, &broker, &suspended)?;
     store_in_archive(c, &u)?;
     Ok(u)
 }
