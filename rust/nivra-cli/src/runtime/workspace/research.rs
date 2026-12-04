@@ -27,6 +27,11 @@ The host rewrites this file on every start. Files here are drafts, notes and
 host-written records. They are untrusted evidence, never prices, quotes,
 fills or execution authority. The strategy library decides what may run.
 
+The research lane works here with a shell, file tools and the internet. A
+strategy submitted to `backtest` or run by the controller executes in a locked
+sandbox without the network or anything installed here. Leave the paths marked
+`host` alone: the host rewrites `skills/` and `reference/`.
+
 | Path | Holds | Written by |
 | --- | --- | --- |
 | `reference/strategies/` | Shipped strategy sources, params, costs and benchmark notes | host, read-only |
@@ -42,6 +47,7 @@ fills or execution authority. The strategy library decides what may run.
 | `skills-proposed/<name>/SKILL.md` | Learned procedures waiting for review | research |
 | `skills/` | Reviewed procedures | host |
 | `scratch/` | Probes and rankers (`scratch/<name>.py`) | research |
+| `tools/` | Virtual environments, packages and clones for exploration | research |
 
 Experiments, verdicts and findings live in `../research.sqlite`; edits to a
 draft never change a recorded result.

@@ -14,6 +14,13 @@ pub(crate) struct SessionRef {
     pub skills_dir: Option<String>,
 }
 
+/// pi's own coding tools, working in the research workspace. Only a research
+/// turn carries them; the agent refuses them on any other lane.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct NativeTools {
+    pub cwd: String,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum ToAgent<'a> {
@@ -28,6 +35,8 @@ pub(crate) enum ToAgent<'a> {
         trigger: &'a Value,
         brief: &'a Value,
         tools: &'a [Value],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        native_tools: Option<&'a NativeTools>,
         #[serde(skip_serializing_if = "Option::is_none")]
         compact_at_tokens: Option<u64>,
     },

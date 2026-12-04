@@ -10,6 +10,10 @@ use crate::runtime::planner::PlannerConfig;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+/// pi's coding tools on the research lane, as `agent/src/protocol.ts` names them.
+#[cfg(test)]
+pub(crate) const NATIVE_TOOLS: [&str; 7] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
 const E: Lane = Lane::Equity;
 const R: Lane = Lane::Research;
 const V: Lane = Lane::Review;
@@ -34,8 +38,10 @@ const fn tool(name: &'static str, rust: &'static str, lanes: &'static [Lane]) ->
 /// One table maps every pi name to its Rust executor and the lanes that may
 /// call it, so renaming the Rust internals later is mechanical. `research`
 /// stays out of the research lane: a research turn may not queue research for
-/// itself. Writes, runs and installs belong to the research lane; equity may
-/// replay strategies with `backtest` before it switches.
+/// itself. Research works on files, the shell and the network with pi's own
+/// coding tools, so the workspace tools here serve only the other lanes; a
+/// bridged name may never repeat a native one. Equity may replay strategies
+/// with `backtest` before it switches.
 pub(crate) const TOOLS: &[BridgeTool] = &[
     tool("evidence", "read_evidence", &[E, R, V]),
     tool("snapshot", "get_market_snapshot", &[E, R, V]),
@@ -57,17 +63,14 @@ pub(crate) const TOOLS: &[BridgeTool] = &[
     tool("research_result", "research_task_result", &[E, R, V]),
     tool("research_cancel", "research_task_cancel", &[R]),
     tool("quotes", "research_quote_capture", &[R]),
-    tool("run", "workspace_run", &[R]),
     tool("backtest", "candidate_submit", &[E, R]),
     tool("strategy_compare", "comparison_submit", &[E]),
     tool("strategy_comparison", "comparison_result", &[E]),
     tool("backtest_status", "candidate_status", &[E, R]),
     tool("backtest_result", "candidate_result", &[E, R]),
     tool("backtest_cancel", "candidate_cancel", &[R]),
-    tool("list", "workspace_list", &[E, R, V]),
-    tool("read", "workspace_read", &[E, R, V]),
-    tool("write", "workspace_write", &[R]),
-    tool("install", "workspace_install", &[R]),
+    tool("list", "workspace_list", &[E, V]),
+    tool("read", "workspace_read", &[E, V]),
     tool("search", "web_search", &[E, R]),
     tool("fetch", "web_fetch", &[E, R]),
     tool("news", "news_lookup", &[E, R]),
@@ -142,14 +145,7 @@ pub(crate) fn lane_definitions(
         .filter_map(|tool| match tool.rust {
             None => cfg.runs_strategies().then(strategy_select_definition),
             Some(name) => rust.iter().find(|definition| definition["name"] == name).map(
-                |definition| {
-                    let description = match tool.name {
-                        "write" => json!("Write UTF-8 notes or skills, strategy drafts at strategies/<name>/draft.py, or a Python ranker at scratch/<name>.py."),
-                        "run" => json!("Run a Python ranker at scratch/<name>.py in the no-network sandbox. Supply input as a JSON object encoded as a string, with one feature object per instrument key, and set input_path to null. Read the JSON from sys.argv[1] and print one JSON object mapping input instrument keys to finite scores. Reviewed allowlisted scripts also run offline and may use a workspace input_path or sibling params. All scores are advisory evidence."),
-                        _ => definition["description"].clone(),
-                    };
-                    json!({"name":tool.name,"description":description,"parameters":definition["parameters"]})
-                },
+                |definition| json!({"name":tool.name,"description":definition["description"],"parameters":definition["parameters"]}),
             ),
         })
         .collect())

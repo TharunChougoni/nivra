@@ -139,6 +139,9 @@ fn check(args: &Args) -> Result<(bool, Value)> {
     std::fs::create_dir_all(&book)?;
     let mut paper = fixture.paper;
     paper["directory"] = json!(book);
+    // The workspace and the strategy library live under the sessions root, whose
+    // default is the operator's own.
+    paper["sessions_root"] = json!(scratch.join("sessions"));
     let c: Config = serde_json::from_value(paper).map_err(|_| "agent_check_paper_invalid")?;
     let cfg: PlannerConfig =
         serde_json::from_value(fixture.planner).map_err(|_| "agent_check_planner_invalid")?;
@@ -208,9 +211,14 @@ fn check(args: &Args) -> Result<(bool, Value)> {
                 .any(|call| call.name == *name && call.ok)
         })
         && !research.is_empty()
-        && research
-            .iter()
-            .all(|turn| turn.outcome.status == TurnStatus::Ok)
+        && research.iter().all(|turn| {
+            turn.outcome.status == TurnStatus::Ok
+                && turn
+                    .outcome
+                    .tool_calls
+                    .iter()
+                    .any(|call| call.native && call.name == "bash" && call.ok)
+        })
         && delivered_before > 0
         && delivered_after == 0
         && second.outcome.status == TurnStatus::Ok;

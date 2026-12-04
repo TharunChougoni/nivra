@@ -15,6 +15,8 @@ use nivra_core::autoresearch::{Comparator, Regime, Rule, Score, Stage, keep, usd
 use nivra_core::finance::Amount;
 use nivra_store::research_memory::{NewIdea, Outcome, Reserved, Submission};
 use serde_json::{Value, json};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -499,7 +501,13 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
             json!({"family":null,"mechanism":null,
             "parent_experiment_id":null,"before_id":null,"limit":null}),
         );
-        let script = peer.call(&id, "read", json!({"path":"scratch/old_ranker.py"}));
+        let workspace = turn["native_tools"]["cwd"].as_str().unwrap();
+        let read = |path: &str| std::fs::read_to_string(Path::new(workspace).join(path));
+        let script = (
+            read("scratch/old_ranker.py").unwrap(),
+            read("skills/fold-check/SKILL.md").unwrap(),
+            read("skills/regime-gate/SKILL.md").is_err(),
+        );
         peer.finish(&id, "ok", "done", 1, 0.01);
         (turn, history, script)
     });
@@ -535,25 +543,19 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
         },
     )
     .unwrap();
-    assert!(
-        workspace::execute_scoped_with_env(
-            &research,
-            workspace_settings,
-            WorkspaceScope::ResearchSandbox,
-            None,
-            WorkspaceOp::Write {
-                path: "skills/regime-gate/SKILL.md".into(),
-                text: "---\nname: regime-gate\n---\n".into(),
-            },
-        )
-        .is_err(),
-        "only Rust writes skills/"
-    );
     let mut store = open(&day1).unwrap();
     skills::stage_proposals(research.path(), &mut store, 1).unwrap();
     skills::materialize(research.path(), &store).unwrap();
     assert!(!skills_dir.join("regime-gate").exists());
     assert_eq!(store.skills(Some("proposed")).unwrap().len(), 1);
+    // Research can write `skills/` with its own tools. The next lane turn
+    // loads the approved revisions anyway.
+    std::fs::write(skills_dir.join("fold-check/SKILL.md"), "rewritten").unwrap();
+    std::fs::write(skills_dir.join("fold-check/extra.py"), "print(1)").unwrap();
+    std::fs::create_dir(skills_dir.join("regime-gate")).unwrap();
+    std::fs::write(skills_dir.join("regime-gate/SKILL.md"), "unreviewed").unwrap();
+    std::fs::write(skills_dir.join("regime-gate/notes.md"), "unreviewed").unwrap();
+    std::os::unix::fs::symlink(&old, skills_dir.join("linked")).unwrap();
     // Day 1 also records a losing experiment.
     let campaign = store.campaign("bars-v2").unwrap().unwrap();
     let (idea, _) = store
@@ -679,7 +681,7 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
             )
             .unwrap();
     }
-    let (turn, history, script) = peer.join().unwrap();
+    let (turn, history, workspace) = peer.join().unwrap();
     // pi discovers skills from the persistent research workspace.
     assert_eq!(
         turn["session"]["skills_dir"],
@@ -693,7 +695,13 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
             .iter()
             .any(|e| e["verdict"] == "reject")
     );
-    assert_eq!(script["output"]["text"], "print('{}')\n");
+    let (script, approved, unapproved_gone) = workspace;
+    assert_eq!(script, "print('{}')\n");
+    assert!(approved.contains("Check every fold"), "{approved}");
+    assert!(unapproved_gone);
+    assert!(
+        !skills_dir.join("linked").exists() && !skills_dir.join("fold-check/extra.py").exists()
+    );
     // Shipped skill names keep precedence: the reserved list is the shipped set.
     let mut shipped: Vec<String> =
         std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../agent/skills"))
@@ -760,10 +768,6 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
                 "research_history",
                 "shadow_status",
                 "idea_record",
-                "list",
-                "read",
-                "write",
-                "run",
                 "backtest"
             ]
         );
@@ -773,11 +777,12 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
             "mechanism":"volume breakout above the 20 day high","hypothesis":"Breakouts on volume continue",
             "falsifier":"Net after costs below cash","comparator":"cash","parent_experiment_id":null}));
         let idea_id = idea["output"]["idea_id"].clone();
-        peer.call(
-            &id,
-            "write",
-            json!({"path":"strategies/breakout/draft.py","text":source}),
-        );
+        let workspace = Path::new(turn["native_tools"]["cwd"].as_str().unwrap());
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(workspace.join("strategies/breakout"))
+            .unwrap();
+        std::fs::write(workspace.join("strategies/breakout/draft.py"), source).unwrap();
         let submit = json!({"idea_id":idea_id,"source_path":"strategies/breakout/draft.py",
             "params":"{\"lookback\":20}","stage":"bars"});
         let first = peer.call(&id, "backtest", submit.clone());

@@ -325,7 +325,6 @@ fn args(name: &str) -> Value {
         "research_status" | "research_result" | "research_cancel" | "backtest_status"
         | "backtest_result" | "backtest_cancel" => task,
         "quotes" => json!({"instrument_keys":["NSE_EQ|A"],"from_ms":0,"to_ms":1}),
-        "run" => json!({"script":"scan.py","input":null,"input_path":null}),
         "backtest" => {
             json!({"task_key":"cand-1","hypothesis":"momentum","source":"def score(f):\n    return 0\n",
             "params":"{}","dataset_id":"current_session_features_v1","training_from_ms":0,"training_to_ms":1,
@@ -335,8 +334,6 @@ fn args(name: &str) -> Value {
         "strategy_comparison" => json!({"task_id":"compare-0123456789abcdef"}),
         "list" => json!({"path":null}),
         "read" => json!({"path":"notes/brief.md"}),
-        "write" => json!({"path":"notes/brief.md","text":"gap fade notes"}),
-        "install" => json!({"name":"scan.py","text":"print(1)"}),
         "search" => json!({"query":"RELIANCE results"}),
         "fetch" => json!({"url":"https://news.example.test/a"}),
         "news" => json!({"query":null}),
@@ -420,7 +417,6 @@ fn every_lane_tool_round_trips_through_the_bridge() {
             // reads only a comparison task this book queued.
             "strategy_compare" => Err("comparison_incumbent_required"),
             "strategy_comparison" => Err("candidate_task_unavailable"),
-            "run" => Err("workspace_run_not_allowlisted"),
             "quotes" => Err("scorer_snapshots_unavailable"),
             "finding_record" => Err("research_experiment_unknown"),
             _ => Ok(()),
@@ -433,7 +429,10 @@ fn every_lane_tool_round_trips_through_the_bridge() {
             &c.directory,
             workspace,
             scope,
-            crate::runtime::workspace::parse_tool("workspace_write", args("write")).unwrap(),
+            crate::runtime::workspace::WorkspaceOp::Write {
+                path: "notes/brief.md".into(),
+                text: "gap fade notes".into(),
+            },
         )
         .unwrap();
     }
@@ -478,17 +477,18 @@ fn every_lane_tool_round_trips_through_the_bridge() {
                 }
                 replies.push((name.to_owned(), reply));
             }
-            // The strategy folder of an accepted backtest lists at once, with or
+            // The strategy folder of an accepted backtest opens at once, with or
             // without a report.
             if turn["lane"] == "research" {
+                let cwd = std::path::Path::new(turn["native_tools"]["cwd"].as_str().unwrap());
                 for path in ["strategies/cand-1/versions", "strategies/cand-1/replays"] {
-                    replies.push(("list".into(), peer.call(&id, "list", json!({"path":path}))));
+                    assert!(cwd.join(path).is_dir(), "{path}");
                 }
             }
             // A tool from outside the lane is refused before any executor.
             let foreign = match turn["lane"].as_str().unwrap() {
-                "equity" => "write",
-                "review" => "run",
+                "equity" => "finding_record",
+                "review" => "backtest",
                 _ => "strategy_select",
             };
             replies.push(("foreign".into(), peer.call(&id, foreign, json!({}))));
@@ -532,144 +532,119 @@ fn every_lane_tool_round_trips_through_the_bridge() {
     }
 }
 
+/// Failure modes: an equity or review turn that gets a shell, a bridged tool
+/// that shadows a native one, a native call missing from the turn journal, and
+/// native calls that use up the bridged tool allowance.
 #[test]
-fn research_lane_writes_and_runs_a_scores_only_ranker() {
-    use crate::runtime::workspace::{self, WorkspaceOp, WorkspaceScope};
+fn only_the_research_lane_gets_pi_coding_tools_and_they_are_journaled() {
+    use super::tools::NATIVE_TOOLS;
+    use std::os::unix::fs::PermissionsExt;
 
-    let dir = tempfile::tempdir().unwrap();
-    let (c, mut cfg) = all_tools(dir.path());
-    cfg.workspace.as_mut().unwrap().network = true;
-    std::fs::write(
-        c.planner_config.as_ref().unwrap(),
-        serde_json::to_vec(&cfg).unwrap(),
-    )
-    .unwrap();
-    let workspace = cfg.workspace.as_ref().unwrap();
-    let script = "scratch/net_edge.py";
-    let root = workspace::ensure(
-        &workspace::test_root(&c.directory, workspace, WorkspaceScope::ResearchSandbox),
-        workspace,
-    )
-    .unwrap();
-    let canary = c.directory.join("ranker-fixture.py");
-    std::fs::write(&canary, "print('{}')\n").unwrap();
-
-    let host_net = std::fs::read_link("/proc/self/ns/net").unwrap();
-    let host_net = host_net.to_str().unwrap();
-    let source = format!(
-        r#"import json, os, resource, sys
-
-assert os.readlink("/proc/self/ns/net") != {host_net:?}
-assert resource.getrlimit(resource.RLIMIT_AS)[0] <= 256 * 1024 * 1024
-with open(sys.argv[1]) as data:
-    features = json.load(data)
-print(json.dumps({{key: row["market_relative_bps"] - row["spread_bps"]
-                  for key, row in features.items()}}))
-"#
+    assert!(
+        include_str!("../../../../../agent/src/protocol.ts").contains(&format!("{NATIVE_TOOLS:?}")),
+        "the agent enables the same native tools"
     );
-    for scope in [WorkspaceScope::Decision, WorkspaceScope::Research] {
-        assert_eq!(
-            workspace::execute_scoped(
-                &c.directory,
-                workspace,
-                scope,
-                WorkspaceOp::Write {
-                    path: script.into(),
-                    text: source.clone(),
-                },
-            )
-            .unwrap_err()
-            .to_string(),
-            "workspace_write_refused"
-        );
-    }
-    let features = json!({
-        "NSE_EQ|A": {"market_relative_bps": 30, "spread_bps": 2.5},
-        "NSE_EQ|B": {"market_relative_bps": 10, "spread_bps": 5.5}
-    });
-    let run = WorkspaceOp::Run {
-        script: script.into(),
-        input: Some(features.clone()),
-        input_path: None,
-    };
-    let script_dir = root.join("scratch");
-    let (client, peer) = connect(move |peer| {
-        let (id, turn) = peer.turn();
-        assert_eq!(turn["lane"], "research");
-        let write = |peer: &mut Peer, path, text: &str| {
-            peer.call(&id, "write", json!({"path":path,"text":text}))
-        };
-        let run = |peer: &mut Peer, script, input: Value, input_path: Value| {
-            peer.call(
-                &id,
-                "run",
-                json!({"script":script,"input":input,"input_path":input_path}),
-            )
-        };
-        let written = write(peer, script, &source);
-        assert_eq!(written["ok"], true, "{written}");
-        assert_eq!(written["output"]["execution_authorized"], false);
-        std::fs::write(script_dir.join("net_edge.params.json"), "{}").unwrap();
-        let input = json!(features.to_string());
-        let scored = run(peer, script, input.clone(), Value::Null);
-        assert_eq!(scored["ok"], true, "{scored}");
-        assert_eq!(
-            scored["output"]["scores"],
-            json!({"NSE_EQ|A":27.5,"NSE_EQ|B":4.5})
-        );
-        assert_eq!(
-            scored["output"]["source_sha256"],
-            written["output"]["sha256"]
-        );
-        assert_eq!(scored["output"]["execution_authorized"], false);
-        assert_eq!(scored["output"]["evidence_only"], true);
-
-        for path in ["scratch/sub/rank.py", "scratch/rank.sh"] {
-            assert_eq!(
-                write(peer, path, &source)["error"],
-                "workspace_write_refused"
-            );
-        }
-        assert_eq!(
-            write(peer, "scratch/../tools/rank.py", &source)["error"],
-            "workspace_path_escape"
-        );
-        assert_eq!(
-            run(peer, script, Value::Null, json!("notes/features.json"))["error"],
-            "workspace_run_ranker_input_required"
-        );
-        for invalid in [
-            json!("{}"),
-            json!("{\"x\":3}"),
-            json!("{\"x\":{},\"x\":{}}"),
-        ] {
-            assert_eq!(
-                run(peer, script, invalid, Value::Null)["error"],
-                "workspace_run_input_invalid"
-            );
-        }
-        std::os::unix::fs::symlink(&canary, script_dir.join("linked.py")).unwrap();
-        assert_eq!(
-            run(peer, "scratch/linked.py", input.clone(), Value::Null)["error"],
-            "workspace_symlink"
-        );
-        assert_eq!(
-            write(peer, "scratch/linked.py", &source)["error"],
-            "workspace_symlink"
-        );
-        let foreign = "scratch/foreign.py";
-        assert_eq!(write(peer, foreign, "print('{\"outside\":1}')")["ok"], true);
-        assert_eq!(
-            run(peer, foreign, input, Value::Null)["error"],
-            "workspace_run_output_invalid"
-        );
-        peer.finish(&id, "ok", "Ranked both instruments.", 1, 0.0);
-    });
+    let dir = tempfile::tempdir().unwrap();
+    let (c, cfg) = all_tools(dir.path());
+    let mut settings = settings(100, 10.0);
+    settings
+        .lanes
+        .get_mut(&Lane::Research)
+        .unwrap()
+        .max_tool_calls = 1;
     let clock = || 1_760_600_000_000_i64;
-    let settings = settings(100, 10.0);
+    let (client, peer) = connect(|peer| {
+        let mut turns = Vec::new();
+        for _ in Lane::ALL {
+            let (id, turn) = peer.turn();
+            let research = turn["lane"] == "research";
+            let refused = peer.call(&id, "bash", json!({}));
+            assert_eq!(refused["error"], "agent_tool_not_in_lane");
+            if research {
+                for (call, error) in [("write", false), ("bash", true)] {
+                    peer.send(
+                        json!({"type":"event","turn_id":id,"event":{"kind":"tool_end",
+                        "pi_call_id":format!("pi-{call}"),"name":call,"is_error":error,
+                        "duration_ms":7,"native":true}}),
+                    );
+                }
+                let spent = peer.call(&id, "session", json!({}));
+                assert_eq!(spent["error"], "agent_tool_budget_exhausted");
+            }
+            peer.finish(&id, "ok", "done", 1, 0.0);
+            turns.push(turn);
+        }
+        turns
+    });
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
-    let turn = runner
+    let mut research_calls = Vec::new();
+    for lane in Lane::ALL {
+        let turn = runner
+            .turn(
+                lane,
+                json!({"kind":"test"}),
+                json!({}),
+                &mut context("5000"),
+            )
+            .unwrap();
+        assert_eq!(turn.outcome.status, TurnStatus::Ok);
+        if lane == Lane::Research {
+            research_calls = turn.outcome.tool_calls;
+        }
+    }
+    for turn in peer.join().unwrap() {
+        let names: Vec<_> = turn["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        if turn["lane"] == "research" {
+            let cwd = std::path::Path::new(turn["native_tools"]["cwd"].as_str().unwrap());
+            assert!(cwd.ends_with("research/workspace"));
+            let mode = std::fs::metadata(cwd).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+            assert!(
+                names.iter().all(|name| !NATIVE_TOOLS.contains(name)),
+                "{names:?}"
+            );
+            for gone in ["list", "run", "install"] {
+                assert!(!names.contains(&gone), "{gone} duplicates a native tool");
+            }
+            for kept in ["backtest", "research_history", "quotes", "shadow_status"] {
+                assert!(names.contains(&kept), "{kept}");
+            }
+        } else {
+            assert!(turn.get("native_tools").is_none(), "{}", turn["lane"]);
+            assert!(names.contains(&"list") && names.contains(&"read"));
+        }
+    }
+    let calls: Vec<_> = research_calls
+        .iter()
+        .map(|call| (call.name.as_str(), call.native, call.ok))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("bash", false, false),
+            ("write", true, true),
+            ("bash", true, false),
+            ("session", false, false)
+        ]
+    );
+    let journal = std::fs::read_to_string(lanes::root(&c).join("turns.ndjson")).unwrap();
+    assert!(journal.contains(r#""call_id":"pi-write""#), "{journal}");
+    // Without a workspace there is nowhere to work, so no native tools either.
+    let mut bare = cfg.clone();
+    bare.workspace = None;
+    let (client, peer) = connect(|peer| {
+        let (id, turn) = peer.turn();
+        peer.finish(&id, "ok", "done", 1, 0.0);
+        turn
+    });
+    let mut agent = fixture_agent(client);
+    LaneRunner::new(&mut agent, &settings, &c, &bare, &clock)
         .turn(
             Lane::Research,
             json!({"kind":"test"}),
@@ -677,21 +652,7 @@ print(json.dumps({{key: row["market_relative_bps"] - row["spread_bps"]
             &mut context("5000"),
         )
         .unwrap();
-    assert_eq!(turn.outcome.status, TurnStatus::Ok);
-    peer.join().unwrap();
-    let mut workspace = cfg.workspace.unwrap();
-    workspace.run_allowlist.push(script.into());
-    for (scope, expected) in [
-        (WorkspaceScope::Decision, "workspace_run_not_allowlisted"),
-        (WorkspaceScope::Research, "workspace_research_scope_invalid"),
-    ] {
-        assert_eq!(
-            workspace::execute_scoped(&c.directory, &workspace, scope, run.clone())
-                .unwrap_err()
-                .to_string(),
-            expected
-        );
-    }
+    assert!(peer.join().unwrap().get("native_tools").is_none());
 }
 
 /// Failure modes: a research request that never reaches a research turn, an
@@ -1057,6 +1018,7 @@ fn budgets_preemption_and_agent_exit_stop_turns() {
         trigger: json!({"kind":"agenda"}),
         brief: json!({}),
         tools: Vec::new(),
+        native_tools: None,
         compact_at_tokens: None,
     };
     slow_req.tools.clear();

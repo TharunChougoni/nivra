@@ -37,7 +37,8 @@ pub(crate) struct Playbook {
     pub terminal: Terminal,
     /// What the terminal call may contain.
     pub allowed: &'static str,
-    /// The tools the playbook works with; each is in the lane's tool table.
+    /// The tools the playbook works with; each is in the lane's tool table, or
+    /// one of pi's coding tools on the research lane.
     pub tools: &'static [&'static str],
     pub text: &'static str,
 }
@@ -114,7 +115,9 @@ playbook!(
         "backtest",
         "backtest_status",
         "backtest_result",
+        "bash",
         "read",
+        "edit",
         "write",
         "finding_record"
     ]
@@ -130,6 +133,9 @@ playbook!(
         "backtest",
         "backtest_status",
         "backtest_result",
+        "bash",
+        "read",
+        "edit",
         "write",
         "finding_record"
     ]
@@ -143,7 +149,9 @@ playbook!(
     [
         "research_history",
         "backtest",
+        "bash",
         "read",
+        "edit",
         "write",
         "idea_record",
         "finding_record"
@@ -159,6 +167,7 @@ playbook!(
         "research_history",
         "backtest",
         "backtest_result",
+        "bash",
         "finding_record"
     ]
 );
@@ -169,12 +178,16 @@ playbook!(
     Report,
     REPORT,
     [
-        "list",
+        "bash",
         "read",
+        "edit",
+        "write",
+        "grep",
+        "find",
+        "ls",
         "backtest",
         "backtest_status",
         "backtest_result",
-        "write",
         "finding_record"
     ]
 );
@@ -218,12 +231,13 @@ pub(crate) fn for_turn(lane: Lane, triggers: &[Trigger]) -> Vec<&'static Playboo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::agent::tools::TOOLS;
+    use crate::runtime::agent::tools::{NATIVE_TOOLS, TOOLS};
 
     fn lane_has(lane: Lane, name: &str) -> bool {
-        TOOLS
-            .iter()
-            .any(|tool| tool.name == name && tool.lanes.contains(&lane))
+        (lane == Lane::Research && NATIVE_TOOLS.contains(&name))
+            || TOOLS
+                .iter()
+                .any(|tool| tool.name == name && tool.lanes.contains(&lane))
     }
 
     #[test]

@@ -17,6 +17,11 @@ capital, the paper costs, the chronological folds and the comparator. You
 cannot change them. `backtest` in an autonomous turn takes
 only the idea id, the workspace script path, its params and the stage.
 
+Your coding tools (`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`) and
+the internet are yours for exploration in the workspace. The submitted script
+still runs in the locked sandbox with no network, so keep it self-contained.
+A score you compute yourself is not a trial and not evidence.
+
 ## A proposal turn
 
 1. Read `research_history`. Look for the incumbent of the cell you work on,

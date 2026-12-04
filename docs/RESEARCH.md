@@ -16,7 +16,7 @@ A strategy is one of two kinds of Python script:
 | Stage | What runs today | Where |
 | --- | --- | --- |
 | Write | The research lane writes `strategies/<name>/draft.py` or a `scratch/<name>.py` ranker in the workspace | [Workspace](#workspace) |
-| Test | The sandbox runs the ranker on inline feature rows | [Rankers](#rankers) |
+| Test | The research lane runs the ranker on a feature file in its shell | [Rankers](#rankers) |
 | Backtest | An action strategy trades a recorded quote tape, or archived bars, after costs | [Action strategies](#action-strategies) |
 | Accept | An accepted replay registers the action strategy with no operator step | [Acceptance and the library](#acceptance-and-the-library) |
 | Register | An operator copies a reviewed script into the strategy library | [Registering a ranker](#registering-a-ranker) |
@@ -39,7 +39,7 @@ rewrites `README.md`, a map of the tree, each time it opens the workspace.
 | --- | --- | --- |
 | `reference/strategies/` | Shipped strategies, costs and benchmark notes, refreshed on upgrade | host, read-only |
 | `strategies/<name>/STRATEGY.md` | Idea, regime fit, params and status: `draft`, `replayed`, `accepted`, `retired` or `fallback` | research |
-| `strategies/<name>/draft.py`, `draft.json` | The working source and params | research (`draft.py` in the sandbox scope only) |
+| `strategies/<name>/draft.py`, `draft.json` | The working source and params | research |
 | `strategies/<name>/versions/<sha8>.py`, `<sha8>.json` | Each source and params file the host backtested, named by the first 8 hex digits of its SHA-256 | host |
 | `strategies/<name>/replays/<id>.json` | Replay reports, and archive bar jobs with their verified result | host |
 | `strategies/<name>/live.md` | Live paper outcomes per session | host (not yet written; see below) |
@@ -50,6 +50,10 @@ rewrites `README.md`, a map of the tree, each time it opens the workspace.
 | `skills-proposed/<name>/SKILL.md` | Learned procedures waiting for review | research |
 | `skills/` | Reviewed procedures | host |
 | `scratch/` | Probes and rankers (`scratch/<name>.py`) | research |
+| `tools/` | Virtual environments, packages and clones for exploration | research |
+
+The "written by" column is a convention for the research lane, which has a
+shell in this tree. The host restores `README.md`, `reference/` and `skills/`.
 
 The strategy library stays the hash-pinned authority for what may run;
 `strategies/<name>/` is its readable mirror and the drafting area. When
@@ -88,22 +92,20 @@ On its first step the research loop copies every dated book's
 `workspace/skills/` once into the research workspace, deduplicated by SHA-256. Book skills become proposed
 drafts. Old books are never changed.
 
-The pi lanes use these workspace tools:
+The research lane works in its workspace with pi's own coding tools: `bash`,
+`read`, `write`, `edit`, `grep`, `find` and `ls`, with the internet and package
+installs. See [research coding tools](AGENT.md#research-coding-tools) for the
+limits and for what that shell can reach. Equity and review have read-only
+bridged `list` and `read` tools in their workspace.
 
-| Tool | Lanes | Effect |
-| --- | --- | --- |
-| `list`, `read` | equity, research, review | Read the lane's workspace |
-| `write` | research | Write `notes/<topic>.md`, `strategies/<name>/STRATEGY.md`, `draft.json` or `draft.py`, `scratch/<name>.py` or `.md`, `.json`, `.txt`, or `skills-proposed/<name>/SKILL.md` |
-| `run` | research | Run a ranker in the sandbox |
-| `install` | research | Install an allowlisted file into `tools/` |
+Exploration in the shell is not evidence. A script submitted to `backtest`, and
+every strategy the paper controller runs, executes in the locked
+[sandbox](#sandbox-and-action-worker) with no network and none of the packages
+installed in the workspace.
 
-The research lane can run its own rankers under `scratch/`. To run other
-workspace scripts, list their paths in `workspace.run_allowlist`. The list
-starts empty.
-
-Defaults: `max_write_bytes` 65,536, `max_file_bytes` 1 MiB, `cpu_seconds` 30,
-`memory_mb` 512 (256 for `scratch/` rankers without `research_env`, 512 when
-`research_env` or `ranker_memory_mb` is configured) and `wall_ms` 30,000.
+`max_file_bytes` (default 1 MiB) bounds a file that `list` and `read` serve and
+a script the loop submits. `max_write_bytes` (default 65,536) also bounds a
+ranker you register.
 
 ## The autonomous research loop
 
@@ -530,13 +532,13 @@ nivra research-env verify --config CFG
 `research_env`, or a standalone JSON containing `{"env_dir": "..."}`. Copy the
 printed `env_sha256` into `research_env.env_sha256` (or `sandbox.env_sha256`) to
 pin the exact installed bytes. Strategy replay reports (`sandbox.env_sha256`)
-and workspace `run` responses (`env_sha256`) record this hash on every run.
+record this hash on every run.
 
 ### Test a ranker
 
-The research lane calls `run` with `scratch/<name>.py` and inline feature rows
-of at most 64 KiB. The result has the scores and the `source_sha256` of the
-exact bytes that ran. Use that hash when you register the ranker.
+The research lane runs `python3 -I -S -B scratch/<name>.py features.json` in its
+shell and reports the script's `sha256sum`. Use that hash when you register the
+ranker. The scanner runs a registered ranker in the no-network sandbox.
 
 Every session, the research lane also gets one `after_close` turn after the
 review (see [AGENT](AGENT.md#triggers)). It writes or revises strategies from
@@ -546,7 +548,7 @@ To ask for a ranker by hand, stop the controller and run one research turn:
 
 ```sh
 nivra agent-turn --config PAPER_CONFIG --lane research \
-  --research-question 'Write and sandbox-test a Python prospect ranker in scratch/. Report its source hash and any replay evidence.'
+  --research-question 'Write and test a Python prospect ranker in scratch/. Report its source hash and any replay evidence.'
 ```
 
 The turn uses the research lane's budget.

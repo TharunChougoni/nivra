@@ -40,7 +40,10 @@ or does not verify `release.json.sig` (`release_trust_missing`,
 required for the paper controller), `research` and `review`. Any other lane name
 is refused with `planner_config_invalid`. Each lane has its own `model`, optional `fallback`, `daily_calls`,
 `daily_cost_usd`, `turn_timeout_ms`, `max_tool_calls` and
-`compact_at_tokens`. Adding or renaming a lane changes the policy hash; the
+`compact_at_tokens`. `max_tool_calls` counts bridged tools. With
+`workspace.enabled` the research lane also has pi's own
+[coding tools](../../docs/AGENT.md#research-coding-tools), which the time, call
+and cost limits bound. Adding or renaming a lane changes the policy hash; the
 change binds at the next session rollover.
 
 Trigger thresholds are optional and live under `agent.triggers`:
@@ -351,7 +354,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `day.usd` | 8.0 | above 0 to 1000 | Model cost per IST day in USD |
 | `turn.calls` | 8 | 1 to 200 | Worst-case calls reserved before each turn |
 | `turn.usd` | 0.4 | above 0 to `day.usd` | Worst-case cost reserved before each turn |
-| `turn.max_tool_calls` | 8 | 1 to 40 | Tool calls per autonomous turn |
+| `turn.max_tool_calls` | 8 | 1 to 40 | Bridged tool calls per autonomous turn. Research's own coding tools do not count |
 | `turn.timeout_ms` | 120000 | 10000 to 900000 | Wall time per autonomous turn |
 | `stop_minute` | 510 (08:30 IST) | 0 to 1439 | On a trading day the loop stops here and waits for the seal |
 | `delay_after_close_minutes` | 300 (five hours) | 0 to 510 | On a session day the loop's first step waits this long after that session's own close from the calendar, so the overnight data and the day's books settle. A day without a session never waits |

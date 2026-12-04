@@ -1,10 +1,15 @@
 // JSONL protocol between the Rust controller and this agent. One JSON object per
 // line. The Rust side (rust/nivra-cli/src/runtime/agent/protocol.rs) mirrors it.
 
+import { isAbsolute } from "node:path";
+
 export const PROTOCOL_VERSION = 1;
 
 export type Lane = "equity" | "research" | "review";
 export const LANES: readonly Lane[] = ["equity", "research", "review"];
+
+/** The pi coding tools a research turn gets beside its bridged Rust tools. */
+export const NATIVE_TOOLS: readonly string[] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -38,6 +43,11 @@ export interface TurnRequest {
   trigger: JsonObject;
   brief: JsonValue;
   tools: ToolSpec[];
+  /**
+   * Research only: pi's own coding tools, working in `cwd`, the research
+   * workspace. Absent, the lane has nothing but the bridged `tools`.
+   */
+  native_tools?: { cwd: string };
   /** Context tokens at which pi compacts this lane's session, for every model it uses. */
   compact_at_tokens?: number;
 }
@@ -148,9 +158,19 @@ function modelSpec(value: unknown, field: string): ModelSpec {
   };
 }
 
-function tools(value: unknown): ToolSpec[] {
+/** Only the research lane may hold pi's coding tools; any other lane's turn is refused. */
+function nativeTools(value: unknown, lane: Lane): { cwd: string } {
+  if (lane !== "research") throw new Error(`protocol_native_tools_refused:${lane}`);
+  if (!isObject(value)) throw new Error("protocol_field_invalid:native_tools");
+  const cwd = str(value.cwd, "native_tools.cwd");
+  if (!isAbsolute(cwd)) throw new Error("protocol_field_invalid:native_tools.cwd");
+  return { cwd };
+}
+
+/** The bridged tools. `reserved` names belong to pi's own tools in this turn. */
+function tools(value: unknown, reserved: readonly string[]): ToolSpec[] {
   if (!Array.isArray(value)) throw new Error("protocol_field_invalid:tools");
-  const names = new Set<string>();
+  const names = new Set(reserved);
   return value.map((tool) => {
     if (!isObject(tool) || !isObject(tool.parameters)) throw new Error("protocol_field_invalid:tools");
     const name = str(tool.name, "tools.name");
@@ -176,6 +196,7 @@ export function parseInbound(line: string): Inbound {
       if (typeof lane !== "string" || !LANES.includes(lane as Lane)) throw new Error("protocol_field_invalid:lane");
       const session = value.session;
       if (!isObject(session) || !isObject(value.trigger)) throw new Error("protocol_message_invalid");
+      const native = value.native_tools == null ? undefined : nativeTools(value.native_tools, lane as Lane);
       return {
         type: "turn",
         id: str(value.id, "id"),
@@ -189,7 +210,8 @@ export function parseInbound(line: string): Inbound {
         ...(value.fallback == null ? {} : { fallback: modelSpec(value.fallback, "fallback") }),
         trigger: value.trigger as JsonObject,
         brief: (value.brief ?? null) as JsonValue,
-        tools: tools(value.tools),
+        tools: tools(value.tools, native ? NATIVE_TOOLS : []),
+        ...(native ? { native_tools: native } : {}),
         ...(value.compact_at_tokens == null ? {} : { compact_at_tokens: compactAt(value.compact_at_tokens) }),
       };
     }

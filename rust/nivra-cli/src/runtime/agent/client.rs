@@ -1,5 +1,7 @@
 //! One long-lived agent process, driven over its stdin/stdout.
-use super::protocol::{Fallback, FromAgent, SessionRef, ToAgent, TurnStatus, Usage, VERSION};
+use super::protocol::{
+    Fallback, FromAgent, NativeTools, SessionRef, ToAgent, TurnStatus, Usage, VERSION,
+};
 use super::{AgentSettings, Lane, ModelSpec};
 use crate::runtime::Result;
 use serde::Serialize;
@@ -37,6 +39,7 @@ pub(crate) struct TurnRequest {
     pub trigger: Value,
     pub brief: Value,
     pub tools: Vec<Value>,
+    pub native_tools: Option<NativeTools>,
     pub compact_at_tokens: Option<u64>,
 }
 
@@ -56,6 +59,8 @@ pub(crate) struct ToolCallRecord {
     pub ok: bool,
     pub error: Option<String>,
     pub duration_ms: u128,
+    /// A pi coding tool the agent ran itself; `false` for a bridged Rust tool.
+    pub native: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -103,6 +108,27 @@ impl Partial {
             self.charge(&event["usage"]);
         }
         charged
+    }
+    /// Journal a pi coding tool the agent ran itself. Its output stays in the
+    /// pi session file.
+    fn record_native(&mut self, event: &Value) {
+        if event["kind"] != "tool_end" || event["native"] != true {
+            return;
+        }
+        let ok = event["is_error"] == false;
+        self.tool_calls.push(ToolCallRecord {
+            call_id: event["pi_call_id"].as_str().unwrap_or_default().to_owned(),
+            name: event["name"].as_str().unwrap_or_default().to_owned(),
+            ok,
+            error: (!ok).then(|| "native_tool_failed".to_owned()),
+            duration_ms: u128::from(event["duration_ms"].as_u64().unwrap_or(0)),
+            native: true,
+        });
+    }
+    /// Bridged calls served so far, which `max_tool_calls` bounds. Native calls
+    /// are bounded by the turn's time, model calls and cost.
+    fn bridged_calls(&self) -> usize {
+        self.tool_calls.iter().filter(|call| !call.native).count()
     }
     /// Accept the agent's switch to the lane fallback only if it names this
     /// turn's primary and fallback and no tool call was served yet.
@@ -371,6 +397,7 @@ impl AgentClient {
             trigger: &request.trigger,
             brief: &request.brief,
             tools: &request.tools,
+            native_tools: request.native_tools.as_ref(),
             compact_at_tokens: request.compact_at_tokens,
         })?;
         let mut deadline = started + allowance.timeout;
@@ -406,7 +433,7 @@ impl AgentClient {
                     let mut aborted_during_call = false;
                     let result = if aborted.is_some() {
                         Err("agent_turn_aborted".to_owned())
-                    } else if partial.tool_calls.len() >= allowance.max_tool_calls {
+                    } else if partial.bridged_calls() >= allowance.max_tool_calls {
                         Err("agent_tool_budget_exhausted".to_owned())
                     } else {
                         let host_ref: &mut dyn ToolHost = host;
@@ -486,6 +513,7 @@ impl AgentClient {
                         ok,
                         error: err,
                         duration_ms: tool_started.elapsed().as_millis(),
+                        native: false,
                     });
                 }
                 FromAgent::Event { turn_id, event, .. } if turn_id == request.id => {
@@ -501,6 +529,7 @@ impl AgentClient {
                         aborted = Some("agent_fallback_refused");
                         deadline = Instant::now() + ABORT_GRACE;
                     }
+                    partial.record_native(&event);
                     if partial.record(&event) {
                         host.usage(&partial.usage);
                     }

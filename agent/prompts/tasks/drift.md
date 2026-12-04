@@ -7,6 +7,6 @@ Check:
 - A replay over the most recent sessions: is the gap real or a small sample?
 - Whether the regime changed since the backtest window.
 
-Tools: `research_history`, `backtest`, `backtest_result`, `finding_record`.
+Tools: `research_history`, `backtest`, `backtest_result`, `bash`, `finding_record`.
 
 Finish: end with a short plain-text report: whether the drift is real, the evidence and what you recorded.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,7 +10,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { compactionSettings, LaneAgent } from "../src/agent.js";
 import { FAKE_FALLBACK_MODEL, FAKE_MODEL, FAKE_PROVIDER, type FakeScript, installFake } from "../src/fake.js";
 import { fallbackReason } from "../src/fallback.js";
-import { type JsonObject, type Outbound, PROTOCOL_VERSION, parseInbound, type ToolSpec, type TurnRequest } from "../src/protocol.js";
+import { type JsonObject, NATIVE_TOOLS, type Outbound, PROTOCOL_VERSION, parseInbound, type ToolSpec, type TurnRequest } from "../src/protocol.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const prompts = join(root, "prompts");
@@ -363,7 +363,7 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
   const script: FakeScript = {
     turns: [
       {
-        lane: "research",
+        lane: "equity",
         steps: [
           {
             tool_calls: [
@@ -375,7 +375,7 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
         ],
       },
       {
-        lane: "research",
+        lane: "equity",
         steps: [{ text: "reloaded after workspace write" }],
       },
     ],
@@ -390,15 +390,15 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
     { skillsDir: defaultSkills },
   );
 
-  const sessionDir = join(bookDir, "model", "agent", "pi", "research");
-  const researchTools = [tool("read", { path: { type: "string" } }), tool("portfolio")];
-  const r1 = await run({ ...turn("s1", "research", bookDir, "2026-11-26", researchTools), session: { date: "2026-11-26", dir: sessionDir, skills_dir: workspaceSkills } });
+  const sessionDir = join(bookDir, "model", "agent", "pi", "equity");
+  const equityReadTools = [tool("read", { path: { type: "string" } }), tool("portfolio")];
+  const r1 = await run({ ...turn("s1", "equity", bookDir, "2026-11-26", equityReadTools), session: { date: "2026-11-26", dir: sessionDir, skills_dir: workspaceSkills } });
   assert.equal(r1.status, "ok", r1.error);
-  assert.deepEqual(agent.skillDiagnostics("research"), []);
-  const names = agent.loadedSkills("research").map((s) => s.name).sort();
+  assert.deepEqual(agent.skillDiagnostics("equity"), []);
+  const names = agent.loadedSkills("equity").map((s) => s.name).sort();
   assert.deepEqual(names, ["autoresearch", "backtest-methodology", "custom-gap-fade", "regime-check", "strategy-abi", "strategy-library", "strategy-review"]);
 
-  const sysPrompt = agent.systemPrompt("research") ?? "";
+  const sysPrompt = agent.systemPrompt("equity") ?? "";
   assert.ok(sysPrompt.includes("<available_skills>"));
   assert.ok(sysPrompt.includes("strategy-abi"));
   assert.ok(sysPrompt.includes("custom-gap-fade"));
@@ -411,11 +411,118 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
   // Adding a new workspace skill mid-session reloads on the next turn.
   mkdirSync(join(workspaceSkills, "post-close-sweep"), { recursive: true });
   writeFileSync(join(workspaceSkills, "post-close-sweep", "SKILL.md"), "---\nname: post-close-sweep\ndescription: Sweep discipline.\n---\n");
-  const r2 = await run({ ...turn("s2", "research", bookDir, "2026-11-26", researchTools), session: { date: "2026-11-26", dir: sessionDir, skills_dir: workspaceSkills } });
+  const r2 = await run({ ...turn("s2", "equity", bookDir, "2026-11-26", equityReadTools), session: { date: "2026-11-26", dir: sessionDir, skills_dir: workspaceSkills } });
   assert.equal(r2.status, "ok", r2.error);
-  assert.ok(agent.loadedSkills("research").some((s) => s.name === "post-close-sweep"));
-  assert.ok((agent.systemPrompt("research") ?? "").includes("post-close-sweep"));
+  assert.ok(agent.loadedSkills("equity").some((s) => s.name === "post-close-sweep"));
+  assert.ok((agent.systemPrompt("equity") ?? "").includes("post-close-sweep"));
   agent.dispose();
+});
+
+const researchBotTools = [tool("research_history"), tool("backtest", { strategy: { type: "string" } })];
+
+function nativeTurn(id: string, dir: string): { request: TurnRequest; cwd: string } {
+  const cwd = join(dir, "research", "workspace");
+  mkdirSync(cwd, { recursive: true });
+  return { request: { ...turn(id, "research", dir, "2026-12-04", researchBotTools), native_tools: { cwd } }, cwd };
+}
+
+test("a research turn works in its workspace with pi's coding tools beside the bot's tools", async () => {
+  const skill = join(defaultSkills, "strategy-abi", "SKILL.md");
+  const script: FakeScript = {
+    turns: [
+      {
+        lane: "research",
+        steps: [
+          { tool_calls: [{ name: "write", args: { path: "strategies/gap/draft.py", content: "EDGE = 1\n" } }] },
+          { tool_calls: [{ name: "edit", args: { path: "strategies/gap/draft.py", edits: [{ oldText: "EDGE = 1", newText: "EDGE = 2" }] } }] },
+          { tool_calls: [{ name: "bash", args: { command: "pwd > where.txt; env > env.txt; cat strategies/gap/draft.py" } }] },
+          { tool_calls: [{ name: "ls", args: {} }, { name: "read", args: { path: skill } }, { name: "bash", args: { command: "exit 3" } }] },
+          { tool_calls: [{ name: "backtest", args: { strategy: "gap" } }] },
+          { text: "submitted" },
+        ],
+      },
+    ],
+  };
+  process.env.NIVRA_TEST_PROVIDER_KEY = "must-not-reach-the-shell";
+  const bridgedCalls: string[] = [];
+  const { dir, agent, sent, run } = await harness(
+    script,
+    (name) => {
+      bridgedCalls.push(name);
+      return { ok: true, output: { task_id: "t" } };
+    },
+    { skillsDir: defaultSkills },
+  );
+  const { request, cwd } = nativeTurn("n1", dir);
+  const result = await run(request);
+  delete process.env.NIVRA_TEST_PROVIDER_KEY;
+  assert.equal(result.status, "ok", result.error);
+  assert.deepEqual(agent.activeToolNames("research").sort(), [...NATIVE_TOOLS, "backtest", "research_history"].sort());
+  assert.deepEqual(bridgedCalls, ["backtest"], "native calls never reach Rust");
+  assert.equal(readFileSync(join(cwd, "strategies", "gap", "draft.py"), "utf8"), "EDGE = 2\n");
+  assert.equal(readFileSync(join(cwd, "where.txt"), "utf8").trim(), realpathSync(cwd));
+  const env = readFileSync(join(cwd, "env.txt"), "utf8");
+  assert.ok(env.includes(`HOME=${cwd}\n`), "installs and caches stay in the workspace");
+  assert.ok(/^PATH=/m.test(env));
+  assert.ok(!env.includes("must-not-reach-the-shell"));
+  const ends = sent.flatMap((message) =>
+    message.type === "event" && message.event.kind === "tool_end" ? [[message.event.name, message.event.native, message.event.is_error]] : [],
+  );
+  assert.deepEqual(ends.slice(0, 3), [["write", true, false], ["edit", true, false], ["bash", true, false]]);
+  assert.deepEqual(ends.slice(3, 6).sort(), [["bash", true, true], ["ls", true, false], ["read", true, false]]);
+  assert.deepEqual(ends[6], ["backtest", false, false]);
+  agent.dispose();
+});
+
+test("an abort kills the research shell command it interrupts", async () => {
+  const script: FakeScript = {
+    turns: [{ lane: "research", steps: [{ tool_calls: [{ name: "bash", args: { command: "sleep 60 & echo $! > pid; wait" } }] }, { text: "never" }] }],
+  };
+  const { dir, agent, run } = await harness(script, () => ({ ok: true, output: {} }));
+  const { request, cwd } = nativeTurn("n2", dir);
+  const done = run(request);
+  const pidFile = join(cwd, "pid");
+  const pid = await new Promise<number>((resolve) => {
+    const poll = () => {
+      const text = existsSync(pidFile) ? readFileSync(pidFile, "utf8").trim() : "";
+      if (text) resolve(Number(text));
+      else setTimeout(poll, 10);
+    };
+    poll();
+  });
+  agent.handle({ type: "abort", turn_id: "n2", reason: "agent_preempted" });
+  const result = await done;
+  assert.equal(result.status, "aborted");
+  assert.equal(result.error, "agent_preempted");
+  // The killed child may linger as a zombie until its new parent reaps it.
+  const alive = () => {
+    try {
+      return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    } catch {
+      return false;
+    }
+  };
+  for (let n = 0; alive() && n < 200; n++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(!alive(), "the background child died with the turn");
+  agent.dispose();
+});
+
+test("only the research lane may carry native tools, and no bridged tool may take a native name", () => {
+  const line = (lane: string, tools: ToolSpec[], native_tools?: unknown) =>
+    JSON.stringify({ v: PROTOCOL_VERSION, ...turn("p1", "equity", "/tmp", "2026-12-04", tools), lane, native_tools });
+  const native = { cwd: "/srv/research/workspace" };
+  const parsed = parseInbound(line("research", researchBotTools, native));
+  assert.deepEqual(parsed.type === "turn" && parsed.native_tools, native);
+  for (const lane of ["equity", "review"]) {
+    assert.throws(() => parseInbound(line(lane, equityTools, native)), new RegExp(`protocol_native_tools_refused:${lane}`));
+  }
+  for (const name of NATIVE_TOOLS) {
+    assert.throws(() => parseInbound(line("research", [tool(name)], native)), new RegExp(`protocol_tool_duplicate:${name}`));
+  }
+  assert.throws(() => parseInbound(line("research", [], { cwd: "workspace" })), /protocol_field_invalid:native_tools.cwd/);
+  // Without native tools a lane keeps its bridged `read`.
+  const bridged = parseInbound(line("equity", [tool("read")]));
+  assert.ok(bridged.type === "turn" && bridged.native_tools === undefined);
 });
 
 test("malformed and colliding skills produce diagnostics without failing the turn", async () => {

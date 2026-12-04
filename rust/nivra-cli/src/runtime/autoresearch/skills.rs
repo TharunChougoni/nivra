@@ -1,6 +1,6 @@
 //! Learned skills and the one-time import. Drafts under `skills-proposed/`
-//! become proposed revisions; only approved revisions reach `skills/`, which
-//! Rust alone writes. Shipped skills keep precedence: a draft may not reuse
+//! become proposed revisions; only approved revisions stay in `skills/`, which
+//! Rust resets before a lane loads it. Shipped skills keep precedence: a draft may not reuse
 //! their names.
 use crate::runtime::{Config, Result, digest, rollover};
 use nivra_core::autoresearch::slug_ok;
@@ -148,22 +148,46 @@ pub(super) fn stage_proposals(
     Ok(refused)
 }
 
-/// Make `skills/` hold exactly the approved revisions.
-pub(super) fn materialize(workspace: &Path, store: &Store) -> Result<usize> {
-    let skills = workspace.join("skills");
-    let approved = store.skills(Some("approved"))?;
-    for skill in &approved {
-        let bytes = store.object(&skill.digest)?;
-        let path = skills.join(&skill.name).join("SKILL.md");
-        if regular_file(&path, MAX_SKILL_BYTES).as_deref() != Some(bytes.as_slice()) {
-            write_private(workspace, &path, &bytes)?;
+/// Remove every entry of `dir` that `keep` refuses, without following links.
+fn retain(dir: &Path, keep: impl Fn(&str, &fs::Metadata) -> bool) -> Result<()> {
+    let listed = match fs::read_dir(dir) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in listed {
+        let entry = entry?;
+        let meta = fs::symlink_metadata(entry.path())?;
+        if entry.file_name().to_str().is_some_and(|n| keep(n, &meta)) {
+            continue;
+        }
+        if meta.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
         }
     }
-    for (name, dir) in entries(&skills) {
-        if !approved.iter().any(|skill| skill.name == name)
-            && entries(&dir).iter().all(|(file, _)| file == "SKILL.md")
-        {
-            fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// Make `skills/` hold exactly the approved revisions: a directory per skill
+/// with its `SKILL.md` and nothing else.
+pub(super) fn materialize(workspace: &Path, store: &Store) -> Result<usize> {
+    let skills = workspace.join("skills");
+    if fs::symlink_metadata(&skills).is_ok_and(|meta| !meta.is_dir()) {
+        return Err("workspace_symlink".into());
+    }
+    let approved = store.skills(Some("approved"))?;
+    retain(&skills, |name, meta| {
+        meta.is_dir() && approved.iter().any(|skill| skill.name == name)
+    })?;
+    for skill in &approved {
+        let dir = skills.join(&skill.name);
+        retain(&dir, |name, meta| name == "SKILL.md" && meta.is_file())?;
+        let bytes = store.object(&skill.digest)?;
+        let path = dir.join("SKILL.md");
+        if regular_file(&path, MAX_SKILL_BYTES).as_deref() != Some(bytes.as_slice()) {
+            write_private(workspace, &path, &bytes)?;
         }
     }
     Ok(approved.len())

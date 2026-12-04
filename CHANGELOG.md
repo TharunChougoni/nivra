@@ -4,6 +4,42 @@
 
 ### Changed
 
+- **Breaking:** the research lane works with pi's own coding tools: `bash`,
+  `read`, `write`, `edit`, `grep`, `find` and `ls`, in the research workspace
+  and with the internet. They replace the bridged `list`, `read`, `write`, `run`
+  and `install` on that lane, and the research loop's steps on that lane get
+  them too. Research keeps every bridged tool that reaches the bot, such as
+  `backtest` and `research_history`. Equity and review stay bridge-only, and the
+  agent refuses native tools on them. The strategy sandbox, AST check and model
+  review are unchanged: a submitted or running strategy still has no network, no
+  files and none of the packages installed in the workspace.
+
+  The shell runs as the service user and is not a sandbox. It can read what that
+  user can read, including the broker token file and pi's `auth.json`. Read
+  [research coding tools](docs/AGENT.md#research-coding-tools) before you
+  upgrade.
+
+  To move an installed host forward:
+
+  1. Move any skill you placed by hand in the research workspace's `skills/`
+     into `skills-proposed/<name>/SKILL.md`. The host now resets `skills/` to
+     the approved revisions before each research and equity turn and removes
+     everything else in it.
+  2. Install the binary together with its `agent/` package. An older agent
+     ignores `native_tools` and would leave research without file tools.
+  3. Confirm that the planner has `workspace.enabled: true`. It is the only
+     switch.
+  4. Reinstall `nivra-research-loop.service`, which now sets `TasksMax=256`, and
+     run `systemctl --user daemon-reload`.
+  5. Raise `autoresearch.turn.calls` and `autoresearch.turn.timeout_ms` if the
+     loop should explore before it submits. Each shell step is a model call, and
+     the defaults of 8 calls and 120 seconds were sized for bridged tools.
+
+  The workspace keys `run_allowlist`, `install_allowlist`, `network`,
+  `ranker_memory_mb`, `env_dir`, `env_sha256`, `cpu_seconds`, `memory_mb` and
+  `wall_ms` still parse, but no lane has a tool that uses them.
+- Each entry in a turn's `tool_calls` has `native`, true for a coding tool that
+  pi ran. `max_tool_calls` counts bridged calls only.
 - **Breaking:** the `fno` and `gate` model lanes are gone. Nivra runs three
   lanes: `equity`, `research` and `review`. No lane opens, sells or revises
   Nifty options, and the options sleeve has no entry writer until an options
@@ -52,6 +88,9 @@
 
 ### Fixed
 
+- `nivra agent-check` keeps its sessions root in its scratch directory. It wrote
+  its fixture's strategy choices to the strategy library under the default
+  `~/nivra-data/sessions`.
 - Derivative families load on the Full socket again. The loader looked for the
   master's hashes under a `source_hashes` key that `wide-universe.json` never
   had, so every session since `0.26.0` reported `feed_bod_master_changed` and

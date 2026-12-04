@@ -121,6 +121,9 @@
       "fallback": [
         "vwap_trend"
       ]
+    },
+    "workspace": {
+      "enabled": true
     }
   },
   "bundle": {
@@ -339,6 +342,27 @@
                 "name": "decisions",
                 "args": {
                   "limit": 2
+                }
+              }
+            ]
+          },
+          {
+            "tool_calls": [
+              {
+                "name": "write",
+                "args": {
+                  "path": "notes/agent-check.md",
+                  "content": "opening move in RELIANCE\n"
+                }
+              }
+            ]
+          },
+          {
+            "tool_calls": [
+              {
+                "name": "bash",
+                "args": {
+                  "command": "mkdir -p strategies/agent_check && cat notes/agent-check.md"
                 }
               }
             ]

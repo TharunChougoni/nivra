@@ -1,7 +1,7 @@
 //! Lane turns: grants, budgets, journal and the research request loop.
 use super::brief::Brief;
 use super::client::{Agent, Allowance, TurnOutcome, TurnRequest};
-use super::protocol::{SessionRef, TurnStatus, Usage};
+use super::protocol::{NativeTools, SessionRef, TurnStatus, Usage};
 use super::requests::Requests;
 use super::tools::{LaneHost, Selection, autonomous_definitions, lane_definitions};
 use super::{AgentSettings, Lane, ModelSpec};
@@ -10,7 +10,7 @@ use crate::runtime::harness::{Bridge, LaneGrant};
 use crate::runtime::lane_queue::{LaneMessage, MessageBody, TransitionReason};
 use crate::runtime::planner::{Backend, CallGuard, PlannerConfig};
 use crate::runtime::web_tools::Transport;
-use crate::runtime::workspace::{WorkspaceRoot, WorkspaceScope};
+use crate::runtime::workspace::{self, WorkspaceRoot, WorkspaceScope};
 use crate::runtime::{Config, Result, digest, rollover};
 use chrono::NaiveDate;
 use nivra_core::execution::Portfolio;
@@ -454,14 +454,44 @@ impl<'a> LaneRunner<'a> {
         root(self.c)
     }
 
+    /// pi's coding tools for a research turn, in the research workspace, which
+    /// is created first. `None` on every other lane and without a workspace.
+    fn native_tools(&self, lane: Lane) -> Result<Option<NativeTools>> {
+        let Some(settings) = self.cfg.workspace.as_ref().filter(|w| w.enabled) else {
+            return Ok(None);
+        };
+        if lane != Lane::Research {
+            return Ok(None);
+        }
+        let root = workspace::ensure(&WorkspaceRoot::research(self.c, self.cfg)?, settings)?;
+        Ok(Some(NativeTools {
+            cwd: root.to_string_lossy().into_owned(),
+        }))
+    }
+
     /// The workspace `skills/` pi discovers for a lane: research and equity
-    /// read the persistent research workspace, review its book's.
+    /// read the persistent research workspace, review its book's. Research can
+    /// write anywhere in its workspace, so `skills/` is first reset to the
+    /// approved revisions; when that fails the turn runs on shipped skills only.
     fn skills_dir(&self, lane: Lane) -> Result<Option<String>> {
         let Some(settings) = self.cfg.workspace.as_ref().filter(|w| w.enabled) else {
             return Ok(None);
         };
         let root = match lane {
-            Lane::Research | Lane::Equity => WorkspaceRoot::research(self.c, self.cfg)?,
+            Lane::Research | Lane::Equity => {
+                let root = WorkspaceRoot::research(self.c, self.cfg)?;
+                if let Err(error) =
+                    crate::runtime::autoresearch::restore_skills(self.c, root.path())
+                {
+                    eprintln!(
+                        "agent_workspace_skills_unavailable lane={} code={}",
+                        lane.as_str(),
+                        crate::runtime::failure_code(error.as_ref())
+                    );
+                    return Ok(None);
+                }
+                root
+            }
             Lane::Review => WorkspaceRoot::book(&self.c.directory, settings)?,
         };
         Ok(Some(
@@ -631,6 +661,7 @@ impl<'a> LaneRunner<'a> {
                 self.root().join("pi").join(lane.as_str()),
             ),
         };
+        let native_tools = self.native_tools(lane)?;
         let request = TurnRequest {
             id: id.clone(),
             lane,
@@ -651,6 +682,7 @@ impl<'a> LaneRunner<'a> {
                 Some(plan) => autonomous_definitions(self.cfg, plan.kind)?,
                 None => lane_definitions(self.cfg, lane, requests_served)?,
             },
+            native_tools,
             compact_at_tokens: lane_settings.compact_at_tokens,
         };
         let preempt = self.preempt.clone();

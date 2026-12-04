@@ -9,6 +9,10 @@ import { LaneAgent } from "./agent.js";
 import { type FakeScript, installFake } from "./fake.js";
 import { type Outbound, PROTOCOL_VERSION, parseInbound } from "./protocol.js";
 
+// The host refuses a workspace directory that others can read, and research
+// turns create directories there with pi's own tools.
+process.umask(0o077);
+
 // stdout carries only protocol lines; library logging goes to stderr.
 console.log = console.error;
 console.info = console.error;

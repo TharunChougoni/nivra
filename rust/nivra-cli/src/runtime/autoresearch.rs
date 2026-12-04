@@ -40,6 +40,18 @@ pub(crate) fn open(c: &Config) -> Result<Store> {
     Ok(Store::open(&research_root(c)?)?)
 }
 
+/// Reset the workspace `skills/` to the approved revisions before a lane loads
+/// it. Without a research record nothing was ever approved or staged, and the
+/// directory is left alone.
+pub(crate) fn restore_skills(c: &Config, workspace: &std::path::Path) -> Result<()> {
+    let root = research_root(c)?;
+    match std::fs::symlink_metadata(root.join("research.sqlite")) {
+        Ok(_) => skills::materialize(workspace, &Store::open_read_only(&root)?).map(drop),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("research_skills_unreadable".into()),
+    }
+}
+
 /// Every confirmation window a campaign reserved, whichever segment holds it.
 /// A diagnostic seals these dates, so the read happens whether or not the loop
 /// is on: switching the loop off does not unseal a window. A missing record
@@ -105,18 +117,15 @@ pub(crate) enum TurnKind {
 }
 
 impl TurnKind {
-    /// The tools the turn may call: pi name, then the Rust executor. `None`
-    /// is answered by the lane host itself.
+    /// The bridged tools the turn may call: pi name, then the Rust executor.
+    /// `None` is answered by the lane host itself. Steps on the research lane
+    /// also have pi's own coding tools in the workspace.
     pub(crate) fn tools(self) -> &'static [(&'static str, Option<&'static str>)] {
         match self {
             Self::Proposal => &[
                 ("research_history", Some("research_history")),
                 ("shadow_status", Some("shadow_status")),
                 ("idea_record", Some("idea_record")),
-                ("list", Some("workspace_list")),
-                ("read", Some("workspace_read")),
-                ("write", Some("workspace_write")),
-                ("run", Some("workspace_run")),
                 ("backtest", Some("experiment_submit")),
             ],
             Self::OptionProposal => &[("option_compare", Some("option_compare"))],
@@ -124,9 +133,6 @@ impl TurnKind {
                 ("research_history", Some("research_history")),
                 ("shadow_status", Some("shadow_status")),
                 ("finding_record", Some("finding_record")),
-                ("list", Some("workspace_list")),
-                ("read", Some("workspace_read")),
-                ("write", Some("workspace_write")),
                 ("backtest", Some("experiment_submit")),
             ],
             Self::SkillReview => &[

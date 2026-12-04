@@ -8,6 +8,6 @@ Check:
 
 Record each new idea with `idea_record` and what an experiment taught with `finding_record`.
 
-Tools: `research_history`, `backtest`, `read`, `write`, `idea_record`, `finding_record`.
+Tools: `research_history`, `backtest`, `bash`, `read`, `edit`, `write`, `idea_record`, `finding_record`.
 
 Finish: end with a short plain-text report: what you started, what you answered and what remains open.

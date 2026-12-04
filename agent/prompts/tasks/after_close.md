@@ -9,6 +9,6 @@ Check:
 
 Keep each strategy's `strategies/<name>/STRATEGY.md` current with its source hash, costs, net result and status. The host writes your closing report to `journal/<date>/after-close.md`.
 
-Tools: `research_history`, `backtest`, `backtest_status`, `backtest_result`, `write`, `finding_record`.
+Tools: `research_history`, `backtest`, `backtest_status`, `backtest_result`, `bash`, `read`, `edit`, `write`, `finding_record`.
 
 Finish: end with a short plain-text report of what you ran, what passed and what is still queued.

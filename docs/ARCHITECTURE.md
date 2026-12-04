@@ -128,8 +128,8 @@ financial writer ownership or credentials.
 The freshness limit is `nivra_core::market::MAX_FINANCIAL_AGE` (2 seconds).
 Quote receipt timestamps are archived unchanged.
 
-The web tools have no broker credential or order path. The research sandbox
-keeps the network off unless `workspace.network` enables it. The ranker
-sandbox always refuses network.
+The web tools have no broker credential or order path. The strategy and ranker
+sandboxes always refuse network. The research lane's own shell has the network
+and is [not a sandbox](AGENT.md#research-coding-tools).
 
 See [operations](OPERATIONS.md) and [pi agent lanes](AGENT.md).

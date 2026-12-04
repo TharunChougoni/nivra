@@ -17,5 +17,6 @@ ReadWritePaths=%h/nivra-data %h/.local/state/nivra
 ReadWritePaths=-/var/lib/nivra-research
 MemoryHigh=768M
 MemoryMax=1G
-TasksMax=32
+# Research turns run shell commands, Python and package installs beside pi.
+TasksMax=256
 LimitNOFILE=256

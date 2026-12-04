@@ -5,8 +5,10 @@ import type { Model } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
   type AgentSessionEvent,
+  type BashSpawnContext,
   type CompactionSettings,
   createAgentSession,
+  createBashToolDefinition,
   createExtensionRuntime,
   type ModelRuntime,
   type ResourceDiagnostic,
@@ -24,6 +26,7 @@ import {
   type JsonValue,
   type Lane,
   type ModelSpec,
+  NATIVE_TOOLS,
   type Outbound,
   PROTOCOL_VERSION,
   type ReviewStrategyRequest,
@@ -91,8 +94,20 @@ function addUsage(total: Usage, usage: { input: number; output: number; cacheRea
   total.calls += 1;
 }
 
-function toolsKey(tools: ToolSpec[]): string {
-  return createHash("sha256").update(JSON.stringify(tools)).digest("hex");
+function toolsKey(turn: TurnRequest): string {
+  return createHash("sha256").update(JSON.stringify([turn.tools, turn.native_tools ?? null])).digest("hex");
+}
+
+const SHELL_ENV = /^(PATH|LANG|LC_\w+|TZ|TMPDIR|SSL_CERT_(FILE|DIR)|\w*_PROXY|PI_\w+)$/i;
+
+/**
+ * The research shell's environment. The agent's own HOME holds pi's auth.json
+ * and `pass_env` may name provider keys, so neither reaches a command: HOME is
+ * the workspace, where package managers then keep their caches and installs.
+ */
+function shellContext(context: BashSpawnContext): BashSpawnContext {
+  const env = Object.fromEntries(Object.entries(context.env).filter(([name]) => SHELL_ENV.test(name)));
+  return { ...context, env: { ...env, HOME: context.cwd } };
 }
 
 /** Rust accepts call ids of [A-Za-z0-9_-]{1,128}; provider ids are mapped into that shape. */
@@ -212,8 +227,9 @@ function parseReviewVerdict(text: string): { verdict: "safe" | "unsafe"; reasons
 }
 
 /**
- * Runs one lane turn at a time on pi. Every tool is a Rust tool: the agent only
- * forwards calls and returns Rust's answer. pi's built-in tools are never enabled.
+ * Runs one lane turn at a time on pi. A bridged tool is a Rust tool: the agent
+ * only forwards the call and returns Rust's answer. pi's own coding tools are
+ * enabled only for a research turn that carries `native_tools`.
  */
 export class LaneAgent {
   private readonly sessions = new Map<Lane, LaneSession>();
@@ -345,7 +361,7 @@ export class LaneAgent {
   }
 
   private async laneSession(turn: TurnRequest, model: Model<string>, fallback: Model<string> | undefined): Promise<LaneSession> {
-    const key = toolsKey(turn.tools);
+    const key = toolsKey(turn);
     const current = this.sessions.get(turn.lane);
     // A lane's slot is its session date and directory. Rust passes a date-scoped
     // directory, so a restarted agent resumes this slot's session below.
@@ -362,11 +378,12 @@ export class LaneAgent {
     current?.session.dispose();
     this.sessions.delete(turn.lane);
     mkdirSync(turn.session.dir, { recursive: true, mode: 0o700 });
+    const cwd = turn.native_tools?.cwd ?? turn.session.dir;
     const sessionManager = file
-      ? SessionManager.open(file, turn.session.dir, turn.session.dir)
+      ? SessionManager.open(file, turn.session.dir, cwd)
       : current
-        ? SessionManager.create(turn.session.dir, turn.session.dir)
-        : SessionManager.continueRecent(turn.session.dir, turn.session.dir);
+        ? SessionManager.create(cwd, turn.session.dir)
+        : SessionManager.continueRecent(cwd, turn.session.dir);
     // Rust names the lane's workspace skills: the persistent research workspace
     // for research, the book's workspace for every other lane.
     const workspaceSkillsDir = turn.session.skills_dir ?? this.options.workspaceSkillsDir;
@@ -376,16 +393,21 @@ export class LaneAgent {
         ...(workspaceSkillsDir ? { workspaceSkillsDir } : {}),
       });
     const skillsState = { current: reloadSkills() };
-    // The enable list and the definitions come from the turn's one tool list.
-    const customTools = turn.tools.map((tool) => this.bridgeTool(tool));
+    // The enable list and the bridged definitions come from the turn's one tool
+    // list; `parseInbound` refused any bridged name that a native tool owns.
+    const bridged = turn.tools.map((tool) => this.bridgeTool(tool));
+    const native = turn.native_tools ? NATIVE_TOOLS : [];
+    const customTools = turn.native_tools
+      ? [...bridged, createBashToolDefinition(cwd, { spawnHook: shellContext }) as unknown as ToolDefinition]
+      : bridged;
     const { session } = await createAgentSession({
-      cwd: turn.session.dir,
+      cwd,
       agentDir: turn.session.dir,
       model,
       thinkingLevel: turn.model.thinking ?? "medium",
       modelRuntime: this.options.runtime,
       resourceLoader: resourceLoader(this.prompt(turn.lane).text, skillsState, reloadSkills),
-      tools: customTools.map((tool) => tool.name),
+      tools: [...native, ...turn.tools.map((tool) => tool.name)],
       customTools,
       sessionManager,
       settingsManager: SettingsManager.inMemory({
@@ -432,7 +454,15 @@ export class LaneAgent {
         emit({ kind: "tool_start", pi_call_id: event.toolCallId, name: event.toolName, args: (event.args ?? null) as JsonValue });
         return;
       case "tool_execution_end":
-        emit({ kind: "tool_end", pi_call_id: event.toolCallId, name: event.toolName, is_error: event.isError, duration_ms: event.durationMs ?? null });
+        emit({
+          kind: "tool_end",
+          pi_call_id: event.toolCallId,
+          name: event.toolName,
+          is_error: event.isError,
+          duration_ms: event.durationMs ?? null,
+          // Rust never sees a native call, so it journals the call from this event.
+          native: turn.request.native_tools !== undefined && NATIVE_TOOLS.includes(event.toolName),
+        });
         return;
       case "compaction_start":
         emit({ kind: "compaction_start", reason: event.reason });

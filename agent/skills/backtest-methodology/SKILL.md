@@ -9,7 +9,7 @@ description: "Backtest discipline for Nivra research: quote tape vs bar backtest
 
 - **Action strategies (`strategy_actions_v1`)**: Use `backtest` over an `archive_window` dataset. This replays real recorded depth quotes (`quotes`), enforces the 2 s freshness gate, whole shares, ticks, depth consumption, and `paper_costs`, and returns net P&L and acceptance verdicts. Use `quotes` when you need to inspect raw archived receipt coverage for specific keys.
 - **Bar strategies (`archive_bars_v1`)**: Submit an `archive_bars` job with `backtest`. Poll with `backtest_status` and fetch the verified report with `backtest_result`.
-- **Ranker scripts (`scratch/<name>.py`)**: Use `run` on small inline feature JSON to verify finite scores.
+- **Ranker scripts (`scratch/<name>.py`)**: Run `python3 -I -S -B scratch/<name>.py features.json` with `bash` on a small feature file to verify finite scores.
 - If a strategy replay hits `strategy_replay_wall_budget` or tape caps, narrow `archive_daily_window` (IST minutes, e.g., `{"from_minute": 570, "to_minute": 630}`). Pin `tape.archive_window.as_of_receipt_id` when reproducing comparisons.
 
 ## Splits, Walk-Forward, and Tape Dates

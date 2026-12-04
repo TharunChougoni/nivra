@@ -5,8 +5,10 @@ directory (`model/agent/pi/<lane>/`), its own prompt (`agent/prompts/<lane>.md`)
 and its own model and budget under `agent.lanes.<lane>`. Pi owns providers,
 conversation sessions, tool calls, compaction and usage reports. Rust owns
 everything else: it chooses when a turn runs, builds the brief, publishes and
-executes the tools, enforces budgets and validates choices. Paper only. No lane
-can place an order or read a broker credential.
+executes the bot's tools, enforces budgets and validates choices. Paper only.
+No lane has a tool that places an order. The equity and review lanes have only
+bridged tools. The research lane also has pi's own coding tools, with a shell
+and the internet; read [what that shell can reach](#research-coding-tools).
 
 With `strategy_execution` enabled, code executes cash entries from the running
 strategy and the equity lane chooses and supervises that strategy. No lane
@@ -284,10 +286,10 @@ config enables. A call to a tool outside the lane fails with
 | `intraday` | All | Minute bars from the scanner store; only with `planner.decision_evidence` |
 | `decisions` | All | This session's recorded decisions: strategy choices, any saved plan attempts, each one's fills and net result after costs, and what each strategy that ran did |
 | `analysis`, `research_status`, `research_result` | All | Queue and read registered analysis tasks and research answers |
-| `list`, `read` | All | Read the workspace. Equity reads the research workspace (strategy documents, references and notes) |
+| `list`, `read` | Equity, review | Read the workspace. Equity reads the research workspace (strategy documents, references and notes) |
 | `strategy_select` | Equity | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. Only with `strategy_execution.enabled`. Applies after a successful turn. A switch follows the session's comparison once requested. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
 | `research` | Equity | Queue a research request with up to eight `refs` |
-| `write`, `install`, `run` | Research | Write workspace files, install an allowlisted, hash-matched file into `tools/`, run a `scratch/<name>.py` ranker in the no-network sandbox |
+| `bash`, `read`, `write`, `edit`, `grep`, `find`, `ls` | Research | pi's own coding tools in the research workspace. They are not bridged: see [research coding tools](#research-coding-tools) |
 | `backtest`, `backtest_status`, `backtest_result` | Equity, research | Strategy backtests: a quote-tape replay queues behind the running replay and answers with a task ID, and an `archive_bars` run queues in the research queue; read the result when the job finishes |
 | `backtest_cancel` | Research | Cancel a queued backtest |
 | `strategy_compare`, `strategy_comparison` | Equity | Run and read the [cash strategy diagnostic](#compare-the-cash-strategies). Available with `research_tools.candidate_compute.strategy.enabled` |
@@ -296,13 +298,52 @@ config enables. A call to a tool outside the lane fails with
 | `quotes`, `research_cancel` | Research | Archived quote receipts, cancel a request |
 | `search`, `fetch`, `news` | Equity, research | Opt-in web tools under `planner.web_tools`; each call is logged in `model/web-tools.ndjson` |
 
-An autonomous research-loop turn publishes only the tools of its step (see
-[the research loop](RESEARCH.md#the-autonomous-research-loop)). Its `backtest`
+An autonomous research-loop turn publishes only the bridged tools of its step
+(see [the research loop](RESEARCH.md#the-autonomous-research-loop)), beside the
+coding tools when it runs on the research lane. Its `backtest`
 takes an idea id, a workspace script, params and a stage; the host freezes
 everything else. A skill review turn on the review lane gets `skill_verdict`.
 
 Per-tool row limits live under `planner.tools`. Research results are advisory
 and never place, size or promote a trade.
+
+### Research coding tools
+
+Every research turn carries `native_tools.cwd`, the research workspace, which
+Rust creates before the turn. The agent then starts the pi session in that
+directory and enables pi's `read`, `bash`, `edit`, `write`, `grep`, `find` and
+`ls` beside the bridged tools. The lane can run Python, use the internet,
+clone repositories and install packages. The switch is the planner's
+`workspace.enabled`; without a workspace the research lane has only bridged
+tools. There is no other setting.
+
+- **Other lanes stay bridge-only.** Rust sends `native_tools` only for
+  `research`, and the agent refuses it on any other lane with
+  `protocol_native_tools_refused`. It also refuses a bridged tool that repeats
+  a native name (`protocol_tool_duplicate`).
+- **Strategies stay locked.** The AST check, the model review and the
+  no-network [sandbox and action worker](RESEARCH.md#sandbox-and-action-worker)
+  apply to every script that `backtest` or the paper controller runs. Packages
+  installed in the workspace do not exist there.
+- **Learned skills stay reviewed.** The shell can write `skills/`, so Rust
+  resets it to the approved revisions before each research and equity turn that
+  has a research record. If it cannot, the turn runs on the shipped skills and
+  logs `agent_workspace_skills_unavailable`.
+- **Journal.** Each native call is in the turn's `tool_calls` with
+  `"native": true`; a failed one has the error `native_tool_failed`. Arguments
+  are in the turn's `events.ndjson` and outputs in the pi session file.
+- **Limits.** `max_tool_calls` counts bridged calls only. The turn's
+  `turn_timeout_ms`, `daily_calls` and `daily_cost_usd` bound native work, and
+  an abort kills the running command and its process group. Commands share the
+  service unit's memory and task limits with the controller.
+
+The shell is not a security boundary. Commands run as the service user. They
+get a clean environment with `HOME` set to the workspace, so `pass_env` values
+and pi's home directory are not handed to them, but the user's files remain
+readable: the broker token file, `agent_dir/auth.json`, the paper book and the
+strategy library. The lane prompt tells the model to leave them alone. Nothing
+else does. The lane also reads untrusted web pages, so treat a credential this
+user can read as exposed to the research model.
 
 ### Web fetch targets
 
@@ -333,13 +374,13 @@ or its query string:
 
 The agent loads pi `SKILL.md` procedures from two locations: committed defaults
 under `agent/skills/` and the workspace `skills/` directory Rust names in each
-turn's `session.skills_dir`. Research reads the persistent research workspace
-(`<sessions_root>/research/workspace/skills/`); the other lanes read their
+turn's `session.skills_dir`. Research and equity read the persistent research
+workspace (`<sessions_root>/research/workspace/skills/`); review reads its
 book's workspace (`<book>/workspace/skills/`). Shipped skills win a name
 collision. Each skill uses YAML frontmatter with a lowercase-hyphen `name` and
 a non-empty `description`.
 
-- Every lane has the `read` tool, so each receives `<available_skills>` in its
+- Every lane has a `read` tool, so each receives `<available_skills>` in its
   system prompt and loads matching skills with `read` when needed. Default skills cover `autoresearch`, `strategy-abi`,
   `backtest-methodology`, `regime-check`, `strategy-library` and
   `strategy-review`.
@@ -376,8 +417,8 @@ Each lane has a daily allowance per session date in `model/agent/usage.json`.
 - `daily_cost_usd` counts the cost pi reports, fallback usage included.
 - Rust aborts a running turn with `agent_budget_exhausted` as soon as either
   limit is reached. The lane then runs no more turns that day.
-- `max_tool_calls` caps tool calls per turn. Further calls return
-  `agent_tool_budget_exhausted`.
+- `max_tool_calls` caps bridged tool calls per turn. Further calls return
+  `agent_tool_budget_exhausted`. Research's coding tools do not count.
 - A turn cut off by a crash is charged once from its last usage checkpoint.
 
 A spent equity budget skips its turns. The host still checks for a completed
@@ -486,13 +527,13 @@ Build and test the agent with the [pi agent gate](../AGENTS.md). Then:
 | Command | What it does |
 | --- | --- |
 | `nivra preflight --config PAPER_CONFIG` | Checks node, entry, modules, prompts and the agent directory, and that pi knows every lane model and fallback and has a credential for each. It does not read credentials. |
-| `nivra agent-check --config AGENT_SETTINGS --fixture fixtures/agent-check.json` | Runs an equity turn, its research request and the next equity turn through the real agent against pi's scripted fake provider. Each equity turn selects a strategy on a scratch book. No network, no stored book. |
+| `nivra agent-check --config AGENT_SETTINGS --fixture fixtures/agent-check.json` | Runs an equity turn, its research request and the next equity turn through the real agent against pi's scripted fake provider. Each equity turn selects a strategy on a scratch book, and the research turn writes a file and runs a shell command in a scratch workspace. No network, no stored book. |
 | `nivra agent-turn --config PAPER_CONFIG --lane equity --dry` | Prints the brief and published tools. Starts no agent. |
 | `nivra agent-turn --config PAPER_CONFIG --lane research --research-question 'QUESTION'` | Runs one real research turn on that question against the current book. Needs the controller stopped. Uses the lane budget. |
 | `nivra probe --config PAPER_CONFIG` | Checks the broker read path. |
 
-To register a ranker that a research turn wrote, take the source hash from the
-sandbox run and use `nivra planner register-ranker` with `--planner`,
+To register a ranker that a research turn wrote, take the source hash from its
+report and use `nivra planner register-ranker` with `--planner`,
 `--session`, `--sessions-root`, `--script`, `--expected-sha256` and `--author-model`.
 See [STRATEGY](STRATEGY.md) and [RESEARCH](RESEARCH.md).
 
