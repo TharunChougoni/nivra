@@ -132,7 +132,7 @@ pub(crate) fn check_lane_switch(
     if target.is_none() || target == running {
         return Ok(());
     }
-    let evidence = comparison_evidence(c, c.session, Lane::Equity.as_str())
+    let evidence = comparison_evidence(c, c.session, Lane::Desk.as_str())
         .unwrap_or_else(|_| Evidence::Refused("strategy_replay_jobs_unreadable".into()));
     let policy = policy_sha256(c, planner_sha256)?;
     let (reason, awaiting) = match evidence.recommendation(running, c.session, &policy) {

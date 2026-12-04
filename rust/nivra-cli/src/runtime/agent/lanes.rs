@@ -177,7 +177,7 @@ pub(crate) struct LaneRunner<'a> {
     pub c: &'a Config,
     pub cfg: &'a PlannerConfig,
     pub clock: &'a (dyn Fn() -> i64 + Send + Sync),
-    /// Set while an equity turn waits; a running research or review turn yields.
+    /// Set while a desk turn waits; a running research or review turn yields.
     pub preempt: Arc<AtomicBool>,
     /// Overrides every lane's model, for offline checks against the fake provider.
     pub model_override: Option<ModelSpec>,
@@ -325,7 +325,7 @@ fn model_id(model: &ModelSpec) -> String {
         .collect()
 }
 
-/// Record the equity lane's validated options choice, now that its turn
+/// Record the desk lane's validated options choice, now that its turn
 /// completed ok. Comparisons and the selection policy cover cash strategies
 /// only, so this choice rests on the lane's reason alone.
 fn apply_options_selection(
@@ -345,7 +345,7 @@ fn apply_options_selection(
         )
 }
 
-/// Record the equity lane's validated cash choice, now that its turn completed
+/// Record the desk lane's validated cash choice, now that its turn completed
 /// ok. The control record carries the turn id, so rotation evidence names the
 /// turn that chose it. The per-sleeve selection record carries the decision
 /// with its evidence: the authority that proposed, the incumbent it was made
@@ -369,7 +369,7 @@ fn apply_selection(
     let choice = crate::runtime::strategy_library::choice::choose(&library, &policy)?;
     let running = choice.running.clone().map(|running| running.run_id());
     let evidence =
-        crate::runtime::harness::research::comparison_evidence(c, c.session, Lane::Equity.as_str())
+        crate::runtime::harness::research::comparison_evidence(c, c.session, Lane::Desk.as_str())
             .unwrap_or_else(|_| {
                 crate::runtime::strategy_rotation::Evidence::Refused(
                     "strategy_replay_jobs_unreadable".into(),
@@ -490,7 +490,7 @@ impl<'a> LaneRunner<'a> {
         }))
     }
 
-    /// The workspace `skills/` pi discovers for a lane: research and equity
+    /// The workspace `skills/` pi discovers for a lane: research and desk
     /// read the persistent research workspace, review its book's. Research can
     /// write anywhere in its workspace, so `skills/` is first reset to the
     /// approved revisions; when that fails the turn runs on shipped skills only.
@@ -499,7 +499,7 @@ impl<'a> LaneRunner<'a> {
             return Ok(None);
         };
         let root = match lane {
-            Lane::Research | Lane::Equity => {
+            Lane::Research | Lane::Desk => {
                 let root = WorkspaceRoot::research(self.c, self.cfg)?;
                 if let Err(error) =
                     crate::runtime::autoresearch::restore_skills(self.c, root.path())
@@ -631,7 +631,7 @@ impl<'a> LaneRunner<'a> {
         let checkpoints = Ledger::new(self.c);
         let (turn_id, model_id) = (id.clone(), model_id(&model));
         let requests_served =
-            lane == Lane::Equity && self.settings.lanes.contains_key(&Lane::Research);
+            lane == Lane::Desk && self.settings.lanes.contains_key(&Lane::Research);
         let mut host = LaneHost {
             lane,
             clock: self.clock,
@@ -646,8 +646,8 @@ impl<'a> LaneRunner<'a> {
                 LaneGrant {
                     workspace: match lane {
                         Lane::Research => WorkspaceScope::ResearchSandbox,
-                        // Equity reads the reference strategies and notes.
-                        Lane::Equity => WorkspaceScope::Research,
+                        // Desk reads the reference strategies and notes.
+                        Lane::Desk => WorkspaceScope::Research,
                         Lane::Review => WorkspaceScope::Decision,
                     },
                     model_id: &model_id,
@@ -883,9 +883,9 @@ impl<'a> LaneRunner<'a> {
         })
     }
 
-    /// An equity turn. Its brief carries undelivered research answers; they
+    /// A desk turn. Its brief carries undelivered research answers; they
     /// are marked delivered once the turn completed.
-    pub(crate) fn equity(
+    pub(crate) fn desk(
         &mut self,
         trigger: Value,
         mut brief: Brief,
@@ -901,7 +901,7 @@ impl<'a> LaneRunner<'a> {
             .iter()
             .map(crate::runtime::lane_queue::update_fact)
             .collect();
-        let turn = self.turn(Lane::Equity, trigger, json!(brief.render()?), context)?;
+        let turn = self.turn(Lane::Desk, trigger, json!(brief.render()?), context)?;
         if turn.outcome.status == TurnStatus::Ok {
             let ids: Vec<String> = updates.into_iter().map(|update| update.id).collect();
             self.requests
@@ -911,7 +911,7 @@ impl<'a> LaneRunner<'a> {
     }
 
     /// Answer queued research requests, one research turn each. A finished
-    /// turn posts its answer for the next equity brief; any other ending
+    /// turn posts its answer for the next desk brief; any other ending
     /// fails the request, which is never run again. Requests a crashed pass
     /// left running are failed first.
     pub(crate) fn research_requests(

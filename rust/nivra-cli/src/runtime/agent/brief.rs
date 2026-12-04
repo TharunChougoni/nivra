@@ -18,7 +18,7 @@ const MAX_POSITIONS: usize = 20;
 const MAX_RANKING: usize = 20;
 const MAX_STRATEGIES: usize = 20;
 const MAX_TRIGGERS: usize = 32;
-/// Execution gate refusals an equity brief restates.
+/// Execution gate refusals a desk brief restates.
 pub(crate) const MAX_REFUSALS: usize = 5;
 /// A brief over this size is refused rather than cut silently.
 pub(crate) const MAX_BRIEF_BYTES: usize = 96_000;
@@ -116,20 +116,20 @@ pub(crate) struct Brief {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub regime: Option<RegimeFacts>,
     /// Eligible action strategies and active strategy live outcomes, for
-    /// equity turns when `strategy_execution` is enabled.
+    /// desk turns when `strategy_execution` is enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strategies: Option<StrategyLibraryFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strategy_health: Option<crate::runtime::wide::strategy_run::StrategyHealth>,
     /// The latest actions the execution gate refused, newest first: who
     /// proposed each, the action, the reason in plain words and the numbers
-    /// the check used. Equity turns only.
+    /// the check used. Desk turns only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub execution_refusals: Vec<Value>,
     /// The research loop's state and budget. Research turns only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub research: Option<Value>,
-    /// Research answers not yet delivered to an equity turn.
+    /// Research answers not yet delivered to a desk turn.
     pub research_updates: Vec<Value>,
     /// What this turn is about: a research question, an agenda, the day.
     #[serde(skip_serializing_if = "Value::is_null")]
@@ -403,7 +403,7 @@ fn options_facts(
 }
 
 /// Factual library summary, today's live outcome counts and per-strategy
-/// session results for equity turns.
+/// session results for desk turns.
 pub(crate) fn strategy_facts(
     db: &crate::runtime::Connection,
     c: &crate::runtime::Config,

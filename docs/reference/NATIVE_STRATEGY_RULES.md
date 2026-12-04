@@ -55,7 +55,7 @@ Python stays for ideas the format cannot express.
 - **Speed.** Evaluating 20 prospects against a rule tree is microseconds inside
   the controller, so a fresh tick can turn into an action with no worker round
   trip.
-- **Switching.** The equity lane switches rules instantly; nothing to start.
+- **Switching.** The desk lane switches rules instantly; nothing to start.
 - **Safety.** A rule cannot read files, open sockets or loop. The review gate
   only checks that features exist and values are in range.
 - **Research.** Research can sweep rule parameters cheaply in replay and on

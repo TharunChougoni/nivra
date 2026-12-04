@@ -8,7 +8,7 @@ never in a template.
 | --- | --- |
 | `paper-current.example.json` | Runtime paper config: account, session, paths, quota journal, capital, `sleeves`, the cash `paper_costs` stack and the `NSE_FO` stack from [F&O paper costs](../../docs/reference/NSE_FO_PAPER_COSTS.md) |
 | `paper-costs.fragment.json` | Copyable `paper_costs` and `paper_costs_by_segment` stacks (cash equity, ETF and `NSE_FO` option rates) |
-| `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane (`equity`, `research`, `review`) |
+| `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane (`desk`, `research`, `review`) |
 | `updater.example.json` | Updater remote, paper config path, and `trusted_signers_file` |
 | `risk.fragment.json` | Copyable paper `risk` policy for `planner.json` (cash ₹10,000 + options ₹15,000 defaults) |
 | `*.fragment.json` | Optional blocks to merge into a reviewed config |
@@ -36,7 +36,7 @@ or does not verify `release.json.sig` (`release_trust_missing`,
 
 ## Agent lanes and triggers
 
-`agent.lanes` takes one block per lane: `equity` (cash strategy supervision,
+`agent.lanes` takes one block per lane: `desk` (cash strategy supervision,
 required for the paper controller), `research` and `review`. Any other lane name
 is refused with `planner_config_invalid`. Each lane has its own `model`, optional `fallback`, `daily_calls`,
 `daily_cost_usd`, `turn_timeout_ms`, `max_tool_calls` and
@@ -50,12 +50,12 @@ Trigger thresholds are optional and live under `agent.triggers`:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `equity.top_k` | 5 | Leading ranks the full-depth research tape watches (1 to 20) |
-| `equity.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice, after history preparation |
-| `equity.pre_close_minute` | 900 (15:00 IST) | Minute of the pre-close review |
-| `equity.regime_cooldown_ms` | 300000 | Minimum time between `regime_changed` turns |
-| `equity.quiet_ms` | 1800000 | No fill for this long starts a `quiet` turn (60000 to 86400000) |
-| `equity.strategy_health` | defaults below | Strategy health thresholds |
+| `desk.top_k` | 5 | Leading ranks the full-depth research tape watches (1 to 20) |
+| `desk.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice, after history preparation |
+| `desk.pre_close_minute` | 900 (15:00 IST) | Minute of the pre-close review |
+| `desk.regime_cooldown_ms` | 300000 | Minimum time between `regime_changed` turns |
+| `desk.quiet_ms` | 1800000 | No fill for this long starts a `quiet` turn (60000 to 86400000) |
+| `desk.strategy_health` | defaults below | Strategy health thresholds |
 | `research.request_ttl_ms` | 7200000 | A research request expires after this long |
 | `research.max_open_requests` | 4 | Open research requests at most (1 to 32) |
 | `research.drift_threshold`, `research.drift_min_samples` | 0.15, 20 | Ranker hit-rate drift that starts a `drift` turn |
@@ -205,8 +205,8 @@ Signals need `nifty_options.enabled` and `market_archive` in the paper config.
 A fresh account needs an explicit decision by the repository owner and a
 starting capital. Keep the original account and its evidence as an archive.
 
-1. Prepare the pi settings JSON with `mode` set to `paper` and an
-   `equity` lane. Confirm that each lane's provider account can use its model.
+1. Prepare the pi settings JSON with `mode` set to `paper` and a
+   `desk` lane. Confirm that each lane's provider account can use its model.
 2. Prepare a private paper base config with an exchange-verified session and
    previous session, the account, fee, market and dashboard credential paths,
    the market archive for pre-open preparation, and the read quota journal
@@ -290,12 +290,12 @@ the open.
 | --- | --- | --- |
 | `strategy_execution.enabled` | absent (off) | Run the library's active strategy on each scan |
 | `strategy_execution.fallback` | `[]` | Shipped action strategies (`strategies/<name>.py`), best first, that run labelled as fallback while no accepted version can run |
-| `strategy_execution.options_fallback` | `[]` | Shipped Nifty option strategies, best first. The equity lane's choice, else the first one that passes the static check, opens long options in the options sleeve. Needs `nifty_options.enabled` in the paper config. A cash strategy here fails with `strategy_options_fallback_invalid`, and an option strategy in `fallback` fails with `strategy_fallback_invalid` |
+| `strategy_execution.options_fallback` | `[]` | Shipped Nifty option strategies, best first. The desk lane's choice, else the first one that passes the static check, opens long options in the options sleeve. Needs `nifty_options.enabled` in the paper config. A cash strategy here fails with `strategy_options_fallback_invalid`, and an option strategy in `fallback` fails with `strategy_fallback_invalid` |
 | `strategy_execution.call_deadline_ms` | `250` | Per-call monotonic deadline (ms, `10..=30000`) enforced on the persistent hardened Python strategy worker (no bubblewrap) |
 | `strategy_review.model` | absent (falls back to `agent.lanes.review.model`) | Model spec (`provider`, `id`, optional `thinking`) used for the security review gate before a candidate `strategy_actions_v1` script is registered |
 | `strategy_review.fallback` | absent (falls back to `agent.lanes.review.fallback`) | Optional fallback model for strategy review on pre-output quota/auth/rejected errors |
 | `strategy_review.timeout_ms` | `30000`, or the review lane's `turn_timeout_ms` up to `60000` when `strategy_review` is absent | Per-review timeout in milliseconds (`1000..=120000`) |
-| `agent.triggers.equity.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the equity lane, after history preparation |
+| `agent.triggers.desk.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the desk lane, after history preparation |
 | `research_tools.candidate_compute.strategy.recent_archive_sessions` | 3 | Closed sessions in the rolling `recent_archive` replay dataset (3 to 20) |
 | `research_tools.candidate_compute.strategy.decision_latency_ms` | absent | Time between freezing an observation and applying a strategy's actions (`0..=60000`) on a quote-tape replay. A receipt inside the window that replaces a key's quote makes that action `quote_unavailable`, as the paper controller does. Absent fills at the observed quote |
 | `research_tools.candidate_compute.strategy.replay_universe_size` | 100 | Most liquid archived cash names an archive replay tape carries, ranked by prepared daily traded value before the window (1 to 1000). A tape still over the receipt or observation bounds refuses with its measured size |
@@ -322,7 +322,7 @@ The options sleeve trades only when all of these hold:
 
 The shipped `strategy-execution.fragment.json` names strategies for both sleeves.
 
-The keys below go under `agent.triggers.equity.strategy_health`. Existing
+The keys below go under `agent.triggers.desk.strategy_health`. Existing
 planner files use the defaults with their current policy hash.
 
 | Key | Default | Meaning |

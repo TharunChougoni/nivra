@@ -59,12 +59,12 @@ impl TriggerEngine {
         fired: &mut Vec<Trigger>,
     ) {
         // The health rule is deterministic code, not a model call: a spent
-        // equity call or cost budget never suppresses it, so a strategy that is
+        // desk call or cost budget never suppresses it, so a strategy that is
         // losing or failing still reaches the host's rotation rule.
         let Some(health) = observation.strategy_health else {
             return;
         };
-        let thresholds = &self.settings.equity.strategy_health;
+        let thresholds = &self.settings.desk.strategy_health;
         let pct_at_least = |count, total, pct| count * 100 >= total * u64::from(pct);
         let conditions = [
             (

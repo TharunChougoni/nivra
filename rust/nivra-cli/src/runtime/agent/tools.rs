@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 pub(crate) const NATIVE_TOOLS: [&str; 7] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 
-const E: Lane = Lane::Equity;
+const E: Lane = Lane::Desk;
 const R: Lane = Lane::Research;
 const V: Lane = Lane::Review;
 
@@ -42,7 +42,7 @@ const fn tool(name: &'static str, rust: &'static str, lanes: &'static [Lane]) ->
 /// stays out of the research lane: a research turn may not queue research for
 /// itself. Research works on files, the shell and the network with pi's own
 /// coding tools, so the workspace tools here serve only the other lanes; a
-/// bridged name may never repeat a native one. Equity may replay strategies
+/// bridged name may never repeat a native one. Desk may replay strategies
 /// with `backtest` before it switches.
 pub(crate) const TOOLS: &[BridgeTool] = &[
     tool("evidence", "read_evidence", &[E, R, V]),
@@ -160,7 +160,7 @@ pub(crate) fn lane_definitions(
 
 type UsageCheckpoint<'a> = Box<dyn FnMut(&Usage) + Send + 'a>;
 
-/// The equity lane's strategy choice for one sleeve, validated by `strategy_select` and
+/// The desk lane's strategy choice for one sleeve, validated by `strategy_select` and
 /// recorded by the host once the turn that made it completes ok. A failed or
 /// abandoned turn never switches the running strategy.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -178,7 +178,7 @@ pub(crate) struct LaneHost<'a> {
     pub lane: Lane,
     pub clock: &'a (dyn Fn() -> i64 + Send + Sync),
     pub bridge: Bridge<'a>,
-    /// The equity lane's last `strategy_select` this turn for each sleeve,
+    /// The desk lane's last `strategy_select` this turn for each sleeve,
     /// applied when the turn completes ok.
     pub selections: BTreeMap<Sleeve, Selection>,
     /// The research-loop step an autonomous turn serves; it replaces the

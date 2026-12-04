@@ -514,7 +514,7 @@ function SelectionRow({
         {record.turn_id && (
           <a
             className="text-accent underline decoration-line-strong underline-offset-2"
-            href={laneHref("equity", record.turn_id)}
+            href={laneHref("desk", record.turn_id)}
           >
             {SELECTION.turn}
           </a>

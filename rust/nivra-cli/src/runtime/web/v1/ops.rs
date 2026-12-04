@@ -259,7 +259,7 @@ fn plan_verdicts(verdicts: &serde_json::Value) -> serde_json::Value {
 
 /// One journalled pi turn, without its brief or model text: lane, model,
 /// outcome, usage, restarts, tool calls, the plan's requested actions with
-/// the host's per-action verdicts, the gate's verdict, the equity choice the
+/// the host's per-action verdicts, the gate's verdict, the desk choice the
 /// host applied, refused or discarded, and the turn's recorded hashes. Every
 /// field is what the journal line recorded; a missing fact stays null and is
 /// never inferred.

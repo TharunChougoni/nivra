@@ -343,7 +343,7 @@ export function orderTracks(
 // ---------------------------------------------------------- lane stats
 /** The model lanes, in page order. A lane only an older journal names sorts
  * after them and shows when it has turns. */
-export const LANE_ORDER = ["equity", "review", "research"];
+export const LANE_ORDER = ["desk", "review", "research"];
 export interface LaneStats {
   lane: string;
   /** Turns in the loaded page. Failed, fallbacks and latency come from these. */

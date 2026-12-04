@@ -1,6 +1,6 @@
 # Strategy search
 
-Goal: no accepted cash strategy can run on this build today. Find one that passes acceptance. The equity lane chooses from the library when you finish.
+Goal: no accepted cash strategy can run on this build today. Find one that passes acceptance. The desk lane chooses from the library when you finish.
 
 Check:
 - The `strategy-library` skill, loaded with `read`.

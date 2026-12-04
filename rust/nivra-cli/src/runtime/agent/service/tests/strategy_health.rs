@@ -63,11 +63,11 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
     };
     service.tick(&cycle, &mut db).unwrap();
     let work = inbox.try_recv().unwrap().work;
-    assert_eq!(work.lane, Lane::Equity);
+    assert_eq!(work.lane, Lane::Desk);
     let render =
         |work: &Work| serde_json::from_str::<Value>(&work.brief.render().unwrap()).unwrap();
     let brief = render(&work);
-    // The equity brief carries the strategy facts and the health playbook.
+    // The desk brief carries the strategy facts and the health playbook.
     assert_eq!(brief["playbooks"][0]["name"], "strategy_health");
     assert_eq!(brief["playbooks"][0]["terminal"], "strategy_select");
     let options = &brief["strategies"]["options"];
@@ -200,14 +200,14 @@ fn assert_host_rotation(refused: bool) {
         serde_json::to_vec(&cfg).unwrap(),
     )
     .unwrap();
-    // The equity lane spent its daily calls: no model turn can run today.
+    // The desk lane spent its daily calls: no model turn can run today.
     let usage = lanes::root(&c).join("usage.json");
     std::fs::create_dir_all(usage.parent().unwrap()).unwrap();
     std::fs::write(
         &usage,
-        serde_json::to_vec(&json!({"date":c.session.to_string(),"lanes":{"equity":{
+        serde_json::to_vec(&json!({"date":c.session.to_string(),"lanes":{"desk":{
             "input":0,"output":0,"cache_read":0,"cache_write":0,"cost_usd":0.0,
-            "calls":cfg.agent.as_ref().unwrap().lanes[&Lane::Equity].daily_calls
+            "calls":cfg.agent.as_ref().unwrap().lanes[&Lane::Desk].daily_calls
         }}}))
         .unwrap(),
     )
@@ -238,7 +238,7 @@ fn assert_host_rotation(refused: bool) {
             json!({
                 "task_id":"compare-0123456789abcdef",
                 "status":"finished","submitted_ms":now-1,
-                "requested_by":{"lane":"equity","session":c.session},
+                "requested_by":{"lane":"desk","session":c.session},
                 "result":{"status":"not_dispatched","reason":"comparison_window_protected"},
             })
             .to_string(),
@@ -361,7 +361,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
             "task_id":"compare-2222222222222222","status":"finished",
             "submitted_ms":preopen - 100,"incumbent":"fallback:vwap_trend",
             "policy_sha256":frozen_cmp,
-            "requested_by":{"session":c.session,"lane":"equity"},
+            "requested_by":{"session":c.session,"lane":"desk"},
             "plan_sha256":plan,
             "result":{
                 "status":"completed","plan_sha256":plan,
@@ -457,7 +457,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
             "task_id":"compare-3333333333333333","status":"finished",
             "submitted_ms":next_preopen - 100,"incumbent":"fallback:vwap_trend",
             "policy_sha256":frozen_cmp,
-            "requested_by":{"session":c_next.session,"lane":"equity"},
+            "requested_by":{"session":c_next.session,"lane":"desk"},
             "plan_sha256":plan,
             "result":{
                 "status":"completed","plan_sha256":plan,

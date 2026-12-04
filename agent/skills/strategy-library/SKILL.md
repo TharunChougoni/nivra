@@ -84,7 +84,7 @@ accepted version in the library.
 - Each replay counts as a trial. Report how many you ran, so that a pass
   after many trials is read with care.
 - End with the strategies that passed, the one you would run today and why,
-  and what is still uncertain. The equity lane selects the strategy. You
+  and what is still uncertain. The desk lane selects the strategy. You
   do not.
 
 

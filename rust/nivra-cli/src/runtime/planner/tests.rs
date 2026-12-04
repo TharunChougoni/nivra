@@ -301,7 +301,7 @@ fn planner_config_validates_risk_and_rebinds_policy_bytes() {
             "entry": "/opt/nivra/agent/dist/src/main.js",
             "agent_dir": "/var/lib/nivra/pi",
             "lanes": {
-                "equity": {
+                "desk": {
                     "model": {"provider": "openai-codex", "id": "gpt-6.1-sol"},
                     "daily_calls": 10,
                     "daily_cost_usd": 10.0,

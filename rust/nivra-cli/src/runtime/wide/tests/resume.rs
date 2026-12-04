@@ -460,7 +460,7 @@ fn resume_resolves_active_session_book_and_keeps_safety_checks() {
         "operator_stopped",
     )
     .unwrap();
-    let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"equity":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
+    let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"desk":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
     redecision::initialize(&mut db, &active, &book, Some(&cfg), start()).unwrap();
     let authority: String = db
         .query_row(
@@ -651,7 +651,7 @@ fn risk_policy_attaches_new_adopted_and_reconfigured_books_and_respects_closed_s
             "entry": "/opt/nivra/agent/dist/src/main.js",
             "agent_dir": "/var/lib/nivra/pi",
             "lanes": {
-                "equity": {
+                "desk": {
                     "model": {"provider": "openai-codex", "id": "gpt-6.1-sol"},
                     "daily_calls": 10,
                     "daily_cost_usd": 10.0,

@@ -300,7 +300,7 @@ mod tests {
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(
             root.join("docs/lanes.md"),
-            "The equity lane reads the brief.\n",
+            "The desk lane reads the brief.\n",
         )
         .unwrap();
         assert_eq!(check(&root), Ok(()));

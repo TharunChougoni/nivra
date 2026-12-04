@@ -83,7 +83,7 @@ pub(crate) struct CandidateStrategySettings {
     pub max_quote_events: usize,
     pub max_observations: usize,
     pub max_tape_bytes: u64,
-    /// Wall budget for one replay. The lane worker also runs equity turns,
+    /// Wall budget for one replay. The lane worker also runs desk turns,
     /// so a longer replay stops with `strategy_replay_wall_budget`.
     #[serde(default = "default_strategy_wall_ms")]
     pub max_wall_ms: u64,

@@ -27,7 +27,7 @@ const ACCOUNTING: &str = "net P&L after fees and slippage, marked for open lots,
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DecisionKind {
-    /// The equity lane chose which strategy runs, or stood it down.
+    /// The desk lane chose which strategy runs, or stood it down.
     StrategySelect,
     /// A paper plan a model submitted.
     Plan,
@@ -63,11 +63,11 @@ pub(crate) struct RecordedDecision {
 
 /// What one strategy did in this session, after costs. Kept in the book so a
 /// switch of strategy, a restart or a disabled library entry does not reset
-/// the equity lane's rotation evidence mid-session.
+/// the desk lane's rotation evidence mid-session.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct StrategySessionResult {
     pub strategy_id: String,
-    /// When the equity lane last chose it this session, and why.
+    /// When the desk lane last chose it this session, and why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_at_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,7 +153,7 @@ pub(crate) fn history(db: &Connection, c: &Config, p: &Portfolio, now: i64) -> R
     })
 }
 
-/// Per-strategy session results for the equity brief. `active` is what the
+/// Per-strategy session results for the desk brief. `active` is what the
 /// executor runs now, so a strategy that has not acted yet still appears.
 pub(crate) fn strategy_results(
     db: &Connection,
@@ -224,7 +224,7 @@ fn table(db: &Connection, name: &str) -> Result<bool> {
     )?)
 }
 
-/// The equity lane's recorded choices since the session opened, oldest first.
+/// The desk lane's recorded choices since the session opened, oldest first.
 fn selections(c: &Config, open: i64) -> Result<Vec<LaneSelection>> {
     let root = crate::runtime::strategy_library::root(c)?;
     Library::at(root).lane_selections_since(open, MAX_DECISIONS)

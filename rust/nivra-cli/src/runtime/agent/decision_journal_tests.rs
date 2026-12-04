@@ -194,7 +194,7 @@ fn planner(c: &Config) -> PlannerConfig {
     PlannerConfig::load_for_session(c.planner_config.as_deref().unwrap(), c.session).unwrap()
 }
 
-/// The equity brief the controller builds for a strategy health turn.
+/// The desk brief the controller builds for a strategy health turn.
 fn health_brief(
     db: &Connection,
     c: &Config,
@@ -216,7 +216,7 @@ fn health_brief(
             execution: "shadow_never_executed",
             regime: None,
         },
-        brief::budget(Lane::Equity, &Default::default(), 100, 10.0),
+        brief::budget(Lane::Desk, &Default::default(), 100, 10.0),
         json!({"kind":"strategy_health","reason":"losing"}),
         &[],
     )
@@ -232,10 +232,10 @@ fn agent_for(client: AgentClient) -> Agent {
     }))
 }
 
-/// A normal equity lane turn answers `decisions` from the book, not from a
+/// A normal desk lane turn answers `decisions` from the book, not from a
 /// bundle key nothing writes.
 #[test]
-fn recorded_decisions_reach_a_normal_equity_turn() {
+fn recorded_decisions_reach_a_normal_desk_turn() {
     let (_dir, c, p, instruments) = recorded_book();
     let db = open_book(&c).unwrap();
     let cfg = planner(&c);
@@ -251,7 +251,7 @@ fn recorded_decisions_reach_a_normal_equity_turn() {
     let brief = health_brief(&db, &c, &cfg, &p, now);
     let (client, peer) = connect(|peer| {
         let (id, turn) = peer.turn();
-        assert_eq!(turn["lane"], "equity");
+        assert_eq!(turn["lane"], "desk");
         let answer = peer.call(&id, "decisions", json!({"limit":5}));
         peer.finish(&id, "ok", "read the book", 1, 0.0);
         answer
@@ -261,7 +261,7 @@ fn recorded_decisions_reach_a_normal_equity_turn() {
     let mut agent = agent_for(client);
     let turn = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock)
         .turn(
-            Lane::Equity,
+            Lane::Desk,
             json!({"kind":"strategy_health","reason":"losing"}),
             json!(brief.render().unwrap()),
             &mut context,
@@ -305,11 +305,11 @@ fn recorded_decisions_reach_a_normal_equity_turn() {
     assert_eq!(out["execution_authorized"], false);
 }
 
-/// The equity brief states what each strategy did this session after costs,
+/// The desk brief states what each strategy did this session after costs,
 /// including one that already ran and lost, from the book alone: a later
 /// choice, a disabled library entry or a restart cannot erase it.
 #[test]
-fn equity_brief_states_each_strategys_session_result() {
+fn desk_brief_states_each_strategys_session_result() {
     let (_dir, c, p, _instruments) = recorded_book();
     let cfg = planner(&c);
     let now = at(16);

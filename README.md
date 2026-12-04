@@ -19,7 +19,7 @@ Nivra is an experimental Rust paper-trading engine and research platform for **N
 
 - **Algorithms-first, low-latency execution:** Sandboxed Python strategy workers (`nivra-sandbox` + Landlock, zero network) run accepted or shipped reference strategies on both funded sleeves — **Cash** (`bollinger_reversion`, `vwap_trend`, `opening_range_breakout`) and **Options** (`nifty_option_orb_vwap`, `nifty_option_momentum_pullback`) — with full stage-by-stage latency histograms from quote receipt to fill gate.
 - **Three canonical model lanes (`pi` agent):**
-  - **Desk** (`equity` / `portfolio` role) — supervises strategy selection across both cash and options sleeves.
+  - **Desk** (`desk` / `portfolio` role) — supervises strategy selection across both cash and options sleeves.
   - **Review** (`reviewer` role) — grades closed sessions and approves or rejects learned research skills.
   - **Research** (`researcher` role) — runs as a full coding agent in its workspace using native `pi` tools (`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`) alongside bot-bridged backtest, archive, and research-memory tools.
 - **Deterministic execution gate:** Decimal arithmetic, statutory NSE equity & option fee stacks, whole-lot sizing, single-writer sleeve fencing, proactive held-position REST quote refresh, and a strict **2-second** quote freshness bound (`MAX_FINANCIAL_AGE`).

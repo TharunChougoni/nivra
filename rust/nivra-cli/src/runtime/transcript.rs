@@ -24,6 +24,24 @@ const SECRET_MARKERS: [(&str, &str); 5] = [
     ("-----BEGIN PRIVATE KEY", "private_key_block"),
 ];
 
+/// Where `marker` first appears as a credential. `sk-` also ends ordinary words
+/// (`desk-1`, `risk-off`), so inside a word it counts only when a key body
+/// follows: twenty or more key characters with a letter among them. An escaped
+/// newline before a key reads as a word too, and still matches.
+fn find_marker(text: &str, marker: &str) -> Option<usize> {
+    text.match_indices(marker)
+        .map(|(offset, _)| offset)
+        .find(|&offset| {
+            marker != "sk-" || !text[..offset].ends_with(|c: char| c.is_ascii_alphanumeric()) || {
+                let body = text[offset + marker.len()..]
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+                    .next()
+                    .unwrap_or_default();
+                body.len() >= 20 && body.contains(|c: char| c.is_ascii_alphabetic())
+            }
+        })
+}
+
 /// Where the secret guard matched, so a false positive can be diagnosed
 /// without the secret: the pattern class, the field path, the string's
 /// length and the match offset in bytes. Never the matched text.
@@ -126,10 +144,10 @@ fn redact_in_place(value: &mut Value, path: &str, findings: &mut Findings) {
         Value::String(text)
             if SECRET_MARKERS
                 .iter()
-                .any(|(marker, _)| text.contains(marker)) =>
+                .any(|(marker, _)| find_marker(text, marker).is_some()) =>
         {
             for (marker, class) in SECRET_MARKERS {
-                if let Some(offset) = text.find(marker) {
+                if let Some(offset) = find_marker(text, marker) {
                     findings.push(Finding {
                         class,
                         field: path.to_owned(),

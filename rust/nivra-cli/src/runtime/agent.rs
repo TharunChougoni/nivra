@@ -29,17 +29,17 @@ pub(crate) enum Lane {
     /// Cash strategy supervision: the pre-open choice, the open and pre-close
     /// reviews, regime changes, strategy health and quiet sessions. Ends each
     /// turn with a `strategy_select`.
-    Equity,
+    Desk,
     Research,
     Review,
 }
 
 impl Lane {
     #[cfg(test)]
-    pub(crate) const ALL: [Lane; 3] = [Lane::Equity, Lane::Research, Lane::Review];
+    pub(crate) const ALL: [Lane; 3] = [Lane::Desk, Lane::Research, Lane::Review];
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Lane::Equity => "equity",
+            Lane::Desk => "desk",
             Lane::Research => "research",
             Lane::Review => "review",
         }
@@ -50,7 +50,7 @@ impl Lane {
     pub(crate) const fn model_role(self) -> nivra_store::research_memory::ModelRole {
         use nivra_store::research_memory::ModelRole;
         match self {
-            Lane::Equity => ModelRole::Portfolio,
+            Lane::Desk => ModelRole::Portfolio,
             Lane::Research => ModelRole::Researcher,
             Lane::Review => ModelRole::Reviewer,
         }

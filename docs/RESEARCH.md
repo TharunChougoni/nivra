@@ -95,7 +95,7 @@ drafts. Old books are never changed.
 The research lane works in its workspace with pi's own coding tools: `bash`,
 `read`, `write`, `edit`, `grep`, `find` and `ls`, with the internet and package
 installs. See [research coding tools](AGENT.md#research-coding-tools) for the
-limits and for what that shell can reach. Equity and review have read-only
+limits and for what that shell can reach. Desk and review have read-only
 bridged `list` and `read` tools in their workspace.
 
 Exploration in the shell is not evidence. A script submitted to `backtest`, and
@@ -226,7 +226,7 @@ observation lacks need a different adapter. A mutation also needs a frozen
 action version of its parent for comparison.
 
 Passing quote coverage, paired after-cost P&L, existing acceptance thresholds
-and exact-source review permits direct paper registration. The equity lane
+and exact-source review permits direct paper registration. The desk lane
 still chooses which registered version runs.
 
 **Forward test.** Before the configured session open, the controller can
@@ -252,7 +252,7 @@ current or latest window. During the window the tool shows coverage and
 failures. After the window, the decision brief and dashboard can show the
 paper and shadow results side by side. A comparable result requires at least
 95% coverage, matched scans, equal cash capital, and both books flat in the
-one-session window. The equity lane uses the report as evidence and
+one-session window. The desk lane uses the report as evidence and
 selects with `strategy_select`. `forward_sessions_live` documents a separate
 live policy. Nivra trades on paper.
 
@@ -1083,7 +1083,7 @@ The library sits beside the dated session books, at
 | `sources/<source_sha256>.py` | The exact source bytes |
 | `reports/<report_sha256>.json` | The accepted replay report |
 | `reviews/<source_sha256>.json` | Cached passing model review bound to source, runner and review-policy digests |
-| `controls.json` | The owner's pin, disable, enable and rollback log, plus equity-lane `lane_select` entries |
+| `controls.json` | The owner's pin, disable, enable and rollback log, plus desk-lane `lane_select` entries |
 | `holdouts.json` | The held-out dates each strategy was graded on, with its verdict and hashes |
 
 `strategy_id` is the SHA-256 of the canonical `{abi, source_sha256, params}`.
@@ -1103,7 +1103,7 @@ The modes record eligibility. The control log determines what runs.
 Registering the same source and `params` again returns the current
 acceptance. A reacceptance on the current build can replace an older
 acceptance under the same ID. Each read verifies the hashes and metadata. The active
-version is the pinned one when it is eligible, else the equity lane's last
+version is the pinned one when it is eligible, else the desk lane's last
 `lane_select` choice (which may be `null` to stand down), else the newest
 eligible one. Each `lane_select` records the planner policy digest it was
 made under and counts only under that policy, so applying a new planner policy
@@ -1174,7 +1174,7 @@ existing `strategy_id`.
 
 `strategy_execution.fallback` lists shipped action strategies from
 `strategies/`, best first. While no accepted version can run on this build,
-the controller runs one of them: the equity lane's choice
+the controller runs one of them: the desk lane's choice
 (`fallback:<name>`) when it is still listed, else the first. A fallback has
 not passed acceptance, so it is labelled everywhere: its actions, fills and
 refusals carry `fallback:<name>` in place of a `strategy_id`, the
@@ -1191,7 +1191,7 @@ refuses a name that is not a shipped `strategy_actions_v1` script with
 `strategy_fallback_invalid`.
 
 The options sleeve has its own list, `strategy_execution.options_fallback`. The
-equity lane picks one of them or stands the sleeve down. With no choice, the
+desk lane picks one of them or stands the sleeve down. With no choice, the
 first strategy that passes the static check runs. Library pins and accepted
 versions do not affect it. See
 [Nifty option strategies](STRATEGY.md#nifty-option-strategies).
@@ -1440,13 +1440,13 @@ code, paths, limits or credentials.
 
 | Tool | Lanes | Effect |
 | --- | --- | --- |
-| `analysis` | equity, research, review | Queue a registered analysis. Returns a task and revision, not a result |
-| `research_status` | equity, research, review | Read the task state |
-| `research_result` | equity, research, review | Read the bounded, verified result |
+| `analysis` | desk, research, review | Queue a registered analysis. Returns a task and revision, not a result |
+| `research_status` | desk, research, review | Read the task state |
+| `research_result` | desk, research, review | Read the bounded, verified result |
 | `research_cancel` | research | Request cancellation of that revision |
 
-The controller runs queued work at a lower priority than equity turns, so a
-long analysis never holds an equity turn. A finished task produces one
+The controller runs queued work at a lower priority than desk turns, so a
+long analysis never holds a desk turn. A finished task produces one
 research event. That event is evidence only. It changes no ranking and
 authorizes no fill.
 

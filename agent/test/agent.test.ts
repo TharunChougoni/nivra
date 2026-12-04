@@ -22,14 +22,14 @@ const tool = (name: string, properties: JsonObject = {}): ToolSpec => ({
   parameters: { type: "object", properties, required: Object.keys(properties), additionalProperties: false },
 });
 
-const equityTools = [
+const deskTools = [
   tool("portfolio"),
   tool("prospects", { limit: { type: ["integer", "null"] }, sort: { type: ["string", "null"] } }),
   tool("research", { question: { type: "string" }, refs: { type: ["array", "null"], items: { type: "string" } } }),
   tool("strategy_select", { strategy_id: { type: ["string", "null"] }, reason: { type: "string" } }),
 ];
 
-function turn(id: string, lane: TurnRequest["lane"], dir: string, date = "2026-11-18", tools = equityTools): TurnRequest {
+function turn(id: string, lane: TurnRequest["lane"], dir: string, date = "2026-11-18", tools = deskTools): TurnRequest {
   return {
     type: "turn",
     id,
@@ -90,11 +90,11 @@ async function harness(
   return { dir, agent, sent, run, review };
 }
 
-test("an equity turn bridges every Rust tool call and reports usage, model and events", async () => {
+test("a desk turn bridges every Rust tool call and reports usage, model and events", async () => {
   const script: FakeScript = {
     turns: [
       {
-        lane: "equity",
+        lane: "desk",
         steps: [
           { tool_calls: [{ name: "portfolio", args: {} }, { name: "prospects", args: { limit: 5, sort: null } }] },
           { tool_calls: [{ name: "research", args: { question: "Does the gap fade survive costs?", refs: null } }] },
@@ -109,7 +109,7 @@ test("an equity turn bridges every Rust tool call and reports usage, model and e
     calls.push(name);
     return name === "research" ? { ok: true, output: { request_id: "r1", state: "queued" } } : { ok: true, output: { tool: name } };
   });
-  const result = await run(turn("t1", "equity", dir));
+  const result = await run(turn("t1", "desk", dir));
   assert.equal(result.status, "ok", result.error);
   assert.deepEqual(calls, ["portfolio", "prospects", "research", "strategy_select"]);
   assert.equal(result.output.text, "Held: no edge after costs.");
@@ -119,7 +119,7 @@ test("an equity turn bridges every Rust tool call and reports usage, model and e
   assert.ok(result.usage.output > 0, "usage reported");
   assert.match(result.prompt_sha256, /^[0-9a-f]{64}$/);
   // Only the tools Rust published are active: pi's read/bash/edit/write never are.
-  assert.deepEqual(agent.activeToolNames("equity").sort(), ["portfolio", "prospects", "research", "strategy_select"]);
+  assert.deepEqual(agent.activeToolNames("desk").sort(), ["portfolio", "prospects", "research", "strategy_select"]);
   const kinds = sent.flatMap((message) => (message.type === "event" ? [String(message.event.kind)] : []));
   assert.equal(kinds.filter((kind) => kind === "tool_start").length, 4);
   assert.equal(kinds.filter((kind) => kind === "tool_end").length, 4);
@@ -133,10 +133,10 @@ test("an equity turn bridges every Rust tool call and reports usage, model and e
 
 test("a refused tool call reaches the model as an error and the turn continues", async () => {
   const script: FakeScript = {
-    turns: [{ lane: "equity", steps: [{ tool_calls: [{ name: "strategy_select", args: { strategy_id: "unknown", reason: "x" } }] }, { text: "choice refused" }] }],
+    turns: [{ lane: "desk", steps: [{ tool_calls: [{ name: "strategy_select", args: { strategy_id: "unknown", reason: "x" } }] }, { text: "choice refused" }] }],
   };
   const { dir, agent, sent, run } = await harness(script, () => ({ ok: false, error: "strategy_library_entry_invalid" }));
-  const result = await run(turn("t1", "equity", dir));
+  const result = await run(turn("t1", "desk", dir));
   assert.equal(result.status, "ok");
   const end = sent.find((message) => message.type === "event" && message.event.kind === "tool_end");
   assert.ok(end && end.type === "event" && end.event.is_error === true);
@@ -182,7 +182,7 @@ test("a new session date starts its own session even when the lane directory is 
 
 test("an unknown model is refused without a model call", async () => {
   const { dir, agent, run } = await harness({ turns: [] }, () => ({ ok: true }));
-  const request = turn("t1", "equity", dir);
+  const request = turn("t1", "desk", dir);
   request.model = { provider: "openai-codex", id: "no-such-model" };
   const result = await run(request);
   assert.equal(result.status, "error");
@@ -192,9 +192,9 @@ test("an unknown model is refused without a model call", async () => {
 });
 
 test("an abort that arrives while the session opens stops the turn before any model call", async () => {
-  const script: FakeScript = { turns: [{ lane: "equity", steps: [{ text: "should never run" }] }] };
+  const script: FakeScript = { turns: [{ lane: "desk", steps: [{ text: "should never run" }] }] };
   const { dir, agent, sent } = await harness(script, () => ({ ok: true, output: {} }));
-  const request = turn("t1", "equity", dir);
+  const request = turn("t1", "desk", dir);
   const done = new Promise<Extract<Outbound, { type: "turn_result" }>>((resolve) => {
     const poll = () => {
       const result = sent.find((message) => message.type === "turn_result");
@@ -234,9 +234,9 @@ test("only quota, auth and pre-output provider rejections qualify for the fallba
 test("a primary quota failure before any output reruns the turn once on the fallback from the same context", async () => {
   const script: FakeScript = {
     turns: [
-      { lane: "equity", steps: [{ text: "earlier turn" }] },
+      { lane: "desk", steps: [{ text: "earlier turn" }] },
       {
-        lane: "equity",
+        lane: "desk",
         steps: [
           { error: "insufficient_quota: You exceeded your current quota" },
           { tool_calls: [{ name: "strategy_select", args: { strategy_id: "fallback:vwap_trend", reason: "fallback" } }] },
@@ -246,8 +246,8 @@ test("a primary quota failure before any output reruns the turn once on the fall
     ],
   };
   const { dir, agent, sent, run } = await harness(script, (name) => ({ ok: true, output: { tool: name } }));
-  await run(turn("t0", "equity", dir));
-  const request = { ...turn("t1", "equity", dir), fallback: { provider: FAKE_PROVIDER, id: FAKE_FALLBACK_MODEL, thinking: "high" as const } };
+  await run(turn("t0", "desk", dir));
+  const request = { ...turn("t1", "desk", dir), fallback: { provider: FAKE_PROVIDER, id: FAKE_FALLBACK_MODEL, thinking: "high" as const } };
   const result = await run(request);
   assert.equal(result.status, "ok", result.error);
   assert.equal(result.model, FAKE_FALLBACK_MODEL);
@@ -264,7 +264,7 @@ test("a primary quota failure before any output reruns the turn once on the fall
   const answered = turnLines.flatMap((message) => (message.type === "event" && message.event.kind === "message" ? [message.event.model] : []));
   assert.deepEqual(answered, [FAKE_MODEL, FAKE_FALLBACK_MODEL, FAKE_FALLBACK_MODEL]);
   assert.equal(result.usage.calls, 3);
-  const context = agent.contextMessages("equity");
+  const context = agent.contextMessages("desk");
   assert.equal(context.filter((message) => message.role === "user").length, 2, "the earlier turn plus one copy of this brief");
   assert.ok(!context.some((message) => message.role === "assistant" && message.stopReason === "error"), "the failed attempt left the context");
   assert.ok(readFileSync(result.session_file!, "utf8").includes("insufficient_quota"), "the failed attempt stays in the session file");
@@ -273,10 +273,10 @@ test("a primary quota failure before any output reruns the turn once on the fall
 
 test("no fallback once a tool ran in the turn", async () => {
   const script: FakeScript = {
-    turns: [{ lane: "equity", steps: [{ tool_calls: [{ name: "portfolio", args: {} }] }, { error: "insufficient_quota: You exceeded your current quota" }] }],
+    turns: [{ lane: "desk", steps: [{ tool_calls: [{ name: "portfolio", args: {} }] }, { error: "insufficient_quota: You exceeded your current quota" }] }],
   };
   const { dir, agent, sent, run } = await harness(script, (name) => ({ ok: true, output: { tool: name } }));
-  const request = { ...turn("t1", "equity", dir), fallback: { provider: FAKE_PROVIDER, id: FAKE_FALLBACK_MODEL } };
+  const request = { ...turn("t1", "desk", dir), fallback: { provider: FAKE_PROVIDER, id: FAKE_FALLBACK_MODEL } };
   const result = await run(request);
   assert.equal(result.status, "error");
   assert.match(result.error ?? "", /insufficient_quota/);
@@ -365,7 +365,7 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
   const script: FakeScript = {
     turns: [
       {
-        lane: "equity",
+        lane: "desk",
         steps: [
           {
             tool_calls: [
@@ -378,7 +378,7 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
         ],
       },
       {
-        lane: "equity",
+        lane: "desk",
         steps: [{ text: "reloaded after workspace write" }],
       },
     ],
@@ -393,21 +393,21 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
     { skillsDir: defaultSkills },
   );
 
-  const sessionDir = join(bookDir, "model", "agent", "pi", "equity");
-  const equityReadTools = [tool("read", { path: { type: "string" } }), tool("portfolio")];
-  const r1 = await run({ ...turn("s1", "equity", bookDir, "2026-11-26", equityReadTools), session: { date: "2026-11-26", dir: sessionDir, skills_dir: workspaceSkills } });
+  const sessionDir = join(bookDir, "model", "agent", "pi", "desk");
+  const deskReadTools = [tool("read", { path: { type: "string" } }), tool("portfolio")];
+  const r1 = await run({ ...turn("s1", "desk", bookDir, "2026-11-26", deskReadTools), session: { date: "2026-11-26", dir: sessionDir, skills_dir: workspaceSkills } });
   assert.equal(r1.status, "ok", r1.error);
-  assert.deepEqual(agent.skillDiagnostics("equity"), []);
-  const names = agent.loadedSkills("equity").map((s) => s.name).sort();
+  assert.deepEqual(agent.skillDiagnostics("desk"), []);
+  const names = agent.loadedSkills("desk").map((s) => s.name).sort();
   assert.deepEqual(names, ["autoresearch", "backtest-methodology", "custom-gap-fade", "regime-check", "strategy-abi", "strategy-library", "strategy-review"]);
 
-  const sysPrompt = agent.systemPrompt("equity") ?? "";
+  const sysPrompt = agent.systemPrompt("desk") ?? "";
   assert.ok(sysPrompt.includes("<available_skills>"));
   assert.ok(sysPrompt.includes("strategy-abi"));
   assert.ok(sysPrompt.includes("custom-gap-fade"));
 
   const abiText = readFileSync(defaultAbiPath, "utf8");
-  const reads = agent.contextMessages("equity").flatMap((m) =>
+  const reads = agent.contextMessages("desk").flatMap((m) =>
     m.role === "toolResult" && m.toolName === "read" ? [m.content.map((c) => (c.type === "text" ? c.text : "")).join("")] : [],
   );
   assert.equal(JSON.parse(reads[0] ?? "{}").text, abiText, "the old path serves the installed skill");
@@ -420,10 +420,10 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
   // Adding a new workspace skill mid-session reloads on the next turn.
   mkdirSync(join(workspaceSkills, "post-close-sweep"), { recursive: true });
   writeFileSync(join(workspaceSkills, "post-close-sweep", "SKILL.md"), "---\nname: post-close-sweep\ndescription: Sweep discipline.\n---\n");
-  const r2 = await run({ ...turn("s2", "equity", bookDir, "2026-11-26", equityReadTools), session: { date: "2026-11-26", dir: sessionDir, skills_dir: workspaceSkills } });
+  const r2 = await run({ ...turn("s2", "desk", bookDir, "2026-11-26", deskReadTools), session: { date: "2026-11-26", dir: sessionDir, skills_dir: workspaceSkills } });
   assert.equal(r2.status, "ok", r2.error);
-  assert.ok(agent.loadedSkills("equity").some((s) => s.name === "post-close-sweep"));
-  assert.ok((agent.systemPrompt("equity") ?? "").includes("post-close-sweep"));
+  assert.ok(agent.loadedSkills("desk").some((s) => s.name === "post-close-sweep"));
+  assert.ok((agent.systemPrompt("desk") ?? "").includes("post-close-sweep"));
   agent.dispose();
 });
 
@@ -518,19 +518,19 @@ test("an abort kills the research shell command it interrupts", async () => {
 
 test("only the research lane may carry native tools, and no bridged tool may take a native name", () => {
   const line = (lane: string, tools: ToolSpec[], native_tools?: unknown) =>
-    JSON.stringify({ v: PROTOCOL_VERSION, ...turn("p1", "equity", "/tmp", "2026-12-04", tools), lane, native_tools });
+    JSON.stringify({ v: PROTOCOL_VERSION, ...turn("p1", "desk", "/tmp", "2026-12-04", tools), lane, native_tools });
   const native = { cwd: "/srv/research/workspace" };
   const parsed = parseInbound(line("research", researchBotTools, native));
   assert.deepEqual(parsed.type === "turn" && parsed.native_tools, native);
-  for (const lane of ["equity", "review"]) {
-    assert.throws(() => parseInbound(line(lane, equityTools, native)), new RegExp(`protocol_native_tools_refused:${lane}`));
+  for (const lane of ["desk", "review"]) {
+    assert.throws(() => parseInbound(line(lane, deskTools, native)), new RegExp(`protocol_native_tools_refused:${lane}`));
   }
   for (const name of NATIVE_TOOLS) {
     assert.throws(() => parseInbound(line("research", [tool(name)], native)), new RegExp(`protocol_tool_duplicate:${name}`));
   }
   assert.throws(() => parseInbound(line("research", [], { cwd: "workspace" })), /protocol_field_invalid:native_tools.cwd/);
   // Without native tools a lane keeps its bridged `read`.
-  const bridged = parseInbound(line("equity", [tool("read")]));
+  const bridged = parseInbound(line("desk", [tool("read")]));
   assert.ok(bridged.type === "turn" && bridged.native_tools === undefined);
 });
 

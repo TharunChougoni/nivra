@@ -74,7 +74,7 @@ fn pi_report(c: &Config, settings: &AgentSettings, session: NaiveDate) -> Value 
         Some(Err(_)) => json!({"status":"unavailable","reason":"agent_turns_unreadable"}),
         None => json!({"status":"unknown","reason":"future_session_namespace_not_created"}),
     };
-    let mut portfolio = ("blocked", "agent_equity_lane_required".to_owned());
+    let mut portfolio = ("blocked", "agent_desk_lane_required".to_owned());
     let mut roles = Vec::new();
     for (lane, lane_settings) in &settings.lanes {
         let spent = match &spend {
@@ -105,7 +105,7 @@ fn pi_report(c: &Config, settings: &AgentSettings, session: NaiveDate) -> Value 
             (None, _, Some(turn)) => turn_status(turn),
             (None, _, None) => ("unknown", "agent_provider_not_checked".to_owned()),
         };
-        if *lane == Lane::Equity {
+        if *lane == Lane::Desk {
             portfolio = (status, reason.clone());
         }
         roles.push(json!({
@@ -309,7 +309,7 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
         planner,
         json!({"enabled":true,"agent":{
             "mode":"paper","node":node,"entry":entry,"agent_dir":agent_dir,
-            "lanes":{"equity":lane,"review":lane}
+            "lanes":{"desk":lane,"review":lane}
         }})
         .to_string(),
     )
@@ -321,21 +321,21 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
     };
     let now = at("10:00:00");
     let turn = |id: &str, status: &str, error: Value, fallback: Value| {
-        json!({"turn_id":id,"lane":"equity","at_ms":at("09:30:00"),"status":status,
+        json!({"turn_id":id,"lane":"desk","at_ms":at("09:30:00"),"status":status,
             "error":error,"fallback":fallback,"model":"primary","usage":{}})
     };
     let fell_back = json!({"from":{"provider":"fixture","id":"primary"},
         "to":{"provider":"fixture","id":"spare"},"reason":"quota","error":"provider said no"});
     // An upgraded book still holds rows of lanes this build no longer runs.
     let retired = json!({"turn_id":"fno-old","lane":"fno","at_ms":at("09:31:00"),"status":"error"});
-    let yesterday = json!({"turn_id":"decision-old","lane":"equity",
+    let yesterday = json!({"turn_id":"decision-old","lane":"desk",
         "at_ms":at("09:00:00") - 86_400_000,"status":"ok"});
     let ok = turn("decision-ok", "ok", Value::Null, Value::Null);
     let spent = |calls: u64| {
         let used = json!({
             "input":0,"output":0,"cache_read":0,"cache_write":0,"cost_usd":0,"calls":calls
         });
-        json!({"date":c.session,"lanes":{"equity":used,"fno":used}})
+        json!({"date":c.session,"lanes":{"desk":used,"fno":used}})
     };
     // (case, journal lines, usage ledger, decision status, reason, evidenced turn, overall)
     let cases = [
@@ -430,7 +430,7 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
         // Readiness only reads: it never creates the usage ledger.
         assert_eq!(usage.exists(), ledger_written, "{case}");
         let decision = &report["roles"][0];
-        assert_eq!(decision["role"], "equity", "{case}");
+        assert_eq!(decision["role"], "desk", "{case}");
         assert_eq!(
             (decision["status"].as_str(), decision["reason"].as_str()),
             (Some(status), Some(reason)),
@@ -447,7 +447,7 @@ fn pi_readiness_derives_lane_status_from_local_turn_evidence() {
             decision["credential_check"]["status"], "not_checked",
             "{case}"
         );
-        // The review lane ran no turn, so it stays unknown whatever equity did.
+        // The review lane ran no turn, so it stays unknown whatever desk did.
         assert_eq!(report["roles"][1]["role"], "review", "{case}");
         assert_eq!(report["roles"][1]["status"], "unknown", "{case}");
         assert!(!report.to_string().contains("opaque provider credentials"));

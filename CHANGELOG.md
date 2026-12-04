@@ -21,16 +21,29 @@
   `strategies.options.status.coverage.spot_bars_from` is the minute the index
   bars start, and the prompt says which strategy can still enter.
 
+- The secret guard no longer blanks ordinary text such as `risk-off` or `task-id`.
+  It matched `sk-` inside any word. It now needs a word start, or a key body of
+  twenty characters or more after it.
+
 ### Changed
 
 - `candidate_compute.strategy.max_quote_events` accepts up to 1,000,000 and
   `max_observations` up to 5,000,000. `max_tape_bytes` still bounds a book-journal
   tape.
+- **The `equity` lane is now `desk` everywhere.** The lane id, the config keys
+  `agent.lanes.equity` and `agent.triggers.equity`, `agent/prompts/equity.md`,
+  `nivra agent-turn --lane`, and the codes `pi_paper_equity_lane_required` and
+  `agent_equity_lane_required` all change. The old config keys are refused. The
+  dashboard still labels turns in older journals as Desk.
 
 ### Upgrade
 
-1. Install the binary together with its `agent/` package.
-2. In `research_tools.candidate_compute.strategy`, set `max_quote_events` to
+1. Upgrade after the close. The lane starts a new session directory and a new
+   daily budget count under its new name.
+2. Install the binary together with its `agent/` package, prompts included.
+3. In the planner config, rename `agent.lanes.equity` to `agent.lanes.desk`, and
+   `agent.triggers.equity` to `agent.triggers.desk` when it is set.
+4. In `research_tools.candidate_compute.strategy`, set `max_quote_events` to
    `200000`, `max_observations` to `1000000` and `replay_universe_size` to
    `300`. The old values refuse a comparison once pushed depth passes 10,000
    receipts. Then run `nivra planner config-check` and `config-apply`.

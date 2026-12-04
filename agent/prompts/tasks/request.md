@@ -1,6 +1,6 @@
 # Research request
 
-Goal: answer the question in `task.question` with evidence. The equity lane asked it and reads your answer in a later brief.
+Goal: answer the question in `task.question` with evidence. The desk lane asked it and reads your answer in a later brief.
 
 Check:
 - `research_history` for earlier ideas, experiments and findings on the same question.

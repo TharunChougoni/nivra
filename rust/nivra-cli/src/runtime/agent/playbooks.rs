@@ -62,7 +62,7 @@ macro_rules! playbook {
 playbook!(
     SCHEDULE,
     "schedule",
-    Equity,
+    Desk,
     StrategySelect,
     SELECT,
     [
@@ -77,7 +77,7 @@ playbook!(
 playbook!(
     PRE_OPEN,
     "pre_open",
-    Equity,
+    Desk,
     StrategySelect,
     SELECT,
     ["session", "shadow_status", "read", "strategy_select"]
@@ -85,7 +85,7 @@ playbook!(
 playbook!(
     STRATEGY_HEALTH,
     "strategy_health",
-    Equity,
+    Desk,
     StrategySelect,
     SELECT,
     [
@@ -99,7 +99,7 @@ playbook!(
 playbook!(
     QUIET,
     "quiet",
-    Equity,
+    Desk,
     StrategySelect,
     SELECT,
     ["prospects", "decisions", "session", "strategy_select"]
@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn each_lane_ends_its_turns_with_its_own_call() {
         let expect = |lane| match lane {
-            Lane::Equity => Terminal::StrategySelect,
+            Lane::Desk => Terminal::StrategySelect,
             Lane::Research => Terminal::Report,
             Lane::Review => Terminal::Memory,
         };
@@ -279,7 +279,7 @@ mod tests {
             t(TriggerKind::Quiet),
             t(TriggerKind::Schedule),
         ];
-        let names: Vec<_> = for_turn(Lane::Equity, &batch)
+        let names: Vec<_> = for_turn(Lane::Desk, &batch)
             .iter()
             .map(|b| b.name)
             .collect();

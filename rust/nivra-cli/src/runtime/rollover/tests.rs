@@ -1,5 +1,5 @@
 use super::*;
-const PI_POLICY: &str = r#"{"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"equity":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}}"#;
+const PI_POLICY: &str = r#"{"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"desk":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}}"#;
 fn cost_transition_fixture(dir: &Path, closed: bool) -> (Config, Config) {
     cost_transition_fixture_with_planner(dir, closed, None)
 }
@@ -209,7 +209,7 @@ fn halted_carry_fixture(dir: &Path) -> (Config, i64, planner::PlannerConfig) {
     let metadata = fs::metadata(&c.read_journal).unwrap();
     c.read_journal_device = metadata.dev();
     c.read_journal_inode = metadata.ino();
-    let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"equity":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
+    let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"desk":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
     let config_path = dir.join("planner.json");
     fs::write(&config_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
     c.planner_config = Some(config_path);
@@ -1200,7 +1200,7 @@ fn rollover_refuses_a_legacy_successor_to_pi_before_writing() {
     let prior = dir.path().join("prior-planner.json");
     let pi = json!({"enabled":true,"agent":{
         "mode":"paper","node":dir.path().join("node"),"entry":dir.path().join("agent.js"),
-        "agent_dir":dir.path().join("agent"),"lanes":{"equity":{
+        "agent_dir":dir.path().join("agent"),"lanes":{"desk":{
             "model":{"provider":"fixture","id":"fixture"},"daily_calls":2,"daily_cost_usd":3.0
         }}
     }});
@@ -1629,7 +1629,7 @@ fn overnight_rollover_attaches_risk_policy_and_carries_drawdown_latch() {
             "entry": "/opt/nivra/agent/dist/src/main.js",
             "agent_dir": "/var/lib/nivra/pi",
             "lanes": {
-                "equity": {
+                "desk": {
                     "model": {"provider": "openai-codex", "id": "gpt-6.1-sol"},
                     "daily_calls": 10,
                     "daily_cost_usd": 10.0,

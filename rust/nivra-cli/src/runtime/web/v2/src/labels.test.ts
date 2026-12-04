@@ -237,11 +237,11 @@ test("lane turns show the request beside the host's recorded decision", () => {
     }),
     null,
   );
-  // The equity lane's recorded choice.
+  // The desk lane's recorded choice.
   assert.equal(
     hostDecision({
       turn_id: "e",
-      lane: "equity",
+      lane: "desk",
       selection: {
         status: "applied",
         strategy_id: "vwap_trend",
@@ -252,7 +252,7 @@ test("lane turns show the request beside the host's recorded decision", () => {
     "Applied vwap_trend",
   );
   assert.equal(
-    hostDecision({ turn_id: "e", lane: "equity", selection: {
+    hostDecision({ turn_id: "e", lane: "desk", selection: {
       status: "applied", strategy_id: "challenger", active: "pinned",
     } }),
     "Kept pinned",
@@ -260,7 +260,7 @@ test("lane turns show the request beside the host's recorded decision", () => {
   assert.equal(
     hostDecision({
       turn_id: "e",
-      lane: "equity",
+      lane: "desk",
       selection: {
         status: "discarded",
         strategy_id: "vwap_reclaim",
@@ -271,5 +271,5 @@ test("lane turns show the request beside the host's recorded decision", () => {
     "Discarded vwap_reclaim — turn_not_ok",
   );
   // An equity request with no recorded selection reports nothing was asked.
-  assert.equal(requestedText({ turn_id: "e", lane: "equity" }), null);
+  assert.equal(requestedText({ turn_id: "e", lane: "desk" }), null);
 });

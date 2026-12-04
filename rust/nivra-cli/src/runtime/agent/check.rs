@@ -1,5 +1,5 @@
-//! `nivra agent-check`: one offline equity turn, its research request and
-//! the next equity turn, end to end through the real agent process against
+//! `nivra agent-check`: one offline desk turn, its research request and
+//! the next desk turn, end to end through the real agent process against
 //! pi's scripted fake provider. No model network, no book, no trading.
 use super::brief::{self, Brief, Facts, SessionFacts};
 use super::lanes::{LaneRunner, TurnContext};
@@ -179,7 +179,7 @@ fn check(args: &Args) -> Result<(bool, Value)> {
     let open = [Trigger::new(TriggerKind::Schedule, "agent_check", millis())];
     let trigger = json!({"kind":"schedule","reason":"agent-check","triggers":open});
     let brief = |lane| fixture_brief(&c, &portfolio, lane, fixture.facts.clone(), &open);
-    let first = runner.equity(trigger.clone(), brief(Lane::Equity)?, &mut context)?;
+    let first = runner.desk(trigger.clone(), brief(Lane::Desk)?, &mut context)?;
     let request = [Trigger::new(TriggerKind::Request, "lane_request", millis())];
     let research = runner.research_requests(
         &json!({"kind":"request","triggers":request}),
@@ -187,7 +187,7 @@ fn check(args: &Args) -> Result<(bool, Value)> {
         &mut context,
     )?;
     let delivered_before = runner.requests.updates(millis())?.len();
-    let second = runner.equity(trigger, brief(Lane::Equity)?, &mut context)?;
+    let second = runner.desk(trigger, brief(Lane::Desk)?, &mut context)?;
     let delivered_after = runner.requests.updates(millis())?.len();
     let busy = memory_kb(pid);
     drop(runner);
@@ -229,7 +229,7 @@ fn check(args: &Args) -> Result<(bool, Value)> {
             "scratch":scratch,
             "agent":{"pi_version":ready.pi_version,"node":ready.node,"startup_ms":ready.startup_ms,
                 "memory_idle":idle,"memory_after_turns":busy},
-            "equity":summary(&first),
+            "desk":summary(&first),
             "research":research.iter().map(summary).collect::<Vec<_>>(),
             "research_updates_delivered":delivered_before,
             "next_equity":summary(&second),

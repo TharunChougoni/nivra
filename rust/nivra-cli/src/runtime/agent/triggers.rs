@@ -1,7 +1,7 @@
 //! Deterministic triggers: Rust decides when a lane turn runs, the model
 //! decides what to do. The controller feeds one observation per scan cycle;
 //! the engine fires each trigger once, merges what arrives while a turn runs
-//! and hands the runner one lane at a time: equity, then research and review.
+//! and hands the runner one lane at a time: desk, then research and review.
 use super::Lane;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,7 +15,7 @@ use health::HealthTriggers;
 #[serde(deny_unknown_fields)]
 pub(crate) struct TriggerSettings {
     #[serde(default)]
-    pub equity: EquityTriggers,
+    pub desk: DeskTriggers,
     #[serde(default)]
     pub research: ResearchTriggers,
     #[serde(default)]
@@ -26,10 +26,10 @@ pub(crate) struct TriggerSettings {
     pub fo: SignalSettings,
 }
 
-/// When the equity lane runs to supervise the cash strategy.
+/// When the desk lane runs to supervise the cash strategy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct EquityTriggers {
+pub(crate) struct DeskTriggers {
     /// Leading ranks the full-depth tape watches.
     pub top_k: usize,
     /// Exchange-local minute of the pre-close turn.
@@ -66,7 +66,7 @@ fn is_default_regime_cooldown_ms(v: &i64) -> bool {
     *v == default_regime_cooldown_ms()
 }
 
-impl Default for EquityTriggers {
+impl Default for DeskTriggers {
     fn default() -> Self {
         Self {
             top_k: 5,
@@ -114,7 +114,7 @@ impl Default for ReviewTriggers {
 
 impl TriggerSettings {
     pub(crate) fn validate(&self) -> bool {
-        let e = &self.equity;
+        let e = &self.desk;
         let r = &self.research;
         (1..=20).contains(&e.top_k)
             && e.pre_close_minute < 24 * 60
@@ -256,8 +256,8 @@ pub(crate) struct Observation<'a> {
     pub phase: Phase,
     /// Every fill in the book; a change is trade activity for `quiet`.
     pub fills: usize,
-    /// An equity lane is configured with budget left.
-    pub equity_budget_left: bool,
+    /// A desk lane is configured with budget left.
+    pub desk_budget_left: bool,
     pub research_budget_left: bool,
     pub requests_queued: usize,
     pub rankers: &'a [RankerStats],
@@ -266,7 +266,7 @@ pub(crate) struct Observation<'a> {
     pub after_close_due: bool,
     /// A review turn is running; the after-close turn waits for it.
     pub review_running: bool,
-    /// Strategy execution is enabled: the equity lane chooses the strategy
+    /// Strategy execution is enabled: the desk lane chooses the strategy
     /// before the open and re-evaluates it at the open, on `regime_changed`,
     /// before the close and when the session goes quiet.
     pub strategy_supervision: bool,
@@ -375,10 +375,10 @@ impl TriggerEngine {
             .is_some_and(|queue| !queue.is_empty())
     }
 
-    /// The next lane to run and every trigger merged into its turn: equity
+    /// The next lane to run and every trigger merged into its turn: desk
     /// first, then research and review.
     pub(crate) fn next(&mut self) -> Option<(Lane, Vec<Trigger>)> {
-        for lane in [Lane::Equity, Lane::Research, Lane::Review] {
+        for lane in [Lane::Desk, Lane::Research, Lane::Review] {
             if let Some(mut batch) = self.pending.remove(&lane).filter(|queue| !queue.is_empty()) {
                 batch.sort_by_key(|trigger| trigger.kind);
                 return Some((lane, batch));
@@ -442,7 +442,7 @@ impl TriggerEngine {
         {
             fired.push(Trigger::new(TriggerKind::Schedule, "regime_changed", o.now));
             self.regime_seen = Some(label.to_owned());
-            self.regime_cooldown_until = Some(o.now + self.settings.equity.regime_cooldown_ms);
+            self.regime_cooldown_until = Some(o.now + self.settings.desk.regime_cooldown_ms);
         }
     }
 
@@ -451,7 +451,7 @@ impl TriggerEngine {
     fn pre_open(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
         if o.phase == Phase::PreOpen
             && o.strategy_supervision
-            && o.minute >= self.settings.equity.pre_open_minute
+            && o.minute >= self.settings.desk.pre_open_minute
             && !self.pre_open
         {
             self.pre_open = true;
@@ -461,7 +461,7 @@ impl TriggerEngine {
 
     /// Once a session, from the pre-open turn or the open, when no accepted
     /// version runs: research replays references over recent sessions while
-    /// equity makes the day's choice from what exists.
+    /// desk makes the day's choice from what exists.
     fn strategy_search(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
         let due = fired.iter().any(|t| {
             t.kind == TriggerKind::PreOpen
@@ -491,8 +491,8 @@ impl TriggerEngine {
             .max()
             .unwrap_or(o.now);
         if o.strategy_supervision
-            && o.equity_budget_left
-            && o.now - since >= self.settings.equity.quiet_ms
+            && o.desk_budget_left
+            && o.now - since >= self.settings.desk.quiet_ms
         {
             self.quiet_at = Some(o.now);
             fired.push(Trigger::new(TriggerKind::Quiet, "no_trade_activity", o.now));

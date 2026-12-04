@@ -118,7 +118,7 @@ pub(crate) struct Cycle<'a> {
     pub index: Option<Value>,
     pub regime: Option<RegimeFacts>,
     pub strategy_health: Option<&'a strategy_run::StrategyHealth>,
-    /// The options executor's last published status, for the equity brief.
+    /// The options executor's last published status, for the desk brief.
     pub options_status: Value,
     /// Fresh Nifty spot when the option universe is enabled.
     pub spot: Option<SpotQuote>,
@@ -236,7 +236,7 @@ pub(super) fn record_selection(c: &Config, record: &SelectionRecord) -> Result<(
         append(
             c,
             "triggers.ndjson",
-            &json!({"event":"selection","lane":Lane::Equity,"at_ms":record.at_ms,"record":record}),
+            &json!({"event":"selection","lane":Lane::Desk,"at_ms":record.at_ms,"record":record}),
         )?;
     }
     Ok(())
@@ -302,8 +302,8 @@ fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
                     }
                 }
             }
-            Lane::Equity => {
-                let turn = runner.equity(trigger, job.brief.clone(), &mut job.context)?;
+            Lane::Desk => {
+                let turn = runner.desk(trigger, job.brief.clone(), &mut job.context)?;
                 done.turns.push(turn_summary(&turn));
             }
             Lane::Review => {
@@ -393,7 +393,7 @@ impl LaneService {
 
     /// Ranks of the live ranking that count as the top K.
     pub(crate) fn top_k(&self) -> usize {
-        self.engine.settings().equity.top_k
+        self.engine.settings().desk.top_k
     }
 
     fn spent(&self, c: &Config) -> BTreeMap<String, Usage> {
@@ -431,7 +431,7 @@ impl LaneService {
             Phase::at(
                 cycle.minute,
                 c.execution.session_start_minute,
-                self.engine.settings().equity.pre_close_minute,
+                self.engine.settings().desk.pre_close_minute,
                 c.execution.session_end_minute,
                 cycle.sealed,
             )
@@ -460,8 +460,8 @@ impl LaneService {
             open_minute: c.execution.session_start_minute,
             phase,
             fills: cycle.portfolio.fills.len(),
-            equity_budget_left: self.settings.lanes.contains_key(&Lane::Equity)
-                && self.fraction(Lane::Equity, &spent) < 1.0,
+            desk_budget_left: self.settings.lanes.contains_key(&Lane::Desk)
+                && self.fraction(Lane::Desk, &spent) < 1.0,
             research_budget_left: research && self.fraction(Lane::Research, &spent) < 1.0,
             requests_queued: requests,
             rankers: &rankers,
@@ -488,16 +488,16 @@ impl LaneService {
             )?;
         }
         self.rotate_on_loss(cycle, db, phase, &fired, supervision.active_id.as_deref())?;
-        // A running research or review turn yields to a waiting equity turn
+        // A running research or review turn yields to a waiting desk turn
         // that can run.
-        let equity_due = self.settings.lanes.contains_key(&Lane::Equity)
-            && self.fraction(Lane::Equity, &spent) < 1.0
-            && self.engine.waiting(Lane::Equity);
+        let desk_due = self.settings.lanes.contains_key(&Lane::Desk)
+            && self.fraction(Lane::Desk, &spent) < 1.0
+            && self.engine.waiting(Lane::Desk);
         if self
             .busy
             .is_some_and(|lane| matches!(lane, Lane::Research | Lane::Review))
             && (phase.trading() || phase == Phase::PreOpen)
-            && equity_due
+            && desk_due
         {
             self.preempt.store(true, Ordering::Release);
         }
@@ -619,7 +619,7 @@ impl LaneService {
         let evidence = crate::runtime::harness::research::comparison_evidence(
             cycle.c,
             cycle.c.session,
-            Lane::Equity.as_str(),
+            Lane::Desk.as_str(),
         )
         .unwrap_or_else(|_| {
             strategy_rotation::Evidence::Refused("strategy_replay_jobs_unreadable".into())
@@ -724,7 +724,7 @@ impl LaneService {
                 append(
                     cycle.c,
                     "triggers.ndjson",
-                    &json!({"event":"rotation_held","lane":Lane::Equity,"at_ms":cycle.now,
+                    &json!({"event":"rotation_held","lane":Lane::Desk,"at_ms":cycle.now,
                         "running":running,"reason":reason,"awaiting":awaiting}),
                 )
             }
@@ -755,7 +755,7 @@ impl LaneService {
                                 append(
                                     cycle.c,
                                     "triggers.ndjson",
-                                    &json!({"event":"rotation","lane":Lane::Equity,"at_ms":cycle.now,
+                                    &json!({"event":"rotation","lane":Lane::Desk,"at_ms":cycle.now,
                                     "from":running,"to":target,"reason":reason,"active":resolved.active}),
                                 )
                             }
@@ -772,7 +772,7 @@ impl LaneService {
                                 append(
                                     cycle.c,
                                     "triggers.ndjson",
-                                    &json!({"event":"rotation_refused","lane":Lane::Equity,"at_ms":cycle.now,
+                                    &json!({"event":"rotation_refused","lane":Lane::Desk,"at_ms":cycle.now,
                                         "from":running,"to":target,
                                         "error":code}),
                                 )
@@ -899,7 +899,7 @@ impl LaneService {
                 .map(|()| None);
         };
         let p = cycle.portfolio;
-        if lane == Lane::Equity
+        if lane == Lane::Desk
             && (!(phase.trading() || phase == Phase::PreOpen) || p.halted || p.stopped || p.closed)
         {
             return self
@@ -985,12 +985,12 @@ impl LaneService {
                 strategy_search_task(c, cycle.cfg, cycle.now)
             }
             Lane::Research => json!({"kind":triggers[0].kind}),
-            Lane::Equity => json!({"kind":triggers[0].kind,"reason":triggers[0].reason}),
+            Lane::Desk => json!({"kind":triggers[0].kind,"reason":triggers[0].reason}),
             Lane::Review => json!({"kind":"review","session":c.session.to_string()}),
         };
         let mut brief = Brief::build(&facts, budget, task, &triggers)?;
         match lane {
-            Lane::Equity => {
+            Lane::Desk => {
                 brief.strategies =
                     brief::strategy_facts(db, c, cycle.cfg, cycle.portfolio, cycle.now)?;
                 if let Some(options) = brief
@@ -1097,7 +1097,7 @@ impl LaneService {
                 )?;
             }
         }
-        // Equity chooses again once research finished a strategy search.
+        // Desk chooses again once research finished a strategy search.
         if done.lane == Lane::Research
             && done.error.is_none()
             && done.retry_at_ms.is_none()
@@ -1232,7 +1232,7 @@ mod tests {
             .unwrap();
         assert!(service.busy.is_none());
         service.tick(&cycle(nine, 540, true), &mut db).unwrap();
-        assert_eq!(service.busy, Some(Lane::Equity));
+        assert_eq!(service.busy, Some(Lane::Desk));
         let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
         let events: Vec<Value> = journal
             .lines()
@@ -1255,7 +1255,7 @@ mod tests {
             [
                 ("fired", "pre_open"),
                 ("fired", "strategy_search"),
-                ("dispatched", "equity"),
+                ("dispatched", "desk"),
             ]
         );
         // The search waits for research's own turn after the choice.
@@ -1346,7 +1346,7 @@ mod tests {
         // 09:00: the pre-open turn chooses the strategy. The chain only sets
         // references before the open.
         let pre_open = tick(&mut service, at(9, 0), 540, "100", "26040").unwrap();
-        assert_eq!(pre_open.lane, Lane::Equity);
+        assert_eq!(pre_open.lane, Lane::Desk);
         assert_eq!(pre_open.brief.task["kind"], "pre_open");
         assert_eq!(names(&pre_open), ["pre_open"]);
         assert!(pre_open.brief.strategies.is_some());
@@ -1378,9 +1378,9 @@ mod tests {
         assert_eq!(observed.verdict.unwrap()["escalate"], false);
         finish(&search);
 
-        // 10:02: equity gets a turn to choose from the new library.
+        // 10:02: desk gets a turn to choose from the new library.
         let after = tick(&mut service, at(10, 2), 602, "120", "26144").unwrap();
-        assert_eq!(after.lane, Lane::Equity);
+        assert_eq!(after.lane, Lane::Desk);
         assert_eq!(after.brief.task["reason"], "strategy_search_done");
         assert_eq!(names(&after), ["schedule"]);
         assert!(recorded().is_none(), "an unchanged chain is not archived");
@@ -1398,9 +1398,9 @@ mod tests {
             [
                 "fired pre_open",
                 "fired strategy_search",
-                "dispatched equity",
+                "dispatched desk",
                 "dispatched research",
-                "dispatched equity",
+                "dispatched desk",
             ]
         );
         service.stop();

@@ -6,20 +6,20 @@ and its own model and budget under `agent.lanes.<lane>`. Pi owns providers,
 conversation sessions, tool calls, compaction and usage reports. Rust owns
 everything else: it chooses when a turn runs, builds the brief, publishes and
 executes the bot's tools, enforces budgets and validates choices. Paper only.
-No lane has a tool that places an order. The equity and review lanes have only
+No lane has a tool that places an order. The desk and review lanes have only
 bridged tools. The research lane also has pi's own coding tools, with a shell
 and the internet; read [what that shell can reach](#research-coding-tools).
 
 With `strategy_execution` enabled, code executes cash entries from the running
-strategy and the equity lane chooses and supervises that strategy. No lane
+strategy and the desk lane chooses and supervises that strategy. No lane
 trades Nifty options. A strategy from `strategy_execution.options_fallback`
-opens them, and the equity lane chooses which one or stands the sleeve down
+opens them, and the desk lane chooses which one or stands the sleeve down
 ([Nifty option strategies](STRATEGY.md#nifty-option-strategies)). Held options
 keep their stops, targets and expiry handling ([DIRECTION](DIRECTION.md)).
 
 | Lane | Role | Owns | Ends each turn with |
 | --- | --- | --- | --- |
-| `equity` | `portfolio` | Strategy supervision on the cash and options sleeves: the pre-open choice, the open and pre-close reviews, `regime_changed`, `strategy_health`, `quiet` | `strategy_select` for cash (never null while cash fallbacks are configured) |
+| `desk` | `portfolio` | Strategy supervision on the cash and options sleeves: the pre-open choice, the open and pre-close reviews, `regime_changed`, `strategy_health`, `quiet` | `strategy_select` for cash (never null while cash fallbacks are configured) |
 | `research` | `researcher` | Requests, `strategy_search`, after-close, agenda, drift and the research loop | A short report and workspace files |
 | `review` | `reviewer` | Once, after the session seal | Memory carried into the next session |
 
@@ -37,21 +37,21 @@ The brief's `playbooks` list carries the playbook of each trigger kind in the
 turn, once each. The brief carries the trigger facts and ids; the model reads
 the rest with its tools. The lane prompts hold identity and rules only.
 
-Each lane's brief carries its own facts. Equity briefs carry `strategies`,
+Each lane's brief carries its own facts. Desk briefs carry `strategies`,
 `strategy_health`, `execution_refusals` and undelivered `research_updates`.
 Research briefs carry
 `research`, the research loop's state and budget.
 
 The `decisions` tool reads the book's own decision journal for the session:
-the strategy choices the equity lane recorded, any saved plan attempts, and
-each record's fills and net result after fees. Equity briefs carry the
+the strategy choices the desk lane recorded, any saved plan attempts, and
+each record's fills and net result after fees. Desk briefs carry the
 same per-strategy results as `strategies.session_results`.
 
 ## Configure the lanes
 
 The lanes live in the planner's `agent` block. The paper controller needs
-`"mode": "paper"` and an `equity` lane; a policy without one is refused with
-`pi_paper_equity_lane_required`. `research` and `review` are optional. Any other
+`"mode": "paper"` and a `desk` lane; a policy without one is refused with
+`pi_paper_desk_lane_required`. `research` and `review` are optional. Any other
 lane name is refused with `planner_config_invalid`.
 Start from [agent-settings.example.json](../packaging/rust/agent-settings.example.json)
 and the [configuration guide](../packaging/rust/CONFIGURATION.md).
@@ -87,26 +87,26 @@ Rust's trigger engine
 ([triggers.rs](../rust/nivra-cli/src/runtime/agent/triggers.rs)) reads one
 observation per scan cycle. Each trigger fires once. Triggers that arrive while
 a turn runs merge into the next batch for their lane. The worker runs one turn
-at a time: equity first, then research and review. A waiting equity trigger
+at a time: desk first, then research and review. A waiting desk trigger
 aborts a running research or review turn with `agent_preempted`.
 
 | Trigger | Lane | Fires when |
 | --- | --- | --- |
-| `pre_open` | Equity | Once per session at `equity.pre_open_minute` (09:00 IST) before the open, with `strategy_execution` enabled, once history, universe and book are ready. Equity chooses today's strategy with `strategy_select` |
-| `strategy_health` | Equity | A running strategy is idle with fresh prospects, losing, behind replay, or often failing or refused. Also fires when the executor is blocked or on fallback with an eligible version available |
-| `schedule` | Equity | With `strategy_execution` enabled: within 30 minutes of the open, at `equity.pre_close_minute` (15:00), on `regime_changed` (`equity.regime_cooldown_ms`, 5 min), and `strategy_search_done` after research finishes a strategy search |
-| `quiet` | Equity | No fill for `equity.quiet_ms` (30 min) during the session, with strategy execution on and equity budget left |
-| `request` | Research | The equity lane queued a research request |
+| `pre_open` | Desk | Once per session at `desk.pre_open_minute` (09:00 IST) before the open, with `strategy_execution` enabled, once history, universe and book are ready. Desk chooses today's strategy with `strategy_select` |
+| `strategy_health` | Desk | A running strategy is idle with fresh prospects, losing, behind replay, or often failing or refused. Also fires when the executor is blocked or on fallback with an eligible version available |
+| `schedule` | Desk | With `strategy_execution` enabled: within 30 minutes of the open, at `desk.pre_close_minute` (15:00), on `regime_changed` (`desk.regime_cooldown_ms`, 5 min), and `strategy_search_done` after research finishes a strategy search |
+| `quiet` | Desk | No fill for `desk.quiet_ms` (30 min) during the session, with strategy execution on and desk budget left |
+| `request` | Research | The desk lane queued a research request |
 | `after_close` | Research | Once per session, after the seal, when the review turn has finished, failed or been skipped |
-| `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. It runs on research after equity's choice; the task carries the `recent_archive` window and research replays one shipped reference over the window and registers it when it passes (skill `strategy-library`). A window's held-out dates grade one strategy, so a replay spends them and the next attempt needs a later window. When it finishes, equity gets a `strategy_search_done` turn |
+| `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. It runs on research after desk's choice; the task carries the `recent_archive` window and research replays one shipped reference over the window and registers it when it passes (skill `strategy-library`). A window's held-out dates grade one strategy, so a replay spends them and the next attempt needs a later window. When it finishes, equity gets a `strategy_search_done` turn |
 | `agenda` | Research | The review finished and left text |
 | `seal` | Review | The session is reported and sealed |
 
 ### Strategy health
 
 Health triggers run during the session when strategy execution is enabled and
-the equity lane has budget. Each reason has its own cooldown. Reasons in
-one scan share an equity turn.
+the desk lane has budget. Each reason has its own cooldown. Reasons in
+one scan share a desk turn.
 
 - `idle` means no fill or exit revision for 15 minutes of fresh prospects.
   The clock starts with the first fresh prospect and resets after a fill, an
@@ -126,7 +126,7 @@ one scan share an equity turn.
   requirements while the executor is on fallback or blocked. A deliberate
   lane stand-down does not trigger this reason.
 
-The equity brief's `strategy_health` block reports the active basis,
+The desk brief's `strategy_health` block reports the active basis,
 applied actions since activation, refusal counts by code, idle minutes, and
 cash sleeve drawdown. It names one eligible strategy when available. Session P&L includes fees and marks for cash lots the
 strategy opened today. Sell proceeds follow the opening lot, including when
@@ -152,11 +152,11 @@ keeps the incumbent and records `comparison_required` when there is no
 comparison. When the host rotates, the control log names the comparison
 and `triggers.ndjson` gets a `rotation` line with `from` and `to`.
 
-The host keeps evaluating after the equity lane spends its daily call or cost
+The host keeps evaluating after the desk lane spends its daily call or cost
 budget. It can use a comparison that already completed. If no comparison
 exists, the incumbent stays. The health trigger uses the agent settings.
 
-Once the equity lane submits a diagnostic comparison, the host and the lane
+Once the desk lane submits a diagnostic comparison, the host and the lane
 use the latest batch to judge a switch for that session. Both keep the running
 strategy while a comparison is pending or when the batch is refused, abandoned,
 stale, frozen for a different incumbent or policy, or inconclusive. For host
@@ -167,7 +167,7 @@ holds the incumbent also records `rotation_held` in `triggers.ndjson`.
 A complete batch can name a challenger only when every leg produced comparable
 evidence. Owner pins and disables remain authoritative.
 
-When a host or equity lane selection changes, it writes the sleeve's record to
+When a host or desk lane selection changes, it writes the sleeve's record to
 `<sessions_root>/strategy-rotation/selection/cash.json` and a `selection` line
 to `triggers.ndjson`. It carries the decision cutoff, the incumbent and whether
 it was still eligible, the challenger the comparable result named, the compared
@@ -257,7 +257,7 @@ the day's quote tape and backtest them after costs. Rust creates
 never runs it twice. A spent research budget skips it with
 `agent_budget_exhausted`, like any other turn.
 
-A due equity turn is skipped outside the pre-open and trading phases, and when
+A due desk turn is skipped outside the pre-open and trading phases, and when
 the book is halted, stopped or closed. Any turn is skipped when its lane is not
 configured or its budget is spent. Each outcome goes to `triggers.ndjson` as
 `fired`, `dispatched`, `skipped` or `deferred`.
@@ -268,9 +268,9 @@ Cash entries belong to the strategies: an accepted schema-v3 library version tha
 has passed the AST + `strategy_review` gate and runs in the persistent hardened
 Python worker without bubblewrap (an owner override documented in
 [research](RESEARCH.md#sandbox-and-action-worker)), or a configured fallback.
-The equity lane chooses and supervises them: `pre_open`, `open`,
+The desk lane chooses and supervises them: `pre_open`, `open`,
 `regime_changed`, `pre_close`, `strategy_search_done`, `strategy_health` and
-`quiet` run on equity, which ends each turn with `strategy_select`. While
+`quiet` run on desk, which ends each turn with `strategy_select`. While
 `strategy_execution.fallback` lists a fallback, some strategy always runs:
 `strategy_select` with `null` is refused with
 `agent_strategy_select_fallback_required`, and an earlier stand-down keeps the
@@ -286,8 +286,8 @@ cutoff before it publishes the choice. A missing comparison returns
 
 ### Who enters option positions
 
-The equity lane also supervises the options sleeve. When `nifty_options` is
-enabled and `strategy_execution.options_fallback` names a strategy, the equity
+The desk lane also supervises the options sleeve. When `nifty_options` is
+enabled and `strategy_execution.options_fallback` names a strategy, the desk
 brief has `strategies.options`: the running strategy, the configured list, the
 lane's standing choice, live outcomes, and the executor's state, chain coverage
 and counters. `coverage.spot_bars_from` is the minute its index bars start, so
@@ -316,17 +316,17 @@ config enables. A call to a tool outside the lane fails with
 | `intraday` | All | Minute bars from the scanner store; only with `planner.decision_evidence` |
 | `decisions` | All | This session's recorded decisions: strategy choices, any saved plan attempts, each one's fills and net result after costs, and what each strategy that ran did |
 | `analysis`, `research_status`, `research_result` | All | Queue and read registered analysis tasks and research answers |
-| `list`, `read` | Equity, review | Read the workspace. Equity reads the research workspace (strategy documents, references and notes) |
-| `strategy_select` | Equity | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. With `sleeve: "options"`, pick from `options_fallback` or stand that sleeve down with `null`. Only with `strategy_execution.enabled`. Applies after a successful turn. A cash switch follows the session's comparison once requested. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
-| `research` | Equity | Queue a research request with up to eight `refs` |
+| `list`, `read` | Desk, review | Read the workspace. Desk reads the research workspace (strategy documents, references and notes) |
+| `strategy_select` | Desk | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. With `sleeve: "options"`, pick from `options_fallback` or stand that sleeve down with `null`. Only with `strategy_execution.enabled`. Applies after a successful turn. A cash switch follows the session's comparison once requested. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
+| `research` | Desk | Queue a research request with up to eight `refs` |
 | `bash`, `read`, `write`, `edit`, `grep`, `find`, `ls` | Research | pi's own coding tools in the research workspace. They are not bridged: see [research coding tools](#research-coding-tools) |
-| `backtest`, `backtest_status`, `backtest_result` | Equity, research | Strategy backtests: a quote-tape replay queues behind the running replay and answers with a task ID, and an `archive_bars` run queues in the research queue; read the result when the job finishes |
+| `backtest`, `backtest_status`, `backtest_result` | Desk, research | Strategy backtests: a quote-tape replay queues behind the running replay and answers with a task ID, and an `archive_bars` run queues in the research queue; read the result when the job finishes |
 | `backtest_cancel` | Research | Cancel a queued backtest |
-| `strategy_compare`, `strategy_comparison` | Equity | Run and read the [cash strategy diagnostic](#compare-the-cash-strategies). Available with `research_tools.candidate_compute.strategy.enabled` |
-| `research_history` | Equity, research | Read the persistent research record; only with `planner.autoresearch.enabled` |
+| `strategy_compare`, `strategy_comparison` | Desk | Run and read the [cash strategy diagnostic](#compare-the-cash-strategies). Available with `research_tools.candidate_compute.strategy.enabled` |
+| `research_history` | Desk, research | Read the persistent research record; only with `planner.autoresearch.enabled` |
 | `idea_record`, `finding_record` | Research | Record an idea or a finding; only with `planner.autoresearch.enabled` |
 | `quotes`, `research_cancel` | Research | Archived quote receipts, cancel a request |
-| `search`, `fetch`, `news` | Equity, research | Opt-in web tools under `planner.web_tools`; each call is logged in `model/web-tools.ndjson` |
+| `search`, `fetch`, `news` | Desk, research | Opt-in web tools under `planner.web_tools`; each call is logged in `model/web-tools.ndjson` |
 
 An autonomous research-loop turn publishes only the bridged tools of its step
 (see [the research loop](RESEARCH.md#the-autonomous-research-loop)), beside the
@@ -356,7 +356,7 @@ tools. There is no other setting.
   apply to every script that `backtest` or the paper controller runs. Packages
   installed in the workspace do not exist there.
 - **Learned skills stay reviewed.** The shell can write `skills/`, so Rust
-  resets it to the approved revisions before each research and equity turn that
+  resets it to the approved revisions before each research and desk turn that
   has a research record. If it cannot, the turn runs on the shipped skills and
   logs `agent_workspace_skills_unavailable`.
 - **Journal.** Each native call is in the turn's `tool_calls` with
@@ -404,7 +404,7 @@ or its query string:
 
 The agent loads pi `SKILL.md` procedures from two locations: committed defaults
 under `agent/skills/` and the workspace `skills/` directory Rust names in each
-turn's `session.skills_dir`. Research and equity read the persistent research
+turn's `session.skills_dir`. Research and desk read the persistent research
 workspace (`<sessions_root>/research/workspace/skills/`); review reads its
 book's workspace (`<book>/workspace/skills/`). Shipped skills win a name
 collision. Each skill uses YAML frontmatter with a lowercase-hyphen `name` and
@@ -427,7 +427,7 @@ a non-empty `description`.
 Requests sit in `model/agent/requests.sqlite`. At most `max_open_requests` (4)
 are open, and each expires after `request_ttl_ms` (2 hours). One research pass
 answers up to four requests, one turn each. A finished answer goes into the
-next equity brief. A failed or preempted turn fails its request, which never
+next desk brief. A failed or preempted turn fails its request, which never
 runs again. The queue event records the turn ID, and the session's
 `diagnostics.ndjson` gets a `research_request_failed` line with the turn ID,
 request ID, turn error (`agent_preempted` for a preemption) and the queue
@@ -451,11 +451,11 @@ Each lane has a daily allowance per session date in `model/agent/usage.json`.
   `agent_tool_budget_exhausted`. Research's coding tools do not count.
 - A turn cut off by a crash is charged once from its last usage checkpoint.
 
-A spent equity budget skips its turns. The host still checks for a completed
+A spent desk budget skips its turns. The host still checks for a completed
 comparison when strategy health triggers a review.
 See [Rotation runs in code](#rotation-runs-in-code).
 
-The equity budget pays for strategy supervision: the pre-open choice, the open
+The desk budget pays for strategy supervision: the pre-open choice, the open
 and pre-close reviews, `regime_changed`, `strategy_health` and `quiet`.
 
 ## Compaction
@@ -501,7 +501,7 @@ numbers the check used. The source is `decision` with the decision ID, or
 [strategy executor](RESEARCH.md#in-the-paper-controller). A turn's
 `execution.json` carries the same numbers as `facts`.
 
-The next equity brief lists the five latest refusals in
+The next desk brief lists the five latest refusals in
 `execution_refusals`, newest first:
 
 ```json
@@ -557,8 +557,8 @@ Build and test the agent with the [pi agent gate](../AGENTS.md). Then:
 | Command | What it does |
 | --- | --- |
 | `nivra preflight --config PAPER_CONFIG` | Checks node, entry, modules, prompts and the agent directory, and that pi knows every lane model and fallback and has a credential for each. It does not read credentials. |
-| `nivra agent-check --config AGENT_SETTINGS --fixture fixtures/agent-check.json` | Runs an equity turn, its research request and the next equity turn through the real agent against pi's scripted fake provider. Each equity turn selects a strategy on a scratch book, and the research turn writes a file and runs a shell command in a scratch workspace. No network, no stored book. |
-| `nivra agent-turn --config PAPER_CONFIG --lane equity --dry` | Prints the brief and published tools. Starts no agent. |
+| `nivra agent-check --config AGENT_SETTINGS --fixture fixtures/agent-check.json` | Runs a desk turn, its research request and the next desk turn through the real agent against pi's scripted fake provider. Each desk turn selects a strategy on a scratch book, and the research turn writes a file and runs a shell command in a scratch workspace. No network, no stored book. |
+| `nivra agent-turn --config PAPER_CONFIG --lane desk --dry` | Prints the brief and published tools. Starts no agent. |
 | `nivra agent-turn --config PAPER_CONFIG --lane research --research-question 'QUESTION'` | Runs one real research turn on that question against the current book. Needs the controller stopped. Uses the lane budget. |
 | `nivra probe --config PAPER_CONFIG` | Checks the broker read path. |
 

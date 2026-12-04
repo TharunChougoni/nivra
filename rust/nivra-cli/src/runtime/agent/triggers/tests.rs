@@ -13,7 +13,7 @@ fn quiet_equity_follows_trade_activity() {
         open_minute: 555,
         phase: Phase::Open,
         fills: 0,
-        equity_budget_left: true,
+        desk_budget_left: true,
         research_budget_left: true,
         requests_queued: 0,
         rankers: &[],
@@ -26,14 +26,14 @@ fn quiet_equity_follows_trade_activity() {
     };
     let fired = engine.observe(&observation);
     assert_eq!(kinds(&fired), [TriggerKind::Schedule]);
-    assert_eq!(fired[0].kind.lane(), Lane::Equity);
+    assert_eq!(fired[0].kind.lane(), Lane::Desk);
     // Fills start no turn of their own.
     observation.now += 2_000;
     observation.fills = 2;
     assert!(engine.observe(&observation).is_empty());
 
     // Quiet counts from the last fill, not from the open.
-    let quiet = engine.settings().equity.quiet_ms;
+    let quiet = engine.settings().desk.quiet_ms;
     observation.now += quiet - 1;
     assert!(engine.observe(&observation).is_empty());
     observation.now += 1;
@@ -65,7 +65,7 @@ fn drift_seal_and_after_close_research_fire_once_after_the_review() {
         open_minute: 555,
         phase: Phase::Sealed,
         fills: 0,
-        equity_budget_left: true,
+        desk_budget_left: true,
         research_budget_left: true,
         requests_queued: 0,
         rankers: &rankers,
@@ -106,7 +106,7 @@ fn drift_seal_and_after_close_research_fire_once_after_the_review() {
         kinds(&batch),
         [TriggerKind::AfterClose, TriggerKind::Agenda]
     );
-    observation.now += 4 * engine.settings().equity.quiet_ms;
+    observation.now += 4 * engine.settings().desk.quiet_ms;
     assert!(engine.observe(&observation).is_empty());
     assert!(engine.next().is_none());
 
@@ -130,7 +130,7 @@ fn an_active_strategy_triggers_only_for_supervision() {
         open_minute: 555,
         phase: Phase::Open,
         fills: 0,
-        equity_budget_left: true,
+        desk_budget_left: true,
         research_budget_left: false,
         requests_queued: 0,
         rankers: &[],
@@ -201,7 +201,7 @@ fn the_strategy_is_chosen_before_the_open_and_research_searches_when_none_is_acc
                 open_minute: 555,
                 phase,
                 fills: 0,
-                equity_budget_left: true,
+                desk_budget_left: true,
                 research_budget_left: true,
                 requests_queued: 0,
                 rankers: &[],
@@ -230,11 +230,11 @@ fn the_strategy_is_chosen_before_the_open_and_research_searches_when_none_is_acc
         ]
     );
     assert!(observe(&mut engine, Phase::PreOpen, 541, false, 3).is_empty());
-    // Equity makes the choice first; research searches on its own lane.
+    // Desk makes the choice first; research searches on its own lane.
     let (lane, batch) = engine.next().unwrap();
     assert_eq!(
         (lane, kinds(&batch)),
-        (Lane::Equity, vec![TriggerKind::PreOpen])
+        (Lane::Desk, vec![TriggerKind::PreOpen])
     );
     let (lane, batch) = engine.next().unwrap();
     assert_eq!(
@@ -256,7 +256,7 @@ fn the_strategy_is_chosen_before_the_open_and_research_searches_when_none_is_acc
     let mut closed = TriggerEngine::new(TriggerSettings::default());
     assert!(observe(&mut closed, Phase::Closed, 545, false, 1).is_empty());
     let mut late = TriggerSettings::default();
-    late.equity.pre_open_minute = 550;
+    late.desk.pre_open_minute = 550;
     let mut late = TriggerEngine::new(late);
     assert!(observe(&mut late, Phase::PreOpen, 545, false, 1).is_empty());
     // A controller that starts after the open searches from the open turn.
@@ -276,7 +276,7 @@ fn the_strategy_is_chosen_before_the_open_and_research_searches_when_none_is_acc
 #[test]
 fn strategy_health_has_an_equity_trigger_and_an_optional_policy_block() {
     let kind: TriggerKind = serde_json::from_str(r#""strategy_health""#).unwrap();
-    assert_eq!(kind.lane(), Lane::Equity);
+    assert_eq!(kind.lane(), Lane::Desk);
     let example: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../../packaging/rust/strategy-health.fragment.json"
     ))
@@ -285,14 +285,14 @@ fn strategy_health_has_an_equity_trigger_and_an_optional_policy_block() {
         serde_json::from_value(example["agent"]["triggers"].clone()).unwrap();
     assert_eq!(example, TriggerSettings::default());
     let defaults = serde_json::to_value(example).unwrap();
-    assert!(defaults["equity"].get("strategy_health").is_none());
+    assert!(defaults["desk"].get("strategy_health").is_none());
     let settings: TriggerSettings = serde_json::from_value(serde_json::json!({
-        "equity": {"strategy_health": {"idle_minutes": 9}}
+        "desk": {"strategy_health": {"idle_minutes": 9}}
     }))
     .unwrap();
     assert!(settings.validate());
     assert_eq!(
-        serde_json::to_value(settings).unwrap()["equity"]["strategy_health"]["idle_minutes"],
+        serde_json::to_value(settings).unwrap()["desk"]["strategy_health"]["idle_minutes"],
         9
     );
 }
@@ -302,7 +302,7 @@ fn strategy_health_reasons_have_independent_cooldowns_and_ignore_the_model_budge
     use crate::runtime::wide::strategy_run::HealthBasis;
 
     let defaults = TriggerSettings::default();
-    let cooldown = defaults.equity.strategy_health.cooldown_ms;
+    let cooldown = defaults.desk.strategy_health.cooldown_ms;
     let mut engine = TriggerEngine::new(defaults);
     let mut health = StrategyHealth {
         active_strategy_id: Some("strategy".into()),
@@ -318,14 +318,14 @@ fn strategy_health_reasons_have_independent_cooldowns_and_ignore_the_model_budge
         ..StrategyHealth::default()
     };
     let start = 1_000_000;
-    let mut observe = |health: &StrategyHealth, now, phase, equity_spent: f64| {
+    let mut observe = |health: &StrategyHealth, now, phase, desk_spent: f64| {
         let fired = engine.observe(&Observation {
             now,
             minute: 600,
             open_minute: 555,
             phase,
             fills: 0,
-            equity_budget_left: equity_spent < 1.0,
+            desk_budget_left: desk_spent < 1.0,
             research_budget_left: false,
             requests_queued: 0,
             rankers: &[],
@@ -349,7 +349,7 @@ fn strategy_health_reasons_have_independent_cooldowns_and_ignore_the_model_budge
         assert!(observe(&health, start, phase, 0.0).is_empty());
     }
     // The rule is deterministic code and spends no model budget, so a spent
-    // equity budget never suppresses a health reason.
+    // desk budget never suppresses a health reason.
     assert_eq!(observe(&health, start, Phase::Open, 1.0), RUNNING_REASONS);
     // Each reason then waits its own cooldown.
     assert!(observe(&health, start + cooldown - 1, Phase::Open, 0.0).is_empty());
@@ -397,12 +397,12 @@ fn each_trigger_kind_runs_on_the_lane_that_owns_its_work() {
     assert_eq!(
         lanes,
         [
-            (Schedule, Lane::Equity),
-            (PreOpen, Lane::Equity),
-            (StrategyHealth, Lane::Equity),
+            (Schedule, Lane::Desk),
+            (PreOpen, Lane::Desk),
+            (StrategyHealth, Lane::Desk),
             (Request, Lane::Research),
             (AfterClose, Lane::Research),
-            (Quiet, Lane::Equity),
+            (Quiet, Lane::Desk),
             (Agenda, Lane::Research),
             (Drift, Lane::Research),
             (StrategySearch, Lane::Research),
@@ -412,7 +412,7 @@ fn each_trigger_kind_runs_on_the_lane_that_owns_its_work() {
 }
 
 #[test]
-fn equity_turns_wait_for_strategy_execution() {
+fn desk_turns_wait_for_strategy_execution() {
     let mut engine = TriggerEngine::new(TriggerSettings::default());
     let mut o = Observation {
         now: 1_000,
@@ -420,7 +420,7 @@ fn equity_turns_wait_for_strategy_execution() {
         open_minute: 555,
         phase: Phase::Open,
         fills: 0,
-        equity_budget_left: true,
+        desk_budget_left: true,
         research_budget_left: true,
         requests_queued: 0,
         rankers: &[],
@@ -431,9 +431,9 @@ fn equity_turns_wait_for_strategy_execution() {
         strategy_health: None,
         regime: None,
     };
-    // Without strategy execution there is nothing for equity to choose.
+    // Without strategy execution there is nothing for desk to choose.
     assert!(engine.observe(&o).is_empty());
-    o.now += 4 * engine.settings().equity.quiet_ms;
+    o.now += 4 * engine.settings().desk.quiet_ms;
     o.phase = Phase::PreClose;
     assert!(engine.observe(&o).is_empty());
     assert!(engine.next().is_none());

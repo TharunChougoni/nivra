@@ -122,7 +122,7 @@ pub(crate) struct PlannerConfig {
     /// outbound call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_tools: Option<super::web_tools::WebToolsSettings>,
-    /// pi agent service lanes (equity, research, review).
+    /// pi agent service lanes (desk, research, review).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<super::agent::AgentSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,7 +205,7 @@ pub(crate) struct StrategyExecution {
     /// this build. Empty runs nothing until a version is accepted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fallback: Vec<String>,
-    /// Reference options strategies, best first. The equity lane's choice, else
+    /// Reference options strategies, best first. The desk lane's choice, else
     /// the first one, runs on the options sleeve while `nifty_options` is enabled. Empty leaves the
     /// sleeve without an entry writer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -393,9 +393,9 @@ impl PlannerConfig {
         if !self
             .agent
             .as_ref()
-            .is_some_and(|agent| agent.lanes.contains_key(&super::agent::Lane::Equity))
+            .is_some_and(|agent| agent.lanes.contains_key(&super::agent::Lane::Desk))
         {
-            missing.push("pi_paper_equity_lane_required");
+            missing.push("pi_paper_desk_lane_required");
         }
         missing
     }

@@ -931,9 +931,9 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
                             {"index":1,"action":null,"units":0,"reason":"action_allowlist"}]}
                 }),
             ),
-            // An equity turn whose choice the host discarded because the
+            // A desk turn whose choice the host discarded because the
             // turn itself did not finish ok.
-            turn("equity-1", "equity", serde_json::json!({
+            turn("desk-1", "desk", serde_json::json!({
                 "role":"portfolio",
                 "selection":{"status":"discarded","strategy_id":"vwap","previous":"meanrev",
                     "turn_status":"aborted","reason":"turn_not_ok"}
@@ -969,8 +969,8 @@ fn agent_route_pages_pi_turns_newest_first_with_gate_counts() {
     let first = get("/api/v1/agent?limit=1");
     assert_eq!(first["total"], 3);
     assert_eq!(first["next"], "1");
-    // The equity turn carries the recorded choice the host discarded.
-    assert_eq!(first["turns"][0]["turn_id"], "equity-1");
+    // The desk turn carries the recorded choice the host discarded.
+    assert_eq!(first["turns"][0]["turn_id"], "desk-1");
     assert_eq!(first["turns"][0]["role"], "portfolio");
     assert_eq!(first["turns"][0]["selection"]["status"], "discarded");
     assert_eq!(first["turns"][0]["selection"]["reason"], "turn_not_ok");
@@ -1706,7 +1706,7 @@ fn selection_route_serves_the_latest_record_and_the_journalled_history() {
         2_000,
         serde_json::json!({"decision":"switch","to":"fallback:vwap_reversion",
             "reason":"selection_challenger_ahead"}),
-        Some("equity-1760600000000-1-1"),
+        Some("desk-1760600000000-1-1"),
     );
     let keep = record(
         1_000,
@@ -1719,9 +1719,9 @@ fn selection_route_serves_the_latest_record_and_the_journalled_history() {
         agent.join("triggers.ndjson"),
         format!(
             "{}\n{}\n{}\n",
-            serde_json::json!({"event":"selection","lane":"equity","at_ms":1_000,"record":keep}),
-            serde_json::json!({"event":"fired","lane":"equity","trigger":{"kind":"schedule"}}),
-            serde_json::json!({"event":"selection","lane":"equity","at_ms":2_000,"record":switch}),
+            serde_json::json!({"event":"selection","lane":"desk","at_ms":1_000,"record":keep}),
+            serde_json::json!({"event":"fired","lane":"desk","trigger":{"kind":"schedule"}}),
+            serde_json::json!({"event":"selection","lane":"desk","at_ms":2_000,"record":switch}),
         ),
     )
     .unwrap();
@@ -1749,12 +1749,12 @@ fn selection_route_serves_the_latest_record_and_the_journalled_history() {
     let first = get("/api/v1/selection?limit=1");
     assert_eq!(first["latest"][0]["sleeve"], "cash");
     assert_eq!(first["latest"][0]["decision"]["decision"], "switch");
-    assert_eq!(first["latest"][0]["turn_id"], "equity-1760600000000-1-1");
+    assert_eq!(first["latest"][0]["turn_id"], "desk-1760600000000-1-1");
     assert_eq!(first["latest"][0]["comparable"]["common_dates"], 1);
     assert_eq!(first["latest"][0]["next_review"], "2026-12-02");
     assert_eq!(first["total"], 2);
     assert_eq!(first["history"][0]["decision"]["decision"], "switch");
-    assert_eq!(first["history"][0]["turn_id"], "equity-1760600000000-1-1");
+    assert_eq!(first["history"][0]["turn_id"], "desk-1760600000000-1-1");
     assert_eq!(first["next"], "1");
     assert_eq!(first["execution_authorized"], false);
     let second = get("/api/v1/selection?limit=1&cursor=1");
@@ -1811,13 +1811,13 @@ fn session_routes_follow_the_controller_to_the_next_session() {
         std::fs::write(
             agent.join("turns.ndjson"),
             format!(
-                "{{\"turn_id\":\"{turn_id}\",\"lane\":\"equity\",\"at_ms\":1,\"status\":\"ok\"}}\n"
+                "{{\"turn_id\":\"{turn_id}\",\"lane\":\"desk\",\"at_ms\":1,\"status\":\"ok\"}}\n"
             ),
         )
         .unwrap();
     };
     write_turn("2026-11-30", "review-1");
-    write_turn("2026-12-01", "equity-1");
+    write_turn("2026-12-01", "desk-1");
     let session = SessionRoot::new(root.path().join("2026-11-30"));
     let ctx = Ctx::new(
         "fixture".into(),
@@ -1838,7 +1838,7 @@ fn session_routes_follow_the_controller_to_the_next_session() {
     assert_eq!(turns(), "review-1");
     // The controller adopts the next dated session without restarting.
     session.set(root.path().join("2026-12-01"));
-    assert_eq!(turns(), "equity-1");
+    assert_eq!(turns(), "desk-1");
 }
 
 #[test]

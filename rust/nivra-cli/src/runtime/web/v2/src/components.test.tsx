@@ -71,7 +71,7 @@ const exchange = (
   ended_ms: complete ? 1_072_000 : null,
   complete,
   brief: {
-    text: 'Brief:\n{\n  "lane": "equity"\n}',
+    text: 'Brief:\n{\n  "lane": "desk"\n}',
     bytes: 40,
     truncated: false,
   },
@@ -242,7 +242,7 @@ test("chart wrappers show designed empty states, summaries and marks", () => {
           at_ms: 1,
           trigger: { kind: "entry_candidate" },
         },
-        { turn_id: "2", lane: "equity", at_ms: 2, error: "turn_timeout" },
+        { turn_id: "2", lane: "desk", at_ms: 2, error: "turn_timeout" },
       ]}
     />,
   ).container;
@@ -283,7 +283,7 @@ test("a JSON brief reads as labelled rows, with the raw JSON one toggle away", a
   const brief = JSON.stringify(
     {
       session: "2026-11-23",
-      lane: "equity",
+      lane: "desk",
       trigger: { kind: "scheduled", instruments: ["NSE_EQ|A", "NSE_EQ|B"] },
       book: { cash: 5000, positions: 0, stopped: false },
     },
@@ -308,7 +308,7 @@ test("a JSON brief reads as labelled rows, with the raw JSON one toggle away", a
   );
   assert.match(
     container.querySelector("pre")?.textContent ?? "",
-    /"lane": "equity"/,
+    /"lane": "desk"/,
   );
   assert.ok(screen.getByRole("button", { name: "Readable view" }));
 

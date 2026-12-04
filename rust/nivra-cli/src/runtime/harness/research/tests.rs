@@ -457,9 +457,9 @@ fn a_replay_queues_behind_the_compute_slot_and_starts_when_it_frees() {
     let submitted = backtest_submit(
         &c,
         &cfg,
-        Lane::Equity,
+        Lane::Desk,
         "fixture-model",
-        "equity-health",
+        "desk-health",
         candidate_submit_args("queued-strategy", EMPTY_SOURCE),
         candidate_at(9, 23),
     )
@@ -474,7 +474,7 @@ fn a_replay_queues_behind_the_compute_slot_and_starts_when_it_frees() {
     // Its lane owns it as an unfinished comparison; another lane's jobs are
     // not that lane's work.
     assert_eq!(
-        pending(&c, c.session, "equity").unwrap(),
+        pending(&c, c.session, "desk").unwrap(),
         std::slice::from_ref(&task)
     );
     assert!(pending(&c, c.session, "research").unwrap().is_empty());
@@ -486,7 +486,7 @@ fn a_replay_queues_behind_the_compute_slot_and_starts_when_it_frees() {
         backtest_status(&c, &cfg, &task, 1).unwrap()["status"],
         "finished"
     );
-    assert!(pending(&c, c.session, "equity").unwrap().is_empty());
+    assert!(pending(&c, c.session, "desk").unwrap().is_empty());
 }
 
 #[test]
@@ -1506,13 +1506,13 @@ fn a_replay_left_running_by_a_stopped_controller_reads_as_abandoned() -> Result<
     fs::write(
         jobs.join("fedcba9876543210.json"),
         json!({"task_id":queued,"revision":1,"status":"queued","pid":1,
-            "requested_by":{"lane":"equity","session":c.session.to_string()}})
+            "requested_by":{"lane":"desk","session":c.session.to_string()}})
         .to_string(),
     )?;
     let status = backtest_status(&c, &cfg, queued, 1)?;
     assert_eq!(status["status"], "abandoned", "{status}");
     assert_eq!(status["reason"], "strategy_replay_process_stopped");
-    assert!(pending(&c, c.session, "equity")?.is_empty());
+    assert!(pending(&c, c.session, "desk")?.is_empty());
     Ok(())
 }
 
@@ -1698,7 +1698,7 @@ fn a_spent_holdout_date_seals_a_comparison_window() -> Result<()> {
         let submitted = comparison_submit(
             &c,
             &cfg,
-            Lane::Equity,
+            Lane::Desk,
             "fixture",
             ComparisonArgs { from_ms, to_ms },
             candidate_at(9, 23),

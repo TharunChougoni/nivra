@@ -124,7 +124,7 @@ fn is_cash_sleeve(sleeve: &Sleeve) -> bool {
 }
 
 /// A control record. `rollback` disables `from` and pins `to`; `lane_select`
-/// is the equity lane's strategy choice for one sleeve (`strategy_id: None`
+/// is the desk lane's strategy choice for one sleeve (`strategy_id: None`
 /// stands down). An owner pin, rollback or disable always overrides a cash
 /// choice; the library holds no options versions to pin.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -781,7 +781,7 @@ impl Library {
     /// accepted id (cash only), or `fallback:<name>` for a fallback configured
     /// for that sleeve; `None` runs no strategy. Disabled or unknown ids are
     /// refused; owner pins and disables still win, and any runnable accepted
-    /// version wins over a fallback. The equity lane checks the choice with the
+    /// version wins over a fallback. The desk lane checks the choice with the
     /// tool, then records it once its turn ends ok.
     pub(crate) fn check_lane_choice(
         &self,
@@ -838,7 +838,7 @@ impl Library {
         })
     }
 
-    /// Record the equity lane's strategy choice for `policy.sleeve` (`None` to
+    /// Record the desk lane's strategy choice for `policy.sleeve` (`None` to
     /// run no strategy).
     pub(crate) fn select_by_lane(
         &self,

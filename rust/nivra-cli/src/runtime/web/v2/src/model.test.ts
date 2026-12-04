@@ -282,7 +282,7 @@ test("laneStats orders lanes, counts failures and fallbacks, and takes totals fr
   );
   assert.deepEqual(
     stats.map((s) => s.lane),
-    ["equity", "review", "research", "custom", "fno"],
+    ["desk", "review", "research", "custom", "fno"],
   );
   // A lane only an older journal names keeps its turns, after the three lanes.
   const fno = stats[4];
@@ -302,7 +302,7 @@ test("laneStats orders lanes, counts failures and fallbacks, and takes totals fr
 });
 test("laneStats keeps unknown usage unknown instead of zero", () => {
   const [equity, review] = laneStats(
-    [turn("equity", { usage: null, elapsed_ms: undefined })],
+    [turn("desk", { usage: null, elapsed_ms: undefined })],
     null,
   );
   assert.equal(equity.cost_usd, null);
@@ -335,7 +335,7 @@ test("equityStats reads drawdown and day net only from recorded checkpoints", ()
   assert.deepEqual(equityStats([...pts, live]), stats);
 });
 test("a truncated journal is reported as newest N with the rest not loaded, never as a total", () => {
-  const rows = [turn("equity"), turn("equity")];
+  const rows = [turn("desk"), turn("desk")];
   assert.equal(journalCoverage({ turns: rows, total: 2 }).label, null);
   const cut = journalCoverage({
     turns: rows,

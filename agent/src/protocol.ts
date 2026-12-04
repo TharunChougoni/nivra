@@ -5,8 +5,8 @@ import { isAbsolute } from "node:path";
 
 export const PROTOCOL_VERSION = 1;
 
-export type Lane = "equity" | "research" | "review";
-export const LANES: readonly Lane[] = ["equity", "research", "review"];
+export type Lane = "desk" | "research" | "review";
+export const LANES: readonly Lane[] = ["desk", "research", "review"];
 
 /** The pi coding tools a research turn gets beside its bridged Rust tools. */
 export const NATIVE_TOOLS: readonly string[] = ["read", "bash", "edit", "write", "grep", "find", "ls"];

@@ -203,7 +203,7 @@ test("backtest loads the example, replays it and keeps the hashes", async () => 
 });
 
 test("a lane opens in the full reader and closes back to the lanes", async () => {
-  await mountWorkspace({ hash: "#/lanes/equity" });
+  await mountWorkspace({ hash: "#/lanes/desk" });
   const reader = await screen.findByRole("region", { name: "Desk lane" });
   await waitFor(() =>
     assert.ok(within(reader).getAllByText("Brief from Nivra").length > 0),
@@ -500,7 +500,7 @@ test("lanes group turns by role and show requested versus host decisions", async
   assert.match(text(), /Book 2026-11-23/);
   assert.match(text(), /Evidence cutoff/);
   assert.match(text(), /Budget after turn 8 calls/);
-  // The equity lane's recorded choice, applied by the host.
+  // The desk lane's recorded choice, applied by the host.
   assert.match(text(), /Asked: Run vwap_trend · Host: Applied vwap_trend/);
   // A choice whose turn did not finish is discarded, never applied.
   assert.match(text(), /Host: Discarded vwap_reclaim/);

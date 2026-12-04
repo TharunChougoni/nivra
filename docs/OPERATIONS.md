@@ -4,7 +4,7 @@ This guide covers the procedures you run on a paper host. Nivra trades on
 paper only, and nothing here enables live orders.
 
 With `strategy_execution` enabled and an active strategy, Rust runs the active
-strategy on eligible quote updates while the pi equity lane chooses and supervises it.
+strategy on eligible quote updates while the pi desk lane chooses and supervises it.
 Rust validates and fills every action. No lane trades Nifty options. See
 [direction](DIRECTION.md).
 
@@ -171,7 +171,7 @@ verified year without a release:
 | --- | --- |
 | 08:00–09:10 | Prepares prior-session daily history, if enabled in [configuration](../packaging/rust/CONFIGURATION.md) |
 | Before 15:00 | Rolls over to the next eligible session and protects carried holdings |
-| 09:15–15:30 | Protects holdings, scans, runs equity turns on triggers and validates paper fills |
+| 09:15–15:30 | Protects holdings, scans, runs desk turns on triggers and validates paper fills |
 | Close | Seals the report with actual cash, fees and carried holdings |
 | After the seal | Runs the pi review lane once |
 | Close plus `delay_after_close_minutes` | Starts the research loop's first step, five hours after the close by default |
@@ -209,7 +209,7 @@ zero, for example:
 
 ```text
 preflight_degraded code=preflight_agent_auth_missing lanes=research
-preflight_degraded code=preflight_agent_model_unknown lanes=equity,review
+preflight_degraded code=preflight_agent_model_unknown lanes=desk,review
 preflight_ok
 ```
 
@@ -237,10 +237,10 @@ evidence only:
 credentials. `preflight` checks credential presence when the service starts and
 names the stranded lanes; it does not refuse the start.
 
-The equity lane sets `models.status` (`model_roles_ready`,
+The desk lane sets `models.status` (`model_roles_ready`,
 `model_roles_degraded`, `model_roles_unknown` or `model_roles_blocked`). The
 command exits zero only for `model_roles_ready`. Before the session's first
-equity turn, and after the close when the target is the next session, a
+desk turn, and after the close when the target is the next session, a
 healthy pi planner reports `model_roles_unknown`.
 
 To catch up missing daily history by hand, run
@@ -401,13 +401,13 @@ that run labelled as fallback while no accepted version can run (see
 [research](RESEARCH.md#fallback-strategies)). It defaults to empty.
 `options_fallback` names the shipped
 [Nifty option strategies](STRATEGY.md#nifty-option-strategies) for the options
-sleeve and also defaults to empty. The equity lane picks one of them or stands
+sleeve and also defaults to empty. The desk lane picks one of them or stands
 the sleeve down. Library pins and rollbacks do not affect it. To stop option
 entries yourself, remove the list. Accepting a
 new script requires passing both the static Python AST check and the
 `strategy_review` (or `agent.lanes.review`) model review. At
-`agent.triggers.equity.pre_open_minute` (540, 09:00 IST) on the session
-day, once history is prepared, the equity lane chooses the day's strategy
+`agent.triggers.desk.pre_open_minute` (540, 09:00 IST) on the session
+day, once history is prepared, the desk lane chooses the day's strategy
 and research searches for one when none is accepted.
 Adding it changes the policy hash, so apply it as in
 [change the planner policy](#change-the-planner-policy). A running
@@ -664,7 +664,7 @@ refused.
 
 The `execution_refusal` table in `paper.sqlite` says why the execution gate
 refused an action and which numbers it compared.
-`nivra agent-turn --config PAPER_CONFIG --lane equity --dry` prints the
+`nivra agent-turn --config PAPER_CONFIG --lane desk --dry` prints the
 current brief and tools without calling a model.
 
 ## Reconstruct a closed day

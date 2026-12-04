@@ -952,10 +952,11 @@ export const CHART_TEXT = {
 };
 
 export const LANE_LABELS: Record<string, string> = {
-  equity: "Desk",
+  desk: "Desk",
   research: "Research",
   review: "Review",
-  // Only journals written before the three-lane release name these.
+  // Only older journals name these. `equity` is the Desk lane's former name.
+  equity: "Desk",
   fno: "F&O",
   gate: "Gate",
 };

@@ -577,7 +577,7 @@ fn registration_is_immutable_and_controls_change_the_active_strategy() {
     assert_eq!(resolved.pinned, Some(a.clone()));
     assert!(run(&library, Command::Rollback { to: None }, 5_000).is_err());
 
-    // Equity-lane selections respect owner pin/disable precedence.
+    // Desk-lane selections respect owner pin/disable precedence.
     assert_eq!(
         active(Command::Enable {
             strategy_id: b.clone()

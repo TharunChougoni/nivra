@@ -295,7 +295,7 @@ fn fixture_brief(context: &TurnContext, now_ms: i64) -> Brief {
             execution: "shadow_never_executed",
             regime: None,
         },
-        brief::budget(Lane::Equity, &Default::default(), 100, 10.0),
+        brief::budget(Lane::Desk, &Default::default(), 100, 10.0),
         Value::Null,
         &[],
     )
@@ -487,7 +487,7 @@ fn every_lane_tool_round_trips_through_the_bridge() {
             }
             // A tool from outside the lane is refused before any executor.
             let foreign = match turn["lane"].as_str().unwrap() {
-                "equity" => "finding_record",
+                "desk" => "finding_record",
                 "review" => "backtest",
                 _ => "strategy_select",
             };
@@ -532,7 +532,7 @@ fn every_lane_tool_round_trips_through_the_bridge() {
     }
 }
 
-/// Failure modes: an equity or review turn that gets a shell, a bridged tool
+/// Failure modes: a desk or review turn that gets a shell, a bridged tool
 /// that shadows a native one, a native call missing from the turn journal, and
 /// native calls that use up the bridged tool allowance.
 #[test]
@@ -656,10 +656,10 @@ fn only_the_research_lane_gets_pi_coding_tools_and_they_are_journaled() {
 }
 
 /// Failure modes: a research request that never reaches a research turn, an
-/// answer that never reaches the next equity brief, and an answer delivered
+/// answer that never reaches the next desk brief, and an answer delivered
 /// twice.
 #[test]
-fn request_research_reaches_a_research_turn_and_the_next_equity_brief() {
+fn request_research_reaches_a_research_turn_and_the_next_desk_brief() {
     let dir = tempfile::tempdir().unwrap();
     let (c, cfg) = all_tools(dir.path());
     let settings = settings(100, 10.0);
@@ -702,13 +702,13 @@ fn request_research_reaches_a_research_turn_and_the_next_equity_brief() {
         serde_json::to_value(&costs).unwrap()
     );
     runner
-        .equity(json!({"kind":"schedule"}), brief.clone(), &mut context)
+        .desk(json!({"kind":"schedule"}), brief.clone(), &mut context)
         .unwrap();
     let research = runner
         .research_requests(&json!({"kind":"request"}), &brief, &mut context)
         .unwrap();
     let next = runner
-        .equity(json!({"kind":"quiet"}), brief.clone(), &mut context)
+        .desk(json!({"kind":"quiet"}), brief.clone(), &mut context)
         .unwrap();
     let (queued, updates) = peer.join().unwrap();
 
@@ -740,7 +740,7 @@ fn request_research_reaches_a_research_turn_and_the_next_equity_brief() {
     let spent: Value =
         serde_json::from_slice(&std::fs::read(c.directory.join("model/agent/usage.json")).unwrap())
             .unwrap();
-    assert_eq!(spent["lanes"]["equity"]["calls"], 5);
+    assert_eq!(spent["lanes"]["desk"]["calls"], 5);
     assert_eq!(spent["lanes"]["research"]["calls"], 2);
 }
 
@@ -898,11 +898,11 @@ fn budgets_preemption_and_agent_exit_stop_turns() {
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let spent = runner
-        .turn(Lane::Equity, json!({}), json!({}), &mut context)
+        .turn(Lane::Desk, json!({}), json!({}), &mut context)
         .unwrap();
     assert_eq!(spent.outcome.status, TurnStatus::Aborted);
     let refused = runner
-        .turn(Lane::Equity, json!({}), json!({}), &mut context)
+        .turn(Lane::Desk, json!({}), json!({}), &mut context)
         .err()
         .unwrap();
     assert_eq!(refused.to_string(), "agent_budget_exhausted");
@@ -919,6 +919,24 @@ fn budgets_preemption_and_agent_exit_stop_turns() {
         )
         .unwrap_err();
     assert_eq!(blocked.to_string(), "research_request_secret_refused");
+    // Turn ids and words that end in `sk-` pass; a key passes nowhere, not even
+    // glued to a word or an escaped newline.
+    let redact = |text: &str| crate::runtime::transcript::redact(&json!(text));
+    for plain in [
+        "desk-1760600000000-1354527-1",
+        "a risk-off day",
+        "task-id 7",
+    ] {
+        assert_eq!(redact(plain), plain);
+    }
+    for secret in [
+        "sk-a1",
+        "use \"sk-a1\"",
+        "line\\nsk-proj-a1b2c3d4e5f6g7h8i9",
+        "keysk-a1b2c3d4e5f6g7h8i9j0",
+    ] {
+        assert_eq!(redact(secret), "[redacted]", "{secret}");
+    }
     let guard = std::fs::read_to_string(c.directory.join("diagnostics.ndjson")).unwrap();
     assert!(!guard.contains("abc9"));
     assert_eq!(
@@ -1071,7 +1089,7 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
         id: "deepseek-v4-1-flash-1017".into(),
         thinking: Some("high".into()),
     };
-    let decision = settings.lanes.get_mut(&Lane::Equity).unwrap();
+    let decision = settings.lanes.get_mut(&Lane::Desk).unwrap();
     decision.fallback = Some(decision.model.clone());
     assert!(
         settings.validate().is_err(),
@@ -1079,12 +1097,12 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
     );
     let mut unknown_level = fallback.clone();
     unknown_level.thinking = Some("max".into());
-    settings.lanes.get_mut(&Lane::Equity).unwrap().fallback = Some(unknown_level);
+    settings.lanes.get_mut(&Lane::Desk).unwrap().fallback = Some(unknown_level);
     assert!(
         settings.validate().is_err(),
         "pi's agent accepts no other level"
     );
-    settings.lanes.get_mut(&Lane::Equity).unwrap().fallback = Some(fallback.clone());
+    settings.lanes.get_mut(&Lane::Desk).unwrap().fallback = Some(fallback.clone());
     settings.validate().unwrap();
     let switch = json!({"kind":"fallback","from":{"provider":"openai-codex","id":"gpt-6.1-sol"},
         "to":{"provider":"mistral","id":"deepseek-v4-1-flash-1017"},"reason":"quota","error":"usage limit"});
@@ -1112,13 +1130,13 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
     let mut agent = fixture_agent(client);
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let switched = runner
-        .turn(Lane::Equity, json!({}), json!({}), &mut context)
+        .turn(Lane::Desk, json!({}), json!({}), &mut context)
         .unwrap();
     let after_tool = runner
-        .turn(Lane::Equity, json!({}), json!({}), &mut context)
+        .turn(Lane::Desk, json!({}), json!({}), &mut context)
         .unwrap();
     let unannounced = runner
-        .turn(Lane::Equity, json!({}), json!({}), &mut context)
+        .turn(Lane::Desk, json!({}), json!({}), &mut context)
         .unwrap();
     let (request, refused) = peer.join().unwrap();
     assert_eq!(request["fallback"], json!(fallback));
@@ -1131,7 +1149,7 @@ fn a_fallback_switch_is_journalled_and_charged_but_refused_after_a_served_tool()
     let spent: Value =
         serde_json::from_slice(&std::fs::read(c.directory.join("model/agent/usage.json")).unwrap())
             .unwrap();
-    assert_eq!(spent["lanes"]["equity"]["cost_usd"], 0.3);
+    assert_eq!(spent["lanes"]["desk"]["cost_usd"], 0.3);
     assert_eq!(refused["type"], "abort");
     assert_eq!(refused["reason"], "agent_fallback_refused");
     assert_eq!(after_tool.outcome.status, TurnStatus::Aborted);
@@ -1176,7 +1194,7 @@ fn next_decision_receives_only_the_sealed_predecessor_review() {
         .unwrap();
     peer.join().unwrap();
 
-    assert!(lanes::memory(&successor, Lane::Equity).is_none());
+    assert!(lanes::memory(&successor, Lane::Desk).is_none());
     let mut report = json!({"session":prior.session,"account":prior.account,"broker":"upstox",
         "paper_only":true,"live_enabled":false,"portfolio":{"closed":true}});
     let path = original.join("report.json");
@@ -1186,27 +1204,27 @@ fn next_decision_receives_only_the_sealed_predecessor_review() {
     let expected = json!({"session":prior.session,"turn_id":turn_id,"text":memory_text});
     let (client, peer) = connect(move |peer| {
         let (id, request) = peer.turn();
-        assert_eq!(request["lane"], "equity");
+        assert_eq!(request["lane"], "desk");
         assert_eq!(read_brief(&request)["memory"], expected);
         peer.finish(&id, "ok", "Using the prior review", 1, 0.01);
     });
     let mut agent = fixture_agent(client);
     let mut first_brief = brief;
     first_brief.session.date = successor.session.to_string();
-    first_brief.memory = lanes::memory(&successor, Lane::Equity);
+    first_brief.memory = lanes::memory(&successor, Lane::Desk);
     LaneRunner::new(&mut agent, &settings, &successor, &cfg, &clock)
-        .equity(json!({"kind":"schedule"}), first_brief, &mut context)
+        .desk(json!({"kind":"schedule"}), first_brief, &mut context)
         .unwrap();
     peer.join().unwrap();
 
     report["account"] = json!("different-paper-book");
     std::fs::write(&path, report.to_string()).unwrap();
-    assert!(lanes::memory(&successor, Lane::Equity).is_none());
+    assert!(lanes::memory(&successor, Lane::Desk).is_none());
 
     report["account"] = json!(prior.account);
     std::fs::write(&path, report.to_string()).unwrap();
     successor.previous_session = "2026-10-15".parse().unwrap();
-    assert!(lanes::memory(&successor, Lane::Equity).is_none());
+    assert!(lanes::memory(&successor, Lane::Desk).is_none());
 }
 
 #[test]
@@ -1225,29 +1243,29 @@ fn pi_paper_config_refuses_retired_model_keys() {
     cfg.as_object_mut().unwrap().remove("digest");
     for lane in ["fno", "gate"] {
         let mut old = cfg.clone();
-        old["agent"]["lanes"][lane] = old["agent"]["lanes"]["equity"].clone();
+        old["agent"]["lanes"][lane] = old["agent"]["lanes"]["desk"].clone();
         assert_eq!(
             parse(&old).err().unwrap().to_string(),
             "planner_config_invalid",
             "{lane}"
         );
     }
-    // The paper lanes need the equity lane, and the review lane's model screens
+    // The paper lanes need the desk lane, and the review lane's model screens
     // strategy code until `strategy_review` names its own.
     let review = parse(&cfg).unwrap().strategy_review_target().unwrap();
     assert_eq!(review.model, agent.lanes[&Lane::Review].model);
     cfg["agent"]["lanes"]
         .as_object_mut()
         .unwrap()
-        .remove("equity");
+        .remove("desk");
     assert_eq!(
         parse(&cfg).err().unwrap().to_string(),
-        "pi_paper_equity_lane_required"
+        "pi_paper_desk_lane_required"
     );
 }
 
 #[test]
-fn only_the_equity_lane_chooses_the_strategy_and_its_brief_names_what_runs() {
+fn only_the_desk_lane_chooses_the_strategy_and_its_brief_names_what_runs() {
     use crate::runtime::strategy_library::{Author, Library, acceptance};
     use nivra_cli::canonical_json::bytes as artifact_bytes;
 
@@ -1343,7 +1361,7 @@ fn only_the_equity_lane_chooses_the_strategy_and_its_brief_names_what_runs() {
             .map(|d| d["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert!(names(Lane::Equity).contains(&"strategy_select".to_owned()));
+    assert!(names(Lane::Desk).contains(&"strategy_select".to_owned()));
     for lane in [Lane::Research, Lane::Review] {
         assert!(
             !names(lane).contains(&"strategy_select".to_owned()),
@@ -1407,7 +1425,7 @@ fn record_fallback_comparison(c: &Config, cfg: &planner::PlannerConfig, cutoff_m
     let record = json!({
         "task_id":format!("compare-{id}"),"status":"finished",
         "submitted_ms":cutoff_ms,"incumbent":incumbent,"policy_sha256":frozen,
-        "requested_by":{"session":c.session,"lane":"equity"},
+        "requested_by":{"session":c.session,"lane":"desk"},
         "plan_sha256":plan,"result":{"status":"completed","plan_sha256":plan,
             "data":{"session":c.session,"previous_session":prev,
                 "cutoff_ms":cutoff_ms,"max_tick_id":1},
@@ -1419,7 +1437,7 @@ fn record_fallback_comparison(c: &Config, cfg: &planner::PlannerConfig, cutoff_m
 }
 
 #[test]
-fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
+fn a_failed_desk_turn_does_not_switch_the_running_strategy() {
     let dir = tempfile::tempdir().unwrap();
     let (c, cfg) = fallback_policy(dir.path());
     let settings = settings(100, 10.0);
@@ -1447,7 +1465,7 @@ fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let failed = runner
         .turn(
-            Lane::Equity,
+            Lane::Desk,
             json!({"kind":"strategy_health","reason":"losing"}),
             json!(brief.render().unwrap()),
             &mut context,
@@ -1479,7 +1497,7 @@ fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &abandoned_at);
     let abandoned = runner
         .turn(
-            Lane::Equity,
+            Lane::Desk,
             json!({"kind":"strategy_health","reason":"losing"}),
             json!(brief.render().unwrap()),
             &mut context,
@@ -1509,7 +1527,7 @@ fn a_failed_equity_turn_does_not_switch_the_running_strategy() {
         let clock = || at;
         let turn = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock)
             .turn(
-                Lane::Equity,
+                Lane::Desk,
                 json!({"kind":"strategy_health","reason":"losing"}),
                 json!(brief.render().unwrap()),
                 &mut context,
@@ -1580,7 +1598,7 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
         Some("fallback:vwap_trend")
     );
 
-    // A comparison replay the equity lane started is still waiting for the
+    // A comparison replay the desk lane started is still waiting for the
     // shared compute slot: its switch must wait too.
     let held = crate::runtime::harness::research::compute_slot(&c)
         .unwrap()
@@ -1588,9 +1606,9 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
     let started = crate::runtime::harness::research::backtest_submit(
         &c,
         &cfg,
-        Lane::Equity,
+        Lane::Desk,
         "fixture-model",
-        "equity-health",
+        "desk-health",
         BacktestArgs {
             task_key: "compare-vwap".into(),
             strategy: Some("fallback:vwap_trend".into()),
@@ -1612,7 +1630,7 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
     assert_eq!(started["status"], "pending", "{started}");
     let task = started["task_id"].as_str().unwrap().to_owned();
     assert_eq!(
-        pending(&c, c.session, "equity").unwrap(),
+        pending(&c, c.session, "desk").unwrap(),
         std::slice::from_ref(&task)
     );
 
@@ -1640,7 +1658,7 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let waited = runner
         .turn(
-            Lane::Equity,
+            Lane::Desk,
             json!({"kind":"strategy_health","reason":"losing"}),
             json!(brief.render().unwrap()),
             &mut context,
@@ -1667,7 +1685,7 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
     // An empty queue still needs a completed diagnostic to name a challenger.
     drop(held);
     let deadline = Instant::now() + std::time::Duration::from_secs(120);
-    while !pending(&c, c.session, "equity").unwrap().is_empty() {
+    while !pending(&c, c.session, "desk").unwrap().is_empty() {
         assert!(Instant::now() < deadline, "the replay did not finish");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -1686,7 +1704,7 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &later);
     runner
         .turn(
-            Lane::Equity,
+            Lane::Desk,
             json!({"kind":"strategy_health","reason":"losing"}),
             json!(brief.render().unwrap()),
             &mut context,
@@ -1758,7 +1776,7 @@ fn a_refused_diagnostic_keeps_the_incumbent_after_the_queue_empties() {
     let mut agent = fixture_agent(client);
     LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock)
         .turn(
-            Lane::Equity,
+            Lane::Desk,
             json!({"kind":"strategy_health","reason":"losing"}),
             json!({}),
             &mut context,
@@ -1770,7 +1788,7 @@ fn a_refused_diagnostic_keeps_the_incumbent_after_the_queue_empties() {
     });
     assert_ne!(tasks[0], tasks[1]);
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    while !crate::runtime::harness::research::pending(&c, c.session, "equity")
+    while !crate::runtime::harness::research::pending(&c, c.session, "desk")
         .unwrap()
         .is_empty()
     {
@@ -1793,7 +1811,7 @@ fn a_refused_diagnostic_keeps_the_incumbent_after_the_queue_empties() {
     let later = || now + 1_000;
     LaneRunner::new(&mut agent, &settings, &c, &cfg, &later)
         .turn(
-            Lane::Equity,
+            Lane::Desk,
             json!({"kind":"strategy_health","reason":"losing"}),
             json!({}),
             &mut context,
@@ -1951,7 +1969,7 @@ fn a_reviewer_session_cannot_read_a_reserved_holdout() {
     assert!(verdict.is_none());
 }
 
-/// One equity turn that makes `selects` and ends with `status`; the replies.
+/// One desk turn that makes `selects` and ends with `status`; the replies.
 fn select_turn(
     c: &Config,
     cfg: &planner::PlannerConfig,
@@ -1973,7 +1991,7 @@ fn select_turn(
     let (settings, clock) = (settings(100, 10.0), || at);
     LaneRunner::new(&mut fixture_agent(client), &settings, c, cfg, &clock)
         .turn(
-            Lane::Equity,
+            Lane::Desk,
             json!({"kind":"schedule","reason":"open"}),
             json!(brief.render().unwrap()),
             &mut context,
@@ -1983,7 +2001,7 @@ fn select_turn(
 }
 
 #[test]
-fn equity_switches_and_stands_down_the_options_sleeve_beside_cash() {
+fn desk_switches_and_stands_down_the_options_sleeve_beside_cash() {
     let dir = tempfile::tempdir().unwrap();
     let (mut c, mut cfg) = fallback_policy(dir.path());
     cfg.strategy_execution.as_mut().unwrap().options_fallback = vec![
@@ -2065,7 +2083,7 @@ fn equity_switches_and_stands_down_the_options_sleeve_beside_cash() {
 }
 
 #[test]
-fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
+fn desk_always_selects_a_strategy_while_fallbacks_are_configured() {
     let dir = tempfile::tempdir().unwrap();
     let (c, mut cfg) = all_tools(dir.path());
     cfg.strategy_execution = Some(planner::StrategyExecution {
@@ -2112,7 +2130,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
     let turn = runner
         .turn(
-            Lane::Equity,
+            Lane::Desk,
             json!({"kind":"quiet","reason":"no_trade_activity","cutoff_ms":clock() - 10}),
             json!(brief.render().unwrap()),
             &mut context,
@@ -2120,7 +2138,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
         .unwrap();
     let (request, stand_down, none, switch) = peer.join().unwrap();
 
-    assert_eq!(request["lane"], "equity");
+    assert_eq!(request["lane"], "desk");
     assert_eq!(
         stand_down["error"],
         "agent_strategy_select_fallback_required"
@@ -2168,7 +2186,7 @@ fn equity_always_selects_a_strategy_while_fallbacks_are_configured() {
     );
     let journal =
         std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap_or_default();
-    let expected = json!({"event":"selection","lane":"equity","at_ms":clock(),"record":record});
+    let expected = json!({"event":"selection","lane":"desk","at_ms":clock(),"record":record});
     assert!(
         journal
             .lines()
@@ -2209,7 +2227,7 @@ fn a_book_whose_sleeve_sums_overflow_fails_the_brief_instead_of_dropping_sleeves
     };
     let error = Brief::build(
         &facts,
-        brief::budget(Lane::Equity, &Default::default(), 100, 10.0),
+        brief::budget(Lane::Desk, &Default::default(), 100, 10.0),
         Value::Null,
         &[],
     )
@@ -2224,7 +2242,7 @@ fn the_three_lanes_map_to_the_canonical_roles() {
     assert_eq!(
         Lane::ALL.map(|lane| (lane.as_str(), lane.model_role())),
         [
-            ("equity", ModelRole::Portfolio),
+            ("desk", ModelRole::Portfolio),
             ("research", ModelRole::Researcher),
             ("review", ModelRole::Reviewer),
         ]
@@ -2254,7 +2272,7 @@ fn the_three_lanes_map_to_the_canonical_roles() {
         })
         .unwrap()
         .unwrap();
-    let rebuilt = lanes::rebuild_handoff_brief(&c, Lane::Equity).unwrap();
+    let rebuilt = lanes::rebuild_handoff_brief(&c, Lane::Desk).unwrap();
     assert_eq!(rebuilt["role"], "portfolio");
     assert_eq!(rebuilt["handoff"]["event_id"], "evt-brief-rebuild");
     assert_eq!(rebuilt["handoff"]["run_generation"], 2);

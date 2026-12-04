@@ -1085,7 +1085,7 @@ export interface PlanVerdict {
   instrument_key?: string | null;
   side?: string | null;
 }
-/** The equity lane's recorded strategy choice and what the host did with it. */
+/** The desk lane's recorded strategy choice and what the host did with it. */
 export interface StrategySelection {
   status?: string;
   strategy_id?: string | null;
@@ -1101,7 +1101,7 @@ export type TurnScope =
   | { kind: "review"; session: string; review_id: string };
 export interface AgentTurn {
   turn_id: string;
-  lane: "equity" | "research" | "review" | string;
+  lane: "desk" | "research" | "review" | string;
   /** The canonical role the turn ran under. Null on rows written before roles
    * were journalled. */
   role?: "portfolio" | "researcher" | "reviewer" | string | null;
@@ -1143,7 +1143,7 @@ export interface AgentTurn {
     reason: string;
     prospects?: GateProspect[];
   } | null;
-  /** The host's record of the equity lane's choice, when it journalled one. */
+  /** The host's record of the desk lane's choice, when it journalled one. */
   selection?: StrategySelection | null;
   /** The paper desk's decision for this turn's plan, from the plan outcome
    * journal. Null when the journal holds no outcome: never inferred. */

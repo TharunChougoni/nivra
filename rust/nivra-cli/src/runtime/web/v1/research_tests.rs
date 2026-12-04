@@ -32,7 +32,7 @@ fn research_route_serves_research_turns_the_trigger_journal_and_the_record() {
         agent.join("turns.ndjson"),
         [
             turn("research-1", "research"),
-            turn("equity-1", "equity"),
+            turn("desk-1", "desk"),
             turn("research-2", "research"),
         ]
         .join("\n"),
@@ -41,7 +41,7 @@ fn research_route_serves_research_turns_the_trigger_journal_and_the_record() {
     std::fs::write(
         agent.join("triggers.ndjson"),
         [
-            json!({"event":"fired","lane":"equity","trigger":{"kind":"pre_open","reason":"choose_strategy","observed_ms":5}}),
+            json!({"event":"fired","lane":"desk","trigger":{"kind":"pre_open","reason":"choose_strategy","observed_ms":5}}),
             json!({"event":"dispatched","lane":"research","at_ms":9,"triggers":[{"kind":"strategy_search","reason":"no_accepted_strategy","observed_ms":5}]}),
             json!({"event":"gated","escalate":false,"at_ms":11,"triggers":[]}),
         ]
@@ -66,7 +66,7 @@ fn research_route_serves_research_turns_the_trigger_journal_and_the_record() {
         body["triggers"][1]["triggers"][0]["kind"],
         "strategy_search"
     );
-    assert_eq!(body["triggers"][2]["lane"], "equity");
+    assert_eq!(body["triggers"][2]["lane"], "desk");
     assert_eq!(body["triggers"][2]["at_ms"], 5);
     assert_eq!(body["memory"]["unavailable"], true);
     assert_eq!(body["workspace"]["available"], false);

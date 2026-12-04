@@ -9,7 +9,7 @@ pub(crate) struct Args {
     /// Private paper base config with identity, fee, quota and data bindings.
     #[arg(long)]
     paper: PathBuf,
-    /// Application pi settings JSON with mode "paper" and an equity lane.
+    /// Application pi settings JSON with mode "paper" and a desk lane.
     #[arg(long)]
     agent_settings: PathBuf,
     /// New private directory. Must not already exist.

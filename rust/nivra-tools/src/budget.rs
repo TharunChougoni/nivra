@@ -30,7 +30,7 @@
 //! One drives the research loop through a model outage and its backoff.
 //! Removing the fno and gate lanes lowered the limit by three.
 //! Three cover the nearest weekly expiry of a multi-expiry option chain, and the
-//! equity lane's options choice in a turn and in the options executor.
+//! desk lane's options choice in a turn and in the options executor.
 use std::{
     fs,
     path::{Path, PathBuf},

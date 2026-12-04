@@ -973,7 +973,7 @@ export function createMockData(
   const triggerEvents: MockData["triggerEvents"] = [];
   const tr = rng(seed + 4242);
   const MODEL = {
-    equity: {
+    desk: {
       provider: "openai-codex",
       id: "gpt-6.2-sol",
       fallback: "gpt-6.1-terra",
@@ -990,7 +990,7 @@ export function createMockData(
     },
   } as const;
   const price = {
-    equity: [1.25e-6, 7e-6],
+    desk: [1.25e-6, 7e-6],
     research: [3e-6, 15e-6],
     review: [5e-6, 25e-6],
   } as const;
@@ -1024,17 +1024,17 @@ export function createMockData(
   ): AgentTurn => {
     const m = MODEL[lane];
     const range = {
-      equity: [8_000, 30_000],
+      desk: [8_000, 30_000],
       research: [20_000, 90_000],
       review: [9_000, 30_000],
     }[lane];
     const input = {
-      equity: tr.int(15_000, 35_000),
+      desk: tr.int(15_000, 35_000),
       research: tr.int(30_000, 80_000),
       review: tr.int(12_000, 25_000),
     }[lane];
     const output = {
-      equity: tr.int(600, 2_000),
+      desk: tr.int(600, 2_000),
       research: tr.int(1_500, 5_000),
       review: tr.int(600, 2_000),
     }[lane];
@@ -1042,7 +1042,7 @@ export function createMockData(
     const turn: AgentTurn = {
       turn_id: turnId,
       lane,
-      role: { equity: "portfolio", research: "researcher", review: "reviewer" }[
+      role: { desk: "portfolio", research: "researcher", review: "reviewer" }[
         lane
       ],
       at_ms: t,
@@ -1095,7 +1095,7 @@ export function createMockData(
   decisions.forEach((d) => {
     turns.push(
       mkTurn(
-        "equity",
+        "desk",
         d.at - 18_000,
         { kind: "schedule", reason: "regime_changed", instruments: [] },
         {
@@ -1132,7 +1132,7 @@ export function createMockData(
     const held = book(t).pos.size;
     turns.push(
       mkTurn(
-        "equity",
+        "desk",
         t,
         {
           kind: "schedule",
@@ -1188,20 +1188,20 @@ export function createMockData(
     const t = turns.filter((x) => x.lane === lane)[nth];
     if (t) patch(t);
   };
-  mark("equity", 3, (t) => {
+  mark("desk", 3, (t) => {
     t.fallback = {
-      to: { id: MODEL.equity.fallback },
+      to: { id: MODEL.desk.fallback },
       reason: "provider_overloaded",
     };
-    t.model = MODEL.equity.fallback;
+    t.model = MODEL.desk.fallback;
   });
-  mark("equity", 8, (t) => {
+  mark("desk", 8, (t) => {
     t.status = "error";
     t.error = "turn_timeout";
     t.elapsed_ms = 60_000;
   });
   // The pre-open strategy choice the host applied.
-  mark("equity", 13, (t) => {
+  mark("desk", 13, (t) => {
     t.selection = {
       status: "applied",
       strategy_id: "vwap_trend",
@@ -1210,7 +1210,7 @@ export function createMockData(
     };
   });
   // A choice the host discarded because its turn did not finish ok.
-  mark("equity", 11, (t) => {
+  mark("desk", 11, (t) => {
     t.status = "aborted";
     t.error = "agent_preempted";
     t.selection = {
@@ -2734,7 +2734,7 @@ export function sessionsAt(data: MockData, now: number): SessionsResponse {
 }
 
 const LANE_BUDGETS: Record<string, [string, number, number]> = {
-  equity: ["gpt-6.2-sol", 200, 4],
+  desk: ["gpt-6.2-sol", 200, 4],
   research: ["claude-sonnet-5", 20, 3],
   review: ["claude-opus-5", 16, 2],
 };
@@ -2992,7 +2992,7 @@ export function selectionAt(
     {
       ...base,
       authority: "lane",
-      turn_id: data.turns.find((turn) => turn.lane === "equity")?.turn_id ?? null,
+      turn_id: data.turns.find((turn) => turn.lane === "desk")?.turn_id ?? null,
       cutoff_ms: at(120),
       at_ms: at(120),
       challenger: "fallback:vwap_reversion",
@@ -3209,13 +3209,13 @@ export function researchAt(data: MockData, now: number): ResearchResponse {
       comparisons: [
         {
           task_id: "compare-3f2a9c81d04b7e5f",
-          requested_by: { session: data.session, lane: "equity" },
+          requested_by: { session: data.session, lane: "desk" },
           status: "finished",
           submitted_ms: now - 45 * 60_000,
         },
         {
           task_id: "compare-8b1d0e4a7c39f221",
-          requested_by: { session: data.session, lane: "equity" },
+          requested_by: { session: data.session, lane: "desk" },
           status: "running",
           submitted_ms: now - 5 * 60_000,
         },
