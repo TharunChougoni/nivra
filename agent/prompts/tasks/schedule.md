@@ -9,9 +9,9 @@ Goal: keep the right strategy running on each sleeve. The trigger reason says wh
 Check:
 - `strategies`: `active_strategy_id`, `active_basis`, `eligible`, `active_live_outcomes`, `fallback` and `session_results`, what each strategy that ran today did after costs.
 - `regime` and `strategy_health`: fills, net result, idle time, failures.
-- `strategies.options`, when present: its `status` and whether the regime suits its strategy.
+- `strategies.options`, when present: whether its strategy can still enter today (`status.coverage.spot_bars_from` and the time), and whether the regime suits it.
 - `execution_refusals` for actions the gate refused.
 
-Tools: `session`, `prospects`, `decisions`, `strategy_compare`, `strategy_comparison` (a comparison runs in the background over the session tape; read it in a later turn).
+Tools: `session`, `prospects`, `decisions`, `strategy_compare`, `strategy_comparison` (a comparison runs in the background over today's quotes; read it in a later turn).
 
 Finish: call `strategy_select` once with the strategy that should run and a short reason. Keep the running one by selecting it again.

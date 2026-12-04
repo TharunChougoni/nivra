@@ -178,7 +178,9 @@ fn visit_quote_receipts(
     mut visit: impl FnMut(QuoteReceipt) -> std::result::Result<(), String>,
 ) -> std::result::Result<Vec<Instrument>, String> {
     check_tape_stop(stop)?;
-    if !source.directory.is_absolute() || !(1..=10_000).contains(&max_rows) || !boundary.validate()
+    if !source.directory.is_absolute()
+        || !(1..=MAX_TAPE_RECEIPTS).contains(&max_rows)
+        || !boundary.validate()
     {
         return Err(SNAPSHOT_UNAVAILABLE.into());
     }
@@ -379,6 +381,13 @@ pub(crate) struct ExecutionTape {
     pub receipt_range: (i64, i64),
 }
 
+/// The highest receipt and observation bounds a configuration may set. An
+/// archive tape streams, so these bound replay time, not memory. One session of
+/// pushed depth is about 150,000 receipts. `max_tape_bytes` bounds the memory of
+/// a book-journal tape.
+pub(crate) const MAX_TAPE_RECEIPTS: usize = 1_000_000;
+pub(crate) const MAX_TAPE_OBSERVATIONS: usize = 5_000_000;
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct TapeLimits {
     pub max_quote_events: usize,
@@ -387,9 +396,9 @@ pub(crate) struct TapeLimits {
 }
 
 impl TapeLimits {
-    pub(super) fn validate(self) -> bool {
-        (1..=10_000).contains(&self.max_quote_events)
-            && (1..=100_000).contains(&self.max_observations)
+    pub(crate) fn validate(self) -> bool {
+        (1..=MAX_TAPE_RECEIPTS).contains(&self.max_quote_events)
+            && (1..=MAX_TAPE_OBSERVATIONS).contains(&self.max_observations)
             && (1..=MAX_EXECUTION_TAPE_BYTES as u64).contains(&self.max_tape_bytes)
     }
 }

@@ -112,6 +112,20 @@ export type SkillReadResolution =
   | { kind: "rewrite"; path: string };
 
 /**
+ * Map an absolute path under another install's `skills/<name>/` to the same file
+ * of the skill loaded now. A lane session outlives an agent upgrade, so its
+ * history keeps naming the directory the old version was installed in.
+ */
+function currentSkillPath(resolved: string, skills: Skill[]): string {
+  const parts = resolved.split(sep);
+  const at = parts.lastIndexOf("skills");
+  const rest = parts.slice(at + 2);
+  if (at < 0 || rest.length === 0) return resolved;
+  const skill = skills.find((candidate) => candidate.name === parts[at + 1] && basename(candidate.filePath) === "SKILL.md");
+  return skill ? resolve(skill.baseDir, ...rest) : resolved;
+}
+
+/**
  * Pi's `<available_skills>` tells the model to call `read` with the skill's
  * absolute `<location>`. Rust's `workspace_read` only accepts workspace-relative
  * paths, so default repo skills are served directly from `agent/skills/` and
@@ -119,7 +133,7 @@ export type SkillReadResolution =
  */
 export function resolveSkillRead(rawPath: string, loaded: LoadedLaneSkills): SkillReadResolution | undefined {
   if (!isAbsolute(rawPath)) return undefined;
-  const resolved = resolve(rawPath);
+  const resolved = currentSkillPath(resolve(rawPath), loaded.skills);
   for (const skill of loaded.skills) {
     const exactFile = resolved === resolve(skill.filePath);
     const inDeclaredDir = basename(skill.filePath) === "SKILL.md" && isWithin(resolve(skill.baseDir), resolved);

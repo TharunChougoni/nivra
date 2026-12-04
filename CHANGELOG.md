@@ -1,5 +1,40 @@
 # Source snapshot
 
+## Unreleased
+
+### Fixed
+
+- **The cash strategy comparison works through the whole session.** It built the
+  session's tape in memory, so it was refused with
+  `candidate_execution_tape_too_large` about two hours after the open, and that
+  refusal also blocked every later switch and host rotation. It now streams the
+  market archive like any other strategy replay. On a recorded full session with
+  today's push volume it reads 300 names in 4 s and replays three strategies in
+  under a minute below 150 MB on a development machine.
+- A comparison no longer waits for every strategy to be flat. It values open
+  positions at their last bid, reported per leg as `net_with_open_marks`, and
+  `comparison_open_risk` is gone. Most mid-session comparisons ended that way.
+- A lane session that outlives an agent upgrade can read its skills again. Its
+  history named the old install's directory and every such `read` failed with
+  `workspace_path_absolute`.
+- The lane can tell when the options strategy has lost its day.
+  `strategies.options.status.coverage.spot_bars_from` is the minute the index
+  bars start, and the prompt says which strategy can still enter.
+
+### Changed
+
+- `candidate_compute.strategy.max_quote_events` accepts up to 1,000,000 and
+  `max_observations` up to 5,000,000. `max_tape_bytes` still bounds a book-journal
+  tape.
+
+### Upgrade
+
+1. Install the binary together with its `agent/` package.
+2. In `research_tools.candidate_compute.strategy`, set `max_quote_events` to
+   `200000`, `max_observations` to `1000000` and `replay_universe_size` to
+   `300`. The old values refuse a comparison once pushed depth passes 10,000
+   receipts. Then run `nivra planner config-check` and `config-apply`.
+
 ## 0.27.1 — 2026-12-04
 
 ### Added

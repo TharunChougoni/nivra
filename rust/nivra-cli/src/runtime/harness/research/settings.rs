@@ -135,6 +135,14 @@ fn default_strategy_wall_ms() -> u64 {
     20_000
 }
 impl CandidateStrategySettings {
+    pub(crate) fn tape_limits(&self) -> crate::runtime::paper_replay::TapeLimits {
+        crate::runtime::paper_replay::TapeLimits {
+            max_quote_events: self.max_quote_events,
+            max_observations: self.max_observations,
+            max_tape_bytes: self.max_tape_bytes,
+        }
+    }
+
     pub(crate) fn validate(&self) -> std::result::Result<(), &'static str> {
         if self.abi != crate::runtime::strategy::ABI
             || !(1..=1_800_000).contains(&self.max_wall_ms)
@@ -144,10 +152,7 @@ impl CandidateStrategySettings {
                 .decision_latency_ms
                 .is_some_and(|latency| !(0..=60_000).contains(&latency))
             || !(1..=1_000).contains(&self.replay_universe_size)
-            || !(1..=10_000).contains(&self.max_quote_events)
-            || !(1..=100_000).contains(&self.max_observations)
-            || !(1..=nivra_cli::strategy_archive::MAX_EXECUTION_TAPE_BYTES as u64)
-                .contains(&self.max_tape_bytes)
+            || !self.tape_limits().validate()
         {
             return Err("candidate_strategy_invalid");
         }

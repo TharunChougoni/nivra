@@ -12,8 +12,11 @@
 //! Dates qualification has reserved or spent are sealed to this path whatever
 //! arguments the caller passes, and both stores are read for them. Admission
 //! happens before any read of the tape.
+use super::strategy_replay::Tape;
 use crate::runtime::harness::research::CandidateStrategySettings;
-use crate::runtime::paper_replay::{TapeBoundary, TapeLimits, execution_tape_bounded_with_stop};
+use crate::runtime::paper_replay::{
+    ArchiveWindow, TapeBoundary, archive_window_tape, execution_tape_bounded_with_stop,
+};
 use crate::runtime::planner::PlannerConfig;
 use crate::runtime::strategy::{self, replay};
 use crate::runtime::strategy_library::{self, Library, choice, reference};
@@ -36,8 +39,8 @@ use std::time::{Duration, Instant};
 /// against it. It bounds one pass over the tape.
 pub(crate) const MAX_LEGS: usize = 4;
 
-/// The tape a diagnostic may read: the session's own journal, which the paper
-/// controller has already traded. Diagnostic evidence is what the book
+/// The tape a diagnostic may read: the session's own quotes, which the paper
+/// controller has already received. Diagnostic evidence is what the book
 /// observed, never a window a caller opens for it.
 const EVIDENCE: &str = "forward_session_tape";
 
@@ -77,6 +80,11 @@ pub(crate) struct Data {
     /// The journal's highest tick id at submission. Bounding by row id rather
     /// than by time keeps every receipt's own `at`/`receipt` pair intact.
     pub max_tick_id: Option<i64>,
+    /// The market archive's highest quote receipt id at submission, when the
+    /// book has an archive. It freezes an archive tape as the tick id freezes
+    /// a journal tape.
+    #[serde(default)]
+    pub max_receipt_id: Option<i64>,
 }
 
 impl Data {
@@ -91,6 +99,10 @@ impl Data {
             max_tick_id: crate::runtime::paper_replay::journal_watermark(&c.directory)
                 .ok()
                 .flatten(),
+            max_receipt_id: c.market_archive.as_ref().and_then(|archive| {
+                let mut db = crate::runtime::market_archive::connect(archive).ok()?;
+                nivra_store::market_archive::quote_watermark(&mut db).ok()
+            }),
         }
     }
 
@@ -309,8 +321,8 @@ impl Retention {
 }
 
 /// The host's reading of one finished batch. Comparability comes first: a
-/// missing or malformed summary, a window or coverage the legs disagree on, zero
-/// evidence or a leg still holding risk is not support for a challenger.
+/// missing or malformed summary, a window or coverage the legs disagree on or zero
+/// evidence is not support for a challenger.
 pub(crate) fn retention(plan: &Plan, outcomes: &[(String, LegOutcome)]) -> Retention {
     let incumbent = plan.incumbent();
     let nets = match comparable(plan, outcomes) {
@@ -339,6 +351,25 @@ pub(crate) fn retention(plan: &Plan, outcomes: &[(String, LegOutcome)]) -> Reten
     }
 }
 
+/// A leg's result after costs, with what it still holds valued at the last bid
+/// its tape recorded for each name. A cash strategy holds something through most
+/// of a session, so a comparison that waited for every leg to be flat could not
+/// answer before the close. Every leg is valued by the same rule, and the mark
+/// is never a price anything fills at. A flat leg's value is its `net_pnl`.
+fn net_with_open_marks(report: &Value) -> Option<Amount> {
+    let amount = |value: &Value| serde_json::from_value::<Amount>(value.clone()).ok();
+    let mut net = amount(&report["summary"]["ending_cash"])?
+        .checked_sub(amount(&report["capital"])?)
+        .ok()?;
+    for position in report["open_positions"].as_object()?.values() {
+        let units = Amount::from_unsigned(position["units"].as_u64()?);
+        net = net
+            .checked_add(amount(&position["mark"])?.checked_mul(units).ok()?)
+            .ok()?;
+    }
+    Some(net)
+}
+
 /// One leg's after-cost net, in roster order, or the reason the batch as a
 /// whole cannot be compared.
 fn comparable(
@@ -361,28 +392,10 @@ fn comparable(
         else {
             return Err("comparison_incomplete");
         };
-        let summary = report["summary"]
-            .as_object()
-            .ok_or("comparison_summary_malformed")?;
         let tape = report["tape"]
             .as_object()
             .ok_or("comparison_summary_malformed")?;
-        let net: Amount =
-            serde_json::from_value(summary.get("net_pnl").cloned().unwrap_or_default())
-                .map_err(|_| "comparison_summary_malformed")?;
-        // A leg still holding a position, or one whose lot the tape cannot mark,
-        // has an outcome the window has not settled: that is not comparable.
-        let open = summary
-            .get("open_positions")
-            .and_then(Value::as_u64)
-            .ok_or("comparison_summary_malformed")?;
-        let unmarked = summary
-            .get("unmarked_positions")
-            .and_then(Value::as_array)
-            .ok_or("comparison_summary_malformed")?;
-        if open > 0 || !unmarked.is_empty() {
-            return Err("comparison_open_risk");
-        }
+        let net = net_with_open_marks(report).ok_or("comparison_summary_malformed")?;
         let events = tape.get("events").and_then(Value::as_u64).unwrap_or(0);
         let calls = tape
             .get("strategy_calls")
@@ -614,6 +627,61 @@ pub(crate) fn root(c: &Config) -> PathBuf {
     c.directory.join("model").join("strategy-comparisons")
 }
 
+/// The session's tape, as the book's data identity froze it, and the receipt
+/// times it spans. A book with a market archive streams it from there, pushed
+/// depth and prepared volumes included; one without reads its own journal.
+fn session_tape(
+    c: &Config,
+    settings: &CandidateStrategySettings,
+    plan: &Plan,
+    stop: &dyn Fn() -> Option<&'static str>,
+) -> std::result::Result<(Tape, (i64, i64)), String> {
+    let limits = settings.tape_limits();
+    let data = plan.data;
+    if c.market_archive.is_none() {
+        let tape = execution_tape_bounded_with_stop(
+            c.quote_source(),
+            data.session,
+            Some(data.previous_session),
+            plan.capital,
+            limits,
+            data.boundary().ok_or("comparison_data_unavailable")?,
+            stop,
+        )?;
+        let range = tape.receipt_range;
+        return Ok((Tape::Journal(tape), range));
+    }
+    let midnight = nivra_store::market_archive::ist_midnight(data.session);
+    let open = midnight + i64::from(plan.execution.session_start_minute) * 60_000;
+    let close = midnight + i64::from(plan.execution.session_end_minute) * 60_000;
+    let range = (open, data.cutoff_ms.min(close));
+    if range.0 > range.1 {
+        return Err("comparison_window_unavailable".into());
+    }
+    let window = ArchiveWindow {
+        max_days: 1,
+        from_session: data.session,
+        to_session: data.session,
+        from_ms: midnight,
+        to_ms: range.1,
+        daily: None,
+        receipt_id: Some(data.max_receipt_id.ok_or("comparison_data_unavailable")?),
+        price_basis: Default::default(),
+    };
+    let (tape, _) = archive_window_tape(
+        c,
+        &window,
+        plan.capital,
+        limits,
+        settings.replay_universe_size,
+    )
+    .map_err(|error| error.code().to_owned())?;
+    Ok((
+        Tape::Archive(tape.ok_or("strategy_replay_quotes_unavailable")?),
+        range,
+    ))
+}
+
 /// Run one frozen plan over the session's own tape and answer with every leg's
 /// outcome in one record. Admission comes before the tape is read: the dates the
 /// caller named and the sessions this book's tape can hold are checked while
@@ -654,47 +722,31 @@ pub(crate) fn run(
             None
         }
     };
-    let limits = TapeLimits {
-        max_quote_events: settings.max_quote_events,
-        max_observations: settings.max_observations,
-        max_tape_bytes: settings.max_tape_bytes,
-    };
-    let Some(boundary) = plan.data.boundary() else {
-        return Ok(refused(plan, plan_sha256, "comparison_data_unavailable"));
-    };
-    let tape = match execution_tape_bounded_with_stop(
-        c.quote_source(),
-        plan.data.session,
-        Some(plan.data.previous_session),
-        plan.capital,
-        limits,
-        boundary,
-        &stop,
-    ) {
+    let (tape, receipt_range) = match session_tape(c, settings, plan, &stop) {
         Ok(tape) => tape,
         Err(reason) => return Ok(refused(plan, plan_sha256, &reason)),
     };
-    let window = match measure(tape.receipt_range, plan) {
+    let window = match measure(receipt_range, plan) {
         Ok(window) => window,
         Err(reason) => return Ok(refused(plan, plan_sha256, reason)),
     };
     if let Some(reason) = protection.refuses_cover(&window) {
         return Ok(refused(plan, plan_sha256, reason));
     }
-    let mut manifest: Value = serde_json::from_slice(&tape.manifest)?;
+    let mut manifest: Value = serde_json::from_slice(tape.manifest())?;
     manifest["execution"] = json!(plan.execution);
     let outcomes = match pass(
         plan,
         &window,
         &serde_json::to_vec(&manifest)?,
-        replay::EventSource::journal(&tape.events),
+        tape.events()?,
         &root(c),
         &stop,
     )? {
         Ok(outcomes) => outcomes,
         Err(reason) => return Ok(refused(plan, plan_sha256, reason)),
     };
-    let retention = if (window.from_ms, window.to_ms) != tape.receipt_range {
+    let retention = if (window.from_ms, window.to_ms) != receipt_range {
         Retention::keep(plan.incumbent(), "comparison_window_narrowed")
     } else {
         retention(plan, &outcomes)
@@ -706,6 +758,7 @@ pub(crate) fn run(
                 "run_id":run_id,
                 "status":"reported",
                 "report_sha256":sha256,
+                "net_with_open_marks":net_with_open_marks(report),
                 "summary":report["summary"],
                 "tape":report["tape"],
                 "strategy_failures":report["strategy_failures"],

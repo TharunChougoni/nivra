@@ -15,8 +15,12 @@ Check:
   time bounds set to `null`. Save its task ID and read `strategy_comparison`
   in a later turn. The host freezes the roster and runs all legs on the same
   bounded paper tape.
-- Read `legs` and `retention`. Keep the incumbent while the batch runs and
-  whenever the host reports a refusal or gives no challenger. When
+- If the last comparison was refused, names another incumbent, or is more than
+  an hour old, call `strategy_compare` again this turn. Do not cite an old
+  refusal as the reason to keep a losing strategy.
+- Read `legs` and `retention`. `net_with_open_marks` is each strategy's result
+  after costs with its open positions at their last bid. Keep the incumbent
+  while the batch runs and when the host names no challenger. When
   `retention.challenger` names a strategy, cite its result and the incumbent's
   after-cost result before selecting it.
 

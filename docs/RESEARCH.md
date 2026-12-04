@@ -748,7 +748,10 @@ report bytes of that replay.
 `max_quote_events` and `max_observations` bound a book-journal tape and the
 measured size of an archive window; `max_tape_bytes` bounds only a
 book-journal tape, which is built in memory. An archive window streams its
-rows and keeps one event at a time.
+rows and keeps one event at a time, so `max_quote_events` accepts up to
+1,000,000 and `max_observations` up to 5,000,000. Pushed depth makes a full
+session about 80,000 receipts and 150,000 observations at 300 names. Set both
+bounds above that, or the Desk comparison is refused part way through the day.
 
 Register an archive window in `candidate_compute.datasets`. This example spans
 five trading sessions in the reviewed NSE calendar.

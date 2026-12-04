@@ -191,12 +191,20 @@ cash strategies in order. It starts with the running strategy, then adds
 configured fallbacks and runnable accepted versions. Each leg starts with the
 configured cash sleeve capital and uses the same costs and execution policy.
 
-The batch uses receipts from the current and previous paper sessions committed
-by the host cutoff. The journal watermark also excludes receipts inserted
-later with an older timestamp. The diagnostic omits prepared daily-volume
-baselines from the market archive. Pass `null` for both time bounds to compare
-the full available tape. A narrowed window is useful for diagnosis and holds
-the incumbent for selection.
+The batch streams today's session from the market archive, from the open to the
+host cutoff: REST reads, pushed depth and prepared daily volumes. The archive's
+receipt watermark at submission excludes anything written later. The tape
+carries the `replay_universe_size` most liquid names, like a
+[strategy replay](RESEARCH.md#strategy-replay), so a strategy's result
+here differs from what it did live over the whole market. A book without a
+market archive reads its own quote journal instead, in memory and within
+`max_tape_bytes`. Pass `null` for both time bounds to compare the full session.
+A narrowed window is useful for diagnosis and holds the incumbent for selection.
+
+Each leg is judged on `net_with_open_marks`: its cash, plus what it still holds
+at the last bid on the tape, less its starting capital. Strategies hold
+something through most of a session, so waiting for every leg to be flat would
+leave no answer before the close. The mark values a holding and never fills one.
 
 Read `strategy_comparison` with the task ID. A finished batch gives the
 observed window, after-cost results, leg refusals, and the host's
@@ -282,7 +290,8 @@ The equity lane also supervises the options sleeve. When `nifty_options` is
 enabled and `strategy_execution.options_fallback` names a strategy, the equity
 brief has `strategies.options`: the running strategy, the configured list, the
 lane's standing choice, live outcomes, and the executor's state, chain coverage
-and counters. `strategy_select` with `sleeve: "options"` takes one of those
+and counters. `coverage.spot_bars_from` is the minute its index bars start, so
+the lane can see that a restart cost the opening-range strategy its day. `strategy_select` with `sleeve: "options"` takes one of those
 strategies as `fallback:<name>`, or `null` to stand the sleeve down. Without an
 options executor it fails with `agent_strategy_select_options_disabled`.
 

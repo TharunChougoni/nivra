@@ -143,11 +143,7 @@ pub(crate) fn strategy_backtest(
             None
         }
     };
-    let limits = TapeLimits {
-        max_quote_events: settings.max_quote_events,
-        max_observations: settings.max_observations,
-        max_tape_bytes: settings.max_tape_bytes,
-    };
+    let limits = settings.tape_limits();
     let (tape, archive) = match build_tape(
         c.clone(),
         window,
@@ -641,13 +637,13 @@ impl SegmentRun<'_> {
 
 /// What a replay runs over: a book journal's in-memory tape, or an archive
 /// window streamed from a database cursor.
-enum Tape {
+pub(super) enum Tape {
     Journal(ExecutionTape),
     Archive(ArchiveTape),
 }
 
 impl Tape {
-    fn manifest(&self) -> &[u8] {
+    pub(super) fn manifest(&self) -> &[u8] {
         match self {
             Tape::Journal(tape) => &tape.manifest,
             Tape::Archive(tape) => &tape.manifest,
@@ -655,7 +651,7 @@ impl Tape {
     }
 
     /// A fresh pass over the events; the gate replays the parent on another.
-    fn events(&self) -> Result<replay::EventSource<'_>> {
+    pub(super) fn events(&self) -> Result<replay::EventSource<'_>> {
         Ok(match self {
             Tape::Journal(tape) => replay::EventSource::journal(&tape.events),
             Tape::Archive(tape) => replay::EventSource::archive(tape.events()?),

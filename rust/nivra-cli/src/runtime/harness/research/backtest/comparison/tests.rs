@@ -54,6 +54,7 @@ fn plan(legs: Vec<Leg>) -> Plan {
             previous_session: day("2026-11-24"),
             cutoff_ms: 1,
             max_tick_id: Some(i64::MAX),
+            max_receipt_id: None,
         },
     }
 }
@@ -166,17 +167,29 @@ fn a_pass_publishes_one_batch_or_none() {
     assert!(matches!(halted, Err("strategy_replay_wall_budget")));
 }
 
-/// A report a comparison can compare: one finished window with no open
-/// risk, as a leg over the fixture tape would produce.
-fn report(net: &str, risky: bool) -> Value {
+/// A report a comparison can compare, as a leg over the fixture tape would
+/// produce: it ended flat with `net`, or holds ten units marked at 101.
+fn report(net: &str, holding: bool) -> Value {
+    let ending = |less: i64| {
+        Amount::from_integer(5000 - less)
+            .checked_add(Amount::parse(net).unwrap())
+            .unwrap()
+    };
     serde_json::json!({
+        "capital": "5000",
+        "open_positions": if holding {
+            serde_json::json!({"NSE_EQ|A": {"units": 10, "mark": "101"}})
+        } else {
+            serde_json::json!({})
+        },
         "manifest_sha256": "a".repeat(64),
         "events_sha256": "b".repeat(64),
         "strategy_failures": {},
         "summary": {
             "net_pnl": net,
-            "open_positions": if risky { 1 } else { 0 },
-            "unmarked_positions": [],
+            "ending_cash": if holding { ending(1000) } else { ending(0) },
+            "open_positions": if holding { 1 } else { 0 },
+            "unmarked_positions": if holding { vec!["NSE_EQ|A"] } else { vec![] },
         },
         "tape": {"dates": ["2026-11-24", "2026-11-25"], "events": 120, "strategy_calls": 9,
             "first_at_ms":1,"last_at_ms":20,"observation_coverage":{"calls_with_fresh_quote":8}},
@@ -191,8 +204,8 @@ fn reported(net: &str) -> LegOutcome {
 }
 
 /// Only a complete, comparable batch can name a challenger: a tie, a
-/// malformed summary, zero evidence, a shared window the legs disagree on,
-/// an open position or a missing leg all keep the incumbent.
+/// malformed summary, zero evidence, a shared window the legs disagree on or a
+/// missing leg all keep the incumbent.
 #[test]
 fn only_comparable_evidence_names_a_challenger() {
     let plan = plan(vec![
@@ -241,20 +254,22 @@ fn only_comparable_evidence_names_a_challenger() {
         LegOutcome::Report {
             sha256: digest(b"y"),
             report: serde_json::json!({"manifest_sha256":"a".repeat(64),
-                "summary":{"net_pnl":"2.49","open_positions":0,"unmarked_positions":[]},
+                "capital":"5000","open_positions":{},
+                "summary":{"net_pnl":"2.49","ending_cash":"5002.49"},
                 "tape":{"dates":["2026-11-24"],"events":0,"strategy_calls":0}}),
         },
     );
     assert_eq!(empty.reason, "comparison_zero_evidence");
-    // A leg still holding a position has not settled inside the window.
-    let risky = batch(
-        reported("-4.27"),
-        LegOutcome::Report {
-            sha256: digest(b"z"),
-            report: report("2.49", true),
-        },
-    );
-    assert_eq!(risky.reason, "comparison_open_risk");
+    // A leg that still holds a position is valued with it: -5 in cash and fees
+    // plus ten units bought at 100 and marked at 101 is +5 in all.
+    let holding = |net: &str| LegOutcome::Report {
+        sha256: digest(b"z"),
+        report: report(net, true),
+    };
+    let ahead = batch(reported("2.49"), holding("-5"));
+    assert_eq!(ahead.challenger.as_deref(), Some("fallback:better"));
+    let behind = batch(reported("5.01"), holding("-5"));
+    assert_eq!(behind.reason, "incumbent_best");
     // The legs must have read the same window to be compared at all.
     let mut other = report("2.49", false);
     other["tape"]["dates"] = serde_json::json!(["2026-11-24"]);
