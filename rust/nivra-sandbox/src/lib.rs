@@ -1,7 +1,9 @@
-//! Offline Python scoring only. Never starts sessions or selects a runtime strategy.
+//! Bounded script execution: offline Python scoring and the embedded Luau VM.
+//! Never starts sessions or selects a runtime strategy.
 pub mod env;
 pub mod hardening;
 pub mod library;
+pub mod luau;
 pub mod selector;
 pub mod stream;
 use nivra_core::strategy::{FeatureSnapshot, ScanSnapshot, StrategySpec, evaluate};

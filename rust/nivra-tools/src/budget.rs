@@ -33,12 +33,14 @@
 //! desk lane's options choice in a turn and in the options executor.
 //! Nine cover the quant prelude for embedded strategy scripts: exact tick prices,
 //! IST time, statistics, option pricing and rolling windows.
+//! Eleven cover the embedded Luau VM: limits, the frozen environment, strict
+//! input tables, the `nivra` helpers, determinism and the compile check.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 605;
+pub const LIMIT: usize = 616;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");
