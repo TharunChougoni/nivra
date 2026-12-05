@@ -138,6 +138,8 @@ impl SimFeeder {
         cache_inner.mix.chain_keys = option_keys;
         cache_inner.mix.shortlist = cache_inner.shortlist_keys.len();
 
+        // What a reconcile leaves the Full link: its shortlist is archived.
+        let archived = cache_inner.shortlist_keys.clone();
         let cache = Arc::new(Mutex::new(cache_inner));
         let wanted = Arc::new(Mutex::new(Wanted::default()));
         let ltpc_link = Link {
@@ -145,6 +147,7 @@ impl SimFeeder {
             keys: ltpc_keys,
             dynamic: None,
             current: ltpc_key_set,
+            archived: BTreeSet::new(),
             revision: Some("live-sim".into()),
             token_checked: now_ms,
             retry_ms: settings.reconnect_initial_ms,
@@ -161,6 +164,7 @@ impl SimFeeder {
                 selected_at: now_ms,
             }),
             current: full_key_set,
+            archived,
             revision: Some("live-sim".into()),
             token_checked: now_ms,
             retry_ms: settings.reconnect_initial_ms,

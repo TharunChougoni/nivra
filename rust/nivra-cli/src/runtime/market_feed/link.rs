@@ -31,6 +31,9 @@ pub(super) struct Link {
     pub dynamic: Option<Dynamic>,
     /// Keys subscribed on the open socket.
     pub current: BTreeSet<String>,
+    /// Socket B: held, shortlist and tape keys as of the last reconcile. Their
+    /// archive rows are rendered before the cache lock is taken.
+    pub archived: BTreeSet<String>,
     pub revision: Option<String>,
     pub token_checked: i64,
     pub retry_ms: i64,
@@ -43,6 +46,16 @@ impl Link {
         transport.close();
         if let Ok(mut cache) = self.cache.lock() {
             let socket = cache.socket(self.mode);
+            // A connection that stayed up for the whole backoff ceiling was
+            // healthy even if none of its keys ticked, so its drop starts the
+            // backoff again. Each reconnect still reserves the read journal.
+            if socket.connected
+                && socket.connected_since.is_some_and(|since| {
+                    now.saturating_sub(since) >= self.settings.reconnect_max_ms
+                })
+            {
+                self.retry_ms = self.settings.reconnect_initial_ms;
+            }
             socket.connected = false;
             socket.keys.clear();
             socket.last_error = Some(reason);
@@ -77,7 +90,11 @@ impl Link {
             match transport.revision() {
                 Ok(revision) => {
                     if self.revision.as_ref().is_some_and(|old| old != &revision) {
+                        // A rotated token is not a fault: it leaves the backoff
+                        // where it was.
+                        let retry_ms = self.retry_ms;
                         self.failure(transport, now, "feed_token_refreshed_resubscribe");
+                        self.retry_ms = retry_ms;
                         if let Ok(mut cache) = self.cache.lock() {
                             cache.socket(self.mode).next_retry = now;
                         }
@@ -200,6 +217,13 @@ impl Link {
             transport.subscription(method, self.mode.wire(), &keys)?;
         }
         dynamic.generation = Some(generation);
+        self.archived = demand
+            .held
+            .iter()
+            .chain(&plan.shortlist)
+            .chain(&plan.tape)
+            .cloned()
+            .collect();
         self.current = plan.keys;
         let mut cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
         let current = &self.current;
@@ -238,6 +262,19 @@ impl Link {
                     invalid,
                     market_status,
                 } = decoded.sequenced(sequence);
+                // Render the rows the archive may keep before taking the lock,
+                // which then only picks the accepted ones. A key promoted since
+                // the last reconcile renders under the lock instead.
+                let mut rendered = points
+                    .iter()
+                    .map(|(key, point)| {
+                        (self.mode == SocketMode::Full
+                            && point.depth.is_some()
+                            && self.archived.contains(key))
+                        .then(|| archive::render(key, point))
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter();
                 if let Ok(mut c) = self.cache.lock() {
                     // A status frame carries no prices, so this applies before
                     // the empty-points return below.
@@ -258,6 +295,7 @@ impl Link {
                     let mut pushed_held = Vec::new();
                     let mut pushed_shortlist = Vec::new();
                     for (key, mut point) in points {
+                        let row = rendered.next().flatten();
                         if self.mode == SocketMode::Ltpc {
                             point.depth = None;
                         }
@@ -293,16 +331,14 @@ impl Link {
                                 .and_then(|prior| prior.depth.take());
                             None
                         };
-                        if self.mode == SocketMode::Full {
-                            match class {
-                                Some(DepthClass::Held) => {
-                                    pushed_held.push((key.clone(), point.clone()));
-                                }
-                                Some(DepthClass::Shortlist) => {
-                                    pushed_shortlist.push((key.clone(), point.clone()));
-                                }
-                                Some(DepthClass::Chain) | None => {}
-                            }
+                        let pushed = match class {
+                            _ if self.mode != SocketMode::Full => None,
+                            Some(DepthClass::Held) => Some(&mut pushed_held),
+                            Some(DepthClass::Shortlist) => Some(&mut pushed_shortlist),
+                            Some(DepthClass::Chain) | None => None,
+                        };
+                        if let Some(pushed) = pushed {
+                            pushed.push(row.unwrap_or_else(|| archive::render(&key, &point)));
                         }
                         c.socket(self.mode).points.insert(key, point);
                     }
@@ -314,13 +350,14 @@ impl Link {
                             if rows.is_empty() {
                                 continue;
                             }
-                            let points = rows
+                            let envelope = rows
                                 .iter()
-                                .map(|(key, point)| (key.as_str(), point))
-                                .collect::<Vec<_>>();
-                            match archive::frame(purpose, receipt, &points) {
-                                Ok(envelope) => c.archive.push(envelope),
-                                Err(_) => {
+                                .map(|row| row.as_deref().ok())
+                                .collect::<Option<Vec<_>>>()
+                                .and_then(|rows| archive::envelope(purpose, receipt, &rows).ok());
+                            match envelope {
+                                Some(envelope) => c.archive.push(envelope),
+                                None => {
                                     c.archive.dropped = c.archive.dropped.saturating_add(
                                         u64::try_from(rows.len()).unwrap_or(u64::MAX),
                                     );

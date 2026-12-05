@@ -506,14 +506,16 @@ defaults without changing the book binding):
 ### Strategy replay tape bounds
 
 Under `planner.json`'s `candidate_compute.strategy`, `max_quote_events` and
-`max_observations` bound the measured size of a streaming archive replay window
-(and `max_tape_bytes` bounds in-memory book-journal tapes):
+`max_observations` bound the measured size of an archive replay window, and
+`max_tape_bytes` bounds what a tape holds in memory: a book-journal tape, or
+the measured events an archive window replays instead of reading the archive
+again (a window past it streams):
 
 | Key | Default | Bounds | Meaning |
 | --- | ---: | --- | --- |
 | `max_quote_events` | `500000` | `1..=5000000` | Maximum receipts per replay window (sized for multi-session pushed depth) |
 | `max_observations` | `2500000` | `1..=25000000` | Maximum decoded quote observations per replay window |
-| `max_tape_bytes` | `33554432` | `1..=134217728` | Maximum in-memory bytes for a book-journal tape |
+| `max_tape_bytes` | `33554432` | `1..=134217728` | Maximum in-memory bytes for a book-journal tape or an archive window's kept events |
 
 Archive schema 5 adds recorded corporate actions (`nivra archive
 import-corporate-actions`, or `import-nse-actions` for NSE's CSV; `archive

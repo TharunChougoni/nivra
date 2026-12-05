@@ -304,10 +304,13 @@ fn keys_sha256<'a>(keys: impl Iterator<Item = &'a String>) -> String {
     nivra_core::replay::digest(text.as_bytes())
 }
 
-/// A pinned archive window. The iterator holds one SQL page and one receipt.
+/// A pinned archive window. A tape whose events fit `max_tape_bytes` keeps the
+/// events its measuring pass read, so a replay never reads the archive again;
+/// a bigger one streams, holding one SQL page and one receipt.
 pub(crate) struct ArchiveTape {
     pub manifest: Vec<u8>,
     body: TapeBody,
+    held: Option<Vec<Event>>,
 }
 
 struct TapeBody {
@@ -502,7 +505,7 @@ fn archive_window_tape_with(
         watermark,
         actions,
     };
-    let size = body.measure()?;
+    let (size, held) = body.measure(limits.max_tape_bytes)?;
     report.receipts = size.receipts;
     report.observations = size.observations;
     if let Some(code) = tape_over_limit(size, limits) {
@@ -550,7 +553,14 @@ fn archive_window_tape_with(
     })
     .map_err(|_| "candidate_execution_tape_invalid".to_string())?;
     nivra_cli::strategy_archive::manifest_identity(&manifest)?;
-    Ok((Some(ArchiveTape { manifest, body }), report))
+    Ok((
+        Some(ArchiveTape {
+            manifest,
+            body,
+            held,
+        }),
+        report,
+    ))
 }
 
 /// A paper tape manifest, typed so the bytes come from the fields rather than
@@ -597,10 +607,10 @@ struct CorporateActionProvenance<'a> {
 }
 
 impl TapeBody {
-    fn events(&self) -> std::result::Result<ArchiveEvents<'_>, String> {
+    fn stream(&self) -> std::result::Result<ArchiveStream<'_>, String> {
         let db = super::super::market_archive::connect(&self.settings)
             .map_err(|_| "archive_connection_failed")?;
-        Ok(ArchiveEvents {
+        Ok(ArchiveStream {
             tape: self,
             rows: QuoteReplayRows::new(db),
             session: 0,
@@ -610,26 +620,77 @@ impl TapeBody {
         })
     }
 
-    /// Count what one pass reads without holding it: the exact size the bounds
-    /// are checked against, measured before the strategy runs.
-    fn measure(&self) -> std::result::Result<TapeSize, String> {
+    /// Count one full pass: the exact size the bounds are checked against,
+    /// measured before the strategy runs. The pass keeps its events while
+    /// their heap stays within `budget`, so the replay reads them instead of
+    /// the archive; past it they are dropped and the replay streams.
+    fn measure(&self, budget: u64) -> std::result::Result<(TapeSize, Option<Vec<Event>>), String> {
         let mut size = TapeSize::default();
-        for event in self.events()? {
+        let mut held = Some(Vec::new());
+        let mut held_bytes = 0u64;
+        for event in self.stream()? {
             let event = event.map_err(|error| crate::runtime::failure_code(error.as_ref()))?;
             size.receipts += 1;
             size.observations += event.observations.len();
+            if let Some(events) = &mut held {
+                held_bytes = held_bytes.saturating_add(heap_bytes(&event));
+                if held_bytes > budget {
+                    held = None;
+                } else {
+                    events.push(event);
+                }
+            }
         }
-        Ok(size)
+        Ok((size, held))
     }
+}
+
+/// The heap one decoded event occupies, allocator overhead aside.
+fn heap_bytes(event: &Event) -> u64 {
+    let observations = event.observations.iter().map(|o| {
+        std::mem::size_of::<Observation>()
+            + o.key.capacity()
+            + o.archive_sha256.as_ref().map_or(0, String::capacity)
+            + o.purpose.as_ref().map_or(0, String::capacity)
+            + o.quote.deeper_bids.capacity() * std::mem::size_of::<BidLevel>()
+    });
+    (std::mem::size_of::<Event>() + observations.sum::<usize>()) as u64
 }
 
 impl ArchiveTape {
+    /// A fresh pass over the tape, in the measuring pass's order.
     pub(crate) fn events(&self) -> std::result::Result<ArchiveEvents<'_>, String> {
-        self.body.events()
+        Ok(match &self.held {
+            Some(events) => ArchiveEvents::Held(events.iter()),
+            None => ArchiveEvents::Streamed(Box::new(self.body.stream()?)),
+        })
+    }
+
+    /// Whether a replay reads the events the measuring pass kept.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> bool {
+        self.held.is_some()
     }
 }
 
-pub(crate) struct ArchiveEvents<'a> {
+/// One pass over a tape: the measured events, or a new archive read.
+pub(crate) enum ArchiveEvents<'a> {
+    Held(std::slice::Iter<'a, Event>),
+    Streamed(Box<ArchiveStream<'a>>),
+}
+
+impl Iterator for ArchiveEvents<'_> {
+    type Item = Result<Event>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Held(events) => events.next().cloned().map(Ok),
+            Self::Streamed(stream) => stream.next(),
+        }
+    }
+}
+
+pub(crate) struct ArchiveStream<'a> {
     tape: &'a TapeBody,
     rows: QuoteReplayRows,
     session: usize,
@@ -640,7 +701,7 @@ pub(crate) struct ArchiveEvents<'a> {
     circuits: BTreeMap<String, (i64, i64)>,
 }
 
-impl ArchiveEvents<'_> {
+impl ArchiveStream<'_> {
     fn read_event(&mut self) -> std::result::Result<Option<Event>, &'static str> {
         let failed = |_| "archive_quote_read_failed";
         while let Some(session) = self.tape.sessions.get(self.session) {
@@ -705,7 +766,7 @@ impl ArchiveEvents<'_> {
     }
 }
 
-impl ArchiveEvents<'_> {
+impl ArchiveStream<'_> {
     fn circuits(&mut self, row: &ReplayQuote) -> (i64, i64) {
         match (row.lower_circuit, row.upper_circuit) {
             (Some(lower), Some(upper)) => {
@@ -717,7 +778,7 @@ impl ArchiveEvents<'_> {
     }
 }
 
-impl Iterator for ArchiveEvents<'_> {
+impl Iterator for ArchiveStream<'_> {
     type Item = Result<Event>;
 
     fn next(&mut self) -> Option<Self::Item> {

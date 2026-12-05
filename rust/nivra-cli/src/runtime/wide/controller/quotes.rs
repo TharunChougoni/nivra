@@ -45,14 +45,19 @@ struct Reader {
 }
 
 impl Reader {
-    fn start(c: &Config, notify: Notify, name: &str, max_pending: usize) -> Result<Self> {
+    fn start(
+        notify: Notify,
+        name: &str,
+        max_pending: usize,
+        fetch: impl Fn(&[Instrument]) -> std::result::Result<FetchedQuoteRows, QuoteReadError>
+        + Send
+        + 'static,
+    ) -> Result<Self> {
         let (requests, incoming) = sync_channel::<Request>(max_pending);
         let (outgoing, completed) = sync_channel(max_pending);
-        let client = data::Client::new(&c.market_data_transport)?;
-        let c = c.clone();
         thread::Builder::new().name(name.into()).spawn(move || {
             while let Ok(request) = incoming.recv() {
-                let rows = fetch_quote_rows(&client, &c, &request.instruments);
+                let rows = fetch(&request.instruments);
                 if outgoing.send(Completed { request, rows }).is_err() {
                     break;
                 }
@@ -74,17 +79,31 @@ impl Reader {
     }
 }
 
+/// Three serial lanes. Held protection and the option chain each read on
+/// their own, so neither waits behind a scanner, plan or depth batch on the
+/// market lane. Every read still reserves the shared Upstox read journal
+/// before it is sent, so a lane adds concurrency, never quota.
 pub(super) struct QuoteReads {
     protection: Reader,
+    options: Reader,
     market: Reader,
     pending: [bool; 6],
 }
 
 impl QuoteReads {
     pub(super) fn start(c: &Config, notify: Notify) -> Result<Self> {
+        let lane = |name: &str, max_pending: usize| -> Result<Reader> {
+            let client = data::Client::new(&c.market_data_transport)?;
+            let c = c.clone();
+            Reader::start(notify.clone(), name, max_pending, move |instruments| {
+                fetch_quote_rows(&client, &c, instruments)
+            })
+        };
         Ok(Self {
-            protection: Reader::start(c, notify.clone(), "held-quotes", 1)?,
-            market: Reader::start(c, notify, "market-quotes", 5)?,
+            protection: lane("held-quotes", 1)?,
+            options: lane("option-quotes", 1)?,
+            // Plan, scanner, depth and shadow-held: one pending read each.
+            market: lane("market-quotes", 4)?,
             pending: [false; 6],
         })
     }
@@ -98,10 +117,10 @@ impl QuoteReads {
         if *pending {
             return Err("quote_read_already_pending".into());
         }
-        let reader = if matches!(kind, ReadKind::Held) {
-            &self.protection
-        } else {
-            &self.market
+        let reader = match kind {
+            ReadKind::Held => &self.protection,
+            ReadKind::Options => &self.options,
+            _ => &self.market,
         };
         reader
             .requests
@@ -121,6 +140,9 @@ impl Controller {
     }
 
     pub(super) fn commit_market_reads(&mut self) -> Result<()> {
+        while let Some(completed) = self.quote_reads.options.take()? {
+            self.commit_read(completed)?;
+        }
         while let Some(completed) = self.quote_reads.market.take()? {
             self.commit_read(completed)?;
         }
@@ -288,5 +310,99 @@ impl Controller {
             self.last_scan = millis();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::controller_events::Inbox;
+    use std::sync::{Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    fn instrument(key: &str) -> Instrument {
+        serde_json::from_value(serde_json::json!({
+            "key": key, "symbol": "FIXTURE", "series": "EQ", "tick": "0.05",
+        }))
+        .unwrap()
+    }
+
+    /// A quiet strike's REST read completes while a slow scanner batch is
+    /// still in flight on the market lane, instead of queueing behind it.
+    #[test]
+    fn an_option_read_does_not_wait_behind_a_slow_market_read() {
+        let inbox = Inbox::new();
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Arc::new(Mutex::new(gate));
+        let slow_fetch = move |instruments: &[Instrument]| {
+            if instruments[0].key == "NSE_EQ|SLOW" {
+                gate.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+            }
+            Err(QuoteReadError::Transport(instruments[0].key.clone()))
+        };
+        let mut reads = QuoteReads {
+            protection: Reader::start(inbox.notify(), "fixture-held", 1, slow_fetch.clone())
+                .unwrap(),
+            options: Reader::start(inbox.notify(), "fixture-option", 1, slow_fetch.clone())
+                .unwrap(),
+            market: Reader::start(inbox.notify(), "fixture-market", 4, slow_fetch).unwrap(),
+            pending: [false; 6],
+        };
+        reads
+            .request(
+                ReadKind::Scanner {
+                    metadata_only: false,
+                },
+                vec![instrument("NSE_EQ|SLOW")],
+            )
+            .unwrap();
+        reads
+            .request(ReadKind::Depth, vec![instrument("NSE_EQ|DEPTH")])
+            .unwrap();
+        reads
+            .request(ReadKind::Options, vec![instrument("NSE_FO|QUIET")])
+            .unwrap();
+        let asked = Instant::now();
+        let option = loop {
+            if let Some(done) = reads.options.take().unwrap() {
+                break done;
+            }
+            assert!(
+                asked.elapsed() < Duration::from_secs(5),
+                "option read starved"
+            );
+            inbox.wait(Duration::from_millis(50));
+        };
+        assert!(matches!(option.request.kind, ReadKind::Options));
+        assert!(
+            matches!(option.rows, Err(QuoteReadError::Transport(ref key)) if key == "NSE_FO|QUIET")
+        );
+        assert!(reads.pending(ReadKind::Options), "pending until committed");
+        // The scanner batch is still held and the depth read queued behind it.
+        assert!(reads.market.take().unwrap().is_none());
+        release.send(()).unwrap();
+        let mut market = Vec::new();
+        while market.len() < 2 {
+            assert!(asked.elapsed() < Duration::from_secs(5));
+            match reads.market.take().unwrap() {
+                Some(done) => market.push(done.request.kind.slot()),
+                None => {
+                    inbox.wait(Duration::from_millis(50));
+                }
+            }
+        }
+        assert_eq!(
+            market,
+            [
+                ReadKind::Scanner {
+                    metadata_only: false
+                }
+                .slot(),
+                ReadKind::Depth.slot()
+            ]
+        );
     }
 }

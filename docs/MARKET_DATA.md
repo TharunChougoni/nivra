@@ -415,7 +415,9 @@ The remaining reads are per key, not per poll:
   queue.
 - **The Nifty chain**, every 5 s, still covers exactly the strikes socket B
   has not touched inside the executable bound (`chain_silent`), so one quiet
-  strike is never read as a dead chain (#62).
+  strike is never read as a dead chain (#62). The chain reads on its own
+  reader, as held protection does, so it never queues behind a scanner, plan
+  or depth batch. Every read still reserves the shared read journal first.
 - **The unstreamed tail** above: the 8 s `depth_poll_ms` read runs only while
   it has keys.
 
@@ -716,7 +718,11 @@ Each socket falls back on its own, and only for its own keys.
 
 A reconnect or a token change clears that socket's cache, so each key needs
 a new valid price from it, and the keys it carried go back to the REST depth
-read until it streams again. Reconnects use exponential backoff per socket.
+read until it streams again. Reconnects use exponential backoff per socket,
+from `reconnect_initial_ms` up to `reconnect_max_ms`. An accepted tick, or a
+connection that stayed up for `reconnect_max_ms`, starts the next drop at
+the initial delay again; a token change reconnects at once and leaves the
+backoff unchanged.
 Socket A subscribes the whole universe again; socket B subscribes its
 current demand again. The decoder accepts only keys in the current socket's
 subscription set, including when socket B reconnects with an empty demand.

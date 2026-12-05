@@ -84,6 +84,28 @@
 
 ### Changed
 
+- **Archive replays read the archive once.** The pass that measures an
+  archive window keeps its decoded events while they fit the tape's
+  `max_tape_bytes` (default 32 MiB, about 40,000 two-name receipts), and every
+  replay of that tape, its holdout and parent passes included, reads them
+  instead of streaming the archive again. A larger window streams as before.
+  Receipt and observation counts, refusal codes, manifests and report bytes
+  are unchanged. On a 30,000-receipt, five-session tape the replay pass fell
+  from 135 ms to 4 ms, and setup plus one replay from 324 ms to 203 ms.
+- **Pushed archive rows render outside the feed cache lock.** Socket B
+  renders the archive row of each held, shortlist and tape key before it takes
+  the cache lock, which now only picks the accepted rows and wraps them, still
+  in the same critical section that queues their depth. Envelope bytes are
+  unchanged. With 60-key Full frames, the book writer's lock wait fell from
+  p50 7 µs and p99 89 µs to p50 0.1 µs and p99 26 µs.
+- **Quiet option strikes read on their own REST lane.** The Nifty chain's
+  REST read for strikes socket B has not touched runs on an `option-quotes`
+  reader, as held protection does, so it no longer waits behind scanner, plan
+  or depth batches. Each read still reserves the shared read journal.
+- **A healthy socket that drops reconnects promptly.** A connection that
+  stayed up for `reconnect_max_ms` restarts the backoff at
+  `reconnect_initial_ms`, even if none of its keys ticked, and a token
+  rotation no longer doubles the backoff.
 - **Archive spool staging, live ranking and dashboard encoding no longer block
   the controller.** Each drained slice of pushed Full receipts is staged in the
   session's `archive-spool.sqlite` in one durable transaction, in receipt

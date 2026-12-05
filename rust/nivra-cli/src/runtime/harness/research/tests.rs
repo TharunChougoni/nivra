@@ -728,6 +728,22 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
 
     let (tape, _) = archive_window_tape(&c, &check_window, c.allocation()?, limits, 100)?;
     let tape = tape.unwrap();
+    // A tape within its memory bound replays the events its measuring pass
+    // read; one past it streams the archive again, event for event the same.
+    let tight = TapeLimits {
+        max_tape_bytes: 1,
+        ..limits
+    };
+    let (streamed, _) = archive_window_tape(&c, &check_window, c.allocation()?, tight, 100)?;
+    let streamed = streamed.unwrap();
+    assert!(tape.held() && !streamed.held());
+    assert_eq!(streamed.manifest, tape.manifest);
+    let debug = |tape: &crate::runtime::paper_replay::ArchiveTape| -> Result<Vec<String>> {
+        tape.events()?
+            .map(|event| event.map(|event| format!("{event:?}")))
+            .collect()
+    };
+    assert_eq!(debug(&streamed)?, debug(&tape)?);
     let mut typed = tape.events()?;
     let first_event = typed.next().unwrap()?;
     assert_eq!((first_event.at, first_event.available_at), (start, start));
@@ -869,41 +885,90 @@ fn archive_strategy_replay_pins_quotes_across_sessions() -> Result<()> {
     );
 
     if std::env::var_os("NIVRA_ARCHIVE_WINDOW_PERF").is_some() {
+        // NIVRA_ARCHIVE_WINDOW_PERF_BATCHES seeds that many receipts per
+        // session across the whole trading day and times the tape's setup
+        // apart from one replay pass over it.
+        let large = std::env::var("NIVRA_ARCHIVE_WINDOW_PERF_BATCHES")
+            .ok()
+            .map(|batches| batches.parse::<i64>())
+            .transpose()?;
+        let (batches, spacing, to_minute, limits) = match large {
+            Some(batches) => (
+                batches,
+                (6 * 3_600_000 / batches.max(1)).min(5_000),
+                930,
+                TapeLimits {
+                    max_quote_events: crate::runtime::paper_replay::MAX_TAPE_RECEIPTS,
+                    max_observations: crate::runtime::paper_replay::MAX_TAPE_OBSERVATIONS,
+                    max_tape_bytes: crate::runtime::paper_replay::DEFAULT_TAPE_BYTES,
+                },
+            ),
+            None => (4_400, 5_000, 630, limits),
+        };
         write_session_universe(&mut writer, days[4].parse()?, &universe)?;
+        // Seeding speed only: the tape reads committed rows either way.
+        writer.batch_execute("SET synchronous_commit = off")?;
+        let seeding = Instant::now();
         for day in days {
             let open = candidate_at_on(day, 9, 30);
-            for batch in 0..4_400 {
-                write(&mut writer, &events[0], open + batch * 5_000)?;
+            for batch in 0..batches {
+                write(&mut writer, &events[0], open + batch * spacing)?;
             }
         }
+        let seed_ms = seeding.elapsed().as_millis();
         let window = ArchiveWindow {
             max_days: default_archive_window_days(),
             from_session: days[0].parse()?,
             to_session: days[4].parse()?,
             from_ms: candidate_at_on(days[0], 9, 30),
-            to_ms: candidate_at_on(days[4], 10, 30),
+            to_ms: candidate_at_on(days[4], to_minute / 60, to_minute % 60),
             daily: Some(DailyWindow {
                 from_minute: 570,
-                to_minute: 630,
+                to_minute,
             }),
             receipt_id: None,
             price_basis: Default::default(),
         };
-        let started = Instant::now();
-        let budget = Duration::from_millis(max_wall_ms);
-        let (tape, coverage) = archive_window_tape(&c, &window, c.allocation()?, limits, 100)?;
-        let tape = tape.expect("five sessions of quote tape");
-        let events = tape
-            .events()?
-            .try_fold(0, |n, event| event.map(|_| n + 1))?;
-        let elapsed = started.elapsed();
-        assert_eq!(coverage.sessions.len(), 5);
-        assert!(coverage.missing_sessions.is_empty());
-        assert!(elapsed < budget);
-        eprintln!(
-            "archive_window_stream_ms={:.1} max_wall_ms={max_wall_ms} stored_batches=22000 events={events}",
-            elapsed.as_secs_f64() * 1_000.0
-        );
+        let rounds = if large.is_some() { 3 } else { 1 };
+        let cpu_ns = || -> u64 {
+            std::fs::read_to_string("/proc/thread-self/schedstat")
+                .ok()
+                .and_then(|stat| stat.split_whitespace().next()?.parse().ok())
+                .unwrap_or(0)
+        };
+        for round in 0..rounds {
+            let cpu = cpu_ns();
+            let started = Instant::now();
+            let budget = Duration::from_millis(max_wall_ms);
+            let (tape, coverage) = archive_window_tape(&c, &window, c.allocation()?, limits, 100)?;
+            let tape = tape.expect("five sessions of quote tape");
+            let setup = started.elapsed();
+            let setup_cpu = cpu_ns() - cpu;
+            let (events, observations) = tape.events()?.try_fold((0, 0), |(n, o), event| {
+                event.map(|event| (n + 1, o + event.observations.len()))
+            })?;
+            let elapsed = started.elapsed();
+            let replay_cpu = cpu_ns() - cpu - setup_cpu;
+            assert_eq!(coverage.sessions.len(), 5);
+            assert!(coverage.missing_sessions.is_empty());
+            assert_eq!(
+                (events, observations),
+                (coverage.receipts, coverage.observations)
+            );
+            if large.is_none() {
+                assert!(elapsed < budget);
+            }
+            eprintln!(
+                "archive_window_stream_ms={:.1} setup_ms={:.1} replay_ms={:.1} setup_cpu_ms={:.1} replay_cpu_ms={:.1} held={} round={round} seed_ms={seed_ms} max_wall_ms={max_wall_ms} stored_batches={} events={events} observations={observations}",
+                elapsed.as_secs_f64() * 1_000.0,
+                setup.as_secs_f64() * 1_000.0,
+                (elapsed - setup).as_secs_f64() * 1_000.0,
+                setup_cpu as f64 / 1e6,
+                replay_cpu as f64 / 1e6,
+                tape.held(),
+                batches * 5,
+            );
+        }
     } else {
         // Changing an instrument's metadata across sessions still refuses the tape.
         let next_day: chrono::NaiveDate = days[4].parse()?;

@@ -82,6 +82,7 @@ fn ltpc_link(keys: &[String], settings: &Settings, cache: &Arc<Mutex<Cache>>) ->
         keys: keys.to_vec(),
         dynamic: None,
         current: BTreeSet::new(),
+        archived: BTreeSet::new(),
         revision: None,
         token_checked: 0,
         retry_ms: settings.reconnect_initial_ms,
@@ -102,6 +103,7 @@ fn full_link(settings: &Settings, cache: &Arc<Mutex<Cache>>) -> (Link, Arc<Mutex
             selected_at: 0,
         }),
         current: BTreeSet::new(),
+        archived: BTreeSet::new(),
         revision: None,
         token_checked: 0,
         retry_ms: settings.reconnect_initial_ms,
@@ -573,6 +575,18 @@ fn mock_v3_feed_decoding_reconnect_rotation_staleness_and_fallback() {
     );
     assert!(cache.lock().unwrap().fallback(retry, &settings));
     assert!(!mock.active);
+    // A connection that held for the backoff ceiling was healthy without a
+    // tick, so its clean drop reconnects after the initial delay again.
+    let reconnect = cache.lock().unwrap().ltpc.next_retry;
+    mock.polls.push_back(Ok(Poll::Heartbeat));
+    controller.step(&mut mock, reconnect);
+    assert!(mock.active);
+    mock.polls.push_back(Ok(Poll::Heartbeat));
+    controller.step(&mut mock, reconnect + 300);
+    mock.polls.push_back(Err("feed_read_failed"));
+    controller.step(&mut mock, reconnect + 400);
+    assert_eq!(cache.lock().unwrap().ltpc.next_retry, reconnect + 500);
+    assert_eq!(controller.retry_ms, 200);
     assert!(
         Settings {
             max_connections: 3,
@@ -1586,15 +1600,21 @@ fn a_held_full_frame_queues_one_archive_envelope() {
         changes: Vec::new(),
         active: false,
     };
+    // Held since the last reconcile: its row renders under the cache lock.
     link.ingest(&mut mock, &option_frame(&key, 1_000, 119.95, 120.05), 1_001);
-    // A key nobody acts on is neither queued for the book nor archived.
+    // A key nobody acts on is neither queued for the book nor archived, even
+    // when a reconcile named it and its row rendered before the lock.
     let other = "NSE_FO|26001CE";
     link.current.insert(other.to_string());
+    link.archived = BTreeSet::from([key.clone(), other.to_string()]);
     link.ingest(&mut mock, &option_frame(other, 1_000, 99.95, 100.05), 1_001);
+    // Named by the reconcile: rendered before the lock, the same bytes.
+    link.ingest(&mut mock, &option_frame(&key, 1_000, 119.95, 120.05), 1_001);
 
     let (envelopes, dropped) = link.cache.lock().unwrap().take_archive();
     assert_eq!(dropped, 0);
-    assert_eq!(envelopes.len(), 1);
+    assert_eq!(envelopes.len(), 2);
+    assert_eq!(envelopes[0], envelopes[1]);
     let batch = capture_feed(&envelopes[0]).unwrap();
     assert_eq!(batch.purpose, FeedPurpose::Held);
     assert_eq!(batch.receipt.received_ms, 1_001);

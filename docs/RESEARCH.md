@@ -767,9 +767,12 @@ The tape is measured once before the first pass. `max_quote_events` and
 running with `strategy_replay_tape_receipt_limit` or
 `strategy_replay_tape_observation_limit`, and the answer's
 `tape.archive_window.receipts`, `tape.archive_window.observations` and
-`tape.limits` give the exact size and bound. `max_tape_bytes` remains the
-in-memory bound of a book-journal tape; an archive tape streams one event at a
-time, so it is bounded by its receipt and observation counts instead. A window
+`tape.limits` give the exact size and bound. `max_tape_bytes` bounds a
+book-journal tape in memory and the events an archive tape keeps from that
+measuring pass. A window whose measured events fit it replays them without
+reading the archive again, including for its holdout and parent passes. A
+larger window streams one event at a time on every pass, so it is bounded by
+its receipt and observation counts instead. A window
 with no prepared daily bars before it cannot rank a universe and refuses with
 `candidate_archive_replay_universe_unavailable`.
 
@@ -841,9 +844,10 @@ observed quote, the older and more forgiving model; setting it changes the
 report bytes of that replay.
 
 `max_quote_events` and `max_observations` bound a book-journal tape and the
-measured size of an archive window; `max_tape_bytes` bounds only a
-book-journal tape, which is built in memory. An archive window streams its
-rows and keeps one event at a time, so `max_quote_events` defaults to 500,000
+measured size of an archive window; `max_tape_bytes` bounds the memory a
+tape holds. An archive window keeps its measured events only while they fit
+`max_tape_bytes` and otherwise streams its rows one event at a time, so
+`max_quote_events` defaults to 500,000
 and accepts up to 5,000,000, and `max_observations` defaults to 2,500,000 and
 accepts up to 25,000,000. Pushed depth makes a full session about 32,000–150,000
 receipts depending on universe size. Set both bounds above your multi-session

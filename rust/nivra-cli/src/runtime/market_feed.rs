@@ -153,6 +153,7 @@ impl Worker {
             keys,
             dynamic,
             current: BTreeSet::new(),
+            archived: BTreeSet::new(),
             revision: None,
             token_checked: 0,
             retry_ms: settings.reconnect_initial_ms,

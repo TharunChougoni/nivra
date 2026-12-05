@@ -32,12 +32,14 @@ impl Purpose {
     }
 }
 
+/// An envelope's header. `observations` is its last field, so its rows splice
+/// in before the closing `]}`.
 #[derive(Serialize)]
-struct Frame<'a> {
+struct Frame {
     source: &'static str,
     purpose: &'static str,
     received_ms: i64,
-    observations: Vec<Row<'a>>,
+    observations: [(); 0],
 }
 
 #[derive(Serialize)]
@@ -112,22 +114,40 @@ fn row<'a>(key: &'a str, point: &Point) -> Result<Row<'a>> {
     })
 }
 
-/// Serialize the accepted points of one frame and one purpose as one receipt.
-pub(in crate::runtime) fn frame(
+/// One point's archive row as compact JSON, serialized on its own so the feed
+/// can render it before it takes the cache lock.
+pub(in crate::runtime) fn render(key: &str, point: &Point) -> Result<String> {
+    Ok(serde_json::to_string(&row(key, point)?)?)
+}
+
+/// The accepted rows of one frame and one purpose as one receipt. Compact JSON
+/// joins rows with a bare comma, so the bytes match serializing the points in
+/// place.
+pub(in crate::runtime) fn envelope(
     purpose: Purpose,
     receipt: i64,
-    points: &[(&str, &Point)],
+    rows: &[&str],
 ) -> Result<String> {
-    let observations = points
-        .iter()
-        .map(|(key, point)| row(key, point))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&Frame {
+    let mut envelope = serde_json::to_string(&Frame {
         source: SOURCE,
         purpose: purpose.name(),
         received_ms: receipt,
-        observations,
-    })?)
+        observations: [],
+    })?;
+    let close = envelope
+        .strip_suffix("]}")
+        .map(str::len)
+        .ok_or("archive_feed_envelope_invalid")?;
+    envelope.truncate(close);
+    envelope.reserve(rows.iter().map(|row| row.len() + 1).sum::<usize>() + 2);
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            envelope.push(',');
+        }
+        envelope.push_str(row);
+    }
+    envelope.push_str("]}");
+    Ok(envelope)
 }
 
 #[cfg(test)]
@@ -140,6 +160,15 @@ mod tests {
         intraday::{Clock, Features, Receipt},
     };
     use nivra_store::market_archive::{FeedBidLevel, FeedPurpose};
+
+    fn frame(purpose: Purpose, receipt: i64, points: &[(&str, &Point)]) -> Result<String> {
+        let rows = points
+            .iter()
+            .map(|(key, point)| render(key, point))
+            .collect::<Result<Vec<_>>>()?;
+        let rows = rows.iter().map(String::as_str).collect::<Vec<_>>();
+        envelope(purpose, receipt, &rows)
+    }
 
     fn point(receipt: i64) -> Point {
         let price = |value: &str| Price::parse(value).unwrap();
@@ -187,7 +216,27 @@ mod tests {
     #[test]
     fn a_pushed_frame_archives_its_touch_depth_and_open_interest() {
         let point = point(1_001);
-        let raw = frame(Purpose::Held, 1_001, &[("NSE_FO|26000CE", &point)]).unwrap();
+        let points = [("NSE_FO|26000CE", &point), ("NSE_FO|26001CE", &point)];
+        let raw = frame(Purpose::Held, 1_001, &points).unwrap();
+        // Rows rendered apart from their envelope keep the bytes of one
+        // in-place serialization.
+        #[derive(Serialize)]
+        struct InPlace<'a> {
+            source: &'static str,
+            purpose: &'static str,
+            received_ms: i64,
+            observations: Vec<Row<'a>>,
+        }
+        let in_place = InPlace {
+            source: SOURCE,
+            purpose: "held",
+            received_ms: 1_001,
+            observations: points
+                .iter()
+                .map(|(key, point)| row(key, point).unwrap())
+                .collect(),
+        };
+        assert_eq!(raw, serde_json::to_string(&in_place).unwrap());
         let batch = capture_feed(&raw).unwrap();
         assert_eq!(batch.receipt.requested_ms, 1_001);
         assert_eq!(batch.receipt.received_ms, 1_001);
