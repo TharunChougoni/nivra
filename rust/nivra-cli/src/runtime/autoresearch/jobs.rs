@@ -24,8 +24,8 @@ pub(super) use bars::campaign_manifest;
 #[cfg(test)]
 pub(super) use bars::coverage;
 pub(super) use bars::{
-    BarManifest, CoverageGap, admit_bar, bar_outcome, complete_month_end, ensure_campaign,
-    read_snapshot,
+    BarManifest, CoverageGap, SNAPSHOT_BUDGET, admit_bar, bar_outcome, complete_month_end,
+    ensure_campaign, read_snapshot,
 };
 pub(super) use quotes::run_quote;
 use quotes::{QuoteManifest, Translation};
@@ -228,7 +228,7 @@ pub(super) fn submit(
                     json!({"status":"not_dispatched","reason":"archive_bars_runner_changed"}),
                 );
             }
-            let snapshot = read_snapshot(c, &manifest.window)?;
+            let (_, snapshot) = read_snapshot(c, manifest.release.as_ref(), &manifest.window)?;
             manifest.snapshot = Some(snapshot.clone());
             let bytes = canonical(&serde_json::to_value(&manifest)?)?;
             store.invalidate_old_bar_scores(campaign.id, &digest(&bytes), now)?;
@@ -409,7 +409,7 @@ pub(super) fn submit(
                 origin.window.to = to;
                 Some(Translation {
                     origin_id: parent.id,
-                    snapshot: read_snapshot(c, &origin.window)?,
+                    snapshot: read_snapshot(c, origin.release.as_ref(), &origin.window)?.1,
                 })
             } else {
                 None

@@ -271,6 +271,7 @@ fn translation_parity(
     )
     .ok_or("translation_request_invalid")?;
     request.sandbox = bar.sandbox;
+    request.release = bar.release;
     request.qualification = Some(nivra_research::archive_bars::Qualification {
         snapshot: translation.snapshot.clone(),
         fold_boundaries_ms: None,

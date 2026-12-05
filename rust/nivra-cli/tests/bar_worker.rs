@@ -182,6 +182,7 @@ fn translation_probes_accept_only_a_strategy_that_lives_on_closes()
                 wall_ms: 30_000,
                 ..SandboxConfig::default()
             },
+            release: None,
             archive_url,
             archive_password_file: "/unused".into(),
         };

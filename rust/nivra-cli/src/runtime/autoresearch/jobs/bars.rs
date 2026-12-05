@@ -3,7 +3,7 @@ use chrono::{Datelike, Months};
 use harness::{Admit, Admitted};
 use nivra_core::autoresearch::{Verdict, qualification};
 use nivra_core::finance::{Amount, CostStack};
-use nivra_store::market_archive::{BarSnapshot, BarWindow};
+use nivra_store::market_archive::{BarSnapshot, BarWindow, ReleaseRef, research_history};
 use nivra_store::research_jobs::BacktestWindows;
 use nivra_store::research_memory::{Campaign, NewCampaign, Outcome};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,11 @@ pub(in crate::runtime::autoresearch) struct BarManifest {
     pub fold_boundaries_ms: [i64; 2],
     pub embargo_sessions: u32,
     pub snapshot: Option<BarSnapshot>,
+    /// The research history release every series of the campaign reads,
+    /// pinned by its manifest once the campaign is frozen. Absent reads the
+    /// live archive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<ReleaseRef>,
     pub runner_sha256: Option<String>,
     pub max_drawdown_bps: i64,
     pub capital: Amount,
@@ -49,8 +54,16 @@ pub(in crate::runtime::autoresearch) fn campaign_manifest(
         end.checked_sub_months(Months::new(months))
             .ok_or("autoresearch_campaign_invalid")
     };
-    let from = month_before(11)?;
-    let selection_from = month_before(3)?;
+    // The selection window is scored as three folds of whole months.
+    let from = month_before(campaign.development_months)?;
+    let selection_from = month_before(campaign.selection_months)?;
+    let fold = |third: u32| {
+        let months = campaign.selection_months.saturating_mul(third) / 3;
+        selection_from
+            .checked_add_months(Months::new(months))
+            .map(ist_midnight)
+            .ok_or("autoresearch_campaign_invalid")
+    };
     let (_, candidate) = loop_settings(c, cfg)?;
     if c.sleeves.cash.capital <= Amount::ZERO {
         return Err("cash_sleeve_capital_required".into());
@@ -75,11 +88,9 @@ pub(in crate::runtime::autoresearch) fn campaign_manifest(
             selection_from_ms: ist_midnight(selection_from),
             selection_to_ms: ist_midnight(end) - 1,
         },
-        fold_boundaries_ms: [
-            ist_midnight(month_before(2)?),
-            ist_midnight(month_before(1)?),
-        ],
+        fold_boundaries_ms: [fold(1)?, fold(2)?],
         snapshot: None,
+        release: campaign.research_history.clone(),
         runner_sha256: None,
         embargo_sessions: campaign.embargo_sessions,
         max_drawdown_bps: rule(cfg, settings, Stage::Bars).max_drawdown_bps,
@@ -103,7 +114,9 @@ pub(in crate::runtime::autoresearch) fn ensure_campaign(
     if store.holdout_overlaps(manifest.window.from, manifest.window.to)? {
         return Err("research_holdout_sealed".into());
     }
-    manifest.snapshot = Some(read_snapshot(c, &manifest.window)?);
+    let (release, snapshot) = read_snapshot(c, manifest.release.as_ref(), &manifest.window)?;
+    manifest.release = release;
+    manifest.snapshot = Some(snapshot);
     manifest.runner_sha256 = Some(harness::runtime_sha256()?);
     if let Some(gap) = coverage(
         c,
@@ -169,7 +182,7 @@ pub(in crate::runtime::autoresearch) fn bar_outcome(
     let mut decision = qualification::verdict(&score, cash.as_ref(), manifest.max_drawdown_bps);
     body["qualification"] = json!({"cash":cash,"parent":null,"incumbent":null,
         "cash_initial_equity":manifest.capital,
-        "universe_limitation":"archived cash keys; historical membership and adjustments unverified"});
+        "universe_limitation":universe_limitation(manifest.release.as_ref())});
     let idea = store
         .idea(experiment.idea_id)?
         .ok_or("research_idea_unknown")?;
@@ -225,11 +238,23 @@ pub(in crate::runtime::autoresearch) fn bar_outcome(
     })
 }
 
+fn universe_limitation(release: Option<&ReleaseRef>) -> String {
+    match release {
+        Some(release) => format!(
+            "research history release {} {}: listed and delisted companies with stated splits and bonuses; dividends, rights and demergers unadjusted",
+            release.name,
+            release.manifest_sha256.as_deref().unwrap_or("unpinned")
+        ),
+        None => "archived cash keys; historical membership and adjustments unverified".into(),
+    }
+}
+
 /// Why the archive cannot yet carry the campaign's calendar window. A
 /// special session is a real session, so it is accepted when archived and not
 /// required when absent; a vendor gap on a Sunday must not stall the loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::runtime::autoresearch) struct CoverageGap {
+    pub expected_months: usize,
     pub months: usize,
     pub missing: Vec<NaiveDate>,
     pub extra: Vec<NaiveDate>,
@@ -237,7 +262,7 @@ pub(in crate::runtime::autoresearch) struct CoverageGap {
 
 impl CoverageGap {
     pub(in crate::runtime::autoresearch) fn code(&self) -> &'static str {
-        if self.months != 11 {
+        if self.months != self.expected_months {
             "archive_bars_months_incomplete"
         } else {
             "archive_bars_calendar_mismatch"
@@ -245,7 +270,8 @@ impl CoverageGap {
     }
 
     pub(in crate::runtime::autoresearch) fn detail(&self) -> Value {
-        json!({"months":self.months,"missing":self.missing,"extra":self.extra})
+        json!({"expected_months":self.expected_months,"months":self.months,
+            "missing":self.missing,"extra":self.extra})
     }
 }
 
@@ -265,6 +291,9 @@ pub(in crate::runtime::autoresearch) fn coverage(
     manifest: &BarManifest,
     snapshot: &BarSnapshot,
 ) -> Result<Option<CoverageGap>> {
+    let month_index = |day: NaiveDate| day.year() * 12 + day.month0() as i32;
+    let expected_months =
+        (month_index(manifest.window.to) - month_index(manifest.window.from) + 1).max(0) as usize;
     let months: std::collections::BTreeSet<_> = snapshot
         .dates
         .iter()
@@ -297,25 +326,47 @@ pub(in crate::runtime::autoresearch) fn coverage(
         .copied()
         .filter(|day| !special(*day))
         .collect();
-    if months.len() == 11 && missing.is_empty() && extra.is_empty() {
+    if months.len() == expected_months && missing.is_empty() && extra.is_empty() {
         return Ok(None);
     }
     Ok(Some(CoverageGap {
+        expected_months,
         months: months.len(),
         missing,
         extra,
     }))
 }
 
+/// How long one snapshot read of a campaign window may take.
+pub(in crate::runtime::autoresearch) const SNAPSHOT_BUDGET: Duration = Duration::from_secs(20);
+
+/// The window's snapshot from its one source. A research history release
+/// comes back pinned to the manifest the read used, so a campaign that named
+/// only the dataset freezes the release that was active.
 pub(in crate::runtime::autoresearch) fn read_snapshot(
     c: &Config,
+    release: Option<&ReleaseRef>,
     window: &BarWindow,
-) -> Result<BarSnapshot> {
+) -> Result<(Option<ReleaseRef>, BarSnapshot)> {
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
     let mut db = crate::runtime::market_archive::connect(archive)
         .map_err(|_| "archive_connection_failed")?;
-    market_archive::bar_snapshot(&mut db, window, Duration::from_secs(20))
-        .map_err(|_| "archive_bars_snapshot_unavailable".into())
+    let Some(release) = release else {
+        let snapshot = market_archive::bar_snapshot(&mut db, window, SNAPSHOT_BUDGET)
+            .map_err(|_| "archive_bars_snapshot_unavailable")?;
+        return Ok((None, snapshot));
+    };
+    let (info, snapshot) =
+        research_history::daily_snapshot(&mut db, release, window, SNAPSHOT_BUDGET).map_err(
+            |error| match error.to_string() {
+                code if code.starts_with("research_history_") => code,
+                _ => "archive_bars_snapshot_unavailable".into(),
+            },
+        )?;
+    Ok((
+        Some(ReleaseRef::pinned(info.name, info.manifest_sha256)),
+        snapshot,
+    ))
 }
 
 /// Admit an experiment's frozen bar job to the loop queue. Admitting the same
@@ -347,6 +398,7 @@ pub(in crate::runtime::autoresearch) fn admit_bar(
         &candidate,
     )
     .ok_or("candidate_archive_bars_invalid")?;
+    request.release = manifest.release;
     request.qualification = Some(nivra_research::archive_bars::Qualification {
         snapshot: manifest
             .snapshot

@@ -7,7 +7,9 @@ use nivra_core::{
 };
 use nivra_sandbox::SandboxConfig;
 use nivra_store::{
-    market_archive::{self, ArchiveClient, Bar, BarSnapshot, BarSnapshotBuilder, BarWindow},
+    market_archive::{
+        self, ArchiveClient, Bar, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ReleaseRef,
+    },
     research_jobs::{BacktestWindows, SpecCapability},
 };
 use serde::{Deserialize, Serialize};
@@ -48,6 +50,11 @@ pub struct Request {
     pub costs: CostStack,
     pub params: Value,
     pub sandbox: SandboxConfig,
+    /// The research history release the bars come from, pinned by its
+    /// manifest. Absent reads the live archive's `daily_bars` or
+    /// `minute_bars`; a run never mixes the two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<ReleaseRef>,
     pub archive_url: String,
     pub archive_password_file: PathBuf,
 }
@@ -116,6 +123,11 @@ impl Request {
             && self.params.is_object()
             && self.sandbox.validate().is_ok()
             && !self.sandbox.network
+            && self.release.as_ref().is_none_or(|release| {
+                release.validate()
+                    && release.manifest_sha256.is_some()
+                    && self.window.unit == BarUnit::Day
+            })
     }
 
     fn split(&self, at: i64) -> Option<Split> {
@@ -164,6 +176,8 @@ struct Report<'a> {
     requested_instruments: Option<usize>,
     instrument_filter_sha256: String,
     splits: &'a BacktestWindows,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<&'a ReleaseRef>,
     source_sha256: String,
     params_sha256: String,
     input_bars_sha256: String,
@@ -236,8 +250,12 @@ pub fn run_traced(
     let stress_costs = adverse(&request.costs)?;
     let mut simulation = Simulation::new(request, &stress_costs);
     let mut snapshot = BarSnapshotBuilder::default();
-    let coverage =
-        market_archive::read_bar_batches(db, &request.window, budget, |at, keys, bars| {
+    let coverage = market_archive::read_source_batches(
+        db,
+        request.release.as_ref(),
+        &request.window,
+        budget,
+        |at, keys, bars| {
             if stop() {
                 return Err("decision_preempted".into());
             }
@@ -248,7 +266,8 @@ pub fn run_traced(
             simulation.on_batch(at, keys, bars, &mut |batch| {
                 Ok(strategy.on_bars(batch, remaining())?)
             })
-        })?;
+        },
+    )?;
     let usage = strategy.finish()?;
     let snapshot = snapshot.finish();
     if request
@@ -282,6 +301,7 @@ pub fn run_traced(
         requested_instruments: request.window.instruments.as_ref().map(Vec::len),
         instrument_filter_sha256: sha256(&serde_json::to_vec(&request.window.instruments)?),
         splits: &request.splits,
+        release: request.release.as_ref(),
         source_sha256: sha256(source.as_bytes()),
         params_sha256: sha256(&serde_json::to_vec(&request.params)?),
         input_bars_sha256: snapshot.ordered_sha256.clone(),

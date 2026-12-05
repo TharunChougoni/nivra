@@ -48,12 +48,14 @@
 //! Two cover `research_history` (#99): release references and stated share
 //! actions failing closed, and an ignored read of loaded releases.
 //! Two cover daily price-scale breaks and the NSE corporate-action import (#108).
+//! Two cover configurable campaigns (#100): the window, folds and source
+//! following the settings, and an ignored ten-year `nse_daily` campaign run.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 628;
+pub const LIMIT: usize = 630;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

@@ -362,6 +362,9 @@ review. The block is operational: it never enters the planner policy hash.
 | `enabled` | `false` | | Run the loop |
 | `campaign.name` | `bars-v2` | slug | A new name starts a new campaign with fresh frozen dates and a fresh trial count |
 | `campaign.unit` | `day` | `day`, `minute` | Bar unit of the campaign window |
+| `campaign.development_months` | 11 | above `selection_months` to 240 | Complete calendar months the campaign window spans, ending with the last complete month |
+| `campaign.selection_months` | 3 | 3 to below `development_months` | The window's last months, scored as three folds of whole months. The months before them are training |
+| `campaign.research_history` | absent | `{"name": DATASET}`, optionally with `manifest_sha256` | Read the campaign's daily bars from this [research history release](../../docs/MARKET_DATA.md#research-history-releases) instead of the live archive. Without `manifest_sha256` the campaign freezes the dataset's active release when it starts. Needs `unit` `day` |
 | `campaign.embargo_sessions` | 1 | 0 to 20 | Exchange sessions withheld from the strategy before each scored fold. Declare an outcome horizon no longer than this value. |
 | `campaign.instruments` | absent | up to 500 `NSE_EQ` keys | Universe; absent uses the archived cash universe |
 | `campaign.trial_cap` | 60 | 1 to 10000 | Scored variants the campaign may spend, every trial counted |
@@ -383,6 +386,20 @@ review. The block is operational: it never enters the planner policy hash.
 | `skill_review` | `true` | | Review learned skill drafts with a review-lane turn |
 | `forward_sessions_paper` | 1 | 1 to 60 | Exchange sessions in a paper forward test. The result is advisory. |
 | `forward_sessions_live` | 10 | 1 to 60 | Documented live forward window. The paper controller uses `forward_sessions_paper`. |
+
+Window and source are frozen into the campaign when it starts. Change
+`campaign.name` with them, or the loop keeps the existing campaign. Ten years of
+the `nse_daily` release with the last year scored:
+
+```json
+"campaign": {
+  "name": "nse-daily-decade",
+  "unit": "day",
+  "development_months": 120,
+  "selection_months": 12,
+  "research_history": { "name": "nse_daily" }
+}
+```
 
 A forward test runs when `autoresearch.enabled` and
 `strategy_execution.enabled` are both true. The paper cash sleeve provides

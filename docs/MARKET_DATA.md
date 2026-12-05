@@ -910,9 +910,13 @@ earlier stretch of prices that a demerger cut off is its own key,
 
 [`research_history_schema.sql`](../packaging/research/research_history_schema.sql)
 creates the schema. Apply it once to a database that has TimescaleDB, and
-again safely after an upgrade:
+again safely after an upgrade. `nivra archive init-research-history` applies
+the copy built into the binary to the paper config's archive in one
+transaction:
 
 ```sh
+nivra archive init-research-history --config PAPER_JSON
+# or, without the binary:
 psql ARCHIVE_URL -f packaging/research/research_history_schema.sql
 ```
 
@@ -930,6 +934,17 @@ A half-loaded release is removed and loaded again. `verify` repeats the
 comparison and `drop` removes a release. Release files are not in the
 repository, and a dataset whose licence forbids redistribution stays on the
 hosts that loaded it.
+
+### Use a release in research
+
+Set `autoresearch.campaign.research_history` to run the research loop on a
+daily release, for example ten years of `nse_daily` (see
+[configuration](../packaging/rust/CONFIGURATION.md)). The campaign pins the
+release by its manifest SHA-256 when it starts. The bar job request and its
+report carry the pinned `release`, and the worker refuses a request whose
+release is unpinned or not daily. A 120-month `nse_daily` snapshot (4.48
+million bars, 2,479 sessions) reads in about 5 s on a local TimescaleDB, inside
+the 20 s snapshot budget.
 
 ### Read a release
 
@@ -949,6 +964,10 @@ active during a read cannot mix into it.
   `ordered_sha256` identity, and the release's splits and bonuses inside the
   window restated onto its last session. A `source` price basis across a
   recorded ex-date fails with `corporate_action_missing`.
+- `read_source_batches` reads one window from exactly one source: the live
+  archive, or a release when one is named. Bar jobs and campaign snapshots
+  use it, so a series never mixes `public.daily_bars` with
+  `research_history.daily_bars`.
 - `usable_option_sessions` lists the session-expiries the release marked
   usable. `option_session_data` reads one of them whole: the lot, the
   contracts, their minute bars and the index minutes. A session marked unusable

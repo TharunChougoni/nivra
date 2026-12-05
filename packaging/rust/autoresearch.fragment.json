@@ -4,6 +4,8 @@
 		"campaign": {
 			"name": "bars-v2",
 			"unit": "day",
+			"development_months": 11,
+			"selection_months": 3,
 			"embargo_sessions": 1,
 			"trial_cap": 60
 		},

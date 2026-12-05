@@ -73,7 +73,7 @@ pub(super) fn advance(
     let Some(last) = dates.last().filter(|&&day| day <= last_sealed) else {
         return Ok("waiting_for_future_holdout");
     };
-    if !super::cli::archive_covers(c, *last)? {
+    if !holdout_covered(c, store, &holdout, *last)? {
         return Ok("waiting_for_holdout_tape");
     }
     let Some(_slot) = harness::compute_slot(c)? else {
@@ -98,6 +98,26 @@ pub(super) fn advance(
     } else {
         "holdout_finished"
     })
+}
+
+/// Whether the finalist's own source has bars on `last`. A campaign on a
+/// research history release confirms only from that release, so it waits
+/// instead of opening its one confirmation on the live archive's coverage.
+fn holdout_covered(c: &Config, store: &Store, holdout: &Holdout, last: NaiveDate) -> Result<bool> {
+    let finalist = store
+        .experiment(holdout.finalist)?
+        .ok_or("research_finalist_unavailable")?;
+    let manifest: BarManifest = serde_json::from_slice(&store.object(&finalist.manifest_blob)?)?;
+    let Some(release) = manifest.release else {
+        return super::cli::archive_covers(c, last);
+    };
+    let window = nivra_store::market_archive::BarWindow {
+        from: last,
+        to: last,
+        ..manifest.window
+    };
+    let (_, snapshot) = jobs::read_snapshot(c, Some(&release), &window)?;
+    Ok(snapshot.dates == [last])
 }
 
 pub(super) fn exchange_dates(c: &Config, from: NaiveDate, to: NaiveDate) -> Result<Vec<NaiveDate>> {
@@ -133,9 +153,10 @@ fn confirm(
         .map_err(|_| "archive_connection_failed")?;
     let (snapshot, prefix) = nivra_store::market_archive::bar_snapshot_with_prefix(
         &mut db,
+        manifest.release.as_ref(),
         &manifest.window,
         Some(discovery_to),
-        Duration::from_secs(20),
+        jobs::SNAPSHOT_BUDGET,
     )
     .map_err(|_| "archive_bars_snapshot_unavailable")?;
     if prefix != manifest.snapshot {
@@ -174,6 +195,7 @@ fn confirm(
         )
         .ok_or("candidate_archive_bars_invalid")?;
         request.sandbox = manifest.sandbox.clone();
+        request.release = manifest.release.clone();
         request.qualification = Some(nivra_research::archive_bars::Qualification {
             snapshot: snapshot.clone(),
             fold_boundaries_ms: None,

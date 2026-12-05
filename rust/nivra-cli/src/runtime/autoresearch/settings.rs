@@ -2,8 +2,13 @@
 //! its IST-day ceilings and its per-turn reservation.
 use crate::runtime::Result;
 use nivra_core::autoresearch::{DayLimits, slug_ok, usd_micros};
-use nivra_store::market_archive::BarUnit;
+use nivra_store::market_archive::{BarUnit, ReleaseRef};
 use serde::{Deserialize, Serialize};
+
+/// The longest campaign window, in calendar months.
+pub(crate) const MAX_DEVELOPMENT_MONTHS: u32 = 240;
+/// The fewest scored months: the selection window is cut into three folds.
+pub(crate) const MIN_SELECTION_MONTHS: u32 = 3;
 
 /// The longest delay after a close the loop accepts.
 pub(crate) const MAX_DELAY_AFTER_CLOSE_MINUTES: u32 = 8 * 60 + 30;
@@ -47,6 +52,17 @@ pub(crate) struct CampaignSettings {
     /// A new name starts a new campaign with fresh frozen bounds.
     pub name: String,
     pub unit: BarUnit,
+    /// Complete calendar months the campaign window spans, ending with the
+    /// last complete month before it starts.
+    pub development_months: u32,
+    /// The window's last months, scored as three folds. The months before
+    /// them are training.
+    pub selection_months: u32,
+    /// Read daily bars from this research history release instead of the live
+    /// archive. Without `manifest_sha256` the campaign freezes the release the
+    /// dataset has active when it starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub research_history: Option<ReleaseRef>,
     /// Previous exchange sessions of outcomes embargoed before each scored fold.
     pub embargo_sessions: u32,
     /// NSE_EQ keys; absent uses the archived cash universe.
@@ -102,6 +118,9 @@ impl Default for CampaignSettings {
         Self {
             name: "bars-v2".into(),
             unit: BarUnit::Day,
+            development_months: 11,
+            selection_months: 3,
+            research_history: None,
             embargo_sessions: 1,
             instruments: None,
             trial_cap: 60,
@@ -135,6 +154,11 @@ impl AutoresearchSettings {
     pub(crate) fn validate(&self) -> Result<()> {
         let c = &self.campaign;
         let ok = slug_ok(&c.name, 48)
+            && (MIN_SELECTION_MONTHS..c.development_months).contains(&c.selection_months)
+            && c.development_months <= MAX_DEVELOPMENT_MONTHS
+            && c.research_history.as_ref().is_none_or(|release| {
+                release.validate() && c.unit == BarUnit::Day
+            })
             && c.embargo_sessions <= 20
             && (1..=10_000).contains(&c.trial_cap)
             && c.instruments.as_ref().is_none_or(|keys| {

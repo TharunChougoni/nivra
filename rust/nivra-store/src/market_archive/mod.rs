@@ -7,7 +7,7 @@ mod layout;
 mod paise;
 pub use backtest::{
     Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ZERO_PRICE_BAR,
-    bar_snapshot, bar_snapshot_with_prefix, ist_midnight, read_bar_batches,
+    bar_snapshot, bar_snapshot_with_prefix, ist_midnight, read_bar_batches, read_source_batches,
 };
 pub use corporate::{
     AppliedBasis, CorporateActionImport, CorporateActionRow, MAX_SOURCE_BYTES,

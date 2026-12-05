@@ -224,8 +224,214 @@ fn coverage_names_the_missing_and_extra_days() {
     assert_eq!(gap.extra, vec![extra]);
     assert_eq!(
         gap.detail(),
-        json!({"months":11,"missing":[missing.to_string()],"extra":[extra.to_string()]})
+        json!({"expected_months":11,"months":11,
+            "missing":[missing.to_string()],"extra":[extra.to_string()]})
     );
+}
+
+#[test]
+fn campaign_window_folds_and_source_follow_the_settings() {
+    use nivra_store::market_archive::{BarUnit, ReleaseRef};
+    let dir = tempfile::tempdir().unwrap();
+    let ms = |day: &str| nivra_store::market_archive::ist_midnight(date(day));
+    let manifest = |edit: &dyn Fn(&mut AutoresearchSettings)| {
+        let (c, cfg) = loop_config(dir.path(), |s| edit(s));
+        let settings = cfg.autoresearch.as_ref().unwrap();
+        settings.validate()?;
+        super::jobs::campaign_manifest(&c, &cfg, settings, date("2026-11-26"))
+    };
+    // The defaults: eleven months, the last three scored a month per fold.
+    let eleven = manifest(&|_| {}).unwrap();
+    assert_eq!(
+        (eleven.window.from, eleven.window.to, eleven.release),
+        (date("2025-12-01"), date("2026-10-31"), None)
+    );
+    assert_eq!(eleven.splits.selection_from_ms, ms("2026-08-01"));
+    assert_eq!(
+        eleven.fold_boundaries_ms,
+        [ms("2026-09-01"), ms("2026-10-01")]
+    );
+    // Ten years from a research history release, the last year in thirds.
+    let decade = manifest(&|s| {
+        s.campaign.development_months = 120;
+        s.campaign.selection_months = 12;
+        s.campaign.research_history = Some(ReleaseRef::active("nse_daily"));
+    })
+    .unwrap();
+    assert_eq!(
+        (decade.window.from, decade.window.to),
+        (date("2016-11-01"), date("2026-10-31"))
+    );
+    assert_eq!(decade.release, Some(ReleaseRef::active("nse_daily")));
+    assert_eq!(decade.splits.training_to_ms, ms("2025-11-01") - 1);
+    assert_eq!(decade.splits.selection_from_ms, ms("2025-11-01"));
+    assert_eq!(decade.splits.selection_to_ms, ms("2026-11-01") - 1);
+    assert_eq!(
+        decade.fold_boundaries_ms,
+        [ms("2026-03-01"), ms("2026-07-01")]
+    );
+    // Folds stay whole, ordered months when the selection does not divide by three.
+    let four = manifest(&|s| s.campaign.selection_months = 4).unwrap();
+    assert_eq!(
+        four.fold_boundaries_ms,
+        [ms("2026-08-01"), ms("2026-09-01")]
+    );
+    // Eleven months of bars do not cover a twelve-month campaign.
+    let (c, cfg) = loop_config(dir.path(), |s| s.campaign.development_months = 12);
+    let twelve = super::jobs::campaign_manifest(
+        &c,
+        &cfg,
+        cfg.autoresearch.as_ref().unwrap(),
+        date("2026-11-26"),
+    )
+    .unwrap();
+    let gap = super::jobs::coverage(&c, &twelve, &snapshot_of(&campaign_calendar_days(&c)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (gap.code(), gap.expected_months),
+        ("archive_bars_months_incomplete", 12)
+    );
+    for edit in [
+        &|s: &mut AutoresearchSettings| s.campaign.selection_months = 2,
+        &|s: &mut AutoresearchSettings| s.campaign.selection_months = 11,
+        &|s: &mut AutoresearchSettings| s.campaign.development_months = 241,
+        &|s: &mut AutoresearchSettings| {
+            s.campaign.research_history = Some(ReleaseRef::active("NSE daily"))
+        },
+        &|s: &mut AutoresearchSettings| {
+            s.campaign.unit = BarUnit::Minute;
+            s.campaign.research_history = Some(ReleaseRef::active("nse_daily"));
+        },
+    ] as [&dyn Fn(&mut AutoresearchSettings); 5]
+    {
+        assert_eq!(
+            manifest(edit).unwrap_err().to_string(),
+            "autoresearch_settings_invalid"
+        );
+    }
+}
+
+/// Ten years of a loaded `nse_daily` release through the campaign's own
+/// manifest, snapshot, coverage and bar job, with shipped Luau strategies.
+/// Prints how long each read and run took.
+#[test]
+#[ignore = "requires a loaded nse_daily release at NIVRA_RESEARCH_HISTORY_TEST_URL and a built nivra"]
+fn a_decade_campaign_reads_research_history_and_runs_luau_strategies() -> crate::runtime::Result<()>
+{
+    use nivra_store::market_archive::ReleaseRef;
+    use std::{io::Write, os::unix::fs::OpenOptionsExt, time::Instant};
+    let Ok(url) = std::env::var("NIVRA_RESEARCH_HISTORY_TEST_URL") else {
+        eprintln!("skipped: NIVRA_RESEARCH_HISTORY_TEST_URL is not set");
+        return Ok(());
+    };
+    let (scheme, rest) = url.split_once("://").ok_or("fixture_url")?;
+    let (auth, location) = rest.rsplit_once('@').ok_or("fixture_url")?;
+    let (user, password) = auth.split_once(':').ok_or("fixture_url")?;
+    let dir = tempfile::tempdir()?;
+    let (mut c, cfg) = loop_config(dir.path(), |s| {
+        s.campaign.development_months = 120;
+        s.campaign.selection_months = 12;
+        s.campaign.research_history = Some(ReleaseRef::active("nse_daily"));
+    });
+    let password_file = dir.path().join("history-password");
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .mode(0o600)
+        .write(true)
+        .open(&password_file)?
+        .write_all(password.as_bytes())?;
+    let archive = crate::runtime::MarketArchiveSettings {
+        url: format!("{scheme}://{user}@{location}"),
+        password_file,
+        retention: Default::default(),
+    };
+    c.market_archive = Some(archive.clone());
+    let settings = cfg.autoresearch.as_ref().unwrap();
+    let mut manifest = super::jobs::campaign_manifest(&c, &cfg, settings, date("2026-11-26"))?;
+
+    let started = Instant::now();
+    let (release, snapshot) =
+        super::jobs::read_snapshot(&c, manifest.release.as_ref(), &manifest.window)?;
+    let first_read = started.elapsed();
+    let release = release.ok_or("release_not_frozen")?;
+    assert_eq!(release.name, "nse_daily");
+    assert!(release.manifest_sha256.is_some() && release.validate());
+    manifest.release = Some(release.clone());
+    let started = Instant::now();
+    let (pinned, again) = super::jobs::read_snapshot(&c, Some(&release), &manifest.window)?;
+    let pinned_read = started.elapsed();
+    assert_eq!((pinned.as_ref(), &again), (Some(&release), &snapshot));
+    assert!(
+        first_read.max(pinned_read) < super::jobs::SNAPSHOT_BUDGET,
+        "{first_read:?} {pinned_read:?}"
+    );
+    let gap = super::jobs::coverage(&c, &manifest, &snapshot)?;
+    eprintln!(
+        "snapshot: {} bars on {} dates {}..{} first {first_read:.2?} pinned {pinned_read:.2?} coverage {:?}",
+        snapshot.bars,
+        snapshot.dates.len(),
+        snapshot.dates.first().unwrap(),
+        snapshot.dates.last().unwrap(),
+        gap.as_ref().map(|gap| gap.detail())
+    );
+    assert_eq!(gap, None);
+
+    let (_, candidate) = super::jobs::loop_settings(&c, &cfg)?;
+    let worker = crate::runtime::harness::research::worker_program()?;
+    let mut db = crate::runtime::market_archive::connect(&archive)?;
+    for name in ["cross_sectional_momentum", "rsi2_reversion"] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strategies");
+        let source = std::fs::read_to_string(root.join(format!("{name}.luau")))?;
+        let params: Value =
+            serde_json::from_slice(&std::fs::read(root.join(format!("{name}.params.json")))?)?;
+        let mut request = crate::runtime::harness::research::bar_request(
+            &archive,
+            manifest.window.clone(),
+            manifest.splits.clone(),
+            manifest.capital,
+            manifest.costs.clone(),
+            params["params"].clone(),
+            &candidate,
+        )
+        .ok_or("candidate_archive_bars_invalid")?;
+        request.release = manifest.release.clone();
+        request.qualification = Some(nivra_research::archive_bars::Qualification {
+            snapshot: snapshot.clone(),
+            fold_boundaries_ms: Some(manifest.fold_boundaries_ms),
+            embargo_sessions: manifest.embargo_sessions,
+        });
+        let started = Instant::now();
+        let report: Value = serde_json::from_slice(&nivra_research::archive_bars::run(
+            &request,
+            &source,
+            &worker,
+            &mut db,
+            std::time::Duration::from_secs(600),
+        )?)?;
+        let elapsed = started.elapsed();
+        assert_eq!(report["abi"], "archive_bars_luau_v1", "{report}");
+        assert_eq!(report["release"], serde_json::to_value(&release)?);
+        assert_eq!(report["bar_snapshot"], serde_json::to_value(&snapshot)?);
+        assert_eq!(report["folds"].as_array().map(Vec::len), Some(2));
+        let fills = |split: &Value| split["fills"].as_u64().unwrap_or(0);
+        assert!(fills(&report["training"]) > 0, "{name} never traded");
+        let net = |split: &Value| split["qualification_net_pnl"].to_string();
+        let folds: Vec<_> = report["folds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|fold| (fills(fold), net(fold)))
+            .collect();
+        eprintln!(
+            "{name}: {elapsed:.2?} capital {} training fills {} test fills {} net {} folds {folds:?}",
+            manifest.capital,
+            fills(&report["training"]),
+            fills(&report["test"]),
+            net(&report["test"]),
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -240,7 +446,7 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
     let archive = crate::runtime::market_archive::test_settings(dir.path())?;
     c.market_archive = Some(archive.clone());
     let window = seed_qualification_bars(&c)?;
-    let snapshot = super::jobs::read_snapshot(&c, &window)?;
+    let snapshot = super::jobs::read_snapshot(&c, None, &window)?.1;
     let mut db = crate::runtime::market_archive::connect(&archive)?;
     let (_, candidate) = super::jobs::loop_settings(&c, &cfg)?;
     let date = |s: &str| ist_midnight(s.parse().unwrap());
@@ -388,7 +594,7 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
          FROM instruments WHERE key=$1",
         &[&key, &receipt],
     )?;
-    let revised = super::jobs::read_snapshot(&c, &window)?;
+    let revised = super::jobs::read_snapshot(&c, None, &window)?.1;
     let identity = |digest: &str| {
         ExperimentIdentity {
             stage: Stage::Bars,
@@ -756,7 +962,7 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
     });
     c.market_archive = Some(crate::runtime::market_archive::test_settings(dir.path()).unwrap());
     let window = seed_qualification_bars(&c).unwrap();
-    let snapshot = super::jobs::read_snapshot(&c, &window).unwrap();
+    let snapshot = super::jobs::read_snapshot(&c, None, &window).unwrap().1;
     cfg.autoresearch.as_mut().unwrap().campaign.instruments = window.instruments;
     let now = Arc::new(AtomicI64::new(ist("2026-11-27", 23, 40)));
     let clock_now = now.clone();
@@ -1079,7 +1285,7 @@ fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
     let settings = settings.clone();
     let mut store = open(&c)?;
     let mut manifest = super::jobs::campaign_manifest(&c, &cfg, &settings, "2026-07-31".parse()?)?;
-    manifest.snapshot = Some(super::jobs::read_snapshot(&c, &manifest.window)?);
+    manifest.snapshot = Some(super::jobs::read_snapshot(&c, None, &manifest.window)?.1);
     let campaign = store.ensure_campaign(&nivra_store::research_memory::NewCampaign {
         name: &settings.campaign.name,
         segment: super::SEGMENT,

@@ -82,6 +82,18 @@ pub struct ReleaseInfo {
     pub complete: bool,
 }
 
+/// Create or upgrade the `research_history` schema in one transaction. Safe to
+/// repeat; it never touches a loaded release.
+pub fn init(db: &mut Client) -> Result<()> {
+    let mut tx = db.transaction()?;
+    tx.batch_execute(include_str!(
+        "../../../../packaging/research/research_history_schema.sql"
+    ))?;
+    tx.commit()?;
+    db.batch_execute("RESET search_path")?;
+    Ok(())
+}
+
 /// Resolve a release to the one complete release it names.
 pub fn resolve_release(db: &mut Client, release: &ReleaseRef) -> Result<ReleaseInfo> {
     let mut tx = read_only(db, RESOLVE_BUDGET)?;

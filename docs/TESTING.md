@@ -92,6 +92,18 @@ TMPDIR=/tmp cargo test --release -p nivra-store --locked loaded_releases -- --ig
 
 The test skips with a message when the variable is unset.
 
+The ignored `a_decade_campaign_reads_research_history_and_runs_luau_strategies`
+test runs a 120-month `nse_daily` campaign through the loop's own manifest,
+snapshot and coverage check, then runs `cross_sectional_momentum` and
+`rsi2_reversion` through the bar worker. It prints the read and run times.
+Build the release binaries first, because the test starts `nivra bar-worker`
+beside it:
+
+```sh
+cargo build --release --locked -p nivra-cli --bins
+TMPDIR=/tmp cargo test --release --locked -p nivra-cli --bin nivra a_decade_campaign -- --ignored --nocapture
+```
+
 ### Synthetic feed load
 
 Run the feed probe in a release build on Linux.

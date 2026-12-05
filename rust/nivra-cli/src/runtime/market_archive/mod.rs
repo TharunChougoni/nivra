@@ -34,6 +34,8 @@ pub(crate) struct Options {
 pub(crate) enum Command {
     /// Create or upgrade the archive schema. Safe to repeat.
     Init(Options),
+    /// Create or upgrade the read-only research history schema. Safe to repeat.
+    InitResearchHistory(Options),
     /// Print the schema version and table counts.
     Check(Options),
     /// Fill the replay fields of archived quotes after a schema upgrade.
@@ -216,6 +218,10 @@ fn run(command: Command) -> Result<()> {
         Command::Init(options) => {
             market_archive::init(&mut connect_from_config(&options.config)?)?;
             println!("archive_initialized");
+        }
+        Command::InitResearchHistory(options) => {
+            market_archive::research_history::init(&mut connect_from_config(&options.config)?)?;
+            println!("research_history_initialized");
         }
         Command::Check(options) => {
             let mut db = connect_from_config(&options.config)?;

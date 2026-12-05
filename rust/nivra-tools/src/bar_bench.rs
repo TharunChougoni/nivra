@@ -176,6 +176,7 @@ fn request(options: &Options, costs: &CostStack, params: Value) -> Result<Reques
             max_output_bytes: 262_144,
             ..SandboxConfig::default()
         },
+        release: None,
         archive_url: options.archive_url.clone(),
         archive_password_file: options.password_file.clone(),
     };

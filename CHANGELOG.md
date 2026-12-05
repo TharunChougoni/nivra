@@ -12,6 +12,16 @@
   by dataset name or manifest SHA-256, streams restated daily bars with the
   archive's snapshot identity, and reads usable option sessions. See
   [research history releases](docs/MARKET_DATA.md#research-history-releases).
+- **Configurable research campaigns on research history.**
+  `autoresearch.campaign.development_months` (default 11) and
+  `selection_months` (default 3) set the campaign window and its three scored
+  folds, and `campaign.research_history` runs the loop on a daily research
+  history release, such as ten years of `nse_daily`. The campaign freezes the
+  release's manifest SHA-256, and bar jobs, snapshots and confirmation read
+  only that release. `nivra archive init-research-history` applies the
+  research history schema. See
+  [configuration](packaging/rust/CONFIGURATION.md) and
+  [use a release in research](docs/MARKET_DATA.md#use-a-release-in-research).
 - `nivra strategy-check --source FILE.luau` compiles an action, bar or ranker
   script in its sandbox, runs it on a synthetic market and prints JSON: what it
   did, or the code, message and `file:line` of what it broke. See
@@ -92,11 +102,17 @@
    Luau version.
 4. Any previously built `/opt/nivra/research-env` directory on the paper host is
    no longer read and may be removed once upgraded.
-5. Optional, for research history: after the close, apply
-   `packaging/research/research_history_schema.sql` to the archive database
-   with `psql`, then load each release directory with
+5. Optional, for research history: after the close, run
+   `nivra archive init-research-history --config PAPER_JSON` (or apply
+   `packaging/research/research_history_schema.sql` with `psql`), then load
+   each release directory with
    `python3 packaging/research/load_release.py load RELEASE_DIR -- psql ARCHIVE_URL`.
-   Nothing reads it until research jobs use it.
+   Nothing reads it until a campaign sets `autoresearch.campaign.research_history`.
+6. Existing campaigns keep their frozen 11-month window. To run a ten-year
+   campaign, set a new `autoresearch.campaign.name` with
+   `development_months: 120`, `selection_months: 12` and
+   `research_history: {"name": "nse_daily"}`, then validate with
+   `nivra planner config-check` and apply with `config-apply`.
 
 ## 0.28.0 — 2026-12-04
 

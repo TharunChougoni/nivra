@@ -1,5 +1,8 @@
 //! Read timestamp-ordered cash bars from one read-only archive snapshot.
-use super::{AppliedBasis, Client, Result, corporate_actions};
+use super::{
+    AppliedBasis, Client, Result, corporate_actions,
+    research_history::{ReleaseRef, read_daily_batches},
+};
 use chrono::{Datelike, NaiveDate};
 use nivra_core::corporate::{AppliedActions, PriceBasis, RecordedAction, adjust_paise};
 use postgres::{IsolationLevel, Transaction};
@@ -192,12 +195,14 @@ impl BarSnapshotBuilder {
 }
 
 pub fn bar_snapshot(db: &mut Client, window: &BarWindow, budget: Duration) -> Result<BarSnapshot> {
-    Ok(bar_snapshot_with_prefix(db, window, None, budget)?.0)
+    Ok(bar_snapshot_with_prefix(db, None, window, None, budget)?.0)
 }
 
-/// Read the expanded window and its discovery prefix from the same transaction.
+/// Read the expanded window and its discovery prefix from the same transaction
+/// of one source: the live archive, or `release` when it names one.
 pub fn bar_snapshot_with_prefix(
     db: &mut Client,
+    release: Option<&ReleaseRef>,
     window: &BarWindow,
     prefix_to: Option<NaiveDate>,
     budget: Duration,
@@ -205,7 +210,7 @@ pub fn bar_snapshot_with_prefix(
     let deadline = std::time::Instant::now() + budget;
     let mut snapshot = BarSnapshotBuilder::default();
     let mut prefix = prefix_to.map(|_| BarSnapshotBuilder::default());
-    read_bar_batches(db, window, budget, |at, keys, bars| {
+    read_source_batches(db, release, window, budget, |at, keys, bars| {
         if std::time::Instant::now() >= deadline {
             return Err("archive_bars_wall_budget".into());
         }
@@ -218,6 +223,21 @@ pub fn bar_snapshot_with_prefix(
         Ok(())
     })?;
     Ok((snapshot.finish(), prefix.map(BarSnapshotBuilder::finish)))
+}
+
+/// Read a window from one research history release, or from the live archive
+/// when `release` is absent. One series never mixes the two.
+pub fn read_source_batches(
+    db: &mut Client,
+    release: Option<&ReleaseRef>,
+    window: &BarWindow,
+    statement_budget: Duration,
+    on_batch: impl FnMut(i64, &[String], &[Bar]) -> Result<()>,
+) -> Result<BarCoverage> {
+    match release {
+        Some(release) => Ok(read_daily_batches(db, release, window, statement_budget, on_batch)?.1),
+        None => read_bar_batches(db, window, statement_budget, on_batch),
+    }
 }
 
 /// Read the window and report what was usable. Rows with a non-positive price

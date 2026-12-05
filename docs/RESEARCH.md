@@ -152,8 +152,20 @@ only the lease's current generation may publish a result.
    session, or else the newest trading session within the last five sessions
    that has full daily-bar coverage (reported as `using_previous_tape` with
    `tape_session`; if none within five sessions qualifies, the loop reports
-   `waiting_for_tape`). The most recent 11 complete calendar months contain
-   eight months of warm-up and three chronological monthly folds. Every
+   `waiting_for_tape`). The window is the most recent
+   `campaign.development_months` complete calendar months (11 by default).
+   Its last `campaign.selection_months` (3) are scored as three chronological
+   folds of whole months, and the months before them are warm-up and training.
+   With `campaign.research_history` the campaign reads its daily bars from that
+   [research history release](MARKET_DATA.md#research-history-releases) and
+   freezes the release's manifest SHA-256; every later job, scoring re-read and
+   confirmation reads that same release, never the live archive. A release
+   that ends before the window does waits with
+   `archive_bars_months_incomplete`, naming the expected and observed months.
+   Confirmation waits with `waiting_for_holdout_tape` until the pinned release
+   has bars on the confirmation window's last session, so a release that ends
+   before then never opens it.
+   Every
    regular scheduled exchange date in the covered calendar must have bars. A
    verified special session, such as a Union Budget Sunday or Diwali Muhurat,
    is accepted when the archive has it and is not required when a vendor

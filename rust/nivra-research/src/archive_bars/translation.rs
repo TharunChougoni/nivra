@@ -50,7 +50,8 @@ pub fn translation_probes(
     let embargoed = qualification.embargoed_dates(&request.splits);
     let mut snapshot = BarSnapshotBuilder::default();
     let mut probes = Vec::new();
-    market_archive::read_bar_batches(db, &request.window, budget, |at, keys, bars| {
+    let release = request.release.as_ref();
+    market_archive::read_source_batches(db, release, &request.window, budget, |at, keys, bars| {
         if stop() {
             return Err("decision_preempted".into());
         }

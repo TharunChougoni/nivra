@@ -88,6 +88,7 @@ fn fixture_request(batches: &[(i64, Vec<Bar>)], keys: &[String]) -> Request {
         params: json!({"lookback": 8, "entry_z": 0.8, "exit_z": 0.4, "stop": 0.04,
             "cooldown": 3, "min_value": 20_000_000, "slots": 3, "slice": 0.3}),
         sandbox: SandboxConfig::default(),
+        release: None,
         archive_url: "postgresql://unused@127.0.0.1/unused".into(),
         archive_password_file: "/unused".into(),
     }
