@@ -8,6 +8,9 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
+mod scale;
+pub use scale::{SCALE_KEEP_PCT, ScaleBreak, SessionPrices, rescaled, scale_break, scale_breaks};
+
 /// Which prices a bar or quote read carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

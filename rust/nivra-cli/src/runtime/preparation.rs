@@ -374,7 +374,12 @@ pub(crate) fn apply_run_outcome(
     match result {
         Ok(pass) => {
             if report.failure.is_none() {
-                report.failure = if !pass.conflicts.is_empty() {
+                report.failure = if !pass.scale_conflicts.is_empty() {
+                    Some(format!(
+                        "archive_candle_scale_conflicts:{}",
+                        pass.scale_conflicts.len()
+                    ))
+                } else if !pass.conflicts.is_empty() {
                     Some(format!("archive_candle_conflicts:{}", pass.conflicts.len()))
                 } else if pass.skipped > 0 {
                     Some(format!("history_fetch_failures_skipped:{}", pass.skipped))

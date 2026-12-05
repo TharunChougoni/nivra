@@ -27,7 +27,7 @@ const FIELDS: [&str; 7] = [
     "source",
 ];
 
-fn now_ms() -> Result<i64> {
+pub(super) fn now_ms() -> Result<i64> {
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "corporate_action_clock_invalid")?;

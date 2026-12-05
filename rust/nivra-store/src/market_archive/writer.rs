@@ -368,6 +368,11 @@ fn insert_bars(
         )?
         .get(0);
     if matches as usize != batch.bars.len() {
+        if batch.unit == CandleUnit::Daily
+            && super::scale::overlap_rescaled(tx, batch, instrument_id)?
+        {
+            return Err(super::scale::SCALE_CONFLICT.into());
+        }
         return Err("archive_candle_conflict".into());
     }
     Ok(())
@@ -415,6 +420,9 @@ fn insert_candles(tx: &mut Transaction<'_>, batch: &CandleBatch<'_>) -> Result<b
         )?
         .get(0);
     insert_bars(tx, batch, instrument_id, receipt_id)?;
+    if batch.unit == CandleUnit::Daily {
+        super::scale::check_daily_write(tx, batch, instrument_id, receipt_id)?;
+    }
     let mut observed: Vec<NaiveDate> = batch
         .bars
         .iter()

@@ -109,6 +109,29 @@ instrument, ex-date and kind is refused with a snake_case code
 command applies the idempotent schema upgrade and prints the inserted and
 verified counts with the actions it recorded.
 
+- Import NSE's dated splits, bonuses and consolidations straight from its
+  corporate-action CSV download:
+
+```sh
+nivra archive import-nse-actions --config PAPER_JSON CF-CA-equities.csv \
+  --securities BhavCopy_NSE_CM.csv --dry-run
+nivra archive import-nse-actions --config PAPER_JSON CF-CA-equities.csv \
+  --securities BhavCopy_NSE_CM.csv
+```
+
+  The command reads `SYMBOL`, `SERIES`, `PURPOSE` and `EX-DATE`. NSE's file
+  has no ISIN column, so `--securities` names an NSE security list or UDiFF
+  bhavcopy (`TckrSymb`, `SctySrs`, `ISIN`) that maps each symbol and series
+  to `NSE_EQ|ISIN`. A file with its own `ISIN` column needs no list. `Bonus
+  3:2` (three new shares for every two held) is recorded as two shares
+  becoming five. `Face Value Split ... From Rs 10/- ... To Rs 2/-` is recorded
+  as one share becoming five. Every other purpose is counted in
+  `skipped_purposes`, and a symbol with a share action and no ISIN is listed
+  in `unmapped`. A split or bonus whose ratio cannot be read refuses the file
+  with `nse_action_purpose_unrecognised`. `--dry-run` prints the converted
+  rows in the reviewed-file format above without opening the archive. The
+  rows then pass the same validation, hashing and conflict rules as a
+  reviewed file.
 - A bar read over a window applies every recorded action whose ex-date is
   inside it, on the window's last session's scale. The same rule restates
   quote receipts in a replayed archive window. A price printed on or after an
@@ -792,6 +815,33 @@ other instruments. The report lists the refused ones in
 leaves their missing days in `retryable_missing_bars`. Each conflict also
 prints one `archive_candle_conflict` line with the instrument and dates. A
 manual download or backfill finishes its pass, then exits with a failure.
+
+The provider restates its daily history for later splits and bonuses, so a
+download made after an action arrives on the new price scale. Joined to bars
+archived before the action, it would read as a 50-60% one-day crash. A daily
+write is refused with `archive_candle_scale_conflict` when a bar it adds
+breaks scale with the archived bar next to it, or repeats an archived day on
+another scale. A break is an open and a close that both move more than 35%
+from the previous close, in the same direction, after the recorded actions
+between the two days restate that close. The pass records the instrument in
+both `conflicting_instruments` and its scale conflicts, sets `failure` to
+`archive_candle_scale_conflicts:N`, and a manual download exits with
+`archive_candle_scale_conflict`. The archived bars stay as they were.
+
+To find breaks already in the archive, run:
+
+```sh
+nivra archive check-scales --config PAPER_JSON
+```
+
+It prints `{instruments, bars, breaks}`. Each break names the
+`instrument_key`, `prior_day` and its restated `prior_close_paise`, and the
+`day` with its `open_paise` and `close_paise`. The command exits with
+`archive_daily_scale_breaks` when it finds any. A break is explained only by
+an action recorded on the day the archive's scale changes. When the provider
+restated bars before NSE's ex-date, recording NSE's date leaves a break on
+each side of those bars. Those bars need the owner's decision; this command
+does not change them.
 
 ## Coverage gaps
 

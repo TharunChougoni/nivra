@@ -451,7 +451,8 @@ session so the current and previous sessions survive):
 | `receipt_days` | `90` | `receipts` (`kind IN (1, 4)`) older than the oldest retained `quote_obs`/`feed_obs` chunk and unreferenced by `book_quote_imports` |
 
 Archive schema 5 adds recorded corporate actions (`nivra archive
-import-corporate-actions`). Run `archive init` after updating Nivra to create
+import-corporate-actions`, or `import-nse-actions` for NSE's CSV; `archive
+check-scales` audits daily bars for unrecorded splits). Run `archive init` after updating Nivra to create
 or upgrade the schema; the command is idempotent. A replay or dashboard bar
 read restates a window that spans a recorded ex-date and reports the basis.
 Archive schema 2 adds Nifty option evidence. Run `archive init` when

@@ -168,6 +168,13 @@ impl Transport for FixtureProvider {
             }
             .into());
         }
+        if key.ends_with("-rescaled") && start != end {
+            // The provider restated its whole history for a 1:1 bonus the
+            // archive has not recorded.
+            let days: Vec<_> = start.iter_days().take_while(|day| *day <= end).collect();
+            let body = bars_body(&days).replace("100,102,99,101", "50,51,49,50");
+            return Ok((millis(), millis(), body));
+        }
         if key.ends_with("-restated") && start != end {
             // The wider request repeats an archived day with another volume.
             let days: Vec<_> = start.iter_days().take_while(|day| *day <= end).collect();
@@ -394,6 +401,50 @@ fn import_history_twice_and_measure_coverage() -> Result<()> {
         report.missing_sessions[&restated.key],
         [first, previous],
         "the refused days stay missing"
+    );
+
+    // A download on another price scale is refused and named as a scale
+    // conflict, not joined to the archived bar as a one-day crash.
+    let rescaled = instrument(&format!("{namespace}-rescaled"));
+    download(
+        market_archive::open(&config)?,
+        &mut provider,
+        std::slice::from_ref(&rescaled),
+        DownloadWindow {
+            start: Some(middle),
+            end: Some(middle),
+            interval: Interval::Days,
+            sessions: Some(&[middle]),
+        },
+        Some(&control),
+    )?;
+    let universe = [rescaled.clone()];
+    let pass = download(
+        market_archive::open(&config)?,
+        &mut provider,
+        &universe,
+        window(),
+        Some(&control),
+    )?;
+    assert_eq!(
+        pass.scale_conflicts.iter().collect::<Vec<_>>(),
+        [&rescaled.key]
+    );
+    assert_eq!(
+        archive::daily_bars(&mut db, &[&rescaled.key], None, None)?.len(),
+        1
+    );
+    let report = preparation::apply_run_outcome(
+        preparation::coverage_report(&config, &universe, &sessions, target, previous),
+        Ok(pass),
+    );
+    assert_eq!(
+        report.failure.as_deref(),
+        Some("archive_candle_scale_conflicts:1")
+    );
+    assert_eq!(
+        json!(report)["conflicting_instruments"],
+        json!([rescaled.key])
     );
 
     let csv = archive::latest_daily_bars(&mut db, &[&inputs[0].key], target, 2)?;

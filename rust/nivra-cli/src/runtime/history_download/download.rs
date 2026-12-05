@@ -16,11 +16,18 @@ pub(crate) struct Pass {
     /// Instruments whose provider bars contradict the archived ones. The
     /// archived bars stay; the contradicting response is refused whole.
     pub conflicts: BTreeSet<String>,
+    /// Instruments whose provider bars sit on another price scale than the
+    /// archived ones: a split or bonus the archive has not recorded where its
+    /// scale changes. Each is also in `conflicts`.
+    pub scale_conflicts: BTreeSet<String>,
 }
 
 impl Pass {
     /// A manual download ends in failure when it left a conflict behind.
     pub(super) fn require_no_conflicts(self) -> Result<()> {
+        if !self.scale_conflicts.is_empty() {
+            return Err(archive::SCALE_CONFLICT.into());
+        }
         if self.conflicts.is_empty() {
             return Ok(());
         }
@@ -191,7 +198,11 @@ pub(super) fn download(
                     Ok(_) => {}
                     // A coalesced request can repeat archived days the provider
                     // has since restated. That is one instrument's evidence.
-                    Err(error) if failure_code(error.as_ref()) == CANDLE_CONFLICT => {
+                    Err(error)
+                        if [CANDLE_CONFLICT, archive::SCALE_CONFLICT]
+                            .contains(&failure_code(error.as_ref()).as_str()) =>
+                    {
+                        let code = failure_code(error.as_ref());
                         archive::write_failed_range(
                             &mut db,
                             (key, *unit, from, to),
@@ -200,9 +211,12 @@ pub(super) fn download(
                         )?;
                         // Named now: a later failure ends the pass without its report.
                         eprintln!(
-                            "{CANDLE_CONFLICT} instrument={key} unit={} from={from} to={to}",
+                            "{code} instrument={key} unit={} from={from} to={to}",
                             unit_name(*unit)
                         );
+                        if code == archive::SCALE_CONFLICT {
+                            pass.scale_conflicts.insert(key.into());
+                        }
                         pass.conflicts.insert(key.into());
                     }
                     Err(error) => return Err(error),

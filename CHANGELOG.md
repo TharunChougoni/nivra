@@ -16,9 +16,22 @@
   script in its sandbox, runs it on a synthetic market and prints JSON: what it
   did, or the code, message and `file:line` of what it broke. See
   [check a strategy](docs/RESEARCH.md#check-a-strategy).
+- `nivra archive import-nse-actions --config PAPER_JSON FILE.csv
+  [--securities SECURITIES.csv] [--dry-run]` records NSE's dated splits,
+  bonuses and consolidations from its corporate-action CSV. `nivra archive
+  check-scales --config PAPER_JSON` reports every daily bar whose price scale
+  jumps with no recorded action, and exits with `archive_daily_scale_breaks`
+  when it finds one. See [corporate actions](docs/MARKET_DATA.md#corporate-actions).
 
 ### Changed
 
+- A daily candle download whose bars sit on another price scale than the
+  archived bar next to them is refused with `archive_candle_scale_conflict`
+  instead of being joined as a false one-day crash (#108). Preparation reports
+  it as `archive_candle_scale_conflicts:N`. To upgrade, update Nivra, run
+  `nivra archive check-scales --config PAPER_JSON` on the paper host, and
+  import NSE's splits and bonuses with `nivra archive import-nse-actions`.
+  Breaks it still reports need the owner's decision.
 - **All strategies and rankers are embedded Luau (breaking ABI change).**
   `archive_bars_luau_v1`, `strategy_actions_luau_v1` and `ranker_luau_v1`
   replace the Python bar, action and ranker contracts. Python strategies and

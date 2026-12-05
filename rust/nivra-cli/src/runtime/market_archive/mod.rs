@@ -15,6 +15,7 @@ mod history;
 #[cfg(test)]
 pub(super) use history::{ImportSummary, import};
 mod maintenance;
+mod nse_actions;
 
 pub(super) mod normalize;
 pub(super) mod options;
@@ -60,6 +61,21 @@ pub(crate) enum Command {
         options: Options,
         file: PathBuf,
     },
+    /// Record dated splits and bonuses from an NSE corporate-action CSV.
+    ImportNseActions {
+        #[command(flatten)]
+        options: Options,
+        file: PathBuf,
+        /// NSE security list or bhavcopy CSV that maps each symbol and series
+        /// to its ISIN, for an actions file without an ISIN column.
+        #[arg(long)]
+        securities: Option<PathBuf>,
+        /// Print the converted rows without opening the archive.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Report daily bars whose price scale jumps with no recorded split or bonus.
+    CheckScales(Options),
     /// Print dated Nifty option tape coverage.
     OptionCoverage {
         #[command(flatten)]
@@ -237,6 +253,44 @@ fn run(command: Command) -> Result<()> {
                 "{}",
                 serde_json::to_string(&corporate::read_and_import(&config, &file)?)?
             );
+        }
+        Command::ImportNseActions {
+            options,
+            file,
+            securities,
+            dry_run,
+        } => {
+            let converted = nse_actions::read(&file, securities.as_deref())?;
+            if dry_run {
+                println!("{}", serde_json::to_string(&converted)?);
+                return Ok(());
+            }
+            let rows = corporate::parse(
+                &serde_json::to_vec(&converted.actions)?,
+                corporate::now_ms()?,
+            )?;
+            let mut db = open(&read_config(&options.config)?)?;
+            market_archive::init(&mut db)?;
+            let summary = corporate::import(&mut db, &rows)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "inserted": summary.inserted,
+                    "verified": summary.verified,
+                    "instruments": summary.instruments,
+                    "actions": summary.actions,
+                    "skipped_purposes": converted.skipped_purposes,
+                    "unmapped": converted.unmapped,
+                })
+            );
+        }
+        Command::CheckScales(options) => {
+            let mut db = connect_from_config(&options.config)?;
+            let report = market_archive::daily_scale_breaks(&mut db)?;
+            println!("{}", serde_json::to_string(&report)?);
+            if !report.breaks.is_empty() {
+                return Err("archive_daily_scale_breaks".into());
+            }
         }
         Command::OptionCoverage { options, session } => {
             let mut db = connect_from_config(&options.config)?;

@@ -15,6 +15,9 @@ use postgres::{Client, NoTls, error::SqlState};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "market_archive/daily_scale.rs"]
+mod daily_scale;
+
 #[test]
 #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
 fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
@@ -455,6 +458,7 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!("quote rollback, overlapping candles, coverage, and append-only triggers passed");
+    daily_scale::a_restated_download_never_joins_older_bars_on_another_scale()?;
     Ok(())
 }
 

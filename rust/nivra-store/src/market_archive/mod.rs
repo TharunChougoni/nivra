@@ -18,6 +18,7 @@ mod quote_replay;
 mod reader;
 pub mod research_history;
 mod retention;
+mod scale;
 mod universes;
 mod writer;
 
@@ -48,6 +49,7 @@ pub use retention::{
     MaintenanceReport, Request as MaintenanceRequest, RetentionWindows, TableRetention, ist_date,
     maintenance,
 };
+pub use scale::{DailyScaleCheck, InstrumentScaleBreak, SCALE_CONFLICT, daily_scale_breaks};
 pub use universes::{MAX_SESSION_UNIVERSE_INSTRUMENTS, session_universe, write_session_universe};
 pub use writer::{
     CandleBar, CandleBatch, CandleUnit, FailedAttempt, FeedBatch, FeedBidLevel, FeedObservation,
