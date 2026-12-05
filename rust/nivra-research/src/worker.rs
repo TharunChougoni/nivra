@@ -10,11 +10,11 @@ use std::{collections::BTreeSet, fmt};
 /// A release `nivra-analysis` is about 6 MB. A debug one, with the symbols of
 /// the Luau VM, is over 150.
 pub const ARCHIVE_BARS_RUNTIME_LIMIT: usize = 256 * 1024 * 1024;
-/// Maximum verified `result.json` payload size for a worker job (128 KiB,
-/// enough for 10–20 year daily `bar_snapshot.dates` reports).
-pub(crate) const MAX_RESULT_BYTES: usize = 131_072;
+/// Maximum verified `result.json` payload size for a worker job (1 MiB,
+/// enough for 10–20 year daily `daily_equity`/`daily_net_pnl` reports).
+pub(crate) const MAX_RESULT_BYTES: usize = 1_048_576;
 /// Maximum observation chunks in an `AnalysisResult`.
-pub(crate) const MAX_OBSERVATIONS: usize = 128;
+pub(crate) const MAX_OBSERVATIONS: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -203,7 +203,7 @@ fn save(db: &Connection, id: &ExecutionIdentity, kind: &str, body: &[u8]) -> Res
     Ok(())
 }
 fn saved(db: &Connection, id: &ExecutionIdentity, kind: &str) -> Result<Option<Vec<u8>>> {
-    db.query_row("SELECT body FROM registered_worker_receipts WHERE job=? AND lease=? AND kind=? AND length(body)<=131072",params![id.job_id,id.lease,kind],|r|r.get(0)).optional().map_err(|_|Error::Queue)
+    db.query_row("SELECT body FROM registered_worker_receipts WHERE job=? AND lease=? AND kind=? AND length(body)<=1048576",params![id.job_id,id.lease,kind],|r|r.get(0)).optional().map_err(|_|Error::Queue)
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
