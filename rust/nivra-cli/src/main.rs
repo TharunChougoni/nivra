@@ -119,6 +119,9 @@ enum Command {
         end: Option<chrono::NaiveDate>,
         #[arg(long, value_enum, default_value = "both")]
         interval: runtime::history_download::Interval,
+        /// Limit the download to the N most liquid instruments by recent daily turnover.
+        #[arg(long)]
+        top_liquid: Option<usize>,
     },
     /// Manually catch up required daily sessions using original quota/receipts.
     HistoryBackfill {
@@ -410,7 +413,8 @@ fn main() -> ExitCode {
             start,
             end,
             interval,
-        } => runtime::history_download::entry(&config, start, end, interval),
+            top_liquid,
+        } => runtime::history_download::entry(&config, start, end, interval, top_liquid),
         Command::ExitBacktest {
             config,
             output,

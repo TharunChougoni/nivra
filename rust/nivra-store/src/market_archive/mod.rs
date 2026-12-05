@@ -26,6 +26,7 @@ pub use history::{
     archive_minute_bars, archive_minute_bars_adjusted, covered_days, daily_bars,
     daily_bars_adjusted, daily_coverage, daily_instrument_keys, daily_source_sha256,
     last_daily_bar_day, latest_daily_bars, lock_history_download, minute_source_sha256,
+    top_liquid_keys,
 };
 pub use layout::LayoutStatus;
 pub use postgres::Client as ArchiveClient;

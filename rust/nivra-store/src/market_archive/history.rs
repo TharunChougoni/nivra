@@ -17,6 +17,28 @@ pub fn lock_history_download(db: &mut Client) -> Result<()> {
     Ok(())
 }
 
+/// Rank candidate instrument keys by recent average daily turnover (close * volume)
+/// over the last 90 calendar days in `daily_bars`, returning up to `limit` keys.
+pub fn top_liquid_keys(db: &mut Client, keys: &[&str], limit: usize) -> Result<Vec<String>> {
+    if limit == 0 || keys.is_empty() {
+        return Err("history_top_liquid_invalid".into());
+    }
+    let rows = db.query(
+        "WITH cutoff AS (SELECT max(day) - 90 AS from_day FROM daily_bars)
+         SELECT i.key
+         FROM daily_bars d
+         JOIN instruments i ON i.id = d.instrument_id
+         CROSS JOIN cutoff
+         WHERE i.key = ANY($1) AND cutoff.from_day IS NOT NULL AND d.day >= cutoff.from_day
+         GROUP BY i.key
+         HAVING count(*) >= 20
+         ORDER BY avg(d.c::numeric * d.volume) DESC, i.key ASC
+         LIMIT $2",
+        &[&keys, &(limit as i64)],
+    )?;
+    Ok(rows.into_iter().map(|row| row.get(0)).collect())
+}
+
 pub struct CoverageWindow<'a> {
     pub keys: &'a [&'a str],
     pub unit: CandleUnit,

@@ -5,7 +5,7 @@ use nivra_core::{execution::Instrument, finance::Amount};
 use nivra_store::{history_pacing, market_archive as archive};
 use serde_json::Value;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -378,6 +378,7 @@ pub fn entry(
     start: Option<NaiveDate>,
     end: Option<NaiveDate>,
     interval: Interval,
+    top_liquid: Option<usize>,
 ) -> ExitCode {
     let result = (|| -> Result<()> {
         let c: Config = serde_json::from_slice(
@@ -386,8 +387,20 @@ pub fn entry(
         let c = super::rollover::current(&c)?;
         c.validate()?;
         data::verify_journal(&c)?;
-        let instruments = wide::history_instruments(&c)?;
-        let db = super::market_archive::open(&c)?;
+        let mut instruments = wide::history_instruments(&c)?;
+        let mut db = super::market_archive::open(&c)?;
+        if let Some(limit) = top_liquid {
+            let keys: Vec<&str> = instruments.iter().map(|i| i.key.as_str()).collect();
+            let top = archive::top_liquid_keys(&mut db, &keys, limit)?;
+            let mut by_key: BTreeMap<String, Instrument> = instruments
+                .into_iter()
+                .map(|i| (i.key.clone(), i))
+                .collect();
+            instruments = top
+                .into_iter()
+                .filter_map(|key| by_key.remove(&key))
+                .collect();
+        }
         let mut provider = Provider::new(&c, None)?;
         download(
             db,
