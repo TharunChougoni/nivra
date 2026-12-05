@@ -409,6 +409,10 @@ pub(in crate::runtime::autoresearch) fn admit_bar(
     let input = serde_json::to_vec(&request)?;
     let root = research_root(c)?;
     let mut db = harness::open_queue(&research, &root, true)?;
+    let parent_turn_id = format!(
+        "autoresearch:campaign:{}:exp:{}",
+        experiment.campaign_id, experiment.id
+    );
     let admitted = harness::admit(&mut Admit {
         settings: &research,
         candidate: &candidate,
@@ -417,7 +421,7 @@ pub(in crate::runtime::autoresearch) fn admit_bar(
         binding: loop_binding(),
         session: loop_session(store, experiment)?,
         task_key: &task_key(experiment),
-        parent_turn_id: "autoresearch",
+        parent_turn_id: &parent_turn_id,
         model_id: "autoresearch",
         goal,
         dataset_id: harness::ARCHIVE_BARS_DATASET_ID,

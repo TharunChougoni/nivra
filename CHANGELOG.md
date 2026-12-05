@@ -19,6 +19,11 @@
   so 10–20 year `nse_daily` reports (whose `bar_snapshot.dates` alone spans
   ~32 KB) no longer fail with `archive_bars_report_limit`. `nivra-analysis`
   now prints the failure code when a worker run fails.
+- **Autoresearch bar experiments no longer stop after four jobs.** Each bar
+  experiment now scopes its queue `parent_turn_id` to its campaign and
+  experiment ID instead of sharing the literal `"autoresearch"` review ID,
+  preventing the per-review 4-job queue cap from refusing the fifth bar job
+  with `research_task_enqueue_refused`.
 
 ### Added
 
