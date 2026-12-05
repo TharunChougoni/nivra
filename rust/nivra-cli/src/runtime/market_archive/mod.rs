@@ -16,6 +16,7 @@ mod history;
 pub(super) use history::{ImportSummary, import};
 mod maintenance;
 mod nse_actions;
+pub(crate) mod option_backtest;
 
 pub(super) mod normalize;
 pub(super) mod options;

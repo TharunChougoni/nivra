@@ -421,6 +421,75 @@ identifies the selected archive prefix, and an after-close prefix can still
 contain gaps. The report leaves `execution_authorized` false. Qualification
 requires adequate coverage on the paper host.
 
+### Backtest an option strategy on minute history
+
+`nivra option-backtest` runs a `strategy_actions_luau_v1` options strategy,
+unchanged, over the option minute bars of a
+[research history release](MARKET_DATA.md#research-history-releases). It
+reads the archive database named in the paper config and writes one new
+report file. It never opens a paper book and never trades.
+
+```sh
+nivra option-backtest --config PAPER_CONFIG \
+  --strategy strategies/nifty_option_orb_vwap.luau \
+  --release nifty_options_minute [--release-sha256 MANIFEST_SHA256] \
+  [--from 2024-01-01] [--to 2024-12-31] \
+  [--spread-bps 10 | --spread-paise 5] [--capital RUPEES] \
+  --output REPORT.json
+```
+
+`--params` defaults to the `.params.json` file beside the source. A params
+file that names a sleeve other than `options` is refused.
+
+The run uses the options sleeve of the config: its capital, its sizing
+policy and the `paper_costs_by_segment.NSE_FO` cost stack. `--capital`
+replaces the capital, and the report then says `capital_override: true`.
+
+Each usable session runs its nearest usable expiry with the lot size that
+the release recorded for that session and expiry. At the last millisecond
+of each index minute, the strategy sees the same observation as a paper
+options call at that instant:
+
+- `options.spot_paise` is the minute's index close. `options.spot_bars`
+  holds the session's index minutes so far, and the last one is that
+  minute, still forming as it is live. `options.open_minute` is the
+  configured session start.
+- `options.rows` holds the contracts within three strikes of the money
+  that have a bar in that minute. A quote is the bar close with the spread
+  on each side. Displayed depth is the bar's volume, and `open_interest` is
+  the bar's open interest when the release has it.
+- `affordable_lots`, `lot_cash_paise` and `round_trip_cost_bps` use the
+  sleeve's cash and cost stack, as the paper chain does.
+- `book`, `positions`, `entries_today` and `last_exit_at_ms` come from the
+  backtest's own book. Nothing is held overnight.
+
+The fill model:
+
+| Event | Fill |
+| --- | --- |
+| Buy | The contract's next bar open plus the spread. A buy whose fill is above its `max_price_paise` is refused and counted in `price_limit_rejections`. |
+| Strategy sell | The contract's next bar open minus the spread |
+| Time exit | The first bar open at or after the exit time, minus the spread |
+| Stop or target | The trigger price, or the open when the bar gapped through it, minus the spread. A bar that touches both exits at the stop and counts in `ambiguous_bars`. |
+| Session end | The last close minus the spread |
+
+Fills round outward to the five-paise tick. Fees are the cost stack's
+charges. Its `slippage_bps` is not applied to fills, because the spread is
+the fill cost. The whole run is repeated with the spread doubled.
+
+Buys are sized in whole lots with the sleeve's sizing policy, as the paper
+book sizes them. A buy that the sleeve cannot pay for or risk counts in
+`affordability_rejections`, and `entry_rejections` lists every refusal by
+code. `unaffordable_observations` counts the calls where no row had one
+affordable lot. Read these counts before reading zero trades as no signal.
+
+The report says `research_only: true`. It names the release and its
+manifest SHA-256, the strategy's source and params SHA-256, the session
+counts (usable, run, skipped with reasons, and farther expiries not run),
+the fill model, and for both spreads the trades, exits by reason, fees, net
+P&L, return, maximum drawdown and the trade log. Standard output carries the
+same report without the trade logs.
+
 ## Rankers
 
 A ranker (`ranker_luau_v1`) is a Luau script that defines `score(snapshot)` and

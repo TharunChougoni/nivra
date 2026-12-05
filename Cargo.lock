@@ -1018,6 +1018,7 @@ dependencies = [
  "nivra-core",
  "nivra-sandbox",
  "nivra-store",
+ "postgres",
  "rusqlite",
  "serde",
  "serde_json",

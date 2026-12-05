@@ -173,4 +173,5 @@ impl AnalysisTool {
     }
 }
 
+pub mod option_backtest;
 pub mod option_replay;

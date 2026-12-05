@@ -22,6 +22,13 @@
   research history schema. See
   [configuration](packaging/rust/CONFIGURATION.md) and
   [use a release in research](docs/MARKET_DATA.md#use-a-release-in-research).
+- `nivra option-backtest` runs a `strategy_actions_luau_v1` options strategy
+  over the option minute bars of a research history release, with the
+  session's own lot size, the options sleeve's capital, sizing and NSE_FO
+  costs, next-bar-open fills plus a spread, and stop-first exits. Each report
+  is `research_only`, pins the release, and gives normal-spread and
+  double-spread results with affordability and price-limit rejection counts.
+  See [backtest an option strategy on minute history](docs/RESEARCH.md#backtest-an-option-strategy-on-minute-history).
 - `nivra strategy-check --source FILE.luau` compiles an action, bar or ranker
   script in its sandbox, runs it on a synthetic market and prints JSON: what it
   did, or the code, message and `file:line` of what it broke. See

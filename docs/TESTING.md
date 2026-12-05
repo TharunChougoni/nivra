@@ -104,6 +104,14 @@ cargo build --release --locked -p nivra-cli --bins
 TMPDIR=/tmp cargo test --release --locked -p nivra-cli --bin nivra a_decade_campaign -- --ignored --nocapture
 ```
 
+The ignored `shipped_option_strategies_backtest_loaded_releases` test runs
+both shipped option strategies over two months of each option release, twice,
+and checks that the reports match and that their accounting adds up:
+
+```sh
+TMPDIR=/tmp cargo test --release -p nivra-research --locked shipped_option_strategies -- --ignored --nocapture
+```
+
 ### Synthetic feed load
 
 Run the feed probe in a release build on Linux.

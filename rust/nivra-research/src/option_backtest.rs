@@ -1,0 +1,394 @@
+//! Research-only candle backtest of a `strategy_actions_luau_v1` option
+//! strategy over the option minute bars of a `research_history` release.
+//!
+//! Each usable session runs on its nearest usable expiry with that session's
+//! official lot. The strategy sees the same observation shape as a paper
+//! options call, built from the minute that just closed. Fills are modelled:
+//! an entry or a strategy exit fills at the contract's next bar open, a time
+//! exit at the first bar open at or after its time, and a stop or target at
+//! its trigger price (or the open when the bar gapped through it). Every fill
+//! pays the configured spread away from that price, stops are checked before
+//! targets when one bar touches both, and fees come from the options sleeve's
+//! cost stack. The same pass runs again with the spread doubled.
+//!
+//! A report is never evidence for live or paper trading: it says
+//! `research_only: true` and names the pinned release it read.
+mod engine;
+
+#[cfg(test)]
+mod tests;
+
+use crate::option_replay::Policy;
+use chrono::NaiveDate;
+use nivra_core::{
+    finance::{Amount, CostStack},
+    sleeve::SizingPolicy,
+};
+use nivra_sandbox::luau::action::{ACTION_ABI, ActionBudget};
+use nivra_store::market_archive::{
+    Client,
+    research_history::{
+        OptionSessionData, OptionSessionRef, ReleaseRef, option_session_data,
+        usable_option_sessions,
+    },
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+use engine::Run;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub const ABI: &str = "option_candle_backtest_v1";
+/// Nifty options trade on a five-paise grid.
+pub const TICK_PAISE: i64 = 5;
+/// Strikes each side of the money a strategy sees, as the paper view shows.
+pub const STRIKES_NEAR: i64 = 3;
+/// The budget of one release read.
+const READ_BUDGET: Duration = Duration::from_secs(60);
+
+/// What each fill pays away from the price it fills at: a buy fills that
+/// much above, a sell that much below, both rounded outward to the tick. The
+/// quote a strategy sees is the bar close with the same offset each side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Spread {
+    /// Basis points of the price, rounded up to a whole paisa.
+    Bps(u32),
+    Paise(u32),
+}
+
+impl Spread {
+    pub fn validate(self) -> Result<()> {
+        match self {
+            Self::Bps(bps) if (1..=5_000).contains(&bps) => Ok(()),
+            Self::Paise(paise) if (1..=100_000).contains(&paise) => Ok(()),
+            _ => Err("option_backtest_spread_invalid".into()),
+        }
+    }
+
+    pub fn doubled(self) -> Self {
+        match self {
+            Self::Bps(bps) => Self::Bps(bps * 2),
+            Self::Paise(paise) => Self::Paise(paise * 2),
+        }
+    }
+
+    fn offset(self, price_paise: i64) -> i64 {
+        match self {
+            Self::Bps(bps) => ceil_div(price_paise * i64::from(bps), 10_000).max(1),
+            Self::Paise(paise) => i64::from(paise),
+        }
+    }
+
+    /// A buy at `price_paise`.
+    pub fn buy(self, price_paise: i64) -> i64 {
+        ceil_div(price_paise + self.offset(price_paise), TICK_PAISE) * TICK_PAISE
+    }
+
+    /// A sell at `price_paise`; never below one tick.
+    pub fn sell(self, price_paise: i64) -> i64 {
+        ((price_paise - self.offset(price_paise)).div_euclid(TICK_PAISE) * TICK_PAISE)
+            .max(TICK_PAISE)
+    }
+}
+
+/// `value / divisor` rounded up, for a positive divisor.
+fn ceil_div(value: i64, divisor: i64) -> i64 {
+    -(-value).div_euclid(divisor)
+}
+
+/// The deterministic book a backtest runs: the options sleeve's capital,
+/// sizing and cost stack, the spread and the strategy's call budget.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub policy: Policy,
+    pub spread: Spread,
+    pub budget: ActionBudget,
+}
+
+/// The strategy as shipped: its Luau source and its parameter object.
+#[derive(Clone, Debug)]
+pub struct Strategy {
+    pub source: String,
+    pub params: serde_json::Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub release: ReleaseRef,
+    pub underlying: String,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub strategy: Strategy,
+    pub settings: Settings,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PinnedRelease {
+    pub name: String,
+    pub manifest_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StrategyIdentity {
+    pub abi: &'static str,
+    pub source_sha256: String,
+    pub params_sha256: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SessionCounts {
+    /// Usable session-expiries of the release inside the window.
+    pub usable_session_expiries: usize,
+    /// Distinct sessions among them; each runs its nearest usable expiry.
+    pub usable_sessions: usize,
+    pub run: usize,
+    pub skipped: usize,
+    pub skipped_reasons: BTreeMap<&'static str, usize>,
+    /// Usable expiries left out because the same session had a nearer one.
+    pub farther_expiries_not_run: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FillModel {
+    pub spread: Spread,
+    pub double_spread: Spread,
+    pub tick_paise: i64,
+    pub entry: &'static str,
+    pub strategy_exit: &'static str,
+    pub time_exit: &'static str,
+    pub protective_exit: &'static str,
+    pub ambiguous_bar: &'static str,
+    pub session_end: &'static str,
+    pub quote: &'static str,
+    pub depth: &'static str,
+    pub fees: &'static str,
+}
+
+impl FillModel {
+    fn new(spread: Spread) -> Self {
+        Self {
+            spread,
+            double_spread: spread.doubled(),
+            tick_paise: TICK_PAISE,
+            entry: "next_bar_open_plus_spread_within_max_price",
+            strategy_exit: "next_bar_open_minus_spread",
+            time_exit: "first_bar_open_at_or_after_time_minus_spread",
+            protective_exit: "trigger_or_gapped_open_minus_spread",
+            ambiguous_bar: "stop_first",
+            session_end: "last_close_minus_spread",
+            quote: "bar_close_plus_minus_spread",
+            depth: "bar_volume",
+            fees: "options_sleeve_cost_stack_without_slippage_bps",
+        }
+    }
+}
+
+/// One closed round trip.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Trade {
+    pub session: NaiveDate,
+    pub expiry: NaiveDate,
+    pub instrument_key: String,
+    pub lot_size: u32,
+    pub units: u64,
+    pub entry_ms: i64,
+    pub entry_paise: i64,
+    pub exit_ms: i64,
+    pub exit_paise: i64,
+    pub exit_reason: &'static str,
+    pub fees: Amount,
+    pub net_pnl: Amount,
+}
+
+/// What one spread's run did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Metrics {
+    pub spread: Spread,
+    pub observations: u64,
+    /// Observations whose chain had rows but no row with one affordable lot.
+    pub unaffordable_observations: u64,
+    pub empty_chain_observations: u64,
+    pub strategy_failures: BTreeMap<&'static str, u64>,
+    pub buy_signals: u64,
+    pub entries: u64,
+    pub trades: u64,
+    pub wins: u64,
+    pub losses: u64,
+    pub exits: BTreeMap<&'static str, u64>,
+    /// Buys refused because the sleeve could not pay for or risk one lot.
+    pub affordability_rejections: u64,
+    /// Buys whose next open plus spread was above the action's max price.
+    pub price_limit_rejections: u64,
+    /// Every refused buy by code, the two counts above included.
+    pub entry_rejections: BTreeMap<&'static str, u64>,
+    /// Bars that touched both the stop and the target; each exited at the stop.
+    pub ambiguous_bars: u64,
+    pub starting_cash: Amount,
+    pub ending_cash: Amount,
+    pub gross_pnl: Amount,
+    pub fees: Amount,
+    pub net_pnl: Amount,
+    pub return_bps: i64,
+    pub max_drawdown: Amount,
+    pub max_drawdown_bps: u64,
+    pub trade_log: Vec<Trade>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Report {
+    pub abi: &'static str,
+    pub research_only: bool,
+    pub release: PinnedRelease,
+    pub underlying: String,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub strategy: StrategyIdentity,
+    pub capital: Amount,
+    pub sizing: SizingPolicy,
+    pub fees: CostStack,
+    pub fill_model: FillModel,
+    pub sessions: SessionCounts,
+    pub normal_spread: Metrics,
+    pub double_spread: Metrics,
+    pub runtime_ms: u64,
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Request {
+    fn validate(&self) -> Result<()> {
+        self.settings.policy.validate()?;
+        self.settings.spread.validate()?;
+        if self.from > self.to {
+            return Err("option_backtest_window_invalid".into());
+        }
+        if !self.strategy.params.is_object() {
+            return Err("option_backtest_params_invalid".into());
+        }
+        Ok(())
+    }
+
+    fn identity(&self) -> Result<StrategyIdentity> {
+        Ok(StrategyIdentity {
+            abi: ACTION_ABI,
+            source_sha256: sha256(self.strategy.source.as_bytes()),
+            params_sha256: sha256(&serde_json::to_vec(&self.strategy.params)?),
+        })
+    }
+}
+
+/// Each session's nearest usable expiry, and how many farther ones it had.
+pub fn nearest_expiries(refs: &[OptionSessionRef]) -> (Vec<OptionSessionRef>, usize) {
+    let mut nearest: BTreeMap<NaiveDate, OptionSessionRef> = BTreeMap::new();
+    for r in refs.iter().filter(|r| r.expiry >= r.session) {
+        nearest
+            .entry(r.session)
+            .and_modify(|kept| {
+                if r.expiry < kept.expiry {
+                    *kept = *r;
+                }
+            })
+            .or_insert(*r);
+    }
+    let kept: Vec<_> = nearest.into_values().collect();
+    let farther = refs.len() - kept.len();
+    (kept, farther)
+}
+
+/// Run the strategy over every usable session of the release in the window,
+/// once with the spread and once with it doubled. Every read pins the
+/// release the first one resolved.
+pub fn run(db: &mut Client, request: &Request) -> Result<Report> {
+    request.validate()?;
+    let started = Instant::now();
+    let (info, refs) = usable_option_sessions(
+        db,
+        &request.release,
+        &request.underlying,
+        (request.from, request.to),
+        READ_BUDGET,
+    )?;
+    let pinned = ReleaseRef::pinned(info.name.clone(), info.manifest_sha256.clone());
+    let release = PinnedRelease {
+        name: info.name,
+        manifest_sha256: info.manifest_sha256,
+    };
+    let pinned_sha = release.manifest_sha256.clone();
+    let (chosen, farther) = nearest_expiries(&refs);
+    let sessions = SessionCounts {
+        usable_session_expiries: refs.len(),
+        usable_sessions: chosen.len(),
+        farther_expiries_not_run: farther,
+        ..SessionCounts::default()
+    };
+    let data = chosen.into_iter().map(|session| {
+        let data = option_session_data(db, &pinned, &request.underlying, session, READ_BUDGET)?;
+        if data.release.manifest_sha256 != pinned_sha {
+            return Err("research_history_release_mismatch".into());
+        }
+        Ok(data)
+    });
+    let mut report = replay(request, release, sessions, data)?;
+    report.runtime_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok(report)
+}
+
+/// Run sessions already read, in order. `sessions` carries the counts of the
+/// listing; this adds the run and skipped ones.
+pub fn replay(
+    request: &Request,
+    release: PinnedRelease,
+    mut sessions: SessionCounts,
+    data: impl IntoIterator<Item = Result<OptionSessionData>>,
+) -> Result<Report> {
+    request.validate()?;
+    let started = Instant::now();
+    let settings = &request.settings;
+    let params = request.strategy.params.to_string();
+    let mut runs = [settings.spread, settings.spread.doubled()]
+        .map(|spread| Run::new(&request.strategy.source, &params, spread, settings));
+    for data in data {
+        let data = data?;
+        match engine::Session::new(&data) {
+            Ok(session) => {
+                for run in &mut runs {
+                    run.session(&session, &settings.policy)?;
+                }
+                sessions.run += 1;
+            }
+            Err(reason) => {
+                sessions.skipped += 1;
+                *sessions.skipped_reasons.entry(reason).or_default() += 1;
+            }
+        }
+    }
+    let [normal_spread, double_spread] = runs.map(Run::finish);
+    Ok(Report {
+        abi: ABI,
+        research_only: true,
+        release,
+        underlying: request.underlying.clone(),
+        from: request.from,
+        to: request.to,
+        strategy: request.identity()?,
+        capital: settings.policy.capital,
+        sizing: settings.policy.sizing.clone(),
+        fees: settings.policy.fees.clone(),
+        fill_model: FillModel::new(settings.spread),
+        sessions,
+        normal_spread: normal_spread?,
+        double_spread: double_spread?,
+        runtime_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    })
+}

@@ -973,6 +973,9 @@ active during a read cannot mix into it.
   contracts, their minute bars and the index minutes. A session marked unusable
   fails with `research_history_option_session_unusable`.
 
+`nivra option-backtest` replays option strategies over these sessions. See
+[backtest an option strategy on minute history](RESEARCH.md#backtest-an-option-strategy-on-minute-history).
+
 ## Nifty option tape
 
 With `nifty_options.enabled`, the controller records the dated, bounded Nifty

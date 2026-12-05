@@ -1,0 +1,339 @@
+use super::*;
+use nivra_core::{quant::OptionKind, sleeve::SizingPolicy};
+use nivra_store::market_archive::research_history::{
+    HistoryIndexBar, HistoryOptionBar, HistoryOptionContract, ReleaseInfo,
+};
+
+const SHA: &str = "ab0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd";
+const OPEN_MINUTE: i64 = 555;
+
+/// Buy `units` of the at-the-money call when the call's minute starts,
+/// `headroom_paise` above its ask, with a fixed stop and target.
+const BUY_AT_THE_MONEY: &str = r#"
+function on_observation(obs)
+    local p = obs.params
+    if nivra.ist_minute(obs.at_ms) ~= p.buy_minute or next(obs.positions) ~= nil then
+        return {}
+    end
+    for _, row in ipairs(obs.options.rows) do
+        if row.option == "CE" and row.offset == 0 then
+            local ask = obs.quotes[row.instrument_key].ask_paise
+            return { {
+                instrument_key = row.instrument_key,
+                side = "buy",
+                units = p.units,
+                max_price_paise = ask + p.headroom_paise,
+                rationale = "test",
+                exit_intent = {
+                    target_paise = p.target_paise,
+                    stop_paise = p.stop_paise,
+                    time_ms = obs.at_ms + 3600000,
+                },
+            } }
+        end
+    end
+    return {}
+end
+"#;
+
+fn day(text: &str) -> NaiveDate {
+    text.parse().unwrap()
+}
+
+fn at(session: NaiveDate, minute: i64) -> i64 {
+    session
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis()
+        + minute * 60_000
+        - 19_800_000
+}
+
+/// Ten minutes of a Nifty session at 25,050 with three strikes. The
+/// at-the-money call trades at 100 until the bar after the buy, which opens
+/// at `open` and touches both 115 and 85.
+fn session(on: &str, open: i64) -> OptionSessionData {
+    let session = day(on);
+    let contracts: Vec<_> = [2_500_000, 2_505_000, 2_510_000]
+        .into_iter()
+        .flat_map(|strike_paise| {
+            [OptionKind::Call, OptionKind::Put].map(|kind| HistoryOptionContract {
+                contract_id: 0,
+                strike_paise,
+                kind,
+            })
+        })
+        .collect();
+    let mut bars = Vec::new();
+    let mut index_bars = Vec::new();
+    for minute in OPEN_MINUTE..OPEN_MINUTE + 10 {
+        let bar_ms = at(session, minute);
+        index_bars.push(HistoryIndexBar {
+            bar_ms,
+            open: 2_505_000,
+            high: 2_505_000,
+            low: 2_505_000,
+            close: 2_505_000,
+        });
+        for contract in 0..contracts.len() {
+            let (open, high, low, close) = match (contract, minute - OPEN_MINUTE) {
+                // The at-the-money call fills here, then hits both exits.
+                (2, 6) => (open, open, open, open),
+                (2, 7) => (10_000, 11_500, 8_500, 10_000),
+                _ => (10_000, 10_000, 10_000, 10_000),
+            };
+            bars.push(HistoryOptionBar {
+                contract,
+                bar_ms,
+                open,
+                high,
+                low,
+                close,
+                volume: 7_500,
+                oi: Some(1_000),
+            });
+        }
+    }
+    OptionSessionData {
+        release: ReleaseInfo {
+            release_id: 1,
+            name: "synthetic_options".into(),
+            manifest_sha256: SHA.into(),
+            complete: true,
+        },
+        underlying: "NIFTY".into(),
+        session: OptionSessionRef {
+            session,
+            expiry: day("2026-01-08"),
+        },
+        lot_size: 75,
+        contracts,
+        bars,
+        index_bars,
+    }
+}
+
+fn request(capital: i64) -> Request {
+    Request {
+        release: ReleaseRef::pinned("synthetic_options", SHA),
+        underlying: "NIFTY".into(),
+        from: day("2026-01-05"),
+        to: day("2026-01-06"),
+        strategy: Strategy {
+            source: BUY_AT_THE_MONEY.into(),
+            params: serde_json::json!({
+                // The decision at the end of the 09:20 minute; it fills at 09:21.
+                "buy_minute": OPEN_MINUTE + 5,
+                "units": 75,
+                "headroom_paise": 100,
+                "target_paise": 11_000,
+                "stop_paise": 9_000,
+            }),
+        },
+        settings: Settings {
+            policy: Policy {
+                fees: serde_json::from_str(include_str!(
+                    "../../../../fixtures/paper-costs-zero.json"
+                ))
+                .unwrap(),
+                sizing: SizingPolicy {
+                    risk_per_trade_bps: 10_000,
+                    max_position_bps: 10_000,
+                    max_positions: 1,
+                    min_order_rupees: Amount::ZERO,
+                },
+                capital: Amount::from_integer(capital),
+                session_start_minute: OPEN_MINUTE as u32,
+                session_end_minute: 930,
+            },
+            spread: Spread::Paise(10),
+            budget: ActionBudget {
+                startup: Duration::from_secs(2),
+                call: Duration::from_millis(250),
+            },
+        },
+    }
+}
+
+fn replayed(capital: i64) -> Report {
+    let release = PinnedRelease {
+        name: "synthetic_options".into(),
+        manifest_sha256: SHA.into(),
+    };
+    // The second session opens the call far above the buy's max price.
+    let data = [session("2026-01-05", 10_000), session("2026-01-06", 10_500)];
+    replay(
+        &request(capital),
+        release,
+        SessionCounts::default(),
+        data.map(Ok),
+    )
+    .unwrap()
+}
+
+#[test]
+fn candle_fills_spreads_and_rejections_on_a_synthetic_session() {
+    let report = replayed(100_000);
+    assert!(report.research_only);
+    assert_eq!(report.release.manifest_sha256, SHA);
+    assert_eq!((report.sessions.run, report.sessions.skipped), (2, 0));
+    assert_eq!(report.fill_model.double_spread, Spread::Paise(20));
+    // The quote a strategy sees is the close with the spread each side; the
+    // buy fills at the next bar's open plus the spread; the bar that touches
+    // both the target and the stop exits at the stop, less the spread.
+    for (metrics, spread, entry, exit) in [
+        (&report.normal_spread, Spread::Paise(10), 10_010, 8_990),
+        (&report.double_spread, Spread::Paise(20), 10_020, 8_980),
+    ] {
+        assert_eq!(metrics.spread, spread);
+        assert_eq!(
+            (metrics.buy_signals, metrics.entries, metrics.trades),
+            (2, 1, 1)
+        );
+        assert_eq!(metrics.ambiguous_bars, 1);
+        assert_eq!(metrics.exits, BTreeMap::from([("stop", 1)]));
+        assert_eq!(metrics.price_limit_rejections, 1);
+        assert_eq!(metrics.affordability_rejections, 0);
+        let trade = &metrics.trade_log[0];
+        assert_eq!((trade.units, trade.lot_size), (75, 75));
+        assert_eq!((trade.entry_paise, trade.exit_paise), (entry, exit));
+        assert_eq!(trade.entry_ms, at(day("2026-01-05"), OPEN_MINUTE + 6));
+        let loss = Amount::from_paise((exit - entry) * 75);
+        assert_eq!(metrics.net_pnl, loss);
+        assert_eq!(
+            metrics.ending_cash,
+            Amount::from_integer(100_000).checked_add(loss).unwrap()
+        );
+    }
+    // One lot of the 100-rupee call needs 7,507.50; 7,000 cannot pay for it.
+    let poor = replayed(7_000);
+    for metrics in [&poor.normal_spread, &poor.double_spread] {
+        assert_eq!(metrics.trades, 0);
+        assert_eq!(metrics.affordability_rejections, 2);
+        assert_eq!(
+            metrics.entry_rejections,
+            BTreeMap::from([("sleeve_cash_insufficient", 2)])
+        );
+        assert!(metrics.unaffordable_observations > 0);
+        assert_eq!(metrics.ending_cash, Amount::from_integer(7_000));
+    }
+
+    // Each session runs only its nearest usable expiry.
+    let near = OptionSessionRef {
+        session: day("2026-01-05"),
+        expiry: day("2026-01-08"),
+    };
+    let far = OptionSessionRef {
+        expiry: day("2026-01-15"),
+        ..near
+    };
+    assert_eq!(nearest_expiries(&[far, near]), (vec![near], 1));
+}
+
+/// The shipped options sleeve and NSE_FO cost stack of the example config.
+fn shipped_policy() -> Policy {
+    let config: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../packaging/rust/paper-current.example.json"
+    ))
+    .unwrap();
+    let sleeve: nivra_core::sleeve::SleeveConfig =
+        serde_json::from_value(config["sleeves"]["options"].clone()).unwrap();
+    Policy {
+        fees: serde_json::from_value(config["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap(),
+        sizing: sleeve.policy(),
+        capital: sleeve.capital,
+        session_start_minute: 555,
+        session_end_minute: 930,
+    }
+}
+
+/// Run both shipped option strategies over the first sessions of each loaded
+/// option release, twice, and check the report's accounting.
+#[test]
+#[ignore = "requires loaded releases at NIVRA_RESEARCH_HISTORY_TEST_URL"]
+fn shipped_option_strategies_backtest_loaded_releases() {
+    let Ok(url) = std::env::var("NIVRA_RESEARCH_HISTORY_TEST_URL") else {
+        eprintln!("skipped: NIVRA_RESEARCH_HISTORY_TEST_URL is not set");
+        return;
+    };
+    let mut db = Client::connect(&url, postgres::NoTls).unwrap();
+    let strategies = [
+        (
+            include_str!("../../../../strategies/nifty_option_orb_vwap.luau"),
+            include_str!("../../../../strategies/nifty_option_orb_vwap.params.json"),
+        ),
+        (
+            include_str!("../../../../strategies/nifty_option_momentum_pullback.luau"),
+            include_str!("../../../../strategies/nifty_option_momentum_pullback.params.json"),
+        ),
+    ];
+    for (name, from, to) in [
+        ("nifty_options_minute_2017", "2017-01-01", "2017-02-28"),
+        ("nifty_options_minute", "2024-01-01", "2024-02-29"),
+    ] {
+        for (source, params) in strategies {
+            let params: serde_json::Value = serde_json::from_str(params).unwrap();
+            let request = Request {
+                release: ReleaseRef::active(name),
+                underlying: "NIFTY".into(),
+                from: day(from),
+                to: day(to),
+                strategy: Strategy {
+                    source: source.into(),
+                    params: params["params"].clone(),
+                },
+                settings: Settings {
+                    policy: shipped_policy(),
+                    spread: Spread::Bps(10),
+                    ..request(1).settings
+                },
+            };
+            let report = run(&mut db, &request).unwrap();
+            let again = run(&mut db, &request).unwrap();
+            assert!(report.research_only);
+            assert_eq!(report.release.name, name);
+            assert_eq!(report.release.manifest_sha256.len(), 64);
+            let sessions = &report.sessions;
+            assert!(sessions.run > 0);
+            assert_eq!(sessions.run + sessions.skipped, sessions.usable_sessions);
+            assert_eq!(
+                sessions.usable_sessions + sessions.farther_expiries_not_run,
+                sessions.usable_session_expiries
+            );
+            for (metrics, repeat) in [
+                (&report.normal_spread, &again.normal_spread),
+                (&report.double_spread, &again.double_spread),
+            ] {
+                assert_eq!(metrics, repeat, "a rerun must match");
+                assert!(metrics.strategy_failures.is_empty());
+                assert_eq!(metrics.trades, metrics.exits.values().sum::<u64>());
+                assert_eq!(metrics.trades, metrics.trade_log.len() as u64);
+                assert_eq!(metrics.entries, metrics.trades);
+                assert_eq!(
+                    metrics.ending_cash,
+                    metrics.starting_cash.checked_add(metrics.net_pnl).unwrap()
+                );
+                assert!(
+                    metrics
+                        .trade_log
+                        .iter()
+                        .all(|t| t.units % u64::from(t.lot_size) == 0)
+                );
+            }
+            eprintln!(
+                "{name} {}: {} sessions, trades {}/{}, affordability {}/{}, \
+                 net {}/{} in {} ms",
+                &report.strategy.source_sha256[..8],
+                sessions.run,
+                report.normal_spread.trades,
+                report.double_spread.trades,
+                report.normal_spread.affordability_rejections,
+                report.double_spread.affordability_rejections,
+                report.normal_spread.net_pnl,
+                report.double_spread.net_pnl,
+                report.runtime_ms
+            );
+        }
+    }
+}

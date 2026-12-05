@@ -1,0 +1,841 @@
+//! One spread's run over one session at a time. The book is the options
+//! sleeve's cash and its open lots; the clock is every minute with a bar.
+use super::{Metrics, Result, STRIKES_NEAR, Settings, Spread, TICK_PAISE, Trade};
+use crate::option_replay::Policy;
+use chrono::NaiveDate;
+use nivra_core::{
+    autoresearch::ist_minute,
+    finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
+    quant::OptionKind,
+    sleeve::{HoldingRisk, SizingInput, Sleeve, size},
+};
+use nivra_sandbox::luau::{
+    LuauError,
+    action::{
+        ActionBook, ActionBudget, ActionChainRow, ActionCosts, ActionExitIntent, ActionHeld,
+        ActionInstrument, ActionObservation, ActionOptionView, ActionOutput, ActionQuote,
+        ActionSide, ActionSizing, ActionSpotBar, ActionVm,
+    },
+};
+use nivra_store::market_archive::research_history::{HistoryOptionBar, OptionSessionData};
+use std::collections::BTreeMap;
+
+const MINUTE_MS: i64 = 60_000;
+const UNDERLYING_KEY: &str = "NSE_INDEX|Nifty 50";
+
+fn paise(value: i64) -> Amount {
+    Amount::from_paise(value)
+}
+
+fn floor_paise(amount: Amount) -> Result<i64> {
+    Ok(i64::try_from(amount.checked_floor_ratio(paise(1))?)?)
+}
+
+fn ceil_paise(amount: Amount) -> Result<i64> {
+    let floor = floor_paise(amount)?;
+    Ok(if paise(floor) < amount {
+        floor + 1
+    } else {
+        floor
+    })
+}
+
+fn units(count: u64) -> Amount {
+    Amount::from_unsigned(count)
+}
+
+fn sell_order(turnover: Money) -> CostOrder {
+    // Every lot is bought and sold in the same session.
+    CostOrder {
+        side: Side::Sell,
+        class: CostClass::Option,
+        intraday: turnover,
+        delivery: Money::ZERO,
+    }
+}
+
+/// One usable session of one expiry, indexed for the minute clock.
+pub(super) struct Session<'a> {
+    data: &'a OptionSessionData,
+    keys: Vec<String>,
+    /// Each contract's place on the strike ladder.
+    ladder: Vec<i64>,
+    strikes: Vec<i64>,
+    /// Every minute with an option or index bar, in order, with the option
+    /// bars of that minute and the count of index bars up to and including it.
+    minutes: Vec<Minute>,
+    spot_bars: Vec<ActionSpotBar>,
+    days_to_expiry: i64,
+}
+
+struct Minute {
+    at: i64,
+    bars: std::ops::Range<usize>,
+    /// Index bars through this minute; the last is this minute's when `spot`.
+    spot_count: usize,
+    spot: bool,
+}
+
+impl<'a> Session<'a> {
+    /// `Err` names why the session cannot run.
+    pub(super) fn new(data: &'a OptionSessionData) -> std::result::Result<Self, &'static str> {
+        if data.index_bars.is_empty() {
+            return Err("index_bars_missing");
+        }
+        if data.bars.is_empty() || data.contracts.is_empty() {
+            return Err("option_bars_missing");
+        }
+        if data.lot_size == 0 {
+            return Err("lot_size_invalid");
+        }
+        let mut strikes: Vec<i64> = data.contracts.iter().map(|c| c.strike_paise).collect();
+        strikes.sort_unstable();
+        strikes.dedup();
+        let ladder = data
+            .contracts
+            .iter()
+            .map(|c| strikes.binary_search(&c.strike_paise).unwrap_or(0) as i64)
+            .collect();
+        let expiry = data.session.expiry.format("%Y%m%d");
+        let keys = data
+            .contracts
+            .iter()
+            .map(|c| {
+                let kind = match c.kind {
+                    OptionKind::Call => "CE",
+                    OptionKind::Put => "PE",
+                };
+                format!(
+                    "NSE_FO|{}{expiry}{}{kind}",
+                    data.underlying,
+                    c.strike_paise / 100
+                )
+            })
+            .collect();
+        let mut times: Vec<i64> = data
+            .bars
+            .iter()
+            .map(|b| b.bar_ms)
+            .chain(data.index_bars.iter().map(|b| b.bar_ms))
+            .collect();
+        times.sort_unstable();
+        times.dedup();
+        let (mut bar, mut spot) = (0, 0);
+        let minutes = times
+            .into_iter()
+            .map(|at| {
+                let start = bar;
+                while bar < data.bars.len() && data.bars[bar].bar_ms == at {
+                    bar += 1;
+                }
+                let here = spot < data.index_bars.len() && data.index_bars[spot].bar_ms == at;
+                spot += usize::from(here);
+                Minute {
+                    at,
+                    bars: start..bar,
+                    spot_count: spot,
+                    spot: here,
+                }
+            })
+            .collect();
+        let spot_bars = data
+            .index_bars
+            .iter()
+            .map(|b| ActionSpotBar {
+                minute: ist_minute(b.bar_ms).into(),
+                open_paise: b.open,
+                high_paise: b.high,
+                low_paise: b.low,
+                close_paise: b.close,
+            })
+            .collect();
+        Ok(Self {
+            data,
+            keys,
+            ladder,
+            strikes,
+            minutes,
+            spot_bars,
+            days_to_expiry: (data.session.expiry - data.session.session).num_days(),
+        })
+    }
+
+    fn bar(&self, minute: &Minute, contract: usize) -> Option<&HistoryOptionBar> {
+        let bars = &self.data.bars[minute.bars.clone()];
+        bars.binary_search_by_key(&contract, |b| b.contract)
+            .ok()
+            .map(|i| &bars[i])
+    }
+
+    fn lot(&self) -> u64 {
+        u64::from(self.data.lot_size)
+    }
+
+    fn session_date(&self) -> NaiveDate {
+        self.data.session.session
+    }
+}
+
+/// The strategy in this process. A failed call drops its globals, as it ends
+/// a paper worker, and the next call loads the script again.
+struct Script {
+    source: String,
+    params_json: String,
+    budget: ActionBudget,
+    vm: Option<ActionVm>,
+}
+
+impl Script {
+    fn call(
+        &mut self,
+        obs: &ActionObservation<'_>,
+    ) -> std::result::Result<Vec<ActionOutput>, LuauError> {
+        let mut vm = match self.vm.take() {
+            Some(vm) => vm,
+            None => ActionVm::load(&self.source, &self.params_json, self.budget)?,
+        };
+        let actions = vm.on_observation(obs)?;
+        self.vm = Some(vm);
+        Ok(actions)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Held {
+    units: u64,
+    entry_paise: i64,
+    entry_ms: i64,
+    /// Turnover plus the buy fee.
+    cost: Amount,
+    buy_fee: Amount,
+    mark: i64,
+    marked_at: i64,
+    exit: ActionExitIntent,
+}
+
+/// What a buy was decided on.
+#[derive(Clone, Copy)]
+struct Seen {
+    contract: usize,
+    ask: i64,
+    depth: u64,
+    lot: u64,
+    equity: Amount,
+    at_ms: i64,
+}
+
+struct PendingEntry {
+    contract: usize,
+    units: u64,
+    max_price: i64,
+    exit: ActionExitIntent,
+    fill_at: i64,
+}
+
+/// Session-scoped book state.
+struct Day {
+    held: BTreeMap<usize, Held>,
+    entries: Vec<PendingEntry>,
+    /// Strategy sells waiting for the contract's next bar.
+    exits: Vec<usize>,
+    entries_today: u64,
+    last_exit_at_ms: Option<i64>,
+    realised_today: Amount,
+}
+
+impl Default for Day {
+    fn default() -> Self {
+        Self {
+            held: BTreeMap::new(),
+            entries: Vec::new(),
+            exits: Vec::new(),
+            entries_today: 0,
+            last_exit_at_ms: None,
+            realised_today: Amount::ZERO,
+        }
+    }
+}
+
+/// One spread's run across every session.
+pub(super) struct Run {
+    spread: Spread,
+    script: Script,
+    costs: CostStack,
+    capital: Amount,
+    cash: Amount,
+    peak: Amount,
+    metrics: Metrics,
+}
+
+fn bump(map: &mut BTreeMap<&'static str, u64>, code: &'static str) {
+    *map.entry(code).or_default() += 1;
+}
+
+impl Run {
+    pub(super) fn new(
+        source: &str,
+        params_json: &str,
+        spread: Spread,
+        settings: &Settings,
+    ) -> Self {
+        let capital = settings.policy.capital;
+        Self {
+            spread,
+            script: Script {
+                source: source.to_owned(),
+                params_json: params_json.to_owned(),
+                budget: settings.budget,
+                vm: None,
+            },
+            costs: settings.policy.fees.clone(),
+            capital,
+            cash: capital,
+            peak: capital,
+            metrics: Metrics {
+                spread,
+                observations: 0,
+                unaffordable_observations: 0,
+                empty_chain_observations: 0,
+                strategy_failures: BTreeMap::new(),
+                buy_signals: 0,
+                entries: 0,
+                trades: 0,
+                wins: 0,
+                losses: 0,
+                exits: BTreeMap::new(),
+                affordability_rejections: 0,
+                price_limit_rejections: 0,
+                entry_rejections: BTreeMap::new(),
+                ambiguous_bars: 0,
+                starting_cash: capital,
+                ending_cash: capital,
+                gross_pnl: Amount::ZERO,
+                fees: Amount::ZERO,
+                net_pnl: Amount::ZERO,
+                return_bps: 0,
+                max_drawdown: Amount::ZERO,
+                max_drawdown_bps: 0,
+                trade_log: Vec::new(),
+            },
+        }
+    }
+
+    pub(super) fn finish(mut self) -> Result<Metrics> {
+        let m = &mut self.metrics;
+        m.ending_cash = self.cash;
+        m.net_pnl = self.cash.checked_sub(self.capital)?;
+        m.return_bps = i64::try_from(
+            m.net_pnl
+                .checked_mul(Amount::from_integer(10_000))?
+                .checked_floor_ratio(self.capital)?,
+        )?;
+        Ok(self.metrics)
+    }
+
+    fn reject(&mut self, code: &'static str) {
+        bump(&mut self.metrics.entry_rejections, code);
+        match code {
+            "price_above_limit" => self.metrics.price_limit_rejections += 1,
+            "sleeve_cash_insufficient"
+            | "size_below_lot"
+            | "size_below_min_order"
+            | "sizing_policy_exceeded" => self.metrics.affordability_rejections += 1,
+            _ => {}
+        }
+    }
+
+    fn equity(&self, day: &Day) -> Result<Amount> {
+        day.held.values().try_fold(self.cash, |sum, h| {
+            Ok(sum.checked_add(paise(h.mark).checked_mul(units(h.units))?)?)
+        })
+    }
+
+    fn mark_drawdown(&mut self, day: &Day) -> Result<()> {
+        let equity = self.equity(day)?;
+        if equity > self.peak {
+            self.peak = equity;
+        }
+        let drawdown = self.peak.checked_sub(equity)?;
+        if drawdown > self.metrics.max_drawdown {
+            self.metrics.max_drawdown = drawdown;
+            self.metrics.max_drawdown_bps = u64::try_from(
+                drawdown
+                    .checked_mul(Amount::from_integer(10_000))?
+                    .checked_floor_ratio(self.peak)?,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Run one session. Nothing is held across sessions.
+    pub(super) fn session(&mut self, s: &Session<'_>, policy: &Policy) -> Result<()> {
+        let mut day = Day::default();
+        let start = i64::from(policy.session_start_minute);
+        let end = i64::from(policy.session_end_minute);
+        for minute in &s.minutes {
+            self.fill_entries(s, minute, &mut day)?;
+            self.protect(s, minute, &mut day)?;
+            self.mark_drawdown(&day)?;
+            let clock = i64::from(ist_minute(minute.at));
+            if minute.spot && (start..end).contains(&clock) {
+                self.observe(s, minute, &mut day, policy)?;
+            }
+        }
+        for _ in day.entries.drain(..) {
+            bump(&mut self.metrics.entry_rejections, "session_ended");
+        }
+        let held: Vec<_> = day.held.keys().copied().collect();
+        let last = s.minutes.last().map_or(0, |m| m.at);
+        for contract in held {
+            let mark = day.held[&contract].mark;
+            self.exit(
+                s,
+                &mut day,
+                contract,
+                last,
+                self.spread.sell(mark),
+                "session_close",
+            )?;
+        }
+        self.mark_drawdown(&day)
+    }
+
+    /// Fill the entries decided one minute ago at this minute's opens.
+    fn fill_entries(&mut self, s: &Session<'_>, minute: &Minute, day: &mut Day) -> Result<()> {
+        let due: Vec<_> = {
+            let (due, later) = std::mem::take(&mut day.entries)
+                .into_iter()
+                .partition(|e| e.fill_at <= minute.at);
+            day.entries = later;
+            due
+        };
+        for entry in due {
+            let Some(bar) = s
+                .bar(minute, entry.contract)
+                .filter(|_| entry.fill_at == minute.at)
+            else {
+                self.reject("quote_unavailable");
+                continue;
+            };
+            let price = self.spread.buy(bar.open);
+            if price > entry.max_price {
+                self.reject("price_above_limit");
+                continue;
+            }
+            let turnover = paise(price).checked_mul(units(entry.units))?;
+            let fee = self
+                .costs
+                .charge(CostOrder::delivery(
+                    Side::Buy,
+                    CostClass::Option,
+                    Money::try_from(turnover)?,
+                ))?
+                .amount();
+            let cost = turnover.checked_add(fee)?;
+            if cost > self.cash {
+                self.reject("sleeve_cash_insufficient");
+                continue;
+            }
+            self.cash = self.cash.checked_sub(cost)?;
+            self.metrics.entries += 1;
+            day.entries_today += 1;
+            let held = day.held.entry(entry.contract).or_insert(Held {
+                units: 0,
+                entry_paise: price,
+                entry_ms: minute.at,
+                cost: Amount::ZERO,
+                buy_fee: Amount::ZERO,
+                mark: bar.close,
+                marked_at: minute.at,
+                exit: entry.exit,
+            });
+            held.units += entry.units;
+            held.cost = held.cost.checked_add(cost)?;
+            held.buy_fee = held.buy_fee.checked_add(fee)?;
+            held.exit = entry.exit;
+            held.entry_paise = ceil_paise(
+                held.cost
+                    .checked_sub(held.buy_fee)?
+                    .checked_div(units(held.units))?,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Strategy sells, then time exits at the open, then the stop before the
+    /// target inside the bar, then the mark.
+    fn protect(&mut self, s: &Session<'_>, minute: &Minute, day: &mut Day) -> Result<()> {
+        let held: Vec<_> = day.held.keys().copied().collect();
+        for contract in held {
+            let Some(bar) = s.bar(minute, contract) else {
+                continue;
+            };
+            let h = day.held[&contract];
+            let sell = |price| self.spread.sell(price);
+            if let Some(i) = day.exits.iter().position(|&c| c == contract) {
+                day.exits.swap_remove(i);
+                self.exit(s, day, contract, minute.at, sell(bar.open), "strategy_sell")?;
+                continue;
+            }
+            if h.exit.time_ms.is_some_and(|time| time <= minute.at) {
+                self.exit(s, day, contract, minute.at, sell(bar.open), "time")?;
+                continue;
+            }
+            let stop = h.exit.stop_paise.filter(|&stop| bar.low <= stop);
+            let target = h.exit.target_paise.filter(|&target| bar.high >= target);
+            if let Some(stop) = stop {
+                if target.is_some() {
+                    self.metrics.ambiguous_bars += 1;
+                }
+                let at = sell(bar.open.min(stop));
+                self.exit(s, day, contract, minute.at, at, "stop")?;
+            } else if let Some(target) = target {
+                let at = sell(bar.open.max(target));
+                self.exit(s, day, contract, minute.at, at, "target")?;
+            } else if let Some(h) = day.held.get_mut(&contract) {
+                h.mark = bar.close;
+                h.marked_at = minute.at;
+            }
+        }
+        Ok(())
+    }
+
+    fn exit(
+        &mut self,
+        s: &Session<'_>,
+        day: &mut Day,
+        contract: usize,
+        at: i64,
+        price: i64,
+        reason: &'static str,
+    ) -> Result<()> {
+        let Some(h) = day.held.remove(&contract) else {
+            return Ok(());
+        };
+        day.exits.retain(|&c| c != contract);
+        let proceeds = paise(price).checked_mul(units(h.units))?;
+        let fee = self
+            .costs
+            .charge(sell_order(Money::try_from(proceeds)?))?
+            .amount();
+        self.cash = self.cash.checked_add(proceeds)?.checked_sub(fee)?;
+        let net = proceeds.checked_sub(fee)?.checked_sub(h.cost)?;
+        let fees = fee.checked_add(h.buy_fee)?;
+        let m = &mut self.metrics;
+        m.trades += 1;
+        if net > Amount::ZERO {
+            m.wins += 1;
+        } else {
+            m.losses += 1;
+        }
+        bump(&mut m.exits, reason);
+        m.fees = m.fees.checked_add(fees)?;
+        m.gross_pnl = m.gross_pnl.checked_add(net.checked_add(fees)?)?;
+        day.last_exit_at_ms = Some(at);
+        day.realised_today = day.realised_today.checked_add(net)?;
+        m.trade_log.push(Trade {
+            session: s.session_date(),
+            expiry: s.data.session.expiry,
+            instrument_key: s.keys[contract].clone(),
+            lot_size: s.data.lot_size,
+            units: h.units,
+            entry_ms: h.entry_ms,
+            entry_paise: h.entry_paise,
+            exit_ms: at,
+            exit_paise: price,
+            exit_reason: reason,
+            fees,
+            net_pnl: net,
+        });
+        Ok(())
+    }
+
+    fn observe(
+        &mut self,
+        s: &Session<'_>,
+        minute: &Minute,
+        day: &mut Day,
+        policy: &Policy,
+    ) -> Result<()> {
+        // The last instant of the minute: live, that bar is still forming and
+        // spot is its latest tick, so the minute's own bar is the forming bar.
+        let at_ms = minute.at + MINUTE_MS - 1;
+        let spot = s.spot_bars[minute.spot_count - 1].close_paise;
+        let atm = s
+            .strikes
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, strike)| (*strike - spot).abs())
+            .map_or(0, |(i, _)| i as i64);
+        let lot = s.lot();
+        let mut rows = Vec::new();
+        let mut quotes = Vec::new();
+        let mut depth = BTreeMap::new();
+        for (contract, c) in s.data.contracts.iter().enumerate() {
+            let offset = s.ladder[contract] - atm;
+            let held = day.held.contains_key(&contract);
+            if offset.abs() > STRIKES_NEAR && !held {
+                continue;
+            }
+            let Some(bar) = s.bar(minute, contract) else {
+                continue;
+            };
+            let (bid, ask) = (self.spread.sell(bar.close), self.spread.buy(bar.close));
+            let volume = u64::try_from(bar.volume).unwrap_or(0);
+            let key = s.keys[contract].as_str();
+            quotes.push((
+                key,
+                ActionQuote {
+                    bid_paise: Some(bid),
+                    ask_paise: Some(ask),
+                    last_paise: None,
+                    bid_units: volume,
+                    ask_units: volume,
+                    at_ms,
+                },
+            ));
+            depth.insert(contract, (bid, ask, volume));
+            if offset.abs() > STRIKES_NEAR {
+                continue;
+            }
+            let turnover = Money::try_from(paise(ask).checked_mul(units(lot))?)?;
+            let lot_cash = self
+                .costs
+                .cash_requirement(turnover, CostClass::Option, false, 0)?;
+            let round_trip = self
+                .costs
+                .cash_requirement(turnover, CostClass::Option, true, 2)?;
+            let turnover_value = turnover.amount().to_f64();
+            let fee_bps = (round_trip.amount().to_f64() - turnover_value) / turnover_value * 1e4;
+            let mid = (bid + ask) as f64 / 2.0;
+            rows.push(ActionChainRow {
+                instrument_key: key,
+                option: c.kind,
+                strike_paise: c.strike_paise,
+                offset,
+                lot_size: lot,
+                bid_paise: bid,
+                ask_paise: ask,
+                spread_ticks: ((ask - bid) / TICK_PAISE) as u64,
+                depth_lots: volume / lot,
+                quote_age_ms: 0,
+                open_interest: bar.oi.and_then(|oi| u64::try_from(oi).ok()),
+                lot_cash_paise: ceil_paise(lot_cash.amount())?,
+                affordable_lots: self.costs.affordable_cash_lots(
+                    Price::try_from(paise(ask).checked_mul(units(lot))?)?,
+                    self.cash,
+                    i64::MAX,
+                    CostClass::Option,
+                    false,
+                    0,
+                )?,
+                round_trip_cost_bps: ((fee_bps + (ask - bid) as f64 / mid * 1e4) * 100.0).round()
+                    / 100.0,
+            });
+        }
+        let kind_order = |kind: OptionKind| matches!(kind, OptionKind::Put);
+        rows.sort_by_key(|row| (row.offset, kind_order(row.option)));
+        self.metrics.observations += 1;
+        if rows.is_empty() {
+            self.metrics.empty_chain_observations += 1;
+        } else if rows.iter().all(|row| row.affordable_lots == 0) {
+            self.metrics.unaffordable_observations += 1;
+        }
+        let equity = self.equity(day)?;
+        let drawdown_bps = if equity < self.capital {
+            u64::try_from(
+                self.capital
+                    .checked_sub(equity)?
+                    .checked_mul(Amount::from_integer(10_000))?
+                    .checked_floor_ratio(self.capital)?,
+            )?
+        } else {
+            0
+        };
+        let sizing = &policy.sizing;
+        let instruments = quotes
+            .iter()
+            .map(|(key, _)| ActionInstrument {
+                key,
+                tick_paise: TICK_PAISE,
+                lot_size: lot,
+            })
+            .collect();
+        let positions = day
+            .held
+            .iter()
+            .map(|(&contract, h)| {
+                (
+                    s.keys[contract].as_str(),
+                    ActionHeld {
+                        units: h.units,
+                        entry_paise: h.entry_paise,
+                        mark_paise: h.mark,
+                        marked_at_ms: h.marked_at,
+                        exit_intent: h.exit,
+                    },
+                )
+            })
+            .collect();
+        let costs = &self.costs;
+        let bps = |rate: Money| rate.amount().to_f64();
+        let obs = ActionObservation {
+            at_ms,
+            prospects: Vec::new(),
+            quotes,
+            positions,
+            instruments,
+            book: ActionBook {
+                sleeve: Sleeve::Options,
+                equity_paise: floor_paise(equity)?,
+                cash_paise: floor_paise(self.cash)?,
+                open_positions: day.held.len() as u64,
+                max_positions: sizing.max_positions.into(),
+                realised_today_paise: floor_paise(day.realised_today)?,
+                drawdown_bps,
+            },
+            options: Some(ActionOptionView {
+                underlying_key: UNDERLYING_KEY,
+                spot_paise: spot,
+                spot_age_ms: 0,
+                expiry: s.data.session.expiry.to_string(),
+                days_to_expiry: s.days_to_expiry,
+                expiry_day: s.days_to_expiry == 0,
+                atm_strike_paise: s.strikes[atm as usize],
+                open_minute: i64::from(policy.session_start_minute),
+                entries_today: day.entries_today,
+                last_exit_at_ms: day.last_exit_at_ms,
+                spot_bars: s.spot_bars[..minute.spot_count].to_vec(),
+                rows,
+            }),
+            sizing: ActionSizing {
+                risk_per_trade_bps: sizing.risk_per_trade_bps.into(),
+                max_position_bps: sizing.max_position_bps.into(),
+                max_positions: sizing.max_positions.into(),
+            },
+            costs: ActionCosts {
+                slippage_bps: bps(costs.slippage_bps),
+                brokerage_bps: bps(costs.brokerage_bps),
+                exchange_bps: bps(costs.exchange_bps),
+                sebi_bps: bps(costs.sebi_bps),
+                stamp_duty_buy_bps: bps(costs.stamp_duty_buy_bps),
+                gst_bps: bps(costs.gst_bps),
+                buy_bps: 0.0,
+                sell_bps: 0.0,
+            },
+        };
+        let actions = match self.script.call(&obs) {
+            Ok(actions) => actions,
+            Err(error) => {
+                bump(&mut self.metrics.strategy_failures, error.code.as_str());
+                return Ok(());
+            }
+        };
+        let by_key: BTreeMap<&str, usize> = depth
+            .keys()
+            .map(|&contract| (s.keys[contract].as_str(), contract))
+            .collect();
+        for action in actions {
+            let Some(&contract) = by_key.get(action.instrument_key.as_str()) else {
+                self.reject("quote_unavailable");
+                continue;
+            };
+            match action.side {
+                ActionSide::Buy => {
+                    self.metrics.buy_signals += 1;
+                    let (_, ask, depth) = depth[&contract];
+                    let seen = Seen {
+                        contract,
+                        ask,
+                        depth,
+                        lot,
+                        equity,
+                        at_ms,
+                    };
+                    let entry = self.size(day, &action, seen, policy)?;
+                    match entry {
+                        Ok(entry) => day.entries.push(entry),
+                        Err(code) => self.reject(code),
+                    }
+                }
+                ActionSide::Sell if day.held.contains_key(&contract) => {
+                    day.exits.push(contract);
+                }
+                ActionSide::ReviseExit => {
+                    if let Some(h) = day.held.get_mut(&contract) {
+                        let revised = action.exit_intent;
+                        h.exit.target_paise = revised.target_paise.or(h.exit.target_paise);
+                        h.exit.stop_paise = revised.stop_paise.or(h.exit.stop_paise);
+                        h.exit.time_ms = revised.time_ms.or(h.exit.time_ms);
+                    }
+                }
+                ActionSide::Sell => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Size a buy as the paper book would, from the quote it saw.
+    fn size(
+        &self,
+        day: &Day,
+        action: &ActionOutput,
+        seen: Seen,
+        policy: &Policy,
+    ) -> Result<std::result::Result<PendingEntry, &'static str>> {
+        let Seen {
+            contract,
+            ask,
+            depth,
+            lot,
+            equity,
+            at_ms,
+        } = seen;
+        let Some(stop) = action.exit_intent.stop_paise.filter(|&stop| stop > 0) else {
+            return Ok(Err("action_stop_missing"));
+        };
+        if action.exit_intent.time_ms.is_some_and(|time| time <= at_ms) {
+            return Ok(Err("action_time_exit_expired"));
+        }
+        let max_price = action.limit_price_paise.unwrap_or(ask);
+        if max_price <= 0 {
+            return Ok(Err("action_max_price_invalid"));
+        }
+        let held = day.held.get(&contract);
+        let input = SizingInput {
+            sleeve_equity: equity,
+            sleeve_cash: self.cash,
+            open_positions: u32::try_from(day.held.len())?,
+            opens_position: held.is_none(),
+            held_value: held.map_or(Ok(Amount::ZERO), |h| {
+                paise(h.mark).checked_mul(units(h.units))
+            })?,
+            held_risk: held.map_or_else(HoldingRisk::default, |h| HoldingRisk {
+                units: h.units,
+                cost: h.cost,
+            }),
+            tick: Price::try_from(paise(TICK_PAISE))?,
+            max_price: Price::try_from(paise(max_price))?,
+            stop: Price::try_from(paise(stop))?,
+            ask_units: depth,
+            lot,
+            costs: &self.costs,
+            class: CostClass::Option,
+            conviction: match action.conviction {
+                Some(value) if value > 0.0 && value <= 1.0 => Amount::parse(&value.to_string())?,
+                Some(_) => return Ok(Err("action_conviction_invalid")),
+                None => Amount::from_integer(1),
+            },
+        };
+        Ok(match size(&policy.sizing, &input, action.units)? {
+            Ok(units) => Ok(PendingEntry {
+                contract,
+                units,
+                max_price,
+                exit: action.exit_intent,
+                fill_at: at_ms + 1,
+            }),
+            Err(refusal) => Err(refusal.code()),
+        })
+    }
+}

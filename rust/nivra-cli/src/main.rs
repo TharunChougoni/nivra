@@ -279,6 +279,8 @@ enum Command {
     RankerWorker,
     /// Compile a Luau strategy in its sandbox and run it on a synthetic market; never trades.
     StrategyCheck(runtime::strategy::check::Args),
+    /// Backtest an option strategy on research_history minute bars; research only, never trades.
+    OptionBacktest(runtime::market_archive::option_backtest::Args),
     /// Settle one interrupted current-session history attempt as reviewed failed/no-replay.
     HistoryRecover {
         #[arg(long)]
@@ -375,6 +377,7 @@ fn main() -> ExitCode {
         Command::StrategyWorker => served(nivra_sandbox::luau::action::run_action_worker_stdio()),
         Command::RankerWorker => served(nivra_sandbox::luau::ranker::run_ranker_worker_stdio()),
         Command::StrategyCheck(args) => runtime::strategy::check::entry(&args),
+        Command::OptionBacktest(args) => runtime::market_archive::option_backtest::entry(&args),
         Command::Strategy { config, command } => runtime::strategy_library::entry(&config, command),
         Command::Alert {
             config,
