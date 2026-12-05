@@ -320,7 +320,7 @@ impl ScopedTaskSpec {
             || caps.wall_millis == 0
             || caps.wall_millis > 600_000
             || caps.output_bytes == 0
-            || caps.output_bytes > 65_536
+            || caps.output_bytes > 131_072
             || caps.memory_bytes == 0
             || caps.memory_bytes > 4 * 1024 * 1024 * 1024
             || self.created_at_ms != now
