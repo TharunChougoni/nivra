@@ -4,7 +4,6 @@ use crate::{
     historical::{Event, Manifest, Report, Runner},
 };
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::fmt;
 pub const MAX_MANIFEST: usize = 512 * 1024;
 pub const MAX_EVENTS: usize = 4 * 1024 * 1024;
@@ -34,12 +33,7 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-pub fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
+pub use crate::hash::sha256_hex as digest;
 pub use crate::rules::engine_fingerprint;
 #[derive(Debug, Serialize)]
 pub struct EquityPoint {

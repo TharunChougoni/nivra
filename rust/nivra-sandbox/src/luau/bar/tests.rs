@@ -1,3 +1,4 @@
+use super::super::wire::{read_frame, serve_worker};
 use super::*;
 
 fn init(source: &str) -> BarWorkerInit {
@@ -288,7 +289,7 @@ fn the_worker_answers_each_frame_and_refuses_a_malformed_one() {
     }
 
     let mut output = Vec::new();
-    serve(frames.as_slice(), &mut output).unwrap();
+    serve_worker::<BarVm>(frames.as_slice(), &mut output).unwrap();
     let mut replies = Vec::new();
     let (mut rest, mut body) = (output.as_slice(), Vec::new());
     while read_frame(&mut rest, &mut body).unwrap() {
@@ -312,7 +313,7 @@ fn the_worker_answers_each_frame_and_refuses_a_malformed_one() {
 
     for end in (1..frames.len()).step_by(7) {
         // A cut anywhere is an error or, between frames, a clean end.
-        let _ = serve(&frames[..end], std::io::sink());
+        let _ = serve_worker::<BarVm>(&frames[..end], std::io::sink());
     }
     let mut full_frame = Vec::new();
     full.encode(&mut full_frame);
@@ -322,7 +323,7 @@ fn the_worker_answers_each_frame_and_refuses_a_malformed_one() {
     let mut count = full_frame[4..].to_vec();
     count[9..13].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(BarWorkerBatch::decode(&count).is_err());
-    assert!(serve([255; 8].as_slice(), std::io::sink()).is_err());
+    assert!(serve_worker::<BarVm>([255; 8].as_slice(), std::io::sink()).is_err());
     for hostile in [
         &[1, 255, 255, 255, 255][..],
         &[2],

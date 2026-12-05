@@ -2,12 +2,11 @@
 //! observations and option touches. The only ledger is a fresh virtual book.
 use chrono::NaiveDate;
 use nivra_core::{
-    autoresearch::ist_minute,
     execution::{ExitIntent, Instrument, Portfolio, Quote},
     finance::{Amount, CostClass, CostStack, FeeSchedule, Price},
     market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract, Segment},
     sleeve::{Allocation, SizingInput, SizingPolicy, Sleeve, size},
-    time::ExchangeDate,
+    time::{ExchangeDate, ist_minute},
 };
 use nivra_store::market_archive::{
     ArchiveClient,

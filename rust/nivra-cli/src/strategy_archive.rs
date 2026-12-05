@@ -258,10 +258,7 @@ pub fn export_features_configured(
             return Err(rejected());
         }
         let event: Event = serde_json::from_slice(raw).map_err(|_| rejected())?;
-        let date = chrono::DateTime::from_timestamp_millis(event.at)
-            .ok_or_else(rejected)?
-            .with_timezone(&chrono::FixedOffset::east_opt(19_800).ok_or_else(rejected)?)
-            .date_naive();
+        let date = nivra_core::time::ist_date_opt(event.at).ok_or_else(rejected)?;
         if last.is_some_and(|at| event.at <= at)
             || event.available_at > event.at
             || event.observations.len() > 200

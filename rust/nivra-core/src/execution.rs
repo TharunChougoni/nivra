@@ -2,7 +2,7 @@
 use crate::finance::{Amount, CostClass, CostOrder, CostStack, FeeSchedule, Money, Price, Side};
 use crate::market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract, Segment};
 use crate::sleeve::{Allocation, HoldingRisk, Sleeve, SleevePolicies};
-use chrono::{DateTime, FixedOffset, NaiveDate, Timelike, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod sells;
@@ -142,9 +142,7 @@ impl Quote {
     }
 }
 pub(crate) fn local(now: i64) -> Result<DateTime<FixedOffset>> {
-    Ok(DateTime::<Utc>::from_timestamp_millis(now)
-        .ok_or("simulation_clock_range")?
-        .with_timezone(&FixedOffset::east_opt(19800).ok_or("simulation_offset")?))
+    Ok(crate::time::ist_datetime(now).ok_or("simulation_clock_range")?)
 }
 /// Runtime policy only; never serialized into financial or scanner state.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

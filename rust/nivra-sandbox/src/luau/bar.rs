@@ -9,13 +9,11 @@ mod wire;
 
 use super::{
     BAR_MEMORY_LIMIT, LuauError, LuauErrorCode, LuauLimits, LuauVm, MAX_EXACT, freeze_strict_table,
-    params_table, whole, wire::read_frame,
+    params_table, whole,
+    wire::{Decoded, LuauWorker, run_worker_stdio},
 };
 use mlua::{Function, Lua, Table, Value};
-use std::{
-    io::{Read, Write},
-    time::Duration,
-};
+use std::time::Duration;
 
 pub const BAR_ENTRYPOINT: &str = "on_bars";
 pub const BAR_TICK_LIMIT: u64 = 50_000_000;
@@ -376,43 +374,38 @@ fn target(entry: &Value, ids: &[i64]) -> Result<(usize, u64), String> {
     }
 }
 
+impl LuauWorker for BarVm {
+    const NAME: &'static str = "bar_worker";
+    const ADDRESS_SPACE: u64 = WORKER_ADDRESS_SPACE;
+
+    fn init(frame: &[u8], reply: &mut Vec<u8>) -> Decoded<Option<Self>> {
+        let init = BarWorkerInit::decode(frame)?;
+        match Self::new(&init) {
+            Ok(vm) => {
+                wire::encode_reply(&Ok(Vec::new()), reply);
+                Ok(Some(vm))
+            }
+            Err(error) => {
+                wire::encode_reply(&Err(error.into()), reply);
+                Ok(None)
+            }
+        }
+    }
+
+    fn handle(&mut self, frame: &[u8], reply: &mut Vec<u8>) -> Decoded<bool> {
+        let outcome = self
+            .on_bars(&BarWorkerBatch::decode(frame)?)
+            .map_err(BarWorkerFailure::from);
+        wire::encode_reply(&outcome, reply);
+        Ok(outcome.is_ok())
+    }
+}
+
 /// Serve one strategy over stdin and stdout until stdin closes or the script
 /// fails. Call it first in a process of its own: it takes away the process's
 /// files, network and children before it reads anything.
 pub fn run_bar_worker_stdio() -> Result<(), String> {
-    crate::hardening::apply_worker_hardening(WORKER_ADDRESS_SPACE)
-        .map_err(|error| format!("bar_worker_hardening_failed: {error}"))?;
-    serve(std::io::stdin().lock(), std::io::stdout().lock())
-}
-
-fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
-    let mut frame = Vec::new();
-    let mut send = |reply: &BarWorkerReply| {
-        let mut bytes = Vec::new();
-        wire::encode_reply(reply, &mut bytes);
-        output
-            .write_all(&bytes)
-            .and_then(|()| output.flush())
-            .map_err(|_| "bar_worker_output_closed".to_owned())
-    };
-    if !read_frame(&mut input, &mut frame)? {
-        return Err("bar_worker_init_missing".into());
-    }
-    let mut vm = match BarVm::new(&BarWorkerInit::decode(&frame)?) {
-        Ok(vm) => vm,
-        Err(error) => return send(&Err(error.into())),
-    };
-    send(&Ok(Vec::new()))?;
-    while read_frame(&mut input, &mut frame)? {
-        let reply = vm
-            .on_bars(&BarWorkerBatch::decode(&frame)?)
-            .map_err(BarWorkerFailure::from);
-        send(&reply)?;
-        if reply.is_err() {
-            break;
-        }
-    }
-    Ok(())
+    run_worker_stdio::<BarVm>()
 }
 
 pub use wire::{decode_reply, max_reply_bytes};

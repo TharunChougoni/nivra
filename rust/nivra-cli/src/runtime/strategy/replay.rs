@@ -84,11 +84,7 @@ impl Parameters {
 }
 
 fn local(at: i64) -> std::result::Result<chrono::DateTime<chrono::FixedOffset>, &'static str> {
-    Ok(chrono::DateTime::from_timestamp_millis(at)
-        .ok_or("strategy_replay_clock_invalid")?
-        .with_timezone(
-            &chrono::FixedOffset::east_opt(19_800).ok_or("strategy_replay_clock_invalid")?,
-        ))
+    nivra_core::time::ist_datetime(at).ok_or("strategy_replay_clock_invalid")
 }
 
 fn arithmetic<T, E>(value: std::result::Result<T, E>) -> std::result::Result<T, &'static str> {

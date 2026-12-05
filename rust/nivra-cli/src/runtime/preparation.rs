@@ -69,9 +69,7 @@ fn session_minute_ms(session: NaiveDate, minute: u32) -> Result<i64> {
     Ok(session
         .and_hms_opt(minute / 60, minute % 60, 0)
         .ok_or("history_preparation_request")?
-        .and_local_timezone(
-            chrono::FixedOffset::east_opt(19_800).ok_or("history_preparation_request")?,
-        )
+        .and_local_timezone(nivra_core::time::ist_offset())
         .single()
         .ok_or("history_preparation_request")?
         .timestamp_millis())

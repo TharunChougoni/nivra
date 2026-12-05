@@ -120,13 +120,6 @@ pub struct StrategyMetadata {
     pub modes: BTreeSet<DeploymentMode>,
 }
 
-fn sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 impl StrategyMetadata {
     /// A metadata is valid only when every mode was granted by its kind, only
     /// a trading kind carries a mandate, a signal horizon is inside the
@@ -145,14 +138,14 @@ impl StrategyMetadata {
             || executable != self.mandate.is_some()
             || versions.abi.is_empty()
             || versions.abi.len() > 64
-            || !sha256_hex(&versions.data.manifest_sha256)
-            || !sha256_hex(&versions.data.events_sha256)
-            || !sha256_hex(&versions.engine)
+            || !crate::hash::is_sha256_hex(&versions.data.manifest_sha256)
+            || !crate::hash::is_sha256_hex(&versions.data.events_sha256)
+            || !crate::hash::is_sha256_hex(&versions.engine)
             || versions
                 .risk
                 .as_deref()
-                .is_some_and(|risk| !sha256_hex(risk))
-            || !sha256_hex(&versions.fee)
+                .is_some_and(|risk| !crate::hash::is_sha256_hex(risk))
+            || !crate::hash::is_sha256_hex(&versions.fee)
         {
             return Err("strategy_metadata_invalid");
         }

@@ -11,7 +11,6 @@ mod retired;
 // Offline repository tooling; never loads application configuration or credentials.
 // `bar-bench` reads only the archive password file its operator names.
 use clap::{Parser, Subcommand};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -346,10 +345,7 @@ fn main() -> ExitCode {
     }
 }
 fn digest(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    nivra_core::hash::sha256_hex(data)
 }
 fn safe_file(root: &Path, name: &str) -> Result<Vec<u8>, &'static str> {
     if name.is_empty()

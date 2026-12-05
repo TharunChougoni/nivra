@@ -47,11 +47,7 @@ pub fn run(terms: &Path, events: &Path) -> Result<(), Box<dyn std::error::Error>
             effects.push((id, effect));
         }
     }
-    let events_sha256: String = digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let events_sha256 = nivra_core::hash::hex_encode(&digest.finalize());
     println!(
         "{}",
         json!({

@@ -10,15 +10,12 @@ mod wire;
 use super::{
     ACTION_MEMORY_LIMIT, LuauError, LuauErrorCode, LuauLimits, LuauVm, check_exact_i64,
     check_finite_f64, luau_runtime_fingerprint, params_table, strict_metatable, whole,
-    wire::read_frame,
+    wire::{Decoded, LuauWorker, run_worker_stdio},
 };
 use mlua::{Function, Lua, Table, Value};
 use nivra_core::{quant::OptionKind, sleeve::Sleeve};
 use sha2::{Digest, Sha256};
-use std::{
-    io::{Read, Write},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 pub use wire::{decode_ready, decode_reply, max_reply_bytes};
 
@@ -229,7 +226,7 @@ pub fn action_runner_sha256() -> String {
         hash.update((source.len() as u64).to_be_bytes());
         hash.update(source);
     }
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    nivra_core::hash::hex_encode(&hash.finalize())
 }
 
 /// One action strategy. Its globals last from one call to the next.
@@ -793,49 +790,36 @@ fn unknown_field(table: &Table, known: &[&str]) -> mlua::Result<Option<String>> 
     Ok(None)
 }
 
+impl LuauWorker for ActionVm {
+    const NAME: &'static str = "action_worker";
+    const ADDRESS_SPACE: u64 = WORKER_ADDRESS_SPACE;
+
+    fn init(frame: &[u8], reply: &mut Vec<u8>) -> Decoded<Option<Self>> {
+        let init = ActionWorkerInit::decode(frame)?;
+        let loaded = Self::load(&init.source, &init.params_json, init.budget);
+        wire::encode_ready(loaded.as_ref().map(|_| ()), reply);
+        Ok(loaded.ok())
+    }
+
+    fn handle(&mut self, frame: &[u8], reply: &mut Vec<u8>) -> Decoded<bool> {
+        let observation = ActionObservation::decode(frame)?;
+        let started = Instant::now();
+        let outcome = self.on_observation(&observation);
+        let ok = outcome.is_ok();
+        ActionReply {
+            elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            outcome,
+        }
+        .encode(reply);
+        Ok(ok)
+    }
+}
+
 /// Serve one strategy over stdin and stdout until stdin closes or the script
 /// fails. Call it first in a process of its own: it takes away the process's
 /// files, network and children before it reads anything.
 pub fn run_action_worker_stdio() -> Result<(), String> {
-    crate::hardening::apply_worker_hardening(WORKER_ADDRESS_SPACE)
-        .map_err(|error| format!("action_worker_hardening_failed: {error}"))?;
-    serve(std::io::stdin().lock(), std::io::stdout().lock())
-}
-
-fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
-    let mut send = |bytes: &[u8]| {
-        output
-            .write_all(bytes)
-            .and_then(|()| output.flush())
-            .map_err(|_| "action_worker_output_closed".to_owned())
-    };
-    let (mut frame, mut bytes) = (Vec::new(), Vec::new());
-    if !read_frame(&mut input, &mut frame)? {
-        return Err("action_worker_init_missing".into());
-    }
-    let init = ActionWorkerInit::decode(&frame)?;
-    let loaded = ActionVm::load(&init.source, &init.params_json, init.budget);
-    wire::encode_ready(loaded.as_ref().map(|_| ()), &mut bytes);
-    send(&bytes)?;
-    let Ok(mut vm) = loaded else {
-        return Ok(());
-    };
-    while read_frame(&mut input, &mut frame)? {
-        let observation = ActionObservation::decode(&frame)?;
-        let started = Instant::now();
-        let outcome = vm.on_observation(&observation);
-        let reply = ActionReply {
-            elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-            outcome,
-        };
-        bytes.clear();
-        reply.encode(&mut bytes);
-        send(&bytes)?;
-        if reply.outcome.is_err() {
-            break;
-        }
-    }
-    Ok(())
+    run_worker_stdio::<ActionVm>()
 }
 
 #[cfg(test)]

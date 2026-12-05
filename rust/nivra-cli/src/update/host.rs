@@ -459,7 +459,7 @@ impl Host for RealHost {
         let now = self
             .now
             .unwrap_or_else(|| now_utc().fixed_offset())
-            .with_timezone(&chrono::FixedOffset::east_opt(19800).expect("IST"));
+            .with_timezone(&nivra_core::time::ist_offset());
         let Ok(book) = crate::runtime::update_book(&self.paper) else {
             // Unknown book state never authorises a restart with open exposure.
             return Ok(Admission::Deferred("deferred_book_unreadable"));

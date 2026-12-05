@@ -121,7 +121,7 @@ pub(crate) fn comparison_submit(
     if [args.from_ms, args.to_ms]
         .into_iter()
         .flatten()
-        .any(|at| at < 0 || comparison::ist_day(at).is_none())
+        .any(|at| at < 0 || nivra_core::time::ist_date_opt(at).is_none())
         || args
             .from_ms
             .zip(args.to_ms)

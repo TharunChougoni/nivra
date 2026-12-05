@@ -5,7 +5,7 @@ use crate::{
     finance::{Amount, CashOrderGrid, Price},
 };
 mod event_encoding;
-use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,15 +151,7 @@ pub struct Report {
     pub limitations: Vec<&'static str>,
 }
 fn date(at: i64) -> Result<NaiveDate, Error> {
-    Ok(DateTime::<Utc>::from_timestamp_millis(at)
-        .ok_or(Error::Chronology)?
-        .with_timezone(&FixedOffset::east_opt(19800).ok_or(Error::Chronology)?)
-        .date_naive())
-}
-fn hash(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    crate::time::ist_date_opt(at).ok_or(Error::Chronology)
 }
 impl Runner {
     pub fn new(manifest: Manifest) -> Result<Self, Error> {
@@ -180,7 +172,7 @@ impl Runner {
                 &h.slippage,
             ]
             .iter()
-            .any(|s| !hash(s))
+            .any(|s| !crate::hash::is_sha256_hex(s))
         {
             return Err(Error::Manifest);
         }

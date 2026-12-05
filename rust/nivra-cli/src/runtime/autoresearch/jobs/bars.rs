@@ -61,7 +61,7 @@ pub(in crate::runtime::autoresearch) fn campaign_manifest(
         let months = campaign.selection_months.saturating_mul(third) / 3;
         selection_from
             .checked_add_months(Months::new(months))
-            .map(ist_midnight)
+            .map(ist_midnight_ms)
             .ok_or("autoresearch_campaign_invalid")
     };
     let (_, candidate) = loop_settings(c, cfg)?;
@@ -83,10 +83,10 @@ pub(in crate::runtime::autoresearch) fn campaign_manifest(
             price_basis: Default::default(),
         },
         splits: BacktestWindows {
-            training_from_ms: ist_midnight(from),
-            training_to_ms: ist_midnight(selection_from) - 1,
-            selection_from_ms: ist_midnight(selection_from),
-            selection_to_ms: ist_midnight(end) - 1,
+            training_from_ms: ist_midnight_ms(from),
+            training_to_ms: ist_midnight_ms(selection_from) - 1,
+            selection_from_ms: ist_midnight_ms(selection_from),
+            selection_to_ms: ist_midnight_ms(end) - 1,
         },
         fold_boundaries_ms: [fold(1)?, fold(2)?],
         snapshot: None,
@@ -132,7 +132,7 @@ pub(in crate::runtime::autoresearch) fn ensure_campaign(
         manifest: &bytes,
         development_from: manifest.window.from,
         development_to: manifest.window.to,
-        selection_from: nivra_core::autoresearch::ist_day(manifest.splits.selection_from_ms),
+        selection_from: ist_date(manifest.splits.selection_from_ms),
         trial_cap: settings.campaign.trial_cap,
         now,
     })?)

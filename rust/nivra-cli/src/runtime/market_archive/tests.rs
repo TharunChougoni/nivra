@@ -131,7 +131,7 @@ fn maintenance_floor_keeps_two_sessions_and_heavy_work_stays_out_of_the_controll
         assert_eq!(session, day(previous), "{today}");
         assert_eq!(
             floor,
-            nivra_store::market_archive::ist_midnight(day(previous)),
+            nivra_core::time::ist_midnight_ms(day(previous)),
             "{today}"
         );
     }

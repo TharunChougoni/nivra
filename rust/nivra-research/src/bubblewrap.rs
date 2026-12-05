@@ -5,7 +5,6 @@ use crate::worker::{
     ExecutionIdentity, Launch, ResourceLimits, RunnerError, SandboxPoll, SandboxRunner,
     StoppedReceipt, quota_hundredths,
 };
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
@@ -37,17 +36,11 @@ impl Runner {
 }
 
 fn hash_bytes(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    nivra_core::hash::sha256_hex(bytes)
 }
 
 fn hex_id(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    nivra_core::hash::is_sha256_hex(value)
 }
 
 fn forbidden(name: &std::ffi::OsStr) -> bool {

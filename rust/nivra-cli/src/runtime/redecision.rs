@@ -557,7 +557,7 @@ fn settled_attempt_evidence(db: &Connection, pending_code: &str) -> Result<Value
     hash.update(bytes.to_be_bytes());
     Ok(json!({"version":"post-seal-planner-evidence-v1",
         "control_sha256":digest(raw.as_bytes()),
-        "attempts_sha256":hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "attempts_sha256":nivra_core::hash::hex_encode(&hash.finalize()),
         "attempt_count":count,"attempt_body_result_bytes":bytes}))
 }
 

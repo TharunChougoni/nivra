@@ -14,16 +14,8 @@ pub(crate) fn enqueue_research_event(
     observed_ms: i64,
 ) -> Result<()> {
     let binding = book_binding(c)?;
-    let valid_id = task_id.len() == 64
-        && task_id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-    let valid_result_hash = result_sha256.is_none_or(|hash| {
-        hash.len() == 64
-            && hash
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    });
+    let valid_id = nivra_core::hash::is_sha256_hex(task_id);
+    let valid_result_hash = result_sha256.is_none_or(nivra_core::hash::is_sha256_hex);
     let result_matches_status = (status == "succeeded") == result_sha256.is_some();
     if revision == 0
         || !valid_id

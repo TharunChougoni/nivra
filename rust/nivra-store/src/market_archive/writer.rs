@@ -389,12 +389,9 @@ pub fn write_candles(db: &mut Client, batch: &CandleBatch<'_>) -> Result<bool> {
 /// A minute print only proves its day observed when it printed in the cash
 /// session. A lone overnight or off-grid row is not a day of history.
 fn in_cash_session(bar_ms: i64) -> bool {
-    const IST_OFFSET_MS: i64 = 19_800_000;
-    const DAY_MS: i64 = 86_400_000;
-    const OPEN_MINUTE: i64 = 540;
-    const CLOSE_MINUTE: i64 = 960;
-    (OPEN_MINUTE..CLOSE_MINUTE)
-        .contains(&(bar_ms.saturating_add(IST_OFFSET_MS).rem_euclid(DAY_MS) / 60_000))
+    const OPEN_MINUTE: u32 = 540;
+    const CLOSE_MINUTE: u32 = 960;
+    (OPEN_MINUTE..CLOSE_MINUTE).contains(&nivra_core::time::ist_minute(bar_ms))
 }
 
 fn insert_candles(tx: &mut Transaction<'_>, batch: &CandleBatch<'_>) -> Result<bool> {

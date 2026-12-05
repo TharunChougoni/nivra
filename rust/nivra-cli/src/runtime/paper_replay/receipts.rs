@@ -436,9 +436,9 @@ impl TapeBoundary {
         previous: NaiveDate,
         session: NaiveDate,
     ) -> Self {
-        use nivra_store::market_archive::ist_midnight;
+        use nivra_core::time::ist_midnight_ms;
         let bounds = |day| {
-            let start = ist_midnight(day);
+            let start = ist_midnight_ms(day);
             [start, start + 86_400_000]
         };
         let [prior_open, prior_end] = bounds(previous);

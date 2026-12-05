@@ -59,7 +59,7 @@ pub(crate) fn attribution(projection: &Value) -> Value {
     {
         let sha = live["sha256"].as_str().unwrap_or_default();
         let name = live["name"].as_str().unwrap_or_default();
-        if sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if nivra_core::hash::is_sha256_hex_any_case(sha) {
             let reason = projection["selection"]
                 .as_str()
                 .filter(|reason| !reason.is_empty())
@@ -81,7 +81,7 @@ pub(crate) fn attribution(projection: &Value) -> Value {
         }
         let sha = live["sha256"].as_str().unwrap_or_default();
         let name = live["name"].as_str().unwrap_or_default();
-        if sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if nivra_core::hash::is_sha256_hex_any_case(sha) {
             let reason = projection["selection"]
                 .as_str()
                 .filter(|reason| !reason.is_empty())

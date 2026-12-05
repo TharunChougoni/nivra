@@ -1,7 +1,6 @@
 //! Research evidence and strategy proposal database.
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const APPLICATION_ID: i64 = 0x53414453;
@@ -96,10 +95,7 @@ pub enum ScorerLanguage {
     Wasm,
 }
 fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    nivra_core::hash::sha256_hex(bytes)
 }
 pub fn proposal_hash(spec: &nivra_core::strategy::StrategySpec) -> Result<String, String> {
     Ok(hash(&serde_json::to_vec(spec).map_err(|_| err())?))
@@ -700,8 +696,7 @@ impl ResultsDb {
         }
         if !bounded(&p.id, 256)
             || !bounded(&p.rationale, 8192)
-            || p.source_hash.len() != 64
-            || !p.source_hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || !nivra_core::hash::is_sha256_hex_any_case(&p.source_hash)
         {
             return Err(err());
         }

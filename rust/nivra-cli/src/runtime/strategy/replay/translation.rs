@@ -50,7 +50,7 @@ impl TranslationParity {
             return;
         }
         self.matched += 1;
-        self.dates.insert(nivra_core::autoresearch::ist_day(at));
+        self.dates.insert(nivra_core::time::ist_date(at));
         self.matched_signals += usize::from(!probe.decisions.is_empty());
         let aligned = actions.and_then(|actions| {
             let mut decisions = BTreeMap::new();
@@ -106,12 +106,7 @@ mod tests {
 
     fn at(day: &str, minute: u32) -> i64 {
         let date: NaiveDate = day.parse().expect("date");
-        (date
-            .and_hms_opt(10, minute, 0)
-            .expect("time")
-            .and_utc()
-            .timestamp_millis())
-            - 19_800_000
+        nivra_core::time::ist_midnight_ms(date) + (10 * 60 + i64::from(minute)) * 60_000
     }
 
     fn probe(at: i64, close: i64, decisions: &[(&str, bool)]) -> Probe {

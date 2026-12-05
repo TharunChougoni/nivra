@@ -161,7 +161,7 @@ fn loaded_releases_read_whole_deterministic_and_fast() {
     let (_, coverage) = read_daily_batches(&mut db, &pinned, &window, budget, |at, keys, bars| {
         for bar in bars {
             let key = keys[bar.instrument].clone();
-            adjusted.insert((key, nivra_core::autoresearch::ist_day(at)), bar.close);
+            adjusted.insert((key, nivra_core::time::ist_date(at)), bar.close);
         }
         Ok(())
     })

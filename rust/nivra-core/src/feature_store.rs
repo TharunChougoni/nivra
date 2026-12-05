@@ -422,15 +422,8 @@ impl FeatureStore {
 mod tests {
     use super::*;
 
-    // Explicit receipt clock: no system time or sockets.
     fn receipt(minute: u32, millis: i64) -> i64 {
-        NaiveDate::from_ymd_opt(2026, 10, 27)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp_millis()
-            - 19_800_000
+        crate::time::ist_midnight_ms(NaiveDate::from_ymd_opt(2026, 10, 27).unwrap())
             + i64::from(minute) * 60_000
             + millis
     }

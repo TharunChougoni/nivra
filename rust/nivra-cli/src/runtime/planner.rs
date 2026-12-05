@@ -535,12 +535,7 @@ fn bundle_with_references(
 }
 
 fn is_saved_hash(value: &Value) -> bool {
-    value.as_str().is_some_and(|text| {
-        text.len() == 64
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })
+    value.as_str().is_some_and(nivra_core::hash::is_sha256_hex)
 }
 pub(crate) fn option_entry_bound(c: &Config, p: &Portfolio, input: &Value, key: &str) -> bool {
     let session = nivra_core::time::ExchangeDate::from_date(c.session);

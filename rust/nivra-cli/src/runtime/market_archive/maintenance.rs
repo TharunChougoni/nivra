@@ -7,14 +7,15 @@
 
 use super::{Config, Result, connect};
 use chrono::NaiveDate;
-use nivra_core::{market::Calendar, time::ExchangeDate};
-use nivra_store::market_archive::{
-    MaintenanceReport, MaintenanceRequest, ist_date, ist_midnight, maintenance,
+use nivra_core::{
+    market::Calendar,
+    time::{ExchangeDate, ist_date_opt, ist_midnight_ms},
 };
+use nivra_store::market_archive::{MaintenanceReport, MaintenanceRequest, maintenance};
 
 /// The session floor for a pass run at `now_ms`.
 pub(super) fn retention_floor(config: &Config, now_ms: i64) -> Result<(i64, NaiveDate)> {
-    let today = ist_date(now_ms)?;
+    let today = ist_date_opt(now_ms).ok_or("archive_retention_cutoff_invalid")?;
     let calendar = config.calendar_at(today)?;
     previous_session_floor(&calendar, today)
 }
@@ -32,7 +33,7 @@ pub(super) fn previous_session_floor(
         let hours = calendar.hours(ExchangeDate::parse(&day.to_string())?)?;
         if hours.is_some() {
             if seen {
-                return Ok((ist_midnight(day), day));
+                return Ok((ist_midnight_ms(day), day));
             }
             seen = true;
         }

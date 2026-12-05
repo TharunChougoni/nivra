@@ -64,7 +64,7 @@ impl RecentArchiveWindow {
         frozen: NaiveDate,
         now: i64,
     ) -> Result<Option<Self>> {
-        let today = nivra_core::autoresearch::ist_day(now);
+        let today = nivra_core::time::ist_date(now);
         let through = today.min(c.session);
         let calendar = c
             .calendar_at(through)

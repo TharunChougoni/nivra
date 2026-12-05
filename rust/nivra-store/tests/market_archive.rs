@@ -6,10 +6,9 @@ use nivra_store::market_archive::{
     FeedBatch, FeedBidLevel, FeedObservation, FeedPurpose, MaintenanceRequest, QuoteBatch,
     QuoteObservation, QuotePurpose, QuoteReplayRows, Receipt, RetentionWindows,
     archive_daily_bars_adjusted, archive_minute_bars, check, daily_source_sha256,
-    import_corporate_actions, init, ist_midnight, maintenance, options::OptionEvidence,
-    options::OptionGap, options::write_option_evidence, quote_watermark, read_bar_batches,
-    session_universe, write_candles, write_failed_attempt, write_feed_quotes, write_quotes,
-    write_session_universe,
+    import_corporate_actions, init, maintenance, options::OptionEvidence, options::OptionGap,
+    options::write_option_evidence, quote_watermark, read_bar_batches, session_universe,
+    write_candles, write_failed_attempt, write_feed_quotes, write_quotes, write_session_universe,
 };
 use postgres::{Client, NoTls, error::SqlState};
 use serde_json::{Value, json};
@@ -634,7 +633,7 @@ fn retention_drops_only_old_chunks_keeps_two_sessions_and_repeats()
     let request = |apply| MaintenanceRequest {
         windows: &windows,
         now_ms,
-        floor_ms: ist_midnight(floor_session),
+        floor_ms: nivra_core::time::ist_midnight_ms(floor_session),
         floor_session,
         apply,
     };

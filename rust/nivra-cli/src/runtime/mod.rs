@@ -42,7 +42,7 @@ mod web;
 mod web_tools;
 mod wide;
 mod workspace;
-use chrono::{DateTime, FixedOffset, NaiveDate, Timelike, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, Timelike};
 use fs2::FileExt;
 use nivra_cli::dashboard_host::DashboardPublicHost;
 use nivra_core::execution::Quote;
@@ -112,19 +112,14 @@ pub fn millis() -> i64 {
         .as_millis() as i64
 }
 fn local(now: i64) -> DateTime<FixedOffset> {
-    DateTime::<Utc>::from_timestamp_millis(now)
-        .expect("clock range")
-        .with_timezone(&FixedOffset::east_opt(19800).expect("IST"))
+    nivra_core::time::ist_datetime(now).expect("clock range")
 }
 fn minute(now: i64) -> u32 {
     let t = local(now);
     t.hour() * 60 + t.minute()
 }
 fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    nivra_core::hash::sha256_hex(bytes)
 }
 fn private(path: &Path) -> Result<String> {
     let mut f = fs::OpenOptions::new()
@@ -493,10 +488,7 @@ pub fn dashboard_token_rotate_entry(path: &Path, explicit_token: Option<&str>) -
                     .map_err(|_| "entropy_unavailable")?;
                 file.read_exact(&mut entropy)
                     .map_err(|_| "entropy_read_failed")?;
-                entropy
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
+                nivra_core::hash::hex_encode(&entropy)
             }
         };
         let (parent, name) = token_file_parent(&c.dashboard_token_file)?;

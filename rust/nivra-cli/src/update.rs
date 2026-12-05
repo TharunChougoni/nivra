@@ -3,12 +3,13 @@ use chrono::{Datelike, Timelike, Utc};
 use fs2::FileExt;
 use nivra_cli::lock::AdvisoryLock;
 use nivra_cli::release_signature::{read_trusted_signers, verify_manifest_signature};
+use nivra_core::hash::{is_lower_hex as hash, sha256_hex as digest};
 use nivra_core::release::{
     InstalledReleaseManifest as InstalledManifest, MUSL_ANALYSIS_ASSET as ANALYSIS_ASSET,
     MUSL_ANALYSIS_SHA256_ASSET as ANALYSIS_SHA256_ASSET, MUSL_BINARY_ASSET as ASSET,
     MUSL_BINARY_SHA256_ASSET as BINARY_SHA256_ASSET, MUSL_TARGET as TARGET,
-    RELEASE_SIGNATURE_ASSET as SIGNATURE_ASSET, ReleaseManifest as Manifest, is_hex_hash as hash,
-    sha256_hex as digest, validate_release_manifest,
+    RELEASE_SIGNATURE_ASSET as SIGNATURE_ASSET, ReleaseManifest as Manifest,
+    validate_release_manifest,
 };
 use serde::Deserialize;
 use std::{
@@ -385,7 +386,7 @@ pub fn entry(args: Args) -> ExitCode {
             alerts.emit(
                 crate::alert::Event::UpdaterFailure,
                 now_utc()
-                    .with_timezone(&chrono::FixedOffset::east_opt(19800).expect("IST"))
+                    .with_timezone(&nivra_core::time::ist_offset())
                     .date_naive(),
                 updater_failure_details(state.as_deref(), code),
             );

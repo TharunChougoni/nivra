@@ -5,8 +5,7 @@ use chrono::NaiveDate;
 use nivra_core::corporate::{ActionKind, ShareRatio};
 use nivra_store::market_archive::{
     CandleBar, CandleBatch, CandleUnit, CorporateActionRow, Receipt, daily_bars,
-    daily_bars_adjusted, daily_scale_breaks, import_corporate_actions, init, ist_midnight,
-    write_candles,
+    daily_bars_adjusted, daily_scale_breaks, import_corporate_actions, init, write_candles,
 };
 use postgres::Client;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,7 +20,7 @@ fn bar(text: &str, open: i64, close: i64) -> CandleBar {
     let day = day(text);
     CandleBar {
         day,
-        bar_ms: ist_midnight(day),
+        bar_ms: nivra_core::time::ist_midnight_ms(day),
         o: open,
         h: open.max(close) + 100,
         l: open.min(close) - 100,

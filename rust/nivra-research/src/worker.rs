@@ -5,7 +5,6 @@
 use nivra_store::research_jobs::{self as jobs, Job, Spec, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt};
 
 /// A release `nivra-analysis` is about 6 MB. A debug one, with the symbols of
@@ -128,10 +127,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    nivra_core::hash::sha256_hex(bytes)
 }
 fn canonical<T: Serialize>(v: &T) -> Result<Vec<u8>> {
     serde_json::to_vec(v).map_err(|_| Error::Receipt)
@@ -140,9 +136,7 @@ fn digest<T: Serialize>(v: &T) -> Result<String> {
     Ok(hash(&canonical(v)?))
 }
 fn is_hash(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    nivra_core::hash::is_sha256_hex(s)
 }
 fn alias(s: &str) -> bool {
     !s.is_empty()

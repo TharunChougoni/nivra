@@ -1,8 +1,7 @@
 //! Immutable content-addressed blobs under `objects/sha256/<digest>` and the
 //! consistent backup that copies the database with every object it names.
 use super::{Error, Result, Store};
-use nivra_core::autoresearch::sha256_ok;
-use nivra_core::replay::digest;
+use nivra_core::hash::{is_sha256_hex, sha256_hex as digest};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -23,7 +22,7 @@ pub(super) fn private_dir(path: &Path) -> Result<()> {
 }
 
 pub(super) fn object_path(root: &Path, sha256: &str) -> Result<PathBuf> {
-    if !sha256_ok(sha256) {
+    if !is_sha256_hex(sha256) {
         return Err(Error("research_object_digest_invalid"));
     }
     Ok(root.join("objects").join("sha256").join(sha256))
@@ -103,7 +102,7 @@ impl Store {
         let mut digests = Vec::new();
         for row in rows {
             let value = row?;
-            if sha256_ok(&value) {
+            if is_sha256_hex(&value) {
                 digests.push(value);
             }
         }

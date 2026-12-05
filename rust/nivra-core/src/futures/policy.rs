@@ -10,13 +10,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-fn sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// Verified effective-date authority for a futures contract table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,7 +24,7 @@ pub struct ContractTermsAuthority {
 impl ContractTermsAuthority {
     pub fn validate(&self) -> Result<()> {
         if self.master_revision.trim().is_empty()
-            || !sha256_hex(&self.master_sha256)
+            || !crate::hash::is_sha256_hex(&self.master_sha256)
             || self.effective_to.is_some_and(|to| to < self.effective_from)
         {
             return Err("futures_contract_authority_invalid".into());

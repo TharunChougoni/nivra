@@ -2,10 +2,12 @@
 //! then that many bytes. Integers are little-endian and text is UTF-8 behind
 //! its `u32` length.
 
-use std::io::{ErrorKind, Read};
+use super::{LuauError, LuauErrorCode};
+use std::io::{ErrorKind, Read, Write};
 
 /// More than any frame a launcher sends.
 const MAX_FRAME: usize = 32 * 1024 * 1024;
+pub(super) const MAX_ERROR_MESSAGE: usize = 8 * 1024;
 
 pub(super) const INVALID: &str = "luau_worker_frame_invalid";
 
@@ -51,6 +53,13 @@ pub(super) fn put_len(out: &mut Vec<u8>, len: usize) {
 pub(super) fn put_text(out: &mut Vec<u8>, text: &str) {
     put_len(out, text.len());
     out.extend(text.as_bytes());
+}
+
+pub(super) fn put_error(out: &mut Vec<u8>, error: &LuauError) {
+    put_text(out, error.code.as_str());
+    put_len(out, error.line.unwrap_or(0) as usize);
+    let end = error.message.floor_char_boundary(MAX_ERROR_MESSAGE);
+    put_text(out, &error.message[..end]);
 }
 
 pub(super) struct Reader<'a>(pub(super) &'a [u8]);
@@ -102,6 +111,20 @@ impl<'a> Reader<'a> {
         Ok(values.iter().map(|v| i64::from_le_bytes(*v)).collect())
     }
 
+    pub(super) fn error(&mut self) -> Decoded<LuauError> {
+        let code = LuauErrorCode::parse(self.text()?).ok_or(INVALID)?;
+        let line = u32::try_from(self.len()?).map_err(|_| INVALID)?;
+        let message = self.text()?;
+        if message.len() > MAX_ERROR_MESSAGE {
+            return Err(INVALID);
+        }
+        Ok(LuauError {
+            code,
+            line: (line > 0).then_some(line),
+            message: message.into(),
+        })
+    }
+
     pub(super) fn end(&self) -> Decoded<()> {
         if self.0.is_empty() {
             Ok(())
@@ -109,4 +132,50 @@ impl<'a> Reader<'a> {
             Err(INVALID)
         }
     }
+}
+
+pub(super) trait LuauWorker: Sized {
+    const NAME: &'static str;
+    const ADDRESS_SPACE: u64;
+
+    fn init(frame: &[u8], reply: &mut Vec<u8>) -> Decoded<Option<Self>>;
+    fn handle(&mut self, frame: &[u8], reply: &mut Vec<u8>) -> Decoded<bool>;
+}
+
+/// Apply OS hardening before reading any stdin frame, then serve frames until
+/// stdin closes or the script fails.
+pub(super) fn run_worker_stdio<W: LuauWorker>() -> Result<(), String> {
+    crate::hardening::apply_worker_hardening(W::ADDRESS_SPACE)
+        .map_err(|error| format!("{}_hardening_failed: {error}", W::NAME))?;
+    serve_worker::<W>(std::io::stdin().lock(), std::io::stdout().lock())
+}
+
+pub(super) fn serve_worker<W: LuauWorker>(
+    mut input: impl Read,
+    mut output: impl Write,
+) -> Result<(), String> {
+    let mut send = |bytes: &[u8]| {
+        output
+            .write_all(bytes)
+            .and_then(|()| output.flush())
+            .map_err(|_| format!("{}_output_closed", W::NAME))
+    };
+    let (mut frame, mut bytes) = (Vec::new(), Vec::new());
+    if !read_frame(&mut input, &mut frame)? {
+        return Err(format!("{}_init_missing", W::NAME));
+    }
+    let vm = W::init(&frame, &mut bytes)?;
+    send(&bytes)?;
+    let Some(mut vm) = vm else {
+        return Ok(());
+    };
+    while read_frame(&mut input, &mut frame)? {
+        bytes.clear();
+        let keep_going = vm.handle(&frame, &mut bytes)?;
+        send(&bytes)?;
+        if !keep_going {
+            break;
+        }
+    }
+    Ok(())
 }

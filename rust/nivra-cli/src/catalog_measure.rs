@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 fn hash_ok(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+    nivra_core::hash::is_sha256_hex_any_case(value)
 }
 
 fn sample_ok(sample: &Value) -> Result<(i64, i64, i64, u64, bool), String> {

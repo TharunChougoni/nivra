@@ -5,7 +5,6 @@ use super::{
 use crate::option_replay::{Result, SizedEntry, coverage::MandateSpec, quote_fresh_at, spot_fresh};
 use chrono::NaiveDate;
 use nivra_core::{
-    autoresearch::ist_minute,
     decision::{
         CurrentReceipt, ProtectionReceipt, ReceiptInvalidation, ReceiptPolicy,
         apply_protection_receipt, close_portfolio, revalidate_quotes,
@@ -17,6 +16,7 @@ use nivra_core::{
     },
     sleeve::{Allocation, HoldingRisk, SizingInput, Sleeve, SleevePolicies, size},
     time::ExchangeDate,
+    time::ist_minute,
 };
 use nivra_store::market_archive::options::{GateObservation, OptionPoll, OptionSpot};
 use std::collections::{BTreeMap, BTreeSet};

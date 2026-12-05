@@ -247,8 +247,8 @@ impl Protection {
         from_ms: Option<i64>,
         to_ms: Option<i64>,
     ) -> Option<&'static str> {
-        let from = from_ms.and_then(ist_day);
-        let to = to_ms.and_then(ist_day);
+        let from = from_ms.and_then(nivra_core::time::ist_date_opt);
+        let to = to_ms.and_then(nivra_core::time::ist_date_opt);
         let sealed = match (from, to) {
             (Some(from), Some(to)) => self.seals_day_range(from, to),
             (Some(day), None) | (None, Some(day)) => self.seals(day),
@@ -275,15 +275,6 @@ impl Protection {
             .any(|(start, end)| *start <= to && *end >= from)
             || self.spent.iter().any(|day| (from..=to).contains(day))
     }
-}
-
-pub(super) fn ist_day(at: i64) -> Option<NaiveDate> {
-    let offset = chrono::FixedOffset::east_opt(19_800)?;
-    Some(
-        chrono::DateTime::from_timestamp_millis(at)?
-            .with_timezone(&offset)
-            .date_naive(),
-    )
 }
 
 /// What one leg produced.
@@ -642,7 +633,7 @@ fn session_tape(
         let range = tape.receipt_range;
         return Ok((Tape::Journal(tape), range));
     }
-    let midnight = nivra_store::market_archive::ist_midnight(data.session);
+    let midnight = nivra_core::time::ist_midnight_ms(data.session);
     let open = midnight + i64::from(plan.execution.session_start_minute) * 60_000;
     let close = midnight + i64::from(plan.execution.session_end_minute) * 60_000;
     let range = (open, data.cutoff_ms.min(close));
@@ -825,8 +816,8 @@ fn measure(receipts: (i64, i64), plan: &Plan) -> std::result::Result<Window, &'s
         return Err("comparison_window_unavailable");
     }
     Ok(Window {
-        from_day: ist_day(from_ms).ok_or("strategy_replay_clock_invalid")?,
-        to_day: ist_day(to_ms).ok_or("strategy_replay_clock_invalid")?,
+        from_day: nivra_core::time::ist_date_opt(from_ms).ok_or("strategy_replay_clock_invalid")?,
+        to_day: nivra_core::time::ist_date_opt(to_ms).ok_or("strategy_replay_clock_invalid")?,
         from_ms,
         to_ms,
     })

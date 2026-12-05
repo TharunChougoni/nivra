@@ -4,10 +4,10 @@ use super::{Metrics, Result, STRIKES_NEAR, Settings, Spread, TICK_PAISE, Trade};
 use crate::option_replay::Policy;
 use chrono::NaiveDate;
 use nivra_core::{
-    autoresearch::ist_minute,
     finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
     quant::OptionKind,
     sleeve::{HoldingRisk, SizingInput, Sleeve, size},
+    time::ist_minute,
 };
 use nivra_sandbox::luau::{
     LuauError,

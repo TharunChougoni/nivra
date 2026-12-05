@@ -7,7 +7,7 @@ mod layout;
 mod paise;
 pub use backtest::{
     Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ZERO_PRICE_BAR,
-    bar_snapshot, bar_snapshot_with_prefix, ist_midnight, read_bar_batches, read_source_batches,
+    bar_snapshot, bar_snapshot_with_prefix, read_bar_batches, read_source_batches,
 };
 pub use corporate::{
     AppliedBasis, CorporateActionImport, CorporateActionRow, MAX_SOURCE_BYTES,
@@ -46,8 +46,7 @@ pub use research_history::{
     resolve_release, usable_option_sessions,
 };
 pub use retention::{
-    MaintenanceReport, Request as MaintenanceRequest, RetentionWindows, TableRetention, ist_date,
-    maintenance,
+    MaintenanceReport, Request as MaintenanceRequest, RetentionWindows, TableRetention, maintenance,
 };
 pub use scale::{DailyScaleCheck, InstrumentScaleBreak, SCALE_CONFLICT, daily_scale_breaks};
 pub use universes::{MAX_SESSION_UNIVERSE_INSTRUMENTS, session_universe, write_session_universe};

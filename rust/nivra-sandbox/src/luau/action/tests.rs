@@ -1,3 +1,4 @@
+use super::super::wire::{read_frame, serve_worker};
 use super::*;
 
 const BUDGET: ActionBudget = ActionBudget {
@@ -393,7 +394,7 @@ fn the_action_worker_answers_each_frame_and_refuses_a_malformed_one() {
         obs.encode(&mut frames);
     }
     let mut output = Vec::new();
-    serve(frames.as_slice(), &mut output).unwrap();
+    serve_worker::<ActionVm>(frames.as_slice(), &mut output).unwrap();
     let (mut rest, mut body) = (output.as_slice(), Vec::new());
     assert!(read_frame(&mut rest, &mut body).unwrap());
     assert_eq!(decode_ready(&body), Ok((action_runner_sha256(), Ok(()))));
@@ -413,13 +414,13 @@ fn the_action_worker_answers_each_frame_and_refuses_a_malformed_one() {
     let mut output = Vec::new();
     let mut broken = Vec::new();
     init("function on_observation(").encode(&mut broken);
-    serve(broken.as_slice(), &mut output).unwrap();
+    serve_worker::<ActionVm>(broken.as_slice(), &mut output).unwrap();
     let (_, loaded) = decode_ready(&output[4..]).unwrap();
     assert_eq!(loaded.unwrap_err().code, LuauErrorCode::Syntax);
 
     for end in (1..frames.len()).step_by(7) {
         // A cut anywhere is an error or, between frames, a clean end.
-        let _ = serve(&frames[..end], std::io::sink());
+        let _ = serve_worker::<ActionVm>(&frames[..end], std::io::sink());
     }
     for obs in [cash(), options()] {
         let mut frame = Vec::new();

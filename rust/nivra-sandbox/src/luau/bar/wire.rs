@@ -1,14 +1,13 @@
 //! The frames of a bar worker. Both ends are the same build, so there is no
 //! version.
 
-use super::super::wire::{Decoded, INVALID, Reader, frame, put_len, put_text};
+use super::super::wire::{Decoded, INVALID, MAX_ERROR_MESSAGE, Reader, frame, put_len, put_text};
 use super::{
     BarDetail, BarExecution, BarPosition, BarSplit, BarWorkerBatch, BarWorkerFailure,
     BarWorkerInit, BarWorkerReply,
 };
 
 const MAX_CODE: usize = 64;
-const MAX_MESSAGE: usize = 8 * 1024;
 const TARGET_BYTES: usize = 12;
 
 fn put_column(out: &mut Vec<u8>, values: &[i64]) {
@@ -120,7 +119,7 @@ impl BarWorkerBatch {
 
 /// The longest reply body a worker may send for a batch of `rows` bars.
 pub fn max_reply_bytes(rows: usize) -> usize {
-    (1 + 4 + rows * TARGET_BYTES).max(1 + 4 + MAX_CODE + 4 + MAX_MESSAGE)
+    (1 + 4 + rows * TARGET_BYTES).max(1 + 4 + MAX_CODE + 4 + MAX_ERROR_MESSAGE)
 }
 
 pub(super) fn encode_reply(reply: &BarWorkerReply, out: &mut Vec<u8>) {
@@ -136,7 +135,7 @@ pub(super) fn encode_reply(reply: &BarWorkerReply, out: &mut Vec<u8>) {
         Err(failure) => {
             out.push(0);
             put_text(out, &failure.code);
-            let end = failure.message.floor_char_boundary(MAX_MESSAGE);
+            let end = failure.message.floor_char_boundary(MAX_ERROR_MESSAGE);
             put_text(out, &failure.message[..end]);
         }
     });

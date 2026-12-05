@@ -20,15 +20,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-/// IST wall time on a date, as epoch milliseconds.
 fn ist(date: &str, hour: u32, minute: u32) -> i64 {
-    date.parse::<NaiveDate>()
-        .unwrap()
-        .and_hms_opt(hour, minute, 0)
-        .unwrap()
-        .and_utc()
-        .timestamp_millis()
-        - 19_800_000
+    nivra_core::time::ist_midnight_ms(date.parse().unwrap())
+        + (i64::from(hour) * 60 + i64::from(minute)) * 60_000
 }
 
 fn loop_config(
@@ -233,7 +227,7 @@ fn coverage_names_the_missing_and_extra_days() {
 fn campaign_window_folds_and_source_follow_the_settings() {
     use nivra_store::market_archive::{BarUnit, ReleaseRef};
     let dir = tempfile::tempdir().unwrap();
-    let ms = |day: &str| nivra_store::market_archive::ist_midnight(date(day));
+    let ms = |day: &str| nivra_core::time::ist_midnight_ms(date(day));
     let manifest = |edit: &dyn Fn(&mut AutoresearchSettings)| {
         let (c, cfg) = loop_config(dir.path(), |s| edit(s));
         let settings = cfg.autoresearch.as_ref().unwrap();
@@ -439,7 +433,7 @@ fn a_decade_campaign_reads_research_history_and_runs_luau_strategies() -> crate:
 fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate::runtime::Result<()>
 {
     use nivra_core::autoresearch::{ExperimentIdentity, qualification};
-    use nivra_store::market_archive::ist_midnight;
+    use nivra_core::time::ist_midnight_ms;
     use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir()?;
     let (mut c, cfg) = loop_config(dir.path(), |_| {});
@@ -449,7 +443,7 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
     let snapshot = super::jobs::read_snapshot(&c, None, &window)?.1;
     let mut db = crate::runtime::market_archive::connect(&archive)?;
     let (_, candidate) = super::jobs::loop_settings(&c, &cfg)?;
-    let date = |s: &str| ist_midnight(s.parse().unwrap());
+    let date = |s: &str| ist_midnight_ms(s.parse().unwrap());
     let last = [date("2026-08-31"), date("2026-09-30"), date("2026-10-30")];
     let mut request = crate::runtime::harness::research::bar_request(
         &archive,

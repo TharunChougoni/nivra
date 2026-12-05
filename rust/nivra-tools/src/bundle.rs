@@ -201,11 +201,7 @@ pub fn check(root: &Path) -> Result<usize, &'static str> {
             }
             hasher.update(&buffer[..n]);
         }
-        let digest: String = hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let digest = nivra_core::hash::hex_encode(&hasher.finalize());
         if consumed != file.bytes || digest != file.sha256 {
             return Err("bundle_hash_mismatch");
         }

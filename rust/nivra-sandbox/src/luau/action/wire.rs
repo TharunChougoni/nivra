@@ -1,18 +1,17 @@
 //! The frames of an action worker. A worker's ready frame names the code it
 //! runs, because an upgrade can replace the binary under a running controller.
 
-use super::super::wire::{Decoded, INVALID, Reader, frame, put_len, put_text};
+use super::super::wire::{Decoded, INVALID, Reader, frame, put_error, put_len, put_text};
 use super::{
     ActionBook, ActionBudget, ActionChainRow, ActionCosts, ActionExitIntent, ActionHeld,
     ActionInstrument, ActionObservation, ActionOptionView, ActionOutput, ActionProspect,
     ActionQuote, ActionReply, ActionSide, ActionSizing, ActionSpotBar, ActionWorkerInit,
     MAX_ACTIONS, MAX_RATIONALE, action_runner_sha256,
 };
-use crate::luau::{LuauError, LuauErrorCode};
+use crate::luau::LuauError;
 use nivra_core::{quant::OptionKind, sleeve::Sleeve};
 use std::time::Duration;
 
-const MAX_MESSAGE: usize = 8 * 1024;
 const MAX_KEY: usize = 256;
 
 fn put_i64(out: &mut Vec<u8>, values: impl IntoIterator<Item = i64>) {
@@ -51,13 +50,6 @@ fn put_list<T>(out: &mut Vec<u8>, items: &[T], mut put: impl FnMut(&mut Vec<u8>,
     }
 }
 
-fn put_error(out: &mut Vec<u8>, error: &LuauError) {
-    put_text(out, error.code.as_str());
-    put_len(out, error.line.unwrap_or(0) as usize);
-    let end = error.message.floor_char_boundary(MAX_MESSAGE);
-    put_text(out, &error.message[..end]);
-}
-
 impl<'a> Reader<'a> {
     fn optional<T>(&mut self, read: impl FnOnce(&mut Self) -> Decoded<T>) -> Decoded<Option<T>> {
         self.flag()?.then(|| read(self)).transpose()
@@ -78,16 +70,6 @@ impl<'a> Reader<'a> {
             target_paise: self.optional(Self::i64)?,
             stop_paise: self.optional(Self::i64)?,
             time_ms: self.optional(Self::i64)?,
-        })
-    }
-
-    fn error(&mut self) -> Decoded<LuauError> {
-        let code = LuauErrorCode::parse(self.text()?).ok_or(INVALID)?;
-        let line = u32::try_from(self.len()?).map_err(|_| INVALID)?;
-        Ok(LuauError {
-            code,
-            line: (line > 0).then_some(line),
-            message: self.text()?.into(),
         })
     }
 }

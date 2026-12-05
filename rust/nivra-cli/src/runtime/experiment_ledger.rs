@@ -58,7 +58,7 @@ pub(super) fn open_file(file: &std::path::Path) -> Result<Connection> {
 }
 
 pub(super) fn valid_hash(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    nivra_core::hash::is_sha256_hex_any_case(value)
 }
 
 pub(crate) fn trial_id(parts: &[&str]) -> String {

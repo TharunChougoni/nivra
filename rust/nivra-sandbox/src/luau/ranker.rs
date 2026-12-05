@@ -10,13 +10,13 @@ mod wire;
 
 use super::{
     LuauError, LuauErrorCode, LuauLimits, LuauVm, RANKER_MEMORY_LIMIT, check_finite_f64,
-    params_table, strict_metatable, wire::read_frame,
+    params_table, strict_metatable,
+    wire::{Decoded, LuauWorker, run_worker_stdio},
 };
 use crate::{Failure, stream::Stream};
 use mlua::{Function, Lua, Table, Value};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
@@ -41,20 +41,17 @@ const WORKER_ADDRESS_SPACE: u64 = 2 * RANKER_MEMORY_LIMIT as u64 + 256 * 1024 * 
 /// the worker.
 const REPLY_GRACE: Duration = Duration::from_millis(500);
 
-/// One instrument's features in a ranker snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RankerRow {
     pub key: String,
     pub features: BTreeMap<String, f64>,
 }
 
-/// The frozen input of one `score(snapshot)` call.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RankerSnapshot {
     pub rows: Vec<RankerRow>,
 }
 
-/// What a ranker worker needs before its first snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RankerWorkerInit {
     pub source: String,
@@ -62,10 +59,8 @@ pub struct RankerWorkerInit {
     pub wall_ms: u64,
 }
 
-/// Scores by instrument key, or why the script failed.
 pub type RankerWorkerReply = Result<BTreeMap<String, f64>, LuauError>;
 
-/// One ranker script's VM.
 pub struct RankerVm {
     vm: LuauVm,
     score: Function,
@@ -74,8 +69,6 @@ pub struct RankerVm {
 }
 
 impl RankerVm {
-    /// Compile a ranker script, parse its params and check its `score`
-    /// entrypoint.
     pub fn load(
         source: &str,
         params_json: &str,
@@ -110,7 +103,6 @@ impl RankerVm {
         })
     }
 
-    /// Call `score(snapshot)` and validate the returned score map.
     pub fn score(&mut self, snapshot: &RankerSnapshot) -> Result<BTreeMap<String, f64>, LuauError> {
         let ordered = validate_snapshot(snapshot)?;
         self.vm
@@ -321,48 +313,34 @@ fn map_luau_error(code: LuauErrorCode) -> Failure {
     }
 }
 
+impl LuauWorker for RankerVm {
+    const NAME: &'static str = "ranker_worker";
+    const ADDRESS_SPACE: u64 = WORKER_ADDRESS_SPACE;
+
+    fn init(frame: &[u8], reply: &mut Vec<u8>) -> Decoded<Option<Self>> {
+        let init = RankerWorkerInit::decode(frame)?;
+        let loaded = Self::load(
+            &init.source,
+            &init.params_json,
+            Duration::from_millis(init.wall_ms),
+        );
+        wire::encode_ready(loaded.as_ref().map(|_| ()), reply);
+        Ok(loaded.ok())
+    }
+
+    fn handle(&mut self, frame: &[u8], reply: &mut Vec<u8>) -> Decoded<bool> {
+        let snapshot = RankerSnapshot::decode(frame)?;
+        let outcome = self.score(&snapshot);
+        wire::encode_reply(&outcome, reply);
+        Ok(outcome.is_ok())
+    }
+}
+
 /// Serve one ranker over stdin and stdout until stdin closes or the script
 /// fails. Call it first in a process of its own: it takes away the process's
 /// files, network and children before it reads anything.
 pub fn run_ranker_worker_stdio() -> Result<(), String> {
-    crate::hardening::apply_worker_hardening(WORKER_ADDRESS_SPACE)
-        .map_err(|error| format!("ranker_worker_hardening_failed: {error}"))?;
-    serve(std::io::stdin().lock(), std::io::stdout().lock())
-}
-
-fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
-    let mut send = |bytes: &[u8]| {
-        output
-            .write_all(bytes)
-            .and_then(|()| output.flush())
-            .map_err(|_| "ranker_worker_output_closed".to_owned())
-    };
-    let (mut frame, mut bytes) = (Vec::new(), Vec::new());
-    if !read_frame(&mut input, &mut frame)? {
-        return Err("ranker_worker_init_missing".into());
-    }
-    let init = RankerWorkerInit::decode(&frame)?;
-    let loaded = RankerVm::load(
-        &init.source,
-        &init.params_json,
-        Duration::from_millis(init.wall_ms),
-    );
-    wire::encode_ready(loaded.as_ref().map(|_| ()), &mut bytes);
-    send(&bytes)?;
-    let Ok(mut vm) = loaded else {
-        return Ok(());
-    };
-    while read_frame(&mut input, &mut frame)? {
-        let snapshot = RankerSnapshot::decode(&frame)?;
-        let reply = vm.score(&snapshot);
-        bytes.clear();
-        wire::encode_reply(&reply, &mut bytes);
-        send(&bytes)?;
-        if reply.is_err() {
-            break;
-        }
-    }
-    Ok(())
+    run_worker_stdio::<RankerVm>()
 }
 
 /// Run a `ranker_luau_v1` script in a hardened `<worker_exe> ranker-worker`

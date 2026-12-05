@@ -15,7 +15,6 @@ use crate::market::PaperMandate;
 use crate::sleeve::Sleeve;
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 const BPS_DENOM: i64 = 10_000;
 
@@ -93,13 +92,7 @@ impl SelectionPolicy {
     /// Canonical SHA-256 hex digest of this frozen policy.
     pub fn sha256(&self) -> String {
         let bytes = serde_json::to_vec(self).unwrap_or_default();
-        let digest = Sha256::digest(bytes);
-        let mut out = String::with_capacity(64);
-        for byte in digest {
-            use std::fmt::Write;
-            let _ = write!(&mut out, "{byte:02x}");
-        }
-        out
+        crate::hash::sha256_hex(&bytes)
     }
 
     /// Basis points of `capital`, in exact decimal arithmetic.

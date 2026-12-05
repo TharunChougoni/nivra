@@ -18,10 +18,7 @@ impl std::io::Write for HashWriter {
 fn short_hash(inputs: &[&Value]) -> String {
     let mut writer = HashWriter(Sha256::new());
     serde_json::to_writer(&mut writer, inputs).expect("in-memory JSON");
-    writer.0.finalize()[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    nivra_core::hash::hex_encode(&writer.0.finalize()[..8])
 }
 
 /// Fields that move with the loop clock or the feed tick, not with content,

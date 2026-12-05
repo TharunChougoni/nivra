@@ -5,7 +5,7 @@ use serde_json::json;
 
 fn fixture(ask: &str, age: i64, expiry: &str) -> (Policy, Cohort) {
     let session = NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
-    let at = nivra_store::market_archive::ist_midnight(session) + 10 * 3_600_000;
+    let at = nivra_core::time::ist_midnight_ms(session) + 10 * 3_600_000;
     let price = |value: &str| Price::parse(value).unwrap();
     let contract = OptionContract {
         key: "NSE_FO|fixture".into(),
@@ -485,7 +485,7 @@ fn eligibility_coverage_classifies_exit_gaps_and_aggregates_sessions() -> Result
 
     let (_, mut s2) = fixture("50", 0, "2026-10-20");
     let session2 = NaiveDate::from_ymd_opt(2026, 10, 19).unwrap();
-    let at2 = nivra_store::market_archive::ist_midnight(session2) + 10 * 3_600_000;
+    let at2 = nivra_core::time::ist_midnight_ms(session2) + 10 * 3_600_000;
     s2.session = session2;
     s2.observations[0].at = at2;
     s2.observations[0].gate.spot.as_mut().unwrap().source_ms = at2;

@@ -1,7 +1,6 @@
 //! Fixed reviewed sandbox runtime. No network adapters, credentials or order APIs.
 use nivra_research::worker::{AnalysisResult, Launch, Metric};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::Path,
@@ -33,10 +32,7 @@ fn read(path: &Path, cap: u64) -> Result<Vec<u8>, ()> {
     Ok(bytes)
 }
 fn hash(b: &[u8]) -> String {
-    Sha256::digest(b)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    nivra_core::hash::sha256_hex(b)
 }
 fn run() -> Result<(), ()> {
     if std::env::args().skip(1).collect::<Vec<_>>() != ["/inputs/code", "/inputs/input"] {

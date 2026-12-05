@@ -20,6 +20,7 @@ mod tests;
 
 use crate::option_replay::Policy;
 use chrono::NaiveDate;
+use nivra_core::hash::sha256_hex as sha256;
 use nivra_core::{
     finance::{Amount, CostStack},
     sleeve::SizingPolicy,
@@ -33,7 +34,6 @@ use nivra_store::market_archive::{
     },
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -257,13 +257,6 @@ pub struct Report {
     pub normal_spread: Metrics,
     pub double_spread: Metrics,
     pub runtime_ms: u64,
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 impl Request {

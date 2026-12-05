@@ -243,7 +243,7 @@ fn chunk_retention(
         table,
         window_days: days,
         cutoff_ms,
-        cutoff_session: ist_date(cutoff_ms)?.to_string(),
+        cutoff_session: cutoff_session(cutoff_ms)?.to_string(),
         action: if chunks == 0 { "none" } else { "drop_chunks" },
         chunks,
         chunk_bytes,
@@ -262,7 +262,7 @@ fn row_retention(
     cutoff_ms: i64,
     request: &Request<'_>,
 ) -> Result<TableRetention> {
-    let day = ist_date(cutoff_ms)?;
+    let day = cutoff_session(cutoff_ms)?;
     let row = db.query_one(
         &format!(
             "SELECT count(*), coalesce(sum({size}), 0)::bigint FROM {table} c WHERE c.{column} < $1"
@@ -365,7 +365,7 @@ fn receipt_retention(
         table: "receipts",
         window_days: days,
         cutoff_ms,
-        cutoff_session: ist_date(cutoff_ms)?.to_string(),
+        cutoff_session: cutoff_session(cutoff_ms)?.to_string(),
         action: if planned_rows == 0 {
             "none"
         } else {
@@ -379,13 +379,6 @@ fn receipt_retention(
     })
 }
 
-/// The IST session date an instant falls on.
-pub fn ist_date(ms: i64) -> Result<NaiveDate> {
-    const IST_OFFSET_MS: i64 = 19_800_000;
-    chrono::DateTime::from_timestamp_millis(
-        ms.checked_add(IST_OFFSET_MS)
-            .ok_or("archive_retention_cutoff_invalid")?,
-    )
-    .map(|time| time.date_naive())
-    .ok_or_else(|| "archive_retention_cutoff_invalid".into())
+fn cutoff_session(ms: i64) -> Result<NaiveDate> {
+    nivra_core::time::ist_date_opt(ms).ok_or_else(|| "archive_retention_cutoff_invalid".into())
 }

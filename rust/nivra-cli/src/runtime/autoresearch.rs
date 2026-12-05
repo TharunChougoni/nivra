@@ -94,7 +94,7 @@ pub(crate) fn close_delay_wait(
     let Some(settings) = enabled(cfg).filter(|_| trading_today) else {
         return Ok(None);
     };
-    let close = close_minute(c, nivra_core::autoresearch::ist_day(now))?;
+    let close = close_minute(c, nivra_core::time::ist_date(now))?;
     Ok(nivra_core::autoresearch::close_delay_until(
         close,
         settings.delay_after_close_minutes,
@@ -333,7 +333,7 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
             let a: ShadowStatusArgs = serde_json::from_value(args).map_err(|_| invalid())?;
             if a.candidate
                 .as_deref()
-                .is_some_and(|id| !nivra_core::autoresearch::sha256_ok(id))
+                .is_some_and(|id| !nivra_core::hash::is_sha256_hex(id))
             {
                 return Err(invalid());
             }
@@ -401,7 +401,7 @@ fn allowance(cfg: &PlannerConfig, store: &Store, now: i64) -> Result<Value> {
         return Ok(Value::Null);
     };
     let campaign = store.campaign(&settings.campaign.name)?;
-    let spent = store.day_spend(nivra_core::autoresearch::ist_day(now))?;
+    let spent = store.day_spend(nivra_core::time::ist_date(now))?;
     let limits = settings.day_limits();
     Ok(json!({
         "campaign":campaign.as_ref().map(|c| &c.name),

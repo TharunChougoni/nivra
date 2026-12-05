@@ -10,7 +10,7 @@
 //! report's fill ledger, never taken from a self-reported total, and a date
 //! counts only when a fill happened on it.
 use crate::runtime::strategy::ABI;
-use chrono::{DateTime, FixedOffset, NaiveDate};
+use chrono::NaiveDate;
 use nivra_core::strategy_metadata::{
     DataVersion, MAX_DECISION_LATENCY_MS, StrategyKind, StrategyMetadata, StrategyVersions,
 };
@@ -26,8 +26,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const HOLDOUT_RULE: &str = "most_recent_third_v1";
 
 const DAY_MS: i64 = 86_400_000;
-/// IST is UTC+05:30, as `chrono::FixedOffset` takes seconds.
-const IST_OFFSET_SECONDS: i32 = 19_800;
 
 /// One contiguous part of the recorded window, in IST session dates and epoch
 /// milliseconds bounding the strategy's calls.
@@ -47,22 +45,6 @@ pub(crate) struct Split {
     pub holdout: Segment,
 }
 
-fn ist_midnight(day: NaiveDate) -> i64 {
-    day.and_time(chrono::NaiveTime::MIN)
-        .and_utc()
-        .timestamp_millis()
-        - i64::from(IST_OFFSET_SECONDS) * 1000
-}
-
-fn ist_date(at: i64) -> Option<NaiveDate> {
-    let offset = FixedOffset::east_opt(IST_OFFSET_SECONDS)?;
-    Some(
-        DateTime::from_timestamp_millis(at)?
-            .with_timezone(&offset)
-            .date_naive(),
-    )
-}
-
 /// The held-out part of a replay window: the most recent third of the sessions
 /// the window covers, at least one and never all of them. A window that covers
 /// fewer than two sessions has no holdout, so nothing can be registered from
@@ -76,7 +58,7 @@ pub(crate) fn split(sessions: &[NaiveDate], from_ms: i64, to_ms: i64) -> Option<
         .iter()
         .copied()
         .filter(|day| {
-            let start = ist_midnight(*day);
+            let start = nivra_core::time::ist_midnight_ms(*day);
             start <= to_ms && start.saturating_add(DAY_MS) > from_ms
         })
         .collect();
@@ -87,7 +69,7 @@ pub(crate) fn split(sessions: &[NaiveDate], from_ms: i64, to_ms: i64) -> Option<
     }
     let held = (covered.len() / 3).max(1);
     let (in_sample, holdout) = covered.split_at(covered.len() - held);
-    let boundary = ist_midnight(holdout[0]);
+    let boundary = nivra_core::time::ist_midnight_ms(holdout[0]);
     // The window must reach both parts: a window that starts inside the
     // held-out part has no in-sample evidence to compare against.
     if from_ms > boundary - 1 {
@@ -256,7 +238,7 @@ pub(crate) fn derived(fills: &[Value]) -> std::result::Result<Derived, &'static 
     let (mut round_trips, mut sell_fills) = (0u64, 0u64);
     for fill in fills {
         let fill: Fill = serde_json::from_value(fill.clone()).map_err(|_| invalid())?;
-        dates.insert(ist_date(fill.at).ok_or_else(invalid)?);
+        dates.insert(nivra_core::time::ist_date_opt(fill.at).ok_or_else(invalid)?);
         let units = held.entry(fill.instrument.key).or_default();
         if fill.buy {
             *units = units.checked_add(fill.units).ok_or_else(invalid)?;

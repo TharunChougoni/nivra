@@ -47,7 +47,7 @@ fn session_features(c: &Config, config: Option<&planner::PlannerConfig>) -> Resu
     .and_then(|time| {
         c.session
             .and_time(time)
-            .and_local_timezone(chrono::FixedOffset::east_opt(19_800)?)
+            .and_local_timezone(nivra_core::time::ist_offset())
             .single()
     })
     .map(|stamp| stamp.timestamp_millis());

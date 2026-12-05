@@ -452,13 +452,7 @@ mod tests {
         fs::write(&code, b"-- fixture\n").unwrap();
         fs::write(&runtime, b"runtime-fixture").unwrap();
         fs::write(&input, b"input-fixture").unwrap();
-        let sha = |bytes: &[u8]| {
-            use sha2::{Digest, Sha256};
-            Sha256::digest(bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        };
+        let sha = nivra_core::hash::sha256_hex;
         let planner = root.join("planner.json");
         let write_planner = |runtime: &Path, runtime_sha: &str| {
             fs::write(

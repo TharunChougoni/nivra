@@ -39,7 +39,7 @@ pub(crate) fn parameters_valid(p: &Parameters) -> bool {
     p.version == 1
         && p.parent_candidate_id
             .as_ref()
-            .is_none_or(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .is_none_or(|id| nivra_core::hash::is_sha256_hex_any_case(id))
         && !p.hypothesis.trim().is_empty()
         && p.hypothesis.len() <= 1024
         && !p.hypothesis.chars().any(char::is_control)
@@ -111,10 +111,7 @@ impl<'a> EventCheck<'a> {
     }
 
     pub fn event(&mut self, event: &Event) -> Result<(), String> {
-        let day = chrono::DateTime::from_timestamp_millis(event.at)
-            .ok_or("action_replay_clock_invalid")?
-            .with_timezone(&chrono::FixedOffset::east_opt(19800).expect("IST"))
-            .date_naive();
+        let day = nivra_core::time::ist_date_opt(event.at).ok_or("action_replay_clock_invalid")?;
         if day < self.first_day
             || day > self.last_day
             || self.last_at.is_some_and(|previous| previous > event.at)

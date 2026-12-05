@@ -292,7 +292,7 @@ impl LaneHost<'_> {
         let reason = verdict.reason.trim();
         if reason.is_empty()
             || reason.chars().count() > 400
-            || !nivra_core::autoresearch::sha256_ok(&verdict.digest)
+            || !nivra_core::hash::is_sha256_hex(&verdict.digest)
             || crate::runtime::transcript::redact(&json!(reason)).as_str() != Some(reason)
         {
             return Err("agent_skill_verdict_invalid".into());

@@ -1,13 +1,16 @@
 //! Run every bar strategy in a directory through the production archive bar
 //! engine (`nivra_research::archive_bars::run_traced`) and write a leaderboard.
 use chrono::NaiveDate;
-use nivra_core::finance::{Amount, CostStack};
+use nivra_core::{
+    finance::{Amount, CostStack},
+    time::ist_midnight_ms,
+};
 use nivra_research::archive_bars::{
     ABI, MAX_BAR_WORKERS, Request, StrategyFailure, Trace, WorkerUsage, run_traced,
 };
 use nivra_sandbox::SandboxConfig;
 use nivra_store::{
-    market_archive::{self, BarUnit, BarWindow, ist_midnight},
+    market_archive::{self, BarUnit, BarWindow},
     research_jobs::BacktestWindows,
 };
 use serde_json::{Value, json};
@@ -149,7 +152,7 @@ fn discover(options: &Options) -> Result<Vec<(String, String, Value)>> {
 }
 
 fn request(options: &Options, costs: &CostStack, params: Value) -> Result<Request> {
-    let day = |date: NaiveDate| ist_midnight(date);
+    let day = |date: NaiveDate| ist_midnight_ms(date);
     let next = |date: NaiveDate| date.succ_opt().ok_or("bar_bench_date_invalid");
     let request = Request {
         qualification: None,

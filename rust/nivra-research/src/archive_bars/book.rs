@@ -332,9 +332,7 @@ impl<'a> Book<'a> {
                 position.mark = bar.close;
             }
         }
-        let day = chrono::DateTime::from_timestamp_millis(at + 19_800_000)
-            .ok_or("archive_bars_time_invalid")?
-            .date_naive();
+        let day = nivra_core::time::ist_date_opt(at).ok_or("archive_bars_time_invalid")?;
         let equity = self.equity()?;
         let bps = |amount: Amount| -> Result<i64> {
             let value = amount

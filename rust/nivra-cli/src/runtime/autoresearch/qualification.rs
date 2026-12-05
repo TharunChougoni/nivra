@@ -3,15 +3,15 @@ use crate::runtime::harness::research as harness;
 use crate::runtime::planner::PlannerConfig;
 use crate::runtime::{Config, Result};
 use chrono::{Datelike, Months, NaiveDate};
-use nivra_core::autoresearch::{Stage, ist_day, qualification};
-use nivra_store::market_archive::ist_midnight;
+use nivra_core::autoresearch::{Stage, qualification};
+use nivra_core::time::{ist_date, ist_midnight_ms};
 use nivra_store::research_memory::{Campaign, Experiment, Holdout, Store};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 /// A future-only confirmation window. No date in the freeze month is eligible.
 fn future_months(now: i64) -> Result<(NaiveDate, NaiveDate)> {
-    let from = ist_day(now)
+    let from = ist_date(now)
         .with_day(1)
         .and_then(|d| d.checked_add_months(Months::new(1)))
         .ok_or("research_holdout_window_invalid")?;
@@ -66,7 +66,7 @@ pub(super) fn advance(
         }
         _ => {}
     }
-    if ist_day(now) <= holdout.to {
+    if ist_date(now) <= holdout.to {
         return Ok("waiting_for_future_holdout");
     }
     let dates = exchange_dates(c, holdout.from, holdout.to)?;
@@ -171,9 +171,9 @@ fn confirm(
     if observed != expected {
         return Err("research_holdout_coverage_incomplete".into());
     }
-    manifest.splits.training_to_ms = ist_midnight(holdout.from) - 1;
-    manifest.splits.selection_from_ms = ist_midnight(holdout.from);
-    manifest.splits.selection_to_ms = ist_midnight(
+    manifest.splits.training_to_ms = ist_midnight_ms(holdout.from) - 1;
+    manifest.splits.selection_from_ms = ist_midnight_ms(holdout.from);
+    manifest.splits.selection_to_ms = ist_midnight_ms(
         holdout
             .to
             .succ_opt()

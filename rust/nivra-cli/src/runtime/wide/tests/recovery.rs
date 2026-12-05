@@ -387,7 +387,7 @@ fn marker_receipt(db: &Connection) -> Option<serde_json::Value> {
     marker_raw(db).map(|raw| serde_json::from_slice(&raw).unwrap())
 }
 fn hex_bytes(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    nivra_core::hash::hex_encode(bytes)
 }
 fn halted_owner_book(
     dir: &std::path::Path,

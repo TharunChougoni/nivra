@@ -39,7 +39,7 @@ impl Turns for RunnerTurns<'_, '_> {
 /// Where the loop stands against the exchange calendar: whether today has a
 /// session, whether it is sealed and which session ends a new campaign.
 pub(crate) fn calendar(c: &Config, now: i64) -> (bool, bool, NaiveDate) {
-    let today = nivra_core::autoresearch::ist_day(now);
+    let today = nivra_core::time::ist_date(now);
     let trading_today = c.is_trading_day(today).unwrap_or(false);
     let sealed = crate::runtime::agent::lanes::sealed_review_source(c, &c.directory, c.session);
     let sealed_today = sealed && c.session == today;

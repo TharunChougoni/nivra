@@ -1,38 +1,18 @@
 //! The frames of a ranker worker. Both ends are the same build, so there is no
 //! version.
 
-use super::super::wire::{Decoded, INVALID, Reader, frame, put_len, put_text};
+use super::super::wire::{
+    Decoded, INVALID, MAX_ERROR_MESSAGE, Reader, frame, put_error, put_len, put_text,
+};
 use super::{
     MAX_FEATURE_NAME_BYTES, MAX_FEATURES_PER_ROW, MAX_KEY_BYTES, MAX_RANKER_KEYS, RankerRow,
     RankerSnapshot, RankerWorkerInit, RankerWorkerReply,
 };
-use crate::luau::{LuauError, LuauErrorCode};
+use crate::luau::LuauError;
 use std::collections::BTreeMap;
 
 const MAX_CODE: usize = 64;
-const MAX_MESSAGE: usize = 8 * 1024;
 const SCORE_ENTRY_MAX_BYTES: usize = 4 + MAX_KEY_BYTES + 8;
-
-fn put_error(out: &mut Vec<u8>, error: &LuauError) {
-    put_text(out, error.code.as_str());
-    put_len(out, error.line.unwrap_or(0) as usize);
-    let end = error.message.floor_char_boundary(MAX_MESSAGE);
-    put_text(out, &error.message[..end]);
-}
-
-fn read_error(input: &mut Reader<'_>) -> Decoded<LuauError> {
-    let code = LuauErrorCode::parse(input.text()?).ok_or(INVALID)?;
-    let line = u32::try_from(input.len()?).map_err(|_| INVALID)?;
-    let message = input.text()?;
-    if message.len() > MAX_MESSAGE {
-        return Err(INVALID);
-    }
-    Ok(LuauError {
-        code,
-        line: (line > 0).then_some(line),
-        message: message.into(),
-    })
-}
 
 impl RankerWorkerInit {
     pub fn encode(&self, out: &mut Vec<u8>) {
@@ -109,7 +89,7 @@ impl RankerSnapshot {
 
 /// The longest ready body a worker may send.
 pub fn max_ready_bytes() -> usize {
-    1 + 4 + MAX_CODE + 4 + 4 + MAX_MESSAGE
+    1 + 4 + MAX_CODE + 4 + 4 + MAX_ERROR_MESSAGE
 }
 
 /// The longest reply body a worker may send for a snapshot of `rows` rows.
@@ -133,7 +113,7 @@ pub fn decode_ready(body: &[u8]) -> Decoded<Result<(), LuauError>> {
     let outcome = if input.flag()? {
         Ok(())
     } else {
-        Err(read_error(&mut input)?)
+        Err(input.error()?)
     };
     input.end()?;
     Ok(outcome)
@@ -179,7 +159,7 @@ pub fn decode_reply(body: &[u8]) -> Decoded<RankerWorkerReply> {
         }
         Ok(scores)
     } else {
-        Err(read_error(&mut input)?)
+        Err(input.error()?)
     };
     input.end()?;
     Ok(reply)

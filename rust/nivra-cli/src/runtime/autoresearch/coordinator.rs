@@ -10,7 +10,8 @@ use crate::runtime::planner::PlannerConfig;
 use crate::runtime::workspace::{self, WorkspaceRoot};
 use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
-use nivra_core::autoresearch::{Slot, Stage, ist_day, ist_minute, slot, usd_micros, window};
+use nivra_core::autoresearch::{Slot, Stage, slot, usd_micros, window};
+use nivra_core::time::{ist_date, ist_midnight_ms, ist_minute};
 use nivra_store::research_jobs as queue;
 use nivra_store::research_memory::{Attempt, Campaign, Experiment, Outcome, Store};
 use serde::Serialize;
@@ -422,7 +423,7 @@ fn advance(
     if campaign.trial_cap != settings.campaign.trial_cap {
         store.set_trial_cap(campaign.id, settings.campaign.trial_cap)?;
     }
-    let day_start = nivra_store::market_archive::ist_midnight(ist_day(now));
+    let day_start = ist_midnight_ms(ist_date(now));
     if let Some((experiment, attempt)) = store.unfinished(campaign.id)? {
         if store.consecutive_failures(day_start)? >= settings.max_consecutive_failures {
             return Ok(wait("infrastructure_failures"));
@@ -537,7 +538,7 @@ fn advance(
     }
     if let Some(reason) = settings
         .day_limits()
-        .variant_refusal(&store.day_spend(ist_day(now))?)
+        .variant_refusal(&store.day_spend(ist_date(now))?)
     {
         return Ok(wait(reason));
     }
@@ -610,7 +611,7 @@ fn gated_turn(
         s.owner,
         json!(plan.kind).as_str().unwrap_or("turn")
     );
-    let day = ist_day(now);
+    let day = ist_date(now);
     let limits = settings.day_limits();
     let spent = store.day_spend(day)?;
     let reserved = usd_micros(plan.cost_usd);
@@ -794,7 +795,7 @@ fn proposal_brief(
             stalled.push(family);
         }
     }
-    let spent = store.day_spend(ist_day(now))?;
+    let spent = store.day_spend(ist_date(now))?;
     let limits = settings.day_limits();
     Ok(json!({
         "kind":"autoresearch_proposal",
@@ -878,7 +879,7 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
         let store = open(c)?;
         let state = store.loop_state()?;
         let campaign = store.campaign(&settings.campaign.name)?;
-        let spent = store.day_spend(ist_day(now))?;
+        let spent = store.day_spend(ist_date(now))?;
         let limits = settings.day_limits();
         let (trials, latest, kept) = match &campaign {
             Some(campaign) => (

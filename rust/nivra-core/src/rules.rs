@@ -32,7 +32,7 @@ fn fingerprint<'a>(sources: impl IntoIterator<Item = &'a [u8]>) -> String {
         hash.update((source.len() as u64).to_be_bytes());
         hash.update(source);
     }
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    crate::hash::hex_encode(&hash.finalize())
 }
 
 /// The identity of this build's execution rules.

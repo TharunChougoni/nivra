@@ -162,10 +162,7 @@ impl<'a> Simulation<'a> {
         if reset {
             self.book_resets.push(BookReset { at_ms: at, split });
         }
-        if self
-            .embargoed
-            .contains(&nivra_core::autoresearch::ist_day(at))
-        {
+        if self.embargoed.contains(&nivra_core::time::ist_date(at)) {
             return Ok(());
         }
         let book = match split {

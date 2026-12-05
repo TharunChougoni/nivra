@@ -213,7 +213,7 @@ decompresses only the requested `(session, kind)` segments.
 Configured windows live under [`market_archive.retention`](../packaging/rust/CONFIGURATION.md#market-archive).
 Defaults are a starting point, not an imposed policy: how long each table keeps
 evidence is the owner's call, and nothing is deleted automatically or on a dry
-run. Every configured window is clamped to `ist_midnight(previous_session)`
+run. Every configured window is clamped to `ist_midnight_ms(previous_session)`
 from the reviewed calendar so the current and previous trading sessions (across
 weekends and holidays) are never deleted.
 

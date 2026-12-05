@@ -7,7 +7,6 @@ use nivra_research::{
 use nivra_store::research_jobs::{self as jobs};
 use rusqlite::Connection;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io::Read,
@@ -55,10 +54,7 @@ fn now_ms() -> i64 {
 }
 
 fn sha(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    nivra_core::hash::sha256_hex(bytes)
 }
 
 pub(crate) fn enqueue(queue: &Path, catalog: &Path, request: &Path) -> ExitCode {

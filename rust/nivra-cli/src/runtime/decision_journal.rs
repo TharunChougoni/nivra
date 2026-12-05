@@ -175,7 +175,7 @@ pub(crate) fn session_open_ms(c: &Config) -> Option<i64> {
     .and_then(|time| {
         c.session
             .and_time(time)
-            .and_local_timezone(chrono::FixedOffset::east_opt(19_800)?)
+            .and_local_timezone(nivra_core::time::ist_offset())
             .single()
     })
     .map(|stamp| stamp.timestamp_millis())

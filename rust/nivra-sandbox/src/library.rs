@@ -2,7 +2,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const APPLICATION_ID: i64 = 0x534c4942;
@@ -161,10 +160,7 @@ impl Library {
         {
             return Err(Error::InvalidInput);
         }
-        let sha = Sha256::digest(input.file_body.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let sha = nivra_core::hash::sha256_hex(input.file_body.as_bytes());
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -250,7 +246,7 @@ impl Library {
     /// Read exactly one version by its lowercase/uppercase SHA-256 identity.
     /// Missing, duplicate/tampered, non-UTF-8 and oversize rows fail closed.
     pub fn version_by_sha(&self, sha: &str) -> Result<Version> {
-        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !nivra_core::hash::is_sha256_hex_any_case(sha) {
             return Err(Error::InvalidInput);
         }
         let sha = sha.to_ascii_lowercase();
@@ -307,10 +303,7 @@ impl Library {
         {
             return Err(Error::SizeLimit);
         }
-        let actual = Sha256::digest(body.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let actual = nivra_core::hash::sha256_hex(body.as_bytes());
         if actual != sha || stored_sha != sha {
             return Err(Error::HashMismatch);
         }

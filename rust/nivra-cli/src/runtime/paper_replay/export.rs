@@ -131,7 +131,7 @@ fn write_tape(
     if missing != 0 {
         gaps.insert("original_receipt_unavailable".into(), missing as u64);
     }
-    let events_sha256: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let events_sha256 = nivra_core::hash::hex_encode(&hash.finalize());
     let universe = instruments
         .iter()
         .filter(|instrument| seen.contains(&instrument.key))

@@ -1,3 +1,4 @@
+use super::super::wire::{read_frame, serve_worker};
 use super::*;
 
 fn snapshot() -> RankerSnapshot {
@@ -249,7 +250,7 @@ fn the_ranker_worker_answers_frames_and_rejects_malformed_or_missing_workers() {
     snap.encode(&mut frames);
 
     let mut output = Vec::new();
-    serve(frames.as_slice(), &mut output).unwrap();
+    serve_worker::<RankerVm>(frames.as_slice(), &mut output).unwrap();
     let (mut rest, mut body) = (output.as_slice(), Vec::new());
     assert!(read_frame(&mut rest, &mut body).unwrap());
     assert!(body.len() <= max_ready_bytes());
@@ -281,7 +282,7 @@ fn the_ranker_worker_answers_frames_and_rejects_malformed_or_missing_workers() {
     }
     .encode(&mut broken);
     let mut output = Vec::new();
-    serve(broken.as_slice(), &mut output).unwrap();
+    serve_worker::<RankerVm>(broken.as_slice(), &mut output).unwrap();
     assert_eq!(
         decode_ready(&output[4..]).unwrap().unwrap_err().code,
         LuauErrorCode::Syntax
@@ -289,7 +290,7 @@ fn the_ranker_worker_answers_frames_and_rejects_malformed_or_missing_workers() {
 
     // Truncated streams and hostile frames never panic or over-allocate.
     for end in (1..frames.len()).step_by(7) {
-        let _ = serve(&frames[..end], std::io::sink());
+        let _ = serve_worker::<RankerVm>(&frames[..end], std::io::sink());
     }
     let mut snap_frame = Vec::new();
     snap.encode(&mut snap_frame);

@@ -80,7 +80,7 @@ pub fn evaluate_with_settings(
             let t = DateTime::parse_from_rfc3339(fields[0].as_str().ok_or("daily_time")?)
                 .map_err(|_| "daily_time")?;
             let day = t.date_naive();
-            if t.offset().local_minus_utc() != 19800
+            if t.offset().local_minus_utc() != crate::time::IST_OFFSET_SECS
                 || t.hour() != 0
                 || t.minute() != 0
                 || t.second() != 0

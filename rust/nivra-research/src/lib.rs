@@ -6,7 +6,6 @@ pub mod worker;
 use nivra_store::research_jobs::{self as jobs, Spec, State};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -82,10 +81,7 @@ fn alias(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 fn hash(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    nivra_core::hash::is_sha256_hex(value)
 }
 impl AnalysisTool {
     /// Only the trusted host can construct catalogs. Model arguments cannot add entries.
@@ -145,10 +141,7 @@ impl AnalysisTool {
             .get(&args.dataset_id)
             .ok_or(ToolError::Arguments)?;
         let identity=serde_json::to_vec(&serde_json::json!({"review":self.review_id,"experiment":args.experiment_id,"analysis":args.analysis_id,"dataset":args.dataset_id,"code":analysis.script_hash,"runtime":analysis.runtime_hash,"inputs":dataset.input_hash})).map_err(|_|ToolError::Arguments)?;
-        let job_id: String = Sha256::digest(identity)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let job_id = nivra_core::hash::sha256_hex(&identity);
         let spec = Spec {
             id: job_id.clone(),
             review_id: self.review_id.clone(),

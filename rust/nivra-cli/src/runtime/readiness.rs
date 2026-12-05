@@ -133,9 +133,8 @@ fn pi_report(c: &Config, settings: &AgentSettings, session: NaiveDate) -> Value 
 /// Returns a redacted preflight for the configured next session. No provider
 /// calls, refresh, journal mutation, or account payload is used.
 pub(super) fn report(c: &Config, now_ms: i64) -> Result<Value> {
-    let clock = DateTime::<Utc>::from_timestamp_millis(now_ms)
-        .ok_or_else(|| Fail::new("readiness_clock_range"))?
-        .with_timezone(&FixedOffset::east_opt(19800).expect("IST"));
+    let clock =
+        nivra_core::time::ist_datetime(now_ms).ok_or_else(|| Fail::new("readiness_clock_range"))?;
     let today = clock.date_naive();
     let today_hours = c
         .calendar_at(today)?

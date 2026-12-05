@@ -50,7 +50,7 @@ pub(super) fn record_results(
     strategy.validate()?;
     let producer = settings.strategy_results.clone().unwrap_or_default();
     producer.validate()?;
-    if session_binding.len() != 64 || !session_binding.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !nivra_core::hash::is_sha256_hex_any_case(session_binding) {
         return Err("strategy_results_session_identity_invalid".into());
     }
     let values = projection["strategy_snapshots"]

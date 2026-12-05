@@ -3,8 +3,9 @@ use super::{
 };
 use crate::option_replay::Result;
 use chrono::NaiveDate;
+use nivra_core::time::ist_midnight_ms;
 use nivra_store::market_archive::{
-    ArchiveClient, ist_midnight,
+    ArchiveClient,
     options::{OptionTapeBounds, OptionTapeReader, option_watermark},
 };
 use serde::{Deserialize, Serialize};
@@ -76,7 +77,7 @@ fn read_sealed(
     watermark: i64,
     now: i64,
 ) -> Result<ArchiveClient> {
-    let close = ist_midnight(date) + i64::from(policy.replay.session_end_minute) * 60_000;
+    let close = ist_midnight_ms(date) + i64::from(policy.replay.session_end_minute) * 60_000;
     if now < close {
         return Err("option_shadow_session_open".into());
     }

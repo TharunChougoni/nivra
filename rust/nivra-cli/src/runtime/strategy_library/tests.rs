@@ -74,7 +74,7 @@ fn report(edit: impl FnOnce(&mut Value)) -> (Vec<u8>, String) {
 
 /// The IST midnight of an exchange date, the boundary between split parts.
 fn midnight(day: &str) -> i64 {
-    nivra_store::market_archive::ist_midnight(day.parse().unwrap())
+    nivra_core::time::ist_midnight_ms(day.parse().unwrap())
 }
 
 /// The reasons a report is refused, for the acceptance table.
@@ -93,14 +93,7 @@ fn ledger(fills: &[Value]) -> (u64, Vec<String>) {
         let key = fill["instrument"]["key"].as_str().unwrap();
         let at = fill["at"].as_i64().unwrap();
         let units = fill["units"].as_u64().unwrap();
-        let offset = chrono::FixedOffset::east_opt(19_800).unwrap();
-        dates.insert(
-            chrono::DateTime::from_timestamp_millis(at)
-                .unwrap()
-                .with_timezone(&offset)
-                .date_naive()
-                .to_string(),
-        );
+        dates.insert(nivra_core::time::ist_date_opt(at).unwrap().to_string());
         let left = held.entry(key).or_default();
         if fill["buy"].as_bool().unwrap() {
             *left += units;
@@ -417,7 +410,7 @@ fn the_held_out_part_is_the_most_recent_third_of_the_tape() {
             })
             .collect()
     };
-    let at = |day: chrono::NaiveDate| nivra_store::market_archive::ist_midnight(day);
+    let at = |day: chrono::NaiveDate| nivra_core::time::ist_midnight_ms(day);
     // A single recorded session leaves nothing to confirm on.
     assert_eq!(super::acceptance::split(&days(1), 0, i64::MAX), None);
     for (count, held) in [(2, 1), (3, 1), (4, 1), (5, 1), (6, 2), (9, 3), (20, 6)] {

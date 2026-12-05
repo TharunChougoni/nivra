@@ -170,8 +170,7 @@ pub fn position_origin<'a>(portfolio: &'a Portfolio, position: &'a Position) -> 
 pub const FALLBACK_PREFIX: &str = "fallback:";
 
 pub fn is_strategy_run(decision_id: &str) -> bool {
-    decision_id.starts_with(FALLBACK_PREFIX)
-        || (decision_id.len() == 64 && decision_id.bytes().all(|b| b.is_ascii_hexdigit()))
+    decision_id.starts_with(FALLBACK_PREFIX) || crate::hash::is_sha256_hex_any_case(decision_id)
 }
 
 /// Validate the actions with the planner's checks, then execute each accepted

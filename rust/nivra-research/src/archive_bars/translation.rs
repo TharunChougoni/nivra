@@ -62,7 +62,7 @@ pub fn translation_probes(
             return Ok(());
         };
         snapshot.push(at, keys, bars);
-        if embargoed.contains(&nivra_core::autoresearch::ist_day(at)) {
+        if embargoed.contains(&nivra_core::time::ist_date(at)) {
             return Ok(());
         }
         let call = |worker: &mut BarWorkerProcess, projected| {

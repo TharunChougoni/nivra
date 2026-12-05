@@ -1757,7 +1757,7 @@ fn a_refused_diagnostic_keeps_the_incumbent_after_the_queue_empties() {
         [c.session.to_string()],
     )
     .unwrap();
-    let protected_day = nivra_store::market_archive::ist_midnight(c.session);
+    let protected_day = nivra_core::time::ist_midnight_ms(c.session);
     let now = protected_day + 43_200_000;
     let settings = settings(100, 10.0);
     let clock = || now;

@@ -1,9 +1,41 @@
 //! Exact, aware instants and explicit exchange-local dates/times. No clock reads.
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, SecondsFormat, Timelike, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, SecondsFormat, Timelike, Utc};
 use chrono_tz::Asia::Kolkata;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{error::Error, fmt};
+
+pub const IST_OFFSET_SECS: i32 = 19_800;
+pub const IST_OFFSET_MS: i64 = 19_800_000;
+const DAY_MS: i64 = 86_400_000;
+
+pub fn ist_offset() -> FixedOffset {
+    FixedOffset::east_opt(IST_OFFSET_SECS).expect("IST offset is valid")
+}
+
+pub fn ist_datetime(ms: i64) -> Option<DateTime<FixedOffset>> {
+    let shifted = ms.checked_add(IST_OFFSET_MS)?;
+    DateTime::<Utc>::from_timestamp_millis(shifted)?;
+    DateTime::<Utc>::from_timestamp_millis(ms).map(|dt| dt.with_timezone(&ist_offset()))
+}
+
+pub fn ist_date_opt(ms: i64) -> Option<NaiveDate> {
+    ist_datetime(ms).map(|dt| dt.date_naive())
+}
+
+pub fn ist_date(ms: i64) -> NaiveDate {
+    DateTime::from_timestamp_millis(ms.saturating_add(IST_OFFSET_MS))
+        .unwrap_or_default()
+        .date_naive()
+}
+
+pub fn ist_midnight_ms(day: NaiveDate) -> i64 {
+    day.and_time(NaiveTime::MIN).and_utc().timestamp_millis() - IST_OFFSET_MS
+}
+
+pub fn ist_minute(ms: i64) -> u32 {
+    (ms.saturating_add(IST_OFFSET_MS).rem_euclid(DAY_MS) / 60_000) as u32
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeError {

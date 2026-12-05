@@ -195,7 +195,7 @@ fn report(
         "paper_costs":costs,
         "price_basis":price_basis.as_str(),
         "corporate_actions":applied,
-        "source_sha256":source.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+        "source_sha256":nivra_core::hash::hex_encode(&source.finalize()),
         "source_sha256_basis":"sha256 over the ordered per-chunk source hashes",
         "method":format!("Independent long entry at each instrument-day open; thresholds relative to raw open. Whole shares within INR {} including entry fees; no compounding or portfolio competition. Configured paper costs and adverse tick rounding apply. Returns divide net P&L by INR {}, including idle allocation. Both-touched days are conservative stop-first and optimistic TP-first. Rule categories are exclusive; rates divide by simulated trades. Close means daily close proxy for 15:15 flatten.", settings.allocation_inr, settings.allocation_inr),
         "limitations":["Daily resolution cannot establish intraday ordering or 15:15 prices; threshold execution and close flatten are hypothetical proxies.","No liquidity, bid/ask spread, depth, circuit or executable-fill evidence.","Contemporary frozen universe, not historical membership; survivorship bias.","Entry-at-open proxy is not the strategy momentum signal or eligible candidate selection.","Historical calendars, completeness, corporate actions and provider adjustments remain unverified.","No portfolio risk, allocation competition, model selection or profitability certification."],

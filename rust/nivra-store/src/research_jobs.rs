@@ -1,7 +1,7 @@
 //! Durable retry-safe compute jobs. Separate from financial/model allowance journals.
+use nivra_core::hash::{is_sha256_hex as valid_hash, sha256_hex};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 mod keys;
 mod queue;
@@ -233,17 +233,6 @@ pub enum Error {
     Attempts,
 }
 type Result<T> = std::result::Result<T, Error>;
-fn valid_hash(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 impl Spec {
     fn validate(&self) -> Result<()> {
         if !valid_hash(&self.review_id)

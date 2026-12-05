@@ -228,7 +228,7 @@ pub(crate) fn candles(r: &Receipt) -> Result<Vec<(NaiveDate, Value)>> {
         let timestamp =
             DateTime::parse_from_rfc3339(fields[0].as_str().ok_or("history_timestamp")?)?;
         let day = timestamp.date_naive();
-        if timestamp.offset().local_minus_utc() != 19800
+        if timestamp.offset().local_minus_utc() != nivra_core::time::IST_OFFSET_SECS
             || day < r.start
             || day > r.end
             || timestamp.timestamp_millis() > r.received_ms

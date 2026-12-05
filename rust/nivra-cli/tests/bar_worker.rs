@@ -123,9 +123,10 @@ fn each_binary_serves_a_strategy_from_a_hardened_process() {
 #[ignore = "requires NIVRA_ARCHIVE_TEST_URL, a TimescaleDB it may create a database on"]
 fn translation_probes_accept_only_a_strategy_that_lives_on_closes()
 -> Result<(), Box<dyn std::error::Error>> {
+    use nivra_core::time::ist_midnight_ms;
     use nivra_research::archive_bars::{Qualification, Request, translation_probes};
     use nivra_store::{
-        market_archive::{self, BarUnit, BarWindow, bar_snapshot, ist_midnight},
+        market_archive::{self, BarUnit, BarWindow, bar_snapshot},
         research_jobs::BacktestWindows,
     };
     let url = std::env::var("NIVRA_ARCHIVE_TEST_URL")?;
@@ -168,10 +169,10 @@ fn translation_probes_accept_only_a_strategy_that_lives_on_closes()
             }),
             window,
             splits: BacktestWindows {
-                training_from_ms: ist_midnight(first),
-                training_to_ms: ist_midnight(second) - 1,
-                selection_from_ms: ist_midnight(second),
-                selection_to_ms: ist_midnight(second) + 86_399_999,
+                training_from_ms: ist_midnight_ms(first),
+                training_to_ms: ist_midnight_ms(second) - 1,
+                selection_from_ms: ist_midnight_ms(second),
+                selection_to_ms: ist_midnight_ms(second) + 86_399_999,
             },
             capital: nivra_core::finance::Amount::from_integer(100_000),
             costs: serde_json::from_str(include_str!(

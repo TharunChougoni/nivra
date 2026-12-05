@@ -14,7 +14,6 @@ use nivra_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
@@ -78,7 +77,7 @@ impl Qualification {
         first
             .chain(self.fold_boundaries_ms.into_iter().flatten())
             .flat_map(|boundary| {
-                let date = nivra_core::autoresearch::ist_day(boundary);
+                let date = nivra_core::time::ist_date(boundary);
                 let end = self.snapshot.dates.partition_point(|day| *day < date);
                 self.snapshot.dates[end.saturating_sub(self.embargo_sessions as usize)..end]
                     .iter()
@@ -89,11 +88,7 @@ impl Qualification {
 }
 
 pub fn sha256(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    nivra_core::hash::sha256_hex(bytes)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]

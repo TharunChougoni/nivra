@@ -3,7 +3,7 @@
 //! the record lives in `nivra-store::research_memory`.
 use crate::finance::Amount;
 use crate::replay::digest;
-use chrono::{DateTime, NaiveDate};
+use crate::time::{ist_date, ist_midnight_ms, ist_minute};
 use serde::{Deserialize, Serialize};
 
 pub mod qualification;
@@ -13,7 +13,6 @@ pub mod qualification;
 pub const PROTOCOL_VERSION: u32 = 2;
 /// The keep rule's identity, part of every experiment key.
 pub const EVALUATOR: &str = "keep_v2:walk_forward_paired_after_cost";
-const IST_OFFSET_MS: i64 = 19_800_000;
 
 /// Which harness scores an experiment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,11 +80,6 @@ pub fn slug_ok(text: &str, max: usize) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-}
-
-/// A lowercase hex SHA-256.
-pub fn sha256_ok(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Normalise free text into a mechanism key so two wordings of the same idea
@@ -226,19 +220,6 @@ pub fn keep(candidate: &Score, comparators: &[Comparator], rule: Rule) -> Decisi
     }
 }
 
-/// The IST research day an instant belongs to. Budgets reset on it; trial
-/// counts never do.
-pub fn ist_day(at_ms: i64) -> NaiveDate {
-    DateTime::from_timestamp_millis(at_ms.saturating_add(IST_OFFSET_MS))
-        .unwrap_or_default()
-        .date_naive()
-}
-
-/// The IST minute of the day.
-pub fn ist_minute(at_ms: i64) -> u32 {
-    (at_ms.saturating_add(IST_OFFSET_MS).rem_euclid(86_400_000) / 60_000) as u32
-}
-
 /// Ceilings for one IST research day. Never targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DayLimits {
@@ -342,11 +323,7 @@ pub fn close_delay_until(
     if ist_minute(now_ms) < close {
         return None;
     }
-    let midnight = ist_day(now_ms)
-        .and_hms_opt(0, 0, 0)?
-        .and_utc()
-        .timestamp_millis()
-        .checked_sub(IST_OFFSET_MS)?;
+    let midnight = ist_midnight_ms(ist_date(now_ms));
     let opens =
         midnight.checked_add(i64::from(close.checked_add(delay_minutes)?).checked_mul(60_000)?)?;
     (now_ms < opens).then_some(opens)
@@ -437,7 +414,7 @@ mod tests {
             runner_sha256: &d,
         };
         assert_eq!(base.key(), base.clone().key());
-        assert!(sha256_ok(&base.key()));
+        assert!(crate::hash::is_sha256_hex(&base.key()));
         let mut other = base.clone();
         other.params_sha256 = &a;
         assert_ne!(base.key(), other.key());
@@ -452,17 +429,11 @@ mod tests {
 
     #[test]
     fn budgets_reset_on_the_ist_day_and_the_window_follows_the_seal() {
-        // 23:59 and 00:01 IST on either side of midnight.
-        let midnight = NaiveDate::from_ymd_opt(2026, 11, 28)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp_millis()
-            - IST_OFFSET_MS;
+        use chrono::NaiveDate;
+        let midnight = ist_midnight_ms(NaiveDate::from_ymd_opt(2026, 11, 28).unwrap());
         let before = midnight - 60_000;
         let after = before + 120_000;
-        assert_ne!(ist_day(before), ist_day(after));
+        assert_ne!(ist_date(before), ist_date(after));
         assert_eq!(ist_minute(before), 1439);
         let limits = DayLimits {
             variants: 1,
@@ -495,13 +466,8 @@ mod tests {
         // After a 15:30 close the loop waits the configured delay: five hours
         // hold it until 20:30, and one minute later it steps.
         let close = Some(15 * 60 + 30);
-        let open = NaiveDate::from_ymd_opt(2026, 11, 25)
-            .unwrap()
-            .and_hms_opt(20, 30, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp_millis()
-            - IST_OFFSET_MS;
+        let open = ist_midnight_ms(NaiveDate::from_ymd_opt(2026, 11, 25).unwrap())
+            + (20 * 60 + 30) * 60_000;
         assert_eq!(close_delay_until(close, 300, open - 60_000), Some(open));
         assert_eq!(close_delay_until(close, 300, open), None);
         // Before the close, a day without a session and a zero delay never hold

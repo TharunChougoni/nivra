@@ -14,13 +14,12 @@ use self::arm::{ArmState, bump, evaluate_frozen_gate, evaluate_pinned_rule};
 use super::{Policy, Result, TAPE_UNAVAILABLE, coverage::MandateSpec, spot_fresh};
 use chrono::NaiveDate;
 use nivra_core::{
-    autoresearch::{ist_day, ist_minute},
     finance::{Amount, Price},
     market::{OptionCatalog, OptionContract},
-    time::ExchangeDate,
+    time::{ExchangeDate, ist_date, ist_midnight_ms, ist_minute},
 };
 use nivra_store::market_archive::{
-    ArchiveClient, ist_midnight,
+    ArchiveClient,
     options::{
         ContractMaster, OptionEvidence, OptionSessionTape, OptionSpot, OptionTapeBounds,
         OptionTapeEvent, OptionTapeReader, OptionTapeSummary, option_watermark,
@@ -308,7 +307,7 @@ impl SessionReplayEngine {
         }
         let session_date = ExchangeDate::parse(&session.to_string())?;
         let close_ms =
-            ist_midnight(session) + i64::from(self.policy.replay.session_end_minute) * 60_000;
+            ist_midnight_ms(session) + i64::from(self.policy.replay.session_end_minute) * 60_000;
         self.tape_hasher.update(session.to_string().as_bytes());
         self.tape_hasher.update(summary.watermark.to_be_bytes());
         self.watermarks.insert(session, summary.watermark);
@@ -347,7 +346,7 @@ impl SessionReplayEngine {
             .update(serde_json::to_vec(&event.evidence)?);
 
         let at_ms = event.at_ms;
-        if ist_day(at_ms) == active.session {
+        if ist_date(at_ms) == active.session {
             active.last_event_ms = active.last_event_ms.max(at_ms);
         }
         self.pinned
@@ -355,7 +354,7 @@ impl SessionReplayEngine {
         self.gate
             .flush_pending_before(at_ms, &self.policy, &self.rule)?;
 
-        let in_session = ist_day(at_ms) == active.session
+        let in_session = ist_date(at_ms) == active.session
             && (self.policy.replay.session_start_minute..self.policy.replay.session_end_minute)
                 .contains(&ist_minute(at_ms));
 
@@ -655,7 +654,7 @@ fn feed_archive_session(
             return Err("decision_preempted".into());
         }
         if sealed {
-            if ist_day(event.at_ms) != session {
+            if ist_date(event.at_ms) != session {
                 return Err("option_shadow_event_date_invalid".into());
             }
             if !ids.insert(event.id) {
@@ -734,7 +733,7 @@ fn record_settlement_spot(
         || spot.source_ms > spot.receipt_ms
         || spot.receipt_ms <= 0
         || spot.receipt_ms > at_ms
-        || ist_day(spot.receipt_ms) != session
+        || ist_date(spot.receipt_ms) != session
     {
         return;
     }
@@ -747,10 +746,5 @@ fn record_settlement_spot(
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    nivra_core::hash::sha256_hex(bytes)
 }

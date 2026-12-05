@@ -75,17 +75,8 @@ pub(crate) fn optional_ms(
     }
 }
 pub(crate) fn minute_to_millis(date: NaiveDate, minute: u32) -> Option<i64> {
-    let offset = FixedOffset::east_opt(19_800)?;
-    let start = date.and_hms_opt(0, 0, 0)?;
-    let base = offset
-        .from_local_datetime(&start)
-        .single()?
-        .timestamp_millis();
+    let base = nivra_core::time::ist_midnight_ms(date);
     base.checked_add(i64::from(minute).checked_mul(60_000)?)
-}
-fn millis_to_ist_date(ms: i64) -> Option<NaiveDate> {
-    let offset = FixedOffset::east_opt(19_800)?;
-    chrono::DateTime::from_timestamp_millis(ms).map(|dt| dt.with_timezone(&offset).date_naive())
 }
 pub(crate) fn valid_instrument_key(key: &str) -> bool {
     !key.is_empty()
@@ -122,7 +113,10 @@ fn archive_series(
         return json_reply(head, unavailable(body, "archive_not_configured"));
     };
     if kind == "archive-daily-bar" {
-        let (Some(start), Some(end)) = (millis_to_ist_date(from), millis_to_ist_date(to)) else {
+        let (Some(start), Some(end)) = (
+            nivra_core::time::ist_date_opt(from),
+            nivra_core::time::ist_date_opt(to),
+        ) else {
             return error("400 Bad Request", "series_range_invalid");
         };
         let Ok(read) = archive

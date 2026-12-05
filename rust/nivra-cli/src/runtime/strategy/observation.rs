@@ -15,7 +15,6 @@ use nivra_sandbox::luau::action::{
 };
 use std::collections::BTreeMap;
 
-const IST_MS: i64 = 19_800_000;
 const DAY_MS: i64 = 86_400_000;
 
 /// What one sleeve's strategy may buy: ranked cash prospects, or the Nifty
@@ -69,7 +68,7 @@ fn book(
 ) -> Result<ActionBook> {
     let equity = portfolio.sleeve_equity(sleeve)?;
     let allocated = portfolio.sleeve_allocation(sleeve)?;
-    let day = |ms: i64| (ms + IST_MS).div_euclid(DAY_MS);
+    let day = |ms: i64| (ms + nivra_core::time::IST_OFFSET_MS).div_euclid(DAY_MS);
     // Net realised P&L of the sleeve's sells on the call's IST date.
     let realised_today = portfolio
         .fills

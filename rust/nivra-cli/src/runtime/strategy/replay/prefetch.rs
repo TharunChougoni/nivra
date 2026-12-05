@@ -42,11 +42,7 @@ impl<'scope> Prefetch<'scope> {
                     break;
                 }
             }
-            digest
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
+            nivra_core::hash::hex_encode(&digest.finalize())
         });
         Self {
             events: receiver,

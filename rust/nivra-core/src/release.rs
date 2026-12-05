@@ -1,5 +1,5 @@
+use crate::hash::{is_lower_hex, is_sha256_hex};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub const MUSL_TARGET: &str = "x86_64-unknown-linux-musl";
@@ -42,19 +42,6 @@ pub fn expected_asset_paths() -> [&'static str; 4] {
     ]
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-pub fn is_hex_hash(s: &str, len: usize) -> bool {
-    s.len() == len
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 pub fn is_safe_asset_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 128
@@ -73,10 +60,10 @@ pub fn validate_release_manifest(
     expected_commit: &str,
 ) -> Result<(), &'static str> {
     if manifest.tag != expected_tag
-        || !is_hex_hash(&manifest.source_commit, 40)
+        || !is_lower_hex(&manifest.source_commit, 40)
         || manifest.source_commit != expected_commit
         || manifest.target != MUSL_TARGET
-        || !is_hex_hash(&manifest.sha256, 64)
+        || !is_sha256_hex(&manifest.sha256)
     {
         return Err("release_identity_mismatch");
     }
@@ -88,7 +75,7 @@ pub fn validate_release_manifest(
         || manifest
             .assets
             .iter()
-            .any(|(path, digest)| !is_safe_asset_path(path) || !is_hex_hash(digest, 64))
+            .any(|(path, digest)| !is_safe_asset_path(path) || !is_sha256_hex(digest))
         || manifest.assets.get(MUSL_BINARY_ASSET) != Some(&manifest.sha256)
     {
         return Err("release_identity_mismatch");

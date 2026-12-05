@@ -5,7 +5,7 @@ use crate::runtime::operational_health::{
     ALERT_RETENTION_WINDOW_SECONDS, ALERT_TIMESTAMP_SCOPE, ALERT_TRUNCATION_UNKNOWN, AlertCounts,
     AlertRetainedWindow, AlertScope, AlertStoreStatus, AlertTransportStatus,
 };
-use chrono::{FixedOffset, Utc};
+use chrono::Utc;
 use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -666,7 +666,7 @@ impl Payload {
             },
             session,
             at: now()
-                .with_timezone(&FixedOffset::east_opt(19800).expect("IST"))
+                .with_timezone(&nivra_core::time::ist_offset())
                 .to_rfc3339(),
             version: env!("CARGO_PKG_VERSION").into(),
             summary: if closed_incident {

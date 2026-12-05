@@ -3,10 +3,10 @@ use nivra_core::{
     execution::Quote,
     finance::Price,
     market::{InstrumentKind, OptionContract},
-    time::ExchangeDate,
+    time::{ExchangeDate, ist_midnight_ms},
 };
 use nivra_store::market_archive::{
-    self, ArchiveClient, ist_midnight,
+    self, ArchiveClient,
     options::{
         ContractMaster, GateCandidate, GateObservation, OptionEvidence, OptionGap,
         OptionObservation, OptionPoll, OptionSpot, option_watermark, write_option_evidence,
@@ -81,8 +81,8 @@ fn poll(at: i64, key: &str, quote: Option<Quote>, spot: Option<OptionSpot>) -> O
 }
 
 fn seed(db: &mut ArchiveClient, first: NaiveDate, second: NaiveDate) -> Result<(i64, i64)> {
-    let t = ist_midnight(first) + 600 * 60_000;
-    let close = ist_midnight(second) + 930 * 60_000 + 1_000;
+    let t = ist_midnight_ms(first) + 600 * 60_000;
+    let close = ist_midnight_ms(second) + 930 * 60_000 + 1_000;
     let a = "NSE_FO|26000CE";
     let b = "NSE_FO|26300CE";
     let expiry = second.to_string();
@@ -289,7 +289,7 @@ fn archive_option_shadow_restarts_and_verifies_its_sealed_tapes() -> Result<()> 
     assert_eq!(fills[1]["price"], "39");
     assert_eq!(
         one["pinned_rule"]["fills"][0]["quote_receipt_ms"],
-        ist_midnight(first) + 600 * 60_000 - 50
+        ist_midnight_ms(first) + 600 * 60_000 - 50
     );
     let frozen = fs::read(&state)?;
     let mut checkpoint: Value = serde_json::from_slice(&frozen)?;
@@ -301,7 +301,7 @@ fn archive_option_shadow_restarts_and_verifies_its_sealed_tapes() -> Result<()> 
     );
     fs::write(&state, &frozen)?;
 
-    let later = ist_midnight(first) + 610 * 60_000;
+    let later = ist_midnight_ms(first) + 610 * 60_000;
     write_option_evidence(
         &mut db,
         first,

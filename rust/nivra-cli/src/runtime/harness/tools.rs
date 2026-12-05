@@ -288,10 +288,7 @@ fn task_key_ok(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 fn task_id_ok(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    nivra_core::hash::is_sha256_hex(value)
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -641,8 +638,8 @@ pub(super) fn research_quote_capture(
 ) -> Result<Value> {
     let settings = quote_capture(cfg).ok_or("harness_quote_capture_disabled")?;
     if crate::runtime::autoresearch::enabled(cfg).is_some() {
-        let from = nivra_core::autoresearch::ist_day(from_ms);
-        let to = nivra_core::autoresearch::ist_day(to_ms);
+        let from = nivra_core::time::ist_date(from_ms);
+        let to = nivra_core::time::ist_date(to_ms);
         let mut store = crate::runtime::autoresearch::open(c)?;
         if store.holdout_overlaps(from, to)? {
             return Err("research_holdout_sealed".into());

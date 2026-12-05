@@ -1,10 +1,13 @@
 //! Off-host artifact assembly, offline signing, and signature verification.
 use crate::{digest, safe_file};
 use nivra_cli::release_signature::{sign_manifest_file, verify_manifest_signature};
-use nivra_core::release::{
-    MUSL_ANALYSIS_ASSET, MUSL_ANALYSIS_SHA256_ASSET, MUSL_BINARY_ASSET, MUSL_BINARY_SHA256_ASSET,
-    MUSL_TARGET, RELEASE_MANIFEST_ASSET, RELEASE_SIGNATURE_ASSET, ReleaseManifest, sha256_hex,
-    validate_release_manifest,
+use nivra_core::{
+    hash::sha256_hex,
+    release::{
+        MUSL_ANALYSIS_ASSET, MUSL_ANALYSIS_SHA256_ASSET, MUSL_BINARY_ASSET,
+        MUSL_BINARY_SHA256_ASSET, MUSL_TARGET, RELEASE_MANIFEST_ASSET, RELEASE_SIGNATURE_ASSET,
+        ReleaseManifest, validate_release_manifest,
+    },
 };
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 

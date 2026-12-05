@@ -2,7 +2,7 @@ use super::{ArchiveClient, Result};
 use postgres::types::Type;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fmt::Write};
+use std::collections::BTreeMap;
 
 const REFERENCE_KIND: &str = "market_archive_quote";
 pub const MAX_QUOTE_BODY_BYTES: usize = 4_000_256;
@@ -15,10 +15,7 @@ struct Reference<'a> {
 }
 
 pub fn quote_reference(purpose: &str, raw: &str) -> String {
-    let mut sha256 = String::with_capacity(64);
-    for byte in Sha256::digest(raw.as_bytes()) {
-        write!(sha256, "{byte:02x}").expect("write to String");
-    }
+    let sha256 = nivra_core::hash::sha256_hex(raw.as_bytes());
     serde_json::to_string(&Reference {
         kind: REFERENCE_KIND,
         purpose,
@@ -44,7 +41,7 @@ fn journal_reference(raw: &str, received: Option<i64>) -> Result<Option<ReceiptK
     let reference: Reference<'_> =
         serde_json::from_str(raw).map_err(|_| "archive_quote_reference_invalid")?;
     let hex = reference.sha256;
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !nivra_core::hash::is_sha256_hex_any_case(hex) {
         return Err("archive_quote_reference_invalid".into());
     }
     let mut sha256 = [0; 32];

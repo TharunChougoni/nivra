@@ -373,10 +373,7 @@ pub fn minute_source_sha256(bars: &[ArchiveMinuteBar]) -> String {
         hash.update(bar.volume.unwrap_or(0).to_be_bytes());
         hash.update([u8::from(bar.from_quote)]);
     }
-    hash.finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    nivra_core::hash::hex_encode(&hash.finalize())
 }
 
 /// A minute read on the recorded-action-adjusted basis.
@@ -405,8 +402,8 @@ pub fn archive_minute_bars_adjusted(
         super::corporate_actions(
             db,
             &[key],
-            nivra_core::autoresearch::ist_day(from_ms),
-            nivra_core::autoresearch::ist_day(to_ms.max(from_ms)),
+            nivra_core::time::ist_date(from_ms),
+            nivra_core::time::ist_date(to_ms.max(from_ms)),
         )?
         .iter()
         .map(super::RecordedCorporateAction::action)
@@ -415,7 +412,7 @@ pub fn archive_minute_bars_adjusted(
     let mut applied = std::collections::BTreeSet::new();
     let mut adjusted = Vec::with_capacity(bars.len());
     for bar in bars {
-        let day = nivra_core::autoresearch::ist_day(bar.bar_ms);
+        let day = nivra_core::time::ist_date(bar.bar_ms);
         let used = actions
             .iter()
             .enumerate()
@@ -472,7 +469,7 @@ pub fn daily_source_sha256(bars: &[DailyBar]) -> String {
     for bar in bars {
         hash.update((bar.key.len() as u64).to_be_bytes());
         hash.update(bar.key.as_bytes());
-        hash.update(super::ist_midnight(bar.day).to_be_bytes());
+        hash.update(nivra_core::time::ist_midnight_ms(bar.day).to_be_bytes());
         for value in [
             bar.open_paise,
             bar.high_paise,
@@ -483,10 +480,7 @@ pub fn daily_source_sha256(bars: &[DailyBar]) -> String {
             hash.update(value.to_be_bytes());
         }
     }
-    hash.finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    nivra_core::hash::hex_encode(&hash.finalize())
 }
 
 /// Restate one read of daily bars onto its last bar's scale. The action set is

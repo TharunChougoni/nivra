@@ -11,7 +11,7 @@ use super::{
     Client, Result,
     backtest::{
         Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ReplayInput,
-        ist_midnight, replay_cursor,
+        replay_cursor,
     },
 };
 use chrono::NaiveDate;
@@ -67,9 +67,10 @@ impl ReleaseRef {
                 .name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-            && self.manifest_sha256.as_ref().is_none_or(|sha| {
-                sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            })
+            && self
+                .manifest_sha256
+                .as_ref()
+                .is_none_or(|sha| nivra_core::hash::is_sha256_hex(sha))
     }
 }
 
@@ -307,7 +308,10 @@ fn session_bounds(session: NaiveDate) -> Result<(i64, i64)> {
     let next = session
         .succ_opt()
         .ok_or("research_history_session_invalid")?;
-    Ok((ist_midnight(session), ist_midnight(next)))
+    Ok((
+        nivra_core::time::ist_midnight_ms(session),
+        nivra_core::time::ist_midnight_ms(next),
+    ))
 }
 
 #[cfg(test)]

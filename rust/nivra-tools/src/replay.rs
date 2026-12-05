@@ -60,11 +60,7 @@ pub fn run(manifest: &Path, events: &Path) -> Result<(), &'static str> {
         let event: Event = serde_json::from_slice(&row).map_err(|_| "replay_event_invalid")?;
         runner.apply(event).map_err(|_| "replay_event_rejected")?;
     }
-    let actual_data: String = input_hash
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let actual_data = nivra_core::hash::hex_encode(&input_hash.finalize());
     if actual_data != declared_data {
         return Err("replay_data_binding_mismatch");
     }

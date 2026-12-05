@@ -46,7 +46,7 @@ pub struct BarWindow {
 impl BarWindow {
     pub fn validate(&self) -> bool {
         self.from <= self.to
-            && ist_midnight(self.from) >= 0
+            && nivra_core::time::ist_midnight_ms(self.from) >= 0
             && self.to.succ_opt().is_some()
             && self.instruments.as_ref().is_none_or(|keys| {
                 !keys.is_empty()
@@ -58,13 +58,6 @@ impl BarWindow {
                     })
             })
     }
-}
-
-pub fn ist_midnight(day: NaiveDate) -> i64 {
-    day.and_time(chrono::NaiveTime::MIN)
-        .and_utc()
-        .timestamp_millis()
-        - 19_800_000
 }
 
 #[derive(Clone, Copy)]
@@ -172,7 +165,7 @@ fn hash_bar_batch(hash: &mut Sha256, at: i64, keys: &[String], bars: &[Bar]) {
 
 impl BarSnapshotBuilder {
     pub fn push(&mut self, at: i64, keys: &[String], bars: &[Bar]) {
-        let day = nivra_core::autoresearch::ist_day(at);
+        let day = nivra_core::time::ist_date(at);
         if self.dates.last() != Some(&day) {
             self.dates.push(day);
         }
@@ -182,12 +175,7 @@ impl BarSnapshotBuilder {
 
     pub fn finish(self) -> BarSnapshot {
         BarSnapshot {
-            ordered_sha256: self
-                .hash
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            ordered_sha256: nivra_core::hash::hex_encode(&self.hash.finalize()),
             dates: self.dates,
             bars: self.bars,
         }
@@ -216,7 +204,7 @@ pub fn bar_snapshot_with_prefix(
         }
         snapshot.push(at, keys, bars);
         if let Some((to, prefix)) = prefix_to.zip(prefix.as_mut())
-            && nivra_core::autoresearch::ist_day(at) <= to
+            && nivra_core::time::ist_date(at) <= to
         {
             prefix.push(at, keys, bars);
         }
@@ -291,8 +279,8 @@ pub fn read_bar_batches(
              WHERE bar_ms >= $1 AND bar_ms < $2 AND instrument_id = ANY($3)
              ORDER BY bar_ms, instrument_id",
             &[
-                &ist_midnight(window.from),
-                &ist_midnight(window.to.succ_opt().expect("validated window")),
+                &nivra_core::time::ist_midnight_ms(window.from),
+                &nivra_core::time::ist_midnight_ms(window.to.succ_opt().expect("validated window")),
                 &ids,
             ],
         )?,
@@ -376,7 +364,7 @@ pub(super) fn replay_cursor(
     let mut dispatch = |at, bars: &mut Vec<Bar>| {
         bars.sort_unstable_by_key(|b| b.instrument);
         if !bars.is_empty() {
-            let day = nivra_core::autoresearch::ist_day(at);
+            let day = nivra_core::time::ist_date(at);
             hash_bar_batch(&mut source, at, &keys, bars);
             let mut adjusted = Vec::with_capacity(bars.len());
             for bar in bars.iter() {
@@ -426,7 +414,7 @@ pub(super) fn replay_cursor(
         }
         for row in rows {
             let at = match window.unit {
-                BarUnit::Day => ist_midnight(row.get(0)),
+                BarUnit::Day => nivra_core::time::ist_midnight_ms(row.get(0)),
                 BarUnit::Minute => row.get(0),
             };
             if let Some(prior) = timestamp.filter(|prior| *prior != at) {
@@ -460,11 +448,7 @@ pub(super) fn replay_cursor(
                 .map(|position| recorded[*position].clone())
                 .collect::<Vec<_>>(),
         ),
-        source_sha256: source
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
+        source_sha256: nivra_core::hash::hex_encode(&source.finalize()),
     };
     // A weekday with no bar for any instrument is a holiday or a market-wide
     // gap; only an explicit request asks the source whether others traded.
@@ -578,7 +562,10 @@ fn market_days(
                         "SELECT EXISTS (
                              SELECT 1 FROM minute_bars WHERE bar_ms >= $1 AND bar_ms < $2
                          )",
-                        &[&ist_midnight(*day), &ist_midnight(end)],
+                        &[
+                            &nivra_core::time::ist_midnight_ms(*day),
+                            &nivra_core::time::ist_midnight_ms(end),
+                        ],
                     )?
                     .get(0);
                 if exists {

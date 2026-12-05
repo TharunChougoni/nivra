@@ -11,7 +11,8 @@ use crate::runtime::{Config, Result, digest};
 use chrono::NaiveDate;
 use nivra_core::autoresearch::{ExperimentIdentity, Rule, Stage};
 
-use nivra_store::market_archive::{self, ist_midnight};
+use nivra_core::time::{ist_date, ist_midnight_ms};
+use nivra_store::market_archive;
 use nivra_store::research_jobs as queue;
 use nivra_store::research_memory::{Experiment, Reserved, Store, Submission};
 use serde_json::{Value, json};
@@ -245,7 +246,7 @@ pub(super) fn submit(
             };
             let warmup = snapshot
                 .dates
-                .partition_point(|day| ist_midnight(*day) < manifest.splits.selection_from_ms)
+                .partition_point(|day| ist_midnight_ms(*day) < manifest.splits.selection_from_ms)
                 .saturating_sub(manifest.embargo_sessions as usize);
             if declared("required_warmup_sessions")? > warmup as u64 {
                 return Ok(
@@ -297,7 +298,7 @@ pub(super) fn submit(
             else {
                 return Ok(json!({"status":"not_dispatched","reason":"quote_draft_frozen"}));
             };
-            let frozen_at = nivra_core::autoresearch::ist_day(frozen_at);
+            let frozen_at = ist_date(frozen_at);
             let strategy = candidate
                 .strategy
                 .as_ref()
@@ -464,7 +465,7 @@ pub(super) fn submit(
         experiment_key: &key,
         lease_generation: grant.generation,
         deadline_ms: now.saturating_add(i64::from(candidate.wall_millis)),
-        day: nivra_core::autoresearch::ist_day(now),
+        day: ist_date(now),
         limits: settings.day_limits(),
         now,
     })?;

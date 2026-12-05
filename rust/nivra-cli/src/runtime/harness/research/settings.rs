@@ -360,11 +360,7 @@ impl ResearchSettings {
                     .map_err(|_| "research_registration_path_invalid")?;
             }
             for hash in [&r.code_sha256, &r.runtime_sha256, &r.input_sha256] {
-                if hash.len() != 64
-                    || !hash
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                {
+                if !nivra_core::hash::is_sha256_hex(hash) {
                     return Err("research_registration_hash_invalid".into());
                 }
             }
@@ -585,11 +581,7 @@ pub(crate) fn check_file(
         }
         hasher.update(&buffer[..read]);
     }
-    let actual: String = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let actual = nivra_core::hash::hex_encode(&hasher.finalize());
     if actual != expected {
         return Err("research_registered_bytes_changed");
     }

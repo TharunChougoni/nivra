@@ -168,7 +168,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
     }
     let sha = value["report_sha256"]
         .as_str()
-        .filter(|sha| nivra_core::autoresearch::sha256_ok(sha))
+        .filter(|sha| nivra_core::hash::is_sha256_hex(sha))
         .ok_or("strategy_replay_report_unreadable")?;
     let bytes = crate::read_bounded(
         &book
@@ -252,10 +252,10 @@ fn translation_parity(
         .zip(quote.sessions.last())
         .ok_or("translation_parity_unavailable")?;
     bar.window.to = *last;
-    bar.splits.training_to_ms = ist_midnight(*first) - 1;
-    bar.splits.selection_from_ms = ist_midnight(*first);
+    bar.splits.training_to_ms = ist_midnight_ms(*first) - 1;
+    bar.splits.selection_from_ms = ist_midnight_ms(*first);
     bar.splits.selection_to_ms =
-        ist_midnight(last.succ_opt().ok_or("translation_parity_unavailable")?) - 1;
+        ist_midnight_ms(last.succ_opt().ok_or("translation_parity_unavailable")?) - 1;
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
     let (_, candidate) = loop_settings(c, cfg)?;
     let params = serde_json::from_slice(&store.object(&origin.params_blob)?)?;

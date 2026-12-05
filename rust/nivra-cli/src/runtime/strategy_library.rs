@@ -596,7 +596,7 @@ impl Library {
 
     /// Read and verify one entry, its source and its report.
     pub(crate) fn get(&self, id: &str) -> Result<Option<Entry>> {
-        if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if !nivra_core::hash::is_sha256_hex(id) {
             return Err("strategy_id_invalid".into());
         }
         let path = self.root.join("entries").join(format!("{id}.json"));

@@ -602,7 +602,7 @@ impl<'a> LaneRunner<'a> {
             None => lane_spent,
             Some(plan) => {
                 // The book's lane ceiling binds only on the book's own day.
-                let same_day = nivra_core::autoresearch::ist_day(now) == self.c.session;
+                let same_day = nivra_core::time::ist_date(now) == self.c.session;
                 let (calls_left, usd_left) = if same_day {
                     (
                         lane_settings.daily_calls.saturating_sub(lane_spent.calls),
@@ -670,7 +670,7 @@ impl<'a> LaneRunner<'a> {
         let session = match auto {
             // One pi session per research day, outside every book.
             Some(_) => {
-                let day = nivra_core::autoresearch::ist_day(now).to_string();
+                let day = nivra_core::time::ist_date(now).to_string();
                 let dir = crate::runtime::autoresearch::research_root(self.c)?
                     .join("pi")
                     .join(lane.as_str())
@@ -1068,11 +1068,7 @@ pub(crate) fn latest_turns(c: &Config) -> Result<BTreeMap<String, JournaledTurn>
         }
         let turn: JournaledTurn =
             serde_json::from_slice(line).map_err(|_| "agent_turns_unreadable")?;
-        let day = turn
-            .at_ms
-            .checked_add(19_800_000)
-            .and_then(chrono::DateTime::from_timestamp_millis)
-            .map(|time| time.date_naive());
+        let day = nivra_core::time::ist_date_opt(turn.at_ms);
         if day == Some(c.session) {
             latest.insert(turn.lane.clone(), turn);
         }

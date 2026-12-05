@@ -84,7 +84,7 @@ impl ArchiveWindow {
         let calendar = c
             .calendar_at(self.from_session)
             .map_err(|_| "candidate_archive_calendar_unavailable")?;
-        let ist = chrono::FixedOffset::east_opt(19_800).expect("IST");
+        let ist = nivra_core::time::ist_offset();
         let daily = self.daily.unwrap_or(DailyWindow {
             from_minute: 0,
             to_minute: 1440,
@@ -660,11 +660,7 @@ impl ArchiveEvents<'_> {
                 continue;
             };
             let receipt_id = row.receipt_id;
-            let sha256: String = row
-                .receipt_sha256
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let sha256 = nivra_core::hash::hex_encode(&row.receipt_sha256);
             let mut event = Event {
                 at: row.receipt_ms,
                 available_at: row.receipt_ms,
@@ -766,7 +762,7 @@ fn replay_observation(
     circuits: (i64, i64),
     actions: &[RecordedAction],
 ) -> std::result::Result<Option<Observation>, &'static str> {
-    let day = nivra_core::autoresearch::ist_day(row.receipt_ms);
+    let day = nivra_core::time::ist_date(row.receipt_ms);
     let price = |paise: i64| -> std::result::Result<Amount, &'static str> {
         Ok(Amount::from_paise(adjust_paise(paise, day, actions)?))
     };

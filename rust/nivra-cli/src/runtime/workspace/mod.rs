@@ -968,10 +968,7 @@ fn file_name_ok(name: &str) -> bool {
 }
 
 fn hash_ok(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    nivra_core::hash::is_sha256_hex(value)
 }
 
 fn resolve(root: &Path, rel: &Path, must_exist: bool) -> Result<PathBuf> {

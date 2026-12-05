@@ -1,10 +1,11 @@
 use super::*;
 use chrono::{Datelike, NaiveDate};
+use nivra_core::time::{ist_date, ist_midnight_ms};
 use nivra_sandbox::luau::{
     BAR_MEMORY_LIMIT,
     bar::{BarVm, BarWorkerInit},
 };
-use nivra_store::market_archive::{BarUnit, ist_midnight};
+use nivra_store::market_archive::BarUnit;
 
 const DAYS: usize = 90;
 
@@ -44,14 +45,14 @@ fn fixture_bars() -> (Vec<String>, Vec<(i64, Vec<Bar>)>) {
                 });
             }
         }
-        batches.push((ist_midnight(day), bars));
+        batches.push((ist_midnight_ms(day), bars));
     }
     (keys, batches)
 }
 
 fn fixture_request(batches: &[(i64, Vec<Bar>)], keys: &[String]) -> Request {
     let at = |index: usize| batches[index].0;
-    let day = |index| nivra_core::autoresearch::ist_day(at(index));
+    let day = |index| ist_date(at(index));
     let mut snapshot = BarSnapshotBuilder::default();
     for (at, bars) in batches {
         snapshot.push(*at, keys, bars);

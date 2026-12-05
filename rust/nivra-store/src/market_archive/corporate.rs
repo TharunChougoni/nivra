@@ -187,11 +187,7 @@ impl From<&CorporateActionRow> for RecordedCorporateAction {
             ratio: row.ratio,
             amount_paise: row.amount_paise,
             source: row.source.clone(),
-            payload_sha256: row
-                .payload_sha256
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            payload_sha256: nivra_core::hash::hex_encode(&row.payload_sha256),
         }
     }
 }
@@ -249,11 +245,7 @@ pub fn corporate_actions<C: GenericClient>(
             ratio,
             amount_paise: row.get(5),
             source: row.get(6),
-            payload_sha256: row
-                .get::<_, &[u8]>(7)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            payload_sha256: nivra_core::hash::hex_encode(row.get::<_, &[u8]>(7)),
         })
     })
     .collect::<Result<Vec<_>>>()

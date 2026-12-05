@@ -11,7 +11,7 @@ fn day(text: &str) -> NaiveDate {
 }
 
 fn at(day: NaiveDate) -> i64 {
-    nivra_store::market_archive::ist_midnight(day)
+    nivra_core::time::ist_midnight_ms(day)
 }
 
 /// A fixture leg. `conviction` and `revised_target` tell two legs apart on

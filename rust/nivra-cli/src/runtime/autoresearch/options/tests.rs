@@ -6,9 +6,10 @@ use crate::runtime::{
 use nivra_core::{
     execution::Quote,
     finance::{Amount, CostStack, Money, Price},
+    time::ist_midnight_ms,
 };
 use nivra_store::market_archive::{
-    init, ist_midnight,
+    init,
     options::{
         ContractMaster, GateCandidate, GateObservation, OptionEvidence, OptionPoll, OptionSpot,
         write_option_evidence,
@@ -48,7 +49,7 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
     }
     init(&mut db)?;
     let store = Store::open(&dir.path().join("research"))?;
-    let at = ist_midnight(session) + 10 * 3_600_000;
+    let at = ist_midnight_ms(session) + 10 * 3_600_000;
     let args = CompareArgs {
         ranking: Ranking::Gate,
         hypothesis: "Frozen picks match the control".into(),
@@ -272,7 +273,7 @@ fn option_gate_cohort_is_bounded_and_reports_dropped() -> Result<()> {
     c.market_archive = Some(test_settings(dir.path())?);
     let mut db = market_archive::open(&c)?;
     init(&mut db)?;
-    let at = ist_midnight(session) + 10 * 3_600_000;
+    let at = ist_midnight_ms(session) + 10 * 3_600_000;
     let spot = OptionSpot {
         key: "NSE_INDEX|Nifty 50".into(),
         price: Price::parse("26000")?,
@@ -452,7 +453,7 @@ fn option_archive_tape_reader_and_session_replay_round_trip() -> Result<()> {
         source_ms: receipt - 5,
         receipt_ms: receipt,
     };
-    let at = ist_midnight(session) + 10 * 3_600_000;
+    let at = ist_midnight_ms(session) + 10 * 3_600_000;
     write_option_evidence(
         &mut db,
         session,

@@ -211,7 +211,7 @@ fn universe(
 }
 
 fn ist_ms(day: NaiveDate, end: bool) -> i64 {
-    let midnight = nivra_store::market_archive::ist_midnight(day);
+    let midnight = nivra_core::time::ist_midnight_ms(day);
     if end {
         midnight + 86_400_000 - 1
     } else {

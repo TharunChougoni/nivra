@@ -7,15 +7,11 @@ use nivra_core::{
     finance::{Amount, CostStack, Price},
     market::{InstrumentKind, OptionContract},
     sleeve::SizingPolicy,
-    time::ExchangeDate,
+    time::{ExchangeDate, ist_midnight_ms},
 };
-use nivra_store::market_archive::{
-    ist_midnight,
-    options::{
-        ContractMaster, GateCandidate, GateObservation, OptionEvidence, OptionGap,
-        OptionObservation, OptionPoll, OptionSessionTape, OptionSpot, OptionTapeBounds,
-        OptionTapeEvent,
-    },
+use nivra_store::market_archive::options::{
+    ContractMaster, GateCandidate, GateObservation, OptionEvidence, OptionGap, OptionObservation,
+    OptionPoll, OptionSessionTape, OptionSpot, OptionTapeBounds, OptionTapeEvent,
 };
 use serde_json::json;
 
@@ -127,8 +123,8 @@ fn session_replay_compares_pinned_rule_frozen_gate_and_cash_across_contract_rebu
 -> Result<()> {
     let s1 = NaiveDate::from_ymd_opt(2026, 10, 19).unwrap();
     let s2 = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
-    let t1 = ist_midnight(s1) + 10 * 3_600_000;
-    let t2 = ist_midnight(s2) + 10 * 3_600_000;
+    let t1 = ist_midnight_ms(s1) + 10 * 3_600_000;
+    let t2 = ist_midnight_ms(s2) + 10 * 3_600_000;
 
     let c26000_ce = contract(
         "NSE_FO|26000CE",
@@ -344,8 +340,8 @@ fn session_replay_compares_pinned_rule_frozen_gate_and_cash_across_contract_rebu
     // 26300CE is carried across overnight session boundary with NO Master loaded first!
     // Morning Held has no quote (waits before cutoff); after cutoff (15:05) Held still empty (halts);
     // 15:30:05 Poll supplies closing spot 26450 -> settle_expired_option settles intrinsic 150 * 65 - 20 = 9730.
-    let s2_cutoff_after = ist_midnight(s2) + 905 * 60_000;
-    let s2_close = ist_midnight(s2) + 930 * 60_000 + 5_000;
+    let s2_cutoff_after = ist_midnight_ms(s2) + 905 * 60_000;
+    let s2_close = ist_midnight_ms(s2) + 930 * 60_000 + 5_000;
     let s2_events = vec![
         OptionTapeEvent {
             id: 1,
@@ -459,7 +455,7 @@ fn session_replay_compares_pinned_rule_frozen_gate_and_cash_across_contract_rebu
 fn session_replay_preserves_unresolved_exits_and_enforces_realistic_decision_latency() -> Result<()>
 {
     let s1 = NaiveDate::from_ymd_opt(2026, 10, 19).unwrap();
-    let t0 = ist_midnight(s1) + 10 * 3_600_000;
+    let t0 = ist_midnight_ms(s1) + 10 * 3_600_000;
     let c26000_ce = contract(
         "NSE_FO|26000CE",
         InstrumentKind::Call,

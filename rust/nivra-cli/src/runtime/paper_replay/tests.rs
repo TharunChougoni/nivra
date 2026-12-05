@@ -28,7 +28,7 @@ fn price(text: &str) -> Price {
 fn at(day: NaiveDate, hour: u32) -> i64 {
     day.and_hms_opt(hour, 0, 0)
         .unwrap()
-        .and_local_timezone(chrono::FixedOffset::east_opt(19_800).unwrap())
+        .and_local_timezone(nivra_core::time::ist_offset())
         .single()
         .unwrap()
         .timestamp_millis()
@@ -244,7 +244,7 @@ fn frozen_journal_excludes_backdated_inserts_and_guarded_receipt_dates() {
     let directory = tempfile::tempdir().unwrap();
     let session: NaiveDate = "2026-10-16".parse().unwrap();
     let prior: NaiveDate = "2026-10-14".parse().unwrap();
-    let start = nivra_store::market_archive::ist_midnight(session);
+    let start = nivra_core::time::ist_midnight_ms(session);
     let at = start + 34_200_000;
     let protected = at - 86_400_000;
     let db = session_book(

@@ -128,13 +128,11 @@ impl StrategySelectionSettings {
         if self.mode.is_live() && !self.enabled {
             return Err("strategy_selection_live_requires_enabled".into());
         }
-        if self.paper_trial_sha256.as_ref().is_some_and(|hash| {
-            !self.mode.is_live()
-                || hash.len() != 64
-                || !hash
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) {
+        if self
+            .paper_trial_sha256
+            .as_ref()
+            .is_some_and(|hash| !self.mode.is_live() || !nivra_core::hash::is_sha256_hex(hash))
+        {
             return Err("strategy_selection_paper_trial_invalid".into());
         }
         self.regime.validate()?;

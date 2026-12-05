@@ -1176,7 +1176,8 @@ fn archive_replay_scopes_the_tape_to_the_ranked_universe() -> Result<()> {
 #[ignore = "requires NIVRA_ARCHIVE_TEST_URL, a systemd user bus and a built nivra-analysis"]
 fn archive_bar_job_replays_closed_splits() -> Result<()> {
     use nivra_core::finance::Amount;
-    use nivra_store::market_archive::{BarUnit, BarWindow, init, ist_midnight};
+    use nivra_core::time::ist_midnight_ms;
+    use nivra_store::market_archive::{BarUnit, BarWindow, init};
     use std::time::Instant;
 
     // A fresh database per run: concurrent archive schema work must never
@@ -1203,7 +1204,7 @@ fn archive_bar_job_replays_closed_splits() -> Result<()> {
         instruments: None,
         price_basis: Default::default(),
     };
-    let split = ist_midnight(split.parse()?);
+    let split = ist_midnight_ms(split.parse()?);
     let now = millis();
     let prefix = format!("NSE_EQ|BAR-FIXTURE-{now}-");
     let keys: Vec<_> = (0..counts).map(|i| format!("{prefix}{i:04}")).collect();
@@ -1293,10 +1294,10 @@ end"#;
     args.params = json!({"minimum":0});
     args.dataset_id = ARCHIVE_BARS_DATASET_ID.into();
     args.archive_bars = Some(Box::new(window.clone()));
-    args.training_from_ms = ist_midnight(window.from);
+    args.training_from_ms = ist_midnight_ms(window.from);
     args.training_to_ms = split - 1;
     args.selection_from_ms = split;
-    args.selection_to_ms = ist_midnight(window.to.succ_opt().unwrap()) - 1;
+    args.selection_to_ms = ist_midnight_ms(window.to.succ_opt().unwrap()) - 1;
     let run = |args: BacktestArgs| -> Result<Value> {
         let start = Instant::now();
         let queued = backtest_submit(
@@ -1488,7 +1489,7 @@ fn a_replay_left_running_by_a_stopped_controller_reads_as_abandoned() -> Result<
 #[test]
 fn a_split_replay_report_carries_both_parts_of_the_window() -> Result<()> {
     let day = |text: &str| -> chrono::NaiveDate { text.parse().unwrap() };
-    let at = nivra_store::market_archive::ist_midnight;
+    let at = nivra_core::time::ist_midnight_ms;
     let sessions = [day("2026-11-23"), day("2026-11-25"), day("2026-11-26")];
     let split = crate::runtime::strategy_library::acceptance::split(
         &sessions,
@@ -1581,7 +1582,7 @@ fn a_comparison_publishes_one_batch_or_none() -> Result<()> {
     assert_eq!(answer, batch);
     assert_eq!(answer["legs"][1]["reason"], "strategy_review_unsafe");
     assert_eq!(answer["graded"], false);
-    let at = nivra_store::market_archive::ist_midnight(c.previous_session);
+    let at = nivra_core::time::ist_midnight_ms(c.previous_session);
     let library =
         crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(&c)?);
     library.record_holdout(crate::runtime::strategy_library::HoldoutUse {
@@ -1626,7 +1627,7 @@ fn a_spent_holdout_date_seals_a_comparison_window() -> Result<()> {
     candidate_execution_book(&c);
     let library = Library::at(crate::runtime::strategy_library::root(&c)?);
     let sealed: chrono::NaiveDate = "2026-10-14".parse()?;
-    let at = nivra_store::market_archive::ist_midnight;
+    let at = nivra_core::time::ist_midnight_ms;
     library.record_holdout(HoldoutUse {
         strategy_id: "a".repeat(64),
         source_sha256: "b".repeat(64),
