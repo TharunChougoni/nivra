@@ -4,6 +4,26 @@
 
 ### Added
 
+- **Verified recorded-quote backups and post-close archive maintenance (#105).**
+  `nivra archive backup-quotes --config PAPER_JSON --out DIR [--session YYYY-MM-DD]`
+  exports completed sessions (`quote_obs`, `feed_obs`, `option_evidence`, and
+  referenced `receipts`) into zstd-compressed NDJSON bundles with a
+  `manifest.json` carrying compressed/uncompressed SHA-256 digests, sizes, and
+  row counts; `--verify DIR` validates an existing bundle offline.
+  `nivra archive maintenance --require-verified-backup DIR` verifies the bundle
+  and refuses fail-closed (`archive_backup_manifest_missing`,
+  `archive_backup_hash_mismatch`, `archive_backup_session_uncovered`) before
+  dropping any recorded-quote chunks or receipts. Added bounded systemd user
+  units [`nivra-archive-maintenance.service`](packaging/rust/nivra-archive-maintenance.service)
+  and [`nivra-archive-maintenance.timer`](packaging/rust/nivra-archive-maintenance.timer)
+  (daily post-close at 11:30 UTC / 17:00 IST).
+- **Low-free-disk-space health check and alert (#105).** The controller probes
+  the data filesystem via `statvfs`, publishes `operational_health.disk_space`
+  on `/api/v1/health` and `/api/v1/summary`, surfaces a `low_disk_space`
+  dashboard warning, and emits one `low_disk_space` webhook alert per
+  contiguous low-space episode when free space drops below
+  `alert_low_disk_free_percent` (default `10`, range `1..=50`) or
+  `alert_low_disk_free_mb` (default `2048`, range `64..=1048576`).
 - **Research history releases.** The `research_history` schema
   ([`research_history_schema.sql`](packaging/research/research_history_schema.sql))
   holds outside market data as whole, checked releases, loaded by
@@ -42,6 +62,13 @@
 
 ### Changed
 
+- **Raised strategy replay receipt and observation bounds for pushed depth (#106).**
+  `candidate_compute.strategy.max_quote_events` now defaults to `500000` (ceiling
+  `5000000`, previously ceiling `1000000` with no default) and
+  `max_observations` now defaults to `2500000` (ceiling `25000000`, previously
+  `5000000`), and `action-bench` uses the raised streaming ceilings instead of
+  the legacy `10000` / `100000` REST-era caps that refused 32k-receipt
+  pushed-depth sessions.
 - A daily candle download whose bars sit on another price scale than the
   archived bar next to them is refused with `archive_candle_scale_conflict`
   instead of being joined as a false one-day crash (#108). Preparation reports
@@ -137,6 +164,17 @@
    `development_months: 120`, `selection_months: 12` and
    `research_history: {"name": "nse_daily"}`, then validate with
    `nivra planner config-check` and apply with `config-apply`.
+7. To enable scheduled quote backups and post-close maintenance, install
+   `packaging/rust/nivra-archive-maintenance.service` and
+   `packaging/rust/nivra-archive-maintenance.timer` into
+   `~/.config/systemd/user/`, run `systemctl --user daemon-reload &&
+   systemctl --user enable --now nivra-archive-maintenance.timer`, and
+   optionally add a drop-in setting `NIVRA_ARCHIVE_BACKUP_DIR` to an off-host
+   backup mount.
+8. In `planner.json`, raise any legacy `candidate_compute.strategy.max_quote_events`
+   (such as `10000`) and `max_observations` (such as `100000`) to at least
+   `500000` / `2500000` (or omit them to use the new pushed-depth defaults),
+   then validate with `nivra planner config-check` and apply with `config-apply`.
 
 ## 0.28.0 — 2026-12-04
 

@@ -1,0 +1,30 @@
+[Unit]
+Description=Nivra PAPER ONLY post-close market archive backup and maintenance
+After=network-online.target
+Wants=network-online.target
+# Runs in its own bounded cgroup outside nivra-paper.service. Exports completed
+# recorded-quote sessions into a verified zstd bundle before running bounded
+# retention with --require-verified-backup so old quote chunks are never dropped
+# without a hash-verified backup. Override NIVRA_ARCHIVE_BACKUP_DIR (and
+# ReadWritePaths) in a drop-in to target an off-host or mounted backup volume.
+[Service]
+Type=oneshot
+Environment=NIVRA_ARCHIVE_BACKUP_DIR=%h/nivra-data/archive-backups
+ExecStart=%h/nivra-current/nivra archive backup-quotes --config %h/.config/nivra/rust-paper.json --out ${NIVRA_ARCHIVE_BACKUP_DIR}
+ExecStart=%h/nivra-current/nivra archive maintenance --config %h/.config/nivra/rust-paper.json --apply --require-verified-backup ${NIVRA_ARCHIVE_BACKUP_DIR}
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=50%
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/nivra-data %h/.local/state/nivra
+MemoryHigh=512M
+MemoryMax=768M
+MemorySwapMax=0
+TasksMax=64
+LimitNOFILE=256

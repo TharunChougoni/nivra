@@ -166,6 +166,14 @@ pub(crate) fn derived_alerts(view: &serde_json::Value) -> Vec<serde_json::Value>
             "history_preparation",
         );
     }
+    if view["operational_health"]["disk_space"]["status"] == "low" {
+        push(
+            "low_disk_space",
+            "warning",
+            "Available disk space on the data volume is below the configured threshold.",
+            "operational_health",
+        );
+    }
     for mark in stale_held_marks(view) {
         alerts.push(json!({
             "id":format!("held_quote_stale:{}", mark.instrument_key),

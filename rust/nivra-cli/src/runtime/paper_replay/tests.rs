@@ -457,3 +457,59 @@ fn a_tape_over_a_bound_names_its_measured_size_and_the_bound() {
         None
     );
 }
+
+#[test]
+fn pushed_depth_replay_defaults_and_ceilings_admit_multi_session_tapes() {
+    use crate::runtime::harness::research::CandidateStrategySettings;
+
+    // Omitting explicit bounds inherits pushed-depth multi-session defaults.
+    let settings: CandidateStrategySettings = serde_json::from_value(json!({
+        "enabled": true,
+        "abi": crate::runtime::strategy::ABI,
+    }))
+    .unwrap();
+    settings.validate().unwrap();
+    assert_eq!(settings.max_quote_events, DEFAULT_TAPE_RECEIPTS);
+    assert_eq!(settings.max_observations, DEFAULT_TAPE_OBSERVATIONS);
+    assert_eq!(settings.max_tape_bytes, DEFAULT_TAPE_BYTES);
+
+    // Ten pushed-depth sessions at ~32,000 receipts/session (issue #106) fit
+    // cleanly inside the default bounds.
+    let ten_session_pushed = TapeSize {
+        receipts: 320_000,
+        observations: 1_600_000,
+    };
+    assert_eq!(
+        tape_over_limit(ten_session_pushed, settings.tape_limits()),
+        None
+    );
+
+    // Validated ceilings admit large multi-session archives and refuse above.
+    let at_ceiling = TapeLimits {
+        max_quote_events: MAX_TAPE_RECEIPTS,
+        max_observations: MAX_TAPE_OBSERVATIONS,
+        max_tape_bytes: DEFAULT_TAPE_BYTES,
+    };
+    assert!(at_ceiling.validate());
+    assert!(
+        !TapeLimits {
+            max_quote_events: MAX_TAPE_RECEIPTS + 1,
+            ..at_ceiling
+        }
+        .validate()
+    );
+    assert!(
+        !TapeLimits {
+            max_observations: MAX_TAPE_OBSERVATIONS + 1,
+            ..at_ceiling
+        }
+        .validate()
+    );
+    assert!(
+        !TapeLimits {
+            max_quote_events: 0,
+            ..at_ceiling
+        }
+        .validate()
+    );
+}

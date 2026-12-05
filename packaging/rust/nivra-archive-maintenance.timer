@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up recorded quotes and run market archive maintenance after NSE close
+[Timer]
+# 11:30 UTC is 17:00 IST, 90 minutes after NSE close and well before the
+# overnight research loop opens. Persistent=false keeps a mid-session boot from
+# starting heavy archive maintenance during market hours.
+OnCalendar=*-*-* 11:30:00 UTC
+Persistent=false
+[Install]
+WantedBy=timers.target

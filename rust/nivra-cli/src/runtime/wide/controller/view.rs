@@ -136,6 +136,21 @@ impl Controller {
             self.stale_since = None;
             self.stale_seen = false;
         }
+        let disk = self.config.disk_space_health();
+        if let Some(episode) = self.low_disk_tracker.observe(&disk) {
+            self.alerts.emit(
+                Event::LowDiskSpace,
+                self.config.session,
+                serde_json::json!({
+                    "episode": episode,
+                    "available_bytes": disk.available_bytes,
+                    "total_bytes": disk.total_bytes,
+                    "available_percent": disk.available_percent,
+                    "min_free_bytes": disk.min_free_bytes,
+                    "min_free_percent": disk.min_free_percent,
+                }),
+            );
+        }
         Ok(())
     }
 
@@ -414,6 +429,7 @@ impl Controller {
             completed_at_ms,
             c.calendar_coverage_at(day)?,
             crate::alert::transport_status(&c.account, &c.session.to_string(), completed_at_ms),
+            c.disk_space_health(),
         );
         Ok(serde_json::to_value(operational_health)?)
     }

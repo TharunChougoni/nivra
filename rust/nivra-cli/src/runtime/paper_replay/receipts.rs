@@ -381,12 +381,17 @@ pub(crate) struct ExecutionTape {
     pub receipt_range: (i64, i64),
 }
 
-/// The highest receipt and observation bounds a configuration may set. An
-/// archive tape streams, so these bound replay time, not memory. One session of
-/// pushed depth is about 150,000 receipts. `max_tape_bytes` bounds the memory of
-/// a book-journal tape.
-pub(crate) const MAX_TAPE_RECEIPTS: usize = 1_000_000;
-pub(crate) const MAX_TAPE_OBSERVATIONS: usize = 5_000_000;
+/// Default and maximum receipt/observation bounds for strategy replay tapes.
+/// An archive tape streams one event at a time, so these bound replay time
+/// rather than memory. One pushed-depth session at 100–300 names records
+/// ~32,000–150,000 receipts, so multi-session replays need bounds well above
+/// the legacy 10,000-receipt REST-era limit (#106). `max_tape_bytes` still
+/// bounds the in-memory size of a book-journal tape.
+pub(crate) const DEFAULT_TAPE_RECEIPTS: usize = 500_000;
+pub(crate) const DEFAULT_TAPE_OBSERVATIONS: usize = 2_500_000;
+pub(crate) const DEFAULT_TAPE_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_TAPE_RECEIPTS: usize = 5_000_000;
+pub(crate) const MAX_TAPE_OBSERVATIONS: usize = 25_000_000;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct TapeLimits {

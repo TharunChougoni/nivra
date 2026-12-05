@@ -80,8 +80,11 @@ pub(crate) enum CandidateDatasetKind {
 pub(crate) struct CandidateStrategySettings {
     pub enabled: bool,
     pub abi: String,
+    #[serde(default = "default_max_quote_events")]
     pub max_quote_events: usize,
+    #[serde(default = "default_max_observations")]
     pub max_observations: usize,
+    #[serde(default = "default_max_tape_bytes")]
     pub max_tape_bytes: u64,
     /// Wall budget for one replay. The lane worker also runs desk turns,
     /// so a longer replay stops with `strategy_replay_wall_budget`.
@@ -130,6 +133,15 @@ pub(crate) const fn default_replay_universe_size() -> usize {
 }
 fn is_default_replay_universe_size(size: &usize) -> bool {
     *size == default_replay_universe_size()
+}
+fn default_max_quote_events() -> usize {
+    crate::runtime::paper_replay::DEFAULT_TAPE_RECEIPTS
+}
+fn default_max_observations() -> usize {
+    crate::runtime::paper_replay::DEFAULT_TAPE_OBSERVATIONS
+}
+fn default_max_tape_bytes() -> u64 {
+    crate::runtime::paper_replay::DEFAULT_TAPE_BYTES
 }
 fn default_strategy_wall_ms() -> u64 {
     20_000

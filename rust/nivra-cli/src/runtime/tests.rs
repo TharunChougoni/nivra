@@ -35,6 +35,8 @@ pub(super) fn config(dir: &Path) -> Config {
         paper_cost_transition: None,
         alert_webhook_file: None,
         alert_stale_minutes: 5,
+        alert_low_disk_free_percent: 10,
+        alert_low_disk_free_mb: 2048,
         account: "tharun-upstox".into(),
         session: "2026-10-16".parse().unwrap(),
         previous_session: "2026-10-15".parse().unwrap(),

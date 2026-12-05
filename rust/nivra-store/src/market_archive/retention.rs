@@ -12,10 +12,12 @@
 
 use super::{
     ArchiveClient, Result,
+    backup::{self, BackupVerification},
     layout::{DAY_MS, LayoutStatus},
 };
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, path::Path};
 
 /// Receipt bodies one delete statement may release.
 const RECEIPT_BATCH: i64 = 2_000;
@@ -86,6 +88,9 @@ pub struct Request<'a> {
     pub floor_ms: i64,
     pub floor_session: NaiveDate,
     pub apply: bool,
+    /// When set, verify this quote backup directory and confirm every recorded
+    /// quote session scheduled for removal is covered before deleting anything.
+    pub require_verified_backup: Option<&'a Path>,
 }
 
 #[derive(Debug, Serialize)]
@@ -96,6 +101,8 @@ pub struct MaintenanceReport {
     pub layout: Vec<LayoutStatus>,
     pub tables: Vec<TableRetention>,
     pub freed_bytes: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_backup: Option<BackupVerification>,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,6 +137,20 @@ pub fn maintenance(db: &mut ArchiveClient, request: &Request<'_>) -> Result<Main
         return Err("archive_retention_floor_invalid".into());
     }
     super::require_current_version(db)?;
+    let quote_cutoff = cutoff(request, request.windows.quote_obs_days)?;
+    let feed_cutoff = cutoff(request, request.windows.feed_obs_days)?;
+    let minute_cutoff = cutoff(request, request.windows.minute_bars_days)?;
+    let option_cutoff = cutoff(request, request.windows.option_evidence_days)?;
+    let receipt_cutoff = cutoff(request, request.windows.receipt_days)?;
+
+    let verified_backup = if let Some(backup_dir) = request.require_verified_backup {
+        let doomed =
+            doomed_quote_sessions(db, quote_cutoff, feed_cutoff, option_cutoff, receipt_cutoff)?;
+        Some(backup::require_sessions_backed_up(backup_dir, &doomed)?)
+    } else {
+        None
+    };
+
     let mut layout = super::layout::status(db)?;
     if request.apply && layout.iter().any(|table| table.action != "none") {
         let mut tx = db.transaction()?;
@@ -140,19 +161,21 @@ pub fn maintenance(db: &mut ArchiveClient, request: &Request<'_>) -> Result<Main
     }
 
     let mut tables = Vec::with_capacity(7);
-    for (table, days) in [
-        ("quote_obs", request.windows.quote_obs_days),
-        ("feed_obs", request.windows.feed_obs_days),
-        ("minute_bars", request.windows.minute_bars_days),
-        ("option_evidence", request.windows.option_evidence_days),
+    for (table, days, table_cutoff) in [
+        ("quote_obs", request.windows.quote_obs_days, quote_cutoff),
+        ("feed_obs", request.windows.feed_obs_days, feed_cutoff),
+        (
+            "minute_bars",
+            request.windows.minute_bars_days,
+            minute_cutoff,
+        ),
+        (
+            "option_evidence",
+            request.windows.option_evidence_days,
+            option_cutoff,
+        ),
     ] {
-        tables.push(chunk_retention(
-            db,
-            table,
-            days,
-            cutoff(request, days)?,
-            request,
-        )?);
+        tables.push(chunk_retention(db, table, days, table_cutoff, request)?);
     }
     for (table, days, column, size) in [
         (
@@ -181,7 +204,7 @@ pub fn maintenance(db: &mut ArchiveClient, request: &Request<'_>) -> Result<Main
     tables.push(receipt_retention(
         db,
         request.windows.receipt_days,
-        cutoff(request, request.windows.receipt_days)?,
+        receipt_cutoff,
         request,
     )?);
 
@@ -193,7 +216,92 @@ pub fn maintenance(db: &mut ArchiveClient, request: &Request<'_>) -> Result<Main
         layout,
         tables,
         freed_bytes,
+        verified_backup,
     })
+}
+
+/// Every IST session date whose recorded quote observations or receipts would
+/// be dropped by this maintenance pass.
+fn doomed_quote_sessions(
+    db: &mut ArchiveClient,
+    quote_cutoff: i64,
+    feed_cutoff: i64,
+    option_cutoff: i64,
+    receipt_cutoff: i64,
+) -> Result<Vec<NaiveDate>> {
+    let mut sessions = BTreeSet::new();
+    for (table, table_cutoff) in [("quote_obs", quote_cutoff), ("feed_obs", feed_cutoff)] {
+        let doomed_end: Option<i64> = db
+            .query_one(
+                &format!(
+                    "SELECT max(range_end_integer) FROM timescaledb_information.chunks
+                      WHERE hypertable_schema = current_schema()
+                        AND hypertable_name = '{table}'
+                        AND range_end_integer <= $1"
+                ),
+                &[&table_cutoff],
+            )?
+            .get(0);
+        if let Some(end_ms) = doomed_end {
+            let rows = db.query(
+                &format!(
+                    "SELECT DISTINCT (to_timestamp(receipt_ms / 1000.0) AT TIME ZONE 'Asia/Kolkata')::date
+                       FROM {table}
+                      WHERE receipt_ms < $1"
+                ),
+                &[&end_ms],
+            )?;
+            for row in rows {
+                sessions.insert(row.get::<_, NaiveDate>(0));
+            }
+        }
+    }
+
+    let option_doomed_end: Option<i64> = db
+        .query_one(
+            "SELECT max(range_end_integer) FROM timescaledb_information.chunks
+              WHERE hypertable_schema = current_schema()
+                AND hypertable_name = 'option_evidence'
+                AND range_end_integer <= $1",
+            &[&option_cutoff],
+        )?
+        .get(0);
+    if let Some(end_ms) = option_doomed_end {
+        let rows = db.query(
+            "SELECT DISTINCT session FROM option_evidence WHERE at_ms < $1",
+            &[&end_ms],
+        )?;
+        for row in rows {
+            sessions.insert(row.get::<_, NaiveDate>(0));
+        }
+    }
+
+    // Surviving quote/feed chunks bound which receipts `receipt_retention` may
+    // delete after `drop_chunks` finishes.
+    let surviving_start: Option<i64> = db
+        .query_one(
+            "SELECT min(range_start_integer) FROM timescaledb_information.chunks
+              WHERE hypertable_schema = current_schema()
+                AND ((hypertable_name = 'quote_obs' AND range_end_integer > $1)
+                  OR (hypertable_name = 'feed_obs' AND range_end_integer > $2))",
+            &[&quote_cutoff, &feed_cutoff],
+        )?
+        .get(0);
+    let effective_receipt_cutoff =
+        surviving_start.map_or(receipt_cutoff, |start| receipt_cutoff.min(start));
+    let rows = db.query(
+        "SELECT DISTINCT (to_timestamp(r.received_ms / 1000.0) AT TIME ZONE 'Asia/Kolkata')::date
+           FROM receipts r
+          WHERE r.kind IN (1, 4)
+            AND r.received_ms < $1
+            AND NOT EXISTS (SELECT 1 FROM book_quote_imports i WHERE i.receipt_id = r.id)",
+        &[&effective_receipt_cutoff],
+    )?;
+    for row in rows {
+        sessions.insert(row.get::<_, NaiveDate>(0));
+    }
+
+    Ok(sessions.into_iter().collect())
 }
 
 /// A configured window, clamped so it can never reach the previous session.

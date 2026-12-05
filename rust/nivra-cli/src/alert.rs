@@ -54,9 +54,10 @@ pub enum Event {
     ExperimentProfileApplied,
     ModelFallback,
     ResearchLoopStall,
+    LowDiskSpace,
 }
 impl Event {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 27] = [
         Self::Test,
         Self::Halt,
         Self::Stop,
@@ -83,6 +84,7 @@ impl Event {
         Self::ExperimentProfileApplied,
         Self::ModelFallback,
         Self::ResearchLoopStall,
+        Self::LowDiskSpace,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -112,6 +114,7 @@ impl Event {
             Self::ExperimentProfileApplied => "experiment_profile_applied",
             Self::ModelFallback => "model_fallback",
             Self::ResearchLoopStall => "research_loop_stall",
+            Self::LowDiskSpace => "low_disk_space",
         }
     }
     /// Reconstruct an event from a persisted payload name. Retired Composer
@@ -148,7 +151,8 @@ impl Event {
             | Self::ModelFallback
             | Self::CalendarCoverageExpiring
             | Self::MarketStatusMismatch
-            | Self::ResearchLoopStall => "warning",
+            | Self::ResearchLoopStall
+            | Self::LowDiskSpace => "warning",
             _ => "critical",
         }
     }
@@ -597,6 +601,7 @@ impl Payload {
             Event::ResearchLoopStall
                 | Event::CalendarCoverageExpiring
                 | Event::CalendarCoverageExpired
+                | Event::LowDiskSpace
         ) {
             None
         } else {
@@ -637,6 +642,9 @@ impl Payload {
         } else if matches!(event, Event::MarketStatusMismatch) {
             // The two disagreements are separate incidents in one session.
             format!(":{}", details["reason"].as_str().unwrap_or("unspecified"))
+        } else if matches!(event, Event::LowDiskSpace) {
+            // One notice per low-space episode until free space recovers.
+            format!(":{}", details["episode"].as_u64().unwrap_or(0))
         } else {
             String::new()
         };
@@ -714,6 +722,13 @@ impl Payload {
                             "closed"
                         },
                         details["reason"].as_str().unwrap_or("unspecified")
+                    ),
+                    Event::LowDiskSpace => format!(
+                        "Low free disk space ({} MiB / {}% available; threshold {} MiB or {}%)",
+                        details["available_bytes"].as_u64().unwrap_or(0) / (1024 * 1024),
+                        details["available_percent"].as_u64().unwrap_or(0),
+                        details["min_free_bytes"].as_u64().unwrap_or(0) / (1024 * 1024),
+                        details["min_free_percent"].as_u64().unwrap_or(0),
                     ),
                     _ => event.name().into(),
                 }

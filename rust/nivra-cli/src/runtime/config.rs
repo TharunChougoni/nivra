@@ -682,6 +682,14 @@ pub struct Config {
     pub alert_webhook_file: Option<PathBuf>,
     #[serde(default = "default_stale_minutes", skip_serializing)]
     pub alert_stale_minutes: u32,
+    /// Warn when available free space on the data filesystem falls below this
+    /// percentage (1..=50). Default 10%.
+    #[serde(default = "default_low_disk_free_percent", skip_serializing)]
+    pub alert_low_disk_free_percent: u8,
+    /// Warn when available free space on the data filesystem falls below this
+    /// many MiB (64..=1_048_576). Default 2048 MiB (2 GiB).
+    #[serde(default = "default_low_disk_free_mb", skip_serializing)]
+    pub alert_low_disk_free_mb: u64,
     #[serde(
         default = "default_model_readiness_check_interval_ms",
         skip_serializing
@@ -745,6 +753,12 @@ pub(crate) fn default_model_readiness_check_interval_ms() -> i64 {
 }
 pub(crate) fn default_stale_minutes() -> u32 {
     5
+}
+pub(crate) fn default_low_disk_free_percent() -> u8 {
+    10
+}
+pub(crate) fn default_low_disk_free_mb() -> u64 {
+    2048
 }
 impl Config {
     /// The verified exchange calendar: the file the operator installed for a
@@ -834,6 +848,18 @@ impl Config {
             .ok_or("archive_config_missing")?;
         archive.validate()?;
         Ok(archive)
+    }
+
+    pub(crate) fn disk_space_health(&self) -> super::operational_health::DiskSpaceHealth {
+        let path = self
+            .sessions_root
+            .as_deref()
+            .unwrap_or(self.directory.as_path());
+        super::operational_health::disk_space_at(
+            path,
+            self.alert_low_disk_free_mb.saturating_mul(1024 * 1024),
+            self.alert_low_disk_free_percent,
+        )
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -932,6 +958,8 @@ impl Config {
             || self.history_preparation_failed_retry_ms <= 0
             || self.alert_stale_minutes == 0
             || self.alert_stale_minutes > 1440
+            || !(1..=50).contains(&self.alert_low_disk_free_percent)
+            || !(64..=1_048_576).contains(&self.alert_low_disk_free_mb)
             || self.account != "tharun-upstox"
             || self.previous_session >= self.session
             || !["model_planner_v1", "model_abstain"].contains(&self.strategy.as_str())

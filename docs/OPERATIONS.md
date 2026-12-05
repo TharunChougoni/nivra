@@ -29,6 +29,7 @@ Every command that changes a book needs `--confirm-paper-review`.
 | `nivra-paper.service` | Runs `nivra preflight`, then `nivra paper --config PAPER_CONFIG` |
 | `nivra-update.timer` | Starts `nivra-update.service` (`nivra update`) at :00 and :30 |
 | `nivra-research-loop.timer` | Starts `nivra-research-loop.service` (`nivra research-loop tick`) at :05 and :35; it exits while the controller runs the loop, exits without a step until the loop's night opens (`delay_after_close_minutes` after the session close), and reports a loop stall when it runs the step |
+| `nivra-archive-maintenance.timer` | Starts `nivra-archive-maintenance.service` daily at 11:30 UTC (17:00 IST, post-close) to export completed quote sessions with `nivra archive backup-quotes` and run `nivra archive maintenance --apply --require-verified-backup` in a bounded cgroup outside the controller |
 | `SESSIONS_ROOT/research/` | Research record (`research.sqlite`, `objects/`), the loop's job queue and the persistent research workspace |
 | `nivra-dashboard.service` | Optional research-only dashboard for when the paper service is stopped |
 | `~/nivra-current` | Symlink to the installed release; only the updater moves it |
@@ -86,6 +87,8 @@ install -m 0644 packaging/rust/nivra-paper.service \
 	packaging/rust/nivra-update.service packaging/rust/nivra-update.timer \
 	packaging/rust/nivra-research-loop.service \
 	packaging/rust/nivra-research-loop.timer \
+	packaging/rust/nivra-archive-maintenance.service \
+	packaging/rust/nivra-archive-maintenance.timer \
 	~/.config/systemd/user/
 systemctl --user daemon-reload
 ```
@@ -98,7 +101,8 @@ once, then enable what must survive a reboot:
 ```sh
 sudo loginctl enable-linger "$USER"
 systemctl --user enable nivra-paper.service
-systemctl --user enable --now nivra-update.timer nivra-research-loop.timer
+systemctl --user enable --now nivra-update.timer nivra-research-loop.timer \
+	nivra-archive-maintenance.timer
 ```
 
 `enable` writes the unit into the boot transaction; `start` alone does not.
@@ -112,7 +116,8 @@ the user manager and the units came back before trusting a quiet market:
 loginctl show-user "$USER" --property=Linger      # Linger=yes
 systemctl --user is-enabled nivra-paper.service   # enabled
 systemctl --user is-active nivra-paper.service    # active
-systemctl --user list-timers --no-pager nivra-update.timer nivra-research-loop.timer
+systemctl --user list-timers --no-pager nivra-update.timer nivra-research-loop.timer \
+	nivra-archive-maintenance.timer
 ```
 
 An `inactive` controller with `Linger=no`, or `disabled`, is the failure this
@@ -134,8 +139,9 @@ systemd-run --user --scope --unit=nivra-backfill --nice=10 \
 ```
 
 Use the same wrapper for
-`nivra archive maintenance --config PAPER_CONFIG --dry-run` (and `--apply`; both
-`backfill-quotes` and `maintenance` refuse to start inside `nivra-paper.service`
+`nivra archive backup-quotes --config PAPER_CONFIG --out BACKUP_DIR`,
+`nivra archive maintenance --config PAPER_CONFIG --dry-run` (and `--apply --require-verified-backup BACKUP_DIR`; `backup-quotes`,
+`backfill-quotes`, and `maintenance` all refuse to start inside `nivra-paper.service`
 with `archive_inside_controller_cgroup`),
 `nivra archive import-history --config PAPER_CONFIG HISTORY_DIR`,
 `nivra history-backfill --config PAPER_CONFIG` and a strategy replay or
@@ -778,8 +784,11 @@ and restart the service. Without `--token`, it generates a random token.
 Alerts go to the HTTPS receiver in the private file that `alert_webhook_file`
 names. Without the key, no alert is sent. Events include halt, stop, restart
 loop, rollover blocked, missed pre-open, stale feed, a held instrument with no
-fresh quote, readiness blocked, model credential unavailable and updater
-failure, and an overnight research stall. The held-quote notice fires once per
+fresh quote, readiness blocked, model credential unavailable, updater
+failure, overnight research stall, and low free disk space (`low_disk_space`,
+reported once per contiguous low-space episode when free space on the data
+mount drops below `alert_low_disk_free_percent` or `alert_low_disk_free_mb`,
+and also exposed under `operational_health.disk_space` on `/api/v1/health`). The held-quote notice fires once per
 instrument per stale episode, after its mark has been old for 30 seconds. It
 clears when the instrument
 ticks again, and the delivery policy also deduplicates and rate-limits each
@@ -843,6 +852,25 @@ nivra archive import-book --config PAPER_CONFIG BOOK_DIR
 nivra archive import-book --config PAPER_CONFIG BOOK_DIR --rewrite
 nivra archive import-universes --config PAPER_CONFIG [PATH ...]
 ```
+
+### Back up recorded quotes and verify before pruning
+
+Recorded quotes (`quote_obs`, `feed_obs`, `option_evidence`, and their
+referenced `receipts`) cannot be downloaded again. Export completed sessions
+into a zstd-compressed directory with a `manifest.json` of per-file SHA-256
+checksums, verify the bundle, and pass `--require-verified-backup` to
+maintenance so old chunks are only dropped after verification succeeds:
+
+```sh
+nivra archive backup-quotes --config PAPER_CONFIG --out BACKUP_DIR [--session YYYY-MM-DD]
+nivra archive backup-quotes --verify BACKUP_DIR
+nivra archive maintenance --config PAPER_CONFIG --apply --require-verified-backup BACKUP_DIR
+```
+
+The packaged `nivra-archive-maintenance.timer` runs this sequence daily after
+NSE close (11:30 UTC / 17:00 IST) with `CPUQuota=50%`, `MemoryMax=768M`, and
+`MemorySwapMax=0`. Override `NIVRA_ARCHIVE_BACKUP_DIR` (and `ReadWritePaths`)
+in a systemd drop-in to write directly to a mounted off-host backup volume.
 
 The `compacted` count identifies old rows whose original bodies were
 discarded. Keep the book as historical evidence if those rows matter to you.

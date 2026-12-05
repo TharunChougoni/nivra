@@ -1,5 +1,6 @@
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::path::Path;
 
 // The supported idle interval is the configured bound. Allow one minute for loop
 // processing, independently of the two-second financial quote freshness gate.
@@ -237,23 +238,110 @@ impl AlertTransportStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DiskSpaceStatus {
+    Ok,
+    Low,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DiskSpaceHealth {
+    pub(crate) status: DiskSpaceStatus,
+    pub(crate) total_bytes: Option<u64>,
+    pub(crate) available_bytes: Option<u64>,
+    pub(crate) available_percent: Option<u8>,
+    pub(crate) min_free_bytes: u64,
+    pub(crate) min_free_percent: u8,
+}
+
+/// Evaluate filesystem free space against configured thresholds.
+pub(crate) fn evaluate_disk_space(
+    total_bytes: u64,
+    available_bytes: u64,
+    min_free_bytes: u64,
+    min_free_percent: u8,
+) -> DiskSpaceHealth {
+    let available_percent = if total_bytes > 0 {
+        ((u128::from(available_bytes) * 100) / u128::from(total_bytes)).min(100) as u8
+    } else {
+        0
+    };
+    let low = available_bytes < min_free_bytes
+        || (total_bytes > 0 && available_percent < min_free_percent);
+    DiskSpaceHealth {
+        status: if low {
+            DiskSpaceStatus::Low
+        } else {
+            DiskSpaceStatus::Ok
+        },
+        total_bytes: Some(total_bytes),
+        available_bytes: Some(available_bytes),
+        available_percent: Some(available_percent),
+        min_free_bytes,
+        min_free_percent,
+    }
+}
+
+/// Probe free space for the mount backing `path` without exposing any host path.
+pub(crate) fn disk_space_at(
+    path: &Path,
+    min_free_bytes: u64,
+    min_free_percent: u8,
+) -> DiskSpaceHealth {
+    let stat = rustix::fs::statvfs(path)
+        .or_else(|_| {
+            path.parent()
+                .ok_or(rustix::io::Errno::NOENT)
+                .and_then(rustix::fs::statvfs)
+        })
+        .ok();
+    let Some(st) = stat else {
+        return DiskSpaceHealth {
+            status: DiskSpaceStatus::Unavailable,
+            total_bytes: None,
+            available_bytes: None,
+            available_percent: None,
+            min_free_bytes,
+            min_free_percent,
+        };
+    };
+    let unit = if st.f_frsize > 0 {
+        st.f_frsize
+    } else {
+        st.f_bsize
+    };
+    let total_bytes = st.f_blocks.saturating_mul(unit);
+    let available_bytes = st.f_bavail.saturating_mul(unit);
+    evaluate_disk_space(
+        total_bytes,
+        available_bytes,
+        min_free_bytes,
+        min_free_percent,
+    )
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct OperationalHealth {
     pub(crate) version: u32,
     pub(crate) captured_at_ms: i64,
     pub(crate) calendar: CalendarCoverage,
     pub(crate) alert_transport: AlertTransportStatus,
+    pub(crate) disk_space: DiskSpaceHealth,
 }
 
 pub(crate) fn capture(
     captured_at_ms: i64,
     calendar: CalendarCoverage,
     alert_transport: AlertTransportStatus,
+    disk_space: DiskSpaceHealth,
 ) -> OperationalHealth {
     OperationalHealth {
         version: 2,
         captured_at_ms,
         calendar,
         alert_transport,
+        disk_space,
     }
 }

@@ -57,6 +57,27 @@ pub(crate) enum Command {
         /// Report only. This is the default and the flag names it in a script.
         #[arg(long, conflicts_with = "apply")]
         dry_run: bool,
+        /// Require a verified quote backup directory covering every recorded
+        /// session whose chunks or receipts would be released.
+        #[arg(long)]
+        require_verified_backup: Option<PathBuf>,
+    },
+    /// Export recorded quote tables for completed sessions into a verified zstd
+    /// bundle, or verify an existing backup directory against its manifest.
+    BackupQuotes {
+        /// Paper configuration containing market_archive (required for export).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Destination directory for the compressed quote backup bundle.
+        #[arg(long, conflicts_with = "verify")]
+        out: Option<PathBuf>,
+        /// Completed IST session date(s) (YYYY-MM-DD) to export. Omit to export
+        /// all completed sessions not yet in the destination manifest.
+        #[arg(long = "session", conflicts_with = "verify")]
+        sessions: Vec<chrono::NaiveDate>,
+        /// Verify an existing backup directory against its manifest.json hashes.
+        #[arg(long, conflicts_with = "out")]
+        verify: Option<PathBuf>,
     },
     /// Record dated corporate actions from a reviewed JSON file.
     ImportCorporateActions {
@@ -248,11 +269,32 @@ fn run(command: Command) -> Result<()> {
             options,
             apply,
             dry_run: _,
+            require_verified_backup,
         } => {
             refuse_controller_cgroup()?;
             let config = read_config(&options.config)?;
-            let report = maintenance::run(&config, millis(), apply)?;
+            let report =
+                maintenance::run(&config, millis(), apply, require_verified_backup.as_deref())?;
             println!("{}", serde_json::to_string(&report)?);
+        }
+        Command::BackupQuotes {
+            config,
+            out,
+            sessions,
+            verify,
+        } => {
+            if let Some(dir) = verify {
+                let report = market_archive::verify_backup(&dir)?;
+                println!("{}", serde_json::to_string(&report)?);
+            } else if let Some(dir) = out {
+                refuse_controller_cgroup()?;
+                let config_path = config.ok_or("archive_config_missing")?;
+                let mut db = connect_from_config(&config_path)?;
+                let report = market_archive::backup_quotes(&mut db, &dir, &sessions, millis())?;
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                return Err("archive_backup_args_invalid".into());
+            }
         }
         Command::ImportCorporateActions { options, file } => {
             let config = read_config(&options.config)?;

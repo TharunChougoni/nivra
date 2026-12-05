@@ -164,6 +164,8 @@ pub(super) struct Controller {
     calendar_alerted: Option<(Event, String)>,
     /// The provider segment disagreement already reported, if any.
     market_status_alerted: Option<&'static str>,
+    /// Low-free-disk-space episode tracker so each low-space episode alerts once.
+    low_disk_tracker: super::alerts::LowDiskTracker,
     stale_seen: bool,
     stale_since: Option<i64>,
     /// Held instruments already alerted for their current stale episode.
@@ -748,6 +750,7 @@ impl Controller {
             rollover_seen: false,
             calendar_alerted: None,
             market_status_alerted: None,
+            low_disk_tracker: super::alerts::LowDiskTracker::default(),
             stale_seen: false,
             stale_since: None,
             stale_mark_alerted: BTreeSet::new(),

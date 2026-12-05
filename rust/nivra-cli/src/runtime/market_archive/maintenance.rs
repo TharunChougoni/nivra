@@ -12,6 +12,7 @@ use nivra_core::{
     time::{ExchangeDate, ist_date_opt, ist_midnight_ms},
 };
 use nivra_store::market_archive::{MaintenanceReport, MaintenanceRequest, maintenance};
+use std::path::Path;
 
 /// The session floor for a pass run at `now_ms`.
 pub(super) fn retention_floor(config: &Config, now_ms: i64) -> Result<(i64, NaiveDate)> {
@@ -43,9 +44,19 @@ pub(super) fn previous_session_floor(
 }
 
 /// Plan a maintenance pass, and apply it when `apply` is set.
-pub(super) fn run(config: &Config, now_ms: i64, apply: bool) -> Result<MaintenanceReport> {
+pub(super) fn run(
+    config: &Config,
+    now_ms: i64,
+    apply: bool,
+    require_verified_backup: Option<&Path>,
+) -> Result<MaintenanceReport> {
     let settings = config.archive_settings()?;
     settings.retention.validate()?;
+    if let Some(backup_dir) = require_verified_backup {
+        // Fail closed before connecting if the backup directory or manifest is
+        // missing, corrupt, or hash-mismatched.
+        nivra_store::market_archive::verify_backup(backup_dir)?;
+    }
     let (floor_ms, floor_session) = retention_floor(config, now_ms)?;
     let mut db = connect(settings)?;
     maintenance(
@@ -56,6 +67,7 @@ pub(super) fn run(config: &Config, now_ms: i64, apply: bool) -> Result<Maintenan
             floor_ms,
             floor_session,
             apply,
+            require_verified_backup,
         },
     )
 }

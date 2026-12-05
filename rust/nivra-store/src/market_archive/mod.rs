@@ -1,6 +1,7 @@
 //! TimescaleDB archive for original market receipts and normalized observations.
 
 mod backtest;
+mod backup;
 mod corporate;
 mod history;
 mod layout;
@@ -8,6 +9,10 @@ mod paise;
 pub use backtest::{
     Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ZERO_PRICE_BAR,
     bar_snapshot, bar_snapshot_with_prefix, read_bar_batches, read_source_batches,
+};
+pub use backup::{
+    BACKUP_MANIFEST_VERSION, BACKUP_TABLES, BackupFileEntry, BackupManifest, BackupReport,
+    BackupVerification, SessionBackup, backup_quotes, require_sessions_backed_up, verify_backup,
 };
 pub use corporate::{
     AppliedBasis, CorporateActionImport, CorporateActionRow, MAX_SOURCE_BYTES,

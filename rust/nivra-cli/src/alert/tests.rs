@@ -954,6 +954,38 @@ fn calendar_coverage_alerts_once_per_coverage_end() {
         .unwrap()
     );
     assert_eq!(rows(&db, "outbox"), 1);
+
+    // Low disk space is a host-level warning deduped by episode across sessions.
+    let disk_ep1 = Payload::new(
+        Event::LowDiskSpace,
+        Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap()),
+        json!({
+            "episode": 1,
+            "available_bytes": 1024u64 * 1024 * 1024,
+            "total_bytes": 20u64 * 1024 * 1024 * 1024,
+            "available_percent": 5,
+            "min_free_bytes": 2u64 * 1024 * 1024 * 1024,
+            "min_free_percent": 10,
+        }),
+    );
+    assert_eq!(disk_ep1.event, "low_disk_space");
+    assert_eq!(disk_ep1.severity, "warning");
+    assert_eq!(disk_ep1.session, None);
+    assert_eq!(disk_ep1.dedupe_key, "low_disk_space:operator:1");
+    assert!(disk_ep1.summary.contains("1024 MiB"));
+    assert_eq!(
+        Event::from_recorded_name("low_disk_space").map(RecordedEvent::as_str),
+        Some("low_disk_space")
+    );
+    assert!(enqueue_notice(&mut db, &disk_ep1, 2_000).unwrap());
+    assert!(!enqueue_notice(&mut db, &disk_ep1, 2_001).unwrap());
+    let disk_ep2 = Payload::new(
+        Event::LowDiskSpace,
+        None,
+        json!({"episode": 2, "available_bytes": 0, "available_percent": 0}),
+    );
+    assert_eq!(disk_ep2.dedupe_key, "low_disk_space:operator:2");
+    assert!(enqueue_notice(&mut db, &disk_ep2, 2_002).unwrap());
 }
 
 fn rows(db: &Connection, table: &str) -> i64 {

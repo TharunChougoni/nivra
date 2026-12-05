@@ -11,7 +11,10 @@
 //! holds the command and the results.
 use super::*;
 use crate::runtime::MarketArchiveSettings;
-use crate::runtime::paper_replay::{ArchiveWindow, TapeLimits, archive_window_tape_with_universe};
+use crate::runtime::paper_replay::{
+    ArchiveWindow, DEFAULT_TAPE_BYTES, MAX_TAPE_OBSERVATIONS, MAX_TAPE_RECEIPTS, TapeLimits,
+    archive_window_tape_with_universe,
+};
 use crate::runtime::strategy::replay;
 use crate::runtime::strategy_library::acceptance::{self, Thresholds};
 use chrono::NaiveDate;
@@ -26,11 +29,12 @@ use std::sync::atomic::AtomicUsize;
 type Res<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The tape builder's hard limits. A plan whose tapes exceed them refuses with
-/// the measured size instead of growing the bench's memory.
+/// the measured size instead of growing the bench's memory. Sized for
+/// multi-session pushed-depth replays (#106).
 const BENCH_TAPE_LIMITS: TapeLimits = TapeLimits {
-    max_quote_events: 10_000,
-    max_observations: 100_000,
-    max_tape_bytes: 32 * 1024 * 1024,
+    max_quote_events: MAX_TAPE_RECEIPTS,
+    max_observations: MAX_TAPE_OBSERVATIONS,
+    max_tape_bytes: DEFAULT_TAPE_BYTES,
 };
 
 /// What to replay. Strategy files are `<strategies_dir>/<strategy>.luau` with

@@ -636,6 +636,7 @@ fn retention_drops_only_old_chunks_keeps_two_sessions_and_repeats()
         floor_ms: nivra_core::time::ist_midnight_ms(floor_session),
         floor_session,
         apply,
+        require_verified_backup: None,
     };
     let before = (
         count(&mut db, "quote_obs")?,

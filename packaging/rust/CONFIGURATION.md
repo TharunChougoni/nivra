@@ -467,6 +467,54 @@ session so the current and previous sessions survive):
 | `session_universes_days` | `730` | `session_universes` rows by `session` |
 | `receipt_days` | `90` | `receipts` (`kind IN (1, 4)`) older than the oldest retained `quote_obs`/`feed_obs` chunk and unreferenced by `book_quote_imports` |
 
+### Verified quote backups, scheduled maintenance, and low-disk alerts
+
+Recorded quotes (`quote_obs`, `feed_obs`, `option_evidence`, and their
+referenced `receipts`) cannot be re-downloaded once retention drops them. Back
+up completed sessions into a zstd-compressed bundle with `manifest.json`
+SHA-256 checksums and verify it before pruning:
+
+```sh
+nivra archive backup-quotes --config PAPER_JSON --out BACKUP_DIR [--session YYYY-MM-DD]
+nivra archive backup-quotes --verify BACKUP_DIR
+nivra archive maintenance --config PAPER_JSON --apply --require-verified-backup BACKUP_DIR
+```
+
+When `--require-verified-backup BACKUP_DIR` is set, `nivra archive maintenance`
+verifies `manifest.json` and every compressed file's SHA-256 and uncompressed
+row count, and fails closed (`archive_backup_manifest_missing`,
+`archive_backup_hash_mismatch`, `archive_backup_session_uncovered`) before
+dropping any quote chunk if any session being released is missing or tampered.
+
+Install [`nivra-archive-maintenance.service`](nivra-archive-maintenance.service)
+and [`nivra-archive-maintenance.timer`](nivra-archive-maintenance.timer) to run
+post-close backup and verified maintenance daily at 11:30 UTC (17:00 IST) in a
+memory- and CPU-bounded user unit outside `nivra-paper.service`. Override
+`NIVRA_ARCHIVE_BACKUP_DIR` (and `ReadWritePaths`) via a systemd drop-in to
+target an off-host mount.
+
+Optional runtime paper config keys control the controller's low-free-disk-space
+health check (`operational_health.disk_space`) and `low_disk_space` warning
+alert (deduped once per contiguous low-space episode; omitted fields keep
+defaults without changing the book binding):
+
+| Key | Default | Bounds | Meaning |
+| --- | ---: | --- | --- |
+| `alert_low_disk_free_percent` | `10` | `1..=50` | Warn when available space on the data volume drops below this percentage |
+| `alert_low_disk_free_mb` | `2048` | `64..=1048576` | Warn when available space on the data volume drops below this many MiB |
+
+### Strategy replay tape bounds
+
+Under `planner.json`'s `candidate_compute.strategy`, `max_quote_events` and
+`max_observations` bound the measured size of a streaming archive replay window
+(and `max_tape_bytes` bounds in-memory book-journal tapes):
+
+| Key | Default | Bounds | Meaning |
+| --- | ---: | --- | --- |
+| `max_quote_events` | `500000` | `1..=5000000` | Maximum receipts per replay window (sized for multi-session pushed depth) |
+| `max_observations` | `2500000` | `1..=25000000` | Maximum decoded quote observations per replay window |
+| `max_tape_bytes` | `33554432` | `1..=134217728` | Maximum in-memory bytes for a book-journal tape |
+
 Archive schema 5 adds recorded corporate actions (`nivra archive
 import-corporate-actions`, or `import-nse-actions` for NSE's CSV; `archive
 check-scales` audits daily bars for unrecorded splits). Run `archive init` after updating Nivra to create

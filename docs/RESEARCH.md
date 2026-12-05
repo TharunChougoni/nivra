@@ -812,7 +812,7 @@ In the research lane, enable `candidate_compute.strategy`:
 
 ```json
 "strategy": {"enabled": true, "abi": "strategy_actions_luau_v1", "max_wall_ms": 900000,
-  "max_quote_events": 10000, "max_observations": 100000, "max_tape_bytes": 33554432}
+  "max_quote_events": 500000, "max_observations": 2500000, "max_tape_bytes": 33554432}
 ```
 
 `candidate_compute.strategy.decision_latency_ms` (default absent) models the
@@ -827,10 +827,11 @@ report bytes of that replay.
 `max_quote_events` and `max_observations` bound a book-journal tape and the
 measured size of an archive window; `max_tape_bytes` bounds only a
 book-journal tape, which is built in memory. An archive window streams its
-rows and keeps one event at a time, so `max_quote_events` accepts up to
-1,000,000 and `max_observations` up to 5,000,000. Pushed depth makes a full
-session about 80,000 receipts and 150,000 observations at 300 names. Set both
-bounds above that, or the Desk comparison is refused part way through the day.
+rows and keeps one event at a time, so `max_quote_events` defaults to 500,000
+and accepts up to 5,000,000, and `max_observations` defaults to 2,500,000 and
+accepts up to 25,000,000. Pushed depth makes a full session about 32,000–150,000
+receipts depending on universe size. Set both bounds above your multi-session
+window (or omit them to use the defaults), or a replay is refused before running.
 
 Register an archive window in `candidate_compute.datasets`. This example spans
 five trading sessions in the reviewed NSE calendar.

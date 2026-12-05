@@ -267,3 +267,147 @@ fn option_replay_cli_validates_watermarks_and_inputs() -> Result<()> {
     assert!(mandate.require_weekly);
     Ok(())
 }
+
+#[test]
+fn backup_quotes_cli_and_maintenance_refusal_without_verified_backup() -> Result<()> {
+    use clap::Parser;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    #[derive(Parser)]
+    struct Wrapper {
+        #[command(subcommand)]
+        command: super::Command,
+    }
+
+    let export = Wrapper::try_parse_from([
+        "archive",
+        "backup-quotes",
+        "--config",
+        "/tmp/paper.json",
+        "--out",
+        "/tmp/quote-backups",
+        "--session",
+        "2026-11-18",
+    ])?;
+    match export.command {
+        super::Command::BackupQuotes {
+            config,
+            out,
+            sessions,
+            verify,
+        } => {
+            assert_eq!(config.as_deref(), Some(Path::new("/tmp/paper.json")));
+            assert_eq!(out.as_deref(), Some(Path::new("/tmp/quote-backups")));
+            assert_eq!(
+                sessions,
+                vec![chrono::NaiveDate::from_ymd_opt(2026, 11, 18).unwrap()]
+            );
+            assert!(verify.is_none());
+        }
+        _ => panic!("expected BackupQuotes export"),
+    }
+
+    let verify =
+        Wrapper::try_parse_from(["archive", "backup-quotes", "--verify", "/tmp/quote-backups"])?;
+    match verify.command {
+        super::Command::BackupQuotes { verify, out, .. } => {
+            assert_eq!(verify.as_deref(), Some(Path::new("/tmp/quote-backups")));
+            assert!(out.is_none());
+        }
+        _ => panic!("expected BackupQuotes verify"),
+    }
+
+    let maint = Wrapper::try_parse_from([
+        "archive",
+        "maintenance",
+        "--config",
+        "/tmp/paper.json",
+        "--apply",
+        "--require-verified-backup",
+        "/tmp/quote-backups",
+    ])?;
+    match maint.command {
+        super::Command::Maintenance {
+            apply,
+            require_verified_backup,
+            ..
+        } => {
+            assert!(apply);
+            assert_eq!(
+                require_verified_backup.as_deref(),
+                Some(Path::new("/tmp/quote-backups"))
+            );
+        }
+        _ => panic!("expected Maintenance"),
+    }
+
+    // Maintenance refuses fail-closed before connecting when --require-verified-backup
+    // points to a directory without a manifest or with a hash mismatch.
+    let dir = tempfile::tempdir()?;
+    let password_file = dir.path().join("archive-password");
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .mode(0o600)
+        .write(true)
+        .open(&password_file)?
+        .write_all(b"unused")?;
+    let mut cfg = crate::runtime::tests::config(dir.path());
+    cfg.market_archive = Some(MarketArchiveSettings {
+        url: "postgresql://nivra@127.0.0.1/nivra_market".into(),
+        password_file,
+        retention: Default::default(),
+    });
+    let now_ms =
+        nivra_core::time::ist_midnight_ms(chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap())
+            + 12 * 3_600_000;
+
+    let empty_backup = dir.path().join("empty-backup");
+    std::fs::create_dir_all(&empty_backup)?;
+    assert_eq!(
+        maintenance::run(&cfg, now_ms, true, Some(&empty_backup))
+            .unwrap_err()
+            .to_string(),
+        "archive_backup_manifest_missing"
+    );
+
+    let bad_backup = dir.path().join("bad-backup");
+    let session_dir = bad_backup.join("sessions/2026-11-16");
+    std::fs::create_dir_all(&session_dir)?;
+    let mut files = Vec::new();
+    for table in nivra_store::market_archive::BACKUP_TABLES {
+        let rel = format!("sessions/2026-11-16/{table}.ndjson.zst");
+        std::fs::write(bad_backup.join(&rel), b"tampered")?;
+        files.push(nivra_store::market_archive::BackupFileEntry {
+            table: table.into(),
+            path: rel,
+            rows: 0,
+            bytes: 8,
+            sha256: "0".repeat(64),
+            uncompressed_bytes: 0,
+            uncompressed_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                .into(),
+        });
+    }
+    let manifest = nivra_store::market_archive::BackupManifest {
+        version: nivra_store::market_archive::BACKUP_MANIFEST_VERSION,
+        schema_version: 7,
+        updated_at_ms: now_ms,
+        sessions: vec![nivra_store::market_archive::SessionBackup {
+            session: chrono::NaiveDate::from_ymd_opt(2026, 11, 16).unwrap(),
+            backed_up_at_ms: now_ms,
+            files,
+        }],
+    };
+    std::fs::write(
+        bad_backup.join("manifest.json"),
+        serde_json::to_vec(&manifest)?,
+    )?;
+    assert_eq!(
+        maintenance::run(&cfg, now_ms, true, Some(&bad_backup))
+            .unwrap_err()
+            .to_string(),
+        "archive_backup_hash_mismatch"
+    );
+    Ok(())
+}

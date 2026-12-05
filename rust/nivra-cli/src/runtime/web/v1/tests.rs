@@ -34,6 +34,16 @@ fn meta_is_authenticated_conditional_and_only_projects_explicit_identity() {
             severity == "info"
         );
     }
+    let low_disk = super::derived_alerts(&serde_json::json!({
+        "as_of_ms": 1_000,
+        "portfolio": {},
+        "operational_health": {"disk_space": {"status": "low"}}
+    }));
+    assert!(
+        low_disk
+            .iter()
+            .any(|row| row["id"] == "low_disk_space" && row["severity"] == "warning")
+    );
 
     let activity = serde_json::json!({
         "session":"2026-10-29",
