@@ -171,7 +171,9 @@ impl<'a> Simulation<'a> {
         };
         let execution = book.execution(reset)?;
         let targets = strategy(&strategy_batch(at, split, bars, false, Some(execution)))?;
-        if let Some(stress) = self.stress.as_mut() {
+        if split == Split::Test
+            && let Some(stress) = self.stress.as_mut()
+        {
             stress.orders(at, bars, targets.clone())?;
         }
         book.orders(at, bars, targets)

@@ -577,18 +577,18 @@
   ],
   "adverse_slippage_folds": [
    {
-    "net_pnl": "-1805.86",
-    "max_drawdown_bps": 258,
+    "net_pnl": "-1860.44",
+    "max_drawdown_bps": 297,
     "open_positions": 2
    },
    {
     "net_pnl": "-5608.81",
-    "max_drawdown_bps": 819,
+    "max_drawdown_bps": 858,
     "open_positions": 3
    },
    {
     "net_pnl": "-5092.8",
-    "max_drawdown_bps": 1398,
+    "max_drawdown_bps": 1438,
     "open_positions": 2
    }
   ],

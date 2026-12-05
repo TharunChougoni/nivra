@@ -140,11 +140,9 @@ pub(super) fn a_restated_download_never_joins_older_bars_on_another_scale() -> R
     assert_eq!((check.instruments, check.bars), (1, 4));
     assert!(check.breaks.is_empty());
 
-    // A series archived mixed before this check, and one whose action was
-    // recorded at a date the archive's scale does not change on, are both
-    // reported by the audit.
+    // An intra-batch mixed-scale write is also refused.
     let mixed = format!("NSE_EQ|SYNTHETIC-MIXED-{nonce}");
-    assert!(write(
+    let intra_err = write(
         &mut db,
         &mixed,
         &format!("mixed {nonce}"),
@@ -152,7 +150,36 @@ pub(super) fn a_restated_download_never_joins_older_bars_on_another_scale() -> R
             bar("2026-11-11", 8_700, 8_809),
             bar("2026-11-12", 3_300, 3_348),
         ],
-    )?);
+    )
+    .expect_err("intra-batch scale break must be refused");
+    assert_eq!(intra_err.to_string(), "archive_candle_scale_conflict");
+
+    // Seed a pre-existing mixed series directly to verify the audit catches it.
+    db.execute("INSERT INTO instruments (key) VALUES ($1)", &[&mixed])?;
+    let mixed_id: i32 = db
+        .query_one("SELECT id FROM instruments WHERE key = $1", &[&mixed])?
+        .get(0);
+    let receipt_id: i64 = db.query_one("SELECT max(id) FROM receipts", &[])?.get(0);
+    for b in [
+        bar("2026-11-11", 8_700, 8_809),
+        bar("2026-11-12", 3_300, 3_348),
+    ] {
+        db.execute(
+            "INSERT INTO daily_bars (instrument_id, day, o, h, l, c, volume, oi, receipt_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            &[
+                &mixed_id,
+                &b.day,
+                &b.o,
+                &b.h,
+                &b.l,
+                &b.c,
+                &b.volume,
+                &b.oi,
+                &receipt_id,
+            ],
+        )?;
+    }
     let misdated = format!("NSE_EQ|SYNTHETIC-MISDATED-{nonce}");
     assert!(write(
         &mut db,

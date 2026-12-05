@@ -410,15 +410,19 @@ fn insert_candles(tx: &mut Transaction<'_>, batch: &CandleBatch<'_>) -> Result<b
         return Ok(false);
     };
     insert_instruments(tx, &[&batch.instrument_key])?;
-    let instrument_id = tx
+    let instrument_id: i32 = tx
         .query_one(
-            "SELECT id FROM instruments WHERE key = $1",
+            if batch.unit == CandleUnit::Daily {
+                "SELECT id FROM instruments WHERE key = $1 FOR UPDATE"
+            } else {
+                "SELECT id FROM instruments WHERE key = $1"
+            },
             &[&batch.instrument_key],
         )?
         .get(0);
     insert_bars(tx, batch, instrument_id, receipt_id)?;
     if batch.unit == CandleUnit::Daily {
-        super::scale::check_daily_write(tx, batch, instrument_id, receipt_id)?;
+        super::scale::check_daily_write(tx, batch, instrument_id)?;
     }
     let mut observed: Vec<NaiveDate> = batch
         .bars

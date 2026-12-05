@@ -45,6 +45,7 @@ token*.txt
 
 # Local agent skills and configuration
 /.agents/
+*.tla
 
 # Local framework architecture study
 /framework-plan/

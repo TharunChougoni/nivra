@@ -45,9 +45,10 @@ def main(action, directory, psql):
         return (int(row.split("|")[0]), row.endswith("|t")) if row else (None, False)
 
     def drop(rid):
+        sql(f"BEGIN; DELETE FROM active_releases WHERE release_id = {rid}; UPDATE releases SET complete = false WHERE release_id = {rid}; COMMIT;")
         for table in HYPER:
             sql(f"DELETE FROM {table} WHERE release_id = {rid}")
-        sql(f"DELETE FROM active_releases WHERE release_id = {rid}; DELETE FROM releases WHERE release_id = {rid}")
+        sql(f"DELETE FROM releases WHERE release_id = {rid}")
 
     def verify(rid):
         # One digest per table, over the rows in file order.

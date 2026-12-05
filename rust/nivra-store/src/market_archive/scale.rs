@@ -67,53 +67,42 @@ pub(super) fn overlap_rescaled(
     }))
 }
 
-/// Refuse a daily write whose new bars break scale with an archived
-/// neighbour. Runs after the insert, inside its transaction, so the refusal
-/// rolls the whole receipt back.
+/// Refuse a daily write whose bars break scale with an archived neighbour or
+/// within the batch itself. Runs after the insert, inside its transaction, so
+/// the refusal rolls the whole receipt back.
 pub(super) fn check_daily_write(
     tx: &mut Transaction<'_>,
     batch: &CandleBatch<'_>,
     instrument_id: i32,
-    receipt_id: i64,
 ) -> Result<()> {
     // The batch window widened to the nearest archived bar on each side.
     let rows = tx.query(
         "WITH bounds AS (
              SELECT coalesce((SELECT max(day) FROM daily_bars
-                              WHERE instrument_id = $1 AND day < $3), $3) AS first,
+                              WHERE instrument_id = $1 AND day < $2), $2) AS first,
                     coalesce((SELECT min(day) FROM daily_bars
-                              WHERE instrument_id = $1 AND day > $4), $4) AS last
+                              WHERE instrument_id = $1 AND day > $3), $3) AS last
          )
-         SELECT b.day, b.o, b.c, b.receipt_id = $2
+         SELECT b.day, b.o, b.c
          FROM daily_bars b CROSS JOIN bounds
          WHERE b.instrument_id = $1 AND b.day BETWEEN bounds.first AND bounds.last
          ORDER BY b.day",
-        &[&instrument_id, &receipt_id, &batch.start, &batch.end],
+        &[&instrument_id, &batch.start, &batch.end],
     )?;
-    let series: Vec<(SessionPrices, bool)> = rows
+    let series: Vec<SessionPrices> = rows
         .iter()
-        .map(|row| {
-            (
-                SessionPrices {
-                    day: row.get(0),
-                    open_paise: row.get(1),
-                    close_paise: row.get(2),
-                },
-                row.get(3),
-            )
+        .map(|row| SessionPrices {
+            day: row.get(0),
+            open_paise: row.get(1),
+            close_paise: row.get(2),
         })
         .collect();
-    let joins: Vec<_> = series
-        .windows(2)
-        .filter(|pair| pair[0].1 != pair[1].1)
-        .map(|pair| (pair[0].0, pair[1].0))
-        .collect();
-    if joins.is_empty() {
+    if series.len() < 2 {
         return Ok(());
     }
     let actions = recorded(tx, &[&batch.instrument_key])?;
-    for (prior, next) in joins {
-        if scale_break(prior, next, &actions)?.is_some() {
+    for pair in series.windows(2) {
+        if scale_break(pair[0], pair[1], &actions)?.is_some() {
             return Err(SCALE_CONFLICT.into());
         }
     }
