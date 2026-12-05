@@ -16,6 +16,7 @@ pub(crate) mod harness;
 pub mod history_download;
 pub mod instrument_display;
 mod lane_queue;
+pub(crate) mod live_sim;
 pub(crate) mod market_archive;
 mod market_feed;
 mod model_history;
@@ -252,7 +253,7 @@ fn open_book(c: &Config) -> Result<Connection> {
         return Err(Fail::new("unbound_existing_paper_book").into());
     }
     let db = Connection::open(&path)?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;
         CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1), binding TEXT NOT NULL, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS ticks(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, receipt INTEGER, body TEXT, event TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS ticks_event_receipt_idx ON ticks(event, receipt, id);

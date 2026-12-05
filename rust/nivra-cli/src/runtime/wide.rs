@@ -55,8 +55,14 @@ fn session_features(c: &Config, config: Option<&planner::PlannerConfig>) -> Resu
     Ok(store)
 }
 
-pub(super) fn observe_feature(store: &mut FeatureStore, key: &str, price: Price, receipt: i64) {
-    if let Ok(price) = price.amount().to_string().parse::<f64>() {
+pub(in crate::runtime) fn observe_feature(
+    store: &mut FeatureStore,
+    key: &str,
+    price: Price,
+    receipt: i64,
+) {
+    let price = price.amount().to_f64();
+    if price.is_finite() {
         // Shadow-only rejection must never interrupt the financial path.
         let _ = store.observe(key, price, receipt);
     }
@@ -66,7 +72,7 @@ pub(super) fn observe_feature(store: &mut FeatureStore, key: &str, price: Price,
 /// tradeable: they never enter `Universe::instruments`, the cash scanner
 /// ranking, or paper execution admission.
 #[derive(Clone, Debug, Default)]
-pub(super) struct IndexContext {
+pub(in crate::runtime) struct IndexContext {
     observations: BTreeMap<String, IndexObservation>,
     regime: Option<IndexRegime>,
 }
@@ -107,7 +113,7 @@ impl IndexObservation {
 
 impl IndexContext {
     /// Replace one captured index point with a newer tick.
-    pub(super) fn refresh(&mut self, key: &str, point: &super::market_feed::Point) {
+    pub(in crate::runtime) fn refresh(&mut self, key: &str, point: &super::market_feed::Point) {
         if self
             .point(key)
             .is_none_or(|(_, _, receipt)| point.receipt > receipt)
@@ -217,12 +223,8 @@ impl IndexContext {
 }
 
 fn price_f64(price: Price) -> Option<f64> {
-    price
-        .amount()
-        .to_string()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
+    let value = price.amount().to_f64();
+    value.is_finite().then_some(value)
 }
 
 /// Advisory index regime: session return/gap from the prior close and observed
@@ -513,7 +515,7 @@ fn mark_operator_stopped(p: &mut Portfolio) {
         }
     }
 }
-pub(super) fn persist(
+pub(in crate::runtime) fn persist(
     db: &mut Connection,
     c: &Config,
     p: &Portfolio,
@@ -1035,10 +1037,21 @@ pub(super) fn ensure_actions(db: &Connection) -> Result<()> {
         [],
         |r| r.get(0),
     )?;
-    if !present && redecision::has_authority(db)? {
-        return Err("planner_action_journal_missing".into());
+    if !present {
+        if redecision::has_authority(db)? {
+            return Err("planner_action_journal_missing".into());
+        }
+        db.execute_batch("CREATE TABLE IF NOT EXISTS planner_action(decision TEXT,idx INTEGER,verdict TEXT NOT NULL,PRIMARY KEY(decision,idx));\n         CREATE TABLE IF NOT EXISTS planner_refusal(decision TEXT,idx INTEGER,reason TEXT NOT NULL,PRIMARY KEY(decision,idx));\n         CREATE TABLE IF NOT EXISTS execution_refusal(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,source TEXT NOT NULL,source_id TEXT NOT NULL,idx INTEGER NOT NULL,reason TEXT NOT NULL,body TEXT NOT NULL,UNIQUE(source,source_id,idx));")?;
+    } else {
+        let refusal_present: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_refusal')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !refusal_present {
+            db.execute_batch("CREATE TABLE IF NOT EXISTS planner_refusal(decision TEXT,idx INTEGER,reason TEXT NOT NULL,PRIMARY KEY(decision,idx));\n             CREATE TABLE IF NOT EXISTS execution_refusal(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,source TEXT NOT NULL,source_id TEXT NOT NULL,idx INTEGER NOT NULL,reason TEXT NOT NULL,body TEXT NOT NULL,UNIQUE(source,source_id,idx));")?;
+        }
     }
-    db.execute_batch("CREATE TABLE IF NOT EXISTS planner_action(decision TEXT,idx INTEGER,verdict TEXT NOT NULL,PRIMARY KEY(decision,idx));\n         CREATE TABLE IF NOT EXISTS planner_refusal(decision TEXT,idx INTEGER,reason TEXT NOT NULL,PRIMARY KEY(decision,idx));\n         CREATE TABLE IF NOT EXISTS execution_refusal(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,source TEXT NOT NULL,source_id TEXT NOT NULL,idx INTEGER NOT NULL,reason TEXT NOT NULL,body TEXT NOT NULL,UNIQUE(source,source_id,idx));")?;
     Ok(())
 }
 /// Who proposed a refused action.

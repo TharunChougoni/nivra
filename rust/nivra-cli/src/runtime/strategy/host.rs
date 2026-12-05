@@ -83,6 +83,10 @@ impl StrategyHost {
         self.current()?.last_call_us()
     }
 
+    pub(crate) fn peak_rss_kib(&self) -> u64 {
+        self.workers.values().filter_map(Worker::peak_rss_kib).sum()
+    }
+
     pub(crate) fn pool_len(&self) -> usize {
         self.workers.len()
             + usize::from(

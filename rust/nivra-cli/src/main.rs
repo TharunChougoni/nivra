@@ -277,6 +277,9 @@ enum Command {
     /// Internal: serve one ranker script over stdin and stdout, without files or network.
     #[command(hide = true)]
     RankerWorker,
+    /// Internal: local live-bot paper simulation and latency harness (invoked by `nivra-tools live-sim`).
+    #[command(hide = true)]
+    LiveSim(runtime::live_sim::Args),
     /// Compile a Luau strategy in its sandbox and run it on a synthetic market; never trades.
     StrategyCheck(runtime::strategy::check::Args),
     /// Backtest an option strategy on research_history minute bars; research only, never trades.
@@ -520,6 +523,7 @@ fn main() -> ExitCode {
                 runtime::dashboard_token_rotate_entry(&config, token.as_deref())
             }
         },
+        Command::LiveSim(args) => runtime::live_sim::run(&args),
     }
 }
 

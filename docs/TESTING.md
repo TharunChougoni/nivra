@@ -133,6 +133,29 @@ protobuf decoder, screening snapshot, selection, and observation encoder
 with 2,000 keys, 20 in full mode. The strategy worker, book transaction, and
 network are outside this probe.
 
+### Local live-bot simulation (`nivra-tools live-sim`)
+
+To benchmark the full live paper tick-to-order path locally (no network, no
+broker, disposable SQLite paper book), build the release binaries and run
+`nivra-tools live-sim`:
+
+```sh
+cargo build --release --locked --bins -p nivra-cli -p nivra-tools
+target/release/nivra-tools live-sim --duration-secs 6 --rate 540
+```
+
+`live-sim` drives a paced 540-tick/s synthetic burst (2,000 LTPC cash equities,
+20 Full-depth cash shortlist equities, Nifty 50 spot, and a 10-contract Full-depth
+Nifty option chain) through the real `market_feed::Cache`, `Link::ingest`,
+`Worker::snapshot`, `Observation` encoder, persistent hardened
+`nivra strategy-worker` processes (`vwap_trend.luau` and
+`nifty_option_orb_vwap.luau`), and WAL+FULL SQLite paper book validation and
+commits (`Portfolio`, `strategy_action`, `strategy_call_timing`). It prints
+p50/p95/p99/max tick-to-order latency (against `MAX_FINANCIAL_AGE = 2000 ms`),
+strategy IPC latency, SQLite commit latency, 1 Hz feed snapshot/scan latency,
+CPU usage, peak RSS, and error/fill counts, and accepts `--json FILE` for
+machine-readable comparisons.
+
 
 The ignored option archive fixture measures table and index growth and
 exercises the options stage from TimescaleDB through the stored comparison.

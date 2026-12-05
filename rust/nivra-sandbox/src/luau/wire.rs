@@ -142,12 +142,32 @@ pub(super) trait LuauWorker: Sized {
     fn handle(&mut self, frame: &[u8], reply: &mut Vec<u8>) -> Decoded<bool>;
 }
 
+/// Direct fd-1 writer that bypasses `std::io::Stdout`'s `LineWriter`, avoiding
+/// byte-by-byte `\n` scanning and split `write()` syscalls on binary frames.
+struct RawStdout;
+
+impl Write for RawStdout {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // SAFETY: `buf` is valid for `buf.len()` bytes; fd 1 is inherited stdout.
+        let n = unsafe { libc::write(libc::STDOUT_FILENO, buf.as_ptr().cast(), buf.len()) };
+        if n < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(n as usize)
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Apply OS hardening before reading any stdin frame, then serve frames until
 /// stdin closes or the script fails.
 pub(super) fn run_worker_stdio<W: LuauWorker>() -> Result<(), String> {
     crate::hardening::apply_worker_hardening(W::ADDRESS_SPACE)
         .map_err(|error| format!("{}_hardening_failed: {error}", W::NAME))?;
-    serve_worker::<W>(std::io::stdin().lock(), std::io::stdout().lock())
+    serve_worker::<W>(std::io::stdin().lock(), RawStdout)
 }
 
 pub(super) fn serve_worker<W: LuauWorker>(

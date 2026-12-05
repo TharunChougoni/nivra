@@ -56,6 +56,7 @@ fn paise(amount: Amount, round: Round) -> Result<i64> {
     })
 }
 
+#[cfg(test)]
 fn text_paise(text: &str, round: Round) -> Result<i64> {
     paise(Amount::parse(text)?, round)
 }
@@ -130,12 +131,12 @@ fn option_view(view: &OptionView) -> Result<ActionOptionView<'_>> {
     let chain = &view.chain;
     Ok(ActionOptionView {
         underlying_key: &chain.underlying_key,
-        spot_paise: text_paise(&chain.spot, Round::Nearest)?,
+        spot_paise: paise(chain.spot_amount, Round::Nearest)?,
         spot_age_ms: chain.spot_age_ms,
         expiry: chain.expiry.to_string(),
         days_to_expiry: chain.days_to_expiry,
         expiry_day: chain.expiry_day,
-        atm_strike_paise: text_paise(&chain.atm_strike, Round::Nearest)?,
+        atm_strike_paise: paise(chain.atm_strike_amount, Round::Nearest)?,
         open_minute: view.open_minute.into(),
         entries_today: view.entries_today as u64,
         last_exit_at_ms: view.last_exit_at_ms,
@@ -161,16 +162,16 @@ fn option_view(view: &OptionView) -> Result<ActionOptionView<'_>> {
                     } else {
                         OptionKind::Put
                     },
-                    strike_paise: text_paise(&row.strike, Round::Nearest)?,
+                    strike_paise: paise(row.strike_amount, Round::Nearest)?,
                     offset: row.offset,
                     lot_size: row.lot_size,
-                    bid_paise: text_paise(&row.bid, Round::Down)?,
-                    ask_paise: text_paise(&row.ask, Round::Up)?,
+                    bid_paise: paise(row.bid_amount, Round::Down)?,
+                    ask_paise: paise(row.ask_amount, Round::Up)?,
                     spread_ticks: row.spread_ticks,
                     depth_lots: row.depth_lots,
                     quote_age_ms: row.quote_age_ms,
                     open_interest: row.open_interest,
-                    lot_cash_paise: text_paise(&row.lot_cash, Round::Up)?,
+                    lot_cash_paise: paise(row.lot_cash_amount, Round::Up)?,
                     affordable_lots: row.affordable_lots,
                     round_trip_cost_bps: row.round_trip_cost_bps,
                 })

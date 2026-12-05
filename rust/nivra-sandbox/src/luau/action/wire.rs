@@ -58,7 +58,7 @@ impl<'a> Reader<'a> {
     /// The count says how often to read, and never how much to allocate.
     fn list<T>(&mut self, mut read: impl FnMut(&mut Self) -> Decoded<T>) -> Decoded<Vec<T>> {
         let len = self.len()?;
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(len.min(64));
         for _ in 0..len {
             items.push(read(self)?);
         }
@@ -101,6 +101,16 @@ impl ActionWorkerInit {
 
 impl<'a> ActionObservation<'a> {
     pub fn encode(&self, out: &mut Vec<u8>) {
+        let estimated = 256
+            + self.prospects.len() * 256
+            + self.quotes.len() * 80
+            + self.positions.len() * 96
+            + self.instruments.len() * 40
+            + self
+                .options
+                .as_ref()
+                .map_or(0, |o| 128 + o.spot_bars.len() * 40 + o.rows.len() * 128);
+        out.reserve(estimated);
         frame(out, |out| {
             put_i64(out, [self.at_ms]);
             put_list(out, &self.prospects, |out, p| {

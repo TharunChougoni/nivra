@@ -33,14 +33,25 @@ mod latency;
 use health::{CallOutcome, HealthRun, Tracker};
 pub(crate) use health::{HealthBasis, StrategyHealth};
 pub(crate) mod shadow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// How often the library is read again, so a pin, disable or new entry takes
 /// effect without a restart.
 const RESOLVE_MS: i64 = 30_000;
+/// Maximum buffered no-op call timings before a batched SQLite flush.
+const TIMING_FLUSH_BATCH: usize = 128;
 /// Actions, refusals and fills the dashboard lists.
 const RECENT: usize = 20;
 const ACTION_TABLE: &str = "CREATE TABLE IF NOT EXISTS strategy_action(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,observed_at INTEGER NOT NULL,strategy_id TEXT NOT NULL,idx INTEGER NOT NULL,instrument_key TEXT,side TEXT,units INTEGER NOT NULL,outcome TEXT NOT NULL);";
+const INSERT_ACTION_SQL: &str = "INSERT INTO strategy_action(at,observed_at,strategy_id,idx,instrument_key,side,units,outcome) VALUES(?,?,?,?,?,?,?,?)";
+const INSERT_TICKS_SQL: &str =
+    "INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'strategy_actions')";
+const UPSERT_STATE_SQL: &str =
+    "INSERT INTO state VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body";
+
+fn is_missing_table(error: &rusqlite::Error) -> bool {
+    matches!(error, rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.contains("no such table"))
+}
 
 /// Active strategy supervision state for the agent lanes and execution gate.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,7 +131,7 @@ struct Active {
 /// quotes still within two seconds of their original receipt, the book and
 /// the tradable instruments.
 #[derive(Clone)]
-pub(super) struct Frozen {
+pub(in crate::runtime) struct Frozen {
     pub at_ms: i64,
     pub cutoff: usize,
     pub prospects: Vec<Prospect>,
@@ -131,7 +142,7 @@ pub(super) struct Frozen {
 }
 impl Frozen {
     /// The options sleeve's frame: the chain the view offers and the holdings.
-    pub(super) fn options<'a>(
+    pub(in crate::runtime) fn options<'a>(
         scan: &Scanner,
         now: i64,
         p: &Portfolio,
@@ -164,7 +175,7 @@ impl Frozen {
         }
     }
 
-    pub(super) fn capture<'a>(
+    pub(in crate::runtime) fn capture<'a>(
         scan: &Scanner,
         now: i64,
         top_n: usize,
@@ -240,7 +251,7 @@ pub(super) struct Capture {
     pub shadow: bool,
 }
 
-pub(super) struct StrategyRun {
+pub(in crate::runtime) struct StrategyRun {
     library: Library,
     host: StrategyHost,
     /// The sleeve this run writes, and the reference strategies it may run,
@@ -268,10 +279,12 @@ pub(super) struct StrategyRun {
     shadow_dirty: bool,
     last_call_at_ms: Option<i64>,
     shadow_baseline: Option<shadow::LiveBaseline>,
+    /// Buffered no-op call timings flushed with the next book transaction or batch.
+    pending_timings: VecDeque<latency::Timing>,
 }
 
 impl StrategyRun {
-    pub(super) fn new(
+    pub(in crate::runtime) fn new(
         library: Library,
         worker: WorkerConfig,
         policy: choice::ChoicePolicy,
@@ -300,6 +313,7 @@ impl StrategyRun {
             shadow_dirty: false,
             last_call_at_ms: None,
             shadow_baseline: None,
+            pending_timings: VecDeque::new(),
         }
     }
 
@@ -373,19 +387,27 @@ impl StrategyRun {
             .map_or(until_refresh, |d| d.min(until_refresh))
     }
 
-    pub(super) fn has_call(&self) -> bool {
+    pub(in crate::runtime) fn has_call(&self) -> bool {
         self.in_flight.is_some()
+    }
+
+    pub(in crate::runtime) fn last_call_us(&self) -> Option<u64> {
+        self.host.last_call_us()
+    }
+
+    pub(in crate::runtime) fn host_peak_rss_kib(&self) -> u64 {
+        self.host.peak_rss_kib()
     }
 
     pub(super) fn desired_id(&self) -> Option<&str> {
         self.active.as_ref().map(|active| active.run_id.as_str())
     }
 
-    pub(super) fn screen(&self) -> Option<&Screen> {
+    pub(in crate::runtime) fn screen(&self) -> Option<&Screen> {
         self.active.as_ref()?.screen.as_ref()
     }
 
-    pub(super) fn request_observation(&mut self) {
+    pub(in crate::runtime) fn request_observation(&mut self) {
         if self.dirty && self.has_call() {
             self.skipped += 1;
         }
@@ -393,7 +415,7 @@ impl StrategyRun {
         self.shadow_dirty = true;
     }
 
-    pub(super) fn take_observation(
+    pub(in crate::runtime) fn take_observation(
         &mut self,
         db: &Connection,
         c: &Config,
@@ -521,7 +543,12 @@ impl StrategyRun {
     }
 
     /// The prospect count for a call to start now, if the live worker is ready.
-    pub(super) fn ready(&mut self, db: &Connection, c: &Config, now: i64) -> Result<Option<usize>> {
+    pub(in crate::runtime) fn ready(
+        &mut self,
+        db: &Connection,
+        c: &Config,
+        now: i64,
+    ) -> Result<Option<usize>> {
         self.refresh_choice(db, c, now, false)?;
         if self.active.is_none() {
             return Ok(None);
@@ -580,7 +607,12 @@ impl StrategyRun {
     }
 
     /// Submit `frozen` non-blockingly to the live worker. Call [`Self::ready`] first.
-    pub(super) fn start(&mut self, frozen: Frozen, p: &Portfolio, clock: &dyn Fn() -> i64) {
+    pub(in crate::runtime) fn start(
+        &mut self,
+        frozen: Frozen,
+        p: &Portfolio,
+        clock: &dyn Fn() -> i64,
+    ) {
         if self.in_flight.is_some() {
             return;
         }
@@ -669,7 +701,7 @@ impl StrategyRun {
 
     /// Apply a finished call. `clock` is sampled after the book transaction
     /// begins, so the gate's freshness check uses the time of the fill.
-    pub(super) fn poll(
+    pub(in crate::runtime) fn poll(
         &mut self,
         db: &mut Connection,
         c: &Config,
@@ -698,7 +730,7 @@ impl StrategyRun {
         match outcome {
             Ok(actions) if actions.is_empty() => {
                 flight.timing.outcome = "no_actions".into();
-                flight.timing.record(db, self.policy.sleeve)?;
+                self.push_pending_timing(db, flight.timing)?;
                 self.last_failure = None;
                 if self.desired_id() == Some(flight.strategy_id.as_str()) {
                     self.health.completed(CallOutcome::returned(Vec::new()));
@@ -718,6 +750,7 @@ impl StrategyRun {
                     clock,
                 ) {
                     Ok(Some(results)) => {
+                        self.pending_timings.clear();
                         self.last_failure = None;
                         self.health.completed(CallOutcome::returned(results));
                     }
@@ -736,16 +769,32 @@ impl StrategyRun {
         Ok(())
     }
 
+    fn push_pending_timing(&mut self, db: &mut Connection, timing: latency::Timing) -> Result<()> {
+        if self.pending_timings.len() >= latency::CALL_WINDOW {
+            self.pending_timings.pop_front();
+        }
+        self.pending_timings.push_back(timing);
+        if self.pending_timings.len() >= TIMING_FLUSH_BATCH {
+            latency::flush_in_tx(db, self.policy.sleeve, &mut self.pending_timings, None)?;
+        }
+        Ok(())
+    }
+
     fn record_failed_call(
         &mut self,
-        db: &Connection,
+        db: &mut Connection,
         c: &Config,
         now: i64,
         mut flight: InFlight,
         reason: &str,
     ) -> Result<()> {
         flight.timing.outcome = reason.to_owned();
-        flight.timing.record(db, self.policy.sleeve)?;
+        latency::flush_in_tx(
+            db,
+            self.policy.sleeve,
+            &mut self.pending_timings,
+            Some(&flight.timing),
+        )?;
         if reason != "strategy_activation_stale"
             && self.desired_id() == Some(flight.strategy_id.as_str())
         {
@@ -754,9 +803,12 @@ impl StrategyRun {
         self.fail(db, c, now, Some(&flight.strategy_id), reason)
     }
 
-    pub(super) fn retire_call(&mut self, db: &Connection, now: i64) -> Result<()> {
+    pub(in crate::runtime) fn retire_call(&mut self, db: &Connection, now: i64) -> Result<()> {
         if self.has_call() {
             self.record_revoked(db, now)?;
+        } else if !self.pending_timings.is_empty() {
+            latency::record_batch(db, self.policy.sleeve, &self.pending_timings, None)?;
+            self.pending_timings.clear();
         }
         self.host.sync_desired(None, now)?;
         self.active = None;
@@ -773,7 +825,14 @@ impl StrategyRun {
             .poll_call(&flight.worker_key, flight.seq, now)
             .and_then(|reply| reply.received_at_ms);
         flight.timing.outcome = "strategy_activation_stale".into();
-        flight.timing.record(db, self.policy.sleeve)
+        latency::record_batch(
+            db,
+            self.policy.sleeve,
+            &self.pending_timings,
+            Some(&flight.timing),
+        )?;
+        self.pending_timings.clear();
+        Ok(())
     }
 
     /// Journal a failure and note it in the day's diagnostics, once per
@@ -829,7 +888,7 @@ impl StrategyRun {
 
     /// The dashboard's view: the active entry, the counters, and the latest
     /// actions, gate refusals and fills.
-    pub(super) fn status(&self, db: &Connection, p: &Portfolio) -> Value {
+    pub(in crate::runtime) fn status(&self, db: &Connection, p: &Portfolio) -> Value {
         let live_meta = self.host.live_key().and_then(|key| self.known.get(key));
         let state = if self.in_flight.is_some() {
             "calling"
@@ -869,7 +928,7 @@ impl StrategyRun {
             "calls": self.calls, "failures": self.failures, "skipped": self.skipped,
             "last_call_at_ms": self.last_call_at_ms, "last_failure": self.last_failure,
             "actions": recent_actions(db, self.policy.sleeve).unwrap_or_default(),
-            "latency": latency::summary(db, self.policy.sleeve).unwrap_or_else(|_| json!({"error":"strategy_latency_unavailable"})),
+            "latency": latency::summary(db, self.policy.sleeve, &self.pending_timings).unwrap_or_else(|_| json!({"error":"strategy_latency_unavailable"})),
             "refusals": super::recent_refusals(db, 50)
                 .map(|rows| rows.into_iter()
                     .filter(|r| r["source"]["kind"] == "strategy"
@@ -921,7 +980,6 @@ impl StrategyRun {
             return Ok(None);
         }
         ensure_actions(&tx)?;
-        tx.execute_batch(ACTION_TABLE)?;
         let now = clock();
         let outcome = SleeveDecision {
             book: p.clone(),
@@ -948,51 +1006,67 @@ impl StrategyRun {
         let results = outcome.actions;
         let next = outcome.book;
         let remaining = outcome.quotes;
-        for ActionResult {
-            index,
-            key,
-            side,
-            units,
-            outcome,
-            max_price,
-            refused,
-            gate_at_ms,
-        } in &results
         {
-            if let Some((quote, decided_at_ms)) = key
-                .as_ref()
-                .and_then(|key| remaining.get(key))
-                .zip(*gate_at_ms)
+            let mut insert_action = match tx.prepare(INSERT_ACTION_SQL) {
+                Ok(stmt) => stmt,
+                Err(ref error) if is_missing_table(error) => {
+                    tx.execute_batch(ACTION_TABLE)?;
+                    tx.prepare(INSERT_ACTION_SQL)?
+                }
+                Err(error) => return Err(error.into()),
+            };
+            for ActionResult {
+                index,
+                key,
+                side,
+                units,
+                outcome,
+                max_price,
+                refused,
+                gate_at_ms,
+            } in &results
             {
-                flight.timing.gates.push(latency::GateTime {
-                    index: *index,
-                    quote: quote.into(),
-                    decided_at_ms,
-                });
-            }
-            let at = gate_at_ms.unwrap_or(now);
-            tx.execute(
-            "INSERT INTO strategy_action(at,observed_at,strategy_id,idx,instrument_key,side,units,outcome) VALUES(?,?,?,?,?,?,?,?)",
-            rusqlite::params![at, observed_at, strategy_id, *index as i64, key, side, *units as i64, outcome],
-        )?;
-            if let (Some(refused), Some(key), Some(side), Some(max_price)) =
-                (refused, key, side, max_price)
-            {
-                let action = RefusedAction {
-                    side,
-                    instrument_key: key,
-                    units: *units,
-                    max_price: max_price.amount().to_string(),
-                };
-                let source = RefusalSource::Strategy {
-                    id: strategy_id,
+                if let Some((quote, decided_at_ms)) = key
+                    .as_ref()
+                    .and_then(|key| remaining.get(key))
+                    .zip(*gate_at_ms)
+                {
+                    flight.timing.gates.push(latency::GateTime {
+                        index: *index,
+                        quote: quote.into(),
+                        decided_at_ms,
+                    });
+                }
+                let at = gate_at_ms.unwrap_or(now);
+                insert_action.execute(rusqlite::params![
+                    at,
                     observed_at,
-                };
-                record_refusal(&tx, at, source, *index, &action, refused)?;
+                    strategy_id,
+                    *index as i64,
+                    key,
+                    side,
+                    *units as i64,
+                    outcome
+                ])?;
+                if let (Some(refused), Some(key), Some(side), Some(max_price)) =
+                    (refused, key, side, max_price)
+                {
+                    let action = RefusedAction {
+                        side,
+                        instrument_key: key,
+                        units: *units,
+                        max_price: max_price.amount().to_string(),
+                    };
+                    let source = RefusalSource::Strategy {
+                        id: strategy_id,
+                        observed_at,
+                    };
+                    record_refusal(&tx, at, source, *index, &action, refused)?;
+                }
             }
         }
         tx.execute(
-            "INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'strategy_actions')",
+            INSERT_TICKS_SQL,
             rusqlite::params![
                 now,
                 json!({"sleeve":sleeve,"strategy_id":strategy_id,"observed_at_ms":observed_at,
@@ -1003,11 +1077,16 @@ impl StrategyRun {
             ],
         )?;
         tx.execute(
-            "INSERT INTO state VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+            UPSERT_STATE_SQL,
             rusqlite::params![book_binding(c)?, serde_json::to_string(&next)?],
         )?;
         flight.timing.outcome = "actions_evaluated".into();
-        flight.timing.record(&tx, self.policy.sleeve)?;
+        latency::record_batch(
+            &tx,
+            self.policy.sleeve,
+            &self.pending_timings,
+            Some(&flight.timing),
+        )?;
         tx.commit()?;
         for (key, quote) in &remaining {
             if let Some(current) = scan

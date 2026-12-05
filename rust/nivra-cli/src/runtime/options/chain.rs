@@ -29,6 +29,10 @@ pub(crate) struct Chain {
     pub rows: Vec<ChainRow>,
     #[serde(skip)]
     pub spot_value: f64,
+    #[serde(skip)]
+    pub spot_amount: Amount,
+    #[serde(skip)]
+    pub atm_strike_amount: Amount,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -53,10 +57,18 @@ pub(crate) struct ChainRow {
     pub round_trip_cost_bps: f64,
     #[serde(skip)]
     pub mid: f64,
+    #[serde(skip)]
+    pub strike_amount: Amount,
+    #[serde(skip)]
+    pub bid_amount: Amount,
+    #[serde(skip)]
+    pub ask_amount: Amount,
+    #[serde(skip)]
+    pub lot_cash_amount: Amount,
 }
 
 fn number(value: Amount) -> f64 {
-    value.to_string().parse().unwrap_or(f64::NAN)
+    value.to_f64()
 }
 
 fn date(value: ExchangeDate) -> Result<NaiveDate> {
@@ -111,6 +123,7 @@ pub(crate) fn near_money(
     let spot_value = number(spot.price.amount());
     let (strikes, atm) = ladder(catalog, spot_value)?;
     let mut rows = Vec::new();
+    let spendable_cash = portfolio.sleeve_spendable_cash(Sleeve::Options, now)?;
     for contract in catalog.contracts.values() {
         let index = strikes.binary_search(&contract.strike).unwrap_or(atm);
         let offset = index as i64 - atm as i64;
@@ -154,11 +167,11 @@ pub(crate) fn near_money(
             open_interest: sample.open_interest,
             lot_cash: lot_cash.amount().to_string(),
             affordable_lots: fees.affordable_cash_lots(
-                Price::try_from(quote.ask.amount().checked_mul(lot)?)?,
+                Price::try_from(turnover.amount())?,
                 // Execution sizes an option buy from the options sleeve's
                 // settled cash, so the screen does too: a row the sleeve cannot
                 // pay for is never a signal.
-                portfolio.sleeve_spendable_cash(Sleeve::Options, now)?,
+                spendable_cash,
                 i64::MAX,
                 CostClass::Option,
                 false,
@@ -166,6 +179,10 @@ pub(crate) fn near_money(
             )?,
             round_trip_cost_bps: ((fee_bps + (ask - bid) / mid * 1e4) * 100.0).round() / 100.0,
             mid,
+            strike_amount: contract.strike.amount(),
+            bid_amount: quote.bid.amount(),
+            ask_amount: quote.ask.amount(),
+            lot_cash_amount: lot_cash.amount(),
         });
     }
     rows.sort_by(|a, b| (a.offset, a.option).cmp(&(b.offset, b.option)));
@@ -180,6 +197,8 @@ pub(crate) fn near_money(
         atm_strike: strikes[atm].amount().to_string(),
         rows,
         spot_value,
+        spot_amount: spot.price.amount(),
+        atm_strike_amount: strikes[atm].amount(),
     })
 }
 

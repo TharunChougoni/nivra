@@ -5,6 +5,21 @@ use nivra_core::{
 };
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
+
+/// Parse an `f64` price via a stack buffer, avoiding a per-tick heap `String`
+/// while producing the exact decimal representation `Display` prints.
+fn parse_f64_price(value: f64) -> Option<Price> {
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let mut buf = [0u8; 48];
+    let mut cursor = std::io::Cursor::new(&mut buf[..]);
+    write!(cursor, "{value}").ok()?;
+    let len = cursor.position() as usize;
+    let text = std::str::from_utf8(&buf[..len]).ok()?;
+    Price::parse(text).ok()
+}
 
 // Wire tags copied from the adjacent reviewed provider proto. Unknown fields
 // are skipped. A feed key is the identity; the wire carries no stock symbol.
@@ -39,31 +54,31 @@ pub(super) enum FeedKind {
 pub(super) struct FullFeed {
     // IndexFullFeed (tag 2) carries no executable depth.
     #[prost(message, optional, tag = "1")]
-    market: Option<MarketFullFeed>,
+    pub(super) market: Option<MarketFullFeed>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct MarketFullFeed {
+pub(super) struct MarketFullFeed {
     #[prost(message, optional, tag = "1")]
-    ltpc: Option<Ltpc>,
+    pub(super) ltpc: Option<Ltpc>,
     #[prost(message, optional, tag = "2")]
-    levels: Option<MarketLevel>,
+    pub(super) levels: Option<MarketLevel>,
     #[prost(double, tag = "5")]
-    atp: f64,
+    pub(super) atp: f64,
     #[prost(int64, tag = "6")]
-    vtt: i64,
+    pub(super) vtt: i64,
     #[prost(double, tag = "7")]
-    oi: f64,
+    pub(super) oi: f64,
     #[prost(double, tag = "9")]
-    tbq: f64,
+    pub(super) tbq: f64,
     #[prost(double, tag = "10")]
-    tsq: f64,
+    pub(super) tsq: f64,
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct MarketLevel {
+pub(super) struct MarketLevel {
     #[prost(message, repeated, tag = "1")]
-    levels: Vec<BookLevel>,
+    pub(super) levels: Vec<BookLevel>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -79,15 +94,15 @@ pub(super) struct FirstLevel {
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct BookLevel {
+pub(super) struct BookLevel {
     #[prost(int64, tag = "1")]
-    bid_units: i64,
+    pub(super) bid_units: i64,
     #[prost(double, tag = "2")]
-    bid: f64,
+    pub(super) bid: f64,
     #[prost(int64, tag = "3")]
-    ask_units: i64,
+    pub(super) ask_units: i64,
     #[prost(double, tag = "4")]
-    ask: f64,
+    pub(super) ask: f64,
 }
 
 impl BookLevel {
@@ -96,7 +111,7 @@ impl BookLevel {
     fn levels(&self) -> Levels {
         let level = |price: f64, units: i64| {
             let units: u64 = units.try_into().ok()?;
-            Some((Price::parse(&price.to_string()).ok()?, units))
+            Some((parse_f64_price(price)?, units))
         };
         Levels {
             bid: level(self.bid, self.bid_units),
@@ -106,8 +121,8 @@ impl BookLevel {
 
     fn quote(&self, clock: Clock) -> Option<Quote> {
         Some(Quote {
-            bid: Price::parse(&self.bid.to_string()).ok()?,
-            ask: Price::parse(&self.ask.to_string()).ok()?,
+            bid: parse_f64_price(self.bid)?,
+            ask: parse_f64_price(self.ask)?,
             bid_units: self.bid_units.try_into().ok()?,
             deeper_bids: Vec::new(),
             ask_units: self.ask_units.try_into().ok()?,
@@ -304,7 +319,7 @@ pub(super) fn decode(
                         .skip(1)
                         .take(4)
                         .filter_map(|level| {
-                            let price = Price::parse(&level.bid.to_string()).ok()?;
+                            let price = parse_f64_price(level.bid)?;
                             let units = u64::try_from(level.bid_units).ok()?;
                             (units > 0 && price <= quote.bid).then_some(BidLevel { price, units })
                         })
@@ -322,7 +337,7 @@ pub(super) fn decode(
                         clock,
                         // The provider average price, parsed exactly from the
                         // decimal the frame printed.
-                        vwap: Price::parse(&market.atp.to_string()).ok(),
+                        vwap: parse_f64_price(market.atp),
                         volume: market.vtt.try_into().ok(),
                         buy_quantity,
                         sell_quantity,
@@ -368,15 +383,11 @@ pub(super) fn decode(
             invalid += 1;
             continue;
         }
-        let Ok(price) = Price::parse(&ltpc.ltp.to_string()) else {
+        let Some(price) = parse_f64_price(ltpc.ltp) else {
             invalid += 1;
             continue;
         };
-        let prior_close = if ltpc.cp.is_finite() && ltpc.cp > 0.0 {
-            Price::parse(&ltpc.cp.to_string()).ok()
-        } else {
-            None
-        };
+        let prior_close = parse_f64_price(ltpc.cp);
         points.insert(
             key,
             Point {

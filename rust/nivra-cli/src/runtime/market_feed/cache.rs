@@ -2,6 +2,7 @@
 use super::families::{Contract, Selected};
 use super::*;
 use nivra_core::time::ExchangeDate;
+use std::borrow::Cow;
 
 /// Prospects can coalesce to the latest receipt. Held depth preserves
 /// crosses that would disappear if the book only saw the latest touch.
@@ -110,7 +111,13 @@ struct KeyReport {
 
 impl KeyReport {
     fn record(&mut self, key: &str, state: KeyState, at: i64, family: &str) {
-        self.families.entry(family.to_owned()).or_default()[state.slot()] += 1;
+        if let Some(counts) = self.families.get_mut(family) {
+            counts[state.slot()] += 1;
+        } else {
+            let mut counts = [0; 3];
+            counts[state.slot()] = 1;
+            self.families.insert(family.to_owned(), counts);
+        }
         match state {
             KeyState::Live => self.live = self.live.saturating_add(1),
             KeyState::Stale => {
@@ -191,7 +198,7 @@ impl Socket {
             })
     }
 
-    fn json(&self, now: i64, settings: &Settings) -> Value {
+    fn metrics(&self, now: i64, settings: &Settings) -> SocketMetrics {
         let window_ticks: u64 = self
             .tick_buckets
             .iter()
@@ -201,19 +208,179 @@ impl Socket {
             })
             .map(|(_, count)| count)
             .sum();
+        SocketMetrics {
+            connected: self.connected,
+            keys: self.keys.len(),
+            cached_keys: self.points.len(),
+            ticks_total: self.ticks_total,
+            tick_rate_per_s: window_ticks as f64 * 1000.0 / settings.telemetry_window_ms as f64,
+            last_tick_age_ms: self.last_tick.and_then(|at| now.checked_sub(at)),
+            last_heartbeat_age_ms: self.last_activity.and_then(|at| now.checked_sub(at)),
+            reconnects: self.reconnects,
+            invalid: self.invalid,
+            next_retry_ms: self.next_retry,
+            last_error: self.last_error,
+            connected_since: self.connected_since,
+        }
+    }
+}
+
+struct SocketMetrics {
+    connected: bool,
+    keys: usize,
+    cached_keys: usize,
+    ticks_total: u64,
+    tick_rate_per_s: f64,
+    last_tick_age_ms: Option<i64>,
+    last_heartbeat_age_ms: Option<i64>,
+    reconnects: u64,
+    invalid: u64,
+    next_retry_ms: i64,
+    last_error: Option<&'static str>,
+    connected_since: Option<i64>,
+}
+
+impl SocketMetrics {
+    fn json(&self) -> Value {
         json!({
             "connected": self.connected,
-            "keys": self.keys.len(),
-            "cached_keys": self.points.len(),
+            "keys": self.keys,
+            "cached_keys": self.cached_keys,
             "ticks_total": self.ticks_total,
-            "tick_rate_per_s": window_ticks as f64 * 1000.0 / settings.telemetry_window_ms as f64,
-            "last_tick_age_ms": self.last_tick.and_then(|at| now.checked_sub(at)),
-            "last_heartbeat_age_ms": self.last_activity.and_then(|at| now.checked_sub(at)),
+            "tick_rate_per_s": self.tick_rate_per_s,
+            "last_tick_age_ms": self.last_tick_age_ms,
+            "last_heartbeat_age_ms": self.last_heartbeat_age_ms,
             "reconnects": self.reconnects,
             "invalid": self.invalid,
-            "next_retry_ms": self.next_retry,
+            "next_retry_ms": self.next_retry_ms,
             "reason": self.last_error,
         })
+    }
+}
+
+struct FamilyHealth {
+    underlying_key: String,
+    options: usize,
+    futures: usize,
+    fresh_keys: usize,
+    spot: Option<nivra_core::finance::Price>,
+}
+
+struct FullHealthData {
+    metrics: SocketMetrics,
+    key_report: KeyReport,
+    full_live: bool,
+    fresh_keys: usize,
+    held: usize,
+    chain: usize,
+    chain_silent: usize,
+    shortlist: usize,
+    tape: usize,
+    families: Vec<FamilyHealth>,
+    families_reason: Option<String>,
+}
+
+/// Compact health snapshot captured under the cache lock; formatted to JSON
+/// after releasing the lock so the feed reader thread is never stalled on JSON
+/// serialization.
+pub(super) struct HealthCapture {
+    fallback: bool,
+    full_live: bool,
+    full_off: Option<&'static str>,
+    ltpc_metrics: SocketMetrics,
+    ltpc_fresh_keys: usize,
+    ltpc_key_report: KeyReport,
+    combined_key_report: KeyReport,
+    market_status: Option<wire::MarketStatus>,
+    full_subscribed_keys: usize,
+    full_data: Option<FullHealthData>,
+    oldest_last_trade_ms: Option<i64>,
+    close_price_coverage: usize,
+    ltpc_connected: bool,
+    full_connected: bool,
+}
+
+impl HealthCapture {
+    pub(super) fn into_json(self, now: i64, settings: &Settings) -> Value {
+        let mut ltpc = self.ltpc_metrics.json();
+        ltpc["fresh_keys"] = json!(self.ltpc_fresh_keys);
+        ltpc["key_health"] = self.ltpc_key_report.json(now);
+        ltpc["state"] = json!(if self.fallback {
+            "rest_fallback"
+        } else {
+            "streaming"
+        });
+        let full = match self.full_off {
+            Some(reason) => json!({"enabled": false, "state": "off", "reason": reason}),
+            None => {
+                let data = self
+                    .full_data
+                    .expect("full_data present when full_off is None");
+                let mut full = data.metrics.json();
+                let families: Vec<_> = data
+                    .families
+                    .into_iter()
+                    .map(|family| {
+                        json!({
+                            "underlying_key": family.underlying_key,
+                            "options": family.options,
+                            "futures": family.futures,
+                            "fresh_keys": family.fresh_keys,
+                            "spot": family.spot,
+                        })
+                    })
+                    .collect();
+                full["enabled"] = json!(true);
+                full["key_health"] = data.key_report.json(now);
+                full["state"] = json!(if data.full_live {
+                    "streaming"
+                } else {
+                    "rest_fallback"
+                });
+                full["fresh_keys"] = json!(data.fresh_keys);
+                full["held"] = json!(data.held);
+                full["chain"] = json!(data.chain);
+                full["chain_silent"] = json!(data.chain_silent);
+                full["shortlist"] = json!(data.shortlist);
+                full["tape"] = json!(data.tape);
+                full["families"] = json!(families);
+                full["families_reason"] = json!(data.families_reason);
+                full
+            }
+        };
+        let market_status = match &self.market_status {
+            None => json!({
+                "state": "not_reported",
+                "basis": "provider_segment_status_never_exchange_calendar_evidence",
+            }),
+            Some(status) => json!({
+                "state": "reported",
+                "basis": "provider_segment_status_never_exchange_calendar_evidence",
+                "source_ms": status.source,
+                "received_at_ms": status.receipt,
+                "age_ms": now.checked_sub(status.receipt),
+                "segments": status
+                    .segments
+                    .iter()
+                    .map(|(segment, phase)| (segment.clone(), Value::from(phase.as_str())))
+                    .collect::<serde_json::Map<_, _>>(),
+            }),
+        };
+        let s = &self.ltpc_metrics;
+        json!({"mode":"ltpc","depth_mode":settings.depth_mode,
+            "key_health":self.combined_key_report.json(now),
+            "market_status":market_status,
+            "full_subscribed_keys":self.full_subscribed_keys,"full_fresh_keys":full["fresh_keys"].as_u64().unwrap_or(0),
+            "connections":usize::from(self.ltpc_connected)+usize::from(self.full_connected),"connection_limit":settings.max_connections,
+            "connected":s.connected,"fallback":self.fallback,"state":if self.fallback {"rest_fallback"} else {"streaming"},
+            "last_tick_age_ms":ltpc["last_tick_age_ms"],"last_heartbeat_age_ms":ltpc["last_heartbeat_age_ms"],
+            "ticks_total":s.ticks_total,"tick_rate_per_s":ltpc["tick_rate_per_s"],"cached_keys":s.cached_keys,
+            "oldest_last_trade_ms":self.oldest_last_trade_ms,
+            "close_price_coverage":self.close_price_coverage,
+            "reconnects":s.reconnects,"invalid_ltpc":s.invalid,"next_retry_ms":s.next_retry_ms,
+            "reason":s.last_error.or_else(||(self.fallback && s.connected_since.is_some_and(|at|now-at>settings.scan_activity_timeout_ms)).then_some("feed_stale_or_no_ltpc")),
+            "screening_only":!self.full_live,
+            "sockets":{"ltpc":ltpc,"full":full}})
     }
 }
 
@@ -337,23 +504,24 @@ impl Cache {
     }
 
     /// The group a key is streamed for, so health can say which family went
-    /// quiet without listing every key.
-    fn family(&self, key: &str) -> String {
-        if self.held.contains(key) {
-            "held".into()
-        } else if self.mix.chain_keys.contains(key) {
-            "chain".into()
-        } else if self.shortlist_keys.contains(key)
-            || self.strategy_keys.contains(key)
-            || self.tape_keys.contains(key)
+    /// quiet without listing every key. `in_screening` avoids a B-tree lookup
+    /// when the caller already merged `screening_keys` in sorted order.
+    fn family(&self, key: &str, in_screening: Option<bool>) -> Cow<'static, str> {
+        if !self.held.is_empty() && self.held.contains(key) {
+            Cow::Borrowed("held")
+        } else if !self.mix.chain_keys.is_empty() && self.mix.chain_keys.contains(key) {
+            Cow::Borrowed("chain")
+        } else if (!self.shortlist_keys.is_empty() && self.shortlist_keys.contains(key))
+            || (!self.strategy_keys.is_empty() && self.strategy_keys.contains(key))
+            || (!self.tape_keys.is_empty() && self.tape_keys.contains(key))
         {
             // A tape key is the ranking's own evidence for the same candidate
             // set, so it counts under the shortlist family a reader knows.
-            "shortlist".into()
-        } else if self.screening_keys.contains(key) {
-            "universe".into()
-        } else if self.index_keys.contains(key) {
-            "index".into()
+            Cow::Borrowed("shortlist")
+        } else if in_screening.unwrap_or_else(|| self.screening_keys.contains(key)) {
+            Cow::Borrowed("universe")
+        } else if !self.index_keys.is_empty() && self.index_keys.contains(key) {
+            Cow::Borrowed("index")
         } else if let Some(family) = self.mix.families.iter().find(|family| {
             family
                 .futures
@@ -361,23 +529,15 @@ impl Cache {
                 .chain(&family.options)
                 .any(|streamed| streamed == key)
         }) {
-            format!("derivatives:{}", family.underlying)
+            Cow::Owned(format!("derivatives:{}", family.underlying))
         } else {
-            "other".into()
+            Cow::Borrowed("other")
         }
     }
 
-    /// A subscribed key with no tick at all is silent; one whose last tick is
-    /// older than the executable bound is stale. Both are counted with the
-    /// moment the state began.
-    fn key_state(
-        &self,
-        socket: &Socket,
-        key: &str,
-        now: i64,
-        subscribed_at: i64,
-    ) -> (KeyState, i64) {
-        match socket.points.get(key) {
+    /// Classify one point's freshness against the executable bound.
+    fn point_state(point: Option<&Point>, now: i64, subscribed_at: i64) -> (KeyState, i64) {
+        match point {
             None => (KeyState::Silent, subscribed_at),
             Some(point) => match now.checked_sub(point.receipt) {
                 Some(age) if (0..=MAX_FINANCIAL_AGE_MS).contains(&age) => {
@@ -388,36 +548,59 @@ impl Cache {
         }
     }
 
-    fn socket_key_report(&self, socket: &Socket, now: i64) -> KeyReport {
-        let mut report = KeyReport::default();
-        for (key, subscribed_at) in &socket.keys {
-            let (state, at) = self.key_state(socket, key, now, *subscribed_at);
-            report.record(key, state, at, &self.family(key));
+    /// Build LTPC, Full, and combined key reports in a single linear merge pass
+    /// over sorted `BTreeMap`/`BTreeSet`s, avoiding per-key B-tree searches.
+    fn key_reports(&self, now: i64) -> (KeyReport, KeyReport, KeyReport) {
+        let mut ltpc_report = KeyReport::default();
+        let mut full_report = KeyReport::default();
+        let mut combined = KeyReport::default();
+        let mut ltpc_points = self.ltpc.points.iter().peekable();
+        let mut screening = self.screening_keys.iter().peekable();
+        let has_full = !self.full.keys.is_empty();
+        for (key, subscribed_at) in &self.ltpc.keys {
+            while ltpc_points.peek().is_some_and(|(pk, _)| *pk < key) {
+                ltpc_points.next();
+            }
+            let point = ltpc_points
+                .peek()
+                .filter(|(pk, _)| *pk == key)
+                .map(|(_, p)| *p);
+            while screening.peek().is_some_and(|sk| *sk < key) {
+                screening.next();
+            }
+            let in_screening = screening.peek().is_some_and(|sk| *sk == key);
+            let ltpc_state = Self::point_state(point, now, *subscribed_at);
+            let family = self.family(key, Some(in_screening));
+            ltpc_report.record(key, ltpc_state.0, ltpc_state.1, &family);
+            let best = if has_full && let Some(full_sub) = self.full.keys.get(key) {
+                let full_state = Self::point_state(self.full.points.get(key), now, *full_sub);
+                if full_state.0 < ltpc_state.0 {
+                    full_state
+                } else {
+                    ltpc_state
+                }
+            } else {
+                ltpc_state
+            };
+            combined.record(key, best.0, best.1, &family);
         }
-        report
-    }
-
-    /// Both sockets in one report: a key streamed on either counts once, with
-    /// the freshest state it reached.
-    fn key_report(&self, now: i64) -> KeyReport {
-        let mut best = BTreeMap::<&str, (KeyState, i64)>::new();
-        for socket in [&self.ltpc, &self.full] {
-            for (key, subscribed_at) in &socket.keys {
-                let state = self.key_state(socket, key, now, *subscribed_at);
-                best.entry(key.as_str())
-                    .and_modify(|held| {
-                        if state.0 < held.0 {
-                            *held = state;
-                        }
-                    })
-                    .or_insert(state);
+        let mut full_points = self.full.points.iter().peekable();
+        for (key, subscribed_at) in &self.full.keys {
+            while full_points.peek().is_some_and(|(pk, _)| *pk < key) {
+                full_points.next();
+            }
+            let point = full_points
+                .peek()
+                .filter(|(pk, _)| *pk == key)
+                .map(|(_, p)| *p);
+            let full_state = Self::point_state(point, now, *subscribed_at);
+            let family = self.family(key, None);
+            full_report.record(key, full_state.0, full_state.1, &family);
+            if !self.ltpc.keys.contains_key(key) {
+                combined.record(key, full_state.0, full_state.1, &family);
             }
         }
-        let mut report = KeyReport::default();
-        for (key, (state, at)) in best {
-            report.record(key, state, at, &self.family(key));
-        }
-        report
+        (ltpc_report, full_report, combined)
     }
 
     fn fresh_touch(&self, key: &str, now: i64) -> bool {
@@ -440,113 +623,98 @@ impl Cache {
             .collect()
     }
 
-    fn full_json(&self, now: i64, settings: &Settings) -> Value {
-        if let Some(reason) = self.full_off {
-            return json!({"enabled": false, "state": "off", "reason": reason});
-        }
-        let mut full = self.full.json(now, settings);
-        let families = self
-            .mix
-            .families
+    fn silent_chain_count(&self, now: i64) -> usize {
+        self.mix
+            .chain_keys
             .iter()
-            .map(|family| {
-                let fresh = family
-                    .futures
-                    .iter()
-                    .chain(&family.options)
-                    .filter(|key| self.fresh_touch(key, now))
-                    .count();
-                json!({
-                    "underlying_key": family.underlying,
-                    "options": family.options.len(),
-                    "futures": family.futures.len(),
-                    "fresh_keys": fresh,
-                    "spot": family.spot,
+            .filter(|key| !self.fresh_touch(key, now))
+            .count()
+    }
+
+    pub(super) fn capture_health(&self, now: i64, settings: &Settings) -> HealthCapture {
+        let fallback = self.fallback(now, settings);
+        let full_live = self.full_live(now, settings);
+        let mut ltpc_fresh_keys = 0usize;
+        let mut oldest_last_trade_ms: Option<i64> = None;
+        let mut close_price_coverage = 0usize;
+        for point in self.ltpc.points.values() {
+            if now
+                .checked_sub(point.receipt)
+                .is_some_and(|age| (0..settings.telemetry_window_ms).contains(&age))
+            {
+                ltpc_fresh_keys += 1;
+            }
+            if point.last_trade > 0 {
+                oldest_last_trade_ms = Some(
+                    oldest_last_trade_ms.map_or(point.last_trade, |m| m.min(point.last_trade)),
+                );
+            }
+            if point.prior_close.is_some() {
+                close_price_coverage += 1;
+            }
+        }
+        let (ltpc_key_report, full_key_report, combined_key_report) = self.key_reports(now);
+        let full_data = self.full_off.is_none().then(|| {
+            let families = self
+                .mix
+                .families
+                .iter()
+                .map(|family| {
+                    let fresh = family
+                        .futures
+                        .iter()
+                        .chain(&family.options)
+                        .filter(|key| self.fresh_touch(key, now))
+                        .count();
+                    FamilyHealth {
+                        underlying_key: family.underlying.clone(),
+                        options: family.options.len(),
+                        futures: family.futures.len(),
+                        fresh_keys: fresh,
+                        spot: family.spot,
+                    }
                 })
-            })
-            .collect::<Vec<_>>();
-        full["enabled"] = json!(true);
-        full["key_health"] = self.socket_key_report(&self.full, now).json(now);
-        full["state"] = json!(if self.full_live(now, settings) {
-            "streaming"
-        } else {
-            "rest_fallback"
-        });
-        full["fresh_keys"] = json!(
-            self.full
+                .collect();
+            let fresh_keys = self
+                .full
                 .points
                 .keys()
                 .filter(|key| self.fresh_touch(key, now))
-                .count()
-        );
-        full["held"] = json!(self.mix.held);
-        full["chain"] = json!(self.mix.chain);
-        full["chain_silent"] = json!(self.silent_chain(now).len());
-        full["shortlist"] = json!(self.mix.shortlist);
-        full["tape"] = json!(self.mix.tape);
-        full["families"] = json!(families);
-        full["families_reason"] = json!(self.mix.families_reason);
-        full
-    }
-
-    /// The provider's own segment phases. `basis` names their role in the same
-    /// report, because this is an operational signal and never exchange
-    /// calendar evidence: it cannot add, remove or move a holiday.
-    fn market_status_json(&self, now: i64) -> Value {
-        let Some(status) = &self.market_status else {
-            return json!({
-                "state": "not_reported",
-                "basis": "provider_segment_status_never_exchange_calendar_evidence",
-            });
-        };
-        json!({
-            "state": "reported",
-            "basis": "provider_segment_status_never_exchange_calendar_evidence",
-            "source_ms": status.source,
-            "received_at_ms": status.receipt,
-            "age_ms": now.checked_sub(status.receipt),
-            "segments": status
-                .segments
-                .iter()
-                .map(|(segment, phase)| (segment.clone(), Value::from(phase.as_str())))
-                .collect::<serde_json::Map<_, _>>(),
-        })
-    }
-
-    pub fn health(&self, now: i64, settings: &Settings) -> Value {
-        let fallback = self.fallback(now, settings);
-        let mut ltpc = self.ltpc.json(now, settings);
-        ltpc["fresh_keys"] = json!(
-            self.ltpc
-                .points
-                .values()
-                .filter(|point| {
-                    now.checked_sub(point.receipt)
-                        .is_some_and(|age| (0..settings.telemetry_window_ms).contains(&age))
-                })
-                .count()
-        );
-        ltpc["key_health"] = self.socket_key_report(&self.ltpc, now).json(now);
-        ltpc["state"] = json!(if fallback {
-            "rest_fallback"
-        } else {
-            "streaming"
+                .count();
+            FullHealthData {
+                metrics: self.full.metrics(now, settings),
+                key_report: full_key_report,
+                full_live,
+                fresh_keys,
+                held: self.mix.held,
+                chain: self.mix.chain,
+                chain_silent: self.silent_chain_count(now),
+                shortlist: self.mix.shortlist,
+                tape: self.mix.tape,
+                families,
+                families_reason: self.mix.families_reason.clone(),
+            }
         });
-        let full = self.full_json(now, settings);
-        let s = &self.ltpc;
-        json!({"mode":"ltpc","depth_mode":settings.depth_mode,
-            "key_health":self.key_report(now).json(now),
-            "market_status":self.market_status_json(now),
-            "full_subscribed_keys":self.full.subscribed(),"full_fresh_keys":full["fresh_keys"].as_u64().unwrap_or(0),
-            "connections":usize::from(self.ltpc.connected)+usize::from(self.full.connected),"connection_limit":settings.max_connections,
-            "connected":s.connected,"fallback":fallback,"state":if fallback {"rest_fallback"} else {"streaming"},
-            "last_tick_age_ms":ltpc["last_tick_age_ms"],"last_heartbeat_age_ms":ltpc["last_heartbeat_age_ms"],
-            "ticks_total":s.ticks_total,"tick_rate_per_s":ltpc["tick_rate_per_s"],"cached_keys":s.points.len(),
-            "oldest_last_trade_ms":s.points.values().filter_map(|p|(p.last_trade>0).then_some(p.last_trade)).min(),
-            "close_price_coverage":s.points.values().filter(|p|p.prior_close.is_some()).count(),
-            "reconnects":s.reconnects,"invalid_ltpc":s.invalid,"next_retry_ms":s.next_retry,
-            "reason":s.last_error.or_else(||(fallback && s.connected_since.is_some_and(|at|now-at>settings.scan_activity_timeout_ms)).then_some("feed_stale_or_no_ltpc")),
-            "screening_only":!self.full_live(now, settings),
-            "sockets":{"ltpc":ltpc,"full":full}})
+        HealthCapture {
+            fallback,
+            full_live,
+            full_off: self.full_off,
+            ltpc_metrics: self.ltpc.metrics(now, settings),
+            ltpc_fresh_keys,
+            ltpc_key_report,
+            combined_key_report,
+            market_status: self.market_status.clone(),
+            full_subscribed_keys: self.full.subscribed(),
+            full_data,
+            oldest_last_trade_ms,
+            close_price_coverage,
+            ltpc_connected: self.ltpc.connected,
+            full_connected: self.full.connected,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn health(&self, now: i64, settings: &Settings) -> Value {
+        self.capture_health(now, settings).into_json(now, settings)
     }
 }

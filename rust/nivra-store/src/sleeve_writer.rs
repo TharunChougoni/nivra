@@ -32,17 +32,14 @@ pub fn ensure(db: &Connection) -> rusqlite::Result<()> {
 }
 
 pub fn read(db: &Connection, sleeve: Sleeve) -> rusqlite::Result<Option<Assignment>> {
-    db.query_row(
-        "SELECT writer, generation FROM sleeve_writer WHERE sleeve = ?",
-        [sleeve.as_str()],
-        |row| {
-            Ok(Assignment {
-                sleeve,
-                writer: row.get(0)?,
-                generation: row.get(1)?,
-            })
-        },
-    )
+    let mut stmt = db.prepare("SELECT writer, generation FROM sleeve_writer WHERE sleeve = ?")?;
+    stmt.query_row([sleeve.as_str()], |row| {
+        Ok(Assignment {
+            sleeve,
+            writer: row.get(0)?,
+            generation: row.get(1)?,
+        })
+    })
     .optional()
 }
 

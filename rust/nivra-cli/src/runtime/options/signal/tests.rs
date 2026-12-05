@@ -2,14 +2,16 @@ use super::*;
 
 /// A chain row: mid premium, open interest and whether it can be traded now.
 fn row(key: &str, mid: f64, oi: u64, tradable: bool) -> ChainRow {
+    let mid_text = mid.to_string();
+    let mid_amount = nivra_core::finance::Amount::parse(&mid_text).unwrap();
     ChainRow {
         instrument_key: key.into(),
         option: "call",
         strike: "26000".into(),
         offset: 0,
         lot_size: 65,
-        bid: mid.to_string(),
-        ask: mid.to_string(),
+        bid: mid_text.clone(),
+        ask: mid_text,
         spread_ticks: if tradable { 2 } else { 12 },
         depth_lots: 5,
         quote_age_ms: 100,
@@ -18,13 +20,19 @@ fn row(key: &str, mid: f64, oi: u64, tradable: bool) -> ChainRow {
         affordable_lots: 1,
         round_trip_cost_bps: 80.0,
         mid,
+        strike_amount: nivra_core::finance::Amount::from_integer(26000),
+        bid_amount: mid_amount,
+        ask_amount: mid_amount,
+        lot_cash_amount: nivra_core::finance::Amount::from_integer(6500),
     }
 }
 
 fn chain(spot: f64, expiry_day: bool, rows: Vec<ChainRow>) -> Chain {
+    let spot_text = spot.to_string();
+    let spot_amount = nivra_core::finance::Amount::parse(&spot_text).unwrap();
     Chain {
         underlying_key: "NSE_INDEX|Nifty 50".into(),
-        spot: spot.to_string(),
+        spot: spot_text,
         spot_age_ms: 10,
         expiry: nivra_core::time::ExchangeDate::parse("2026-10-20").unwrap(),
         days_to_expiry: if expiry_day { 0 } else { 4 },
@@ -32,6 +40,8 @@ fn chain(spot: f64, expiry_day: bool, rows: Vec<ChainRow>) -> Chain {
         atm_strike: "26000".into(),
         rows,
         spot_value: spot,
+        spot_amount,
+        atm_strike_amount: nivra_core::finance::Amount::from_integer(26000),
     }
 }
 

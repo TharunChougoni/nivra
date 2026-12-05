@@ -64,7 +64,7 @@ impl Stream {
         Ok(Self {
             child,
             input: Some(input),
-            output: BufReader::new(output),
+            output: BufReader::with_capacity(16 * 1024, output),
             wall,
         })
     }
@@ -94,10 +94,12 @@ impl Stream {
     fn send(&mut self, mut bytes: &[u8], until: Instant) -> Result<(), Failure> {
         let input = self.input.as_mut().ok_or(Failure::Setup)?;
         while !bytes.is_empty() {
-            ready(input, libc::POLLOUT, until)?;
             match input.write(bytes) {
                 Ok(n) if n > 0 => bytes = &bytes[n..],
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    ready(input, libc::POLLOUT, until)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => (),
                 _ => return Err(Failure::Exit),
             }
         }

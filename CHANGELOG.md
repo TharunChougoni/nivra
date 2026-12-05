@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Local live-bot simulation & latency benchmark (`nivra-tools live-sim`).**
+  Runs a reproducible, offline, paper-only end-to-end simulation at 540 ticks/s
+  (2,000 LTPC equities, 20 Full-depth shortlist equities, Nifty spot, and
+  10 Full-depth Nifty option contracts) through `market_feed::Cache`,
+  `Observation` encoding, persistent hardened `nivra strategy-worker` processes
+  (`vwap_trend.luau`, `nifty_option_orb_vwap.luau`), and WAL+FULL SQLite paper
+  book commits, reporting p50/p95/p99/max tick-to-order, strategy IPC, SQLite
+  commit, and feed snapshot latencies, CPU %, peak RSS, and error/fill counts.
+  See [local live-bot simulation](docs/TESTING.md#local-live-bot-simulation-nivra-tools-live-sim).
 - **Verified recorded-quote backups and post-close archive maintenance (#105).**
   `nivra archive backup-quotes --config PAPER_JSON --out DIR [--session YYYY-MM-DD]`
   exports completed sessions (`quote_obs`, `feed_obs`, `option_evidence`, and
@@ -75,6 +84,23 @@
 
 ### Changed
 
+- **Lower live tick-to-order tail latency and controller CPU.** No-action
+  strategy call timing telemetry (`strategy_call_timing` /
+  `option_strategy_call_timing`) is buffered in memory and flushed in a single
+  transaction with the next action commit, failure, retirement, or 128-call
+  batch instead of running two synchronous autocommit disk syncs per no-op
+  call, while `status()` merges buffered and persisted samples with unchanged
+  durability (`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL`) on every
+  book fill and state transition. `market_feed::Worker::snapshot` captures
+  compact health counters via a single linear merge-join over sorted socket
+  keys and builds health JSON and Full-depth point merges after releasing
+  `Cache`'s mutex; `observe_point` updates `Scanner` samples in one lookup
+  without cloning `MarketFields`, and `observe_feature` / `options::chain`
+  convert `Amount` directly to `f64` and paise without string round-trips.
+  `nivra-sandbox` writes non-blocking frames before polling `POLLOUT`,
+  pre-reserves action observation buffers, and writes worker replies directly
+  to stdout fd 1 without `LineWriter` byte scanning. The strategy runner
+  digest changes.
 - **Faster option backtests.** `nivra option-backtest` runs the normal and
   doubled spreads on two threads over the same sessions and reads the next
   session while they run. It prices each near strike's lot once per ask

@@ -9,6 +9,7 @@ pub(super) mod families;
 mod link;
 mod network;
 mod settings;
+pub(super) mod sim;
 mod wire;
 
 use super::subscription_plan::{FullDemand, SocketMode, changes, full_plan};
@@ -325,105 +326,128 @@ impl Worker {
     /// loop-start sample: a tick received after that sample has a negative age
     /// and was misread as stale once per slow (history/readiness) loop (#34).
     pub fn snapshot(&self) -> Result<Snapshot> {
-        let cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
-        let now = millis();
-        let fallback = cache.fallback(now, &self.settings);
-        let full_live = cache.full_live(now, &self.settings);
-        // Notifications apply drained receipts in order, ahead of strategy replies.
-        let drained = |key: &String| cache.held.contains(key) || cache.strategy_keys.contains(key);
-        let full: BTreeMap<String, Point> = if full_live {
-            cache
-                .full
-                .points
-                .iter()
-                .map(|(key, point)| {
-                    let mut point = point.clone();
-                    if drained(key) {
-                        point.depth = None;
-                    }
-                    (key.clone(), point)
-                })
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
-        let points = if fallback {
-            BTreeMap::new()
-        } else {
-            cache
-                .ltpc
-                .points
-                .iter()
-                .map(|(key, point)| {
-                    let point = match full.get(key) {
-                        Some(pushed)
-                            if pushed.source >= point.source && pushed.receipt >= point.receipt =>
-                        {
-                            pushed.clone()
+        self.snapshot_at(millis())
+    }
+
+    pub(super) fn snapshot_at(&self, now: i64) -> Result<Snapshot> {
+        let (
+            fallback,
+            full_live,
+            full,
+            mut points,
+            derivatives_inputs,
+            chain_silent,
+            carried,
+            health_capture,
+            activity,
+        ) = {
+            let cache = self.cache.lock().map_err(|_| "feed_cache_unavailable")?;
+            let fallback = cache.fallback(now, &self.settings);
+            let full_live = cache.full_live(now, &self.settings);
+            // Notifications apply drained receipts in order, ahead of strategy replies.
+            let full: BTreeMap<String, Point> = if full_live {
+                cache
+                    .full
+                    .points
+                    .iter()
+                    .map(|(key, point)| {
+                        let mut point = point.clone();
+                        if cache.held.contains(key) || cache.strategy_keys.contains(key) {
+                            point.depth = None;
                         }
-                        Some(pushed) => Point {
-                            depth: pushed.depth.clone(),
-                            open_interest: pushed.open_interest,
-                            ..point.clone()
-                        },
-                        None => point.clone(),
-                    };
-                    (key.clone(), point)
+                        (key.clone(), point)
+                    })
+                    .collect()
+            } else {
+                BTreeMap::new()
+            };
+            let points = if fallback {
+                BTreeMap::new()
+            } else {
+                cache.ltpc.points.clone()
+            };
+            let derivatives_inputs = cache
+                .mix
+                .master_session
+                .filter(|_| {
+                    !self.settings.derivatives.underlyings.is_empty()
+                        && cache.mix.families_reason.is_none()
                 })
-                .collect()
+                .map(|session| {
+                    (
+                        Arc::clone(&cache.mix.contracts),
+                        cache.mix.families.clone(),
+                        session,
+                        cache.mix.suspended_contracts,
+                    )
+                });
+            let chain_silent = if full_live {
+                cache.silent_chain(now)
+            } else {
+                Vec::new()
+            };
+            // A key this socket carries reads depth from its pushed frame. While
+            // it is not live it carries nothing, so REST covers all its keys.
+            let carried = if full_live {
+                cache
+                    .full
+                    .keys
+                    .keys()
+                    .filter(|key| {
+                        cache.held.contains(*key)
+                            || cache.shortlist_keys.contains(*key)
+                            || cache.strategy_keys.contains(*key)
+                            || cache.tape_keys.contains(*key)
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            let health_capture = cache.capture_health(now, &self.settings);
+            let activity = cache.ltpc.last_activity;
+            (
+                fallback,
+                full_live,
+                full,
+                points,
+                derivatives_inputs,
+                chain_silent,
+                carried,
+                health_capture,
+                activity,
+            )
         };
+        // Patch only the Full-subscribed keys into the cloned LTPC map after
+        // releasing the cache lock, avoiding 2,000 B-tree searches and inserts.
+        if !fallback {
+            for (key, pushed) in &full {
+                if let Some(point) = points.get_mut(key) {
+                    if pushed.source >= point.source && pushed.receipt >= point.receipt {
+                        *point = pushed.clone();
+                    } else {
+                        point.depth = pushed.depth.clone();
+                        point.open_interest = pushed.open_interest;
+                    }
+                }
+            }
+        }
         // Without the session's dated master there is no context to show: an
         // undated family must not be read as live.
-        let derivatives = cache
-            .mix
-            .master_session
-            .filter(|_| {
-                !self.settings.derivatives.underlyings.is_empty()
-                    && cache.mix.families_reason.is_none()
-            })
-            .map(|session| {
-                families::context(
-                    &cache.mix.contracts,
-                    &cache.mix.families,
-                    &full,
-                    now,
-                    session,
-                    cache.mix.suspended_contracts,
-                )
-            });
-        let chain_silent = if full_live {
-            cache.silent_chain(now)
-        } else {
-            Vec::new()
-        };
-        // A key this socket carries reads depth from its pushed frame. While
-        // it is not live it carries nothing, so REST covers all its keys.
-        let carried = if full_live {
-            cache
-                .full
-                .keys
-                .keys()
-                .filter(|key| {
-                    cache.held.contains(*key)
-                        || cache.shortlist_keys.contains(*key)
-                        || cache.strategy_keys.contains(*key)
-                        || cache.tape_keys.contains(*key)
-                })
-                .cloned()
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
+        let derivatives = derivatives_inputs.map(|(contracts, families, session, suspended)| {
+            families::context(&contracts, &families, &full, now, session, suspended)
+        });
+        let health = health_capture.into_json(now, &self.settings);
         Ok(Snapshot {
             points,
             full,
-            health: cache.health(now, &self.settings),
+            health,
             chain_silent,
             carried,
             fallback,
             full_live,
             now,
-            activity: cache.ltpc.last_activity,
+            activity,
             derivatives,
         })
     }
@@ -483,45 +507,64 @@ pub(super) fn observe_point(
     now: i64,
     activity: Option<i64>,
 ) -> Result<bool> {
-    let fields = scan
-        .samples
-        .get(&instrument.key)
-        .and_then(|s| {
-            s.market_fields_receipt
-                .filter(|at| {
-                    now.checked_sub(*at).is_some_and(|age| {
-                        (0..=if s.metadata_preloaded {
-                            settings.metadata_preload_max_age_ms
-                        } else {
-                            settings.metadata_stale_ms
-                        })
-                            .contains(&age)
-                    })
+    let default_screens = nivra_core::execution::ScreenPolicy::default();
+    let screens = scan.screens.as_ref().unwrap_or(&default_screens);
+    let history_interval = scan.settings.history_sample_interval_ms;
+    let history_max = scan.settings.history_max_samples;
+    let sample = match scan.samples.get_mut(&instrument.key) {
+        Some(sample) => sample,
+        None => scan.samples.entry(instrument.key.clone()).or_default(),
+    };
+    let fresh_fields = sample
+        .market_fields_receipt
+        .filter(|at| {
+            now.checked_sub(*at).is_some_and(|age| {
+                (0..=if sample.metadata_preloaded {
+                    settings.metadata_preload_max_age_ms
+                } else {
+                    settings.metadata_stale_ms
                 })
-                .and(s.market_fields.as_ref())
+                    .contains(&age)
+            })
         })
-        .cloned();
+        .and(sample.market_fields.as_ref());
     // Shortlist REST depth may have supplied a newer screening observation.
     // Retain its actual price clocks while the connection supplies eligibility.
-    let retained = scan
-        .samples
-        .get(&instrument.key)
-        .filter(|s| s.seen > point.receipt && s.source.is_some_and(|at| at >= point.source))
-        .and_then(|s| Some((s.current?, s.source?, s.seen)));
-    let (price, source, receipt) = retained.unwrap_or((point.price, point.source, point.receipt));
-    scan.observe_price(
-        now,
-        &instrument.key,
-        price,
-        source,
-        receipt,
-        // Price age does not expire a price learned on this healthy connection.
-        i64::MAX,
-        fields.as_ref(),
-    )?;
-    let sample = scan.samples.get_mut(&instrument.key).unwrap();
-
-    sample.price_kind = Some("ltpc".into());
+    let (price, source, receipt) = if sample.seen > point.receipt
+        && sample.source.is_some_and(|at| at >= point.source)
+        && let (Some(current), Some(prior_source)) = (sample.current, sample.source)
+    {
+        (current, prior_source, sample.seen)
+    } else {
+        (point.price, point.source, point.receipt)
+    };
+    let fresh_clocks = [source, receipt]
+        .into_iter()
+        .all(|at| now.checked_sub(at).is_some_and(|age| age >= 0));
+    let reason: &str = if !fresh_clocks {
+        "stale"
+    } else if let Some(fields) = fresh_fields {
+        screens.reason(price.amount(), fields)?
+    } else {
+        "missing_market_fields"
+    };
+    sample.seen = receipt;
+    sample.current = Some(price);
+    sample.source = Some(source);
+    if sample.reason != reason {
+        sample.reason.clear();
+        sample.reason.push_str(reason);
+    }
+    if reason != "stale" && (now - sample.last >= history_interval || sample.history.is_empty()) {
+        sample.last = now;
+        sample.history.push(price);
+        if sample.history.len() > history_max {
+            sample.history.remove(0);
+        }
+    }
+    if sample.price_kind.as_deref() != Some("ltpc") {
+        sample.price_kind = Some("ltpc".into());
+    }
     sample.scan_activity = activity;
     sample.fresh_for_ms = Some(settings.scan_activity_timeout_ms);
     observe_depth(sample, instrument, point)

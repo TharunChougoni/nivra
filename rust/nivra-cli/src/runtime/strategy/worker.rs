@@ -413,6 +413,19 @@ impl Worker {
         self.last_elapsed_us
     }
 
+    /// Peak resident set of the current child worker process, in KiB.
+    pub(crate) fn peak_rss_kib(&self) -> Option<u64> {
+        let pid = self.process.as_ref()?.pgid.load(Ordering::Acquire);
+        if pid <= 0 {
+            return None;
+        }
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))?;
+        line.trim().strip_suffix(" kB")?.trim().parse().ok()
+    }
+
     fn spawn_next(&mut self, now_ms: i64) {
         self.generation += 1;
         let Some(startup_gate) = self.startup_gate.clone() else {
@@ -549,39 +562,36 @@ impl Worker {
             self.pending_start = None;
             self.accept_start(result, now_ms);
         }
-        let events: Vec<WorkerEvent> = if let Some(process) = &self.process {
-            let mut items = Vec::new();
-            loop {
-                match process.event_rx.try_recv() {
-                    Ok(ev) => items.push(ev),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        let failed = matches!(
-                            items.last(),
-                            Some(
-                                WorkerEvent::Failed { .. }
-                                    | WorkerEvent::Reply {
-                                        outcome: Err(_),
-                                        ..
-                                    }
-                            )
-                        );
-                        if !failed {
-                            items.push(WorkerEvent::Failed {
-                                generation: self.generation,
-                                failure: "strategy_exit".into(),
-                            });
-                        }
+        let mut last_failed = false;
+        while let Some(next) = self
+            .process
+            .as_ref()
+            .map(|process| process.event_rx.try_recv())
+        {
+            let ev = match next {
+                Ok(ev) => {
+                    last_failed = matches!(
+                        ev,
+                        WorkerEvent::Failed { .. }
+                            | WorkerEvent::Reply {
+                                outcome: Err(_),
+                                ..
+                            }
+                    );
+                    ev
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if last_failed {
                         break;
                     }
+                    last_failed = true;
+                    WorkerEvent::Failed {
+                        generation: self.generation,
+                        failure: "strategy_exit".into(),
+                    }
                 }
-            }
-            items
-        } else {
-            Vec::new()
-        };
-
-        for ev in events {
+            };
             match ev {
                 WorkerEvent::Ready { generation } if generation == self.generation => {
                     if matches!(self.state, WorkerState::Starting) {
