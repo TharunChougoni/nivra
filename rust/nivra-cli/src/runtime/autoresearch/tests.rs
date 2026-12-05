@@ -674,10 +674,9 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
         })
         .unwrap();
     let day1 = book(&c, "2026-11-26");
-    // Yesterday's book workspace: a script, a note and a skill written in-book.
+    // Yesterday's book workspace: a note and a skill written in-book.
     let old = day1.directory.join("workspace");
     for (path, text) in [
-        ("scripts/old_ranker.py", "print('{}')\n"),
         ("notes/legacy.md", "gap fade lost to costs\n"),
         (
             "skills/fold-check/SKILL.md",
@@ -712,13 +711,12 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
         );
         let workspace = turn["native_tools"]["cwd"].as_str().unwrap();
         let read = |path: &str| std::fs::read_to_string(Path::new(workspace).join(path));
-        let script = (
-            read("scratch/old_ranker.py").unwrap(),
+        let skill_state = (
             read("skills/fold-check/SKILL.md").unwrap(),
             read("skills/regime-gate/SKILL.md").is_err(),
         );
         peer.finish(&id, "ok", "done", 1, 0.01);
-        (turn, history, script)
+        (turn, history, skill_state)
     });
     let mut agent = fixture_agent(client);
     let mut jobs = ScriptedJobs(Vec::new());
@@ -903,8 +901,7 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
             .iter()
             .any(|e| e["verdict"] == "reject")
     );
-    let (script, approved, unapproved_gone) = workspace;
-    assert_eq!(script, "print('{}')\n");
+    let (approved, unapproved_gone) = workspace;
     assert!(approved.contains("Check every fold"), "{approved}");
     assert!(unapproved_gone);
     assert!(

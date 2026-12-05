@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::atomic::Ordering::SeqCst;
 
 /// A budget that a test exhausts quickly, and no clock to make it flaky.
 fn limits() -> LuauLimits {
@@ -48,26 +47,6 @@ fn runaway_scripts_stop_at_the_tick_budget_or_the_wall_deadline() {
             "instruction_limit_exceeded at line 2"
         );
     }
-
-    let vm = LuauVm::new(&LuauLimits {
-        max_interrupt_ticks: u64::MAX,
-        ..limits()
-    })
-    .unwrap();
-    vm.load("function spin() while true do end end function ok() return 1 end")
-        .unwrap();
-    let flag = vm.deadline_flag();
-    let timer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
-        flag.store(true, SeqCst);
-    });
-    let error = vm.call::<()>("spin", ()).unwrap_err();
-    assert_eq!(error.code, LuauErrorCode::WallDeadline);
-    timer.join().unwrap();
-    // The flag holds until the caller clears it.
-    assert!(vm.call::<i64>("ok", ()).is_err());
-    vm.deadline_flag().store(false, SeqCst);
-    assert_eq!(vm.call::<i64>("ok", ()), Ok(1));
 
     let error = compile_check(
         "while true do end",

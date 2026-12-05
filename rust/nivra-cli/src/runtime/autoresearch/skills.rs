@@ -246,11 +246,6 @@ pub(super) fn import_books(
     };
     for (date, book) in books(c)? {
         let source = book.join(book_root);
-        for (name, path) in entries(&source.join("scripts")) {
-            if name.ends_with(".py") || name.ends_with(".json") {
-                copy(store, &path, workspace.join("scratch").join(&name))?;
-            }
-        }
         let notes = source.join("notes");
         let mut stack = vec![notes.clone()];
         while let Some(dir) = stack.pop() {

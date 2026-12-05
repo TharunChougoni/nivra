@@ -124,7 +124,7 @@ fn halted_model_led_book_enters_reviewed_protection_only_mode() {
         );
         redecision::initialize(&mut db, &c, &p, Some(&cfg), start()).unwrap();
         if corrected {
-            cfg.max_handoff_instruments -= 1;
+            cfg.tools.max_instrument_keys -= 1;
             fs::write(
                 c.planner_config.as_ref().unwrap(),
                 serde_json::to_vec(&cfg).unwrap(),
@@ -244,7 +244,7 @@ fn live_config_mismatch_suspends_planner_without_halting_the_book() {
     // Repointing the policy in memory
     // has that exact policy applied by the reviewed transition.
     let mut switched = cfg.clone();
-    switched.max_handoff_instruments -= 1;
+    switched.tools.max_instrument_keys -= 1;
     let out = d.path().join("planner.switched.json");
     fs::write(&out, serde_json::to_vec(&switched).unwrap()).unwrap();
     let mut applied = c.clone();
@@ -283,7 +283,7 @@ fn planner_incident_never_halts_a_closed_book() {
     persist(&mut db, &c, &p, start(), None, None, "closed").unwrap();
     // A restart after a config edit must not turn a closed book into a
     // planner-authority halt.
-    cfg.max_handoff_instruments -= 1;
+    cfg.tools.max_instrument_keys -= 1;
     fs::write(
         c.planner_config.as_ref().unwrap(),
         serde_json::to_vec(&cfg).unwrap(),
@@ -512,7 +512,7 @@ fn startup_preserves_active_and_sticky_block() {
 
     // A config edit must not replace the same sticky block or clear the head.
     let mut corrected = cfg.clone();
-    corrected.max_handoff_instruments -= 1;
+    corrected.tools.max_instrument_keys -= 1;
     fs::write(
         c.planner_config.as_ref().unwrap(),
         serde_json::to_vec(&corrected).unwrap(),
@@ -680,7 +680,7 @@ fn recovery_owner_receipt_compatibility() {
         )
         .unwrap();
         if case == "corrected_owner" {
-            cfg.max_handoff_instruments -= 1;
+            cfg.tools.max_instrument_keys -= 1;
             fs::write(
                 c.planner_config.as_ref().unwrap(),
                 serde_json::to_vec(&cfg).unwrap(),
@@ -787,7 +787,7 @@ fn recovery_owner_receipt_compatibility() {
     )
     .unwrap();
     let prior = digest(&planner::policy_bytes(&cfg).unwrap());
-    cfg.max_handoff_instruments -= 1;
+    cfg.tools.max_instrument_keys -= 1;
     let current = digest(&planner::policy_bytes(&cfg).unwrap());
     fs::write(
         c.planner_config.as_ref().unwrap(),

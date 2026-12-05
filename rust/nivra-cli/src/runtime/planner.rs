@@ -92,15 +92,13 @@ impl ToolsSettings {
         Ok(())
     }
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct PlannerConfig {
     pub enabled: bool,
     /// Omission retains deployed selector semantics; explicit false disables planning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_led: Option<bool>,
-    #[serde(skip_serializing_if = "PlannerConfig::default_max_handoff_instruments")]
-    pub max_handoff_instruments: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery: Option<super::discovery::Settings>,
     /// Lane brief size controls. Omission means `tools_only`.
@@ -211,30 +209,6 @@ pub(super) fn policy_bytes(cfg: &PlannerConfig) -> Result<Vec<u8>> {
     }
     Ok(serde_json::to_vec(&cfg)?)
 }
-impl Default for PlannerConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            model_led: None,
-            max_handoff_instruments: 20,
-            discovery: None,
-            context: None,
-            tools: ToolsSettings::default(),
-            effective_from: None,
-            previous_config: None,
-            research_tools: None,
-            workspace: None,
-            web_tools: None,
-            agent: None,
-            decision_evidence: None,
-            exit_policy: None,
-            strategy_acceptance: None,
-            strategy_execution: None,
-            autoresearch: None,
-            risk: None,
-        }
-    }
-}
 impl PlannerConfig {
     pub(crate) fn effective_strategy_worker(&self) -> super::strategy::WorkerConfig {
         let mut cfg = super::strategy::WorkerConfig::default();
@@ -288,27 +262,6 @@ impl PlannerConfig {
             .is_some_and(|agent| agent.mode == super::agent::AgentMode::Paper)
     }
 
-    fn default_max_handoff_instruments(v: &usize) -> bool {
-        *v == 20
-    }
-    /// Preserve the deployed handoff-bound schemas when `planner.tools` is
-    /// absent. An explicit tools limit wins; otherwise the old
-    /// `max_handoff_instruments` bound still sizes instrument-key tools.
-    pub(crate) fn effective_tools(&self) -> ToolsSettings {
-        let mut tools = self.tools.clone();
-        if tools.max_instrument_keys == super::harness::MAX_INSTRUMENT_KEYS
-            && self.max_handoff_instruments != super::harness::MAX_INSTRUMENT_KEYS
-        {
-            tools.max_instrument_keys = self.max_handoff_instruments;
-        }
-        tools
-    }
-    fn validate_handoff_limit(&self) -> Result<()> {
-        if !(1..=super::harness::MAX_INSTRUMENT_KEYS).contains(&self.max_handoff_instruments) {
-            return Err("planner_handoff_limit_invalid".into());
-        }
-        Ok(())
-    }
     /// Prerequisites for the pi paper lanes. A disabled planner or an
     /// explicit `model_led: false` policy makes no model call and needs none.
     pub(crate) fn pi_lane_requirements(&self) -> Vec<&'static str> {
@@ -359,7 +312,6 @@ impl PlannerConfig {
     pub(crate) fn parse(raw: &[u8]) -> Result<Self> {
         let value = nivra_core::native::decode(raw).map_err(|_| "planner_config_invalid")?;
         let c: Self = serde_json::from_value(value).map_err(|_| "planner_config_invalid")?;
-        c.validate_handoff_limit()?;
         if let Some(settings) = &c.decision_evidence {
             settings.validate()?;
         }
@@ -730,6 +682,3 @@ pub fn entry(cmd: Command) -> ExitCode {
 
 #[cfg(test)]
 pub(crate) mod tests;
-
-#[cfg(test)]
-mod remaining_settings_contract;

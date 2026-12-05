@@ -19,15 +19,24 @@ fn offline_example_has_no_fallback_entries_and_retains_curve_and_bindings() {
     assert!(!p.report.operationally_accepted);
     assert_eq!(p.data_hash, replay::digest(&e));
     p.report.portfolio.reconcile().unwrap();
-    use nivra_core::daily_research::{Dataset, evaluate};
-    use serde_json::json;
-    let body = json!({"status":"success","data":{"candles":[["2026-10-15T00:00:00+05:30",100,102,99,101,1000,0],["2026-10-16T00:00:00+05:30",101,112,100,111,2000,0]]}}).to_string();
-    let receipt = json!({"key":"SYNTHETIC|DAILY","unit":"days","start":"2026-10-15","end":"2026-10-16","requested_ms":1792195200000_i64,"received_ms":1792195200001_i64,"body":body,"body_sha256":replay::digest(body.as_bytes())});
-    let mut dataset = Dataset {
-        schema: 1,
-        receipts: vec![receipt.clone()],
+    use chrono::NaiveDate;
+    use nivra_core::daily_research::{ArchiveBar, ArchiveDataset, evaluate_archive};
+    let mut dataset = ArchiveDataset {
+        schema: 2,
+        bars: vec![
+            ArchiveBar {
+                key: "SYNTHETIC|DAILY".into(),
+                day: NaiveDate::from_ymd_opt(2026, 10, 15).unwrap(),
+                close_paise: 10100,
+            },
+            ArchiveBar {
+                key: "SYNTHETIC|DAILY".into(),
+                day: NaiveDate::from_ymd_opt(2026, 10, 16).unwrap(),
+                close_paise: 11100,
+            },
+        ],
     };
-    let summary = evaluate(&dataset).unwrap();
+    let summary = evaluate_archive(&dataset).unwrap();
     assert_eq!((summary.instruments, summary.bars), (1, 2));
     assert!(
         (summary.ranked_close_returns[0]["unadjusted_close_return"]
@@ -37,11 +46,13 @@ fn offline_example_has_no_fallback_entries_and_retains_curve_and_bindings() {
             .abs()
             < 1e-12
     );
-    dataset.receipts.push(receipt.clone());
-    assert_eq!(evaluate(&dataset).unwrap().bars, 2);
-    dataset.receipts[0]["body_sha256"] = json!("tampered");
-    assert!(evaluate(&dataset).is_err());
-    dataset.receipts = vec![receipt];
-    dataset.receipts[0]["received_ms"] = json!(0);
-    assert!(evaluate(&dataset).is_err());
+    dataset.bars.push(ArchiveBar {
+        key: "SYNTHETIC|DAILY".into(),
+        day: NaiveDate::from_ymd_opt(2026, 10, 16).unwrap(),
+        close_paise: 11100,
+    });
+    assert!(evaluate_archive(&dataset).is_err());
+    dataset.bars.pop();
+    dataset.schema = 1;
+    assert!(evaluate_archive(&dataset).is_err());
 }

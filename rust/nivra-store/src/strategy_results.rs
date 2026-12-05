@@ -78,21 +78,6 @@ pub struct Proposal {
     pub source_hash: String,
     pub rationale: String,
     pub spec: nivra_core::strategy::StrategySpec,
-    #[serde(default)]
-    pub scorer: Option<ScorerSource>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScorerSource {
-    pub language: ScorerLanguage,
-    pub source: String,
-    pub sha256: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScorerLanguage {
-    Python,
-    Wasm,
 }
 fn hash(bytes: &[u8]) -> String {
     nivra_core::hash::sha256_hex(bytes)
@@ -139,56 +124,6 @@ fn err() -> String {
 }
 fn bounded(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && !s.contains('\0')
-}
-
-fn validate_scorer(s: &ScorerSource) -> Result<(), String> {
-    let invalid = || "strategy_scorer_source_invalid".to_string();
-    if !bounded(&s.source, 524288) {
-        return Err(invalid());
-    }
-    let bytes = match s.language {
-        ScorerLanguage::Python => {
-            if s.source.len() > 262144 {
-                return Err(invalid());
-            }
-            s.source.as_bytes().to_vec()
-        }
-        ScorerLanguage::Wasm => {
-            // Canonical lowercase hex encodes the exact binary supplied
-            // to the sandbox; hashes identify bytes, not their encoding.
-            if !s.source.len().is_multiple_of(2)
-                || !s
-                    .source
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
-                return Err(invalid());
-            }
-            let bytes: Vec<u8> = s
-                .source
-                .as_bytes()
-                .chunks_exact(2)
-                .map(|pair| {
-                    let nibble = |b: u8| {
-                        if b.is_ascii_digit() {
-                            b - b'0'
-                        } else {
-                            b - b'a' + 10
-                        }
-                    };
-                    (nibble(pair[0]) << 4) | nibble(pair[1])
-                })
-                .collect();
-            if !bytes.starts_with(b"\0asm\x01\0\0\0") {
-                return Err(invalid());
-            }
-            bytes
-        }
-    };
-    if hash(&bytes) != s.sha256 {
-        return Err(invalid());
-    }
-    Ok(())
 }
 
 /// Trusted evaluator attestation. Immutable and deliberately absent from model tools.
@@ -675,9 +610,6 @@ impl ResultsDb {
         if proposal_hash(&p.spec)? != p.source_hash {
             return Err("strategy_source_hash_mismatch".into());
         }
-        if let Some(scorer) = &p.scorer {
-            validate_scorer(scorer)?;
-        }
         if let Some(parent) = &p.parent_id {
             if !bounded(parent, 256) || parent == &p.id {
                 return Err(err());
@@ -860,9 +792,6 @@ impl ResultsDb {
         if p.id != id || proposal_hash(&p.spec)? != p.source_hash || !bounded(&p.rationale, 8192) {
             return Err(err());
         }
-        if let Some(scorer) = &p.scorer {
-            validate_scorer(scorer)?;
-        }
         if let Some(parent) = &p.parent_id {
             let exists: bool = self
                 .connection
@@ -883,7 +812,7 @@ impl ResultsDb {
         if spec_hash.len() != 64 || !(1..=365).contains(&min_shadow_days) {
             return Err("strategy_qualification_required".into());
         }
-        let mut statement = self.connection.prepare("SELECT p.id,a.policy FROM proposals p JOIN approvals a ON a.proposal_id=p.id WHERE p.source_hash=?1 AND json_extract(p.body,'$.scorer') IS NULL AND p.replay_passed=1 AND p.shadow_days>=?2 AND a.approver='Tharun' AND a.between_sessions=1 AND length(a.approval_ref)>0").map_err(|_|err())?;
+        let mut statement = self.connection.prepare("SELECT p.id,a.policy FROM proposals p JOIN approvals a ON a.proposal_id=p.id WHERE p.source_hash=?1 AND p.replay_passed=1 AND p.shadow_days>=?2 AND a.approver='Tharun' AND a.between_sessions=1 AND length(a.approval_ref)>0").map_err(|_|err())?;
         let ids = statement
             .query_map(params![spec_hash, min_shadow_days], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -1158,26 +1087,12 @@ mod tests {
             source_hash: "0".repeat(64),
             rationale: "recorded hypothesis".into(),
             spec,
-            scorer: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let db = ResultsDb::open(&dir.path().join("results.sqlite")).unwrap();
         assert!(db.propose(&proposal).is_err());
         proposal.source_hash = proposal_hash(&proposal.spec).unwrap();
         db.propose(&proposal).unwrap();
-        let mut wasm = proposal.clone();
-        wasm.id = "wasm-proposal".into();
-        wasm.scorer = Some(ScorerSource {
-            language: ScorerLanguage::Wasm,
-            source: "0061736d01000000".into(),
-            sha256: hash(b"\0asm\x01\0\0\0"),
-        });
-        db.propose(&wasm).unwrap();
-        wasm.id = "wrong-wasm-hash".into();
-        wasm.scorer.as_mut().unwrap().sha256 = hash(b"0061736d01000000");
-        assert!(db.propose(&wasm).is_err());
-        wasm.scorer.as_mut().unwrap().source = "not wasm".into();
-        assert!(db.propose(&wasm).is_err());
         assert!(
             db.approve("proposal-1", "Tharun", "manual-1", true, 2)
                 .is_err()
@@ -1232,7 +1147,6 @@ mod tests {
             db.record_qualification_evidence("proposal-1", &qualification)
                 .is_err()
         );
-        assert!(db.load_proposal("wasm-proposal").is_ok());
         db.approve("proposal-1", "Tharun", "manual-1", true, 2)
             .unwrap();
     }

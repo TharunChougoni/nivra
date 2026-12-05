@@ -18,7 +18,6 @@ fn champion_requires_exact_qualified_owner_approval() {
         source_hash: proposal_hash(&spec).unwrap(),
         rationale: "recorded hypothesis".into(),
         spec,
-        scorer: None,
     };
     db.propose(&proposal).unwrap();
     assert!(settings.validate().is_err());

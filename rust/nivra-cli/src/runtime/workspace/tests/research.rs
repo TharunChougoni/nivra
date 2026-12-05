@@ -1,5 +1,5 @@
-//! The research workspace tree: layout, fallback seeding, migration, the
-//! research write policy and the host's report mirrors.
+//! The research workspace tree: layout, fallback seeding, the research write
+//! policy and the host's report mirrors.
 use super::super::research::{self as tree, Replay};
 use super::*;
 
@@ -104,66 +104,6 @@ fn research_tree_seeds_fallback_strategies_and_converges() {
         ensure(&unknown, &settings()).unwrap_err().to_string(),
         "workspace_fallback_unknown"
     );
-}
-
-#[test]
-fn research_tree_moves_the_flat_layout_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = test_research_root(dir.path(), &[]);
-    let path = root.path().to_path_buf();
-    fs::create_dir_all(path.join("scripts")).unwrap();
-    fs::create_dir_all(path.join("params")).unwrap();
-    fs::create_dir_all(path.join("notes")).unwrap();
-    let strategy = "function on_observation(obs)\n    return {}\nend\n";
-    fs::write(path.join("scripts/gap_fade.luau"), strategy).unwrap();
-    fs::write(path.join("scripts/probe.luau"), "return 1\n").unwrap();
-    fs::write(path.join("params/gap_fade.json"), "{\"k\":1}").unwrap();
-    fs::write(path.join("params/loose.json"), "{}").unwrap();
-    fs::write(path.join("notes/keep.md"), "note\n").unwrap();
-    for sub in ["", "/research", "/research/workspace"] {
-        let mut perms = fs::metadata(format!("{}/sessions{sub}", dir.path().display()))
-            .unwrap()
-            .permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o700);
-        fs::set_permissions(format!("{}/sessions{sub}", dir.path().display()), perms).unwrap();
-    }
-    for sub in ["scripts", "params", "notes"] {
-        let mut perms = fs::metadata(path.join(sub)).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o700);
-        fs::set_permissions(path.join(sub), perms).unwrap();
-    }
-    ensure(&root, &settings()).unwrap();
-
-    assert_eq!(
-        fs::read_to_string(path.join("strategies/gap_fade/draft.luau")).unwrap(),
-        strategy
-    );
-    let version = format!(
-        "strategies/gap_fade/versions/{}.luau",
-        &digest(strategy.as_bytes())[..8]
-    );
-    assert!(path.join(version).is_file());
-    assert_eq!(
-        fs::read_to_string(path.join("strategies/gap_fade/draft.json")).unwrap(),
-        "{\"k\":1}"
-    );
-    assert!(path.join("scratch/probe.luau").is_file());
-    assert!(path.join("scratch/loose.json").is_file());
-    assert!(path.join("notes/keep.md").is_file());
-    assert!(!path.join("scripts").exists() && !path.join("params").exists());
-    let note = fs::read_to_string(path.join("notes/workspace-migration.md")).unwrap();
-    assert!(
-        note.contains("`scripts/gap_fade.luau` -> `strategies/gap_fade/draft.luau`"),
-        "{note}"
-    );
-    assert!(
-        note.contains("`scripts/probe.luau` -> `scratch/probe.luau`"),
-        "{note}"
-    );
-
-    let before = snapshot(&path);
-    ensure(&root, &settings()).unwrap();
-    assert_eq!(snapshot(&path), before);
 }
 
 #[test]

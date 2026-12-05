@@ -52,11 +52,9 @@ The terms file supplies `version: 1`, `capital`, `underlying_key`,
 (`master_revision`, `master_sha256`, `effective_from`, optional `effective_to`),
 and the dated `contracts` for one index family. The book refuses any journal
 event outside the effective-date window. Futures collateral belongs to this
-book; `SharedWallet` proves cash equity and option sleeves cannot spend
-reserved futures collateral. Admission to `replay`, `shadow`, and `paper`
-passes through `evaluate_admission` (`execution_authorized` is true only after
-`paper` admission), and `build_continuous_series` constructs research-only
-series with recorded provenance (`execution_eligible: false`).
+book. Admission to `replay`, `shadow`, and `paper` passes through
+`evaluate_admission` (`execution_authorized` is true only after `paper`
+admission).
 
 Every journal row supplies `id`, `at_ms`, and one `event`. A `margin` event
 names the contract, the amount `per_contract`, and its source. An `order`

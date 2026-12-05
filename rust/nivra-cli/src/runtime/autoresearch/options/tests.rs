@@ -519,7 +519,11 @@ fn option_archive_tape_reader_and_session_replay_round_trip() -> Result<()> {
 
     let policy = SessionPolicy {
         replay: policy(&c)?,
-        mandate: MandateSpec::nifty_weekly(),
+        mandate: MandateSpec {
+            underlying_key: "NSE_INDEX|Nifty 50".into(),
+            underlying_symbol: "NIFTY".into(),
+            require_weekly: true,
+        },
         expiry_cutoff_minute: 900,
     };
     let (report, _db) = read_and_replay(

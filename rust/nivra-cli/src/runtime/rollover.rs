@@ -639,11 +639,7 @@ fn acknowledge(c: &Config, confirmed: bool, now: i64) -> Result<Value> {
     if !confirmed {
         return Err(Fail::new("acknowledge_confirm_paper_review_required").into());
     }
-    let mut mandate = c.clone();
-    if mandate.strategy == "deterministic_momentum_v1" {
-        mandate.strategy = "model_abstain".into();
-    }
-    mandate.validate()?;
+    c.validate()?;
     // Serialize with rollover and with writers/resume of the selected original book.
     let _root_lock = controller_lock(c)?;
     let c = current(c)?;
@@ -1124,11 +1120,7 @@ pub(crate) struct BookAdmission {
 }
 pub(super) fn update_book(path: &Path) -> Result<BookAdmission> {
     let c: Config = serde_json::from_slice(&fs::read(path)?)?;
-    let mut mandate = c.clone();
-    if mandate.strategy == "deterministic_momentum_v1" {
-        mandate.strategy = "model_abstain".into();
-    }
-    mandate.validate()?;
+    c.validate()?;
     let c = current(&c)?;
     let (db, body) = bound_state(&c)?;
     let (open, stopped, halted, closed) = book_flags(&body)?;

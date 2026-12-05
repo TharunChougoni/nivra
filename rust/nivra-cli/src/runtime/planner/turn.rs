@@ -46,7 +46,7 @@ pub(in crate::runtime) fn call_time_input(
     // Call-time portfolio context: bounded original fills and exact session
     // performance. The financial ledger remains authoritative; this is display
     // and review evidence only.
-    let fill_limit = cfg.effective_tools().fill_limit;
+    let fill_limit = cfg.tools.fill_limit;
     let start = p.fills.len().saturating_sub(fill_limit);
     input["fills"] = json!(&p.fills[start..]);
     input["fills_total"] = json!(p.fills.len());

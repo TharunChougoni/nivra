@@ -507,7 +507,7 @@ fn resume_resolves_active_session_book_and_keeps_safety_checks() {
     let planner_path = d.path().join("planner.json");
     let mut edited = cfg.clone();
     edited.model_led = Some(true);
-    edited.max_handoff_instruments -= 1;
+    edited.tools.max_instrument_keys -= 1;
     fs::write(&planner_path, serde_json::to_vec(&edited).unwrap()).unwrap();
     legacy.planner_config = Some(planner_path.clone());
     assert!(config_apply(&legacy, false).is_err());
@@ -547,7 +547,7 @@ fn resume_resolves_active_session_book_and_keeps_safety_checks() {
     )
     .unwrap();
     drop(db);
-    edited.max_handoff_instruments -= 1;
+    edited.tools.max_instrument_keys -= 1;
     fs::write(&planner_path, serde_json::to_vec(&edited).unwrap()).unwrap();
     assert_eq!(
         failure_code(resume(&legacy, true).unwrap_err().as_ref()),

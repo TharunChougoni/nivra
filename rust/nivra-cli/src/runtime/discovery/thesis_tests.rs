@@ -91,8 +91,15 @@ fn default_spec_matches_existing_warmed_scanner_ranking() {
         // Exercise the actual serialized schema as an offline operator would.
         let spec = serde_json::from_value(serde_json::to_value(spec).unwrap()).unwrap();
         let evaluated = strategy::evaluate(&spec, &input).unwrap();
-        let compatible =
-            strategy::evaluate_default_scanner(&spec, &scan, &universe, now, 2000).unwrap();
+        let compatible = strategy::evaluate_default_scanner_with_policy(
+            &spec,
+            &scan,
+            &universe,
+            now,
+            2000,
+            &nivra_core::execution::ScreenPolicy::recommended(),
+        )
+        .unwrap();
         assert_eq!(
             compatible
                 .rows
@@ -301,8 +308,15 @@ fn default_spec_exact_legacy_edges() {
             .unwrap(),
         )
         .unwrap();
-        let result =
-            strategy::evaluate_default_scanner(&spec, &scan, &universe, now, 2000).unwrap();
+        let result = strategy::evaluate_default_scanner_with_policy(
+            &spec,
+            &scan,
+            &universe,
+            now,
+            2000,
+            &nivra_core::execution::ScreenPolicy::recommended(),
+        )
+        .unwrap();
         let selected: Vec<_> = result
             .rows
             .iter()
@@ -344,17 +358,29 @@ fn default_spec_exact_legacy_edges() {
         }
     }
     assert_eq!(serde_json::to_vec(&scan).unwrap(), original);
+    let default_policy = nivra_core::execution::ScreenPolicy::recommended();
     assert!(
-        strategy::evaluate_default_scanner(
+        strategy::evaluate_default_scanner_with_policy(
             &strategy::StrategySpec::default(),
             &scan,
             &["duplicate".into(), "duplicate".into()],
             now,
-            2000
+            2000,
+            &default_policy
         )
         .is_err()
     );
     let mut bad = strategy::StrategySpec::default();
     bad.weights[0].weight = -1.0;
-    assert!(strategy::evaluate_default_scanner(&bad, &scan, &universe, now, 2000).is_err());
+    assert!(
+        strategy::evaluate_default_scanner_with_policy(
+            &bad,
+            &scan,
+            &universe,
+            now,
+            2000,
+            &default_policy
+        )
+        .is_err()
+    );
 }

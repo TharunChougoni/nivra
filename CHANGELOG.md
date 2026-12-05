@@ -88,6 +88,17 @@
   `rust/nivra-research/src/strategy_python.py`), the `bwrap` Python scorer
   launcher in `nivra-sandbox`, and the `research_env` Python virtualenv builder
   (`nivra research-env build|verify`, `packaging/research/requirements.txt`).
+- Legacy compatibility shims and dead helpers: `Proposal.scorer` Python/Wasm
+  source fields in `strategy_results`, `HistoryInput::Legacy` (`daily_research::Dataset`)
+  in `nivra-analysis`, the `deterministic_momentum_v1` rollover rewrite shim,
+  `PlannerConfig.max_handoff_instruments` (use `tools.max_instrument_keys` in
+  planner configs), the one-time `scripts/`+`params/` workspace migration,
+  book `scripts/` import in autoresearch, non-`harness-` legacy audit directory
+  matching in retention, and unused futures policy helpers (`SharedWallet`,
+  `controller_stance`, `build_continuous_series`). To upgrade, move any
+  `max_handoff_instruments` setting in planner config to
+  `tools.max_instrument_keys` and ensure paper configs no longer name
+  `deterministic_momentum_v1`.
 - Removed planner/workspace/sandbox config keys: `research_env`,
   `strategy_review`, `python_path`, `bwrap_path`, `env_dir`, and `env_sha256`.
 - Removed retired dashboard config keys (`dashboard.model_feed_unavailable_grace_ms`,

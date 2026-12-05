@@ -56,7 +56,11 @@ fn session_policy(capital: i64) -> SessionPolicy {
             session_start_minute: 555,
             session_end_minute: 930,
         },
-        mandate: MandateSpec::nifty_weekly(),
+        mandate: MandateSpec {
+            underlying_key: "NSE_INDEX|Nifty 50".into(),
+            underlying_symbol: "NIFTY".into(),
+            require_weekly: true,
+        },
         expiry_cutoff_minute: 900,
     }
 }

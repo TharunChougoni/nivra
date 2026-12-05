@@ -74,22 +74,13 @@ turns' text also lands in `journal/<date>/`; the book keeps its own copy.
 `live.md` and the `ideas/` and `findings/` exports are reserved and not yet
 written.
 
-The workspace used to keep flat `scripts/` and `params/` directories. The
-first time the host opens the workspace it moves them into the tree: a
-strategy source (one that defines `on_observation` or `on_bars`) becomes
-`strategies/<stem>/draft.luau` with a hashed copy in `versions/`, its params
-become `draft.json`, and everything else goes to `scratch/`. It lists each
-move in `notes/workspace-migration.md` and deletes nothing. Old per-session
-workspaces under `<sessions_root>/<date>/workspace/` stay as they are.
-
 The review lane keeps the book's own workspace
 (`<book>/<root>`, default `workspace`) with `notes/`, `skills/`, `data/`,
 `reports/`, `journal/` and `tools/` (files installed only when name and SHA-256
 match `install_allowlist`).
 
 On its first step the research loop copies every dated book's
-`workspace/scripts/` (into `scratch/`), `workspace/notes/` and
-`workspace/skills/` once into the research workspace, deduplicated by SHA-256. Book skills become proposed
+`workspace/notes/` and `workspace/skills/` once into the research workspace, deduplicated by SHA-256. Book skills become proposed
 drafts. Old books are never changed.
 
 The research lane works in its workspace with pi's own coding tools: `bash`,

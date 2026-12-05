@@ -120,7 +120,6 @@ struct State {
     pending_realised: BTreeMap<String, Amount>,
     margins: BTreeMap<String, Margin>,
     settlements: BTreeMap<String, ExchangeDate>,
-    last_settlement_at: Option<i64>,
     touches: BTreeMap<String, Touch>,
     last_at: Option<i64>,
 }
@@ -171,7 +170,6 @@ impl FuturesBook {
                 pending_realised: BTreeMap::new(),
                 margins: BTreeMap::new(),
                 settlements: BTreeMap::new(),
-                last_settlement_at: None,
                 touches: BTreeMap::new(),
                 last_at: None,
             },
@@ -189,26 +187,6 @@ impl FuturesBook {
         evaluate_admission(stage, evidence)?;
         self.admitted_stage = stage;
         Ok(())
-    }
-
-    pub(crate) fn latest_settlement_at_ms(&self) -> Option<i64> {
-        self.state.last_settlement_at
-    }
-
-    pub(crate) fn calendar(&self) -> &Calendar {
-        &self.calendar
-    }
-
-    pub(crate) fn last_event_at_ms(&self) -> Option<i64> {
-        self.state.last_at
-    }
-
-    pub(crate) fn has_unsettled_prior_session(&self, session: ExchangeDate) -> bool {
-        self.state
-            .lots
-            .keys()
-            .chain(self.state.pending_realised.keys())
-            .any(|key| self.state.settlements.get(key) != Some(&session))
     }
 
     /// Apply an immutable journal event. Repeating it after recovery is safe.
@@ -304,9 +282,7 @@ impl FuturesBook {
                 if !expired && !price.is_multiple_of(instrument.tick_size())? {
                     return Err("futures_settlement_price_invalid".into());
                 }
-                let effect = state.settle(instrument, day, price, expired)?;
-                state.last_settlement_at = Some(event.at_ms);
-                effect
+                state.settle(instrument, day, price, expired)?
             }
         };
         state.last_at = Some(event.at_ms);

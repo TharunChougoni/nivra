@@ -28,7 +28,6 @@
 2	luna	rust/nivra-cli/src/runtime/discovery/settings.rs
 1	luna	rust/nivra-cli/src/runtime/harness/call_time_tool_tests.rs
 1	luna	rust/nivra-cli/src/runtime/redecision/lifecycle.rs
-1	luna	rust/nivra-cli/src/runtime/retention.rs
 6	luna	rust/nivra-cli/src/runtime/strategy_results.rs
 2	luna	rust/nivra-cli/src/strategy_archive.rs
 1	luna	rust/nivra-core/src/strategy.rs
@@ -66,7 +65,6 @@
 1	scorer	rust/nivra-cli/src/runtime/agent/tests.rs
 3	scorer	rust/nivra-cli/src/runtime/discovery/projection.rs
 16	scorer	rust/nivra-cli/src/runtime/discovery/settings.rs
-1	scorer	rust/nivra-cli/src/runtime/discovery/strategy_tests.rs
 1	scorer	rust/nivra-cli/src/runtime/harness/lane_tool_tests.rs
 24	scorer	rust/nivra-cli/src/runtime/paper_replay/receipts.rs
 3	scorer	rust/nivra-cli/src/runtime/strategy_results.rs
@@ -84,7 +82,6 @@
 6	scorer	rust/nivra-core/src/strategy.rs
 4	scorer	rust/nivra-sandbox/src/lib.rs
 19	scorer	rust/nivra-sandbox/src/selector.rs
-25	scorer	rust/nivra-store/src/strategy_results.rs
 2	scorer	rust/nivra-tools/src/retired.rs
 4	supervisor	rust/nivra-cli/src/alert.rs
 1	supervisor	rust/nivra-cli/src/runtime/harness/lane_tool_tests.rs

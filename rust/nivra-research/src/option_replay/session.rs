@@ -18,11 +18,13 @@ use nivra_core::{
     market::{OptionCatalog, OptionContract},
     time::{ExchangeDate, ist_date, ist_midnight_ms, ist_minute},
 };
+#[cfg(test)]
+use nivra_store::market_archive::options::OptionSessionTape;
 use nivra_store::market_archive::{
     ArchiveClient,
     options::{
-        ContractMaster, OptionEvidence, OptionSessionTape, OptionSpot, OptionTapeBounds,
-        OptionTapeEvent, OptionTapeReader, OptionTapeSummary, option_watermark,
+        ContractMaster, OptionEvidence, OptionSpot, OptionTapeBounds, OptionTapeEvent,
+        OptionTapeReader, OptionTapeSummary, option_watermark,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -578,7 +580,8 @@ impl SessionReplayEngine {
 }
 
 /// Pure deterministic full-session replay over already materialized session tapes.
-pub fn replay_tapes(
+#[cfg(test)]
+pub(super) fn replay_tapes(
     policy: &SessionPolicy,
     rule: &PinnedRuleConfig,
     tapes: &[OptionSessionTape],

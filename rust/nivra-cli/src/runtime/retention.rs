@@ -74,12 +74,7 @@ fn run_dirs(model: &Path) -> Result<Vec<PathBuf>> {
         {
             continue;
         }
-        if name.starts_with("harness-")
-            || (path.join("input.json").is_file()
-                && ["output.json", "failure.json", "luna-review.json"]
-                    .iter()
-                    .any(|n| path.join(n).is_file()))
-        {
+        if name.starts_with("harness-") {
             runs.push(path);
         }
     }
@@ -623,10 +618,6 @@ mod tests {
             serde_json::to_vec(&report).unwrap(),
         )
         .unwrap();
-        let legacy = old.join("model/legacy-audit");
-        fs::create_dir(&legacy).unwrap();
-        fs::write(legacy.join("input.json"), b"fixture-input").unwrap();
-        fs::write(legacy.join("failure.json"), b"fixture-failure").unwrap();
         let mut c = super::super::tests::config(&current);
         c.session = "2026-10-29".parse().unwrap();
         let today = c.session;
@@ -656,10 +647,8 @@ mod tests {
         assert_eq!(summary.deleted, vec!["2026-10-01"]);
         assert!(summary.bytes_freed > 0);
         assert!(!temp.exists());
-        assert!(!legacy.exists());
         assert!(!old.join("model/harness-digest-1000-fixture").exists());
         let files = tar_files(&old.join("model-archive/2026-10-20.tar.gz"));
-        assert_eq!(files["legacy-audit/failure.json"], b"fixture-failure");
         assert_eq!(
             files["harness-digest-1000-fixture/transcript.ndjson"],
             b"fixture-transcript\n"

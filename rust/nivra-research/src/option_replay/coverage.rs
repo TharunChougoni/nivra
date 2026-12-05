@@ -4,9 +4,11 @@
 //! mandate and whether executable exits existed before any strategy or model
 //! ranked them, surfacing gate-only capture gaps that require forward shadow
 //! collection.
+#[cfg(test)]
+use super::Cohort;
 use super::{
-    Cohort, HOLD_MS, MAX_POLL_GAP_MS, Policy, Result, SizedEntry, TAPE_UNAVAILABLE,
-    complete_exit_polls, in_session_window, quote_fresh_at, size_option_entry, spot_fresh,
+    HOLD_MS, MAX_POLL_GAP_MS, Policy, Result, SizedEntry, TAPE_UNAVAILABLE, complete_exit_polls,
+    in_session_window, quote_fresh_at, size_option_entry, spot_fresh,
 };
 use chrono::NaiveDate;
 use nivra_core::{
@@ -38,15 +40,6 @@ pub struct MandateSpec {
 }
 
 impl MandateSpec {
-    /// Default buy-only Nifty weekly index options mandate.
-    pub fn nifty_weekly() -> Self {
-        Self {
-            underlying_key: "NSE_INDEX|Nifty 50".into(),
-            underlying_symbol: "NIFTY".into(),
-            require_weekly: true,
-        }
-    }
-
     pub fn validate(&self) -> Result<()> {
         if self.underlying_key.is_empty()
             || self.underlying_symbol.is_empty()
@@ -147,14 +140,6 @@ pub struct EligibilityCoverageReport {
     pub expiries: BTreeMap<ExchangeDate, ExpiryCoverage>,
     pub totals: CoverageTotals,
     pub execution_authorized: bool,
-}
-
-pub(super) enum ExitSource<'a> {
-    Cohort(&'a BTreeMap<String, Option<Vec<Quote>>>),
-    Window {
-        window: Option<&'a [(i64, OptionPoll)]>,
-        at: i64,
-    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -279,9 +264,8 @@ impl SessionAccumulator {
     }
 }
 
-/// Evaluate pre-ranking contract eligibility and exit coverage over already
-/// materialized option cohorts without touching the archive database.
-pub fn assess_cohorts(
+#[cfg(test)]
+pub(super) fn assess_cohorts(
     policy: &Policy,
     mandate: &MandateSpec,
     cohorts: &[Cohort],
@@ -310,7 +294,10 @@ pub fn assess_cohorts(
                 opportunity.at,
                 &opportunity.gate,
                 &opportunity.contracts,
-                ExitSource::Cohort(&opportunity.exits),
+                |key, stop, units| match opportunity.exits.get(key).and_then(Option::as_deref) {
+                    Some(quotes) => evaluate_exit_quotes(quotes, opportunity.at, stop, units),
+                    None => ExitCheck::Gap("exit_tape_missing"),
+                },
             )?;
         }
         finalize_session_expiries(&acc, &mut expiries);
@@ -369,10 +356,7 @@ pub fn read_and_assess(
                 at,
                 &gate,
                 &contracts,
-                ExitSource::Window {
-                    window: window.as_deref(),
-                    at,
-                },
+                |key, stop, units| evaluate_window_exit(window.as_deref(), at, key, stop, units),
             )?;
         }
         finalize_session_expiries(&acc, &mut expiries);
@@ -388,7 +372,7 @@ fn assess_opportunity(
     at: i64,
     gate: &GateObservation,
     contracts: &BTreeMap<String, OptionContract>,
-    exits: ExitSource<'_>,
+    mut check_exit: impl FnMut(&str, Price, u64) -> ExitCheck,
 ) -> Result<()> {
     if contracts.is_empty() {
         acc.observations_missing_master += 1;
@@ -454,7 +438,7 @@ fn assess_opportunity(
 
         acc.eligible_observations += 1;
         expiry.eligible_observations += 1;
-        match evaluate_exit_coverage(&exits, at, key, stop, units) {
+        match check_exit(key, stop, units) {
             ExitCheck::Covered => {
                 acc.exit_covered_observations += 1;
                 expiry.exit_covered_observations += 1;
@@ -547,42 +531,33 @@ fn check_contract_eligibility(
     Ok(Ok(sized))
 }
 
-pub(super) fn evaluate_exit_coverage(
-    exits: &ExitSource<'_>,
+pub(super) fn evaluate_window_exit(
+    window: Option<&[(i64, OptionPoll)]>,
     at: i64,
     key: &str,
     stop: Price,
     units: u64,
 ) -> ExitCheck {
-    match exits {
-        ExitSource::Cohort(map) => match map.get(key).and_then(Option::as_deref) {
-            Some(quotes) => evaluate_exit_quotes(quotes, at, stop, units),
-            None => ExitCheck::Gap("exit_tape_missing"),
-        },
-        ExitSource::Window { window, at: win_at } => {
-            let Some(raw_polls) = window else {
-                return ExitCheck::Gap("exit_archive_gap_or_overflow");
-            };
-            let Some(polls) = complete_exit_polls(raw_polls, *win_at, HOLD_MS, MAX_POLL_GAP_MS)
-            else {
-                return ExitCheck::Gap("exit_window_incomplete");
-            };
-            let mut quotes = Vec::with_capacity(polls.len());
-            for (time, poll) in polls {
-                let Some(row) = poll.rows.iter().find(|row| row.instrument_key == key) else {
-                    return ExitCheck::Gap("exit_quote_missing");
-                };
-                let Some(quote) = row.quote.as_ref() else {
-                    return ExitCheck::Gap("exit_quote_missing");
-                };
-                if quote.receipt != *time {
-                    return ExitCheck::Gap("exit_quote_receipt_mismatch");
-                }
-                quotes.push(quote.clone());
-            }
-            evaluate_exit_quotes(&quotes, at, stop, units)
+    let Some(raw_polls) = window else {
+        return ExitCheck::Gap("exit_archive_gap_or_overflow");
+    };
+    let Some(polls) = complete_exit_polls(raw_polls, at, HOLD_MS, MAX_POLL_GAP_MS) else {
+        return ExitCheck::Gap("exit_window_incomplete");
+    };
+    let mut quotes = Vec::with_capacity(polls.len());
+    for (time, poll) in polls {
+        let Some(row) = poll.rows.iter().find(|row| row.instrument_key == key) else {
+            return ExitCheck::Gap("exit_quote_missing");
+        };
+        let Some(quote) = row.quote.as_ref() else {
+            return ExitCheck::Gap("exit_quote_missing");
+        };
+        if quote.receipt != *time {
+            return ExitCheck::Gap("exit_quote_receipt_mismatch");
         }
+        quotes.push(quote.clone());
     }
+    evaluate_exit_quotes(&quotes, at, stop, units)
 }
 
 fn evaluate_exit_quotes(quotes: &[Quote], at: i64, stop: Price, units: u64) -> ExitCheck {

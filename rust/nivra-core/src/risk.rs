@@ -210,10 +210,6 @@ impl RiskMode {
             Self::Halted => "HALTED",
         }
     }
-
-    pub fn admits_buys(self) -> bool {
-        self == Self::Active
-    }
 }
 
 /// Which way an exit revision moves risk. Only [`Revision::Raise`] counts

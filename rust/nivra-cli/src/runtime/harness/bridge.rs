@@ -77,7 +77,7 @@ impl<'a> Bridge<'a> {
             run_id,
             grant,
             definitions: bridge_definitions(cfg, true)?,
-            limits: cfg.effective_tools(),
+            limits: cfg.tools.clone(),
             web_budget: Default::default(),
             web_transport,
             seen: BTreeSet::new(),

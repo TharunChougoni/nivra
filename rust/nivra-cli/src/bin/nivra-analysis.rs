@@ -49,18 +49,9 @@ fn run() -> Result<(), ()> {
         return Err(());
     }
     if code == b"daily_history_summary_v1" {
-        use nivra_core::daily_research::{self, ArchiveDataset, Dataset};
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum HistoryInput {
-            Archive(ArchiveDataset),
-            Legacy(Dataset),
-        }
-        let summary = match serde_json::from_slice(&raw).map_err(|_| ())? {
-            HistoryInput::Archive(input) => daily_research::evaluate_archive(&input),
-            HistoryInput::Legacy(input) => daily_research::evaluate(&input),
-        }
-        .map_err(|_| ())?;
+        use nivra_core::daily_research::{self, ArchiveDataset};
+        let input: ArchiveDataset = serde_json::from_slice(&raw).map_err(|_| ())?;
+        let summary = daily_research::evaluate_archive(&input).map_err(|_| ())?;
         let mut observations = vec![serde_json::json!({"instruments":summary.instruments,"bars":summary.bars,"first_day":summary.first_day,"last_day":summary.last_day}).to_string(), "Exploratory unadjusted historical close returns, not strategy P&L. No fills, fees, point-in-time universe or corporate-action adjustment inferred. Not out-of-sample evidence, strategy acceptance or promotion. No live authority.".into()];
         observations.extend(summary.ranked_close_returns.iter().map(ToString::to_string));
         let output = AnalysisResult {

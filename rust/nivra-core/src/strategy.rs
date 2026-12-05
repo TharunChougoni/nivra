@@ -531,29 +531,6 @@ pub fn rank(spec: &StrategySpec, snapshot: FeatureSnapshot) -> Result<Vec<ScanRo
     }
     Ok(rows)
 }
-/// Exact default-scanner compatibility projection. Membership is explicit;
-/// cached screening reasons, rather than metadata receipt age, match legacy discovery.
-/// This preserves legacy discovery semantics while sharing the feature library.
-pub fn evaluate_default_scanner(
-    spec: &StrategySpec,
-    scanner: &crate::execution::Scanner,
-    universe: &[String],
-    now: i64,
-    max_age: i64,
-) -> Result<ScanSnapshot, String> {
-    use crate::{execution::ScreenPolicy, finance::Amount};
-    // Validate before indexing the default composition's three filters.
-    validate_default_composition(spec)?;
-    let amount = |v: f64| Amount::parse(&v.to_string()).map_err(|_| "strategy_screen_decimal");
-    let policy = ScreenPolicy {
-        min_price: amount(spec.filters[0].threshold)?,
-        min_traded_value: amount(spec.filters[1].threshold)?,
-        min_circuit_distance_bps: amount(spec.filters[2].threshold)?,
-    };
-    policy.validate().map_err(|_| "strategy_screen_policy")?;
-    evaluate_default_scanner_with_policy(spec, scanner, universe, now, max_age, &policy)
-}
-
 fn validate_default_composition(spec: &StrategySpec) -> Result<(), String> {
     // Admit the composition independently of the exact decimal runtime policy.
     spec.validate()?;

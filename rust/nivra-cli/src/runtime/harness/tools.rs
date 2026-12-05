@@ -585,8 +585,7 @@ pub(super) fn checked_call_with(
 /// and schema, for the pi agent bridge. The harness's config gates apply; the
 /// bridge narrows the set per lane.
 pub(crate) fn bridge_definitions(cfg: &PlannerConfig, lane_requests: bool) -> Result<Vec<Value>> {
-    let limits = cfg.effective_tools();
-    let mut tools = data_tool_definitions(&limits)?;
+    let mut tools = data_tool_definitions(&cfg.tools)?;
     // Intraday context needs the decision-evidence policy; without it every
     // call would fail, so the tool is not offered.
     if cfg.decision_evidence.is_none() {

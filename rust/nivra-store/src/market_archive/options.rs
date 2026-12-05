@@ -729,33 +729,6 @@ impl Drop for OptionTapeReader {
     }
 }
 
-/// Materialize one bounded full-session option tape up to `watermark` and return
-/// both the tape and the archive connection.
-pub fn read_option_tape(
-    db: Client,
-    session: NaiveDate,
-    watermark: i64,
-    bounds: OptionTapeBounds,
-) -> Result<(OptionSessionTape, Client)> {
-    let mut reader = OptionTapeReader::open(db, session, watermark, bounds)?;
-    let capacity = usize::try_from(reader.summary().events).unwrap_or(0);
-    let mut events = Vec::with_capacity(capacity.min(bounds.max_events));
-    while let Some(event) = reader.next_event()? {
-        events.push(event);
-    }
-    let summary = reader.summary().clone();
-    let db = reader.finish()?;
-    Ok((
-        OptionSessionTape {
-            session,
-            watermark,
-            summary,
-            events,
-        },
-        db,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{

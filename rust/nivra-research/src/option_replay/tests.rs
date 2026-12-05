@@ -302,7 +302,11 @@ fn eligibility_coverage_records_mandate_and_missing_before_ranking() -> Result<(
         .observations
         .push(missing_spot(Some(json!({"escalate": false}))));
 
-    let mandate = MandateSpec::nifty_weekly();
+    let mandate = MandateSpec {
+        underlying_key: "NSE_INDEX|Nifty 50".into(),
+        underlying_symbol: "NIFTY".into(),
+        require_weekly: true,
+    };
     let with_verdict = assess_cohorts(&policy, &mandate, &[cohort])?;
 
     // Clearing gate verdicts must not change pre-ranking eligibility or coverage.
@@ -497,7 +501,11 @@ fn eligibility_coverage_classifies_exit_gaps_and_aggregates_sessions() -> Result
         Some(vec![quote("55", 65, at2 + HOLD_MS, at2 + HOLD_MS)]),
     );
 
-    let mandate = MandateSpec::nifty_weekly();
+    let mandate = MandateSpec {
+        underlying_key: "NSE_INDEX|Nifty 50".into(),
+        underlying_symbol: "NIFTY".into(),
+        require_weekly: true,
+    };
     let ready = assess_cohorts(&policy, &mandate, std::slice::from_ref(&s2))?;
     assert!(!ready.totals.shadow_collection_required);
     s2.observations[0].gate.spot.as_mut().unwrap().source_ms = at2 - 2_001;
@@ -578,42 +586,15 @@ fn eligibility_coverage_classifies_exit_gaps_and_aggregates_sessions() -> Result
     ];
     assert!(complete_exit_polls(&gapped_window, at1, HOLD_MS, MAX_POLL_GAP_MS).is_none());
     assert_eq!(
-        coverage::evaluate_exit_coverage(
-            &coverage::ExitSource::Window {
-                window: None,
-                at: at1
-            },
-            at1,
-            "NSE_FO|fixture",
-            price("40"),
-            65,
-        ),
+        coverage::evaluate_window_exit(None, at1, "NSE_FO|fixture", price("40"), 65),
         coverage::ExitCheck::Gap("exit_archive_gap_or_overflow")
     );
     assert_eq!(
-        coverage::evaluate_exit_coverage(
-            &coverage::ExitSource::Window {
-                window: Some(&good_window),
-                at: at1
-            },
-            at1,
-            "NSE_FO|fixture",
-            price("40"),
-            65,
-        ),
+        coverage::evaluate_window_exit(Some(&good_window), at1, "NSE_FO|fixture", price("40"), 65),
         coverage::ExitCheck::Covered
     );
     assert_eq!(
-        coverage::evaluate_exit_coverage(
-            &coverage::ExitSource::Window {
-                window: Some(&good_window),
-                at: at1
-            },
-            at1,
-            "NSE_FO|missing",
-            price("40"),
-            65,
-        ),
+        coverage::evaluate_window_exit(Some(&good_window), at1, "NSE_FO|missing", price("40"), 65),
         coverage::ExitCheck::Gap("exit_quote_missing")
     );
     let mismatched_receipt = vec![
@@ -634,11 +615,8 @@ fn eligibility_coverage_classifies_exit_gaps_and_aggregates_sessions() -> Result
         ),
     ];
     assert_eq!(
-        coverage::evaluate_exit_coverage(
-            &coverage::ExitSource::Window {
-                window: Some(&mismatched_receipt),
-                at: at1
-            },
+        coverage::evaluate_window_exit(
+            Some(&mismatched_receipt),
             at1,
             "NSE_FO|fixture",
             price("40"),

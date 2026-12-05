@@ -53,11 +53,9 @@ Experiments, verdicts and findings live in `../research.sqlite`; edits to a
 draft never change a recorded result.
 "#;
 
-const MIGRATION_NOTE: &str = "notes/workspace-migration.md";
-
-/// Create the tree, refresh the README, seed one document per configured
-/// fallback and move a pre-tree layout. Every step converges, so a repeated
-/// or interrupted call ends in the same tree.
+/// Create the tree, refresh the README and seed one document per configured
+/// fallback. Every step converges, so a repeated or interrupted call ends in
+/// the same tree.
 pub(super) fn ensure(root: &Path, fallback: &[String]) -> Result<()> {
     for name in DIRS {
         ensure_private_dir(root, &root.join(name))?;
@@ -66,7 +64,7 @@ pub(super) fn ensure(root: &Path, fallback: &[String]) -> Result<()> {
     for name in fallback {
         seed_fallback(root, name)?;
     }
-    migrate(root)
+    Ok(())
 }
 
 /// A strategy folder name: 1 to 64 ASCII letters, digits, `_` or `-`.
@@ -200,113 +198,6 @@ reports to `replays/` and live paper outcomes per session to `live.md`.\n",
         works = cell(3),
         fails = cell(4),
     ))
-}
-
-/// Move the pre-tree `scripts/` and `params/` into the tree once. Strategy
-/// sources (`on_observation` or `on_bars`) become `strategies/<stem>/draft.luau`
-/// with a hashed version; their params become `draft.json`; everything else
-/// goes to `scratch/`. Each move is listed in `notes/workspace-migration.md`.
-fn migrate(root: &Path) -> Result<()> {
-    let mut moved = Vec::new();
-    for legacy in ["scripts", "params"] {
-        let dir = root.join(legacy);
-        match fs::symlink_metadata(&dir) {
-            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
-            _ => continue,
-        }
-        let mut files: Vec<(String, PathBuf)> = fs::read_dir(&dir)
-            .map_err(|_| "workspace_migration_failed")?
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
-            .collect();
-        files.sort();
-        for (name, path) in files {
-            let Some(bytes) = regular(&path) else {
-                continue;
-            };
-            if !component_ok(&name) || name.starts_with(".tmp-") {
-                continue;
-            }
-            let dest = destination(root, legacy, &name, &bytes)?;
-            let placed = place(root, &path, dest, &bytes)?;
-            moved.push(format!(
-                "- `{legacy}/{name}` -> `{}`",
-                placed.strip_prefix(root).unwrap_or(&placed).display()
-            ));
-        }
-        let empty = fs::read_dir(&dir)
-            .map_err(|_| "workspace_migration_failed")?
-            .next()
-            .is_none();
-        if empty {
-            fs::remove_dir(&dir).map_err(|_| "workspace_migration_failed")?;
-        }
-    }
-    if moved.is_empty() {
-        return Ok(());
-    }
-    let note = root.join(MIGRATION_NOTE);
-    let mut text = regular(&note)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_else(|| {
-            "# Workspace migration\n\nThe host moved these files from the old flat layout \
-into the research tree. Nothing was deleted.\n"
-                .to_owned()
-        });
-    text.push('\n');
-    text.push_str(&moved.join("\n"));
-    text.push('\n');
-    write_if_changed(root, &note, text.as_bytes())
-}
-
-fn strategy_source(bytes: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(bytes);
-    text.contains("function on_observation(") || text.contains("function on_bars(")
-}
-
-fn destination(root: &Path, legacy: &str, name: &str, bytes: &[u8]) -> Result<PathBuf> {
-    let strategies = root.join("strategies");
-    if let Some(stem) = name.strip_suffix(".luau")
-        && legacy == "scripts"
-        && strategy_name_ok(stem)
-        && strategy_source(bytes)
-    {
-        write_version(root, stem, bytes, None)?;
-        return Ok(strategies.join(stem).join("draft.luau"));
-    }
-    let stem = name
-        .strip_suffix(".params.json")
-        .or_else(|| name.strip_suffix(".json"));
-    if let Some(stem) = stem
-        && strategy_name_ok(stem)
-        && strategies.join(stem).join("draft.luau").exists()
-    {
-        return Ok(strategies.join(stem).join("draft.json"));
-    }
-    Ok(root.join("scratch").join(name))
-}
-
-/// Rename `from` to `dest`, or to `<stem>-<sha8>.<ext>` when `dest` holds
-/// other bytes. A destination with the same bytes only drops the source.
-fn place(root: &Path, from: &Path, dest: PathBuf, bytes: &[u8]) -> Result<PathBuf> {
-    let dest = match regular(&dest) {
-        Some(existing) if existing == bytes => {
-            fs::remove_file(from).map_err(|_| "workspace_migration_failed")?;
-            return Ok(dest);
-        }
-        Some(_) => {
-            let file = dest.file_name().and_then(|n| n.to_str()).unwrap_or("moved");
-            let (stem, ext) = file.split_once('.').unwrap_or((file, "txt"));
-            dest.with_file_name(format!("{stem}-{}.{ext}", &digest(bytes)[..8]))
-        }
-        None => dest,
-    };
-    if let Some(parent) = dest.parent() {
-        ensure_private_dir(root, parent)?;
-    }
-    refuse_symlink(&dest)?;
-    fs::rename(from, &dest).map_err(|_| "workspace_migration_failed")?;
-    Ok(dest)
 }
 
 /// The tree a host write lands in.

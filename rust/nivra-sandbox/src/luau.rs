@@ -31,7 +31,7 @@ use std::{
     fmt,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
@@ -237,7 +237,6 @@ struct Meter {
     origin: Instant,
     /// Nanoseconds after `origin`.
     deadline: AtomicU64,
-    tripped: Arc<AtomicBool>,
 }
 
 impl Meter {
@@ -248,7 +247,6 @@ impl Meter {
             ticks: AtomicU64::new(0),
             origin: Instant::now(),
             deadline: AtomicU64::new(u64::MAX),
-            tripped: Arc::default(),
         }
     }
 
@@ -275,9 +273,7 @@ impl Meter {
     fn overrun(&self, read_clock: bool) -> Option<LuauErrorCode> {
         if self.ticks.load(Relaxed) > self.max_ticks {
             Some(LuauErrorCode::InstructionLimit)
-        } else if self.tripped.load(Relaxed)
-            || (read_clock && self.now() >= self.deadline.load(Relaxed))
-        {
+        } else if read_clock && self.now() >= self.deadline.load(Relaxed) {
             Some(LuauErrorCode::WallDeadline)
         } else {
             None
@@ -358,13 +354,6 @@ impl LuauVm {
         globals.raw_set("nivra", freeze_strict_table(&lua, nivra)?)?;
         lua.sandbox(true)?;
         Ok(lua)
-    }
-
-    /// Set this from any thread to stop the script with
-    /// `wall_deadline_exceeded`. It stays set, and every later invocation
-    /// fails, until the caller clears it.
-    pub fn deadline_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.meter.tripped)
     }
 
     /// Change the wall time of every later invocation.
