@@ -624,14 +624,17 @@ writes the normalized observations in the same archive transaction. A provider
 row with invalid fields stays in the envelope and is skipped during
 normalization.
 
-The spool holds up to 64 MiB per session, plus a transient SQLite rollback
-journal. If staging fails, the controller stops and records an `archive_gap`
+The spool holds up to 64 MiB per session, plus a write-ahead log that is cut
+back to 4 MiB after each checkpoint. Every commit is durable (`journal_mode=WAL`,
+`synchronous=FULL`) with one log flush. If staging fails, the controller stops and records an `archive_gap`
 when it can still write to the book. The writer retries queued receipts in
 order and also drains spools under earlier dated session directories.
 
 Pushed Full receipts take the same path: the feed keeps at most 512 accepted
-receipts and hands them to the controller, which stages each one in the spool
-before the book can act on it. A burst beyond that queue keeps the newest
+receipts and hands them to the controller, which stages each drained batch in
+the spool, in receipt order and in one transaction, before the book can act on
+any of them. A receipt that does not fit is refused alone; the rest are still
+staged. A burst beyond that queue keeps the newest
 frames and records one `quote_tape_gap` tick with reason `archive_push_gap`
 and the dropped count. A spool that cannot take them records the same gap
 instead of failing the book: pushed depth is evidence debt, not a trade.

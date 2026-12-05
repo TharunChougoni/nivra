@@ -1539,6 +1539,13 @@ Unscored prospects drop out. The result feeds the same candidate, trigger and
 shortlist paths as the built-in ranking. The two-second quote gate and all
 execution checks are unchanged.
 
+The sandbox scores on its own thread, once per `evaluate_ms`, so a slow
+ranker never holds up the controller's quotes and orders. Until a new score
+lands, the last admitted ranking for the same version and universe stays in
+force; before the first score lands the built-in ranking is used. A score is
+admitted only if the active version and the dated universe are still the ones
+it was scored for. Otherwise it is discarded and the new selection is scored.
+
 The scanner falls back to the built-in ranking and logs
 `strategy_selection_fallback` when any of these happen:
 

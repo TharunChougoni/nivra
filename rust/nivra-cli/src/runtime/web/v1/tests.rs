@@ -214,12 +214,17 @@ fn meta_is_authenticated_conditional_and_only_projects_explicit_identity() {
     assert_eq!(plain["revisions"], revisions(&view.lock().unwrap(), None));
 
     // A published summary is announced once with the revisions its body embeds.
+    // Views queued behind the publisher thread coalesce; the newest one is
+    // always the one encoded.
     let mut later = view.lock().unwrap().clone();
     later["portfolio"]["fills"] = serde_json::json!([{"fee":"1.00"}]);
+    let mut between = later.clone();
+    between["portfolio"]["fills"] = serde_json::json!([{"fee":"1.00"}, {"fee":"2.00"}]);
     let after = revisions(&later, None);
     let cursor = nivra_cli::event_feed::snapshot(0)["next"].as_u64().unwrap();
-    publish_summary(&later, None);
-    publish_summary(&later, None);
+    publish_summary(later.clone(), None);
+    publish_summary(later.clone(), None);
+    flush_summary();
     let etag = get_prepared_summary().unwrap().etag.clone();
     let announced = nivra_cli::event_feed::snapshot(cursor)["events"]
         .as_array()
@@ -230,6 +235,12 @@ fn meta_is_authenticated_conditional_and_only_projects_explicit_identity() {
         .collect::<Vec<_>>();
     assert_eq!(announced.len(), 1);
     assert_eq!(announced[0]["revisions"], after);
+    publish_summary(between, None);
+    publish_summary(later.clone(), None);
+    flush_summary();
+    let encoded: serde_json::Value =
+        serde_json::from_str(&get_prepared_summary().unwrap().json).unwrap();
+    assert_eq!(encoded["counts"]["fills"], 1);
     reset_prepared_summary();
 
     let health_reply = health("", &view);

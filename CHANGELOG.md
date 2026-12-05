@@ -84,6 +84,23 @@
 
 ### Changed
 
+- **Archive spool staging, live ranking and dashboard encoding no longer block
+  the controller.** Each drained slice of pushed Full receipts is staged in the
+  session's `archive-spool.sqlite` in one durable transaction, in receipt
+  order, still before the book can act on any of them; a receipt past the
+  64 MiB bound is refused alone and counted in `archive_push_gap`. The spool
+  now runs `journal_mode=WAL` with `synchronous=FULL` (one log flush per
+  commit, log cut back to 4 MiB after each checkpoint). A non-default live
+  ranker scores on its own thread once per `evaluate_ms`; the last admitted
+  ranking for the same version and universe stays in force meanwhile, and a
+  score for a selection or universe no longer in force is discarded. The
+  dashboard summary is redacted, hashed and gzipped on one coalescing
+  publisher thread (newest view wins) instead of the controller thread.
+  `nivra-tools live-sim` now stages every pushed receipt in a real spool and
+  reports `quote_age_at_apply`, `archive_stage` and `dashboard_publish`; run it
+  with `TMPDIR` on a real disk. On a btrfs NVMe disk at 540 ticks/s,
+  tick-to-order p50 fell from 24.1 ms to 12.0 ms and archive staging p50 from
+  17.5 ms to 5.4 ms (median of 5 alternating runs per side).
 - **Lower live tick-to-order tail latency and controller CPU.** No-action
   strategy call timing telemetry (`strategy_call_timing` /
   `option_strategy_call_timing`) is buffered in memory and flushed in a single
@@ -204,6 +221,10 @@
 
 ### Upgrade
 
+1. Nothing to run for the archive spool: an existing `archive-spool.sqlite`
+   switches itself to WAL when the controller opens it, and `-wal` and `-shm`
+   files now sit beside it while the controller runs. Do not copy the spool
+   file alone while the controller is running.
 1. Remove `research_env`, `strategy_review`, `python_path`, `bwrap_path`,
    `env_dir`, and `env_sha256` from your planner config (including nested
    `workspace` and `sandbox` blocks), and set `candidate_compute.strategy.abi`

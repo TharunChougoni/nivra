@@ -2,11 +2,15 @@
 //! Drives the real `market_feed::Cache`, `Link::ingest`, `Worker::snapshot_at`,
 //! `Observation` encoding, hardened `nivra strategy-worker` IPC (`vwap_trend`
 //! and `nifty_option_orb_vwap`), and SQLite paper book validation & commit
-//! (`Portfolio` + `strategy_action` + `strategy_call_timing`), with no network
-//! or broker access. Paper only.
+//! (`Portfolio` + `strategy_action` + `strategy_call_timing`), the durable
+//! market-archive spool every pushed receipt is staged in before the book can
+//! act on it, and the dashboard summary publisher, with no network or broker
+//! access. Paper only. Run it with `TMPDIR` on the paper host's disk class:
+//! on tmpfs every `fsync` is free and the staging numbers mean nothing.
 use super::{
-    Config, Result,
+    Config, MarketArchiveSettings, Result,
     controller_events::{Event, Inbox},
+    market_archive::capture::Writer as ArchiveWriter,
     market_feed::{
         self, Demand, Mode, Settings,
         sim::{SimFeedSetup, SimFeeder},
@@ -344,6 +348,20 @@ fn execute(args: &Args) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let c = sim_config(dir.path())?;
     let mut db = open_book(&c)?;
+    // The durable spool the controller stages pushed receipts in. Its archive
+    // has no password file, so the replay worker stays offline and every
+    // staged receipt is still in the spool when the run ends.
+    let spool_dir = dir.path().join("archive-spool");
+    fs::create_dir_all(&spool_dir)?;
+    let mut archive = ArchiveWriter::start(
+        &spool_dir,
+        &dir.path().join("sessions"),
+        MarketArchiveSettings {
+            url: "postgresql://nivra@127.0.0.1:1/nivra".into(),
+            password_file: dir.path().join("archive-password-absent"),
+            retention: Default::default(),
+        },
+    )?;
 
     // Build cash instruments (2,000) and Nifty option chain (10).
     let cash_instruments: Vec<Instrument> = (0..args.names)
@@ -750,6 +768,12 @@ fn execute(args: &Args) -> Result<()> {
     let mut observe_cache_us = Stats::new();
     let mut selection_refresh_us = Stats::new();
     let mut protection_commit_us = Stats::new();
+    let mut archive_stage_us = Stats::new();
+    let mut quote_age_at_apply_us = Stats::new();
+    let mut dashboard_publish_us = Stats::new();
+    let mut archive_envelopes: u64 = 0;
+    let mut archive_stage_failures: u64 = 0;
+    let mut archive_feed_dropped: u64 = 0;
     let mut cash_tracker = SleeveTracker::new();
     let mut option_tracker = SleeveTracker::new();
     let mut cash_pushed_clocks: BTreeMap<String, (i64, i64)> = BTreeMap::new();
@@ -813,6 +837,26 @@ fn execute(args: &Args) -> Result<()> {
             selection_refresh_us.push(t_sel);
             snapshot_total_us.push(t0.elapsed().as_micros() as u64);
             refreshes += 1;
+
+            // The maintenance pass publishes the dashboard summary from the
+            // controller thread; only the hand-off is timed, not the view.
+            let view = json!({
+                "paper_only": true,
+                "live_enabled": false,
+                "as_of_ms": snapshot.now,
+                "status": "model_plan_ready",
+                "portfolio": &p,
+                "ranking": scan.ranking.iter().take(10).collect::<Vec<_>>(),
+                "discovery": {
+                    "prospects": selection.keys().iter().map(|key| json!({
+                        "instrument_key": key,
+                        "sample": scan.samples.get(key.as_str()),
+                    })).collect::<Vec<_>>(),
+                },
+            });
+            let publish_start = Instant::now();
+            super::web::publish_summary(view, None);
+            dashboard_publish_us.push(publish_start.elapsed().as_micros() as u64);
             next_refresh += Duration::from_secs(1);
         }
 
@@ -830,7 +874,17 @@ fn execute(args: &Args) -> Result<()> {
         if events.contains(Event::Feed) {
             feed_events += 1;
             let updates = worker.drain_depth()?;
-            let _ = worker.drain_archive()?;
+            // Stage every accepted pushed receipt durably before the book can
+            // act on it, exactly as `commit_pushed_depth` does.
+            let (envelopes, dropped) = worker.drain_archive()?;
+            archive_feed_dropped += dropped;
+            if !envelopes.is_empty() {
+                let stage_start = Instant::now();
+                let staged = archive.stage_batch(&envelopes).unwrap_or(0);
+                archive_stage_failures += (envelopes.len() - staged) as u64;
+                archive_stage_us.push(stage_start.elapsed().as_micros() as u64);
+                archive_envelopes += envelopes.len() as u64;
+            }
 
             // 1) Held protection depth -> apply_protection_receipt + SQLite commit.
             if !updates.held.is_empty() {
@@ -967,7 +1021,14 @@ fn execute(args: &Args) -> Result<()> {
                 continue;
             }
             let poll_start = Instant::now();
+            let fills_before = p.fills.len();
             run.poll(&mut db, &c, &mut p, &mut scan, &sim_now, None)?;
+            for fill in &p.fills[fills_before..] {
+                if let Some(clock) = &fill.quote_clock {
+                    let age_ms = fill.at.saturating_sub(clock.receipt).max(0);
+                    quote_age_at_apply_us.push(age_ms as u64 * 1000);
+                }
+            }
             if !run.has_call() {
                 let commit_us = poll_start.elapsed().as_micros() as u64;
                 let finished_at = Instant::now();
@@ -1123,6 +1184,23 @@ fn execute(args: &Args) -> Result<()> {
         late_ticks,
     ) = reader.join().map_err(|_| "live_sim_reader_panicked")?;
 
+    // Every staged receipt must be durable in the spool: the offline replay
+    // worker never removed one.
+    archive.stop();
+    let spool_rows = rusqlite::Connection::open_with_flags(
+        spool_dir.join("archive-spool.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map(|spool| count_rows(&spool, "batches"))
+    .unwrap_or(0);
+    let spool_journal: String = rusqlite::Connection::open_with_flags(
+        spool_dir.join("archive-spool.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .and_then(|spool| spool.pragma_query_value(None, "journal_mode", |r| r.get(0)))
+    .unwrap_or_default();
+    let archive_staged = archive_envelopes.saturating_sub(archive_stage_failures);
+
     // Sample worker RSS before retiring/dropping worker processes.
     let controller_rss_kib = self_peak_rss_kib();
     let worker_rss_kib = cash_run.host_peak_rss_kib() + option_run.host_peak_rss_kib();
@@ -1203,8 +1281,12 @@ fn execute(args: &Args) -> Result<()> {
          work:   cash_calls={} (act={} noop={}) opt_calls={} (act={} noop={}) fills={} (cash={} opt={} prot_exits={})\n\
          errors: strategy_failures={} (cash={} opt={}) stale_quote_refusals={} outcomes={:?}\n\
          sqlite: strategy_action={} ticks={} timing_cash={} timing_opt={} refusals={}\n\
+         archive: envelopes={} staged={} spool_rows={} stage_failures={} feed_dropped={} spool_journal={}\n\
          --- latencies (MAX_FINANCIAL_AGE={}ms, within_budget={}) ---\n\
          tick_to_order (all):     {}\n\
+         quote_age_at_apply:      {}\n\
+         archive_stage (drain):   {}\n\
+         dashboard_publish:       {}\n\
            cash (vwap_trend):     {}\n\
            opt  (orb_vwap):       {}\n\
          strategy_ipc (all):      {}\n\
@@ -1267,9 +1349,18 @@ fn execute(args: &Args) -> Result<()> {
         sqlite_cash_timing_rows,
         sqlite_opt_timing_rows,
         sqlite_refusal_rows,
+        archive_envelopes,
+        archive_staged,
+        spool_rows,
+        archive_stage_failures,
+        archive_feed_dropped,
+        spool_journal,
         MAX_FINANCIAL_AGE_MS,
         within_age_budget,
         combined_t2o.format_ms(),
+        quote_age_at_apply_us.format_ms(),
+        archive_stage_us.format_ms(),
+        dashboard_publish_us.format_ms(),
         cash_tracker.metrics.tick_to_order_us.format_ms(),
         option_tracker.metrics.tick_to_order_us.format_ms(),
         combined_ipc.format_ms(),
@@ -1343,6 +1434,14 @@ fn execute(args: &Args) -> Result<()> {
                 "strategy_failures": cash_failures + option_failures,
                 "stale_quote_refusals": stale_refusals,
                 "within_age_budget": within_age_budget,
+                "archive": {
+                    "envelopes": archive_envelopes,
+                    "staged": archive_staged,
+                    "spool_rows": spool_rows,
+                    "stage_failures": archive_stage_failures,
+                    "feed_dropped": archive_feed_dropped,
+                    "spool_journal_mode": spool_journal,
+                },
                 "sqlite_rows": {
                     "strategy_action": sqlite_action_rows,
                     "ticks": sqlite_tick_rows,
@@ -1355,6 +1454,9 @@ fn execute(args: &Args) -> Result<()> {
                 "tick_to_order_all": combined_t2o.summary_ms(),
                 "tick_to_order_cash": cash_tracker.metrics.tick_to_order_us.summary_ms(),
                 "tick_to_order_option": option_tracker.metrics.tick_to_order_us.summary_ms(),
+                "quote_age_at_apply": quote_age_at_apply_us.summary_ms(),
+                "archive_stage": archive_stage_us.summary_ms(),
+                "dashboard_publish": dashboard_publish_us.summary_ms(),
                 "strategy_ipc_all": combined_ipc.summary_ms(),
                 "strategy_ipc_cash": cash_tracker.metrics.ipc_us.summary_ms(),
                 "strategy_vm_cash": cash_tracker.metrics.vm_call_us.summary_ms(),
@@ -1390,9 +1492,14 @@ fn execute(args: &Args) -> Result<()> {
         fs::write(path, serde_json::to_vec_pretty(&report)?)?;
     }
 
-    if ticks_invalid > 0 || cash_failures > 0 || option_failures > 0 {
+    if ticks_invalid > 0
+        || cash_failures > 0
+        || option_failures > 0
+        || archive_stage_failures > 0
+        || spool_rows != archive_staged
+    {
         return Err(format!(
-            "live_sim_errors invalid_ticks={ticks_invalid} cash_failures={cash_failures} option_failures={option_failures}"
+            "live_sim_errors invalid_ticks={ticks_invalid} cash_failures={cash_failures} option_failures={option_failures} archive_stage_failures={archive_stage_failures} spool_rows={spool_rows} staged={archive_staged}"
         )
         .into());
     }

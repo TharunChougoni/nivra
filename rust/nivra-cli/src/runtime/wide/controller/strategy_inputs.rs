@@ -233,16 +233,16 @@ impl Controller {
         Ok(())
     }
 
-    /// Stage the pushed receipts the feed accepted. A spool that cannot take
-    /// them is evidence debt: one gap row records the count, not a silent loss.
+    /// Stage the pushed receipts the feed accepted, in one durable spool
+    /// transaction. A spool that cannot take them is evidence debt: one gap
+    /// row records the count, not a silent loss.
     fn stage_pushed(&mut self, envelopes: Vec<String>, dropped: u64) -> Result<()> {
-        let mut failed = dropped;
-        for envelope in envelopes {
-            match self.archive.as_ref().map(|writer| writer.stage(&envelope)) {
-                Some(Ok(())) => {}
-                _ => failed = failed.saturating_add(1),
-            }
-        }
+        let staged = match self.archive.as_ref() {
+            Some(writer) => writer.stage_batch(&envelopes).unwrap_or(0),
+            None => 0,
+        };
+        let refused = u64::try_from(envelopes.len().saturating_sub(staged)).unwrap_or(u64::MAX);
+        let failed = dropped.saturating_add(refused);
         if failed > 0 {
             let dropped = usize::try_from(failed).unwrap_or(usize::MAX);
             self.tape_gap(millis(), "archive_push_gap", dropped)?;

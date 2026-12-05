@@ -275,10 +275,87 @@ pub(crate) fn update_prepared_summary(
     replace_prepared_summary(view, revisions(view, root))
 }
 
-/// Prepares the summary every loop and announces it when [`PublishGate`]
-/// fires.
-pub(crate) fn publish_summary(view: &serde_json::Value, root: Option<&Path>) {
-    let current = revisions(view, root);
+/// A view waiting for the summary publisher thread.
+struct SummaryJob {
+    view: serde_json::Value,
+    root: Option<PathBuf>,
+}
+
+/// One coalescing slot: a newer view replaces one not yet encoded, and the
+/// publisher always encodes the newest view before it sleeps, so the final
+/// state is never dropped.
+struct PublisherSlot {
+    pending: Option<SummaryJob>,
+    encoding: bool,
+}
+
+static PUBLISHER: Mutex<PublisherSlot> = Mutex::new(PublisherSlot {
+    pending: None,
+    encoding: false,
+});
+static PUBLISHER_CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+static PUBLISHER_STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn publisher_slot() -> std::sync::MutexGuard<'static, PublisherSlot> {
+    match PUBLISHER.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn wait_publisher(
+    slot: std::sync::MutexGuard<'static, PublisherSlot>,
+) -> std::sync::MutexGuard<'static, PublisherSlot> {
+    match PUBLISHER_CHANGED.wait(slot) {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn start_publisher() -> bool {
+    std::thread::Builder::new()
+        .name("dashboard-summary".into())
+        .spawn(|| {
+            loop {
+                let job = {
+                    let mut slot = publisher_slot();
+                    loop {
+                        if let Some(job) = slot.pending.take() {
+                            slot.encoding = true;
+                            break job;
+                        }
+                        slot = wait_publisher(slot);
+                    }
+                };
+                // A failed encode keeps the previous summary; it must not
+                // stop later views from being published.
+                let _ = std::panic::catch_unwind(|| encode_summary(job));
+                publisher_slot().encoding = false;
+                PUBLISHER_CHANGED.notify_all();
+            }
+        })
+        .is_ok()
+}
+
+/// Hands the loop's view to the publisher thread, which redacts, hashes and
+/// compresses it and announces it when [`PublishGate`] fires. The controller
+/// thread only swaps the view into the slot.
+pub(crate) fn publish_summary(view: serde_json::Value, root: Option<&Path>) {
+    let job = SummaryJob {
+        view,
+        root: root.map(Path::to_path_buf),
+    };
+    if !*PUBLISHER_STARTED.get_or_init(start_publisher) {
+        // Without a publisher thread the view is encoded here, never lost.
+        encode_summary(job);
+        return;
+    }
+    publisher_slot().pending = Some(job);
+    PUBLISHER_CHANGED.notify_all();
+}
+
+fn encode_summary(job: SummaryJob) {
+    let current = revisions(&job.view, job.root.as_deref());
     let (fire, announced) = {
         let mut gate = match PUBLISH_GATE.lock() {
             Ok(guard) => guard,
@@ -286,9 +363,18 @@ pub(crate) fn publish_summary(view: &serde_json::Value, root: Option<&Path>) {
         };
         (gate.step(&current, millis()), gate.announced())
     };
-    let prepared = replace_prepared_summary(view, announced);
+    let prepared = replace_prepared_summary(&job.view, announced);
     if fire {
         nivra_cli::event_feed::summary_changed(&prepared.etag, &prepared.revisions);
+    }
+}
+
+/// Wait until every view handed to the publisher is encoded.
+#[cfg(test)]
+pub(crate) fn flush_summary() {
+    let mut slot = publisher_slot();
+    while slot.pending.is_some() || slot.encoding {
+        slot = wait_publisher(slot);
     }
 }
 
@@ -326,6 +412,7 @@ pub(crate) fn get_prepared_summary() -> Option<Arc<PreparedSummary>> {
 
 #[cfg(test)]
 pub(crate) fn reset_prepared_summary() {
+    flush_summary();
     let mut lock = match PREPARED_SUMMARY.write() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),

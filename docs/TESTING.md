@@ -150,11 +150,23 @@ Nifty option chain) through the real `market_feed::Cache`, `Link::ingest`,
 `Worker::snapshot`, `Observation` encoder, persistent hardened
 `nivra strategy-worker` processes (`vwap_trend.luau` and
 `nifty_option_orb_vwap.luau`), and WAL+FULL SQLite paper book validation and
-commits (`Portfolio`, `strategy_action`, `strategy_call_timing`). It prints
+commits (`Portfolio`, `strategy_action`, `strategy_call_timing`). Every pushed
+Full receipt is staged in a real durable archive spool before the book acts on
+it, and a 1 Hz dashboard summary is handed to the summary publisher. It prints
 p50/p95/p99/max tick-to-order latency (against `MAX_FINANCIAL_AGE = 2000 ms`),
+quote age at apply, archive staging latency, dashboard publish latency,
 strategy IPC latency, SQLite commit latency, 1 Hz feed snapshot/scan latency,
 CPU usage, peak RSS, and error/fill counts, and accepts `--json FILE` for
-machine-readable comparisons.
+machine-readable comparisons. It fails when a staged receipt is missing from
+the spool.
+
+The book and spool live in a temporary directory. Set `TMPDIR` to a directory
+on the same kind of disk the paper host uses: on tmpfs every `fsync` is free
+and the staging and commit numbers measure nothing.
+
+```sh
+TMPDIR=/var/tmp target/release/nivra-tools live-sim --json /var/tmp/live-sim.json
+```
 
 
 The ignored option archive fixture measures table and index growth and

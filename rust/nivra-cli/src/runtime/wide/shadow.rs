@@ -111,6 +111,27 @@ fn selection_default_fallback(
     }
 }
 
+/// The identity of the dated universe a live score was computed from.
+fn universe_id(instruments: &[Instrument]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for instrument in instruments {
+        instrument.key.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+type LiveScore = std::result::Result<super::super::discovery::LiveRanking, LiveFailure>;
+
+/// A live score running off the controller thread, with the selection and
+/// universe it was scored for. Its result is admitted only while both are
+/// still the ones in force.
+pub(super) struct PendingLive {
+    sha256: String,
+    universe: u64,
+    result: std::sync::mpsc::Receiver<LiveScore>,
+}
+
 #[derive(Default)]
 pub(super) struct ShadowSelection {
     pub(super) last_evaluation: Option<i64>,
@@ -123,6 +144,9 @@ pub(super) struct ShadowSelection {
     pub(super) chosen_name: Option<String>,
     pub(super) previous_active: Option<String>,
     pub(super) live: Option<super::super::discovery::LiveRanking>,
+    /// The universe `live` was scored from.
+    pub(super) live_universe: u64,
+    pub(super) pending_live: Option<PendingLive>,
     pub(super) source: Option<nivra_sandbox::library::Version>,
     pub(super) fallback: Option<LiveFallback>,
     pub(super) fallback_count: u64,
@@ -243,6 +267,7 @@ impl ShadowSelection {
         let Some(cfg) = settings.strategy_selection.as_ref().filter(|s| s.enabled) else {
             self.mode = super::super::discovery::StrategySelectionMode::Shadow;
             self.live = None;
+            self.pending_live = None;
             return;
         };
         if self
@@ -266,7 +291,7 @@ impl ShadowSelection {
             } else {
                 hash.clone()
             };
-            self.live = None;
+            self.retain_live();
             self.reason = None;
             self.chosen_name = None;
             self.status = Some(serde_json::json!({
@@ -329,7 +354,7 @@ impl ShadowSelection {
         self.previous_active = Some(previous.clone());
         self.chosen_name = chosen_name.clone();
         self.state = selection.state.clone();
-        self.live = None;
+        self.retain_live();
         if self
             .source
             .as_ref()
@@ -370,6 +395,18 @@ impl ShadowSelection {
             eprintln!("strategy_selection {status}");
         }
         self.status = Some(status);
+        self.refresh_status();
+    }
+    /// A new evaluation rescores the selection, but the ranking already in
+    /// force stays until the new score lands, unless the selection moved.
+    fn retain_live(&mut self) {
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.sha256 != self.state.active)
+        {
+            self.live = None;
+        }
     }
     fn version(
         &mut self,
@@ -385,6 +422,10 @@ impl ShadowSelection {
         self.source = Some(version.clone());
         Ok(version)
     }
+    /// The live ranking in force at `now`. Scoring runs off the controller
+    /// thread: while a score is in flight the last admitted ranking for the
+    /// same selection and universe stays in force, and a result scored for a
+    /// selection or universe no longer in force is refused.
     pub(super) fn live_ranking(
         &mut self,
         settings: &super::super::discovery::Settings,
@@ -396,33 +437,52 @@ impl ShadowSelection {
         let Some(cfg) = settings.strategy_selection.as_ref().filter(|s| s.enabled) else {
             self.mode = super::super::discovery::StrategySelectionMode::Shadow;
             self.live = None;
+            self.pending_live = None;
             return None;
         };
         if !cfg.mode.is_live() {
             self.mode = super::super::discovery::StrategySelectionMode::Shadow;
             self.live = None;
+            self.pending_live = None;
             return None;
         }
         self.mode = super::super::discovery::StrategySelectionMode::Live;
         if self.state.active == nivra_sandbox::selector::DEFAULT_ID {
             self.live = None;
+            self.pending_live = None;
             self.refresh_status();
             return None;
         }
+        let universe = universe_id(instruments);
+        self.admit_live(universe, projection, now);
+        let cached = self
+            .live
+            .as_ref()
+            .filter(|live| {
+                live.sha256 == self.state.active
+                    && self.live_universe == universe
+                    && live_overlaps(live, projection)
+            })
+            .cloned();
         // Reuse the last score set between selection evaluations; the sandbox
         // runs at the selector interval, not on every scanner rank tick.
-        if self
+        let fresh = self
             .last_live
-            .is_some_and(|at| now.saturating_sub(at) < cfg.evaluate_ms)
-        {
-            if let Some(live) = self.live.as_ref() {
-                if live_overlaps(live, projection) {
-                    return Some(live.clone());
-                }
-            } else {
-                return None;
-            }
+            .is_some_and(|at| now.saturating_sub(at) < cfg.evaluate_ms);
+        if self.pending_live.is_none() && !(fresh && (cached.is_some() || self.live.is_none())) {
+            self.dispatch_live(cfg, settings, scan, instruments, universe, now);
         }
+        cached
+    }
+    fn dispatch_live(
+        &mut self,
+        cfg: &super::super::discovery::StrategySelectionSettings,
+        settings: &super::super::discovery::Settings,
+        scan: &Scanner,
+        instruments: &[Instrument],
+        universe: u64,
+        now: i64,
+    ) {
         self.last_live = Some(now);
         let sha = self.state.active.clone();
         let version = match self.version(&cfg.library_path, &sha) {
@@ -432,25 +492,79 @@ impl ShadowSelection {
                 let (reason, detail) = failure.identity();
                 self.set_fallback(reason, detail, now, &sha);
                 self.refresh_status();
-                return None;
+                return;
             }
         };
         self.chosen_name = Some(bounded_name(&version.name));
-        match score_live(settings, &version, scan, instruments, projection, now) {
-            Ok(ranking) => {
-                self.live = Some(ranking.clone());
-                self.clear_fallback(now);
+        // Freeze the dated cache here; the thread never sees live evidence.
+        let mut cache = scan.clone();
+        cache
+            .samples
+            .retain(|key, _| instruments.iter().any(|i| &i.key == key));
+        let settings = settings.clone();
+        let (sender, result) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("live-ranker".into())
+            .spawn(move || {
+                let _ = sender.send(score_live(&settings, &version, cache, now));
+            });
+        match spawned {
+            Ok(_) => {
+                self.pending_live = Some(PendingLive {
+                    sha256: sha,
+                    universe,
+                    result,
+                });
+            }
+            Err(_) => {
+                self.live = None;
+                let (reason, detail) =
+                    LiveFailure::Sandbox(nivra_sandbox::Failure::Unavailable).identity();
+                self.set_fallback(reason, detail, now, &sha);
                 self.refresh_status();
-                Some(ranking)
+            }
+        }
+    }
+    /// Take a finished score. A result for a selection or universe no longer
+    /// in force is refused and the selection rescored at once.
+    fn admit_live(&mut self, universe: u64, projection: &serde_json::Value, now: i64) {
+        let Some(pending) = &self.pending_live else {
+            return;
+        };
+        let score = match pending.result.try_recv() {
+            Ok(score) => score,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err(LiveFailure::Sandbox(nivra_sandbox::Failure::Unavailable))
+            }
+        };
+        let Some(pending) = self.pending_live.take() else {
+            return;
+        };
+        if pending.sha256 != self.state.active || pending.universe != universe {
+            self.last_live = None;
+            return;
+        }
+        let score = score.and_then(|ranking| {
+            if live_overlaps(&ranking, projection) {
+                Ok(ranking)
+            } else {
+                Err(LiveFailure::NoEligibleCandidates)
+            }
+        });
+        match score {
+            Ok(ranking) => {
+                self.live = Some(ranking);
+                self.live_universe = universe;
+                self.clear_fallback(now);
             }
             Err(failure) => {
                 self.live = None;
                 let (reason, detail) = failure.identity();
-                self.set_fallback(reason, detail, now, &sha);
-                self.refresh_status();
-                None
+                self.set_fallback(reason, detail, now, &pending.sha256);
             }
         }
+        self.refresh_status();
     }
     pub(super) fn cached_live(&self) -> Option<&super::super::discovery::LiveRanking> {
         self.live.as_ref()
@@ -502,15 +616,9 @@ fn score_luau_source(
 fn score_live(
     settings: &super::super::discovery::Settings,
     version: &nivra_sandbox::library::Version,
-    scan: &Scanner,
-    instruments: &[Instrument],
-    projection: &serde_json::Value,
+    cache: Scanner,
     now: i64,
-) -> std::result::Result<super::super::discovery::LiveRanking, LiveFailure> {
-    let mut cache = scan.clone();
-    cache
-        .samples
-        .retain(|key, _| instruments.iter().any(|i| &i.key == key));
+) -> LiveScore {
     let strategy = settings.strategy.clone().unwrap_or_default();
     let metadata_age = settings
         .market_feed
@@ -560,15 +668,11 @@ fn score_live(
             LiveFailure::InvalidScores
         });
     }
-    let ranking = super::super::discovery::LiveRanking {
+    Ok(super::super::discovery::LiveRanking {
         sha256: version.sha256.clone(),
         name: bounded_name(&version.name),
         scores,
-    };
-    if !live_overlaps(&ranking, projection) {
-        return Err(LiveFailure::NoEligibleCandidates);
-    }
-    Ok(ranking)
+    })
 }
 
 #[derive(Default)]

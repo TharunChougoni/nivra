@@ -408,7 +408,7 @@ impl Controller {
                 super::market_context(&self.index_context, self.derivatives_context.as_ref());
         }
         *self.view.lock().map_err(|_| Fail::new("dashboard_lock"))? = v_json.clone();
-        super::super::super::web::publish_summary(&v_json, Some(&c.directory));
+        super::super::super::web::publish_summary(v_json, Some(&c.directory));
         Ok(interval_ms)
     }
 

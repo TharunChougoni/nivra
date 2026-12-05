@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 const SPOOL_NAME: &str = "archive-spool.sqlite";
 const PAGE_BYTES: u32 = 4096;
 const SPOOL_PAGES: u32 = 64 * 1024 * 1024 / PAGE_BYTES;
+/// The write-ahead log is truncated back to this after each checkpoint, so
+/// the spool's disk bound stays the page bound plus one transient log.
+const WAL_LIMIT_BYTES: u32 = 4 * 1024 * 1024;
 const RETRY_MS: i64 = 5_000;
 
 type PendingUniverse = Arc<Mutex<Option<(NaiveDate, Vec<nivra_core::execution::Instrument>)>>>;
@@ -109,25 +112,30 @@ impl Writer {
         }
     }
 
-    /// Commit the original bytes before the ledger can publish a reference.
-    /// The worker holds the spool lock only while it reads or deletes a row.
-    pub(in crate::runtime) fn stage(&self, raw: &str) -> Result<()> {
+    /// Commit the original bytes of every receipt, in order and in one
+    /// durable transaction, before the ledger can publish a reference to any
+    /// of them. Returns how many were staged; the caller records an explicit
+    /// gap for the rest, so a refusal is never a silent worker drop. The
+    /// worker holds the spool lock only while it reads or deletes a row.
+    pub(in crate::runtime) fn stage_batch(&self, raws: &[impl AsRef<str>]) -> Result<usize> {
         let Some(notify) = &self.notify else {
             return Err("archive_capture_stopped".into());
         };
-        let spool = self.spool.lock().map_err(|_| "archive_spool_unavailable")?;
-        if spool.push(raw).is_err() {
-            // The caller records an explicit `archive_quote_gap` at the
-            // receipt's own time, so this is not a silent worker drop.
-            return Err("archive_spool_unavailable".into());
+        if raws.is_empty() {
+            return Ok(0);
         }
+        let staged = self
+            .spool
+            .lock()
+            .map_err(|_| "archive_spool_unavailable")?
+            .push_all(raws);
         if matches!(
             notify.try_send(()),
             Err(mpsc::TrySendError::Disconnected(()))
         ) {
             return Err("archive_capture_stopped".into());
         }
-        Ok(())
+        Ok(staged)
     }
 
     pub(in crate::runtime) fn take_dropped(&self) -> u64 {
@@ -194,18 +202,45 @@ impl Spool {
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        // WAL with FULL sync makes each commit durable with one log fsync
+        // instead of the rollback journal's three.
         db.execute_batch(
-            "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, raw TEXT NOT NULL)",
         )?;
         db.pragma_update(None, "max_page_count", pages)?;
+        db.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
         Ok(Self(db))
     }
 
     fn push(&self, raw: &str) -> Result<()> {
         self.0
-            .execute("INSERT INTO batches(raw) VALUES(?1)", [raw])?;
+            .prepare("INSERT INTO batches(raw) VALUES(?1)")?
+            .execute([raw])?;
         Ok(())
+    }
+
+    /// Stage receipts in order in one transaction. A batch the disk bound
+    /// refuses is retried one receipt at a time, so the receipts that fit are
+    /// still staged exactly as a lone receipt always was.
+    fn push_all(&mut self, raws: &[impl AsRef<str>]) -> usize {
+        let whole = (|| -> rusqlite::Result<()> {
+            let tx = self.0.transaction()?;
+            {
+                let mut insert = tx.prepare("INSERT INTO batches(raw) VALUES(?1)")?;
+                for raw in raws {
+                    insert.execute([raw.as_ref()])?;
+                }
+            }
+            tx.commit()
+        })();
+        match whole {
+            Ok(()) => raws.len(),
+            Err(_) => raws
+                .iter()
+                .filter(|raw| self.push(raw.as_ref()).is_ok())
+                .count(),
+        }
     }
 
     fn first(&self) -> Result<Option<(i64, String)>> {
@@ -343,8 +378,19 @@ impl Capture {
             }
             let spool = self.prior.as_ref().expect("open prior archive spool");
             let Some((id, raw)) = spool.first()? else {
+                // Closing the last connection checkpoints and removes the log.
                 self.prior = None;
                 fs::remove_file(path)?;
+                for suffix in ["-wal", "-shm"] {
+                    let mut sibling = path.clone().into_os_string();
+                    sibling.push(suffix);
+                    match fs::remove_file(sibling) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                            return Err(error.into());
+                        }
+                        _ => {}
+                    }
+                }
                 self.backlog.pop_front();
                 return Ok(Replay::Progress);
             };
@@ -439,12 +485,19 @@ mod tests {
         let batches = ["a".repeat(3500), "b".repeat(3500), "c".repeat(9000)];
         let mut sink = FakeSink::default();
         let dropped = AtomicU64::new(0);
-        let spool = Spool::open(&path, 4).unwrap();
-        spool.push(&batches[0]).unwrap();
-        spool.push(&batches[1]).unwrap();
-        assert!(spool.push(&batches[2]).is_err());
-        assert!(fs::metadata(&path).unwrap().len() <= 4 * u64::from(PAGE_BYTES));
-        drop(spool);
+        let mut spool = Spool::open(&path, 4).unwrap();
+        // One drained batch commits in order; the receipt past the disk bound
+        // is refused alone and the ones that fit are still staged.
+        assert_eq!(spool.push_all(&batches), 2);
+        assert!(spool.push("d".repeat(9000).as_str()).is_err());
+        let disk = |suffix: &str| {
+            let mut file = path.clone().into_os_string();
+            file.push(suffix);
+            fs::metadata(file).map_or(0, |meta| meta.len())
+        };
+        assert!(disk("") + disk("-wal") <= 4 * u64::from(PAGE_BYTES) + u64::from(WAL_LIMIT_BYTES));
+        // A crash before any checkpoint loses nothing that was committed.
+        std::mem::forget(spool);
 
         let (report_prior, _) = mpsc::channel();
         let spool = Arc::new(Mutex::new(Spool::open(&path, 4).unwrap()));

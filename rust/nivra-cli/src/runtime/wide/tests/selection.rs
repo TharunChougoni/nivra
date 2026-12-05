@@ -66,6 +66,28 @@ fn live_settings(path: &std::path::Path) -> super::super::discovery::Settings {
     }))
     .unwrap()
 }
+/// Rank and wait for any score the call started off the controller thread.
+fn settle(
+    observer: &mut ShadowSelection,
+    settings: &super::super::discovery::Settings,
+    scan: &Scanner,
+    instruments: &[Instrument],
+    projection: &serde_json::Value,
+    now: i64,
+) -> Option<super::super::discovery::LiveRanking> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let live = observer.live_ranking(settings, scan, instruments, projection, now);
+        if observer.pending_live.is_none() {
+            return live;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "live score never landed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
 fn add_live_version(
     path: &std::path::Path,
     source: &str,
@@ -172,9 +194,8 @@ fn live_selection_scores_reorder_filter_and_change_candidates() {
     observer.evaluate(&settings, &scan, now, false, &[0.001, 0.001]);
     assert_eq!(observer.status.as_ref().unwrap()["reason"], "BestEvidence");
     assert_eq!(observer.state.active, version.sha256);
-    let live = observer
-        .live_ranking(&settings, &scan, &instruments, &default, now)
-        .expect("live scores");
+    let live =
+        settle(&mut observer, &settings, &scan, &instruments, &default, now).expect("live scores");
     assert_eq!(live.scores.len(), 2);
     let ranked = super::super::super::discovery::project_with_live(
         &scan,
@@ -222,6 +243,50 @@ fn live_selection_scores_reorder_filter_and_change_candidates() {
     assert_eq!(status["chosen_name"], "live-candidate");
     assert_eq!(status["previous_active"], "default");
     assert!(status["recent"].as_array().unwrap().len() <= 8);
+
+    // Scoring runs off the controller thread: past the selector interval a
+    // rescore starts and the admitted ranking stays in force meanwhile.
+    let later = now + 60_000;
+    let (fresh_scan, _) = live_scan(later);
+    let in_flight = observer
+        .live_ranking(&settings, &fresh_scan, &instruments, &default, later)
+        .expect("admitted ranking stays in force");
+    assert_eq!(in_flight.scores, live.scores);
+    assert!(observer.pending_live.is_some());
+    // A score for a selection no longer in force is refused, never applied;
+    // the new selection is scored instead.
+    let other_path = dir.path().join("other.sqlite");
+    let other = add_live_version(
+        &other_path,
+        "function score(s) return { A = 9, C = 1 } end",
+        serde_json::json!({}),
+        &label,
+    );
+    let other_settings = live_settings(&other_path);
+    observer.state.active = other.sha256.clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let switched = loop {
+        let ranked =
+            observer.live_ranking(&other_settings, &fresh_scan, &instruments, &default, later);
+        if let Some(ranked) = ranked {
+            break ranked;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "new selection never scored"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert_eq!(switched.sha256, other.sha256);
+    assert_eq!(switched.scores["A"], 9.0);
+    // A universe change refuses a score taken from the old one.
+    let narrower = &instruments[..2];
+    observer.last_live = None;
+    assert!(
+        observer
+            .live_ranking(&other_settings, &fresh_scan, narrower, &default, later)
+            .is_none()
+    );
 }
 #[test]
 fn reviewed_research_ranker_scores_from_the_registered_source() {
@@ -277,9 +342,15 @@ fn reviewed_research_ranker_scores_from_the_registered_source() {
     let mut observer = ShadowSelection::default();
     observer.evaluate(&discovery, &scan, now, false, &[0.001, 0.001]);
     assert!(
-        observer
-            .live_ranking(&discovery, &scan, &instruments, &baseline, now)
-            .is_none()
+        settle(
+            &mut observer,
+            &discovery,
+            &scan,
+            &instruments,
+            &baseline,
+            now
+        )
+        .is_none()
     );
 
     // A subsequent workspace edit cannot change the reviewed source.
@@ -296,9 +367,15 @@ fn reviewed_research_ranker_scores_from_the_registered_source() {
         observer.status.as_ref().unwrap()["reason"],
         "ReviewedPaperTrial"
     );
-    let live = observer
-        .live_ranking(&discovery, &scan, &instruments, &baseline, now)
-        .unwrap();
+    let live = settle(
+        &mut observer,
+        &discovery,
+        &scan,
+        &instruments,
+        &baseline,
+        now,
+    )
+    .unwrap();
     let ranked = super::super::super::discovery::project_with_live(
         &scan,
         &instruments,
@@ -339,9 +416,15 @@ fn shadow_selection_never_scores_or_requests_live_ranking() {
         ..Default::default()
     };
     assert!(
-        observer
-            .live_ranking(&settings, &scan, &instruments, &projection, now)
-            .is_none()
+        settle(
+            &mut observer,
+            &settings,
+            &scan,
+            &instruments,
+            &projection,
+            now
+        )
+        .is_none()
     );
     assert!(observer.live.is_none());
     assert!(observer.source.is_none());
@@ -349,9 +432,15 @@ fn shadow_selection_never_scores_or_requests_live_ranking() {
     assert!(observer.cached_live().is_none());
     settings.strategy_selection = None;
     assert!(
-        observer
-            .live_ranking(&settings, &scan, &instruments, &projection, now)
-            .is_none()
+        settle(
+            &mut observer,
+            &settings,
+            &scan,
+            &instruments,
+            &projection,
+            now
+        )
+        .is_none()
     );
     let plain = super::super::super::discovery::project(&scan, &instruments, &settings, now);
     assert_eq!(
@@ -395,9 +484,15 @@ fn live_fallbacks_cover_selection_sandbox_and_source_failures() {
     observer.status = Some(serde_json::json!({"regime":"range"}));
     observer.state.active = "ab".repeat(32);
     assert!(
-        observer
-            .live_ranking(&settings, &scan, &instruments, &projection, now)
-            .is_none()
+        settle(
+            &mut observer,
+            &settings,
+            &scan,
+            &instruments,
+            &projection,
+            now
+        )
+        .is_none()
     );
     assert_eq!(
         observer.status.as_ref().unwrap()["fallback"]["detail"],
@@ -429,9 +524,15 @@ fn live_fallbacks_cover_selection_sandbox_and_source_failures() {
             ..Default::default()
         };
         assert!(
-            observer
-                .live_ranking(&settings, &scan, &instruments, &projection, now)
-                .is_none()
+            settle(
+                &mut observer,
+                &settings,
+                &scan,
+                &instruments,
+                &projection,
+                now
+            )
+            .is_none()
         );
         let fallback = &observer.status.as_ref().unwrap()["fallback"];
         assert_eq!(fallback["detail"], detail);
@@ -491,9 +592,15 @@ fn live_fallbacks_cover_selection_sandbox_and_source_failures() {
             ..Default::default()
         };
         assert!(
-            observer
-                .live_ranking(&settings, &scan, &instruments, &projection, now)
-                .is_none()
+            settle(
+                &mut observer,
+                &settings,
+                &scan,
+                &instruments,
+                &projection,
+                now
+            )
+            .is_none()
         );
         assert_eq!(
             observer.status.as_ref().unwrap()["fallback"]["detail"],
@@ -519,9 +626,15 @@ fn live_fallbacks_cover_selection_sandbox_and_source_failures() {
         ..Default::default()
     };
     assert!(
-        observer
-            .live_ranking(&settings, &scan, &instruments, &restricted, now)
-            .is_none()
+        settle(
+            &mut observer,
+            &settings,
+            &scan,
+            &instruments,
+            &restricted,
+            now
+        )
+        .is_none()
     );
     assert_eq!(
         observer.status.as_ref().unwrap()["fallback"]["detail"],
@@ -547,9 +660,15 @@ fn live_fallbacks_cover_selection_sandbox_and_source_failures() {
         ..Default::default()
     };
     assert!(
-        observer
-            .live_ranking(&settings, &scan, &instruments, &projection, now)
-            .is_some()
+        settle(
+            &mut observer,
+            &settings,
+            &scan,
+            &instruments,
+            &projection,
+            now
+        )
+        .is_some()
     );
     // Selector-level fallbacks keep their existing reasons plus live detail.
     for (stale, path, detail) in [
