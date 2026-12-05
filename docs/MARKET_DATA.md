@@ -835,6 +835,75 @@ ex-date. See [research](RESEARCH.md) for how the offline analysis runtime uses
 them.
 
 
+## Research history releases
+
+Research can also read outside market data from the `research_history`
+schema in the archive database. Live trading, the controller and the paper
+book never read it. The schema holds whole releases: each row belongs to one
+release, and a release is loaded, checked, made active and dropped as a unit.
+Prices are whole paise as the source printed them and are never adjusted in
+the database.
+
+| Table | Holds |
+| --- | --- |
+| `releases` | One row per release: dataset name, the SHA-256 of its `manifest.json`, the manifest and `complete` |
+| `active_releases` | The release each dataset name reads by default |
+| `instruments`, `daily_bars`, `corporate_actions` | Daily cash bars, with stated splits and bonuses |
+| `option_contracts`, `option_minute_bars`, `index_minute_bars` | Option and index minute bars |
+| `option_lots`, `option_sessions` | The official lot of each session and expiry, and whether the session matched NSE's daily files |
+
+An instrument key is `NSE_EQ|ISIN` for the company's newest ISIN. An
+earlier stretch of prices that a demerger cut off is its own key,
+`NSE_EQ|ISIN#n`, with its own corporate actions.
+
+### Load a release
+
+[`research_history_schema.sql`](../packaging/research/research_history_schema.sql)
+creates the schema. Apply it once to a database that has TimescaleDB, and
+again safely after an upgrade:
+
+```sh
+psql ARCHIVE_URL -f packaging/research/research_history_schema.sql
+```
+
+[`load_release.py`](../packaging/research/load_release.py) loads one release
+directory. It needs Python 3.14 and `psql`. Run it after the close:
+
+```sh
+python3 packaging/research/load_release.py load RELEASE_DIR -- psql ARCHIVE_URL
+```
+
+The loader checks each file against the manifest's SHA-256, loads and
+compresses it, compares every row with the file, and only then marks the
+release complete and active. A repeat run of a complete release does nothing.
+A half-loaded release is removed and loaded again. `verify` repeats the
+comparison and `drop` removes a release. Release files are not in the
+repository, and a dataset whose licence forbids redistribution stays on the
+hosts that loaded it.
+
+### Read a release
+
+`nivra_store::market_archive::research_history` is the only reader. Each
+call opens one repeatable-read, read-only transaction, so a research job
+cannot change `research_history` or the live archive, and a release made
+active during a read cannot mix into it.
+
+- A `ReleaseRef` names a dataset and, optionally, the manifest SHA-256 to pin.
+  The reader resolves it to one complete release whose name matches, or fails
+  with `research_history_release_missing`, `research_history_release_mismatch`,
+  `research_history_release_incomplete` or
+  `research_history_release_unit_mismatch`. A database without the schema
+  fails with `research_history_schema_missing`.
+- `read_daily_batches` and `daily_snapshot` read a daily release with the
+  same rules as archive bar jobs: batches in date order, coverage, the
+  `ordered_sha256` identity, and the release's splits and bonuses inside the
+  window restated onto its last session. A `source` price basis across a
+  recorded ex-date fails with `corporate_action_missing`.
+- `usable_option_sessions` lists the session-expiries the release marked
+  usable. `option_session_data` reads one of them whole: the lot, the
+  contracts, their minute bars and the index minutes. A session marked unusable
+  fails with `research_history_option_session_unusable`.
+
 ## Nifty option tape
 
 With `nifty_options.enabled`, the controller records the dated, bounded Nifty

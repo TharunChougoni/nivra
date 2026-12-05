@@ -16,6 +16,7 @@ pub use corporate::{
 pub mod options;
 mod quote_replay;
 mod reader;
+pub mod research_history;
 mod retention;
 mod universes;
 mod writer;
@@ -37,6 +38,11 @@ pub use quote_replay::{
 pub use reader::{
     MAX_QUOTE_BODY_BYTES, QuoteBodies, quote_receipt_bodies, quote_receipt_ids, quote_reference,
     quote_watermark,
+};
+pub use research_history::{
+    HistoryIndexBar, HistoryOptionBar, HistoryOptionContract, OptionSessionData, OptionSessionRef,
+    ReleaseInfo, ReleaseRef, daily_snapshot, option_session_data, read_daily_batches,
+    resolve_release, usable_option_sessions,
 };
 pub use retention::{
     MaintenanceReport, Request as MaintenanceRequest, RetentionWindows, TableRetention, ist_date,

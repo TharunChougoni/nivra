@@ -1,7 +1,7 @@
 //! Read timestamp-ordered cash bars from one read-only archive snapshot.
 use super::{AppliedBasis, Client, Result, corporate_actions};
 use chrono::{Datelike, NaiveDate};
-use nivra_core::corporate::{AppliedActions, PriceBasis, adjust_paise};
+use nivra_core::corporate::{AppliedActions, PriceBasis, RecordedAction, adjust_paise};
 use postgres::{IsolationLevel, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -228,7 +228,7 @@ pub fn read_bar_batches(
     db: &mut Client,
     window: &BarWindow,
     statement_budget: Duration,
-    mut on_batch: impl FnMut(i64, &[String], &[Bar]) -> Result<()>,
+    on_batch: impl FnMut(i64, &[String], &[Bar]) -> Result<()>,
 ) -> Result<BarCoverage> {
     if !window.validate() {
         return Err("archive_bars_window_invalid".into());
@@ -281,18 +281,64 @@ pub fn read_bar_batches(
     // it. They are read inside the same snapshot as the bars, so the prices a
     // replay sees and the actions it applied describe one archive state.
     let key_refs = keys.iter().map(String::as_str).collect::<Vec<_>>();
-    let mut recorded = Vec::new();
-    let mut by_instrument: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut actions = Vec::new();
     for row in corporate_actions(&mut tx, &key_refs, window.from, window.to)? {
         let instrument = keys
             .iter()
             .position(|key| *key == row.instrument_key)
             .ok_or("corporate_action_instrument_missing")?;
+        actions.push((instrument, row.action()?));
+    }
+    let input = ReplayInput {
+        keys,
+        index,
+        actions,
+    };
+    let coverage = replay_cursor(
+        &mut tx,
+        window,
+        input,
+        |tx, candidates| market_days(tx, window, candidates),
+        on_batch,
+    )?;
+    tx.commit()?;
+    Ok(coverage)
+}
+
+/// What one ordered read replays: the instrument keys in replay order, each
+/// stored id's position among them, and the recorded actions whose ex-date is
+/// inside the window, by position.
+pub(super) struct ReplayInput {
+    pub keys: Vec<String>,
+    pub index: BTreeMap<i32, usize>,
+    pub actions: Vec<(usize, RecordedAction)>,
+}
+
+/// Fetch the declared `research_bars` cursor, restate each batch onto the
+/// window's last session and report coverage. The cursor yields
+/// `(day | bar_ms, instrument_id, o, h, l, c, volume)` ordered by time, then
+/// instrument. `market_days` names which candidate weekdays any instrument
+/// traded on, from the same source as the cursor.
+pub(super) fn replay_cursor(
+    tx: &mut Transaction<'_>,
+    window: &BarWindow,
+    input: ReplayInput,
+    market_days: impl FnOnce(&mut Transaction<'_>, &[NaiveDate]) -> Result<BTreeSet<NaiveDate>>,
+    mut on_batch: impl FnMut(i64, &[String], &[Bar]) -> Result<()>,
+) -> Result<BarCoverage> {
+    let ReplayInput {
+        keys,
+        index,
+        actions,
+    } = input;
+    let mut recorded = Vec::with_capacity(actions.len());
+    let mut by_instrument: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (instrument, action) in actions {
         by_instrument
             .entry(instrument)
             .or_default()
             .push(recorded.len());
-        recorded.push(row.action()?);
+        recorded.push(action);
     }
     if window.price_basis == PriceBasis::Source && !recorded.is_empty() {
         // A source-price replay would compare a pre-split entry with a
@@ -400,55 +446,34 @@ pub fn read_bar_batches(
             .map(|byte| format!("{byte:02x}"))
             .collect(),
     };
-    let coverage = classify_coverage(
-        &mut tx,
-        window,
-        requested_keys,
-        &observed,
-        bar_count,
-        rejected,
-        &basis,
-    )?;
-    tx.commit()?;
-    Ok(coverage)
-}
-
-/// Split the read into observed, missing and partial days. A weekday with no
-/// bar for any instrument is a holiday or a market-wide gap; it is counted
-/// apart. A weekday where the market traded but the request has no bar is
-/// missing; a day where only some requested keys traded is partial.
-fn classify_coverage(
-    tx: &mut Transaction<'_>,
-    window: &BarWindow,
-    requested_keys: usize,
-    observed: &BTreeMap<NaiveDate, BTreeSet<usize>>,
-    bars: usize,
-    rejected: BTreeMap<String, usize>,
-    basis: &AppliedBasis,
-) -> Result<BarCoverage> {
-    let explicit = window.instruments.is_some();
+    // A weekday with no bar for any instrument is a holiday or a market-wide
+    // gap; only an explicit request asks the source whether others traded.
     let candidates: Vec<NaiveDate> = window
         .from
         .iter_days()
         .take_while(|day| *day <= window.to)
         .filter(|day| day.weekday().number_from_monday() <= 5 && !observed.contains_key(day))
         .collect();
-    let market = if explicit && !candidates.is_empty() {
-        market_days(tx, window, &candidates)?
+    let market = if window.instruments.is_some() && !candidates.is_empty() {
+        market_days(tx, &candidates)?
     } else {
         BTreeSet::new()
     };
     Ok(classify(
         window,
         requested_keys,
-        observed,
-        bars,
+        &observed,
+        bar_count,
         rejected,
         &market,
-        basis,
+        &basis,
     ))
 }
 
+/// Split the read into observed, missing and partial days. A weekday with no
+/// bar for any instrument is a holiday or a market-wide gap; it is counted
+/// apart. A weekday where the market traded but the request has no bar is
+/// missing; a day where only some requested keys traded is partial.
 fn classify(
     window: &BarWindow,
     requested_keys: usize,

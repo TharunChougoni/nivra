@@ -45,12 +45,14 @@
 //! output/input/resource enforcement, and the hardened worker frames.
 //! Removing the legacy Python/bwrap sandbox launcher and `research_env` lowered
 //! the limit by six.
+//! Two cover `research_history` (#99): release references and stated share
+//! actions failing closed, and an ignored read of loaded releases.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub const LIMIT: usize = 624;
+pub const LIMIT: usize = 626;
 
 pub fn check(root: &Path) -> Result<(usize, usize), String> {
     let rust = root.join("rust");

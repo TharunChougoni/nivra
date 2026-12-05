@@ -79,6 +79,19 @@ batches and print the two checkpointed book sizes.
 Set `NIVRA_ARCHIVE_WINDOW_PERF=1` and pass `--nocapture` to seed 22,000
 synthetic quote batches and time a one-hour tape slice across five sessions.
 
+### Research history integration test
+
+The ignored `research_history` test reads releases that `load_release.py`
+has already loaded, checks row counts against each manifest, and prints
+read times. See [research history releases](MARKET_DATA.md#research-history-releases).
+
+```sh
+export NIVRA_RESEARCH_HISTORY_TEST_URL=postgresql://postgres:PASSWORD@127.0.0.1:55441/nivra_history
+TMPDIR=/tmp cargo test --release -p nivra-store --locked loaded_releases -- --ignored --nocapture
+```
+
+The test skips with a message when the variable is unset.
+
 ### Synthetic feed load
 
 Run the feed probe in a release build on Linux.

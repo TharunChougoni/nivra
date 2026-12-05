@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Research history releases.** The `research_history` schema
+  ([`research_history_schema.sql`](packaging/research/research_history_schema.sql))
+  holds outside market data as whole, checked releases, loaded by
+  [`load_release.py`](packaging/research/load_release.py). The read-only
+  `nivra_store::market_archive::research_history` module resolves a release
+  by dataset name or manifest SHA-256, streams restated daily bars with the
+  archive's snapshot identity, and reads usable option sessions. See
+  [research history releases](docs/MARKET_DATA.md#research-history-releases).
 - `nivra strategy-check --source FILE.luau` compiles an action, bar or ranker
   script in its sandbox, runs it on a synthetic market and prints JSON: what it
   did, or the code, message and `file:line` of what it broke. See
@@ -71,6 +79,11 @@
    Luau version.
 4. Any previously built `/opt/nivra/research-env` directory on the paper host is
    no longer read and may be removed once upgraded.
+5. Optional, for research history: after the close, apply
+   `packaging/research/research_history_schema.sql` to the archive database
+   with `psql`, then load each release directory with
+   `python3 packaging/research/load_release.py load RELEASE_DIR -- psql ARCHIVE_URL`.
+   Nothing reads it until research jobs use it.
 
 ## 0.28.0 — 2026-12-04
 
