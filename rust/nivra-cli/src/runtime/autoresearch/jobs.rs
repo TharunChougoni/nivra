@@ -14,7 +14,7 @@ use nivra_core::autoresearch::{ExperimentIdentity, Rule, Stage};
 use nivra_core::time::{ist_date, ist_midnight_ms};
 use nivra_store::market_archive;
 use nivra_store::research_jobs as queue;
-use nivra_store::research_memory::{Experiment, Reserved, Store, Submission};
+use nivra_store::research_memory::{Experiment, Outcome, Reserved, Store, Submission};
 use serde_json::{Value, json};
 use std::path::{Component, PathBuf};
 
@@ -485,6 +485,47 @@ pub(super) fn submit(
         Stage::Bars => match admit_bar(c, cfg, store, &experiment, &idea.hypothesis, now)? {
             Ok((task_id, revision)) => {
                 store.bind_job(attempt.id, &task_id, revision, grant.generation, now)?;
+                if grant.kind == super::TurnKind::Goal {
+                    let mut runner = QueueJobs::new(c, cfg)?;
+                    let end = runner.run(&task_id, revision, preempted)?;
+                    let outcome = match end {
+                        JobEnd::Busy => {
+                            return Ok(json!({"status":"busy","experiment":view(&experiment),
+                                "note":"Research compute is busy; retry or work on analysis meanwhile."}));
+                        }
+                        JobEnd::Report(report) => bar_outcome(store, &experiment, &report)?,
+                        JobEnd::Invalid(reason) => Outcome::Invalid { reason },
+                        JobEnd::Failed(reason) => Outcome::Failed { reason },
+                        JobEnd::Stopped => Outcome::Preempted {
+                            reason: "decision_preempted".into(),
+                        },
+                    };
+                    let done_ms = crate::runtime::millis();
+                    store.finish(attempt.id, grant.generation, &outcome, done_ms)?;
+                    if !matches!(outcome, Outcome::Preempted { .. }) {
+                        let _ = store.mark_interpreted(experiment.id);
+                    }
+                    mirror_experiment(c, cfg, store, experiment.id)?;
+                    let done = store
+                        .experiment(experiment.id)?
+                        .ok_or("research_experiment_unknown")?;
+                    let trials_used = store.trials(campaign.id)?;
+                    let incumbents = store.cells(campaign.id)?.len();
+                    let target = settings.goal.as_ref().map(|g| g.target_incumbents);
+                    return Ok(json!({
+                        "status": done.status,
+                        "experiment": view(&done),
+                        "preempted": matches!(outcome, Outcome::Preempted { .. }),
+                        "campaign_progress": {
+                            "trials_used": trials_used,
+                            "trial_cap": campaign.trial_cap,
+                            "trials_left": campaign.trial_cap.saturating_sub(trials_used),
+                            "incumbents": incumbents,
+                            "target_incumbents": target,
+                        },
+                        "paper_only": true,
+                    }));
+                }
                 Ok(json!({"status":"queued","experiment":view(&experiment),
                     "next":"The host runs this job and brings its verdict to the next turn. End the turn now."}))
             }

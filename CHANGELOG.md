@@ -28,6 +28,15 @@
 
 ### Added
 
+- **Continuous goal-driven hill-climb mode (`autoresearch.goal`).** Setting
+  `autoresearch.goal` (`objective` and `target_incumbents`) switches the
+  autonomous research loop from single-experiment micro-turns to a continuous
+  goal session (`autoresearch_goal`) that runs `stage: "bars"` backtests inline
+  and returns scored verdicts directly to the agent, letting it hill-climb
+  across multiple strategies until `target_incumbents` are kept or the
+  campaign/window ends. Raised `turn.timeout_ms` and lane `turn_timeout_ms`
+  ceilings to `18_000_000` (5 hours), `max_tool_calls` to `2_000`, and
+  `turn.calls` to `10_000`.
 - **Local live-bot simulation & latency benchmark (`nivra-tools live-sim`).**
   Runs a reproducible, offline, paper-only end-to-end simulation at 540 ticks/s
   (2,000 LTPC equities, 20 Full-depth shortlist equities, Nifty spot, and

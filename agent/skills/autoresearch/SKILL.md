@@ -1,6 +1,6 @@
 ---
 name: autoresearch
-description: "The autonomous research loop: one falsifiable idea per turn, one strategy, one frozen evaluation, the keep rule and the trial allowance. Load it when the brief kind is autoresearch_proposal or autoresearch_interpretation."
+description: "The autonomous research loop: falsifiable ideas, Luau strategies, frozen evaluation, keep rule, trial allowance, and continuous goal-driven hill-climbing. Load it when the brief kind is autoresearch_goal, autoresearch_proposal or autoresearch_interpretation."
 ---
 
 # Autonomous research loop
@@ -21,6 +21,43 @@ Your coding tools (`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`) and
 the internet are yours for exploration in the workspace. The submitted script
 still runs in the locked sandbox with no network, so keep it self-contained.
 A score you compute yourself is not a trial and not evidence.
+
+## Continuous goal-driven hill-climbing (`autoresearch_goal`)
+
+When the brief kind is `autoresearch_goal`, you run a **continuous autonomous
+hill-climbing session** rather than stopping after one experiment. The host
+gives you up to a 5-hour window, all research tools (`research_history`,
+`idea_record`, `finding_record`, `backtest`, `shadow_status`, `option_compare`)
+plus full shell tools (`bash` with `nivra`, `python3`, `numpy`, `pandas`,
+`scipy`, `sqlite3`).
+
+1. **Orient once:** Read `research_history` once at the start of the session so
+   you know current incumbents, prior winners/losers, and recorded findings. Do
+   not re-read skill files repeatedly across iterations.
+2. **Explore & design freely:** Use your shell tools to inspect prior reports,
+   analyze failure modes, or prototype ideas before spending a trial.
+3. **Inline hill-climb loop:** Repeat autonomously without ending the turn:
+   - Record a falsifiable hypothesis with `idea_record` (name
+     `parent_experiment_id` when mutating an incumbent or refining a promising
+     near-miss).
+   - Write `strategies/<name>/draft.luau`, `draft.json`, and `STRATEGY.md`, and
+     verify with `nivra strategy-check --source ... --params ... --kind bar`.
+   - Call `backtest`: in goal mode, `stage: "bars"` runs the full frozen
+     evaluator inline (~13 s for 10 years of `nse_daily`) and returns the scored
+     verdict (`keep`/`reject`, `net_pnl`, `max_drawdown_bps`, `campaign_progress`)
+     immediately in the tool result.
+   - Immediately call `finding_record` with what the verdict taught, then decide
+     your next move:
+     - **Climb:** If an experiment was kept or came close (strong P&L, drawdown
+       slightly over limit), mutate one specific mechanism (e.g. volatility
+       scaling, exposure throttle, trend/breadth filter, stop/exit rule) to climb
+       higher on after-cost return and lower drawdown.
+     - **Pivot:** When a family stalls or lacks edge, pivot to a genuinely
+       distinct mechanism/family.
+4. **End state:** Keep iterating autonomously until
+   `campaign_progress.incumbents >= goal.target_incumbents` AND you have
+   hill-climbed the strongest incumbent(s) until improvement plateaus — or until
+   `trials_left == 0`, `preempted: true`, or the overnight window closes.
 
 ## A proposal turn
 

@@ -114,6 +114,8 @@ pub(crate) enum TurnKind {
     Interpretation,
     /// Approve or reject learned skill drafts. Runs on the review lane.
     SkillReview,
+    /// Continuous goal-driven hill-climb run with inline bar backtests.
+    Goal,
 }
 
 impl TurnKind {
@@ -138,6 +140,14 @@ impl TurnKind {
             Self::SkillReview => &[
                 ("research_history", Some("research_history")),
                 ("skill_verdict", None),
+            ],
+            Self::Goal => &[
+                ("research_history", Some("research_history")),
+                ("shadow_status", Some("shadow_status")),
+                ("idea_record", Some("idea_record")),
+                ("finding_record", Some("finding_record")),
+                ("backtest", Some("experiment_submit")),
+                ("option_compare", Some("option_compare")),
             ],
         }
     }
@@ -524,7 +534,12 @@ pub(crate) fn execute(
         }
         MemoryOp::Submit(a) => {
             let grant = grant
-                .filter(|g| matches!(g.kind, TurnKind::Proposal | TurnKind::Interpretation))
+                .filter(|g| {
+                    matches!(
+                        g.kind,
+                        TurnKind::Proposal | TurnKind::Interpretation | TurnKind::Goal
+                    )
+                })
                 .ok_or("research_autonomous_turn_required")?;
             jobs::submit(c, cfg, settings, &mut store, grant, &a, now, preempted)
         }

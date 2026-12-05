@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 const PROPOSAL_TASK: &str = "You run one step of Nivra's autonomous research loop. Follow the autoresearch skill. Propose exactly one falsifiable idea for the slot below: read research_history first (and check unassigned_ideas in this brief if non-empty), record the idea with idea_record (or reuse an unassigned idea_id) with mechanism, falsifier, family, regime and comparator, write one Luau strategy at strategies/<name>/draft.luau (archive_bars_luau_v1 for stage bars, strategy_actions_luau_v1 for stage quote_replay) and verify it with `nivra strategy-check` before submitting, then call backtest once with the idea id, the script path, its params and the stage. The host freezes the dates, universe, cash-sleeve capital and costs and keeps only what beats cash and its pinned parent. Change one thing from a parent. End the turn after the submission.";
 const INTERPRET_TASK: &str = "The host scored one experiment under its frozen evaluator; the verdict below is final. Record what it teaches with finding_record: the observation, where it holds, its limitation and the next test. A negative result is a good result. If the status is invalid and repair_allowed is true, fix the cause in a new script version and call backtest once more with the same idea id; otherwise do not submit. Keep a short note under notes/ that cites the experiment and finding ids.";
 const REVIEW_TASK: &str = "Review each learned skill draft below for the research lane. Approve a reproducible procedure supported by findings from at least two distinct experiments that uses only research tools. Reject a performance claim dressed as a procedure, a draft that conflicts with recorded evidence, or one that asks for tools research does not have. Call skill_verdict once per draft with its name and digest.";
+const GOAL_TASK: &str = "You are running in continuous goal-driven autonomous research mode. Follow the autoresearch hill-climb skill. Do NOT stop after one experiment: keep exploring, writing Luau strategies (archive_bars_luau_v1 for stage bars), verifying with `nivra strategy-check`, running `backtest` (which runs the frozen 10-year evaluator inline and returns the scored verdict immediately), recording findings with `finding_record`, and hill-climbing your best incumbents (parent_experiment_id) or pivoting to stronger mechanisms until the goal's target_incumbents is reached and refined, or trials/window end. Use your shell tools (python3, numpy, pandas, scipy, sqlite3) freely to analyze data and design better ideas before spending trials.";
 /// Maximum trading sessions before `last_sealed` to fall back when the latest
 /// sealed session's daily bars are not archived yet.
 pub(crate) const MAX_TAPE_LOOKBACK_SESSIONS: usize = 5;
@@ -549,6 +550,39 @@ fn advance(
             "For a prospect-ranking hypothesis, call option_compare with the hypothesis and gate, tightest_spread, lowest_cost or deepest_touch. The result compares hypothetical selection with the frozen gate. A result is research evidence only and opens no position."
         );
     }
+    if let Some(goal) = &settings.goal {
+        let current_incumbents = store.cells(campaign.id)?.len();
+        if current_incumbents >= goal.target_incumbents as usize {
+            return Ok(wait("goal_achieved"));
+        }
+        brief["kind"] = json!("autoresearch_goal");
+        brief["instructions"] = json!(GOAL_TASK);
+        brief["goal"] = json!({
+            "objective": goal.objective,
+            "target_incumbents": goal.target_incumbents,
+            "current_incumbents": current_incumbents,
+        });
+        let plan = plan(
+            settings,
+            Lane::Research,
+            TurnKind::Goal,
+            brief,
+            generation,
+            Some(campaign.id),
+            now,
+        );
+        return Ok(match gated_turn(s, settings, store, plan, now)? {
+            Err(reason) => wait(reason),
+            Ok(end) if end.result == TurnResult::Ok => {
+                if store.cells(campaign.id)?.len() >= goal.target_incumbents as usize {
+                    wait("goal_achieved")
+                } else {
+                    done("goal_step_finished", None)
+                }
+            }
+            Ok(_) => done("goal_turn_failed", None),
+        });
+    }
     let plan = plan(
         settings,
         Lane::Research,
@@ -614,10 +648,21 @@ fn gated_turn(
     let day = ist_date(now);
     let limits = settings.day_limits();
     let spent = store.day_spend(day)?;
-    let reserved = usd_micros(plan.cost_usd);
-    if let Err(reason) = store.reserve_turn(&key, day, plan.calls, reserved, &limits, now)? {
+    let (reserve_calls, reserved) = if plan.kind == TurnKind::Goal {
+        let rem_calls = limits.calls.saturating_sub(spent.calls);
+        let rem_usd = limits.usd_micros.saturating_sub(spent.usd_micros);
+        (
+            plan.calls.min(rem_calls).max(1),
+            usd_micros(plan.cost_usd).min(rem_usd).max(1),
+        )
+    } else {
+        (plan.calls, usd_micros(plan.cost_usd))
+    };
+    if let Err(reason) = store.reserve_turn(&key, day, reserve_calls, reserved, &limits, now)? {
         return Ok(Err(reason));
     }
+    plan.calls = reserve_calls;
+    plan.cost_usd = reserved as f64 / 1_000_000.0;
     plan.day_budget = Some(ResearchDayBudget {
         calls: limits.calls.saturating_sub(spent.calls),
         usd_micros: limits.usd_micros.saturating_sub(spent.usd_micros),

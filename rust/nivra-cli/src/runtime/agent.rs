@@ -171,8 +171,8 @@ impl AgentSettings {
                     && lane.daily_calls > 0
                     && lane.daily_cost_usd.is_finite()
                     && lane.daily_cost_usd > 0.0
-                    && (1_000..=3_600_000).contains(&lane.turn_timeout_ms)
-                    && (1..=200).contains(&lane.max_tool_calls)
+                    && (1_000..=18_000_000).contains(&lane.turn_timeout_ms)
+                    && (1..=2_000).contains(&lane.max_tool_calls)
                     && lane
                         .compact_at_tokens
                         .is_none_or(|tokens| (32_000..=2_000_000).contains(&tokens))

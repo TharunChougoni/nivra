@@ -372,10 +372,11 @@ review. The block is operational: it never enters the planner policy hash.
 | `day.turns` | 60 | 1 to 1000 | Autonomous turns per IST day, reviews included. A turn that the model never answered does not count |
 | `day.calls` | 200 | 1 to 100000 | Billed model calls per IST day |
 | `day.usd` | 8.0 | above 0 to 1000 | Model cost per IST day in USD |
-| `turn.calls` | 8 | 1 to 200 | Worst-case calls reserved before each turn |
+| `turn.calls` | 8 | 1 to 10000 | Worst-case calls reserved before each turn |
 | `turn.usd` | 0.4 | above 0 to `day.usd` | Worst-case cost reserved before each turn |
-| `turn.max_tool_calls` | 8 | 1 to 40 | Bridged tool calls per autonomous turn. Research's own coding tools do not count |
-| `turn.timeout_ms` | 120000 | 10000 to 900000 | Wall time per autonomous turn |
+| `turn.max_tool_calls` | 8 | 1 to 2000 | Bridged tool calls per autonomous turn. Research's own coding tools do not count |
+| `turn.timeout_ms` | 120000 | 10000 to 18000000 | Wall time per autonomous turn (up to 5 hours for continuous goal runs) |
+| `goal` | absent | `{ "objective": "...", "target_incumbents": 3 }` | Continuous goal-driven hill-climb mode: runs `stage: "bars"` backtests inline inside one long autonomous session until `target_incumbents` (1–100) kept strategies are found or trials/window end |
 | `stop_minute` | 510 (08:30 IST) | 0 to 1439 | On a trading day the loop stops here and waits for the seal |
 | `delay_after_close_minutes` | 300 (five hours) | 0 to 510 | On a session day the loop's first step waits this long after that session's own close from the calendar, so the overnight data and the day's books settle. A day without a session never waits |
 | `max_drawdown_bps` | absent | 1 to 10000 | Keep-rule drawdown limit; absent uses `strategy_acceptance.max_drawdown_bps` |
