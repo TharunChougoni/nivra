@@ -93,6 +93,7 @@ pub struct Trace {
 
 pub(super) struct Book<'a> {
     costs: &'a CostStack,
+    spread: Option<(&'a SpreadModel, SpreadScale)>,
     capital: Amount,
     /// Marked equity at the start of this reporting interval. It equals
     /// `capital` at a split start and the carried equity at a fold boundary.
@@ -136,8 +137,17 @@ fn inr(paise: i64) -> Result<Amount> {
 
 impl<'a> Book<'a> {
     pub(super) fn new(capital: Amount, costs: &'a CostStack) -> Self {
+        Self::new_with_spread(capital, costs, None)
+    }
+
+    pub(super) fn new_with_spread(
+        capital: Amount,
+        costs: &'a CostStack,
+        spread: Option<(&'a SpreadModel, SpreadScale)>,
+    ) -> Self {
         Self {
             costs,
+            spread,
             capital,
             opening_equity: capital,
             cash: capital,
@@ -208,10 +218,23 @@ impl<'a> Book<'a> {
         };
         let tick = Price::try_from(inr(1)?)?;
         let raw = Price::try_from(inr(bar.open)?)?;
+        let modeled_costs;
+        let fill_costs = match self.spread {
+            Some((model, scale)) => {
+                let half_bps =
+                    model.cash_half_spread_bps(key, nivra_core::time::ist_minute(at), scale);
+                let bps_hundredths = (half_bps * 100.0).round().clamp(0.0, 999_999.0) as i64;
+                let mut cloned = self.costs.clone();
+                cloned.slippage_bps = Money::try_from(Amount::from_paise(bps_hundredths))?;
+                modeled_costs = cloned;
+                &modeled_costs
+            }
+            None => self.costs,
+        };
         // Apply at least one paise adverse allowance, even on a zero-slippage
         // paper schedule. This is a precision unit, not an exchange tick.
         let price = if buy {
-            Portfolio::execution_with_costs(raw, tick, true, self.costs)?
+            Portfolio::execution_with_costs(raw, tick, true, fill_costs)?
                 .amount()
                 .max(raw.amount().checked_add(tick.amount())?)
         } else {
@@ -221,7 +244,7 @@ impl<'a> Book<'a> {
                 self.summary.rejected_signals += 1;
                 return Ok(());
             }
-            match Portfolio::execution_with_costs(raw, tick, false, self.costs) {
+            match Portfolio::execution_with_costs(raw, tick, false, fill_costs) {
                 Ok(price) => price.amount().min(allowance),
                 Err(_) => {
                     self.summary.rejected_signals += 1;
@@ -382,7 +405,7 @@ impl<'a> Book<'a> {
     /// starts, so its P&L is the equity change over its own dates.
     pub(super) fn carry(&mut self) -> Result<Book<'a>> {
         let opening_equity = self.equity()?;
-        let mut next = Book::new(self.capital, self.costs);
+        let mut next = Book::new_with_spread(self.capital, self.costs, self.spread);
         next.opening_equity = opening_equity;
         next.cash = self.cash;
         next.peak_equity = self.peak_equity;

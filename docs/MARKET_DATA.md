@@ -1013,3 +1013,38 @@ Run `nivra archive option-coverage --config PAPER_CONFIG --session YYYY-MM-DD`
 to see master, poll, quote, missing touch, gate, and gap counts. Option evidence
 uses the archive's `option_evidence` table. See the replay policy in
 [Research](RESEARCH.md#compare-option-prospect-rankings).
+
+## Measure recorded spreads
+
+Candles carry no bid or ask, so flat slippage understates execution cost on
+thin stocks and far-from-the-money options. Measure median full bid/ask spreads
+from recorded two-sided quotes into a versioned JSON model:
+
+```sh
+nivra archive measure-spreads --config PAPER_JSON \
+  [--from YYYY-MM-DD] [--to YYYY-MM-DD] \
+  --output SPREAD_MODEL.json
+```
+
+The command runs outside the controller cgroup in a single repeatable-read,
+read-only transaction over `public.quote_obs`, `public.feed_obs` and
+`public.option_evidence` (skipping zero or crossed touches):
+
+- **Cash equities:** bucketed by instrument key and inferred liquidity tier
+  (`liquid`, `mid`, `thin` from peak observed session traded value) crossed
+  with IST time of day (`open` before 09:45 IST and daily-bar open stamps,
+  `mid` 09:45–14:59 IST, `close` 15:00 IST onward), with hierarchical median
+  fallbacks.
+- **Options:** bucketed by premium band (`low` < ₹25, `mid` ₹25–₹100,
+  `high` ₹100–₹250, `deep` ≥ ₹250), strike-ladder distance from ATM (`atm` 0,
+  `near` 1–2, `far` 3+), and days to expiry (`expiry_day` 0, `short` 1–2,
+  `medium` 3–7, `long` > 7), falling back through `(premium, moneyness)`,
+  `premium`, and the overall option median.
+
+The JSON file carries `version`, `sessions`, `session_count` and an explicit
+`caveat`. Quote recording began on 25 November 2026, so small session counts
+explicitly warn that the model has seen few volatile days and may understate
+stress spreads. Pass the model to `nivra option-backtest --spread-model` or in
+an `archive_bars` request to apply `1x` normal and `2x` double half-spreads
+and record provenance in the backtest report. See
+[backtest an option strategy on minute history](RESEARCH.md#backtest-an-option-strategy-on-minute-history).

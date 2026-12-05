@@ -42,6 +42,19 @@
   research history schema. See
   [configuration](packaging/rust/CONFIGURATION.md) and
   [use a release in research](docs/MARKET_DATA.md#use-a-release-in-research).
+- **Recorded spread models for candle backtests (#103).**
+  `nivra_core::spread::SpreadModel` estimates versioned median bid/ask spreads
+  from recorded two-sided quotes (by instrument/liquidity tier and IST time of
+  day for cash equities, and by premium band, strike offset from ATM and DTE
+  for options, dropping zero/crossed quotes and carrying a small-sample /
+  volatile-day caveat). `nivra archive measure-spreads --config PAPER_JSON
+  --output FILE.json` builds the model read-only from `public.quote_obs`,
+  `public.feed_obs` and `public.option_evidence`. `nivra option-backtest
+  --spread-model FILE.json` and `nivra_research::archive_bars` apply it at `1x`
+  normal and `2x` adverse size while recording `spread_model_version`,
+  `spread_model_sessions` and `spread_model_caveat` in reports, and preserve
+  flat slippage when absent. See
+  [measure recorded spreads](docs/MARKET_DATA.md#measure-recorded-spreads).
 - `nivra option-backtest` runs a `strategy_actions_luau_v1` options strategy
   over the option minute bars of a research history release, with the
   session's own lot size, the options sleeve's capital, sizing and NSE_FO

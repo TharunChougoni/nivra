@@ -4,6 +4,7 @@ use crate::worker::{AnalysisResult, Launch};
 use nivra_core::{
     execution::Portfolio,
     finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
+    spread::{SpreadModel, SpreadScale},
 };
 use nivra_sandbox::SandboxConfig;
 use nivra_store::{
@@ -54,6 +55,11 @@ pub struct Request {
     /// `minute_bars`; a run never mixes the two.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<ReleaseRef>,
+    /// Optional versioned recorded spread model. When present, fills pay the
+    /// model's bucketed half-spread at 1x (normal) and 2x (adverse) instead of
+    /// `costs.slippage_bps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread_model: Option<SpreadModel>,
     pub archive_url: String,
     pub archive_password_file: PathBuf,
 }
@@ -123,6 +129,10 @@ impl Request {
                     && release.manifest_sha256.is_some()
                     && self.window.unit == BarUnit::Day
             })
+            && self
+                .spread_model
+                .as_ref()
+                .is_none_or(|model| model.validate().is_ok())
     }
 
     fn split(&self, at: i64) -> Option<Split> {
@@ -182,10 +192,66 @@ struct Report<'a> {
     book_policy: &'static str,
     terminal_policy: &'static str,
     adverse_slippage_bps: Option<Amount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spread_model_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spread_model_sessions: Option<&'a [chrono::NaiveDate]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spread_model_caveat: Option<&'a str>,
     capital: Amount,
     costs: &'a CostStack,
     #[serde(flatten)]
     outcome: &'a Outcome,
+}
+
+fn build_report(
+    request: &Request,
+    source: &str,
+    snapshot: BarSnapshot,
+    coverage: market_archive::BarCoverage,
+    stress_costs: &CostStack,
+    outcome: &Outcome,
+) -> Result<Vec<u8>> {
+    let folds = request
+        .qualification
+        .as_ref()
+        .and_then(|q| q.fold_boundaries_ms);
+    let fill_rule = if request.spread_model.is_some() {
+        "next observed open in the same split, recorded spread model half-spread (1x normal, 2x adverse) with at least one paise adverse, plus paper fees"
+    } else {
+        "next observed open in the same split, paper slippage with at least one paise adverse, plus paper fees"
+    };
+    Ok(serde_json::to_vec(&Report {
+        abi: ABI,
+        evidence: EVIDENCE,
+        paper_only: true,
+        fill_rule,
+        unit: request.window.unit,
+        from: request.window.from,
+        to: request.window.to,
+        requested_instruments: request.window.instruments.as_ref().map(Vec::len),
+        instrument_filter_sha256: sha256(&serde_json::to_vec(&request.window.instruments)?),
+        splits: &request.splits,
+        release: request.release.as_ref(),
+        source_sha256: sha256(source.as_bytes()),
+        params_sha256: sha256(&serde_json::to_vec(&request.params)?),
+        input_bars_sha256: snapshot.ordered_sha256.clone(),
+        bar_snapshot: snapshot,
+        coverage,
+        book_policy: "fresh_book_per_split; folds_share_one_test_book; strategy_book_replaced_by_trusted_fills_each_batch",
+        terminal_policy: "mark_open_positions_at_final_close_discard_terminal_orders",
+        adverse_slippage_bps: if request.spread_model.is_some() {
+            None
+        } else {
+            folds.map(|_| stress_costs.slippage_bps.amount())
+        },
+        spread_model_version: request.spread_model.as_ref().map(|m| m.version),
+        spread_model_sessions: request.spread_model.as_ref().map(|m| m.sessions.as_slice()),
+        spread_model_caveat: request.spread_model.as_ref().map(|m| m.caveat.as_str()),
+        capital: request.capital,
+        costs: &request.costs,
+        outcome,
+    })?)
 }
 
 /// Run one strategy. `worker` is a binary that serves `bar-worker`.
@@ -281,34 +347,7 @@ pub fn run_traced(
         return Err("archive_bars_wall_budget".into());
     }
     let outcome = simulation.finish()?;
-    let folds = request
-        .qualification
-        .as_ref()
-        .and_then(|q| q.fold_boundaries_ms);
-    let report = serde_json::to_vec(&Report {
-        abi: ABI,
-        evidence: EVIDENCE,
-        paper_only: true,
-        fill_rule: "next observed open in the same split, paper slippage with at least one paise adverse, plus paper fees",
-        unit: request.window.unit,
-        from: request.window.from,
-        to: request.window.to,
-        requested_instruments: request.window.instruments.as_ref().map(Vec::len),
-        instrument_filter_sha256: sha256(&serde_json::to_vec(&request.window.instruments)?),
-        splits: &request.splits,
-        release: request.release.as_ref(),
-        source_sha256: sha256(source.as_bytes()),
-        params_sha256: sha256(&serde_json::to_vec(&request.params)?),
-        input_bars_sha256: snapshot.ordered_sha256.clone(),
-        bar_snapshot: snapshot,
-        coverage,
-        book_policy: "fresh_book_per_split; folds_share_one_test_book; strategy_book_replaced_by_trusted_fills_each_batch",
-        terminal_policy: "mark_open_positions_at_final_close_discard_terminal_orders",
-        adverse_slippage_bps: folds.map(|_| stress_costs.slippage_bps.amount()),
-        capital: request.capital,
-        costs: &request.costs,
-        outcome: &outcome,
-    })?;
+    let report = build_report(request, source, snapshot, coverage, &stress_costs, &outcome)?;
     Ok(TracedRun {
         report,
         traces: outcome.traces,

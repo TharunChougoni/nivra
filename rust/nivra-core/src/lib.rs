@@ -33,6 +33,7 @@ pub mod daily_research;
 
 pub mod selection;
 pub mod sleeve;
+pub mod spread;
 pub mod strategy;
 pub mod strategy_metadata;
 

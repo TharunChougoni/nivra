@@ -148,6 +148,7 @@ fn request(capital: i64) -> Request {
                 session_end_minute: 930,
             },
             spread: Spread::Paise(10),
+            spread_model: None,
             budget: ActionBudget {
                 startup: Duration::from_secs(2),
                 call: Duration::from_millis(250),
@@ -229,6 +230,80 @@ fn candle_fills_spreads_and_rejections_on_a_synthetic_session() {
         ..near
     };
     assert_eq!(nearest_expiries(&[far, near]), (vec![near], 1));
+
+    // Flat runs omit spread_model provenance fields from JSON.
+    let encoded = serde_json::to_value(&report).unwrap();
+    assert_eq!(encoded["fill_model"]["spread_source"], "flat");
+    assert!(encoded.get("spread_model_version").is_none());
+    assert!(encoded.get("spread_model_sessions").is_none());
+    assert!(encoded.get("spread_model_caveat").is_none());
+}
+
+#[test]
+fn recorded_spread_model_prices_1x_and_2x_and_emits_report_provenance() {
+    use nivra_core::spread::{OptionQuoteSample, SPREAD_MODEL_VERSION, SpreadModel, SpreadScale};
+
+    let recorded_session = day("2026-11-25");
+    // ATM High-premium (~₹100), 3 DTE: 100 bps full spread -> 50 bps half at 1x, 100 bps half at 2x.
+    // ATM Mid-premium (~₹90), 3 DTE: 200 bps full spread -> 100 bps half at 1x, 200 bps half at 2x.
+    let model = SpreadModel::estimate(
+        &[],
+        &[
+            OptionQuoteSample {
+                session: recorded_session,
+                strike_offset: 0,
+                dte: 3,
+                bid_paise: 9_950,
+                ask_paise: 10_050,
+            },
+            OptionQuoteSample {
+                session: recorded_session,
+                strike_offset: 0,
+                dte: 3,
+                bid_paise: 8_910,
+                ask_paise: 9_090,
+            },
+        ],
+    );
+    let mut req = request(100_000);
+    req.settings.spread_model = Some(model.clone());
+    let release = PinnedRelease {
+        name: "synthetic_options".into(),
+        manifest_sha256: SHA.into(),
+    };
+    let report = replay(
+        &req,
+        release,
+        SessionCounts::default(),
+        [Ok(session("2026-01-05", 10_000))],
+    )
+    .unwrap();
+
+    assert_eq!(report.fill_model.spread_source, "recorded_spread_model");
+    assert_eq!(report.spread_model_version, Some(SPREAD_MODEL_VERSION));
+    assert_eq!(report.spread_model_sessions, Some(vec![recorded_session]));
+    assert!(
+        report
+            .spread_model_caveat
+            .as_deref()
+            .is_some_and(|c| c.contains("few volatile days"))
+    );
+
+    // 1x: entry at 10,000 + 50 bps = 10,050; stop at 9,000 - 100 bps = 8,910.
+    // 2x: entry at 10,000 + 100 bps = 10,100; stop at 9,000 - 200 bps = 8,820.
+    assert_eq!(report.normal_spread.spread_scale, Some(SpreadScale::Normal));
+    assert_eq!(report.double_spread.spread_scale, Some(SpreadScale::Double));
+    let normal_trade = &report.normal_spread.trade_log[0];
+    let double_trade = &report.double_spread.trade_log[0];
+    assert_eq!(
+        (normal_trade.entry_paise, normal_trade.exit_paise),
+        (10_050, 8_910)
+    );
+    assert_eq!(
+        (double_trade.entry_paise, double_trade.exit_paise),
+        (10_100, 8_820)
+    );
+    assert!(report.double_spread.net_pnl < report.normal_spread.net_pnl);
 }
 
 /// The shipped options sleeve and NSE_FO cost stack of the example config.

@@ -42,6 +42,8 @@ pub(super) struct Outcome {
     pub(super) folds: Vec<Summary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) adverse_slippage_folds: Vec<StressFold>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) double_spread_test: Option<StressFold>,
     pub(super) training: Summary,
     pub(super) test: Summary,
     #[serde(skip)]
@@ -114,14 +116,26 @@ impl<'a> Simulation<'a> {
     pub(super) fn new(request: &'a Request, adverse: &'a CostStack) -> Self {
         let qualification = request.qualification.as_ref();
         let boundaries = qualification.and_then(|q| q.fold_boundaries_ms);
+        let normal_spread = request
+            .spread_model
+            .as_ref()
+            .map(|model| (model, SpreadScale::Normal));
+        let stress = match &request.spread_model {
+            Some(model) => Some(Book::new_with_spread(
+                request.capital,
+                &request.costs,
+                Some((model, SpreadScale::Double)),
+            )),
+            None => boundaries.map(|_| Book::new(request.capital, adverse)),
+        };
         Self {
             request,
             boundaries,
             embargoed: qualification
                 .map_or_else(BTreeSet::new, |q| q.embargoed_dates(&request.splits)),
-            training: Book::new(request.capital, &request.costs),
-            test: Book::new(request.capital, &request.costs),
-            stress: boundaries.map(|_| Book::new(request.capital, adverse)),
+            training: Book::new_with_spread(request.capital, &request.costs, normal_spread),
+            test: Book::new_with_spread(request.capital, &request.costs, normal_spread),
+            stress,
             stress_folds: Vec::new(),
             book_resets: Vec::new(),
             training_started: false,
@@ -228,13 +242,51 @@ impl<'a> Simulation<'a> {
         } else {
             last_test
         };
-        if let Some(book) = self.stress {
-            self.stress_folds.push(book.finish()?.0.into());
-        }
+        let double_spread_test = if let Some(book) = self.stress {
+            let final_fold: StressFold = book.finish()?.0.into();
+            if self.boundaries.is_some() {
+                self.stress_folds.push(final_fold);
+                if self.request.spread_model.is_some() {
+                    let net_pnl = self.stress_folds.iter().try_fold(
+                        Some(Amount::ZERO),
+                        |acc, fold| -> Result<Option<Amount>> {
+                            match (acc, fold.net_pnl) {
+                                (Some(total), Some(value)) => Ok(Some(total.checked_add(value)?)),
+                                _ => Ok(None),
+                            }
+                        },
+                    )?;
+                    let max_drawdown_bps = self
+                        .stress_folds
+                        .iter()
+                        .map(|fold| fold.max_drawdown_bps)
+                        .max()
+                        .unwrap_or(0);
+                    let open_positions = self
+                        .stress_folds
+                        .last()
+                        .map_or(0, |fold| fold.open_positions);
+                    Some(StressFold {
+                        net_pnl,
+                        max_drawdown_bps,
+                        open_positions,
+                    })
+                } else {
+                    None
+                }
+            } else if self.request.spread_model.is_some() {
+                Some(final_fold)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Outcome {
             book_resets: self.book_resets,
             folds: self.folds,
             adverse_slippage_folds: self.stress_folds,
+            double_spread_test,
             training,
             test,
             traces: [training_trace, self.test_trace],

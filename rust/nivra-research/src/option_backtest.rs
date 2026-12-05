@@ -24,6 +24,7 @@ use nivra_core::hash::sha256_hex as sha256;
 use nivra_core::{
     finance::{Amount, CostStack},
     sleeve::SizingPolicy,
+    spread::{SpreadModel, SpreadScale},
 };
 use nivra_sandbox::luau::action::{ACTION_ABI, ActionBudget};
 use nivra_store::market_archive::{
@@ -98,16 +99,18 @@ impl Spread {
 }
 
 /// `value / divisor` rounded up, for a positive divisor.
-fn ceil_div(value: i64, divisor: i64) -> i64 {
+pub(super) fn ceil_div(value: i64, divisor: i64) -> i64 {
     -(-value).div_euclid(divisor)
 }
 
 /// The deterministic book a backtest runs: the options sleeve's capital,
-/// sizing and cost stack, the spread and the strategy's call budget.
+/// sizing and cost stack, the spread (flat or recorded spread model) and the
+/// strategy's call budget.
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub policy: Policy,
     pub spread: Spread,
+    pub spread_model: Option<SpreadModel>,
     pub budget: ActionBudget,
 }
 
@@ -156,6 +159,7 @@ pub struct SessionCounts {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FillModel {
+    pub spread_source: &'static str,
     pub spread: Spread,
     pub double_spread: Spread,
     pub tick_paise: i64,
@@ -171,8 +175,13 @@ pub struct FillModel {
 }
 
 impl FillModel {
-    fn new(spread: Spread) -> Self {
+    fn new(spread: Spread, uses_model: bool) -> Self {
         Self {
+            spread_source: if uses_model {
+                "recorded_spread_model"
+            } else {
+                "flat"
+            },
             spread,
             double_spread: spread.doubled(),
             tick_paise: TICK_PAISE,
@@ -210,6 +219,8 @@ pub struct Trade {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Metrics {
     pub spread: Spread,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread_scale: Option<SpreadScale>,
     pub observations: u64,
     /// Observations whose chain had rows but no row with one affordable lot.
     pub unaffordable_observations: u64,
@@ -253,6 +264,12 @@ pub struct Report {
     pub sizing: SizingPolicy,
     pub fees: CostStack,
     pub fill_model: FillModel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread_model_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread_model_sessions: Option<Vec<NaiveDate>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread_model_caveat: Option<String>,
     pub sessions: SessionCounts,
     pub normal_spread: Metrics,
     pub double_spread: Metrics,
@@ -263,6 +280,9 @@ impl Request {
     fn validate(&self) -> Result<()> {
         self.settings.policy.validate()?;
         self.settings.spread.validate()?;
+        if let Some(model) = &self.settings.spread_model {
+            model.validate()?;
+        }
         if self.from > self.to {
             return Err("option_backtest_window_invalid".into());
         }
@@ -349,8 +369,39 @@ pub fn replay(
     let started = Instant::now();
     let settings = &request.settings;
     let params = request.strategy.params.to_string();
-    let mut runs = [settings.spread, settings.spread.doubled()]
-        .map(|spread| Run::new(&request.strategy.source, &params, spread, settings));
+    let mut runs = match &settings.spread_model {
+        Some(model) => [
+            Run::new(
+                &request.strategy.source,
+                &params,
+                settings.spread,
+                engine::SpreadPricing::Model {
+                    model: Box::new(model.clone()),
+                    scale: SpreadScale::Normal,
+                },
+                settings,
+            ),
+            Run::new(
+                &request.strategy.source,
+                &params,
+                settings.spread.doubled(),
+                engine::SpreadPricing::Model {
+                    model: Box::new(model.clone()),
+                    scale: SpreadScale::Double,
+                },
+                settings,
+            ),
+        ],
+        None => [settings.spread, settings.spread.doubled()].map(|spread| {
+            Run::new(
+                &request.strategy.source,
+                &params,
+                spread,
+                engine::SpreadPricing::Flat(spread),
+                settings,
+            )
+        }),
+    };
     for data in data {
         let data = data?;
         match engine::Session::new(&data) {
@@ -378,7 +429,10 @@ pub fn replay(
         capital: settings.policy.capital,
         sizing: settings.policy.sizing.clone(),
         fees: settings.policy.fees.clone(),
-        fill_model: FillModel::new(settings.spread),
+        fill_model: FillModel::new(settings.spread, settings.spread_model.is_some()),
+        spread_model_version: settings.spread_model.as_ref().map(|m| m.version),
+        spread_model_sessions: settings.spread_model.as_ref().map(|m| m.sessions.clone()),
+        spread_model_caveat: settings.spread_model.as_ref().map(|m| m.caveat.clone()),
         sessions,
         normal_spread: normal_spread?,
         double_spread: double_spread?,

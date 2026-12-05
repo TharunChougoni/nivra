@@ -4,7 +4,7 @@
 //! paper book.
 use super::{Result, failure_code, open, read_config};
 use crate::runtime::strategy::worker::WorkerConfig;
-use nivra_core::finance::Amount;
+use nivra_core::{finance::Amount, spread::SpreadModel};
 use nivra_research::option_backtest::{self, Report, Request, Settings, Spread, Strategy};
 use nivra_store::market_archive::research_history::ReleaseRef;
 use serde_json::{Value, json};
@@ -41,11 +41,14 @@ pub(crate) struct Args {
     #[arg(long, default_value = "2100-01-01")]
     to: chrono::NaiveDate,
     /// What each fill pays away from its price, in basis points.
-    #[arg(long, conflicts_with = "spread_paise")]
+    #[arg(long, conflicts_with_all = ["spread_paise", "spread_model"])]
     spread_bps: Option<u32>,
     /// What each fill pays away from its price, in paise.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "spread_model")]
     spread_paise: Option<u32>,
+    /// Versioned recorded spread model JSON from `nivra archive measure-spreads`.
+    #[arg(long)]
+    spread_model: Option<PathBuf>,
     /// Options sleeve capital in rupees instead of the config's; the report names it.
     #[arg(long)]
     capital: Option<String>,
@@ -87,9 +90,25 @@ fn request(args: &Args) -> Result<Request> {
     let source = crate::read_bounded(&args.strategy, 262_144)
         .map_err(|_| "option_backtest_strategy_unreadable")?;
     let source = String::from_utf8(source).map_err(|_| "option_backtest_strategy_not_utf8")?;
-    let spread = match args.spread_paise {
-        Some(paise) => Spread::Paise(paise),
-        None => Spread::Bps(args.spread_bps.unwrap_or(DEFAULT_SPREAD_BPS)),
+    let spread_model = match &args.spread_model {
+        Some(path) => {
+            let bytes = crate::read_bounded(path, 16 * 1024 * 1024)
+                .map_err(|_| "option_backtest_spread_model_unreadable")?;
+            let model: SpreadModel = serde_json::from_slice(&bytes)
+                .map_err(|_| "option_backtest_spread_model_invalid")?;
+            model.validate()?;
+            Some(model)
+        }
+        None => None,
+    };
+    let spread = match (&spread_model, args.spread_paise) {
+        (Some(model), _) => Spread::Bps(
+            (model.options.fallback_bps * 0.5)
+                .round()
+                .clamp(1.0, 5_000.0) as u32,
+        ),
+        (None, Some(paise)) => Spread::Paise(paise),
+        (None, None) => Spread::Bps(args.spread_bps.unwrap_or(DEFAULT_SPREAD_BPS)),
     };
     let release = match &args.release_sha256 {
         Some(sha) => ReleaseRef::pinned(&args.release, sha),
@@ -107,6 +126,7 @@ fn request(args: &Args) -> Result<Request> {
         settings: Settings {
             policy,
             spread,
+            spread_model,
             budget: WorkerConfig::default().budget(),
         },
     })
@@ -121,7 +141,7 @@ fn summary(report: &Report, bytes: &[u8], capital_override: bool) -> Value {
         }
         value
     };
-    json!({
+    let mut out = json!({
         "report_sha256": nivra_core::replay::digest(bytes),
         "research_only": report.research_only,
         "release": report.release,
@@ -132,7 +152,19 @@ fn summary(report: &Report, bytes: &[u8], capital_override: bool) -> Value {
         "normal_spread": metrics(&report.normal_spread),
         "double_spread": metrics(&report.double_spread),
         "runtime_ms": report.runtime_ms,
-    })
+    });
+    if let Some(obj) = out.as_object_mut() {
+        if let Some(version) = report.spread_model_version {
+            obj.insert("spread_model_version".into(), json!(version));
+        }
+        if let Some(sessions) = &report.spread_model_sessions {
+            obj.insert("spread_model_sessions".into(), json!(sessions));
+        }
+        if let Some(caveat) = &report.spread_model_caveat {
+            obj.insert("spread_model_caveat".into(), json!(caveat));
+        }
+    }
+    out
 }
 
 fn run(args: &Args) -> Result<Value> {

@@ -20,6 +20,7 @@ pub(crate) mod option_backtest;
 
 pub(super) mod normalize;
 pub(super) mod options;
+mod spreads;
 #[cfg(test)]
 mod tests;
 mod universes;
@@ -185,6 +186,20 @@ pub(crate) enum Command {
         /// Book directories, sessions roots, or wide-universe.json files.
         /// Defaults to the configured sessions_root and current session.
         paths: Vec<PathBuf>,
+    },
+    /// Measure recorded bid/ask spreads from quote_obs, feed_obs and option_evidence into a JSON model.
+    MeasureSpreads {
+        #[command(flatten)]
+        options: Options,
+        /// Optional first IST session to include, inclusive.
+        #[arg(long)]
+        from: Option<chrono::NaiveDate>,
+        /// Optional last IST session to include, inclusive.
+        #[arg(long)]
+        to: Option<chrono::NaiveDate>,
+        /// New output JSON file; an existing file is never replaced.
+        #[arg(long)]
+        output: PathBuf,
     },
 }
 
@@ -448,6 +463,17 @@ fn run(command: Command) -> Result<()> {
                 "{}",
                 universes::import_from_paths(&mut db, &config, &paths)?
             );
+        }
+        Command::MeasureSpreads {
+            options,
+            from,
+            to,
+            output,
+        } => {
+            refuse_controller_cgroup()?;
+            let mut db = connect_from_config(&options.config)?;
+            let summary = spreads::run(&mut db, from, to, &output)?;
+            println!("{summary}");
         }
     }
     Ok(())

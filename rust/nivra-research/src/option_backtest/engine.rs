@@ -1,12 +1,13 @@
 //! One spread's run over one session at a time. The book is the options
 //! sleeve's cash and its open lots; the clock is every minute with a bar.
-use super::{Metrics, Result, STRIKES_NEAR, Settings, Spread, TICK_PAISE, Trade};
+use super::{Metrics, Result, STRIKES_NEAR, Settings, Spread, TICK_PAISE, Trade, ceil_div};
 use crate::option_replay::Policy;
 use chrono::NaiveDate;
 use nivra_core::{
     finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
     quant::OptionKind,
     sleeve::{HoldingRisk, SizingInput, Sleeve, size},
+    spread::{SpreadModel, SpreadScale},
     time::ist_minute,
 };
 use nivra_sandbox::luau::{
@@ -174,6 +175,68 @@ impl<'a> Session<'a> {
     fn session_date(&self) -> NaiveDate {
         self.data.session.session
     }
+
+    fn atm_at(&self, spot_count: usize) -> i64 {
+        let idx = spot_count
+            .saturating_sub(1)
+            .min(self.spot_bars.len().saturating_sub(1));
+        let spot = self.spot_bars[idx].close_paise;
+        self.strikes
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, strike)| (*strike - spot).abs())
+            .map_or(0, |(i, _)| i as i64)
+    }
+
+    fn strike_offset(&self, spot_count: usize, contract: usize) -> i64 {
+        self.ladder[contract] - self.atm_at(spot_count)
+    }
+}
+
+/// How one run prices buy/sell spread offsets: either a flat `Spread` or a
+/// versioned recorded [`SpreadModel`] at `1x` or `2x` scale.
+#[derive(Clone)]
+pub(super) enum SpreadPricing {
+    Flat(Spread),
+    Model {
+        model: Box<SpreadModel>,
+        scale: SpreadScale,
+    },
+}
+
+impl SpreadPricing {
+    fn scale(&self) -> Option<SpreadScale> {
+        match self {
+            Self::Flat(_) => None,
+            Self::Model { scale, .. } => Some(*scale),
+        }
+    }
+
+    fn buy(&self, price_paise: i64, strike_offset: i64, dte: i64) -> i64 {
+        match self {
+            Self::Flat(spread) => spread.buy(price_paise),
+            Self::Model { model, scale } => {
+                let half_bps =
+                    model.option_half_spread_bps(price_paise, strike_offset, dte, *scale);
+                let offset = ((price_paise as f64) * half_bps / 10_000.0).ceil() as i64;
+                let offset = offset.max(1);
+                ceil_div(price_paise + offset, TICK_PAISE) * TICK_PAISE
+            }
+        }
+    }
+
+    fn sell(&self, price_paise: i64, strike_offset: i64, dte: i64) -> i64 {
+        match self {
+            Self::Flat(spread) => spread.sell(price_paise),
+            Self::Model { model, scale } => {
+                let half_bps =
+                    model.option_half_spread_bps(price_paise, strike_offset, dte, *scale);
+                let offset = ((price_paise as f64) * half_bps / 10_000.0).ceil() as i64;
+                let offset = offset.max(1);
+                ((price_paise - offset).div_euclid(TICK_PAISE) * TICK_PAISE).max(TICK_PAISE)
+            }
+        }
+    }
 }
 
 /// The strategy in this process. A failed call drops its globals, as it ends
@@ -258,7 +321,7 @@ impl Default for Day {
 
 /// One spread's run across every session.
 pub(super) struct Run {
-    spread: Spread,
+    pricing: SpreadPricing,
     script: Script,
     costs: CostStack,
     capital: Amount,
@@ -276,11 +339,13 @@ impl Run {
         source: &str,
         params_json: &str,
         spread: Spread,
+        pricing: SpreadPricing,
         settings: &Settings,
     ) -> Self {
         let capital = settings.policy.capital;
+        let spread_scale = pricing.scale();
         Self {
-            spread,
+            pricing,
             script: Script {
                 source: source.to_owned(),
                 params_json: params_json.to_owned(),
@@ -293,6 +358,7 @@ impl Run {
             peak: capital,
             metrics: Metrics {
                 spread,
+                spread_scale,
                 observations: 0,
                 unaffordable_observations: 0,
                 empty_chain_observations: 0,
@@ -386,14 +452,16 @@ impl Run {
         }
         let held: Vec<_> = day.held.keys().copied().collect();
         let last = s.minutes.last().map_or(0, |m| m.at);
+        let final_spot_count = s.spot_bars.len();
         for contract in held {
             let mark = day.held[&contract].mark;
+            let offset = s.strike_offset(final_spot_count, contract);
             self.exit(
                 s,
                 &mut day,
                 contract,
                 last,
-                self.spread.sell(mark),
+                self.pricing.sell(mark, offset, s.days_to_expiry),
                 "session_close",
             )?;
         }
@@ -417,7 +485,8 @@ impl Run {
                 self.reject("quote_unavailable");
                 continue;
             };
-            let price = self.spread.buy(bar.open);
+            let offset = s.strike_offset(minute.spot_count, entry.contract);
+            let price = self.pricing.buy(bar.open, offset, s.days_to_expiry);
             if price > entry.max_price {
                 self.reject("price_above_limit");
                 continue;
@@ -471,7 +540,8 @@ impl Run {
                 continue;
             };
             let h = day.held[&contract];
-            let sell = |price| self.spread.sell(price);
+            let offset = s.strike_offset(minute.spot_count, contract);
+            let sell = |price| self.pricing.sell(price, offset, s.days_to_expiry);
             if let Some(i) = day.exits.iter().position(|&c| c == contract) {
                 day.exits.swap_remove(i);
                 self.exit(s, day, contract, minute.at, sell(bar.open), "strategy_sell")?;
@@ -580,7 +650,10 @@ impl Run {
             let Some(bar) = s.bar(minute, contract) else {
                 continue;
             };
-            let (bid, ask) = (self.spread.sell(bar.close), self.spread.buy(bar.close));
+            let (bid, ask) = (
+                self.pricing.sell(bar.close, offset, s.days_to_expiry),
+                self.pricing.buy(bar.close, offset, s.days_to_expiry),
+            );
             let volume = u64::try_from(bar.volume).unwrap_or(0);
             let key = s.keys[contract].as_str();
             quotes.push((

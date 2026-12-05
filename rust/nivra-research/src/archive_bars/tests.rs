@@ -90,6 +90,7 @@ fn fixture_request(batches: &[(i64, Vec<Bar>)], keys: &[String]) -> Request {
             "cooldown": 3, "min_value": 20_000_000, "slots": 3, "slice": 0.3}),
         sandbox: SandboxConfig::default(),
         release: None,
+        spread_model: None,
         archive_url: "postgresql://unused@127.0.0.1/unused".into(),
         archive_password_file: "/unused".into(),
     }
@@ -171,5 +172,122 @@ fn a_luau_port_repeats_every_fill_holding_and_mark_of_its_python_original() -> R
         assert_eq!(&outcome[part], expected, "{part}");
     }
     assert_eq!(outcome.as_object().unwrap().len(), golden.len());
+    Ok(())
+}
+
+#[test]
+fn recorded_spread_model_prices_cash_bars_at_1x_and_2x_and_records_provenance() -> Result<()> {
+    use nivra_core::spread::{CashQuoteSample, SPREAD_MODEL_VERSION};
+
+    let (keys, batches) = fixture_bars();
+    let recorded_day: NaiveDate = "2026-11-25".parse().unwrap();
+    // Wide spread on PARITY-0 (200 bps full -> 100 bps half at 1x, 200 bps half at 2x)
+    // and tight spread on PARITY-1 (20 bps full -> 10 bps half at 1x, 20 bps half at 2x).
+    let model = SpreadModel::estimate(
+        &[
+            CashQuoteSample {
+                session: recorded_day,
+                instrument_key: keys[0].clone(),
+                ist_minute: 560, // Open (matches daily-bar open fills)
+                bid_paise: 9_900,
+                ask_paise: 10_100, // 200 bps
+                traded_value_paise: Some(50_000_000),
+            },
+            CashQuoteSample {
+                session: recorded_day,
+                instrument_key: keys[1].clone(),
+                ist_minute: 560,
+                bid_paise: 9_990,
+                ask_paise: 10_010, // 20 bps
+                traded_value_paise: Some(20_000_000_000),
+            },
+        ],
+        &[],
+    );
+
+    let mut request = fixture_request(&batches, &keys);
+    request.spread_model = Some(model.clone());
+    assert!(request.valid());
+
+    let mut vm = BarVm::new(&BarWorkerInit {
+        source: PARITY.into(),
+        params_json: request.params.to_string(),
+        memory_limit: BAR_MEMORY_LIMIT as u64,
+        wall_ms: 30_000,
+    })?;
+    let stress_costs = adverse(&request.costs)?;
+    let mut simulation = Simulation::new(&request, &stress_costs);
+    for (at, bars) in &batches {
+        simulation.on_batch(*at, &keys, bars, &mut |batch| Ok(vm.on_bars(batch)?))?;
+    }
+    let outcome = simulation.finish()?;
+    let snapshot = request.qualification.as_ref().unwrap().snapshot.clone();
+    let coverage = market_archive::BarCoverage {
+        unit: request.window.unit,
+        from: request.window.from,
+        to: request.window.to,
+        requested_instruments: None,
+        observed_days: DAYS,
+        bars: batches.iter().map(|(_, b)| b.len()).sum(),
+        first_day: Some(request.window.from),
+        last_day: Some(request.window.to),
+        market_days: DAYS,
+        closed_weekdays: 0,
+        missing_days: Vec::new(),
+        missing_days_total: 0,
+        partial_days: Vec::new(),
+        partial_days_total: 0,
+        rejected: BTreeMap::new(),
+        price_basis: Default::default(),
+        corporate_actions: Default::default(),
+        source_sha256: snapshot.ordered_sha256.clone(),
+        complete: true,
+    };
+    let report_bytes = build_report(
+        &request,
+        PARITY,
+        snapshot,
+        coverage,
+        &stress_costs,
+        &outcome,
+    )?;
+    let report: Value = serde_json::from_slice(&report_bytes)?;
+
+    assert_eq!(report["spread_model_version"], SPREAD_MODEL_VERSION);
+    assert_eq!(
+        report["spread_model_sessions"],
+        json!([recorded_day.to_string()])
+    );
+    assert!(
+        report["spread_model_caveat"]
+            .as_str()
+            .is_some_and(|c| c.contains("few volatile days"))
+    );
+    assert!(report["adverse_slippage_bps"].is_null());
+    assert_eq!(
+        report["adverse_slippage_folds"].as_array().unwrap().len(),
+        3
+    );
+    assert!(report["double_spread_test"].is_object());
+
+    // Normal 1x test net P&L across the 3 folds vs 2x double_spread_test net P&L.
+    let normal_total: Amount = [
+        report["test"]["qualification_net_pnl"].as_str().unwrap(),
+        report["folds"][0]["qualification_net_pnl"]
+            .as_str()
+            .unwrap(),
+        report["folds"][1]["qualification_net_pnl"]
+            .as_str()
+            .unwrap(),
+    ]
+    .into_iter()
+    .try_fold(Amount::ZERO, |sum, text| {
+        sum.checked_add(Amount::parse(text)?)
+    })?;
+    let double_total = Amount::parse(report["double_spread_test"]["net_pnl"].as_str().unwrap())?;
+    assert!(
+        double_total < normal_total,
+        "2x spread stress ({double_total}) should reduce net P&L below 1x ({normal_total})"
+    );
     Ok(())
 }
