@@ -5,6 +5,7 @@
 //! [`run_action_worker_stdio`] serves one in a hardened process, so a script
 //! never shares memory with the controller that owns the book.
 
+mod input;
 mod wire;
 
 use super::{
@@ -12,7 +13,8 @@ use super::{
     check_finite_f64, luau_runtime_fingerprint, params_table, strict_metatable, whole,
     wire::{Decoded, LuauWorker, run_worker_stdio},
 };
-use mlua::{Function, Lua, Table, Value};
+use input::Input;
+use mlua::{Function, Table, Value};
 use nivra_core::{quant::OptionKind, sleeve::Sleeve};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
@@ -217,6 +219,7 @@ pub fn action_runner_sha256() -> String {
     for source in [
         include_str!("../luau.rs"),
         include_str!("action.rs"),
+        include_str!("action/input.rs"),
         include_str!("action/wire.rs"),
         include_str!("prelude.rs"),
         include_str!("wire.rs"),
@@ -235,6 +238,8 @@ pub struct ActionVm {
     on_observation: Function,
     params: Table,
     strict: Table,
+    /// Built at the first call, and again after a call whose input failed.
+    input: Option<Input>,
 }
 
 impl ActionVm {
@@ -263,6 +268,7 @@ impl ActionVm {
             on_observation,
             params,
             strict,
+            input: None,
         })
     }
 
@@ -274,14 +280,19 @@ impl ActionVm {
     ) -> Result<Vec<ActionOutput>, LuauError> {
         self.vm
             .run(|lua| {
-                let builder = Builder {
-                    lua,
-                    strict: &self.strict,
+                let input = match &mut self.input {
+                    Some(input) => input,
+                    None => self
+                        .input
+                        .insert(Input::new(lua, &self.strict, &self.params)?),
                 };
-                let input = match builder.observation(obs, &self.params) {
+                let input = match input.fill(lua, obs) {
                     Ok(input) => input,
-                    Err(error @ mlua::Error::MemoryError(_)) => return Err(error),
                     Err(error) => {
+                        self.input = None;
+                        if let mlua::Error::MemoryError(_) = error {
+                            return Err(error);
+                        }
                         return Ok(Err((LuauErrorCode::InputInvalid, error.to_string())));
                     }
                 };
@@ -290,262 +301,6 @@ impl ActionVm {
                     .map_err(|message| (LuauErrorCode::OutputInvalid, message)))
             })?
             .map_err(|(code, message)| LuauError::new(code, message))
-    }
-}
-
-/// Builds the read-only tables of one observation.
-struct Builder<'a> {
-    lua: &'a Lua,
-    strict: &'a Table,
-}
-
-fn int(value: i64) -> mlua::Result<Value> {
-    let exact = value as f64;
-    check_exact_i64(exact, "observation value")
-        .map(|_| Value::Number(exact))
-        .map_err(mlua::Error::runtime)
-}
-
-fn count(value: u64) -> mlua::Result<Value> {
-    int(i64::try_from(value).unwrap_or(i64::MAX))
-}
-
-/// `false` stands for an absent value, so reading one is never a typo.
-fn optional(value: Option<i64>) -> mlua::Result<Value> {
-    value.map_or(Ok(Value::Boolean(false)), int)
-}
-
-fn float(value: f64) -> mlua::Result<Value> {
-    check_finite_f64(value, "observation value")
-        .map(Value::Number)
-        .map_err(mlua::Error::runtime)
-}
-
-impl Builder<'_> {
-    fn text(&self, value: &str) -> mlua::Result<Value> {
-        self.lua.create_string(value).map(Value::String)
-    }
-
-    /// A fixed set of fields, where reading another one is an error.
-    fn record<const N: usize>(&self, fields: [(&str, Value); N]) -> mlua::Result<Value> {
-        let table = self.lua.create_table_with_capacity(0, N)?;
-        for (name, value) in fields {
-            table.raw_set(name, value)?;
-        }
-        table.set_metatable(Some(self.strict.clone()))?;
-        table.set_readonly(true);
-        Ok(Value::Table(table))
-    }
-
-    /// Values by key, where a key that is not there reads `nil`.
-    fn map<'k>(
-        &self,
-        entries: impl ExactSizeIterator<Item = mlua::Result<(&'k str, Value)>>,
-    ) -> mlua::Result<Value> {
-        let table = self.lua.create_table_with_capacity(0, entries.len())?;
-        for entry in entries {
-            let (key, value) = entry?;
-            table.raw_set(key, value)?;
-        }
-        table.set_readonly(true);
-        Ok(Value::Table(table))
-    }
-
-    fn array(
-        &self,
-        values: impl ExactSizeIterator<Item = mlua::Result<Value>>,
-    ) -> mlua::Result<Value> {
-        let table = self.lua.create_table_with_capacity(values.len(), 0)?;
-        for (index, value) in values.enumerate() {
-            table.raw_set(index + 1, value?)?;
-        }
-        table.set_readonly(true);
-        Ok(Value::Table(table))
-    }
-
-    fn observation(&self, obs: &ActionObservation<'_>, params: &Table) -> mlua::Result<Value> {
-        self.record([
-            ("abi", self.text(ACTION_ABI)?),
-            ("at_ms", int(obs.at_ms)?),
-            ("params", Value::Table(params.clone())),
-            (
-                "prospects",
-                self.array(obs.prospects.iter().map(|p| self.prospect(p)))?,
-            ),
-            (
-                "quotes",
-                self.map(obs.quotes.iter().map(|(key, q)| Ok((*key, self.quote(q)?))))?,
-            ),
-            (
-                "positions",
-                self.map(
-                    obs.positions
-                        .iter()
-                        .map(|(key, held)| Ok((*key, self.held(held)?))),
-                )?,
-            ),
-            (
-                "instruments",
-                self.map(
-                    obs.instruments
-                        .iter()
-                        .map(|i| Ok((i.key, self.instrument(i)?))),
-                )?,
-            ),
-            ("book", self.book(&obs.book)?),
-            (
-                "options",
-                match &obs.options {
-                    Some(view) => self.option_view(view)?,
-                    None => Value::Boolean(false),
-                },
-            ),
-            (
-                "sizing",
-                self.record([
-                    ("risk_per_trade_bps", count(obs.sizing.risk_per_trade_bps)?),
-                    ("max_position_bps", count(obs.sizing.max_position_bps)?),
-                    ("max_positions", count(obs.sizing.max_positions)?),
-                ])?,
-            ),
-            ("costs", self.costs(&obs.costs)?),
-        ])
-    }
-
-    fn prospect(&self, p: &ActionProspect<'_>) -> mlua::Result<Value> {
-        let features = self.lua.create_table_with_capacity(0, p.features.len())?;
-        for (name, value) in &p.features {
-            if value.is_finite() {
-                features.raw_set(*name, *value)?;
-            }
-        }
-        features.set_readonly(true);
-        self.record([
-            ("key", self.text(p.key)?),
-            ("rank", count(p.rank)?),
-            ("score", float(p.score)?),
-            ("features", Value::Table(features)),
-        ])
-    }
-
-    fn quote(&self, q: &ActionQuote) -> mlua::Result<Value> {
-        self.record([
-            ("bid_paise", optional(q.bid_paise)?),
-            ("ask_paise", optional(q.ask_paise)?),
-            ("last_paise", optional(q.last_paise)?),
-            ("bid_units", count(q.bid_units)?),
-            ("ask_units", count(q.ask_units)?),
-            ("at_ms", int(q.at_ms)?),
-        ])
-    }
-
-    fn held(&self, held: &ActionHeld) -> mlua::Result<Value> {
-        self.record([
-            ("units", count(held.units)?),
-            ("entry_paise", int(held.entry_paise)?),
-            ("mark_paise", int(held.mark_paise)?),
-            ("marked_at_ms", int(held.marked_at_ms)?),
-            (
-                "exit_intent",
-                self.record([
-                    ("target_paise", optional(held.exit_intent.target_paise)?),
-                    ("stop_paise", optional(held.exit_intent.stop_paise)?),
-                    ("time_ms", optional(held.exit_intent.time_ms)?),
-                ])?,
-            ),
-        ])
-    }
-
-    fn instrument(&self, i: &ActionInstrument<'_>) -> mlua::Result<Value> {
-        self.record([
-            ("key", self.text(i.key)?),
-            ("tick_paise", int(i.tick_paise)?),
-            ("lot_size", count(i.lot_size)?),
-        ])
-    }
-
-    fn book(&self, book: &ActionBook) -> mlua::Result<Value> {
-        self.record([
-            ("sleeve", self.text(book.sleeve.as_str())?),
-            ("equity_paise", int(book.equity_paise)?),
-            ("cash_paise", int(book.cash_paise)?),
-            ("open_positions", count(book.open_positions)?),
-            ("max_positions", count(book.max_positions)?),
-            ("realised_today_paise", int(book.realised_today_paise)?),
-            ("drawdown_bps", count(book.drawdown_bps)?),
-        ])
-    }
-
-    fn option_view(&self, view: &ActionOptionView<'_>) -> mlua::Result<Value> {
-        self.record([
-            ("underlying_key", self.text(view.underlying_key)?),
-            ("spot_paise", int(view.spot_paise)?),
-            ("spot_age_ms", int(view.spot_age_ms)?),
-            ("expiry", self.text(&view.expiry)?),
-            ("days_to_expiry", int(view.days_to_expiry)?),
-            ("expiry_day", Value::Boolean(view.expiry_day)),
-            ("atm_strike_paise", int(view.atm_strike_paise)?),
-            ("open_minute", int(view.open_minute)?),
-            ("entries_today", count(view.entries_today)?),
-            ("last_exit_at_ms", optional(view.last_exit_at_ms)?),
-            (
-                "spot_bars",
-                self.array(view.spot_bars.iter().map(|bar| {
-                    self.record([
-                        ("minute", int(bar.minute)?),
-                        ("open_paise", int(bar.open_paise)?),
-                        ("high_paise", int(bar.high_paise)?),
-                        ("low_paise", int(bar.low_paise)?),
-                        ("close_paise", int(bar.close_paise)?),
-                    ])
-                }))?,
-            ),
-            (
-                "rows",
-                self.array(view.rows.iter().map(|row| self.chain_row(row)))?,
-            ),
-        ])
-    }
-
-    fn chain_row(&self, row: &ActionChainRow<'_>) -> mlua::Result<Value> {
-        self.record([
-            ("instrument_key", self.text(row.instrument_key)?),
-            (
-                "option",
-                self.text(match row.option {
-                    OptionKind::Call => "CE",
-                    OptionKind::Put => "PE",
-                })?,
-            ),
-            ("strike_paise", int(row.strike_paise)?),
-            ("offset", int(row.offset)?),
-            ("lot_size", count(row.lot_size)?),
-            ("bid_paise", int(row.bid_paise)?),
-            ("ask_paise", int(row.ask_paise)?),
-            ("spread_ticks", count(row.spread_ticks)?),
-            ("depth_lots", count(row.depth_lots)?),
-            ("quote_age_ms", int(row.quote_age_ms)?),
-            (
-                "open_interest",
-                row.open_interest.map_or(Ok(Value::Boolean(false)), count)?,
-            ),
-            ("lot_cash_paise", int(row.lot_cash_paise)?),
-            ("affordable_lots", count(row.affordable_lots)?),
-            ("round_trip_cost_bps", float(row.round_trip_cost_bps)?),
-        ])
-    }
-
-    fn costs(&self, costs: &ActionCosts) -> mlua::Result<Value> {
-        self.record([
-            ("slippage_bps", float(costs.slippage_bps)?),
-            ("brokerage_bps", float(costs.brokerage_bps)?),
-            ("exchange_bps", float(costs.exchange_bps)?),
-            ("sebi_bps", float(costs.sebi_bps)?),
-            ("stamp_duty_buy_bps", float(costs.stamp_duty_buy_bps)?),
-            ("gst_bps", float(costs.gst_bps)?),
-            ("buy_bps", float(costs.buy_bps)?),
-            ("sell_bps", float(costs.sell_bps)?),
-        ])
     }
 }
 

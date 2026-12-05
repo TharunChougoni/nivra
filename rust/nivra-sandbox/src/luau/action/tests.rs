@@ -188,10 +188,90 @@ fn an_action_script_sees_the_observation_exactly_and_cannot_change_it() {
     assert_eq!(vm.on_observation(&cash()), Ok(vec![]));
     assert_eq!(vm.on_observation(&options()), Ok(vec![]));
 
-    let mut inexact = cash();
-    inexact.book.equity_paise = (1 << 53) + 2;
+    let mut inexact = options();
+    inexact.options.as_mut().unwrap().spot_bars[0].close_paise = (1 << 53) + 2;
     let error = vm.on_observation(&inexact).unwrap_err();
     assert_eq!(error.code, LuauErrorCode::InputInvalid, "{error}");
+    // A failed input leaves no part of itself behind.
+    assert_eq!(vm.on_observation(&options()), Ok(vec![]));
+    reused_tables_show_each_call_as_new_ones_would();
+}
+
+/// Every table reachable from `value` with its keys sorted, after checking
+/// that each one is read-only. `!` marks a record, where a missing key errors.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::Table(table) => {
+            assert!(table.is_readonly());
+            let mut fields: Vec<String> = table
+                .pairs::<Value, Value>()
+                .map(|field| {
+                    let (key, value) = field.unwrap();
+                    format!("{}={}", shown(&key), shown(&value))
+                })
+                .collect();
+            fields.sort();
+            let strict = if table.metatable().is_some() { "!" } else { "" };
+            format!("{strict}{{{}}}", fields.join(","))
+        }
+        Value::String(text) => format!("{:?}", text.to_str().unwrap()),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Reused tables show each call exactly as new ones would, through bars that
+/// grow and restart, rows and keys that go away, and options that come back.
+fn reused_tables_show_each_call_as_new_ones_would() {
+    let bar = |minute: i64, close_paise: i64| ActionSpotBar {
+        minute,
+        open_paise: close_paise - 5,
+        high_paise: close_paise + 10,
+        low_paise: close_paise - 10,
+        close_paise,
+    };
+    let session = |bars: Vec<ActionSpotBar>, rows: usize| {
+        let mut obs = options();
+        let view = obs.options.as_mut().unwrap();
+        view.rows = std::iter::repeat_n(view.rows[0], rows).collect();
+        view.spot_bars = bars;
+        obs
+    };
+    let grown = (0..5)
+        .map(|i| bar(555 + i, 2_600_000 + i * 100))
+        .collect::<Vec<_>>();
+    let mut moved = session(vec![bar(555, 2_500_000), bar(556, 2_500_300)], 1);
+    moved.quotes.clear();
+    moved.positions.clear();
+    moved.instruments[1].tick_paise = 10;
+    moved.options.as_mut().unwrap().last_exit_at_ms = Some(1_795_578_000_000);
+    let mut features = cash();
+    features.prospects[0].features = vec![("move_bps", 3.5)];
+    let sequence = [
+        session(grown[..3].to_vec(), 2),
+        session(grown.clone(), 3),
+        moved,
+        cash(),
+        session(grown[..1].to_vec(), 1),
+        features,
+        cash(),
+    ];
+
+    let vm = load("function on_observation(obs) return {} end").unwrap();
+    vm.vm
+        .run(|lua| {
+            let mut reused = Input::new(lua, &vm.strict, &vm.params)?;
+            for obs in &sequence {
+                let fresh = Input::new(lua, &vm.strict, &vm.params)?.fill(lua, obs)?;
+                let again = reused.fill(lua, obs)?;
+                assert_eq!(
+                    shown(&Value::Table(again)),
+                    shown(&Value::Table(fresh)),
+                    "{obs:?}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

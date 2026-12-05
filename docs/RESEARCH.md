@@ -612,7 +612,9 @@ Every price is whole paise and every time is epoch milliseconds. `obs` is
 read-only, and reading a field that does not exist is an error instead of `nil`.
 The maps `quotes`, `positions`, `instruments` and `features` are the exception: a
 key that is not there reads `nil`. A field that has no value reads `false`. In
-Luau `0` and `""` are true, and arrays start at 1.
+Luau `0` and `""` are true, and arrays start at 1. The tables of `obs` are
+reused, and each call overwrites them, so copy what you want to keep with
+`table.clone`.
 
 | Field | Contents |
 | --- | --- |

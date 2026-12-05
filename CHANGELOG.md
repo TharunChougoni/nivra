@@ -75,6 +75,15 @@
 
 ### Changed
 
+- **Action strategies reuse their observation tables.** `ActionVm` builds the
+  `obs` tables once per VM and overwrites them on each call. A call writes only
+  the spot bars after those the last call showed, and skips `instruments` when
+  they are unchanged. A session of 375 one-minute observations builds 375 spot
+  bar tables instead of about 70,000. The shipped options backtest over the
+  loaded 2017 and 2024 releases runs about three times faster with
+  byte-identical reports. The tables stay read-only, but a table kept from an
+  earlier call now shows the latest observation, so copy what a script keeps
+  with `table.clone`. The strategy runner digest changes.
 - **Raised strategy replay receipt and observation bounds for pushed depth (#106).**
   `candidate_compute.strategy.max_quote_events` now defaults to `500000` (ceiling
   `5000000`, previously ceiling `1000000` with no default) and
@@ -188,6 +197,8 @@
    (such as `10000`) and `max_observations` (such as `100000`) to at least
    `500000` / `2500000` (or omit them to use the new pushed-depth defaults),
    then validate with `nivra planner config-check` and apply with `config-apply`.
+9. Backtest library strategies again. The strategy runner changed, so entries
+   report `strategy_adapter_changed` until a new replay accepts them.
 
 ## 0.28.0 — 2026-12-04
 
