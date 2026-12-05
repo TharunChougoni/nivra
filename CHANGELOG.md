@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Dashboard Research lane conversation shows autonomous research turns.**
+  `GET /api/v1/agent/transcript` now reads both book-scoped Pi sessions under
+  `model/agent/pi/<lane>/` and autonomous research-loop sessions under
+  `<sessions_root>/research/pi/<lane>/<day>/`, so Research and Review lane
+  conversations render in the dashboard reader instead of reporting empty.
+- **Research turns can invoke `nivra strategy-check` under systemd.** Spawning
+  the Pi agent prepends the running `nivra` binary's directory to `PATH` (and
+  packaged systemd units include `%h/nivra-current` on `PATH`), so research
+  shell commands no longer fail with `nivra: command not found`.
+
 ### Added
 
 - **Local live-bot simulation & latency benchmark (`nivra-tools live-sim`).**

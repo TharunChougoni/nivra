@@ -168,12 +168,26 @@ impl Partial {
 
 /// The agent process with its reviewed environment. Nothing is inherited, so
 /// no provider keys or cloud credentials reach pi unless the owner names them
-/// in `pass_env`.
+/// in `pass_env`. The running `nivra` binary's directory is prepended to `PATH`
+/// so research turns can invoke `nivra strategy-check` under systemd.
 pub(crate) fn command(settings: &AgentSettings) -> Command {
     let mut command = Command::new(&settings.node);
     command.env_clear().env("HOME", &settings.agent_dir);
-    for name in std::iter::once("PATH").chain(settings.pass_env.iter().map(String::as_str)) {
-        if let Some(value) = std::env::var_os(name) {
+    let mut paths: Vec<std::path::PathBuf> = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        .into_iter()
+        .collect();
+    if let Some(existing) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&existing));
+    }
+    if let Ok(joined) = std::env::join_paths(paths) {
+        command.env("PATH", joined);
+    }
+    for name in &settings.pass_env {
+        if name != "PATH"
+            && let Some(value) = std::env::var_os(name)
+        {
             command.env(name, value);
         }
     }

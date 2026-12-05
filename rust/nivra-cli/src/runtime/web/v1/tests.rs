@@ -1326,6 +1326,32 @@ fn transcript_route_groups_exchanges_across_a_restart_and_joins_turns() {
     assert_eq!(call_2["args"]["truncated"], false);
     assert_eq!(call_2["result"]["text"], "denied");
     assert_eq!(call_2["is_error"], true);
+
+    // Autonomous research-loop sessions live under `<sessions_root>/research/pi/<lane>/<day>/`.
+    let sessions_root = tempfile::tempdir().unwrap();
+    let session_dir = sessions_root.path().join("2026-12-07");
+    let auto_dir = sessions_root.path().join("research/pi/research/2026-12-06");
+    fs::create_dir_all(session_dir.join("model/agent")).unwrap();
+    fs::create_dir_all(&auto_dir).unwrap();
+    fs::write(
+        auto_dir.join("2026-12-05T19-43-34-012Z_auto.jsonl"),
+        [
+            r#"{"type":"session","id":"sess-auto","timestamp":"2026-12-05T19:43:34.012Z"}"#,
+            r#"{"type":"message","timestamp":"2026-12-05T19:43:35.000Z","message":{"role":"user","timestamp":3000000,"content":[{"type":"text","text":"Brief: auto"}]}}"#,
+            r#"{"type":"message","timestamp":"2026-12-05T19:43:36.000Z","message":{"role":"assistant","timestamp":3001000,"stopReason":"stop","content":[{"type":"text","text":"luau ok"}]}}"#,
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let (auto_code, auto_page) = transcript_get(
+        Some(&session_dir),
+        "/api/v1/agent/transcript?lane=research&limit=5",
+        &DashboardSettings::default(),
+    );
+    assert_eq!(auto_code, "200 OK");
+    assert_eq!(auto_page["total"], 1);
+    assert_eq!(auto_page["sessions"][0]["id"], "sess-auto");
+    assert_eq!(auto_page["exchanges"][0]["items"][0]["text"], "luau ok");
 }
 
 #[test]

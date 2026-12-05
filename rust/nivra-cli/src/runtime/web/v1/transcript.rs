@@ -498,32 +498,52 @@ fn bounded(
     }
 }
 
-/// Names of the newest [`MAX_FILES`] regular `*.jsonl` files directly in
-/// `dir`, oldest first, and whether older ones were left out. Symlinks,
+/// Names and paths of regular `*.jsonl` files directly in `dir`. Symlinks,
 /// directories and other names are skipped. A missing directory has none.
-fn session_files(dir: &Path) -> std::io::Result<(Vec<String>, bool)> {
+fn collect_jsonl(dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(std::io::ErrorKind::InvalidInput.into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((Vec::new(), false));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     }
-    let mut names = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_type()?.is_file()
             && let Ok(name) = entry.file_name().into_string()
             && name.ends_with(".jsonl")
         {
-            names.push(name);
+            out.push((name, entry.path()));
         }
     }
-    names.sort();
-    let older = names.len() > MAX_FILES;
+    Ok(())
+}
+
+/// Names and paths of the newest [`MAX_FILES`] regular `*.jsonl` files for
+/// `lane`, oldest first, across both the book's `model/agent/pi/<lane>/` and
+/// the autonomous research loop's `<sessions_root>/research/pi/<lane>/<day>/`,
+/// and whether older ones were left out.
+fn session_files(root: &Path, lane: &str) -> std::io::Result<(Vec<(String, PathBuf)>, bool)> {
+    let mut found = Vec::new();
+    let book_dir = root.join("model").join("agent").join("pi").join(lane);
+    collect_jsonl(&book_dir, &mut found)?;
+    if let Some(sessions_root) = root.parent() {
+        let research_lane = sessions_root.join("research").join("pi").join(lane);
+        if let Ok(meta) = std::fs::symlink_metadata(&research_lane)
+            && meta.is_dir()
+        {
+            for entry in std::fs::read_dir(&research_lane)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    collect_jsonl(&entry.path(), &mut found)?;
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let older = found.len() > MAX_FILES;
     Ok((
-        names.split_off(names.len().saturating_sub(MAX_FILES)),
+        found.split_off(found.len().saturating_sub(MAX_FILES)),
         older,
     ))
 }
@@ -557,19 +577,12 @@ pub(crate) fn agent_transcript(
     };
     let unavailable = || error("503 Service Unavailable", "agent_transcript_unavailable");
     let agent = root.join("model").join("agent");
-    let lane_dir = agent.join("pi").join(lane);
-    let Ok((names, older_files)) = session_files(&lane_dir) else {
+    let Ok((session_entries, older_files)) = session_files(root, lane) else {
         return unavailable();
     };
-    let mut files: Vec<(PathBuf, Project, u64)> = names
+    let mut files: Vec<(PathBuf, Project, u64)> = session_entries
         .iter()
-        .map(|name| {
-            (
-                lane_dir.join(name),
-                project_line as Project,
-                FILE_WINDOW_BYTES,
-            )
-        })
+        .map(|(_, path)| (path.clone(), project_line as Project, FILE_WINDOW_BYTES))
         .collect();
     files.push((
         agent.join(AGENT_FILES[0]),
@@ -583,7 +596,7 @@ pub(crate) fn agent_transcript(
     let read = journal::with_journal_list(&files, |held: &[&Journal]| {
         let (turns, sessions) = held.split_last().expect("the turn journal is last");
         let mut folder = Folder::default();
-        for (name, journal) in names.iter().zip(sessions) {
+        for ((name, _), journal) in session_entries.iter().zip(sessions) {
             folder.start_file(name);
             for row in journal.rows() {
                 folder.push(Line::parse(row));

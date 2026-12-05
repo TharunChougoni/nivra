@@ -6,6 +6,7 @@ Wants=network-online.target
 # skipped/controller_running, exits 0 and changes nothing.
 [Service]
 Type=oneshot
+Environment=PATH=%h/nivra-current:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=%h/nivra-current/nivra research-loop --config %h/.config/nivra/rust-paper.json tick --max-minutes 25
 TimeoutStartSec=30min
 UMask=0077
