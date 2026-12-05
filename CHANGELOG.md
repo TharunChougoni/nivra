@@ -13,6 +13,12 @@
   the Pi agent prepends the running `nivra` binary's directory to `PATH` (and
   packaged systemd units include `%h/nivra-current` on `PATH`), so research
   shell commands no longer fail with `nivra: command not found`.
+- **Ten-year `archive_bars` reports fit within the worker result limit.**
+  Raised the `AnalysisResult` ceiling from 32 observations / 48 KB–64 KB to 128
+  observations / 128 KB (`OUTPUT_LIMIT: 128_000`, `MAX_RESULT_BYTES: 131_072`)
+  so 10–20 year `nse_daily` reports (whose `bar_snapshot.dates` alone spans
+  ~32 KB) no longer fail with `archive_bars_report_limit`. `nivra-analysis`
+  now prints the failure code when a worker run fails.
 
 ### Added
 

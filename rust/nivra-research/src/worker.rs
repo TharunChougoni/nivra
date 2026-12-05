@@ -10,6 +10,11 @@ use std::{collections::BTreeSet, fmt};
 /// A release `nivra-analysis` is about 6 MB. A debug one, with the symbols of
 /// the Luau VM, is over 150.
 pub const ARCHIVE_BARS_RUNTIME_LIMIT: usize = 256 * 1024 * 1024;
+/// Maximum verified `result.json` payload size for a worker job (128 KiB,
+/// enough for 10–20 year daily `bar_snapshot.dates` reports).
+pub(crate) const MAX_RESULT_BYTES: usize = 131_072;
+/// Maximum observation chunks in an `AnalysisResult`.
+pub(crate) const MAX_OBSERVATIONS: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -156,7 +161,7 @@ impl RegisteredRun {
                 }
             || self.input.is_empty()
             || self.input.len() > 16 * 1024 * 1024
-            || self.spec.output_bytes > 65536
+            || self.spec.output_bytes > MAX_RESULT_BYTES as u64
             || self.spec.script_hash != hash(&self.code)
             || self.spec.runtime_hash != hash(&self.runtime)
             || self.spec.input_hash != hash(&self.input)
@@ -177,7 +182,7 @@ fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(RECEIPTS).map_err(|_| Error::Queue)
 }
 fn save(db: &Connection, id: &ExecutionIdentity, kind: &str, body: &[u8]) -> Result<()> {
-    if body.len() > 65536 {
+    if body.len() > MAX_RESULT_BYTES {
         return Err(Error::Receipt);
     }
     db.execute(
@@ -198,7 +203,7 @@ fn save(db: &Connection, id: &ExecutionIdentity, kind: &str, body: &[u8]) -> Res
     Ok(())
 }
 fn saved(db: &Connection, id: &ExecutionIdentity, kind: &str) -> Result<Option<Vec<u8>>> {
-    db.query_row("SELECT body FROM registered_worker_receipts WHERE job=? AND lease=? AND kind=? AND length(body)<=65536",params![id.job_id,id.lease,kind],|r|r.get(0)).optional().map_err(|_|Error::Queue)
+    db.query_row("SELECT body FROM registered_worker_receipts WHERE job=? AND lease=? AND kind=? AND length(body)<=131072",params![id.job_id,id.lease,kind],|r|r.get(0)).optional().map_err(|_|Error::Queue)
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -596,7 +601,7 @@ impl Worker {
                     "late_result",
                     &canonical(&(
                         raw.len(),
-                        hash(&raw[..raw.len().min(65536)]),
+                        hash(&raw[..raw.len().min(MAX_RESULT_BYTES)]),
                         exit_code,
                         digest(stopped)?,
                         "bounded_prefix_hash_late_result",
@@ -685,7 +690,7 @@ impl Worker {
                         "rejected_result",
                         &canonical(&(
                             raw.len(),
-                            hash(&raw[..raw.len().min(65536)]),
+                            hash(&raw[..raw.len().min(MAX_RESULT_BYTES)]),
                             "bounded_prefix_hash_invalid_schema_identity_output_or_exit",
                         ))?,
                     )?;

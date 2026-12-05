@@ -385,7 +385,7 @@ pub fn worker_entry(stage: &Path) -> Result<()> {
         observations.push(text[..end].to_owned());
         text = &text[end..];
     }
-    if observations.len() > 32 {
+    if observations.len() > crate::worker::MAX_OBSERVATIONS {
         return Err("archive_bars_report_limit".into());
     }
     let result = serde_json::to_vec(&AnalysisResult {

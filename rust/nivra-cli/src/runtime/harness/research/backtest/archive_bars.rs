@@ -4,7 +4,7 @@ use nivra_store::market_archive::BarWindow;
 
 pub(crate) const ARCHIVE_BARS_DATASET_ID: &str = "archive_bars";
 const INPUT_LIMIT: u64 = 4 * 1024 * 1024;
-const OUTPUT_LIMIT: u64 = 48_000;
+const OUTPUT_LIMIT: u64 = 128_000;
 
 /// The binary `name` that was built and installed with this one.
 fn sibling(name: &str) -> Result<PathBuf> {

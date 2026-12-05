@@ -540,7 +540,10 @@ fn read_output(stage: &Path, limit: u64) -> Result<(i32, Vec<u8>), RunnerError> 
     let Ok(meta) = fs::symlink_metadata(&path) else {
         return Ok((1, Vec::new()));
     };
-    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > limit || meta.len() > 65536
+    if !meta.is_file()
+        || meta.file_type().is_symlink()
+        || meta.len() > limit
+        || meta.len() > crate::worker::MAX_RESULT_BYTES as u64
     {
         return Ok((1, Vec::new()));
     }
@@ -613,7 +616,7 @@ impl SandboxRunner for Runner {
         }
         let proved = prove_absent(&unit)?;
         let stage = self.root.join(&identity.lease);
-        let (mut exit_code, output) = read_output(&stage, 65536)?;
+        let (mut exit_code, output) = read_output(&stage, crate::worker::MAX_RESULT_BYTES as u64)?;
         if view.exit_code != 0 {
             exit_code = view.exit_code;
         }

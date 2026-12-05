@@ -43,7 +43,7 @@ fn number(s: &str) -> bool {
         && parts.next().is_none()
 }
 pub(super) fn output(raw: &[u8], launch: &Launch) -> Result<AnalysisResult> {
-    if raw.len() > launch.spec.output_bytes as usize || raw.len() > 65536 {
+    if raw.len() > launch.spec.output_bytes as usize || raw.len() > super::MAX_RESULT_BYTES {
         return Err(Error::Result);
     }
     // Every object has a deny_unknown_fields typed schema; derive rejects repeated
@@ -54,7 +54,7 @@ pub(super) fn output(raw: &[u8], launch: &Launch) -> Result<AnalysisResult> {
         || result.runtime_hash != launch.spec.runtime_hash
         || result.input_hash != launch.spec.input_hash
         || result.metrics.len() > 64
-        || result.observations.len() > 32
+        || result.observations.len() > super::MAX_OBSERVATIONS
         || result
             .metrics
             .iter()
@@ -151,7 +151,7 @@ pub fn read_verified_result(
     }
     let raw = saved(db, &launch.identity, "result")?.ok_or(Error::Receipt)?;
     if raw.len() > launch.spec.output_bytes as usize
-        || raw.len() > 65_536
+        || raw.len() > super::MAX_RESULT_BYTES
         || hash(&raw) != result_hash
     {
         return Err(Error::Result);

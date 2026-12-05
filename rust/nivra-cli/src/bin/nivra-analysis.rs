@@ -135,17 +135,26 @@ fn run() -> Result<(), ()> {
 }
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let ok = match args.iter().map(|arg| arg.to_str()).collect::<Vec<_>>()[..] {
-        [Some("bar-worker")] => nivra_sandbox::luau::bar::run_bar_worker_stdio().is_ok(),
+    let failed = match args.iter().map(|arg| arg.to_str()).collect::<Vec<_>>()[..] {
+        [Some("bar-worker")] => nivra_sandbox::luau::bar::run_bar_worker_stdio()
+            .err()
+            .map(|error| error.to_string()),
         [Some("--archive-bars"), _] => {
-            nivra_research::archive_bars::worker_entry(Path::new(&args[1])).is_ok()
+            nivra_research::archive_bars::worker_entry(Path::new(&args[1]))
+                .err()
+                .map(|error| error.to_string())
         }
-        _ => run().is_ok(),
+        _ => run().err().map(|()| String::new()),
     };
-    if ok {
-        ExitCode::SUCCESS
-    } else {
-        eprintln!("registered_analysis_failed");
-        ExitCode::from(2)
+    match failed {
+        None => ExitCode::SUCCESS,
+        Some(code) if code.is_empty() => {
+            eprintln!("registered_analysis_failed");
+            ExitCode::from(2)
+        }
+        Some(code) => {
+            eprintln!("registered_analysis_failed: {code}");
+            ExitCode::from(2)
+        }
     }
 }
