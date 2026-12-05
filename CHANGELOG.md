@@ -94,6 +94,15 @@
   byte-identical reports. The tables stay read-only, but a table kept from an
   earlier call now shows the latest observation, so copy what a script keeps
   with `table.clone`. The strategy runner digest changes.
+- **Faster decade bar backtests (#100).** A ten-year `nse_daily` run of
+  `cross_sectional_momentum` drops from about 19 s to 13 s and `rsi2_reversion`
+  from about 35 s to 24 s, with byte-identical reports. Bar reads stream the
+  window as binary `COPY` instead of fetching a cursor, hash each batch in one
+  update and skip per-bar work an unfiltered read never uses. The bar worker
+  copies each batch into the script's columns with one trusted Luau call per
+  column instead of a protected call per value, and the Luau tick meter is a
+  plain single-threaded cell. Tick limits, wall limits and snapshot hashes
+  are unchanged.
 - **Raised strategy replay receipt and observation bounds for pushed depth (#106).**
   `candidate_compute.strategy.max_quote_events` now defaults to `500000` (ceiling
   `5000000`, previously ceiling `1000000` with no default) and

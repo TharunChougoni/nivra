@@ -13,6 +13,8 @@ use std::{
     time::Duration,
 };
 
+mod copy;
+
 /// A row whose open, high, low or close is not a positive price. Such a row
 /// cannot mark a holding, fill an order or divide a return, so replay drops
 /// it at the read boundary and reports the count.
@@ -143,23 +145,40 @@ pub struct BarSnapshot {
 
 #[derive(Default)]
 pub struct BarSnapshotBuilder {
-    hash: Sha256,
+    hash: BatchHasher,
     dates: Vec<NaiveDate>,
     bars: usize,
 }
 
-/// One batch's canonical encoding. A hash taken over the source rows before a
-/// corporate action restates them keeps the meaning it had before actions.
-fn hash_bar_batch(hash: &mut Sha256, at: i64, keys: &[String], bars: &[Bar]) {
-    hash.update(at.to_be_bytes());
-    hash.update((bars.len() as u64).to_be_bytes());
-    for bar in bars {
-        let key = &keys[bar.instrument];
-        hash.update((key.len() as u64).to_be_bytes());
-        hash.update(key.as_bytes());
-        for value in [bar.open, bar.high, bar.low, bar.close, bar.volume] {
-            hash.update(value.to_be_bytes());
+/// SHA-256 over each batch's canonical encoding. A hash taken over the
+/// source rows before a corporate action restates them keeps the meaning it
+/// had before actions. A batch is encoded whole and hashed in one update,
+/// since an update per value cost more than the hashing.
+#[derive(Default)]
+struct BatchHasher {
+    hash: Sha256,
+    encoded: Vec<u8>,
+}
+
+impl BatchHasher {
+    fn push(&mut self, at: i64, keys: &[String], bars: &[Bar]) {
+        let encoded = &mut self.encoded;
+        encoded.clear();
+        encoded.extend(at.to_be_bytes());
+        encoded.extend((bars.len() as u64).to_be_bytes());
+        for bar in bars {
+            let key = &keys[bar.instrument];
+            encoded.extend((key.len() as u64).to_be_bytes());
+            encoded.extend(key.as_bytes());
+            for value in [bar.open, bar.high, bar.low, bar.close, bar.volume] {
+                encoded.extend(value.to_be_bytes());
+            }
         }
+        self.hash.update(&*encoded);
+    }
+
+    fn finish(self) -> String {
+        nivra_core::hash::hex_encode(&self.hash.finalize())
     }
 }
 
@@ -170,12 +189,12 @@ impl BarSnapshotBuilder {
             self.dates.push(day);
         }
         self.bars += bars.len();
-        hash_bar_batch(&mut self.hash, at, keys, bars);
+        self.hash.push(at, keys, bars);
     }
 
     pub fn finish(self) -> BarSnapshot {
         BarSnapshot {
-            ordered_sha256: nivra_core::hash::hex_encode(&self.hash.finalize()),
+            ordered_sha256: self.hash.finish(),
             dates: self.dates,
             bars: self.bars,
         }
@@ -264,26 +283,22 @@ pub fn read_bar_batches(
         index.insert(row.get::<_, i32>(0), keys.len());
         keys.push(row.get::<_, String>(1));
     }
-    let ids = index.keys().copied().collect::<Vec<_>>();
-    match window.unit {
-        BarUnit::Day => tx.execute(
-            "DECLARE research_bars NO SCROLL CURSOR FOR
-             SELECT day, instrument_id, o, h, l, c, volume FROM daily_bars
-             WHERE day BETWEEN $1 AND $2 AND instrument_id = ANY($3)
+    let ids = ids_literal(index.keys());
+    let select = match window.unit {
+        BarUnit::Day => format!(
+            "SELECT day, instrument_id, o, h, l, c, volume FROM daily_bars
+             WHERE day BETWEEN {} AND {} AND instrument_id = ANY({ids})
              ORDER BY day, instrument_id",
-            &[&window.from, &window.to, &ids],
-        )?,
-        BarUnit::Minute => tx.execute(
-            "DECLARE research_bars NO SCROLL CURSOR FOR
-             SELECT bar_ms, instrument_id, o, h, l, c, volume FROM minute_bars
-             WHERE bar_ms >= $1 AND bar_ms < $2 AND instrument_id = ANY($3)
+            date_literal(window.from),
+            date_literal(window.to),
+        ),
+        BarUnit::Minute => format!(
+            "SELECT bar_ms, instrument_id, o, h, l, c, volume FROM minute_bars
+             WHERE bar_ms >= {} AND bar_ms < {} AND instrument_id = ANY({ids})
              ORDER BY bar_ms, instrument_id",
-            &[
-                &nivra_core::time::ist_midnight_ms(window.from),
-                &nivra_core::time::ist_midnight_ms(window.to.succ_opt().expect("validated window")),
-                &ids,
-            ],
-        )?,
+            nivra_core::time::ist_midnight_ms(window.from),
+            nivra_core::time::ist_midnight_ms(window.to.succ_opt().expect("validated window")),
+        ),
     };
     // The actions whose ex-date is inside the window restate the bars before
     // it. They are read inside the same snapshot as the bars, so the prices a
@@ -302,15 +317,27 @@ pub fn read_bar_batches(
         index,
         actions,
     };
-    let coverage = replay_cursor(
+    let coverage = replay_rows(
         &mut tx,
         window,
         input,
+        &select,
         |tx, candidates| market_days(tx, window, candidates),
         on_batch,
     )?;
     tx.commit()?;
     Ok(coverage)
+}
+
+/// A `date` literal for a `COPY` select, which takes no parameters.
+pub(super) fn date_literal(day: NaiveDate) -> String {
+    format!("DATE '{day}'")
+}
+
+/// An `integer[]` literal for a `COPY` select.
+pub(super) fn ids_literal<'a>(ids: impl IntoIterator<Item = &'a i32>) -> String {
+    let ids = ids.into_iter().map(i32::to_string).collect::<Vec<_>>();
+    format!("ARRAY[{}]::integer[]", ids.join(","))
 }
 
 /// What one ordered read replays: the instrument keys in replay order, each
@@ -322,15 +349,17 @@ pub(super) struct ReplayInput {
     pub actions: Vec<(usize, RecordedAction)>,
 }
 
-/// Fetch the declared `research_bars` cursor, restate each batch onto the
-/// window's last session and report coverage. The cursor yields
+/// Read `select` as binary `COPY`, restate each batch onto the window's last
+/// session and report coverage. `select` yields
 /// `(day | bar_ms, instrument_id, o, h, l, c, volume)` ordered by time, then
-/// instrument. `market_days` names which candidate weekdays any instrument
-/// traded on, from the same source as the cursor.
-pub(super) fn replay_cursor(
+/// instrument, and holds only typed literals, since `COPY` takes no
+/// parameters. `market_days` names which candidate weekdays any instrument
+/// traded on, from the same source as `select`.
+pub(super) fn replay_rows(
     tx: &mut Transaction<'_>,
     window: &BarWindow,
     input: ReplayInput,
+    select: &str,
     market_days: impl FnOnce(&mut Transaction<'_>, &[NaiveDate]) -> Result<BTreeSet<NaiveDate>>,
     mut on_batch: impl FnMut(i64, &[String], &[Bar]) -> Result<()>,
 ) -> Result<BarCoverage> {
@@ -339,55 +368,57 @@ pub(super) fn replay_cursor(
         index,
         actions,
     } = input;
-    let mut recorded = Vec::with_capacity(actions.len());
-    let mut by_instrument: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (instrument, action) in actions {
-        by_instrument
-            .entry(instrument)
-            .or_default()
-            .push(recorded.len());
-        recorded.push(action);
-    }
-    if window.price_basis == PriceBasis::Source && !recorded.is_empty() {
+    if window.price_basis == PriceBasis::Source && !actions.is_empty() {
         // A source-price replay would compare a pre-split entry with a
         // post-split quote. Refuse instead of reporting the false break.
         return Err("corporate_action_missing".into());
     }
+    // Each instrument's recorded positions and actions, in recorded order.
+    // `adjust_paise` skips an action on or before the bar's day itself.
+    let mut by_instrument: Vec<(Vec<usize>, Vec<RecordedAction>)> =
+        vec![Default::default(); keys.len()];
+    let mut recorded = Vec::with_capacity(actions.len());
+    for (instrument, action) in actions {
+        let (positions, list) = by_instrument
+            .get_mut(instrument)
+            .ok_or("corporate_action_instrument_missing")?;
+        positions.push(recorded.len());
+        list.push(action.clone());
+        recorded.push(action);
+    }
+    let explicit = window.instruments.is_some();
     let requested_keys = window.instruments.as_ref().map_or(keys.len(), Vec::len);
     let mut bars = Vec::new();
+    let mut adjusted = Vec::new();
     let mut timestamp = None;
+    // Which instruments traded each day. Only an explicit request reads the
+    // sets, to find partial days.
     let mut observed: BTreeMap<NaiveDate, BTreeSet<usize>> = BTreeMap::new();
     let mut bar_count = 0usize;
     let mut rejected: BTreeMap<String, usize> = BTreeMap::new();
     let mut applied: BTreeSet<usize> = BTreeSet::new();
-    let mut source = Sha256::new();
+    let mut source = BatchHasher::default();
     let mut dispatch = |at, bars: &mut Vec<Bar>| {
         bars.sort_unstable_by_key(|b| b.instrument);
         if !bars.is_empty() {
             let day = nivra_core::time::ist_date(at);
-            hash_bar_batch(&mut source, at, &keys, bars);
-            let mut adjusted = Vec::with_capacity(bars.len());
+            source.push(at, &keys, bars);
+            adjusted.clear();
             for bar in bars.iter() {
                 let mut prices = [bar.open, bar.high, bar.low, bar.close];
-                let mut used = Vec::new();
-                if let Some(positions) = by_instrument.get(&bar.instrument) {
-                    let rules = positions
-                        .iter()
-                        .copied()
-                        .filter(|position| recorded[*position].ex_date > day)
-                        .collect::<Vec<_>>();
-                    if !rules.is_empty() {
-                        let actions = rules
-                            .iter()
-                            .map(|position| recorded[*position].clone())
-                            .collect::<Vec<_>>();
-                        for price in &mut prices {
-                            *price = adjust_paise(*price, day, &actions)?;
-                        }
-                        used = rules;
+                let (positions, list) = &by_instrument[bar.instrument];
+                let mut restated = false;
+                for position in positions {
+                    if recorded[*position].ex_date > day {
+                        applied.insert(*position);
+                        restated = true;
                     }
                 }
-                applied.extend(used);
+                if restated {
+                    for price in &mut prices {
+                        *price = adjust_paise(*price, day, list)?;
+                    }
+                }
                 adjusted.push(Bar {
                     instrument: bar.instrument,
                     open: prices[0],
@@ -397,46 +428,31 @@ pub(super) fn replay_cursor(
                     volume: bar.volume,
                 });
             }
-            observed
-                .entry(day)
-                .or_default()
-                .extend(adjusted.iter().map(|bar| bar.instrument));
+            let seen = observed.entry(day).or_default();
+            if explicit {
+                seen.extend(adjusted.iter().map(|bar| bar.instrument));
+            }
             bar_count += adjusted.len();
             on_batch(at, &keys, &adjusted)?;
         }
         bars.clear();
         Ok::<_, Box<dyn std::error::Error>>(())
     };
-    loop {
-        let rows = tx.query("FETCH FORWARD 16384 FROM research_bars", &[])?;
-        if rows.is_empty() {
-            break;
+    copy::copy_rows(tx, select, window.unit, |row| {
+        if let Some(prior) = timestamp.filter(|prior| *prior != row.at) {
+            dispatch(prior, &mut bars)?;
         }
-        for row in rows {
-            let at = match window.unit {
-                BarUnit::Day => nivra_core::time::ist_midnight_ms(row.get(0)),
-                BarUnit::Minute => row.get(0),
-            };
-            if let Some(prior) = timestamp.filter(|prior| *prior != at) {
-                dispatch(prior, &mut bars)?;
-            }
-            timestamp = Some(at);
-            let instrument = *index
-                .get(&row.get::<_, i32>(1))
-                .ok_or("archive_bars_instrument_missing")?;
-            match Bar::parse(
-                instrument,
-                row.get(2),
-                row.get(3),
-                row.get(4),
-                row.get(5),
-                row.get(6),
-            ) {
-                Ok(bar) => bars.push(bar),
-                Err(code) => *rejected.entry(code.to_owned()).or_default() += 1,
-            }
+        timestamp = Some(row.at);
+        let instrument = *index
+            .get(&row.instrument_id)
+            .ok_or("archive_bars_instrument_missing")?;
+        let [open, high, low, close, volume] = row.ohlcv;
+        match Bar::parse(instrument, open, high, low, close, volume) {
+            Ok(bar) => bars.push(bar),
+            Err(code) => *rejected.entry(code.to_owned()).or_default() += 1,
         }
-    }
+        Ok(())
+    })?;
     if let Some(at) = timestamp {
         dispatch(at, &mut bars)?;
     }
@@ -448,7 +464,7 @@ pub(super) fn replay_cursor(
                 .map(|position| recorded[*position].clone())
                 .collect::<Vec<_>>(),
         ),
-        source_sha256: nivra_core::hash::hex_encode(&source.finalize()),
+        source_sha256: source.finish(),
     };
     // A weekday with no bar for any instrument is a holiday or a market-wide
     // gap; only an explicit request asks the source whether others traded.

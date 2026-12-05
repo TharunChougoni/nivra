@@ -11,7 +11,7 @@ use super::{
     Client, Result,
     backtest::{
         Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ReplayInput,
-        replay_cursor,
+        date_literal, ids_literal, replay_rows,
     },
 };
 use chrono::NaiveDate;
@@ -243,18 +243,18 @@ pub fn read_daily_batches(
     }
     // The whole release needs no id filter, which keeps the scan a plain
     // ordered read of the compressed chunks.
-    let ids = window
-        .instruments
-        .as_ref()
-        .map(|_| index.keys().copied().collect::<Vec<_>>());
-    tx.execute(
-        "DECLARE research_bars NO SCROLL CURSOR FOR
-         SELECT day, instrument_id, o, h, l, c, volume FROM research_history.daily_bars
-         WHERE release_id = $1 AND day BETWEEN $2 AND $3
-           AND ($4::integer[] IS NULL OR instrument_id = ANY($4))
+    let ids = match window.instruments {
+        Some(_) => format!("AND instrument_id = ANY({})", ids_literal(index.keys())),
+        None => String::new(),
+    };
+    let select = format!(
+        "SELECT day, instrument_id, o, h, l, c, volume FROM research_history.daily_bars
+         WHERE release_id = {} AND day BETWEEN {} AND {} {ids}
          ORDER BY day, instrument_id",
-        &[&info.release_id, &window.from, &window.to, &ids],
-    )?;
+        info.release_id,
+        date_literal(window.from),
+        date_literal(window.to),
+    );
     let mut actions = Vec::new();
     for row in tx.query(
         "SELECT instrument_id, ex_date, kind, shares_before, shares_after
@@ -278,7 +278,7 @@ pub fn read_daily_batches(
         ));
     }
     let release_id = info.release_id;
-    let coverage = replay_cursor(
+    let coverage = replay_rows(
         &mut tx,
         window,
         ReplayInput {
@@ -286,6 +286,7 @@ pub fn read_daily_batches(
             index,
             actions,
         },
+        &select,
         |tx, candidates| {
             Ok(tx
                 .query(

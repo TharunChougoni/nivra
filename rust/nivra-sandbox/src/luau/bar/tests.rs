@@ -48,6 +48,9 @@ fn execution(reset: bool, positions: &[(i64, u64, i64)]) -> Option<BarExecution>
 fn a_bar_script_sees_exact_columns_and_the_trusted_book_and_keeps_its_state() {
     let mut vm = BarVm::new(&init(
         r#"
+        -- The engine copies each batch with trusted Luau and no interrupt. A
+        -- script that shadows `buffer` must not run inside that copy.
+        buffer = { readf64 = function() while true do end end }
         function on_bars(at_ms, split, bars, execution, params, state)
             for _, write in {
                 function() bars.len = 1 end,

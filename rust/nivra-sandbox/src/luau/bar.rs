@@ -12,7 +12,7 @@ use super::{
     params_table, whole,
     wire::{Decoded, LuauWorker, run_worker_stdio},
 };
-use mlua::{Function, Lua, Table, Value};
+use mlua::{Buffer, Function, Lua, Table, Value};
 use std::time::Duration;
 
 pub const BAR_ENTRYPOINT: &str = "on_bars";
@@ -113,18 +113,61 @@ impl Column {
         table.set_readonly(true);
         Ok(Self { table, len: 0 })
     }
+}
 
-    fn fill(&mut self, values: &[i64]) -> mlua::Result<()> {
-        self.table.set_readonly(false);
-        let previous = std::mem::replace(&mut self.len, values.len());
-        for (index, value) in values.iter().enumerate() {
-            self.table.raw_set(index + 1, *value as f64)?;
-        }
-        for index in values.len()..previous {
-            self.table.raw_set(index + 1, Value::Nil)?;
-        }
-        self.table.set_readonly(true);
-        Ok(())
+/// Copies one column into a script array in one call. A Rust table write
+/// is a protected call of its own once the VM has a memory limit, which made
+/// the copy cost more than many scripts. `readf64` is captured before the
+/// script loads, so a script that shadows `buffer` cannot run inside it.
+const FILL_COLUMN: &str = r#"
+local readf64 = buffer.readf64
+return function(column, values, len, previous)
+    for i = 1, len do
+        column[i] = readf64(values, (i - 1) * 8)
+    end
+    for i = len + 1, previous do
+        column[i] = nil
+    end
+end
+"#;
+
+/// The batch's values as little-endian `f64`s, the numbers a script sees.
+struct Filler {
+    function: Function,
+    buffer: Option<Buffer>,
+    bytes: Vec<u8>,
+}
+
+impl Filler {
+    fn new(lua: &Lua) -> mlua::Result<Self> {
+        Ok(Self {
+            function: lua.load(FILL_COLUMN).set_name("=nivra_fill").eval()?,
+            buffer: None,
+            bytes: Vec::new(),
+        })
+    }
+
+    fn fill(&mut self, lua: &Lua, column: &mut Column, values: &[i64]) -> mlua::Result<()> {
+        self.bytes.clear();
+        self.bytes.extend(
+            values
+                .iter()
+                .flat_map(|value| (*value as f64).to_le_bytes()),
+        );
+        let buffer = match &self.buffer {
+            Some(buffer) if buffer.len() >= self.bytes.len() => buffer,
+            _ => self
+                .buffer
+                .insert(lua.create_buffer_with_capacity(self.bytes.len())?),
+        };
+        buffer.write_bytes(0, &self.bytes);
+        let previous = std::mem::replace(&mut column.len, values.len());
+        column.table.set_readonly(false);
+        let filled = self
+            .function
+            .call::<()>((&column.table, buffer, values.len(), previous));
+        column.table.set_readonly(true);
+        filled
     }
 }
 
@@ -138,9 +181,11 @@ struct Bars {
     id: Column,
     close: Column,
     detail: [Column; 4],
+    filler: Filler,
 }
 
 impl Bars {
+    /// Make before the script loads; see [`FILL_COLUMN`].
     fn new(lua: &Lua) -> mlua::Result<Self> {
         let bars = Self {
             table: lua.create_table()?,
@@ -152,6 +197,7 @@ impl Bars {
                 Column::new(lua)?,
                 Column::new(lua)?,
             ],
+            filler: Filler::new(lua)?,
         };
         bars.table.raw_set("id", &bars.id.table)?;
         bars.table.raw_set("close_paise", &bars.close.table)?;
@@ -160,9 +206,9 @@ impl Bars {
         Ok(bars)
     }
 
-    fn fill(&mut self, batch: &BarWorkerBatch) -> mlua::Result<()> {
-        self.id.fill(&batch.ids)?;
-        self.close.fill(&batch.close_paise)?;
+    fn fill(&mut self, lua: &Lua, batch: &BarWorkerBatch) -> mlua::Result<()> {
+        self.filler.fill(lua, &mut self.id, &batch.ids)?;
+        self.filler.fill(lua, &mut self.close, &batch.close_paise)?;
         self.table.set_readonly(false);
         self.table.raw_set("len", batch.ids.len())?;
         match &batch.detail {
@@ -170,7 +216,7 @@ impl Bars {
                 for ((name, column), values) in
                     DETAIL.iter().zip(&mut self.detail).zip(detail.columns())
                 {
-                    column.fill(values)?;
+                    self.filler.fill(lua, column, values)?;
                     self.table.raw_set(*name, &column.table)?;
                 }
             }
@@ -250,15 +296,11 @@ impl BarVm {
             ..LuauLimits::default()
         })?;
         let params = params_table(&vm, &init.params_json)?;
+        let bars = vm.run(Bars::new)?;
         vm.load(&init.source)?;
         vm.require(BAR_ENTRYPOINT)?;
-        let (on_bars, bars, state) = vm.run(|lua| {
-            Ok((
-                lua.globals().get(BAR_ENTRYPOINT)?,
-                Bars::new(lua)?,
-                lua.create_table()?,
-            ))
-        })?;
+        let (on_bars, state) =
+            vm.run(|lua| Ok((lua.globals().get(BAR_ENTRYPOINT)?, lua.create_table()?)))?;
         Ok(Self {
             vm,
             on_bars,
@@ -273,9 +315,9 @@ impl BarVm {
     pub fn on_bars(&mut self, batch: &BarWorkerBatch) -> Result<Vec<(usize, u64)>, LuauError> {
         batch.check()?;
         let (bars, on_bars) = (&mut self.bars, &self.on_bars);
+        self.vm.trusted(|lua| bars.fill(lua, batch))?;
         self.vm
             .run(|lua| {
-                bars.fill(batch)?;
                 let split = match batch.split {
                     BarSplit::Training => "training",
                     BarSplit::Test => "test",

@@ -28,11 +28,9 @@ use mlua::{
     state::{GcIncParams, GcMode},
 };
 use std::{
+    cell::Cell,
     fmt,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -228,25 +226,26 @@ fn script_position(text: &str) -> Option<(u32, &str)> {
 
 /// What one invocation has used. The interrupt and the `nivra` helpers charge
 /// it, and an overrun is sticky until the next invocation, so a script cannot
-/// `pcall` its way past one.
+/// `pcall` its way past one. The interrupt runs on every loop back-edge and
+/// call, so the meter is a plain cell: its VM never leaves its thread.
 struct Meter {
     max_ticks: u64,
     /// Nanoseconds one invocation may take, or `u64::MAX` for no deadline.
-    wall: AtomicU64,
-    ticks: AtomicU64,
+    wall: Cell<u64>,
+    ticks: Cell<u64>,
     origin: Instant,
     /// Nanoseconds after `origin`.
-    deadline: AtomicU64,
+    deadline: Cell<u64>,
 }
 
 impl Meter {
     fn new(limits: &LuauLimits) -> Self {
         Self {
             max_ticks: limits.max_interrupt_ticks,
-            wall: AtomicU64::new(limits.wall_deadline.map_or(u64::MAX, nanos)),
-            ticks: AtomicU64::new(0),
+            wall: Cell::new(limits.wall_deadline.map_or(u64::MAX, nanos)),
+            ticks: Cell::new(0),
             origin: Instant::now(),
-            deadline: AtomicU64::new(u64::MAX),
+            deadline: Cell::new(u64::MAX),
         }
     }
 
@@ -255,14 +254,14 @@ impl Meter {
     }
 
     fn restart(&self) {
-        self.ticks.store(0, Relaxed);
-        let wall = self.wall.load(Relaxed);
+        self.ticks.set(0);
         self.deadline
-            .store(self.now().saturating_add(wall), Relaxed);
+            .set(self.now().saturating_add(self.wall.get()));
     }
 
     fn charge(&self, ticks: u64) -> mlua::Result<()> {
-        let before = self.ticks.fetch_add(ticks, Relaxed);
+        let before = self.ticks.get();
+        self.ticks.set(before.saturating_add(ticks));
         let read_clock = before / TICKS_PER_CLOCK_READ != (before + ticks) / TICKS_PER_CLOCK_READ;
         match self.overrun(read_clock) {
             Some(code) => Err(mlua::Error::runtime(code.as_str())),
@@ -271,9 +270,9 @@ impl Meter {
     }
 
     fn overrun(&self, read_clock: bool) -> Option<LuauErrorCode> {
-        if self.ticks.load(Relaxed) > self.max_ticks {
+        if self.ticks.get() > self.max_ticks {
             Some(LuauErrorCode::InstructionLimit)
-        } else if read_clock && self.now() >= self.deadline.load(Relaxed) {
+        } else if read_clock && self.now() >= self.deadline.get() {
             Some(LuauErrorCode::WallDeadline)
         } else {
             None
@@ -285,10 +284,32 @@ fn nanos(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
+/// Charge every loop back-edge and call to the meter. Luau has no instruction
+/// counter, so this is what makes the tick limit deterministic.
+fn install_interrupt(lua: &Lua, meter: &Rc<Meter>) {
+    let interrupt = Rc::clone(meter);
+    lua.set_interrupt(move |lua| {
+        let Err(error) = interrupt.charge(1) else {
+            return Ok(mlua::VmState::Continue);
+        };
+        // A builtin or a `nivra` helper may be running on top of the script.
+        let line = (0..4).find_map(|level| {
+            lua.inspect_stack(level, |at| {
+                let in_script = at.source().short_src.as_deref() == Some(CHUNK);
+                at.current_line().filter(|_| in_script)
+            })?
+        });
+        Err(match line {
+            Some(line) => mlua::Error::runtime(format!("{CHUNK}:{line}: {error}")),
+            None => error,
+        })
+    });
+}
+
 /// One script's VM. It stays on the thread that made it.
 pub struct LuauVm {
     lua: Lua,
-    meter: Arc<Meter>,
+    meter: Rc<Meter>,
     max_source_bytes: usize,
 }
 
@@ -301,7 +322,7 @@ impl LuauVm {
                 "memory_limit_bytes must be positive",
             ));
         }
-        let meter = Arc::new(Meter::new(limits));
+        let meter = Rc::new(Meter::new(limits));
         let lua = Self::sandboxed(limits, &meter).map_err(|error| LuauError::from_lua(&error))?;
         Ok(Self {
             lua,
@@ -310,7 +331,7 @@ impl LuauVm {
         })
     }
 
-    fn sandboxed(limits: &LuauLimits, meter: &Arc<Meter>) -> mlua::Result<Lua> {
+    fn sandboxed(limits: &LuauLimits, meter: &Rc<Meter>) -> mlua::Result<Lua> {
         let libraries = StdLib::TABLE
             | StdLib::STRING
             | StdLib::MATH
@@ -326,23 +347,7 @@ impl LuauVm {
         lua.gc_set_mode(GcMode::Incremental(
             GcIncParams::default().goal(110).step_multiplier(400),
         ));
-        let interrupt = Arc::clone(meter);
-        lua.set_interrupt(move |lua| {
-            let Err(error) = interrupt.charge(1) else {
-                return Ok(mlua::VmState::Continue);
-            };
-            // A builtin or a `nivra` helper may be running on top of the script.
-            let line = (0..4).find_map(|level| {
-                lua.inspect_stack(level, |at| {
-                    let in_script = at.source().short_src.as_deref() == Some(CHUNK);
-                    at.current_line().filter(|_| in_script)
-                })?
-            });
-            Err(match line {
-                Some(line) => mlua::Error::runtime(format!("{CHUNK}:{line}: {error}")),
-                None => error,
-            })
-        });
+        install_interrupt(&lua, meter);
         let globals = lua.globals();
         for name in REMOVED_GLOBALS {
             globals.raw_remove(name)?;
@@ -356,9 +361,20 @@ impl LuauVm {
         Ok(lua)
     }
 
+    /// Run trusted Luau whose work is bounded by its inputs, such as copying a
+    /// batch into the script's tables. The interrupt is off, so it costs the
+    /// script no ticks, as the same copy done from Rust would not. It must not
+    /// call anything the script can reach or replace.
+    fn trusted<R>(&self, body: impl FnOnce(&Lua) -> mlua::Result<R>) -> Result<R, LuauError> {
+        self.lua.remove_interrupt();
+        let result = body(&self.lua);
+        install_interrupt(&self.lua, &self.meter);
+        result.map_err(|error| LuauError::from_lua(&error))
+    }
+
     /// Change the wall time of every later invocation.
     fn set_wall(&self, wall: Duration) {
-        self.meter.wall.store(nanos(wall), Relaxed);
+        self.meter.wall.set(nanos(wall));
     }
 
     /// Compile a script and run its top level, which defines its entrypoints.

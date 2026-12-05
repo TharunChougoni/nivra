@@ -6,9 +6,12 @@
 use super::{LuauLimits, MAX_EXACT, Meter, check_exact_i64, check_finite_f64};
 use mlua::{Error, FromLua, Function, Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
 use nivra_core::quant::{self, OptionKind, RingStats, TickRounding};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering::Relaxed},
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
 };
 
 /// Numbers ascending, then strings by byte. The keys of a table are distinct,
@@ -37,7 +40,7 @@ const VALUES_PER_TICK: usize = 16;
 /// A ring slot holds a value and a true range.
 const RING_SLOT_BYTES: usize = 2 * size_of::<f64>();
 
-pub(super) fn table(lua: &Lua, limits: &LuauLimits, meter: &Arc<Meter>) -> mlua::Result<Table> {
+pub(super) fn table(lua: &Lua, limits: &LuauLimits, meter: &Rc<Meter>) -> mlua::Result<Table> {
     let nivra = lua.create_table()?;
     prices(lua, &nivra)?;
     time(lua, &nivra)?;
@@ -256,7 +259,7 @@ fn options(lua: &Lua) -> mlua::Result<Table> {
 /// Reads a script's array into Rust memory, which the VM's limit does not see.
 #[derive(Clone)]
 struct Reader {
-    meter: Arc<Meter>,
+    meter: Rc<Meter>,
     max_len: usize,
 }
 
@@ -288,9 +291,9 @@ fn charge_walk(meter: &Meter, values: usize) -> mlua::Result<()> {
     meter.charge((values / VALUES_PER_TICK) as u64)
 }
 
-fn stats(lua: &Lua, limits: &LuauLimits, meter: &Arc<Meter>) -> mlua::Result<Table> {
+fn stats(lua: &Lua, limits: &LuauLimits, meter: &Rc<Meter>) -> mlua::Result<Table> {
     let reader = Reader {
-        meter: Arc::clone(meter),
+        meter: Rc::clone(meter),
         max_len: limits.max_stats_len,
     };
     let stats = lua.create_table()?;
@@ -369,7 +372,7 @@ struct RingUse {
 struct Ring {
     stats: RingStats,
     used: Arc<RingUse>,
-    meter: Arc<Meter>,
+    meter: Rc<Meter>,
 }
 
 impl Drop for Ring {
@@ -381,9 +384,9 @@ impl Drop for Ring {
     }
 }
 
-fn ring(lua: &Lua, limits: &LuauLimits, meter: &Arc<Meter>) -> mlua::Result<Function> {
+fn ring(lua: &Lua, limits: &LuauLimits, meter: &Rc<Meter>) -> mlua::Result<Function> {
     let used = Arc::new(RingUse::default());
-    let meter = Arc::clone(meter);
+    let meter = Rc::clone(meter);
     let (max_rings, max_cap) = (limits.max_rings, limits.max_ring_cap);
     let max_bytes = limits.memory_limit_bytes;
     lua.create_function(move |_, Count(cap): Count| {
@@ -405,7 +408,7 @@ fn ring(lua: &Lua, limits: &LuauLimits, meter: &Arc<Meter>) -> mlua::Result<Func
         Ok(Ring {
             stats,
             used: Arc::clone(&used),
-            meter: Arc::clone(&meter),
+            meter: Rc::clone(&meter),
         })
     })
 }
