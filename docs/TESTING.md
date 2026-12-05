@@ -112,6 +112,11 @@ and checks that the reports match and that their accounting adds up:
 TMPDIR=/tmp cargo test --release -p nivra-research --locked shipped_option_strategies -- --ignored --nocapture
 ```
 
+Set `NIVRA_OPTION_BACKTEST_REPORT_DIR` to an existing directory to save each
+report there, without its timing and source digest. Compare the files from
+two builds to prove that a change to the engine or a shipped strategy's code
+left every trade and total unchanged.
+
 ### Synthetic feed load
 
 Run the feed probe in a release build on Linux.

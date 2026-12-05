@@ -75,13 +75,23 @@ local function parse_params(raw)
     return p
 end
 
--- Bars as { minute, open, high, low, close } in paise, mirrored for a down
--- move so one long rule reads both directions.
-local function oriented(bars, sign)
+-- Session statistics of the spot bars for both directions, or nil when any
+-- bar is malformed. A put reads the bars mirrored, so one long rule reads both
+-- directions; each direction's high, low and close are the mirrored values.
+-- One pass, in bar order, with no per-bar tables: this runs every minute.
+local function session_stats(view, p, now_minute)
+    local bars = view.spot_bars
     if type(bars) ~= "table" then
         return nil
     end
-    local out = {}
+    local huge = math.huge
+    local start = view.open_minute
+    local range_end = start + math.floor(p.range_minutes)
+    local cutoff = now_minute - 1 - p.momentum_minutes
+    local opening, done = 0, 0
+    local last_minute, last_close, past_close = nil, nil, nil
+    local up_high, up_low, up_typ = nil, nil, 0
+    local down_high, down_low, down_typ = nil, nil, 0
     for i = 1, #bars do
         local bar = bars[i]
         if type(bar) ~= "table" then
@@ -92,22 +102,66 @@ local function oriented(bars, sign)
         local h = rawget(bar, "high_paise")
         local l = rawget(bar, "low_paise")
         local c = rawget(bar, "close_paise")
-        if not (is_finite(m) and is_finite(o) and is_finite(h) and is_finite(l) and is_finite(c)) then
+        if not (type(m) == "number" and m == m and m ~= huge and m ~= -huge) then
             return nil
         end
-        if o <= 0 or h <= 0 or l <= 0 or c <= 0 then
+        -- Positive and finite; NaN fails every comparison.
+        if not (type(o) == "number" and o > 0 and o < huge) then
             return nil
         end
-        local so, sh, sl, sc = sign * o, sign * h, sign * l, sign * c
-        out[i] = {
-            minute = m,
-            open = so,
-            high = math.max(sh, sl),
-            low = math.min(sh, sl),
-            close = sc,
-        }
+        if not (type(h) == "number" and h > 0 and h < huge) then
+            return nil
+        end
+        if not (type(l) == "number" and l > 0 and l < huge) then
+            return nil
+        end
+        if not (type(c) == "number" and c > 0 and c < huge) then
+            return nil
+        end
+        if m >= start then
+            local uh, ul = math.max(h, l), math.min(h, l)
+            local dh, dl = math.max(-h, -l), math.min(-h, -l)
+            if m < range_end then
+                opening += 1
+                if up_high == nil then
+                    up_high, up_low, down_high, down_low = uh, ul, dh, dl
+                else
+                    if uh > up_high then
+                        up_high = uh
+                    end
+                    if ul < up_low then
+                        up_low = ul
+                    end
+                    if dh > down_high then
+                        down_high = dh
+                    end
+                    if dl < down_low then
+                        down_low = dl
+                    end
+                end
+            end
+            if m < now_minute then
+                done += 1
+                last_minute, last_close = m, c
+                up_typ += (uh + ul + c) / 3
+                down_typ += (dh + dl + -c) / 3
+                if m <= cutoff then
+                    past_close = c
+                end
+            end
+        end
     end
-    return out
+    return {
+        opening = opening,
+        done = done,
+        range_end = range_end,
+        cutoff = cutoff,
+        last_minute = last_minute,
+        last_close = last_close,
+        past_close = past_close,
+        up = { high = up_high, low = up_low, typ_sum = up_typ },
+        down = { high = down_high, low = down_low, typ_sum = down_typ },
+    }
 end
 
 -- A buy of one contract with its premium stop, target and time exit, or nil
@@ -225,38 +279,18 @@ local function pick(obs, p, option_code, sign, rationale)
     return nil
 end
 
-local function signal(view, p, bars, spot, now_minute)
-    local start = view.open_minute
-    local range_minutes = math.floor(p.range_minutes)
-    local range_end = start + range_minutes
-    local opening = {}
-    local done = {}
-    for i = 1, #bars do
-        local b = bars[i]
-        if b.minute >= start and b.minute < range_end then
-            table.insert(opening, b)
-        end
-        if b.minute >= start and b.minute < now_minute then
-            table.insert(done, b)
-        end
-    end
-    if #opening ~= range_minutes or now_minute <= range_end or #done == 0 then
+local function signal(p, stats, side, sign, spot, now_minute)
+    local range_end = stats.range_end
+    if stats.opening ~= math.floor(p.range_minutes) or now_minute <= range_end or stats.done == 0 then
         return false
     end
-    local last_done = done[#done]
-    if last_done.minute < now_minute - 1 then
+    local last_minute = stats.last_minute
+    local last_close = sign * stats.last_close
+    if last_minute < now_minute - 1 then
         return false
     end
-    local high = opening[1].high
-    local low = opening[1].low
-    for i = 2, #opening do
-        if opening[i].high > high then
-            high = opening[i].high
-        end
-        if opening[i].low < low then
-            low = opening[i].low
-        end
-    end
+    local high = side.high
+    local low = side.low
     local scale = math.abs(spot) / 10000
     if scale <= 0 then
         return false
@@ -266,28 +300,17 @@ local function signal(view, p, bars, spot, now_minute)
         return false
     end
     local level = high + p.breakout_bps * scale
-    if last_done.minute < range_end or last_done.close < level or spot < level then
+    if last_minute < range_end or last_close < level or spot < level then
         return false
     end
     if spot > high + p.max_chase_bps * scale then
         return false
     end
-    local typ_sum = 0
-    for i = 1, #done do
-        local b = done[i]
-        typ_sum += (b.high + b.low + b.close) / 3
-    end
-    local average = typ_sum / #done
-    local cutoff = now_minute - 1 - p.momentum_minutes
-    local past_last = nil
-    for i = 1, #done do
-        if done[i].minute <= cutoff then
-            past_last = done[i]
-        end
-    end
+    local average = side.typ_sum / stats.done
+    local past_close = stats.past_close
     return spot > average
-        and past_last ~= nil
-        and (spot - past_last.close) / scale >= p.min_momentum_bps
+        and past_close ~= nil
+        and (spot - sign * past_close) / scale >= p.min_momentum_bps
 end
 
 -- Time, slot and re-entry limits, checked before any signal.
@@ -334,13 +357,14 @@ function on_observation(obs)
     if not is_finite(spot) or spot <= 0 then
         return {}
     end
+    local stats = session_stats(view, p, now_minute)
+    if stats == nil then
+        return {}
+    end
     for i = 1, #DIRECTIONS do
         local dir = DIRECTIONS[i]
-        local bars = oriented(view.spot_bars, dir.sign)
-        if bars == nil then
-            return {}
-        end
-        if signal(view, p, bars, dir.sign * spot, now_minute) then
+        local side = if dir.sign > 0 then stats.up else stats.down
+        if signal(p, stats, side, dir.sign, dir.sign * spot, now_minute) then
             local action = pick(obs, p, dir.option, dir.sign, RATIONALE .. " " .. dir.label)
             if action == nil then
                 return {}

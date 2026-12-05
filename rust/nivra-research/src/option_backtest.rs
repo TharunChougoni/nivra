@@ -37,6 +37,7 @@ use nivra_store::market_archive::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -49,6 +50,8 @@ pub const ABI: &str = "option_candle_backtest_v1";
 pub const TICK_PAISE: i64 = 5;
 /// Strikes each side of the money a strategy sees, as the paper view shows.
 pub const STRIKES_NEAR: i64 = 3;
+/// Sessions read ahead of each spread's run.
+const SESSIONS_AHEAD: usize = 2;
 /// The budget of one release read.
 const READ_BUDGET: Duration = Duration::from_secs(60);
 
@@ -359,6 +362,11 @@ pub fn run(db: &mut Client, request: &Request) -> Result<Report> {
 
 /// Run sessions already read, in order. `sessions` carries the counts of the
 /// listing; this adds the run and skipped ones.
+///
+/// Each spread runs on its own thread over the same sessions, and this thread
+/// reads and indexes the next session while they run. A failure is the one a
+/// single pass would meet first: the earliest session, the normal spread
+/// before the doubled one, and any run's failure before a later read's.
 pub fn replay(
     request: &Request,
     release: PinnedRelease,
@@ -369,55 +377,85 @@ pub fn replay(
     let started = Instant::now();
     let settings = &request.settings;
     let params = request.strategy.params.to_string();
-    let mut runs = match &settings.spread_model {
-        Some(model) => [
-            Run::new(
-                &request.strategy.source,
-                &params,
-                settings.spread,
-                engine::SpreadPricing::Model {
-                    model: Box::new(model.clone()),
-                    scale: SpreadScale::Normal,
-                },
-                settings,
-            ),
-            Run::new(
-                &request.strategy.source,
-                &params,
-                settings.spread.doubled(),
-                engine::SpreadPricing::Model {
-                    model: Box::new(model.clone()),
-                    scale: SpreadScale::Double,
-                },
-                settings,
-            ),
-        ],
-        None => [settings.spread, settings.spread.doubled()].map(|spread| {
-            Run::new(
-                &request.strategy.source,
-                &params,
-                spread,
-                engine::SpreadPricing::Flat(spread),
-                settings,
-            )
-        }),
-    };
-    for data in data {
-        let data = data?;
-        match engine::Session::new(&data) {
-            Ok(session) => {
-                for run in &mut runs {
-                    run.session(&session, &settings.policy)?;
+    let lanes = [
+        (settings.spread, SpreadScale::Normal),
+        (settings.spread.doubled(), SpreadScale::Double),
+    ]
+    .map(|(spread, scale)| {
+        let pricing = match &settings.spread_model {
+            Some(model) => engine::SpreadPricing::Model {
+                model: Box::new(model.clone()),
+                scale,
+            },
+            None => engine::SpreadPricing::Flat(spread),
+        };
+        (spread, pricing)
+    });
+    let params = params.as_str();
+    let (read_failure, [normal_spread, double_spread]) = std::thread::scope(|scope| {
+        // The Luau VM stays on the thread that made it.
+        let workers = lanes.map(|(spread, pricing)| {
+            let (sender, sessions) = mpsc::sync_channel::<Arc<engine::Session>>(SESSIONS_AHEAD);
+            let worker = scope.spawn(move || {
+                let mut run = Run::new(&request.strategy.source, params, spread, pricing, settings);
+                for (index, session) in sessions.into_iter().enumerate() {
+                    run.session(&session, &settings.policy)
+                        .map_err(|error| (index, error.to_string()))?;
                 }
-                sessions.run += 1;
-            }
-            Err(reason) => {
-                sessions.skipped += 1;
-                *sessions.skipped_reasons.entry(reason).or_default() += 1;
+                run.finish()
+                    .map_err(|error| (usize::MAX, error.to_string()))
+            });
+            (sender, worker)
+        });
+        let mut read_failure = None;
+        for data in data {
+            let data = match data {
+                Ok(data) => data,
+                Err(error) => {
+                    read_failure = Some((sessions.run, error));
+                    break;
+                }
+            };
+            match engine::Session::new(data) {
+                Ok(session) => {
+                    let session = Arc::new(session);
+                    // A send fails only when its run has stopped on a failure.
+                    if workers
+                        .iter()
+                        .any(|(sender, _)| sender.send(Arc::clone(&session)).is_err())
+                    {
+                        break;
+                    }
+                    sessions.run += 1;
+                }
+                Err(reason) => {
+                    sessions.skipped += 1;
+                    *sessions.skipped_reasons.entry(reason).or_default() += 1;
+                }
             }
         }
+        let results = workers.map(|(sender, worker)| {
+            drop(sender);
+            worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        (read_failure, results)
+    });
+    // Each run failed at a session it was sent, so before any later read; a
+    // run's own end comes after every read.
+    let run_failure = [&normal_spread, &double_spread]
+        .into_iter()
+        .filter_map(|metrics| metrics.as_ref().err())
+        .min_by_key(|(at, _)| *at);
+    if let Some((read_at, error)) = read_failure
+        && run_failure.is_none_or(|(at, _)| read_at < *at)
+    {
+        return Err(error);
     }
-    let [normal_spread, double_spread] = runs.map(Run::finish);
+    if let Some((_, code)) = run_failure {
+        return Err(code.as_str().into());
+    }
     Ok(Report {
         abi: ABI,
         research_only: true,
@@ -434,8 +472,8 @@ pub fn replay(
         spread_model_sessions: settings.spread_model.as_ref().map(|m| m.sessions.clone()),
         spread_model_caveat: settings.spread_model.as_ref().map(|m| m.caveat.clone()),
         sessions,
-        normal_spread: normal_spread?,
-        double_spread: double_spread?,
+        normal_spread: normal_spread.map_err(|(_, code)| code)?,
+        double_spread: double_spread.map_err(|(_, code)| code)?,
         runtime_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     })
 }

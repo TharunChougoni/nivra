@@ -75,6 +75,16 @@
 
 ### Changed
 
+- **Faster option backtests.** `nivra option-backtest` runs the normal and
+  doubled spreads on two threads over the same sessions and reads the next
+  session while they run. It prices each near strike's lot once per ask
+  instead of every minute. `nifty_option_orb_vwap` and
+  `nifty_option_momentum_pullback` no longer copy every spot bar of the
+  session into new tables on each call: they check every bar in one pass and
+  mirror only what their rule reads. Decisions are unchanged: the shipped
+  options backtest over the loaded 2017 and 2024 releases gives byte-identical
+  reports in about a quarter of the time. Both strategies' source digests
+  change, so step 9 of the upgrade covers them too.
 - **Action strategies reuse their observation tables.** `ActionVm` builds the
   `obs` tables once per VM and overwrites them on each call. A call writes only
   the spot bars after those the last call showed, and skips `instruments` when

@@ -19,7 +19,7 @@ use nivra_sandbox::luau::{
     },
 };
 use nivra_store::market_archive::research_history::{HistoryOptionBar, OptionSessionData};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 const MINUTE_MS: i64 = 60_000;
 const UNDERLYING_KEY: &str = "NSE_INDEX|Nifty 50";
@@ -56,8 +56,8 @@ fn sell_order(turnover: Money) -> CostOrder {
 }
 
 /// One usable session of one expiry, indexed for the minute clock.
-pub(super) struct Session<'a> {
-    data: &'a OptionSessionData,
+pub(super) struct Session {
+    data: OptionSessionData,
     keys: Vec<String>,
     /// Each contract's place on the strike ladder.
     ladder: Vec<i64>,
@@ -77,9 +77,9 @@ struct Minute {
     spot: bool,
 }
 
-impl<'a> Session<'a> {
+impl Session {
     /// `Err` names why the session cannot run.
-    pub(super) fn new(data: &'a OptionSessionData) -> std::result::Result<Self, &'static str> {
+    pub(super) fn new(data: OptionSessionData) -> std::result::Result<Self, &'static str> {
         if data.index_bars.is_empty() {
             return Err("index_bars_missing");
         }
@@ -92,13 +92,13 @@ impl<'a> Session<'a> {
         let mut strikes: Vec<i64> = data.contracts.iter().map(|c| c.strike_paise).collect();
         strikes.sort_unstable();
         strikes.dedup();
-        let ladder = data
+        let ladder: Vec<i64> = data
             .contracts
             .iter()
             .map(|c| strikes.binary_search(&c.strike_paise).unwrap_or(0) as i64)
             .collect();
         let expiry = data.session.expiry.format("%Y%m%d");
-        let keys = data
+        let keys: Vec<String> = data
             .contracts
             .iter()
             .map(|c| {
@@ -122,7 +122,7 @@ impl<'a> Session<'a> {
         times.sort_unstable();
         times.dedup();
         let (mut bar, mut spot) = (0, 0);
-        let minutes = times
+        let minutes: Vec<Minute> = times
             .into_iter()
             .map(|at| {
                 let start = bar;
@@ -139,7 +139,7 @@ impl<'a> Session<'a> {
                 }
             })
             .collect();
-        let spot_bars = data
+        let spot_bars: Vec<ActionSpotBar> = data
             .index_bars
             .iter()
             .map(|b| ActionSpotBar {
@@ -150,6 +150,7 @@ impl<'a> Session<'a> {
                 close_paise: b.close,
             })
             .collect();
+        let days_to_expiry = (data.session.expiry - data.session.session).num_days();
         Ok(Self {
             data,
             keys,
@@ -157,7 +158,7 @@ impl<'a> Session<'a> {
             strikes,
             minutes,
             spot_bars,
-            days_to_expiry: (data.session.expiry - data.session.session).num_days(),
+            days_to_expiry,
         })
     }
 
@@ -319,11 +320,30 @@ impl Default for Day {
     }
 }
 
+/// What one lot bought at an ask needs in cash, and its round trip's fees in
+/// basis points of the turnover.
+#[derive(Clone, Copy)]
+struct LotCost {
+    lot_cash_paise: i64,
+    fee_bps: f64,
+}
+
+/// `observe` prices every near strike's lot each minute, with the costs fixed
+/// for the run and the cash fixed between fills, so each answer is kept.
+#[derive(Default)]
+struct LotCosts {
+    by_ask: HashMap<(i64, u64), LotCost>,
+    /// Lots affordable with `cash`; emptied when the cash changes.
+    affordable: HashMap<(i64, u64), u64>,
+    cash: Option<Amount>,
+}
+
 /// One spread's run across every session.
 pub(super) struct Run {
     pricing: SpreadPricing,
     script: Script,
     costs: CostStack,
+    lot_costs: LotCosts,
     capital: Amount,
     cash: Amount,
     peak: Amount,
@@ -353,6 +373,7 @@ impl Run {
                 vm: None,
             },
             costs: settings.policy.fees.clone(),
+            lot_costs: LotCosts::default(),
             capital,
             cash: capital,
             peak: capital,
@@ -410,6 +431,47 @@ impl Run {
         }
     }
 
+    fn lot_cost(&mut self, ask: i64, lot: u64) -> Result<LotCost> {
+        if let Some(&cost) = self.lot_costs.by_ask.get(&(ask, lot)) {
+            return Ok(cost);
+        }
+        let turnover = Money::try_from(paise(ask).checked_mul(units(lot))?)?;
+        let lot_cash = self
+            .costs
+            .cash_requirement(turnover, CostClass::Option, false, 0)?;
+        let round_trip = self
+            .costs
+            .cash_requirement(turnover, CostClass::Option, true, 2)?;
+        let turnover_value = turnover.amount().to_f64();
+        let cost = LotCost {
+            lot_cash_paise: ceil_paise(lot_cash.amount())?,
+            fee_bps: (round_trip.amount().to_f64() - turnover_value) / turnover_value * 1e4,
+        };
+        self.lot_costs.by_ask.insert((ask, lot), cost);
+        Ok(cost)
+    }
+
+    fn affordable_lots(&mut self, ask: i64, lot: u64) -> Result<u64> {
+        let cache = &mut self.lot_costs;
+        if cache.cash != Some(self.cash) {
+            cache.affordable.clear();
+            cache.cash = Some(self.cash);
+        }
+        if let Some(&lots) = cache.affordable.get(&(ask, lot)) {
+            return Ok(lots);
+        }
+        let lots = self.costs.affordable_cash_lots(
+            Price::try_from(paise(ask).checked_mul(units(lot))?)?,
+            self.cash,
+            i64::MAX,
+            CostClass::Option,
+            false,
+            0,
+        )?;
+        cache.affordable.insert((ask, lot), lots);
+        Ok(lots)
+    }
+
     fn equity(&self, day: &Day) -> Result<Amount> {
         day.held.values().try_fold(self.cash, |sum, h| {
             Ok(sum.checked_add(paise(h.mark).checked_mul(units(h.units))?)?)
@@ -434,7 +496,7 @@ impl Run {
     }
 
     /// Run one session. Nothing is held across sessions.
-    pub(super) fn session(&mut self, s: &Session<'_>, policy: &Policy) -> Result<()> {
+    pub(super) fn session(&mut self, s: &Session, policy: &Policy) -> Result<()> {
         let mut day = Day::default();
         let start = i64::from(policy.session_start_minute);
         let end = i64::from(policy.session_end_minute);
@@ -469,7 +531,7 @@ impl Run {
     }
 
     /// Fill the entries decided one minute ago at this minute's opens.
-    fn fill_entries(&mut self, s: &Session<'_>, minute: &Minute, day: &mut Day) -> Result<()> {
+    fn fill_entries(&mut self, s: &Session, minute: &Minute, day: &mut Day) -> Result<()> {
         let due: Vec<_> = {
             let (due, later) = std::mem::take(&mut day.entries)
                 .into_iter()
@@ -533,7 +595,7 @@ impl Run {
 
     /// Strategy sells, then time exits at the open, then the stop before the
     /// target inside the bar, then the mark.
-    fn protect(&mut self, s: &Session<'_>, minute: &Minute, day: &mut Day) -> Result<()> {
+    fn protect(&mut self, s: &Session, minute: &Minute, day: &mut Day) -> Result<()> {
         let held: Vec<_> = day.held.keys().copied().collect();
         for contract in held {
             let Some(bar) = s.bar(minute, contract) else {
@@ -572,7 +634,7 @@ impl Run {
 
     fn exit(
         &mut self,
-        s: &Session<'_>,
+        s: &Session,
         day: &mut Day,
         contract: usize,
         at: i64,
@@ -622,7 +684,7 @@ impl Run {
 
     fn observe(
         &mut self,
-        s: &Session<'_>,
+        s: &Session,
         minute: &Minute,
         day: &mut Day,
         policy: &Policy,
@@ -671,15 +733,11 @@ impl Run {
             if offset.abs() > STRIKES_NEAR {
                 continue;
             }
-            let turnover = Money::try_from(paise(ask).checked_mul(units(lot))?)?;
-            let lot_cash = self
-                .costs
-                .cash_requirement(turnover, CostClass::Option, false, 0)?;
-            let round_trip = self
-                .costs
-                .cash_requirement(turnover, CostClass::Option, true, 2)?;
-            let turnover_value = turnover.amount().to_f64();
-            let fee_bps = (round_trip.amount().to_f64() - turnover_value) / turnover_value * 1e4;
+            let LotCost {
+                lot_cash_paise,
+                fee_bps,
+            } = self.lot_cost(ask, lot)?;
+            let affordable_lots = self.affordable_lots(ask, lot)?;
             let mid = (bid + ask) as f64 / 2.0;
             rows.push(ActionChainRow {
                 instrument_key: key,
@@ -693,15 +751,8 @@ impl Run {
                 depth_lots: volume / lot,
                 quote_age_ms: 0,
                 open_interest: bar.oi.and_then(|oi| u64::try_from(oi).ok()),
-                lot_cash_paise: ceil_paise(lot_cash.amount())?,
-                affordable_lots: self.costs.affordable_cash_lots(
-                    Price::try_from(paise(ask).checked_mul(units(lot))?)?,
-                    self.cash,
-                    i64::MAX,
-                    CostClass::Option,
-                    false,
-                    0,
-                )?,
+                lot_cash_paise,
+                affordable_lots,
                 round_trip_cost_bps: ((fee_bps + (ask - bid) as f64 / mid * 1e4) * 100.0).round()
                     / 100.0,
             });

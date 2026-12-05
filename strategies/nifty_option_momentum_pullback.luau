@@ -74,12 +74,16 @@ local function parse_params(raw)
     return p
 end
 
--- Bars as { minute, open, high, low, close } in paise, mirrored for a down
--- move so one long rule reads both directions.
-local function oriented(bars, sign)
+-- The spot bars of the last `trend_minutes` minutes before `now_minute`, in
+-- bar order, or nil when any bar of the session is malformed. Every bar is
+-- checked, but only the window is kept: this runs every minute.
+local function window(view, p, now_minute)
+    local bars = view.spot_bars
     if type(bars) ~= "table" then
         return nil
     end
+    local huge = math.huge
+    local start_min = now_minute - math.floor(p.trend_minutes)
     local out = {}
     for i = 1, #bars do
         local bar = bars[i]
@@ -91,19 +95,42 @@ local function oriented(bars, sign)
         local h = rawget(bar, "high_paise")
         local l = rawget(bar, "low_paise")
         local c = rawget(bar, "close_paise")
-        if not (is_finite(m) and is_finite(o) and is_finite(h) and is_finite(l) and is_finite(c)) then
+        if not (type(m) == "number" and m == m and m ~= huge and m ~= -huge) then
             return nil
         end
-        if o <= 0 or h <= 0 or l <= 0 or c <= 0 then
+        -- Positive and finite; NaN fails every comparison.
+        if not (type(o) == "number" and o > 0 and o < huge) then
             return nil
         end
-        local so, sh, sl, sc = sign * o, sign * h, sign * l, sign * c
+        if not (type(h) == "number" and h > 0 and h < huge) then
+            return nil
+        end
+        if not (type(l) == "number" and l > 0 and l < huge) then
+            return nil
+        end
+        if not (type(c) == "number" and c > 0 and c < huge) then
+            return nil
+        end
+        if m >= start_min and m < now_minute then
+            table.insert(out, bar)
+        end
+    end
+    return out
+end
+
+-- Bars as { minute, open, high, low, close } in paise, mirrored for a down
+-- move so one long rule reads both directions.
+local function oriented(bars, sign)
+    local out = {}
+    for i = 1, #bars do
+        local bar = bars[i]
+        local sh, sl = sign * rawget(bar, "high_paise"), sign * rawget(bar, "low_paise")
         out[i] = {
-            minute = m,
-            open = so,
+            minute = rawget(bar, "minute"),
+            open = sign * rawget(bar, "open_paise"),
             high = math.max(sh, sl),
             low = math.min(sh, sl),
-            close = sc,
+            close = sign * rawget(bar, "close_paise"),
         }
     end
     return out
@@ -233,18 +260,11 @@ local function ema(values, span)
     return out
 end
 
-local function signal(view, p, bars, spot, now_minute)
+-- `done` is the window of completed bars, mirrored for the direction.
+local function signal(view, p, done, spot)
     local size = math.floor(p.trend_minutes)
     if size < 2 then
         return false
-    end
-    local done = {}
-    local start_min = now_minute - size
-    for i = 1, #bars do
-        local b = bars[i]
-        if b.minute >= start_min and b.minute < now_minute then
-            table.insert(done, b)
-        end
     end
     if #done ~= size or done[1].minute < view.open_minute then
         return false
@@ -339,13 +359,13 @@ function on_observation(obs)
     if not is_finite(spot) or spot <= 0 then
         return {}
     end
+    local recent = window(view, p, now_minute)
+    if recent == nil then
+        return {}
+    end
     for i = 1, #DIRECTIONS do
         local dir = DIRECTIONS[i]
-        local bars = oriented(view.spot_bars, dir.sign)
-        if bars == nil then
-            return {}
-        end
-        if signal(view, p, bars, dir.sign * spot, now_minute) then
+        if signal(view, p, oriented(recent, dir.sign), dir.sign * spot) then
             local action = pick(obs, p, dir.option, dir.sign, RATIONALE .. " " .. dir.label)
             if action == nil then
                 return {}

@@ -237,6 +237,22 @@ fn candle_fills_spreads_and_rejections_on_a_synthetic_session() {
     assert!(encoded.get("spread_model_version").is_none());
     assert!(encoded.get("spread_model_sessions").is_none());
     assert!(encoded.get("spread_model_caveat").is_none());
+
+    // A read that fails after a session ends the replay with the read's code.
+    let data: [Result<OptionSessionData>; 2] = [
+        Ok(session("2026-01-05", 10_000)),
+        Err("research_history_release_mismatch".into()),
+    ];
+    let failed = replay(
+        &request(100_000),
+        report.release.clone(),
+        SessionCounts::default(),
+        data,
+    );
+    assert_eq!(
+        failed.unwrap_err().to_string(),
+        "research_history_release_mismatch"
+    );
 }
 
 #[test]
@@ -335,19 +351,22 @@ fn shipped_option_strategies_backtest_loaded_releases() {
     let mut db = Client::connect(&url, postgres::NoTls).unwrap();
     let strategies = [
         (
+            "nifty_option_orb_vwap",
             include_str!("../../../../strategies/nifty_option_orb_vwap.luau"),
             include_str!("../../../../strategies/nifty_option_orb_vwap.params.json"),
         ),
         (
+            "nifty_option_momentum_pullback",
             include_str!("../../../../strategies/nifty_option_momentum_pullback.luau"),
             include_str!("../../../../strategies/nifty_option_momentum_pullback.params.json"),
         ),
     ];
+    let report_dir = std::env::var_os("NIVRA_OPTION_BACKTEST_REPORT_DIR");
     for (name, from, to) in [
         ("nifty_options_minute_2017", "2017-01-01", "2017-02-28"),
         ("nifty_options_minute", "2024-01-01", "2024-02-29"),
     ] {
-        for (source, params) in strategies {
+        for (strategy, source, params) in strategies {
             let params: serde_json::Value = serde_json::from_str(params).unwrap();
             let request = Request {
                 release: ReleaseRef::active(name),
@@ -365,6 +384,15 @@ fn shipped_option_strategies_backtest_loaded_releases() {
                 },
             };
             let report = run(&mut db, &request).unwrap();
+            if let Some(dir) = &report_dir {
+                // Without the timing and the source digest, so a change to
+                // the engine or a strategy's code can be checked for parity.
+                let mut value = serde_json::to_value(&report).unwrap();
+                value["runtime_ms"] = 0.into();
+                value["strategy"]["source_sha256"] = "".into();
+                let path = std::path::Path::new(dir).join(format!("{name}-{strategy}.json"));
+                std::fs::write(path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+            }
             let again = run(&mut db, &request).unwrap();
             assert!(report.research_only);
             assert_eq!(report.release.name, name);
