@@ -65,26 +65,14 @@ pub struct DashboardSettings {
     #[serde(skip_serializing_if = "DashboardSettings::default_history_max_files")]
     pub history_max_files: usize,
     pub refresh_interval_ms: u64,
-    /// Retired Preact setting; retained only for deployed config/hash round trips.
-    /// The v1/React workspace does not read this value.
-    #[serde(skip_serializing_if = "DashboardSettings::default_model_feed_unavailable_grace_ms")]
-    pub model_feed_unavailable_grace_ms: u64,
     #[serde(skip_serializing_if = "DashboardSettings::default_workers")]
     pub workers: usize,
     #[serde(skip_serializing_if = "DashboardSettings::default_queue")]
     pub queue: usize,
-    /// Retired static-asset max-age; retained only for deployed config/hash
-    /// round trips. The workspace shell always revalidates with its ETag.
-    #[serde(skip_serializing_if = "DashboardSettings::default_static_max_age_s")]
-    pub static_max_age_s: u64,
     #[serde(skip_serializing_if = "DashboardSettings::default_gzip_min_bytes")]
     pub gzip_min_bytes: usize,
     #[serde(skip_serializing_if = "DashboardSettings::default_history_read_max_bytes")]
     pub history_read_max_bytes: usize,
-    /// Retired legacy listing cache switch; retained for config/hash compatibility.
-    /// The transcript index owns v1 listing and does not read this value.
-    #[serde(skip_serializing_if = "DashboardSettings::default_history_list_cache")]
-    pub history_list_cache: bool,
     #[serde(skip_serializing_if = "DashboardSettings::default_sse_max_streams")]
     pub sse_max_streams: usize,
     #[serde(skip_serializing_if = "DashboardSettings::default_sse_heartbeat_ms")]
@@ -127,13 +115,10 @@ impl Default for DashboardSettings {
             refresh_interval_ms: 5000,
             backtest_timeout_ms: 3000,
             history_max_files: 256,
-            model_feed_unavailable_grace_ms: 5000,
             workers: 4,
             queue: 16,
-            static_max_age_s: 86_400,
             gzip_min_bytes: 1024,
             history_read_max_bytes: 8_000_000,
-            history_list_cache: true,
             sse_max_streams: 3,
             sse_heartbeat_ms: 15_000,
             sse_write_timeout_ms: 30_000,
@@ -197,26 +182,17 @@ impl DashboardSettings {
     fn default_history_max_files(v: &usize) -> bool {
         *v == 256
     }
-    fn default_model_feed_unavailable_grace_ms(v: &u64) -> bool {
-        *v == 5000
-    }
     fn default_workers(v: &usize) -> bool {
         *v == 4
     }
     fn default_queue(v: &usize) -> bool {
         *v == 16
     }
-    fn default_static_max_age_s(v: &u64) -> bool {
-        *v == 86_400
-    }
     fn default_gzip_min_bytes(v: &usize) -> bool {
         *v == 1024
     }
     fn default_history_read_max_bytes(v: &usize) -> bool {
         *v == 8_000_000
-    }
-    fn default_history_list_cache(v: &bool) -> bool {
-        *v
     }
     fn default_sse_max_streams(v: &usize) -> bool {
         *v == 3
@@ -266,10 +242,8 @@ impl DashboardSettings {
     pub(crate) fn validate(&self) -> Result<()> {
         if !(1..=3000).contains(&self.backtest_timeout_ms)
             || !(1..=256).contains(&self.history_max_files)
-            || self.model_feed_unavailable_grace_ms > 60_000
             || !(1..=16).contains(&self.workers)
             || !(1..=256).contains(&self.queue)
-            || self.static_max_age_s > 31_536_000
             || self.gzip_min_bytes > 1_048_576
             || !(1_000_000..=64_000_000).contains(&self.history_read_max_bytes)
             || self.sse_max_streams > 16

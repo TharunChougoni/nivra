@@ -1,5 +1,4 @@
 //! Bounded offline research preview using the same engine as quote replay/paper.
-//! No files, credentials, providers, journal writes or trading authority.
 use crate::{
     finance::Amount,
     historical::{Event, Manifest, Report, Runner},

@@ -1,4 +1,4 @@
-//! Separate research database. Never opens a trading book or mutates source journals.
+//! Research evidence and strategy proposal database.
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

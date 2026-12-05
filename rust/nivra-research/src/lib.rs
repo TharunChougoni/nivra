@@ -1,11 +1,9 @@
-//! Rig research tools with no provider transport, model grant or trading authority.
-//! The trusted host supplies a frozen catalog and the original reviewed job queue.
+//! Research job tooling. The trusted host supplies a frozen catalog and the
+//! original reviewed job queue.
 pub mod archive_bars;
 pub mod bubblewrap;
-pub mod drill;
 pub mod worker;
 use nivra_store::research_jobs::{self as jobs, Spec, State};
-use rig_core::tool::PortableTool;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -146,9 +144,6 @@ impl AnalysisTool {
             .datasets
             .get(&args.dataset_id)
             .ok_or(ToolError::Arguments)?;
-        match dataset.split {
-            DevelopmentSplit::Training | DevelopmentSplit::Development => {}
-        }
         let identity=serde_json::to_vec(&serde_json::json!({"review":self.review_id,"experiment":args.experiment_id,"analysis":args.analysis_id,"dataset":args.dataset_id,"code":analysis.script_hash,"runtime":analysis.runtime_hash,"inputs":dataset.input_hash})).map_err(|_|ToolError::Arguments)?;
         let job_id: String = Sha256::digest(identity)
             .iter()
@@ -175,27 +170,6 @@ impl AnalysisTool {
             execution_started: false,
             promotion_authorized: false,
         })
-    }
-    pub(crate) fn connection(&self) -> Arc<Mutex<Connection>> {
-        Arc::clone(&self.queue)
-    }
-}
-impl PortableTool for AnalysisTool {
-    const NAME: &'static str = "request_registered_analysis";
-    type Args = AnalysisArgs;
-    type Output = AnalysisResult;
-    type Error = ToolError;
-    fn description(&self) -> String {
-        "Queue a preregistered analysis against a development dataset. Worker execution is separately gated; this tool never executes code or promotes a strategy.".into()
-    }
-    fn parameters(&self) -> serde_json::Value {
-        serde_json::json!({"type":"object","additionalProperties":false,"required":["experiment_id","analysis_id","dataset_id"],"properties":{
-            "experiment_id":{"type":"string","pattern":"^[a-z0-9_-]{1,64}$"},
-            "analysis_id":{"type":"string","enum":self.analyses.keys().collect::<Vec<_>>()},
-            "dataset_id":{"type":"string","enum":self.datasets.keys().collect::<Vec<_>>()}}})
-    }
-    async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        self.enqueue(args)
     }
 }
 

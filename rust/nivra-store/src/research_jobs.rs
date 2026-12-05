@@ -1,5 +1,4 @@
 //! Durable retry-safe compute jobs. Separate from financial/model allowance journals.
-//! No execution, credentials, network, automatic retries or strategy promotion.
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

@@ -1,5 +1,4 @@
 //! Shared dated simulation engine for paper and chronological replay.
-//! No data acquisition, storage, credentials, models or orders.
 use crate::finance::{Amount, CostClass, CostOrder, CostStack, FeeSchedule, Money, Price, Side};
 use crate::market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract, Segment};
 use crate::sleeve::{Allocation, HoldingRisk, Sleeve, SleevePolicies};

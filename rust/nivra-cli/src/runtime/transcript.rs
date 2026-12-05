@@ -2,9 +2,6 @@
 use serde::Serialize;
 use serde_json::Value;
 
-#[cfg(test)]
-thread_local! { static BLOCK_NEXT_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-
 // Unlike the legacy history projection, transcripts retain non-secret account
 // and input fields. Credential keys share the same denylist at write/read time.
 pub(super) fn redact(value: &Value) -> Value {
@@ -189,15 +186,3 @@ fn redact_in_place(value: &mut Value, path: &str, findings: &mut Findings) {
         _ => {}
     }
 }
-
-#[cfg(test)]
-mod tests {}
-
-#[cfg(test)]
-mod index_tests {}
-
-#[cfg(test)]
-thread_local! { static RUN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-
-#[cfg(test)]
-mod list_tests {}

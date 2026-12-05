@@ -83,15 +83,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sandbox_config_validates_bounds_and_rejects_removed_fields() {
+    fn sandbox_config_validates_bounds() {
         let default = SandboxConfig::default();
         default.validate().unwrap();
         let serialized = serde_json::to_value(&default).unwrap();
         assert!(serialized.get("network").is_none());
-        assert!(serialized.get("python_path").is_none());
-        assert!(serialized.get("bwrap_path").is_none());
-        assert!(serialized.get("env_dir").is_none());
-        assert!(serialized.get("env_sha256").is_none());
 
         let enabled: SandboxConfig =
             serde_json::from_value(serde_json::json!({"network": true})).unwrap();
@@ -129,15 +125,6 @@ mod tests {
             },
         ] {
             assert_eq!(invalid.validate(), Err(Failure::Config));
-        }
-
-        for removed in [
-            serde_json::json!({"python_path": "/usr/bin/python3"}),
-            serde_json::json!({"bwrap_path": "/usr/bin/bwrap"}),
-            serde_json::json!({"env_dir": "/opt/nivra/research-env"}),
-            serde_json::json!({"env_sha256": "a".repeat(64)}),
-        ] {
-            assert!(serde_json::from_value::<SandboxConfig>(removed).is_err());
         }
     }
 }

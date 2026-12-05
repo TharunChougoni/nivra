@@ -75,18 +75,14 @@ fn dashboard_settings_defaults_and_bounds() {
 fn dashboard_phase1_settings_defaults_bounds_and_roundtrip() {
     let mut c = tests::config(Path::new("/tmp/unused-dashboard-phase1"));
     let defaults: DashboardSettings = serde_json::from_str("{}").unwrap();
-    assert_eq!(
-        (defaults.workers, defaults.queue, defaults.static_max_age_s),
-        (4, 16, 86_400)
-    );
+    assert_eq!((defaults.workers, defaults.queue), (4, 16));
     assert_eq!(
         (
             defaults.gzip_min_bytes,
             defaults.history_read_max_bytes,
-            defaults.history_list_cache,
             defaults.sse_max_streams
         ),
-        (1024, 8_000_000, true, 3)
+        (1024, 8_000_000, 3)
     );
     assert_eq!(
         (
@@ -145,8 +141,6 @@ fn dashboard_phase1_settings_defaults_bounds_and_roundtrip() {
         ("\"queue\": 0", false),
         ("\"queue\": 257", false),
         ("\"queue\": 256", true),
-        ("\"static_max_age_s\": 31536001", false),
-        ("\"static_max_age_s\": 0", true),
         ("\"gzip_min_bytes\": 1048577", false),
         ("\"gzip_min_bytes\": 0", true),
         ("\"history_read_max_bytes\": 999999", false),
@@ -241,15 +235,10 @@ fn dashboard_phase1_settings_defaults_bounds_and_roundtrip() {
         serde_json::from_str::<DashboardSettings>("{\"retention\": {\"unknown\": 1}}").is_err()
     );
     let full = DashboardSettings {
-        // Retired shell keys must still round-trip nondefaults unchanged:
-        // dropping them would alter deployed configuration hashes.
-        model_feed_unavailable_grace_ms: 7000,
         workers: 8,
         queue: 32,
-        static_max_age_s: 3600,
         gzip_min_bytes: 512,
         history_read_max_bytes: 16_000_000,
-        history_list_cache: false,
         sse_max_streams: 1,
         sse_heartbeat_ms: 2000,
         longpoll_hold_ms: 30_000,

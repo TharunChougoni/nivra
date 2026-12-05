@@ -83,6 +83,12 @@
   (`nivra research-env build|verify`, `packaging/research/requirements.txt`).
 - Removed planner/workspace/sandbox config keys: `research_env`,
   `strategy_review`, `python_path`, `bwrap_path`, `env_dir`, and `env_sha256`.
+- Removed retired dashboard config keys (`dashboard.model_feed_unavailable_grace_ms`,
+  `dashboard.static_max_age_s`, `dashboard.history_list_cache`), the unused
+  `nivra-research-worker` binary and `rig-core` dependency, and the obsolete
+  `nivra-tools migration-audit` subcommand. Before upgrading, remove any of the
+  three retired keys from the host paper config and check it with
+  `nivra planner config-check`.
 
 ### Upgrade
 

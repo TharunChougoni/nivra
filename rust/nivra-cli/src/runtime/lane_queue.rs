@@ -528,6 +528,3 @@ pub(crate) fn update_fact(message: &LaneMessage) -> Value {
     fact["posted_ms"] = json!(message.created_ms);
     fact
 }
-
-#[cfg(test)]
-mod tests {}

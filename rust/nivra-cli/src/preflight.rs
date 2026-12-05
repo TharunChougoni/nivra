@@ -446,10 +446,10 @@ mod tests {
             format!("[Service]\nReadWritePaths={}\n", root.display()),
         )
         .unwrap();
-        let code = root.join("analysis.py");
+        let code = root.join("analysis.luau");
         let runtime = root.join("nivra-analysis");
         let input = root.join("dataset.json");
-        fs::write(&code, b"print('fixture')\n").unwrap();
+        fs::write(&code, b"-- fixture\n").unwrap();
         fs::write(&runtime, b"runtime-fixture").unwrap();
         fs::write(&input, b"input-fixture").unwrap();
         let sha = |bytes: &[u8]| {
@@ -472,7 +472,7 @@ mod tests {
                             "analysis_id":"shared_core_backtest",
                             "dataset_id":"synthetic_no_quotes_fixture",
                             "code_file":code,"runtime_file":runtime,"input_file":input,
-                            "code_sha256":sha(b"print('fixture')\n"),
+                            "code_sha256":sha(b"-- fixture\n"),
                             "runtime_sha256":runtime_sha,
                             "input_sha256":sha(b"input-fixture"),
                             "memory_bytes":67108864,"wall_millis":5000,

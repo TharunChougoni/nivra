@@ -1501,7 +1501,7 @@ or ambiguous attempt, and never refunds a quota.
 
 ### Worker containment
 
-The separate `nivra-research-worker` claims jobs from the queue. Each job runs
+The research worker claims jobs from the queue. Each job runs
 in Bubblewrap inside a transient systemd user unit, with fixed arguments and no
 shell, network, home, credentials or trading files. Inputs are read-only, and
 `/workspace` is a size-capped tmpfs. CPU, memory, tasks, output and run time

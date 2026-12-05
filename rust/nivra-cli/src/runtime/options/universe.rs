@@ -635,8 +635,6 @@ mod tests {
     }
 
     fn bod_row(strike: u64, kind: &str, lot: u64, tick_paise: u64) -> serde_json::Value {
-        let expiry_ms = local(1_792_454_400_000).timestamp_millis();
-        let _ = expiry_ms;
         serde_json::json!({
             "segment":"NSE_FO","name":"NIFTY","exchange":"NSE",
             "expiry":1_792_454_400_000_i64,"instrument_type":kind,

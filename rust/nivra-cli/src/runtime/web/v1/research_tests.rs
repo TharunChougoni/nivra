@@ -101,13 +101,13 @@ fn research_route_serves_research_turns_the_trigger_journal_and_the_record() {
             now: 2,
         })
         .unwrap();
-    let blob = store.put_object(b"def on_bars(): pass").unwrap();
+    let blob = store.put_object(b"return {}").unwrap();
     let submission = nivra_store::research_memory::Submission {
         campaign_id: campaign.id,
         idea_id: idea.id,
         stage: nivra_core::autoresearch::Stage::Bars,
         quote_window: None,
-        source_path: "scripts/breakout.py",
+        source_path: "scripts/breakout.luau",
         source_blob: &blob,
         params_blob: &blob,
         manifest_blob: &blob,

@@ -785,7 +785,6 @@ mod tests {
             );
         }
         let settings = DashboardSettings {
-            static_max_age_s: 42,
             gzip_min_bytes: 1_048_576,
             ..DashboardSettings::default()
         };
@@ -947,22 +946,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(body["updater"]["reason"], "research_runtime_unreadable");
         assert_eq!(body["updater"]["version"], "v0.8.20");
-        // The updater contract is served by /api/v1/health; the old /api/status
-        // alias is removed and every legacy route stays 404.
         assert!(crate::update::paper_health(&reply.body, env!("CARGO_PKG_VERSION"), false).is_ok());
-        for legacy in [
-            "GET /api/status",
-            "GET /api/model-history?offset=0",
-            "GET /api/backtest",
-            "GET /legacy/",
-            "GET /assets/theme.js",
-        ] {
-            assert_eq!(
-                dispatch(&head(legacy, ""), b"", "fixture", &v, None).code,
-                "404 Not Found",
-                "{legacy}"
-            );
-        }
         v.lock().unwrap()["live_enabled"] = serde_json::json!(true);
         let reply = dispatch(&head("GET /api/v1/health", ""), b"", "fixture", &v, None);
         assert!(

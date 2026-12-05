@@ -126,7 +126,12 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
         80.0
     );
     let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
-    assert!(journal.contains(r#""kind":"strategy_health","reason":"below_expectation""#));
+    assert!(journal.lines().any(|line| {
+        serde_json::from_str::<serde_json::Value>(line).is_ok_and(|row| {
+            row["trigger"]["kind"] == "strategy_health"
+                && row["trigger"]["reason"] == "below_expectation"
+        })
+    }));
     service.stop();
 }
 

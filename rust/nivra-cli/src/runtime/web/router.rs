@@ -182,5 +182,3 @@ pub(super) fn parse(line: &str) -> Result<Route, &'static str> {
     }
     Ok(Route::Unknown)
 }
-#[cfg(test)]
-mod tests {}

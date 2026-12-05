@@ -117,7 +117,7 @@ pub(crate) fn plans(
     let mut take = |key: &str| {
         planner
             .as_object_mut()
-            .and_then(|fields| fields.shift_remove(key))
+            .and_then(|fields| fields.remove(key))
             .unwrap_or_default()
     };
     body["actions"] = take("actions");

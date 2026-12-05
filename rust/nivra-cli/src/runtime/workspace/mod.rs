@@ -77,7 +77,7 @@ pub(crate) struct InstallAllow {
 
 /// Research turns may only write notes/skills. Decision turns keep the existing
 /// notes/skills/reports/data/journal scope. The pi research lane writes like a
-/// research turn, can write Python rankers, may run rankers and allowlisted
+/// research turn, can write Luau rankers, may run rankers and allowlisted
 /// scripts in the no-network sandbox, and may install hash-allowlisted files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceScope {

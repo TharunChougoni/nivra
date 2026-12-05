@@ -33,7 +33,7 @@ const BENCH_TAPE_LIMITS: TapeLimits = TapeLimits {
     max_tape_bytes: 32 * 1024 * 1024,
 };
 
-/// What to replay. Strategy files are `<strategies_dir>/<strategy>.py` with
+/// What to replay. Strategy files are `<strategies_dir>/<strategy>.luau` with
 /// params from `<strategy>.params.json`; a variant's `params` override those.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -615,7 +615,7 @@ fn json_report(results: &Results) -> Value {
     })
 }
 
-/// Ignored: needs an archive, bubblewrap and python. Environment:
+/// Ignored: needs an archive with quote tapes. Environment:
 /// `NIVRA_ACTION_BENCH_PLAN` (plan JSON), `NIVRA_ACTION_BENCH_URL` (archive URL
 /// without a password), `NIVRA_ACTION_BENCH_PASSWORD_FILE` and
 /// `NIVRA_ACTION_BENCH_OUT` (directory for `leaderboard.md` and `results.json`).

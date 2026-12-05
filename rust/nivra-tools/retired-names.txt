@@ -36,7 +36,6 @@
 1	option_lanes	rust/nivra-cli/src/runtime/redecision.rs
 1	option_lanes	rust/nivra-cli/src/runtime/web/v1/tests.rs
 1	option_lanes	rust/nivra-cli/src/runtime/web/v2/src/labels.ts
-1	option_lanes	rust/nivra-tools/src/budget.rs
 11	option_lanes	rust/nivra-tools/src/retired.rs
 1	orchestrator	rust/nivra-cli/src/runtime/discovery/settings.rs
 1	orchestrator	rust/nivra-cli/src/runtime/harness.rs

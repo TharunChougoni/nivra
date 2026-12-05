@@ -261,8 +261,7 @@ range of each key.
 | `model_prices.*` | none | INR per million input, output and cached tokens, for cost figures. |
 | `instrument_catalog` | none | Leave unset for the NSE BOD archive. Set `source` to `"complete"` for the complete-market BOD capture. |
 
-The config still accepts `static_max_age_s`, `history_read_max_bytes`,
-`history_list_cache`, `history_max_files`, `model_feed_unavailable_grace_ms`,
+The config still accepts `history_read_max_bytes`, `history_max_files`,
 `transcript_max_bytes` and `blob_slice_max_bytes` so that existing config
 hashes stay the same. The workspace does not use them.
 

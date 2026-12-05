@@ -1,4 +1,4 @@
-//! Read-only daily-bar research. No execution, quote synthesis or strategy promotion.
+//! Read-only daily-bar research.
 use chrono::{DateTime, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

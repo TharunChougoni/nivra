@@ -1,4 +1,4 @@
-//! Append-only, offline strategy source library. Never open a trading book here.
+//! Append-only, offline strategy source library.
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

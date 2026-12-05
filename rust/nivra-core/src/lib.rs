@@ -1,4 +1,4 @@
-//! Offline deterministic contracts. No network, credentials or trading authority.
+//! Offline deterministic domain contracts.
 
 pub mod feature_store;
 pub mod finance;
@@ -21,8 +21,6 @@ pub mod corporate;
 pub mod decision;
 
 pub mod execution;
-
-pub mod discovery;
 
 pub mod redecision;
 pub mod replay;

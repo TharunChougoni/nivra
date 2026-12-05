@@ -28,8 +28,10 @@ fn option_stage_compares_archive_observations_without_opening_a_paper_book() -> 
     c.paper_costs_by_segment.insert(
         Segment::NseFo,
         serde_json::from_value(json!({
-            "per_order":"20","buy_bps":"0","sell_bps":"0",
-            "slippage_bps":"0","rounding_increment":null,
+            "brokerage_per_order":"20","brokerage_bps":"0","exchange_bps":"0",
+            "sebi_bps":"0","stamp_duty_buy_bps":"0","gst_bps":"0","dp_charge_per_sell":"0",
+            "stt":{"option":{"delivery_buy_bps":"0","delivery_sell_bps":"0","intraday_sell_bps":"0"}},
+            "stt_rounding":"exact","slippage_bps":"0","rounding_increment":null,
         }))?,
     );
     c.sleeves.options.capital = Amount::from_integer(5_000);

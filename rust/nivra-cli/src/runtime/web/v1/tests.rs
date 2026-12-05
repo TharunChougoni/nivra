@@ -839,7 +839,7 @@ fn revisions_follow_content_and_liveness_not_loop_clocks() {
     );
     assert_eq!(
         moved(&|v| v["portfolio"]["fills"] = serde_json::json!([{"fee":"1.00"}])),
-        ["portfolio", "fills", "sessions"]
+        ["fills", "portfolio", "sessions"]
     );
 }
 

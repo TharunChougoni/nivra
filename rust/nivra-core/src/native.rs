@@ -1,4 +1,4 @@
-//! Strict tool-free native response parsing. No grant, transport, retry or authority.
+//! Strict tool-free native response parsing.
 use serde::{
     Deserialize, Deserializer,
     de::{self, MapAccess, SeqAccess, Visitor},
