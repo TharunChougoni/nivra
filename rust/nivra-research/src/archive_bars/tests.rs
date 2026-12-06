@@ -291,3 +291,44 @@ fn recorded_spread_model_prices_cash_bars_at_1x_and_2x_and_records_provenance() 
     );
     Ok(())
 }
+
+#[test]
+fn diagnostics_split_pnl_by_year_and_find_the_deepest_episode() -> Result<()> {
+    let day = |text: &str| text.parse::<NaiveDate>().unwrap();
+    let inr = Amount::from_integer;
+    // A gain to a peak in 2023, a fall across the year end, then recovery.
+    let pnl = [
+        (day("2024-01-02"), inr(-300)),
+        (day("2023-12-28"), inr(500)),
+        (day("2023-12-29"), inr(-200)),
+        (day("2024-01-03"), inr(900)),
+    ];
+    let report = json!({"capital":"10000","training":{"daily_net_pnl":[pnl[1],pnl[2]]},
+        "test":{"daily_net_pnl":[pnl[0]]},"folds":[{"daily_net_pnl":[pnl[3]]}]});
+    let found = report_diagnostics(&serde_json::to_vec(&report)?)?;
+    assert_eq!(found, diagnostics(&pnl, inr(10_000))?);
+    assert_eq!(
+        found.yearly,
+        [
+            Year {
+                year: 2023,
+                net_pnl: inr(300),
+                max_drawdown_bps: 200
+            },
+            Year {
+                year: 2024,
+                net_pnl: inr(600),
+                max_drawdown_bps: 300
+            },
+        ]
+    );
+    assert_eq!(
+        found.worst_drawdown,
+        Some(Drawdown {
+            peak_date: day("2023-12-28"),
+            trough_date: day("2024-01-02"),
+            drawdown_bps: 500,
+        })
+    );
+    Ok(())
+}

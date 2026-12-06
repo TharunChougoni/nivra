@@ -81,6 +81,7 @@ pub(crate) const TOOLS: &[BridgeTool] = &[
     tool("idea_record", "idea_record", &[R]),
     tool("option_compare", "option_compare", &[R]),
     tool("option_backtest", "option_backtest", &[R]),
+    tool("minute_backtest", "minute_backtest", &[R]),
     tool("finding_record", "finding_record", &[R]),
 ];
 

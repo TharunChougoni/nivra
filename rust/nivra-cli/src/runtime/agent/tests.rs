@@ -350,6 +350,9 @@ fn args(name: &str) -> Value {
         "option_backtest" => {
             json!({"source_path":"strategies/cand-1/draft.luau","params":"{}","release":"nifty_options_minute","from":null,"to":null,"spread_bps":10})
         }
+        "minute_backtest" => {
+            json!({"source_path":"strategies/cand-1/draft.luau","params":"{}","from":"2026-06-01","to":"2026-06-30","top_liquid":50})
+        }
         "finding_record" => {
             json!({"experiment_id":1,"kind":"negative","observation":"lost to cash",
             "scope":"daily bars","limitation":"one window","next_test":"tighter exit"})
@@ -422,6 +425,8 @@ fn every_lane_tool_round_trips_through_the_bridge() {
             "strategy_comparison" => Err("candidate_task_unavailable"),
             "quotes" => Err("scorer_snapshots_unavailable"),
             "finding_record" => Err("research_experiment_unknown"),
+            // The fixture never writes the script, so the screen stops at the read.
+            "minute_backtest" => Err("workspace_missing"),
             _ => Ok(()),
         }
     };

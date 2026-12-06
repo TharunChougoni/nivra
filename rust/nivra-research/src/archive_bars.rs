@@ -25,12 +25,14 @@ use std::{
 };
 
 mod book;
+mod diagnostics;
 mod simulation;
 #[cfg(test)]
 mod tests;
 mod translation;
 mod worker;
 pub use book::Trace;
+pub use diagnostics::{Diagnostics, Drawdown, Year, diagnostics, report_diagnostics};
 use simulation::{Outcome, Simulation, adverse};
 pub use translation::{Probe, translation_probes};
 pub use worker::{BarWorkerProcess, MAX_BAR_WORKERS, StrategyFailure, WorkerUsage};

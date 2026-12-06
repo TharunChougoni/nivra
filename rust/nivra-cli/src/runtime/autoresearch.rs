@@ -13,6 +13,7 @@ use std::path::PathBuf;
 pub(crate) mod cli;
 pub(crate) mod coordinator;
 pub(crate) mod jobs;
+mod minute;
 mod options;
 pub(super) use options::policy as option_replay_policy;
 mod qualification;
@@ -148,6 +149,7 @@ impl TurnKind {
                 ("finding_record", Some("finding_record")),
                 ("backtest", Some("experiment_submit")),
                 ("option_backtest", Some("option_backtest")),
+                ("minute_backtest", Some("minute_backtest")),
                 ("option_compare", Some("option_compare")),
                 ("search", Some("web_search")),
                 ("fetch", Some("web_fetch")),
@@ -255,6 +257,18 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             ]),
         ),
         function(
+            "minute_backtest",
+            "Screen a self-contained archive_bars_luau_v1 script over one-minute NSE equity bars from the market archive. The top_liquid most traded cash instruments (default 50, at most 200) over from..to (at most 90 calendar days) run as two fresh books, the first and second half of the sessions, with paper NSE_EQ costs and cash-sleeve capital; fills at the next minute's open. Returns net_pnl, max_drawdown_bps, trades, sessions, instruments, worst_drawdown, per-half detail and runtime_ms. Spends no trial and sets no verdict. Research only; never places orders.",
+            json!({
+                "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau (or scratch/<name>.luau) in the research workspace."},
+                "params":{"type":"string","minLength":2,"maxLength":65536,"description":"A JSON object encoded as a string."},
+                "from":{"type":"string","minLength":10,"maxLength":10,"description":"First calendar day YYYY-MM-DD (inclusive)."},
+                "to":{"type":"string","minLength":10,"maxLength":10,"description":"Last calendar day YYYY-MM-DD (inclusive), at most 89 days after from."},
+                "top_liquid":{"type":["integer","null"],"minimum":1,"maximum":200,"description":"How many of the most traded instruments to load. Default 50."}
+            }),
+            json!(["source_path", "params", "from", "to", "top_liquid"]),
+        ),
+        function(
             "experiment_submit",
             "Submit one recorded idea for evaluation. Give the idea id, the workspace script path, its params and the stage. The host freezes the campaign's dates, universe, cash-sleeve capital, costs and comparator, reserves one trial and returns the experiment id. stage=bars queues one bounded archive job whose verdict reaches the next turn; stage=quote_replay replays recorded quotes inside this call and returns the verdict. An identical submission returns its earlier record and spends nothing.",
             json!({"idea_id":{"type":"integer","minimum":1},
@@ -291,6 +305,7 @@ pub(crate) enum MemoryOp {
     Submit(SubmitArgs),
     OptionCompare(options::CompareArgs),
     OptionBacktest(options::BacktestArgs),
+    MinuteBacktest(minute::Args),
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -429,6 +444,13 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
                 return Err(invalid());
             }
             MemoryOp::OptionBacktest(args)
+        }
+        "minute_backtest" => {
+            let args: minute::Args = serde_json::from_value(args).map_err(|_| invalid())?;
+            if !args.valid() {
+                return Err(invalid());
+            }
+            MemoryOp::MinuteBacktest(args)
         }
         "experiment_submit" => {
             let a: SubmitArgs = serde_json::from_value(args).map_err(|_| invalid())?;
@@ -576,6 +598,12 @@ pub(crate) fn execute(
                 return Err("decision_preempted".into());
             }
             options::backtest(c, cfg, &args)
+        }
+        MemoryOp::MinuteBacktest(args) => {
+            if preempted() {
+                return Err("decision_preempted".into());
+            }
+            minute::backtest(c, cfg, &args, preempted)
         }
         MemoryOp::Submit(a) => {
             let grant = grant
