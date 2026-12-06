@@ -28,6 +28,23 @@
 
 ### Added
 
+- **Tavily search provider in `web_tools` (`provider: "tavily"`).** Adds
+  SSRF-checked, Bearer-authenticated `POST` search against the configured
+  Tavily endpoint (key read from `api_key_file`, never logged or exposed in
+  config) so Desk and autonomous research turns can use `search` and `fetch`.
+- **Options backtest diagnostics, acceptance, and Desk library selection.**
+  `option_backtest` now reports per-year `yearly` metrics and `worst_drawdown`
+  episodes (`peak_session`, `trough_session`, `drawdown_bps`), evaluates
+  dual-spread acceptance (`option_backtest_accepted`), registers passing Nifty
+  options strategies in `strategy-library/options-entries/`, and allows Desk's
+  `strategy_select(sleeve: "options", ...)` and the live options executor to
+  run accepted options strategies alongside fallbacks.
+- **Intraday 1-minute equity backtest (`minute_backtest`) and daily bar
+  diagnostics.** Added `yearly` and `worst_drawdown` diagnostics to inline
+  `archive_bars` verdicts, added a bounded `minute_backtest` research tool over
+  `public.minute_bars` (`top_liquid` equities, up to 90 calendar days), and
+  updated `agent/skills/autoresearch/SKILL.md` for 3-track (10y daily equity,
+  5y Nifty options, 1m intraday equity) Tavily-assisted hill-climbing.
 - **Nifty options backtesting (`option_backtest`) and unlimited hill-climb in
   autonomous research.** Added `option_backtest` as a research-lane and
   `autoresearch_goal` tool so the autonomous research agent can test and
