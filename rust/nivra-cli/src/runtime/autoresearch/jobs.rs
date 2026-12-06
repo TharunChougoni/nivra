@@ -488,12 +488,26 @@ pub(super) fn submit(
                 if grant.kind == super::TurnKind::Goal {
                     let mut runner = QueueJobs::new(c, cfg)?;
                     let end = runner.run(&task_id, revision, preempted)?;
+                    // Where the scored run made and lost money, so the next
+                    // mutation can target the weak years.
+                    let mut diagnostics = json!({});
                     let outcome = match end {
                         JobEnd::Busy => {
                             return Ok(json!({"status":"busy","experiment":view(&experiment),
                                 "note":"Research compute is busy; retry or work on analysis meanwhile."}));
                         }
-                        JobEnd::Report(report) => bar_outcome(store, &experiment, &report)?,
+                        JobEnd::Report(report) => {
+                            let outcome = bar_outcome(store, &experiment, &report)?;
+                            if matches!(outcome, Outcome::Scored { .. }) {
+                                diagnostics =
+                                    match nivra_research::archive_bars::report_diagnostics(&report)
+                                    {
+                                        Ok(found) => json!(found),
+                                        Err(error) => json!({"error":error.to_string()}),
+                                    };
+                            }
+                            outcome
+                        }
                         JobEnd::Invalid(reason) => Outcome::Invalid { reason },
                         JobEnd::Failed(reason) => Outcome::Failed { reason },
                         JobEnd::Stopped => Outcome::Preempted {
@@ -516,6 +530,9 @@ pub(super) fn submit(
                         "status": done.status,
                         "experiment": view(&done),
                         "preempted": matches!(outcome, Outcome::Preempted { .. }),
+                        "yearly": diagnostics["yearly"],
+                        "worst_drawdown": diagnostics["worst_drawdown"],
+                        "diagnostics_error": diagnostics["error"],
                         "campaign_progress": {
                             "trials_used": trials_used,
                             "trial_cap": campaign.trial_cap,

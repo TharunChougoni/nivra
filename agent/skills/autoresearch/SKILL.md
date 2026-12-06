@@ -1,6 +1,6 @@
 ---
 name: autoresearch
-description: "The autonomous research loop: falsifiable ideas, Luau strategies, frozen evaluation, keep rule, trial allowance, and continuous goal-driven hill-climbing. Load it when the brief kind is autoresearch_goal, autoresearch_proposal or autoresearch_interpretation."
+description: "The autonomous research loop: falsifiable ideas, Luau strategies, frozen evaluation, keep rule, trial allowance, and continuous goal-driven hill-climbing across daily equity, Nifty options and one-minute equity tracks. Load it when the brief kind is autoresearch_goal, autoresearch_proposal or autoresearch_interpretation."
 ---
 
 # Autonomous research loop
@@ -25,12 +25,19 @@ A score you compute yourself is not a trial and not evidence.
 ## Continuous goal-driven hill-climbing (`autoresearch_goal`)
 
 When the brief kind is `autoresearch_goal`, you run an **ambitious, continuous
-autonomous hill-climbing session** across **both Indian equities and Nifty
-options**. The host gives you up to a 5-hour window, all research tools
-(`research_history`, `idea_record`, `finding_record`, `backtest`,
-`option_backtest`, `shadow_status`, `option_compare`, plus `search`/`fetch` when
-configured) and full shell tools (`bash` with `nivra`, `curl`, `python3`,
-`numpy`, `pandas`, `scipy`, `sqlite3`).
+autonomous hill-climbing session** across **three tracks: daily Indian
+equities, Nifty options and one-minute intraday equities**. The host gives you
+up to a 5-hour window, all research tools (`research_history`, `idea_record`,
+`finding_record`, `backtest`, `option_backtest`, `minute_backtest`,
+`shadow_status`, `option_compare`, plus `search`/`fetch` when configured) and
+full shell tools (`bash` with `nivra`, `curl`, `python3`, `numpy`, `pandas`,
+`scipy`, `sqlite3`).
+
+| Track | Tool | ABI | Data | Counts as a trial |
+| --- | --- | --- | --- | --- |
+| A: daily equity | `backtest` (`stage: "bars"`) | `archive_bars_luau_v1` | frozen 10-year `nse_daily` campaign, three folds | yes; sets keep/reject |
+| B: Nifty options | `option_backtest` | `strategy_actions_luau_v1` | `nifty_options_minute` 2021-05-24..2026-07-02, `nifty_options_minute_2017` 2017-01-16..2020-12-31 | no |
+| C: intraday equity | `minute_backtest` | `archive_bars_luau_v1` | `public.minute_bars`, top 50 (max 200) liquid NSE_EQ keys, up to 90 calendar days | no |
 
 ### Core mindset: be ambitious, discover from the outside, hill-climb relentlessly
 
@@ -38,8 +45,15 @@ configured) and full shell tools (`bash` with `nivra`, `curl`, `python3`,
    you know current incumbents, prior winners/losers, and recorded findings. Do
    not re-read skill files repeatedly across iterations.
 2. **Search the web & literature for genuinely new ideas:** Do NOT stay trapped
-   inside vanilla RSI / moving-average / basic momentum tweaks. Actively use
-   `bash` (`curl`, `python3`) — and `search`/`fetch` if enabled — to hunt for
+   inside vanilla RSI / moving-average / basic momentum tweaks. Prefer the
+   structured web tools when the brief lists them: `search` returns ranked
+   results (title, URL, snippet) from the configured search provider, such as
+   Tavily, and `fetch` reads one page as text. Search with a precise query
+   (for example `"overnight gap reversal NSE intraday"` or
+   `"Nifty weekly options volatility risk premium"`), then `fetch` the two or
+   three most relevant sources. Fall back to `bash` (`curl`, `python3`) for APIs
+   such as arXiv. Record the source URL in `STRATEGY.md` and in the idea's
+   mechanism so a later turn can trace where an idea came from. Hunt for
    fresh quantitative ideas, papers, and market-structure edges:
    - arXiv `q-fin.TR` / `q-fin.PM` / `q-fin.ST` API (`https://export.arxiv.org/api/query?...`)
    - Quantpedia, SSRN abstracts, GitHub quant repositories, NSE/Nifty microstructure
@@ -48,7 +62,7 @@ configured) and full shell tools (`bash` with `nivra`, `curl`, `python3`,
    - Synthesize & adapt ideas you find on the internet into clean, deterministic,
      self-contained Luau scripts (remember: the sandbox has no network, so encode
      the mechanism and calibrated parameters directly in Luau + JSON).
-3. **Run BOTH research tracks in parallel alternation:**
+3. **Run all three research tracks in alternation:**
    - **Track A — Equity Daily (`archive_bars_luau_v1` via `backtest`):**
      - Record a falsifiable hypothesis with `idea_record` (name
        `parent_experiment_id` when mutating an incumbent or refining a strong
@@ -58,8 +72,15 @@ configured) and full shell tools (`bash` with `nivra`, `curl`, `python3`,
      - Call `backtest` (`stage: "bars"`): runs the full frozen 10-year
        `nse_daily` evaluator inline (~13 s) and returns the scored verdict
        (`keep`/`reject`, `net_pnl`, `max_drawdown_bps`, `campaign_progress`)
-       immediately.
-     - Record what it taught with `finding_record`.
+       immediately, with two diagnostics:
+       - `yearly`: one row per calendar year with `year`, `net_pnl` and
+         `max_drawdown_bps` (bps of capital, from that year's running peak).
+       - `worst_drawdown`: the deepest fall at daily closes, with
+         `peak_date`, `trough_date` and `drawdown_bps`.
+       Both stitch the training book and the test folds onto one curve. Years
+       before the selection window are the training book.
+     - Record what it taught with `finding_record`, naming the weak years and
+       the worst episode.
    - **Track B — Nifty Options Intraday (`strategy_actions_luau_v1` via `option_backtest`):**
      - Inspect `reference/strategies/nifty_option_orb_vwap.luau` and
        `reference/strategies/nifty_option_momentum_pullback.luau` plus
@@ -81,10 +102,51 @@ configured) and full shell tools (`bash` with `nivra`, `curl`, `python3`,
          (not 2 lucky trades), controlled drawdown, and 0 strategy failures.
      - Record what it taught with `finding_record` (pass `idea_id`,
        `experiment_id: null`).
-4. **Karpathy-style hill-climbing loop:**
+   - **Track C — Intraday Equity 1m (`archive_bars_luau_v1` via `minute_backtest`):**
+     - The same `on_bars` ABI as Track A, but each batch is one minute.
+       `at_ms` moves in 60 000 ms steps within a session, so derive the
+       session and the minute of day from it (IST is UTC+05:30). Keep
+       per-instrument state small: a run can hold 200 instruments for 90 days.
+     - Record a falsifiable hypothesis with `idea_record` (for example family
+       `intraday-<mechanism>`: opening-range breakout, VWAP reversion,
+       first-hour momentum, late-day flattening).
+     - Write `strategies/<name>/draft.luau`, `draft.json` and `STRATEGY.md`,
+       verify with `nivra strategy-check --source ... --params ... --kind bar`.
+     - Call `minute_backtest` with `source_path`, `params`, `from`, `to` (at
+       most 90 calendar days, both inclusive) and `top_liquid` (null for 50,
+       at most 200). It splits the sessions into two fresh books, an
+       in-sample first half and an out-of-sample second half, and returns
+       `net_pnl`, `max_drawdown_bps`, `trades`, `sessions`, `instruments`,
+       `worst_drawdown`, `in_sample`, `out_of_sample` and `runtime_ms`.
+     - Fills happen at the next minute's open with paper NSE_EQ delivery
+       costs and slippage, which are higher than intraday costs. A strategy
+       that trades every minute will lose to costs; look for a few trades a
+       day per instrument.
+     - The universe is ranked by turnover over the archive's latest 90 daily
+       sessions, so a window far in the past carries look-ahead in its
+       universe. Screen recent windows first, then check two or three
+       separate 90-day windows before you trust a result.
+     - A `minute_backtest` result spends no trial and sets no verdict. To
+       claim a keep, port the mechanism to Track A or to `quote_replay`.
+     - Record what it taught with `finding_record` (pass `idea_id`,
+       `experiment_id: null`).
+4. **Use the diagnostics to aim each mutation:**
+   - Read `yearly` before you mutate. If the losses sit in one or two years,
+     name the regime of those years (for example 2020 crash, 2022 rate
+     shock) and add one gate that would have been off then, decided only from
+     information available at decision time.
+   - Read `worst_drawdown`. A long `peak_date`..`trough_date` span points to a
+     missing exit or regime filter. A short, deep span points to sizing or a
+     stop.
+   - A mutation that lifts total `net_pnl` while one year gets much worse is
+     fitting noise. Prefer mutations that raise the weakest year.
+   - Write the targeted year or episode in the idea's `falsifier`, for
+     example "falsified if the 2022 net_pnl does not improve".
+5. **Karpathy-style hill-climbing loop:**
    - Maintain a concise running leaderboard in `notes/hillclimb-leaderboard.md`
-     covering both Equity Daily and Nifty Options champions (strategy path,
-     family, P&L, drawdown, fold/spread robustness, and mutation lineage).
+     covering the Equity Daily, Nifty Options and Intraday 1m champions
+     (strategy path, family, P&L, drawdown, weakest year, fold/spread/half
+     robustness, and mutation lineage).
    - **Climb:** Whenever a strategy is kept or beats cash with strong signal,
      mutate **one specific mechanism at a time** (regime/breadth gate, volatility
      targeting, drawdown brake, DTE/moneyness/IV-rank selection, opening-hour vs
@@ -95,10 +157,10 @@ configured) and full shell tools (`bash` with `nivra`, `curl`, `python3`,
      pivot to a genuinely distinct mechanism/family.
    - **Cross-pollinate:** Combine orthogonal winners (e.g., an equity regime
      filter or volatility-scaling rule adapted to options entry timing, or an
-     internet paper's signal tested across both tracks).
-5. **Do NOT stop early:** When `goal.target_incumbents == 0` (continuous mode) or
+     internet paper's signal tested across the tracks).
+6. **Do NOT stop early:** When `goal.target_incumbents == 0` (continuous mode) or
    `campaign_progress.incumbents < goal.target_incumbents`, keep iterating
-   autonomously across both equity and options tracks until `trials_left == 0`,
+   autonomously across all three tracks until `trials_left == 0`,
    `preempted: true`, or the overnight window closes. Stopping after 2 or 3
    winners wastes the rest of the overnight budget.
 
