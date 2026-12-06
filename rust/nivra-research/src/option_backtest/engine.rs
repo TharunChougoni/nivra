@@ -1,8 +1,11 @@
 //! One spread's run over one session at a time. The book is the options
 //! sleeve's cash and its open lots; the clock is every minute with a bar.
-use super::{Metrics, Result, STRIKES_NEAR, Settings, Spread, TICK_PAISE, Trade, ceil_div};
+use super::{
+    DrawdownEpisode, Metrics, Result, STRIKES_NEAR, Settings, Spread, TICK_PAISE, Trade,
+    YearMetrics, ceil_div,
+};
 use crate::option_replay::Policy;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use nivra_core::{
     finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
     quant::OptionKind,
@@ -347,7 +350,23 @@ pub(super) struct Run {
     capital: Amount,
     cash: Amount,
     peak: Amount,
+    /// The session that set `peak`: the first session run while the peak is
+    /// still the capital.
+    peak_session: Option<NaiveDate>,
+    /// The highest equity of the current year, starting at its opening equity.
+    year_peak: Amount,
+    /// The session being run.
+    session: Option<NaiveDate>,
     metrics: Metrics,
+}
+
+/// `drawdown` in whole basis points of `peak`, rounded down.
+fn drawdown_bps(drawdown: Amount, peak: Amount) -> Result<u64> {
+    Ok(u64::try_from(
+        drawdown
+            .checked_mul(Amount::from_integer(10_000))?
+            .checked_floor_ratio(peak)?,
+    )?)
 }
 
 fn bump(map: &mut BTreeMap<&'static str, u64>, code: &'static str) {
@@ -377,6 +396,9 @@ impl Run {
             capital,
             cash: capital,
             peak: capital,
+            peak_session: None,
+            year_peak: capital,
+            session: None,
             metrics: Metrics {
                 spread,
                 spread_scale,
@@ -402,6 +424,8 @@ impl Run {
                 return_bps: 0,
                 max_drawdown: Amount::ZERO,
                 max_drawdown_bps: 0,
+                yearly: Vec::new(),
+                worst_drawdown: None,
                 trade_log: Vec::new(),
             },
         }
@@ -480,23 +504,58 @@ impl Run {
 
     fn mark_drawdown(&mut self, day: &Day) -> Result<()> {
         let equity = self.equity(day)?;
+        let session = self.session.ok_or("option_backtest_session_missing")?;
         if equity > self.peak {
             self.peak = equity;
+            self.peak_session = Some(session);
         }
         let drawdown = self.peak.checked_sub(equity)?;
         if drawdown > self.metrics.max_drawdown {
+            let drawdown_bps = drawdown_bps(drawdown, self.peak)?;
             self.metrics.max_drawdown = drawdown;
-            self.metrics.max_drawdown_bps = u64::try_from(
-                drawdown
-                    .checked_mul(Amount::from_integer(10_000))?
-                    .checked_floor_ratio(self.peak)?,
-            )?;
+            self.metrics.max_drawdown_bps = drawdown_bps;
+            self.metrics.worst_drawdown = Some(DrawdownEpisode {
+                peak_session: self.peak_session.unwrap_or(session),
+                trough_session: session,
+                drawdown_bps,
+            });
         }
+        if equity > self.year_peak {
+            self.year_peak = equity;
+        }
+        let year_drawdown = drawdown_bps(self.year_peak.checked_sub(equity)?, self.year_peak)?;
+        let year = self.year()?;
+        year.max_drawdown_bps = year.max_drawdown_bps.max(year_drawdown);
         Ok(())
+    }
+
+    fn year(&mut self) -> Result<&mut YearMetrics> {
+        Ok(self
+            .metrics
+            .yearly
+            .last_mut()
+            .ok_or("option_backtest_session_missing")?)
     }
 
     /// Run one session. Nothing is held across sessions.
     pub(super) fn session(&mut self, s: &Session, policy: &Policy) -> Result<()> {
+        let date = s.session_date();
+        self.session = Some(date);
+        // The capital is the first peak, held from the first session run.
+        self.peak_session.get_or_insert(date);
+        if self.metrics.yearly.last().map(|y| y.year) != Some(date.year()) {
+            self.metrics.yearly.push(YearMetrics {
+                year: date.year(),
+                sessions: 0,
+                trades: 0,
+                wins: 0,
+                losses: 0,
+                net_pnl: Amount::ZERO,
+                max_drawdown_bps: 0,
+            });
+            self.year_peak = self.cash;
+        }
+        self.year()?.sessions += 1;
         let mut day = Day::default();
         let start = i64::from(policy.session_start_minute);
         let end = i64::from(policy.session_end_minute);
@@ -653,6 +712,14 @@ impl Run {
         self.cash = self.cash.checked_add(proceeds)?.checked_sub(fee)?;
         let net = proceeds.checked_sub(fee)?.checked_sub(h.cost)?;
         let fees = fee.checked_add(h.buy_fee)?;
+        let year = self.year()?;
+        year.trades += 1;
+        year.net_pnl = year.net_pnl.checked_add(net)?;
+        if net > Amount::ZERO {
+            year.wins += 1;
+        } else {
+            year.losses += 1;
+        }
         let m = &mut self.metrics;
         m.trades += 1;
         if net > Amount::ZERO {
