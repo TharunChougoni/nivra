@@ -8,6 +8,8 @@ type RecordedCall = (String, Vec<(String, String)>, u64);
 struct Fake {
     responses: BTreeMap<String, HttpResponse>,
     calls: Vec<RecordedCall>,
+    /// Body of every `POST`, in call order.
+    posts: Vec<Vec<u8>>,
     delay_ms: u64,
 }
 
@@ -16,6 +18,7 @@ impl Fake {
         Self {
             responses,
             calls: Vec::new(),
+            posts: Vec::new(),
             delay_ms: 0,
         }
     }
@@ -51,6 +54,18 @@ impl Transport for Fake {
             return Err("web_tool_response_too_large".into());
         }
         Ok(response)
+    }
+
+    fn post(
+        &mut self,
+        url: &str,
+        headers: &[(&str, String)],
+        body: &[u8],
+        timeout_ms: u64,
+        max_bytes: u64,
+    ) -> std::result::Result<HttpResponse, String> {
+        self.posts.push(body.to_vec());
+        self.get(url, headers, timeout_ms, max_bytes)
     }
 }
 
@@ -485,6 +500,114 @@ fn web_tools_are_config_gated_bounded_and_never_leak_credentials() {
         .unwrap_err()
         .to_string(),
         "web_tools_disabled"
+    );
+
+    // Tavily takes the query as a JSON `POST` with a bearer key read from the
+    // private key file. The key never reaches the result or the session record.
+    let tavily_url = "https://api.example.test/search";
+    let missing_key = WebToolsSettings {
+        enabled: true,
+        provider: WebProvider::Tavily,
+        search_url: Some(tavily_url.into()),
+        ..WebToolsSettings::default()
+    };
+    assert_eq!(
+        missing_key.validate().unwrap_err().to_string(),
+        "web_tools_key_required"
+    );
+    assert_eq!(
+        serde_json::from_value::<WebProvider>(json!("tavily")).unwrap(),
+        WebProvider::Tavily
+    );
+
+    let key_path = dir.path().join("tavily.key");
+    fs::write(&key_path, "tvly-fixture-key\n").unwrap();
+    let settings = WebToolsSettings {
+        api_key_file: Some(key_path),
+        min_interval_ms: 0,
+        max_results: 5,
+        ..missing_key
+    };
+    settings.validate().unwrap();
+    assert!(settings.search_available());
+
+    let tavily_model = dir.path().join("tavily-model");
+    let mut fake = Fake::new(BTreeMap::from([(
+        tavily_url.to_owned(),
+        response(
+            200,
+            "application/json",
+            r#"{"query":"nifty bank","results":[{"title":"Bank note","url":"https://news.example.test/a","content":"Nifty &amp; bank context","score":0.9},{"title":"","url":"https://ignored.example.test","content":"no title"}]}"#,
+        ),
+    )]));
+    let value = execute_with(
+        &mut fake,
+        &settings,
+        &mut WebToolBudget::default(),
+        &context(),
+        WebToolOp::Search {
+            query: "nifty bank".into(),
+        },
+        1_000,
+        Some(&tavily_model),
+    )
+    .unwrap();
+
+    // The request goes to the configured URL unchanged, with the query and
+    // limit in the body rather than the URL.
+    assert_eq!(fake.calls.len(), 1);
+    assert_eq!(fake.calls[0].0, tavily_url);
+    let headers = &fake.calls[0].1;
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(header("Authorization"), Some("Bearer tvly-fixture-key"));
+    assert_eq!(header("Content-Type"), Some("application/json"));
+    assert_eq!(header("X-Subscription-Token"), None);
+    let body: Value = serde_json::from_slice(&fake.posts[0]).unwrap();
+    assert_eq!(
+        body,
+        json!({"query":"nifty bank","max_results":5,"search_depth":"basic"})
+    );
+
+    assert_eq!(value["provider"], "tavily");
+    assert_eq!(value["count"], 1);
+    assert_eq!(value["results"][0]["title"], "Bank note");
+    assert_eq!(value["results"][0]["url"], "https://news.example.test/a");
+    assert_eq!(value["results"][0]["snippet"], "Nifty & bank context");
+    assert_eq!(value["execution_authorized"], false);
+    assert!(!value.to_string().contains("tvly-fixture-key"));
+    let record = fs::read_to_string(tavily_model.join("web-tools.ndjson")).unwrap();
+    assert!(record.contains("\"provider\":\"tavily\""));
+    assert!(!record.contains("tvly-fixture-key"));
+
+    // A provider error status is a failure code, never evidence.
+    let mut fake = Fake::new(BTreeMap::from([(
+        tavily_url.to_owned(),
+        response(
+            401,
+            "application/json",
+            r#"{"detail":{"error":"Unauthorized"}}"#,
+        ),
+    )]));
+    assert_eq!(
+        execute_with(
+            &mut fake,
+            &settings,
+            &mut WebToolBudget::default(),
+            &context(),
+            WebToolOp::Search {
+                query: "nifty".into(),
+            },
+            2_000,
+            None,
+        )
+        .unwrap_err()
+        .to_string(),
+        "web_tool_http_401"
     );
 }
 

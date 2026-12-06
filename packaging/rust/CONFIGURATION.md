@@ -62,6 +62,45 @@ Trigger thresholds are optional and live under `agent.triggers`:
 | `review.seal` | true | Run the review after the seal |
 | `fo.*` | see below | Option chain signals the host archives |
 
+## Web tools
+
+`planner.web_tools` turns on the `web_search`, `web_fetch` and `news_lookup`
+tools for the Desk and research lanes. The block is optional and off by
+default. No provider URL or key is compiled in.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | false | Expose the web tools |
+| `provider` | `none` | Search provider: `none`, `searxng`, `brave` or `tavily` |
+| `search_url` | unset | Absolute public HTTPS search endpoint, including its path |
+| `api_key_file` | unset | Absolute path to the application's private key file. Required for `brave` and `tavily` |
+| `news_feeds` | empty | Up to 4 public HTTPS RSS or Atom feeds for `news_lookup` |
+| `timeout_ms` | 8000 | Deadline for one call (500 to 30000) |
+| `max_calls_per_run` | 6 | Web calls in one agent turn (1 to 32) |
+| `min_interval_ms` | 1000 | Minimum spacing between two web calls (0 to 60000) |
+| `max_results` | 8 | Search results returned (1 to 20) |
+
+Each provider sends the query in its own way:
+
+- `searxng` sends `GET search_url?q=…&count=…`. Put `format=json` in `search_url`.
+- `brave` sends the same `GET` with the key in the `X-Subscription-Token` header.
+- `tavily` sends `POST search_url` with the JSON body
+  `{"query", "max_results", "search_depth": "basic"}` and the header
+  `Authorization: Bearer <key>`. Set `search_url` to
+  `https://api.tavily.com/search`.
+
+```json
+"web_tools": {
+  "enabled": true,
+  "provider": "tavily",
+  "search_url": "https://api.tavily.com/search",
+  "api_key_file": "/var/lib/nivra/secrets/tavily.key"
+}
+```
+
+Every request goes to the checked public addresses of its host. Private,
+loopback and instance-metadata addresses are refused.
+
 ## Capital sleeves and sizing
 
 The book splits its capital into two sleeves. The cash sleeve funds the

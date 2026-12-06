@@ -77,6 +77,8 @@ pub(crate) enum WebProvider {
     Searxng,
     /// Brave Search API; requires an application-owned key file.
     Brave,
+    /// Tavily Search API (JSON `POST`, bearer key); requires a key file.
+    Tavily,
 }
 
 impl WebProvider {
@@ -85,10 +87,11 @@ impl WebProvider {
             Self::None => "none",
             Self::Searxng => "searxng",
             Self::Brave => "brave",
+            Self::Tavily => "tavily",
         }
     }
     pub(crate) const fn requires_key(self) -> bool {
-        matches!(self, Self::Brave)
+        matches!(self, Self::Brave | Self::Tavily)
     }
 }
 
@@ -324,9 +327,9 @@ pub(crate) fn validate_public_https(url: &str) -> Result<()> {
         .map_err(|code| code.into())
 }
 
-/// One bounded HTTP read. Tests inject a fake implementation; production uses
-/// `Network`, which checks the address it connects to, never re-resolves it
-/// and applies the configured timeout.
+/// One bounded HTTP exchange. Tests inject a fake implementation; production
+/// uses `Network`, which checks the address it connects to, never re-resolves
+/// it and applies the configured timeout.
 #[derive(Clone)]
 pub(crate) struct HttpResponse {
     pub status: u16,
@@ -342,20 +345,30 @@ pub(crate) trait Transport {
         timeout_ms: u64,
         max_bytes: u64,
     ) -> std::result::Result<HttpResponse, String>;
+    /// A JSON `POST` for providers that take the query in the body. A
+    /// transport that only reads refuses it.
+    fn post(
+        &mut self,
+        _url: &str,
+        _headers: &[(&str, String)],
+        _body: &[u8],
+        _timeout_ms: u64,
+        _max_bytes: u64,
+    ) -> std::result::Result<HttpResponse, String> {
+        Err("web_tool_http_failed".into())
+    }
 }
 
 pub(crate) struct Network;
-impl Transport for Network {
-    fn get(
-        &mut self,
+
+impl Network {
+    /// An agent bound to the checked addresses of `url`. Resolve once here:
+    /// the addresses that pass the check are the only ones the agent may
+    /// connect to, so DNS cannot re-resolve between the check and the connect.
+    fn pinned_agent(
         url: &str,
-        headers: &[(&str, String)],
         timeout_ms: u64,
-        max_bytes: u64,
-    ) -> std::result::Result<HttpResponse, String> {
-        // Resolve once here: the addresses that pass the check are the only
-        // ones the agent may connect to, so DNS cannot re-resolve between the
-        // check and the connect.
+    ) -> std::result::Result<(ureq::Agent, address::Target), String> {
         let target = address::check_url(url).map_err(str::to_owned)?;
         let addrs = address::resolve_verified(&target, |host, port| {
             (host, port).to_socket_addrs().map(Iterator::collect)
@@ -371,25 +384,27 @@ impl Transport for Network {
             ureq::unversioned::transport::DefaultConnector::default(),
             address::Pinned::new(&target.host, &addrs),
         );
-        let mut request = agent.get(target.url.as_str());
-        for (name, value) in headers {
-            request = request.header(*name, value.as_str());
-        }
-        let mut response = request.call().map_err(|error| match error {
+        Ok((agent, target))
+    }
+
+    fn read_response(
+        outcome: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        max_bytes: u64,
+    ) -> std::result::Result<HttpResponse, String> {
+        let mut response = outcome.map_err(|error| match error {
             ureq::Error::Timeout(_) => "web_tool_http_timeout".to_owned(),
             _ => "web_tool_http_failed".to_owned(),
         })?;
         let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let location = response
-            .headers()
-            .get("location")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let content_type = header("content-type");
+        let location = header("location");
         let mut bytes = Vec::new();
         response
             .body_mut()
@@ -406,6 +421,39 @@ impl Transport for Network {
             location,
             bytes,
         })
+    }
+}
+
+impl Transport for Network {
+    fn get(
+        &mut self,
+        url: &str,
+        headers: &[(&str, String)],
+        timeout_ms: u64,
+        max_bytes: u64,
+    ) -> std::result::Result<HttpResponse, String> {
+        let (agent, target) = Self::pinned_agent(url, timeout_ms)?;
+        let mut request = agent.get(target.url.as_str());
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
+        Self::read_response(request.call(), max_bytes)
+    }
+
+    fn post(
+        &mut self,
+        url: &str,
+        headers: &[(&str, String)],
+        body: &[u8],
+        timeout_ms: u64,
+        max_bytes: u64,
+    ) -> std::result::Result<HttpResponse, String> {
+        let (agent, target) = Self::pinned_agent(url, timeout_ms)?;
+        let mut request = agent.post(target.url.as_str());
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
+        Self::read_response(request.send(body), max_bytes)
     }
 }
 
@@ -590,7 +638,7 @@ struct SearchRow {
 
 fn provider_results(provider: WebProvider, value: &Value) -> Vec<SearchRow> {
     let rows = match provider {
-        WebProvider::Searxng => value["results"].as_array(),
+        WebProvider::Searxng | WebProvider::Tavily => value["results"].as_array(),
         WebProvider::Brave => value["web"]["results"].as_array(),
         WebProvider::None => None,
     };
@@ -627,23 +675,39 @@ fn search(
     if !settings.search_available() {
         return Err("web_tool_search_unconfigured".into());
     }
-    let url = append_query(base, query, settings.max_results)?;
-    validate_public_https(&url)?;
     let mut headers = vec![
         ("Accept", "application/json".to_owned()),
         ("User-Agent", settings.user_agent.clone()),
     ];
-    if settings.provider.requires_key() {
-        headers.push(("X-Subscription-Token", load_key(settings)?));
-    }
-    let response = transport
-        .get(
+    let response = if settings.provider == WebProvider::Tavily {
+        // Tavily takes the query in a JSON body and the key as a bearer token.
+        validate_public_https(base)?;
+        headers.push(("Content-Type", "application/json".to_owned()));
+        headers.push(("Authorization", format!("Bearer {}", load_key(settings)?)));
+        let body = serde_json::to_vec(&json!({
+            "query":query,"max_results":settings.max_results,"search_depth":"basic"
+        }))?;
+        transport.post(
+            base,
+            &headers,
+            &body,
+            settings.timeout_ms,
+            settings.max_fetch_bytes,
+        )
+    } else {
+        let url = append_query(base, query, settings.max_results)?;
+        validate_public_https(&url)?;
+        if settings.provider.requires_key() {
+            headers.push(("X-Subscription-Token", load_key(settings)?));
+        }
+        transport.get(
             &url,
             &headers,
             settings.timeout_ms,
             settings.max_fetch_bytes,
         )
-        .map_err(|code| -> Box<dyn std::error::Error> { code.into() })?;
+    }
+    .map_err(|code| -> Box<dyn std::error::Error> { code.into() })?;
     check_deadline(started, settings)?;
     if !(200..300).contains(&response.status) {
         return Err(format!("web_tool_http_{}", response.status).into());
