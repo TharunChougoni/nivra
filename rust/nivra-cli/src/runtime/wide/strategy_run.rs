@@ -332,6 +332,10 @@ impl StrategyRun {
                 "summary": e.summary, "tape_dates": e.tape_dates,
                 "registered_at_ms": e.registered_at_ms,
             }),
+            Running::OptionsAccepted(e) => json!({
+                "strategy_id": e.strategy_id, "basis": "accepted", "author": e.author,
+                "summary": e.summary, "registered_at_ms": e.registered_at_ms,
+            }),
             Running::Fallback(reference) => json!({
                 "strategy_id": run_id, "basis": "fallback", "name": reference.name,
                 "source_sha256": digest(reference.source),
@@ -348,10 +352,7 @@ impl StrategyRun {
                 replay_return_bps: health::replay_return_bps(&running),
                 screen: Screen::parse(running.params())?,
                 run_id: running.run_id(),
-                source: match &running {
-                    Running::Accepted { entry, .. } => self.library.source(entry)?,
-                    Running::Fallback(reference) => reference.source.to_vec(),
-                },
+                source: running.source(&self.library)?,
                 running,
             }),
             None => None,
@@ -910,6 +911,13 @@ impl StrategyRun {
                     .collect()
             })
             .unwrap_or_default();
+        let accepted_options: Vec<String> = self
+            .library
+            .options_entries()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| entry.strategy_id)
+            .collect();
         let strategy = live_meta.map(|m| m.status_json.clone()).or_else(|| {
             self.active
                 .as_ref()
@@ -927,7 +935,7 @@ impl StrategyRun {
             "last_call_us": self.host.last_call_us(),
             "calls": self.calls, "failures": self.failures, "skipped": self.skipped,
             "last_call_at_ms": self.last_call_at_ms, "last_failure": self.last_failure,
-            "actions": recent_actions(db, self.policy.sleeve).unwrap_or_default(),
+            "actions": recent_actions(db, self.policy.sleeve, &accepted_options).unwrap_or_default(),
             "latency": latency::summary(db, self.policy.sleeve, &self.pending_timings).unwrap_or_else(|_| json!({"error":"strategy_latency_unavailable"})),
             "refusals": super::recent_refusals(db, 50)
                 .map(|rows| rows.into_iter()
@@ -1103,9 +1111,14 @@ impl StrategyRun {
 }
 
 /// One sleeve's latest strategy actions with their outcomes, newest first. A
-/// book that never ran a strategy has none. Only a shipped reference trades
-/// options, so its run id names the sleeve.
-pub(super) fn recent_actions(db: &Connection, sleeve: Sleeve) -> Result<Vec<Value>> {
+/// book that never ran a strategy has none. Only a shipped options reference
+/// or an accepted options version (`accepted_options`) trades options, so its
+/// run id names the sleeve.
+pub(super) fn recent_actions(
+    db: &Connection,
+    sleeve: Sleeve,
+    accepted_options: &[String],
+) -> Result<Vec<Value>> {
     let present: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='strategy_action')",
         [],
@@ -1117,7 +1130,9 @@ pub(super) fn recent_actions(db: &Connection, sleeve: Sleeve) -> Result<Vec<Valu
     let mut rows = db.prepare(
         "SELECT at,observed_at,strategy_id,idx,instrument_key,side,units,outcome FROM strategy_action WHERE (strategy_id IN (SELECT value FROM json_each(?)))=? ORDER BY id DESC LIMIT ?",
     )?;
-    let options = serde_json::to_string(&reference::run_ids(Sleeve::Options))?;
+    let mut options = reference::run_ids(Sleeve::Options);
+    options.extend_from_slice(accepted_options);
+    let options = serde_json::to_string(&options)?;
     let rows = rows
         .query_map(
             rusqlite::params![options, sleeve == Sleeve::Options, RECENT as i64],

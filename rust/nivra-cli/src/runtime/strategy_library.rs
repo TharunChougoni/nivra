@@ -35,6 +35,7 @@ use std::{
 
 pub(crate) mod acceptance;
 pub(crate) mod choice;
+pub(crate) mod options;
 pub(crate) mod reference;
 pub(crate) mod review;
 
@@ -126,7 +127,7 @@ fn is_cash_sleeve(sleeve: &Sleeve) -> bool {
 /// A control record. `rollback` disables `from` and pins `to`; `lane_select`
 /// is the desk lane's strategy choice for one sleeve (`strategy_id: None`
 /// stands down). An owner pin, rollback or disable always overrides a cash
-/// choice; the library holds no options versions to pin.
+/// choice; options versions are never pinned, only disabled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Control {
@@ -623,10 +624,15 @@ impl Library {
 
     /// The exact source bytes an entry runs.
     pub(crate) fn source(&self, entry: &Entry) -> Result<Vec<u8>> {
+        self.source_bytes(&entry.source_sha256)
+    }
+
+    /// The content-addressed source named by `source_sha256`.
+    pub(crate) fn source_bytes(&self, source_sha256: &str) -> Result<Vec<u8>> {
         let path = self
             .root
             .join("sources")
-            .join(format!("{}.luau", entry.source_sha256));
+            .join(format!("{source_sha256}.luau"));
         Ok(crate::read_bounded(&path, MAX_SOURCE_BYTES)
             .map_err(|_| "strategy_library_source_unreadable")?)
     }
@@ -773,7 +779,7 @@ impl Library {
     }
 
     /// Validate a lane choice for `policy.sleeve` without recording it: an
-    /// accepted id (cash only), or `fallback:<name>` for a fallback configured
+    /// accepted id of that sleeve, or `fallback:<name>` for a fallback configured
     /// for that sleeve; `None` runs no strategy. Disabled or unknown ids are
     /// refused; owner pins and disables still win, and any runnable accepted
     /// version wins over a fallback. The desk lane checks the choice with the
@@ -800,8 +806,8 @@ impl Library {
                 }
                 Some(id.to_owned())
             }
-            Some(_) if policy.sleeve == Sleeve::Options => {
-                return Err("strategy_options_fallback_required".into());
+            Some(id) if policy.sleeve == Sleeve::Options => {
+                Some(self.runnable_options(id)??.strategy_id)
             }
             Some(id) => {
                 let full = find(&resolved, id)?;

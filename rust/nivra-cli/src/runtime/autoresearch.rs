@@ -575,7 +575,7 @@ pub(crate) fn execute(
             if preempted() {
                 return Err("decision_preempted".into());
             }
-            options::backtest(c, cfg, &args)
+            options::backtest(c, cfg, &args, now)
         }
         MemoryOp::Submit(a) => {
             let grant = grant

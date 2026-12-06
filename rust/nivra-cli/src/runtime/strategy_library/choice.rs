@@ -8,10 +8,12 @@
 //! first one. A lane stand-down or an owner pin that cannot run here runs
 //! nothing.
 //!
-//! The library accepts cash strategies only, so the options sleeve runs a
-//! configured options reference that passes the static review: the lane's
-//! choice, else the first one. Every one of them is unproven, so a lane
-//! stand-down there does run nothing. Paper only.
+//! The options sleeve runs the lane's choice: an accepted options version
+//! (see [`super::options`]) or a configured options reference that passes the
+//! static review, else the first such reference. An options version that is
+//! disabled or fails the review hands over to the references. A lane
+//! stand-down there runs nothing. Paper only.
+use super::options::OptionsEntry;
 use super::reference::{self, FALLBACK_PREFIX, ReferenceAction};
 use super::{Entry, Library, Resolved, build_mismatch};
 use crate::runtime::Result;
@@ -21,7 +23,12 @@ use serde_json::Value;
 /// What runs and on what authority.
 #[derive(Clone, Debug)]
 pub(crate) enum Running {
-    Accepted { entry: Box<Entry>, report: Value },
+    Accepted {
+        entry: Box<Entry>,
+        report: Value,
+    },
+    /// An accepted options version.
+    OptionsAccepted(Box<OptionsEntry>),
     Fallback(ReferenceAction),
 }
 
@@ -30,12 +37,14 @@ impl Running {
     pub(crate) fn run_id(&self) -> String {
         match self {
             Self::Accepted { entry, .. } => entry.strategy_id.clone(),
+            Self::OptionsAccepted(entry) => entry.strategy_id.clone(),
             Self::Fallback(reference) => reference.run_id(),
         }
     }
     pub(crate) fn params(&self) -> &Value {
         match self {
             Self::Accepted { entry, .. } => &entry.params,
+            Self::OptionsAccepted(entry) => &entry.params,
             Self::Fallback(reference) => &reference.params,
         }
     }
@@ -43,7 +52,22 @@ impl Running {
     pub(crate) fn top_n(&self) -> Result<usize> {
         match self {
             Self::Accepted { report, .. } => accepted_top_n(report),
-            Self::Fallback(_) => Ok(20),
+            Self::OptionsAccepted(_) | Self::Fallback(_) => Ok(20),
+        }
+    }
+    /// The exact source bytes it runs.
+    pub(crate) fn source(&self, library: &Library) -> Result<Vec<u8>> {
+        match self {
+            Self::Accepted { entry, .. } => library.source(entry),
+            Self::OptionsAccepted(entry) => library.source_bytes(&entry.source_sha256),
+            Self::Fallback(reference) => Ok(reference.source.to_vec()),
+        }
+    }
+    /// `accepted` for a library version, else `fallback`.
+    pub(crate) fn basis(&self) -> &'static str {
+        match self {
+            Self::Accepted { .. } | Self::OptionsAccepted(_) => "accepted",
+            Self::Fallback(_) => "fallback",
         }
     }
 }
@@ -100,8 +124,10 @@ impl Choice {
 
     /// An entry the lane could select on this build with the current review policy.
     pub(crate) fn eligible_id(&self, library: &Library) -> Option<&str> {
-        if let Some(Running::Accepted { entry, .. }) = &self.running {
-            return Some(&entry.strategy_id);
+        match &self.running {
+            Some(Running::Accepted { entry, .. }) => return Some(&entry.strategy_id),
+            Some(Running::OptionsAccepted(entry)) => return Some(&entry.strategy_id),
+            _ => {}
         }
         self.runnable(library)
             .first()
@@ -129,6 +155,21 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
         .filter(|name| fallback.iter().any(|f| f == name));
     if policy.sleeve == Sleeve::Options {
         let stood_down = lane_choice == Some(None);
+        let mut blocked = None;
+        if let Some(id) = lane_choice.flatten().filter(|id| !is_fallback(id)) {
+            match library.runnable_options(id) {
+                Ok(Ok(entry)) => {
+                    return Ok(Choice {
+                        resolved,
+                        running: Some(Running::OptionsAccepted(Box::new(entry))),
+                        reason: None,
+                    });
+                }
+                Ok(Err(reason)) => blocked = Some(reason),
+                // An unreadable options entry never stops the references.
+                Err(_) => blocked = Some("strategy_library_unavailable"),
+            }
+        }
         let running = preferred
             .into_iter()
             .chain(fallback.iter().map(String::as_str))
@@ -142,7 +183,7 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
             reason: Some(if stood_down {
                 "strategy_lane_stood_down"
             } else {
-                "no_active_strategy"
+                blocked.unwrap_or("no_active_strategy")
             }),
         });
     }

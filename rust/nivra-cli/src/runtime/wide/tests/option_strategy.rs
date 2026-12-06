@@ -288,3 +288,95 @@ fn an_option_action_is_refused_on_a_stale_quote_or_an_unaffordable_lot() {
     );
     assert_eq!(status["actions"], serde_json::json!([]));
 }
+
+#[test]
+fn the_options_executor_runs_an_accepted_options_version_the_lane_selected() {
+    use crate::runtime::strategy_library::{
+        Control, ControlRecord, RegistrationStatus,
+        choice::{self, Running},
+        options::tests,
+        reference,
+    };
+    let name = "nifty_option_orb_vwap";
+    let fallback = format!("fallback:{name}");
+    let mut desk = Desk::new(&closes(name), 1., "15000");
+    let mut run = desk.run(name);
+    let library = Library::at(desk.c.directory.join("strategy-library"));
+    let shipped = reference::action(name).unwrap();
+    let register = |report, now| {
+        library.register_options(
+            shipped.source,
+            &shipped.params,
+            &report,
+            tests::author(),
+            now,
+        )
+    };
+
+    // Only a backtest that passes the gate registers, once, and never as cash.
+    let mut rejected = tests::report();
+    rejected.double_spread.trades = 0;
+    assert!(register(rejected, 1).is_err());
+    let (entry, status) = register(tests::report(), 1).unwrap();
+    assert_eq!(status, RegistrationStatus::Registered);
+    assert!(entry.summary["normal_spread"].get("trade_log").is_none());
+    let (again, status) = register(tests::report(), 2).unwrap();
+    assert_eq!(
+        (again, status),
+        (entry.clone(), RegistrationStatus::AlreadyRegistered)
+    );
+    assert!(library.entries().unwrap().is_empty());
+    let id = entry.strategy_id.as_str();
+
+    // The lane may name it by a prefix, or keep naming a configured reference.
+    let policy = ChoicePolicy {
+        sleeve: Sleeve::Options,
+        fallback: vec![name.into()],
+        ..Default::default()
+    };
+    let check = |choice: &str| {
+        library
+            .check_lane_choice(Some(choice), &policy)
+            .map(|checked| checked.strategy_id.unwrap())
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(check(&id[..12]).as_deref(), Ok(id));
+    assert_eq!(check(&fallback), Ok(fallback.clone()));
+    assert_eq!(check("0123456789abcdef").unwrap_err(), "strategy_not_found");
+    let running = || choice::choose(&library, &policy).unwrap();
+    assert_eq!(running().running.unwrap().run_id(), fallback);
+    library
+        .select_by_lane(Some(id), &policy, "edge on both spreads", None, 3)
+        .unwrap();
+    let chosen = running();
+    assert_eq!(chosen.reason, None);
+    assert!(matches!(&chosen.running, Some(Running::OptionsAccepted(e)) if e.strategy_id == id));
+    assert_eq!(library.selectable_options().unwrap().len(), 1);
+
+    // The executor runs it like a reference and books the fill under its id.
+    desk.submit(&mut run);
+    desk.apply(&mut run, 40);
+    let status = run.status(&desk.db, &desk.p);
+    assert_eq!(desk.p.fills.len(), 1, "{status}");
+    assert_eq!(desk.p.fills[0].decision_id.as_deref(), Some(id));
+    assert_eq!(desk.p.positions[CALL].strategy_origin.as_deref(), Some(id));
+    assert_eq!(status["strategy"]["basis"], "accepted");
+    assert_eq!(status["strategy"]["strategy_id"], id);
+    assert_eq!(status["actions"][0]["outcome"], "filled");
+    assert_eq!(status["actions"][0]["strategy_id"], id);
+
+    // An owner disable hands the sleeve back to the references.
+    library
+        .append(ControlRecord {
+            at_ms: 4,
+            control: Control::Disable {
+                strategy_id: id.into(),
+            },
+        })
+        .unwrap();
+    let chosen = running();
+    assert_eq!(chosen.reason, Some("strategy_disabled"));
+    assert_eq!(chosen.running.unwrap().run_id(), fallback);
+    assert!(library.selectable_options().unwrap().is_empty());
+    assert_eq!(check(id).unwrap_err(), "strategy_disabled");
+}

@@ -111,7 +111,7 @@ pub(crate) fn autonomous_definitions(cfg: &PlannerConfig, kind: TurnKind) -> Res
 fn strategy_select_definition() -> Value {
     json!({
         "name":"strategy_select",
-        "description":"Select the action strategy one sleeve's executor runs. Cash, the default sleeve: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback; strategy_id: null runs no strategy and is refused while fallbacks are configured. Options: fallback:<name> from strategies.options.fallback, or null to stand the sleeve down; held options keep their exits. Each sleeve keeps its last choice of the turn, and it takes effect only when this turn completes ok. The rest applies to cash. An unfinished replay or comparison in this session holds a switch. When a diagnostic is finished, a switch requires the challenger named by its comparable evidence; refusals name the reason. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
+        "description":"Select the action strategy one sleeve's executor runs. Cash, the default sleeve: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback; strategy_id: null runs no strategy and is refused while fallbacks are configured. Options: an accepted options strategy ID (or unique 8+ char prefix) from strategies.options.eligible, fallback:<name> from strategies.options.fallback, or null to stand the sleeve down; held options keep their exits. Each sleeve keeps its last choice of the turn, and it takes effect only when this turn completes ok. The rest applies to cash. An unfinished replay or comparison in this session holds a switch. When a diagnostic is finished, a switch requires the challenger named by its comparable evidence; refusals name the reason. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
         "parameters":{
             "type":"object",
             "properties":{
@@ -123,7 +123,7 @@ fn strategy_select_definition() -> Value {
                 "strategy_id":{
                     "type":["string","null"],
                     "maxLength":64,
-                    "description":"Cash: strategy ID (or unique 8+ char prefix) from strategies.eligible, or fallback:<name> from strategies.fallback; null stands down only when no fallback is configured. Options: fallback:<name> from strategies.options.fallback, or null to stand down."
+                    "description":"Cash: strategy ID (or unique 8+ char prefix) from strategies.eligible, or fallback:<name> from strategies.fallback; null stands down only when no fallback is configured. Options: strategy ID (or unique 8+ char prefix) from strategies.options.eligible, fallback:<name> from strategies.options.fallback, or null to stand down."
                 },
                 "reason":{
                     "type":"string",

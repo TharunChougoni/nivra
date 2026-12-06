@@ -1,0 +1,304 @@
+//! Accepted options strategies: `strategy_actions_luau_v1` versions whose
+//! option candle backtest passed [`option_backtest_accepted`]. They sit
+//! beside the cash entries and share the content-addressed sources, reports
+//! and reviews:
+//!
+//! ```text
+//! options-entries/<strategy_id>.json   one accepted options version
+//! ```
+//!
+//! The desk lane selects one with `strategy_select(sleeve: "options")`; the
+//! options executor then runs it in place of a configured reference. An owner
+//! disable refuses it. Paper only.
+use super::{
+    Author, Library, MAX_ENTRY_BYTES, RegistrationStatus, artifact_bytes, digest, resolve,
+    review::{self, EntryReview},
+    strategy_id, write_new,
+};
+use crate::runtime::Result;
+use nivra_research::option_backtest::{Metrics, Report};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fs;
+
+const OPTIONS_ENTRY_VERSION: u32 = 1;
+const ENTRIES: &str = "options-entries";
+
+/// What an options backtest must show on both spreads before its strategy may
+/// be selected.
+pub(crate) const MIN_TRADES: u64 = 20;
+pub(crate) const MIN_SESSIONS: usize = 200;
+pub(crate) const MAX_DRAWDOWN_BPS: u64 = 3_000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OptionAcceptance {
+    pub passed: bool,
+    /// Every failed rule, `<spread>_<rule>`; empty when it passed.
+    pub reasons: Vec<String>,
+}
+
+/// The options acceptance gate: at least `MIN_SESSIONS` sessions run, and on
+/// the normal and the doubled spread a positive net P&L, at least
+/// `MIN_TRADES` trades, no strategy failures and a drawdown no deeper than
+/// `MAX_DRAWDOWN_BPS`.
+pub(crate) fn option_backtest_accepted(report: &Report) -> OptionAcceptance {
+    let mut reasons = Vec::new();
+    if report.sessions.run < MIN_SESSIONS {
+        reasons.push(format!(
+            "sessions_run_below_{MIN_SESSIONS}: {}",
+            report.sessions.run
+        ));
+    }
+    for (name, m) in [
+        ("normal_spread", &report.normal_spread),
+        ("double_spread", &report.double_spread),
+    ] {
+        reasons.extend(spread_reasons(m).into_iter().map(|r| format!("{name}_{r}")));
+    }
+    OptionAcceptance {
+        passed: reasons.is_empty(),
+        reasons,
+    }
+}
+
+fn spread_reasons(m: &Metrics) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if m.net_pnl <= nivra_core::finance::Amount::ZERO {
+        reasons.push(format!("net_pnl_not_positive: {}", m.net_pnl));
+    }
+    if m.trades < MIN_TRADES {
+        reasons.push(format!("trades_below_{MIN_TRADES}: {}", m.trades));
+    }
+    if !m.strategy_failures.is_empty() {
+        let failures: u64 = m.strategy_failures.values().sum();
+        reasons.push(format!("strategy_failures: {failures}"));
+    }
+    if m.max_drawdown_bps > MAX_DRAWDOWN_BPS {
+        reasons.push(format!(
+            "max_drawdown_bps_above_{MAX_DRAWDOWN_BPS}: {}",
+            m.max_drawdown_bps
+        ));
+    }
+    reasons
+}
+
+/// One accepted options version.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OptionsEntry {
+    pub entry_version: u32,
+    /// The same id a cash version of this source and params would carry.
+    pub strategy_id: String,
+    pub source_sha256: String,
+    pub params: Value,
+    pub author: Author,
+    /// The accepted backtest, content-addressed under `reports/`.
+    pub report_sha256: String,
+    /// The release, window and both spreads' metrics, without trade logs.
+    pub summary: Value,
+    pub review: EntryReview,
+    pub registered_at_ms: i64,
+}
+
+/// One spread's metrics without its trade log.
+pub(crate) fn metrics(m: &Metrics) -> Result<Value> {
+    let mut value = serde_json::to_value(m)?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("trade_log");
+    }
+    Ok(value)
+}
+
+/// The backtest summary an entry keeps.
+fn summary(report: &Report) -> Result<Value> {
+    Ok(json!({
+        "release": report.release,
+        "from": report.from,
+        "to": report.to,
+        "capital": report.capital,
+        "sessions": report.sessions,
+        "normal_spread": metrics(&report.normal_spread)?,
+        "double_spread": metrics(&report.double_spread)?,
+    }))
+}
+
+impl Library {
+    /// Register an options backtest that passed the gate. A repeat of the
+    /// same source and params keeps the first entry.
+    pub(crate) fn register_options(
+        &self,
+        source: &[u8],
+        params: &Value,
+        report: &Report,
+        author: Author,
+        now: i64,
+    ) -> Result<(OptionsEntry, RegistrationStatus)> {
+        if !option_backtest_accepted(report).passed {
+            return Err("option_backtest_not_accepted".into());
+        }
+        let source_sha256 = digest(source);
+        let review =
+            review::review_source(source, self.cached_review(&source_sha256).as_ref(), now)
+                .map_err(|_| "strategy_review_unsafe")?;
+        let id = strategy_id(&source_sha256, params)?;
+        if let Some(entry) = self.options_entry(&id)? {
+            return Ok((entry, RegistrationStatus::AlreadyRegistered));
+        }
+        let report_bytes = artifact_bytes(report)?;
+        let report_sha256 = digest(&report_bytes);
+        write_new(
+            &self.dir("sources")?,
+            &format!("{source_sha256}.luau"),
+            source,
+        )?;
+        write_new(
+            &self.dir("reports")?,
+            &format!("{report_sha256}.json"),
+            &report_bytes,
+        )?;
+        self.save_review(&review)?;
+        let entry = OptionsEntry {
+            entry_version: OPTIONS_ENTRY_VERSION,
+            strategy_id: id.clone(),
+            source_sha256,
+            params: params.clone(),
+            author,
+            report_sha256,
+            summary: summary(report)?,
+            review,
+            registered_at_ms: now,
+        };
+        // The entry is the commit point: its source and report exist first.
+        let created = write_new(
+            &self.dir(ENTRIES)?,
+            &format!("{id}.json"),
+            &artifact_bytes(&entry)?,
+        )?;
+        let entry = self
+            .options_entry(&id)?
+            .ok_or("strategy_library_entry_invalid")?;
+        let status = if created {
+            RegistrationStatus::Registered
+        } else {
+            RegistrationStatus::AlreadyRegistered
+        };
+        Ok((entry, status))
+    }
+
+    /// Read and verify one options entry against its source and report.
+    pub(crate) fn options_entry(&self, id: &str) -> Result<Option<OptionsEntry>> {
+        if !nivra_core::hash::is_sha256_hex(id) {
+            return Err("strategy_id_invalid".into());
+        }
+        let path = self.root.join(ENTRIES).join(format!("{id}.json"));
+        if !path.exists() {
+            return Ok(None);
+        }
+        let invalid = || "strategy_library_entry_invalid";
+        let entry: OptionsEntry = serde_json::from_slice(
+            &crate::read_bounded(&path, MAX_ENTRY_BYTES).map_err(|_| invalid())?,
+        )
+        .map_err(|_| invalid())?;
+        let report_ok = crate::read_bounded(
+            &self
+                .root
+                .join("reports")
+                .join(format!("{}.json", entry.report_sha256)),
+            32 * 1024 * 1024,
+        )
+        .is_ok_and(|bytes| digest(&bytes) == entry.report_sha256);
+        if entry.entry_version != OPTIONS_ENTRY_VERSION
+            || entry.strategy_id != id
+            || strategy_id(&entry.source_sha256, &entry.params)? != id
+            || digest(&self.source_bytes(&entry.source_sha256)?) != entry.source_sha256
+            || entry.review.verdict != "safe"
+            || entry.review.source_sha256 != entry.source_sha256
+            || !report_ok
+        {
+            return Err(invalid().into());
+        }
+        Ok(Some(entry))
+    }
+
+    /// Every options entry, oldest registration first. An invalid one fails
+    /// the read.
+    pub(crate) fn options_entries(&self) -> Result<Vec<OptionsEntry>> {
+        let dir = self.root.join(ENTRIES);
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut entries = Vec::new();
+        for item in fs::read_dir(dir)? {
+            let name = item?.file_name();
+            let name = name.to_str().ok_or("strategy_library_entry_invalid")?;
+            if name.starts_with('.') {
+                continue;
+            }
+            let id = name
+                .strip_suffix(".json")
+                .ok_or("strategy_library_entry_invalid")?;
+            entries.push(
+                self.options_entry(id)?
+                    .ok_or("strategy_library_entry_invalid")?,
+            );
+        }
+        entries.sort_by(|a, b| {
+            (a.registered_at_ms, &a.strategy_id).cmp(&(b.registered_at_ms, &b.strategy_id))
+        });
+        Ok(entries)
+    }
+
+    /// The options entries the lane may select now, newest first.
+    pub(crate) fn selectable_options(&self) -> Result<Vec<OptionsEntry>> {
+        let disabled = resolve(Vec::new(), &self.controls()?, None).disabled;
+        let mut selectable = Vec::new();
+        for entry in self.options_entries()?.into_iter().rev() {
+            if !disabled.contains(&entry.strategy_id) && self.options_refusal(&entry)?.is_none() {
+                selectable.push(entry);
+            }
+        }
+        Ok(selectable)
+    }
+
+    /// The options entry `id` (or a unique prefix of eight or more
+    /// characters) names, when it can run here: not disabled and still
+    /// passing the current review. The inner error is the refusal code.
+    pub(crate) fn runnable_options(
+        &self,
+        id: &str,
+    ) -> Result<std::result::Result<OptionsEntry, &'static str>> {
+        if id.len() < 8 {
+            return Ok(Err("strategy_id_invalid"));
+        }
+        let entries = self.options_entries()?;
+        let mut found = entries.iter().filter(|e| e.strategy_id.starts_with(id));
+        let entry = match (found.next(), found.next()) {
+            (Some(entry), None) => entry.clone(),
+            (None, _) => return Ok(Err("strategy_not_found")),
+            (Some(_), Some(_)) => return Ok(Err("strategy_id_ambiguous")),
+        };
+        if resolve(Vec::new(), &self.controls()?, None)
+            .disabled
+            .contains(&entry.strategy_id)
+        {
+            return Ok(Err("strategy_disabled"));
+        }
+        Ok(match self.options_refusal(&entry)? {
+            Some(reason) => Err(reason),
+            None => Ok(entry),
+        })
+    }
+
+    fn options_refusal(&self, entry: &OptionsEntry) -> Result<Option<&'static str>> {
+        if !entry.review.is_current(&entry.source_sha256) {
+            return Ok(Some("strategy_review_changed"));
+        }
+        let source = self.source_bytes(&entry.source_sha256)?;
+        Ok(review::luau_static_check(&source)
+            .is_err()
+            .then_some("strategy_review_unsafe"))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

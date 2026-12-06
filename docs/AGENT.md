@@ -290,8 +290,15 @@ enabled and `strategy_execution.options_fallback` names a strategy, the desk
 brief has `strategies.options`: the running strategy, the configured list, the
 lane's standing choice, live outcomes, and the executor's state, chain coverage
 and counters. `coverage.spot_bars_from` is the minute its index bars start, so
-the lane can see that a restart cost the opening-range strategy its day. `strategy_select` with `sleeve: "options"` takes one of those
-strategies as `fallback:<name>`, or `null` to stand the sleeve down. Without an
+the lane can see that a restart cost the opening-range strategy its day.
+`strategies.options.eligible` lists the accepted options versions, newest
+first, each with its backtest's net P&L, trades and drawdown on both spreads
+([options acceptance](RESEARCH.md#options-acceptance)).
+`strategy_select` with `sleeve: "options"` takes an accepted id (or a unique
+prefix of eight or more characters), a configured strategy as
+`fallback:<name>`, or `null` to stand the sleeve down. The options executor
+runs a chosen accepted version until an owner disables it or its review goes
+stale; it then runs the first configured strategy and reports why. Without an
 options executor it fails with `agent_strategy_select_options_disabled`.
 
 A turn can choose for both sleeves. Each choice applies on its own after the
@@ -316,7 +323,7 @@ config enables. A call to a tool outside the lane fails with
 | `decisions` | All | This session's recorded decisions: strategy choices, any saved plan attempts, each one's fills and net result after costs, and what each strategy that ran did |
 | `analysis`, `research_status`, `research_result` | All | Queue and read registered analysis tasks and research answers |
 | `list`, `read` | Desk, review | Read the workspace. Desk reads the research workspace (strategy documents, references and notes) |
-| `strategy_select` | Desk | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. With `sleeve: "options"`, pick from `options_fallback` or stand that sleeve down with `null`. Only with `strategy_execution.enabled`. Applies after a successful turn. A cash switch follows the session's comparison once requested. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
+| `strategy_select` | Desk | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. With `sleeve: "options"`, pick an accepted options version from `strategies.options.eligible` or one of `options_fallback`, or stand that sleeve down with `null`. Only with `strategy_execution.enabled`. Applies after a successful turn. A cash switch follows the session's comparison once requested. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
 | `research` | Desk | Queue a research request with up to eight `refs` |
 | `bash`, `read`, `write`, `edit`, `grep`, `find`, `ls` | Research | pi's own coding tools in the research workspace. They are not bridged: see [research coding tools](#research-coding-tools) |
 | `backtest`, `backtest_status`, `backtest_result` | Desk, research | Strategy backtests: a quote-tape replay queues behind the running replay and answers with a task ID, and an `archive_bars` run queues in the research queue; read the result when the job finishes |

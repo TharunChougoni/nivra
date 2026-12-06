@@ -568,6 +568,7 @@ fn advance(
                 "enabled": true,
                 "tool": "option_backtest",
                 "abi": "strategy_actions_luau_v1",
+                "acceptance": "sessions.run >= 200; on both normal_spread and double_spread: net_pnl > 0, trades >= 20, no strategy_failures, max_drawdown_bps <= 3000. The response's acceptance names each failed rule; a pass registers the strategy for the Desk's options strategy_select.",
                 "releases": [
                     {"name": "nifty_options_minute", "range": "2021-05-24..2026-07-02", "sessions": 1938},
                     {"name": "nifty_options_minute_2017", "range": "2017-01-16..2020-12-31", "sessions": 349}

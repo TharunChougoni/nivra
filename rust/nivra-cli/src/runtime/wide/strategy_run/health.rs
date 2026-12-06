@@ -123,7 +123,9 @@ impl Tracker {
             active_basis: match (run.active.map(|a| &a.running), run.blocked_reason) {
                 (Some(Running::Fallback(_)), _) => HealthBasis::Fallback,
                 (_, Some("strategy_lane_stood_down")) => HealthBasis::StoodDown,
-                (Some(Running::Accepted { .. }), None) => HealthBasis::Accepted,
+                (Some(Running::Accepted { .. } | Running::OptionsAccepted(_)), None) => {
+                    HealthBasis::Accepted
+                }
                 _ => HealthBasis::Blocked,
             },
             blocked_reason: run.blocked_reason,

@@ -60,6 +60,9 @@ pub(crate) struct OptionsStrategyFacts {
     pub blocked_reason: Option<&'static str>,
     /// Configured options references, best first.
     pub fallback: Vec<String>,
+    /// Accepted options versions the lane may select, newest first, each with
+    /// its backtest's headline numbers on both spreads.
+    pub eligible: Vec<Value>,
     /// The lane's standing choice; it lasts across sessions until the next one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lane_selection: Option<crate::runtime::strategy_library::LaneSelection>,
@@ -389,7 +392,29 @@ fn options_facts(
             }
             Err(_) => (None, Some("strategy_library_unavailable"), None),
         };
+    let eligible = library
+        .selectable_options()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| {
+            let spread = |name: &str| {
+                let m = &entry.summary[name];
+                serde_json::json!({
+                    "net_pnl": m["net_pnl"], "trades": m["trades"],
+                    "max_drawdown_bps": m["max_drawdown_bps"],
+                })
+            };
+            serde_json::json!({
+                "strategy_id": entry.strategy_id,
+                "registered_at_ms": entry.registered_at_ms,
+                "sessions_run": entry.summary["sessions"]["run"],
+                "normal_spread": spread("normal_spread"),
+                "double_spread": spread("double_spread"),
+            })
+        })
+        .collect();
     Ok(Some(OptionsStrategyFacts {
+        eligible,
         active_live_outcomes: active_strategy_id
             .as_deref()
             .map(|id| crate::runtime::wide::strategy_run::outcome_counts(db, id))
@@ -478,10 +503,7 @@ pub(crate) fn strategy_facts(
     )?;
     Ok(Some(StrategyLibraryFacts {
         execution_enabled: true,
-        active_basis: running.map(|r| match r {
-            crate::runtime::strategy_library::choice::Running::Accepted { .. } => "accepted",
-            crate::runtime::strategy_library::choice::Running::Fallback(_) => "fallback",
-        }),
+        active_basis: running.map(|r| r.basis()),
         active_strategy_id,
         active_blocked_reason: choice.reason,
         fallback,
