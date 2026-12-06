@@ -440,3 +440,53 @@ fn shipped_option_strategies_backtest_loaded_releases() {
         }
     }
 }
+
+#[test]
+fn yearly_split_and_worst_drawdown_episode_follow_the_sessions() {
+    let release = PinnedRelease {
+        name: "synthetic_options".into(),
+        manifest_sha256: SHA.into(),
+    };
+    // A stopped-out trade in each year, then a session the buy cannot fill.
+    let data = [
+        session("2025-12-31", 10_000),
+        session("2026-01-05", 10_000),
+        session("2026-01-06", 10_500),
+    ];
+    let report = replay(
+        &request(100_000),
+        release,
+        SessionCounts::default(),
+        data.map(Ok),
+    )
+    .unwrap();
+    let m = &report.normal_spread;
+    let years: Vec<_> = m
+        .yearly
+        .iter()
+        .map(|y| (y.year, y.sessions, y.trades, y.wins, y.losses))
+        .collect();
+    assert_eq!(years, [(2025, 1, 1, 0, 1), (2026, 2, 1, 0, 1)]);
+    assert_eq!(m.yearly[0].net_pnl, m.trade_log[0].net_pnl);
+    assert_eq!(m.yearly[1].net_pnl, m.trade_log[1].net_pnl);
+    assert!(m.yearly[0].net_pnl < Amount::ZERO);
+    // Each year's drawdown starts from its own opening equity, so neither
+    // year reaches the run's drawdown, which spans both losses.
+    assert!(m.yearly.iter().all(|y| y.max_drawdown_bps > 0));
+    assert!(
+        m.yearly
+            .iter()
+            .all(|y| y.max_drawdown_bps < m.max_drawdown_bps)
+    );
+    assert_eq!(
+        m.worst_drawdown,
+        Some(DrawdownEpisode {
+            peak_session: day("2025-12-31"),
+            trough_session: day("2026-01-05"),
+            drawdown_bps: m.max_drawdown_bps,
+        })
+    );
+    let json = serde_json::to_value(m).unwrap();
+    assert_eq!(json["yearly"][1]["year"], 2026);
+    assert_eq!(json["worst_drawdown"]["trough_session"], "2026-01-05");
+}

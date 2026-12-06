@@ -1,4 +1,8 @@
-use crate::runtime::{Config, Result, digest, market_archive, planner::PlannerConfig};
+use crate::runtime::{
+    Config, Result, digest, market_archive,
+    planner::PlannerConfig,
+    strategy_library::{self, Library, options as library_options},
+};
 use chrono::NaiveDate;
 use nivra_core::{autoresearch::Stage, market::Segment};
 use nivra_research::{
@@ -190,8 +194,15 @@ pub(super) fn compare(
 }
 
 /// Run a self-contained Luau options strategy (`strategy_actions_luau_v1`) over
-/// a frozen `research_history` Nifty options minute release. Research only.
-pub(super) fn backtest(c: &Config, cfg: &PlannerConfig, args: &BacktestArgs) -> Result<Value> {
+/// a frozen `research_history` Nifty options minute release. A run that passes
+/// the options acceptance gate registers the strategy in the library, where
+/// the desk lane may select it for the options sleeve (paper only).
+pub(super) fn backtest(
+    c: &Config,
+    cfg: &PlannerConfig,
+    args: &BacktestArgs,
+    now: i64,
+) -> Result<Value> {
     if !c.nifty_options.enabled {
         return Ok(json!({
             "status": "disabled",
@@ -252,13 +263,31 @@ pub(super) fn backtest(c: &Config, cfg: &PlannerConfig, args: &BacktestArgs) -> 
     };
     let mut db = market_archive::open(c)?;
     let report = option_backtest::run(&mut db, &request)?;
-    let metrics = |m: &option_backtest::Metrics| {
-        let mut value = serde_json::to_value(m).unwrap_or(Value::Null);
-        if let Some(object) = value.as_object_mut() {
-            object.remove("trade_log");
-        }
-        value
+    let acceptance = library_options::option_backtest_accepted(&report);
+    // An accepted strategy joins the library so the desk lane can select it
+    // for the options sleeve.
+    let library = if acceptance.passed {
+        let library = Library::at(strategy_library::root(c)?);
+        let author = strategy_library::Author {
+            lane: "research".into(),
+            model: None,
+            model_revision: None,
+            turn_id: None,
+            session: Some(c.session),
+        };
+        let (entry, status) = library.register_options(
+            request.strategy.source.as_bytes(),
+            &request.strategy.params,
+            &report,
+            author,
+            now,
+        )?;
+        json!({"status": status, "strategy_id": entry.strategy_id,
+            "select_with": {"sleeve": "options", "strategy_id": entry.strategy_id}})
+    } else {
+        Value::Null
     };
+    let metrics = library_options::metrics;
     Ok(json!({
         "research_only": report.research_only,
         "execution_authorized": false,
@@ -267,8 +296,10 @@ pub(super) fn backtest(c: &Config, cfg: &PlannerConfig, args: &BacktestArgs) -> 
         "strategy": report.strategy,
         "capital": report.capital,
         "sessions": report.sessions,
-        "normal_spread": metrics(&report.normal_spread),
-        "double_spread": metrics(&report.double_spread),
+        "normal_spread": metrics(&report.normal_spread)?,
+        "double_spread": metrics(&report.double_spread)?,
+        "acceptance": acceptance,
+        "library": library,
         "runtime_ms": report.runtime_ms,
     }))
 }

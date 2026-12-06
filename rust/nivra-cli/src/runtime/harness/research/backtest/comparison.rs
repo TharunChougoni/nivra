@@ -588,19 +588,11 @@ pub(crate) fn roster(c: &Config, cfg: &PlannerConfig, data: Data) -> Result<Plan
 }
 
 fn running_leg(library: &Library, running: &choice::Running) -> Result<Leg> {
-    Ok(match running {
-        choice::Running::Accepted { entry, .. } => Leg {
-            run_id: entry.strategy_id.clone(),
-            source: library.source(entry)?,
-            params: entry.params.clone(),
-            top_n: running.top_n()?,
-        },
-        choice::Running::Fallback(action) => Leg {
-            run_id: action.run_id(),
-            source: action.source.to_vec(),
-            params: action.params.clone(),
-            top_n: running.top_n()?,
-        },
+    Ok(Leg {
+        run_id: running.run_id(),
+        source: running.source(library)?,
+        params: running.params().clone(),
+        top_n: running.top_n()?,
     })
 }
 

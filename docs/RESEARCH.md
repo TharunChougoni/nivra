@@ -492,8 +492,32 @@ The report says `research_only: true`. It names the release and its
 manifest SHA-256, the strategy's source and params SHA-256, the session
 counts (usable, run, skipped with reasons, and farther expiries not run),
 the fill model, and for both spreads the trades, exits by reason, fees, net
-P&L, return, maximum drawdown and the trade log. Standard output carries the
-same report without the trade logs.
+P&L, return, maximum drawdown and the trade log. Each spread also has:
+
+- `yearly`: one row per calendar year of the sessions run, with `sessions`,
+  `trades`, `wins`, `losses`, `net_pnl` and `max_drawdown_bps`. A year's
+  drawdown is measured from the highest equity reached inside that year,
+  starting with the equity the year opened on.
+- `worst_drawdown`: the `peak_session` that set the equity peak, the
+  `trough_session` of the deepest fall below it, and its `drawdown_bps`
+  (equal to `max_drawdown_bps`). It is null when equity never fell.
+
+Standard output carries the same report without the trade logs.
+
+#### Options acceptance
+
+The research lane's `option_backtest` tool runs the same backtest and
+returns `acceptance: { passed, reasons }`. A strategy passes when the run
+covers at least 200 sessions and, on both `normal_spread` and
+`double_spread`, net P&L is above zero, it made at least 20 trades, no
+strategy call failed and `max_drawdown_bps` is at most 3000. Each failed
+rule is one reason, such as `double_spread_trades_below_20: 12`.
+
+A passing strategy is registered in the strategy library under
+`options-entries/<strategy_id>.json`, with its source, its full report and
+its static review, and the tool returns `library: { status, strategy_id }`.
+The desk lane can then select it for the options sleeve. See
+[who enters option positions](AGENT.md#who-enters-option-positions).
 
 ## Rankers
 

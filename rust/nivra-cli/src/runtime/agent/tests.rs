@@ -2047,7 +2047,8 @@ fn desk_switches_and_stands_down_the_options_sleeve_beside_cash() {
     );
 
     // One turn chooses for both sleeves. The options choice needs no cash
-    // comparison, and only a configured options reference is accepted.
+    // comparison, and only a configured reference or accepted options
+    // version is accepted.
     let replies = select_turn(
         &c,
         &cfg,
@@ -2061,7 +2062,7 @@ fn desk_switches_and_stands_down_the_options_sleeve_beside_cash() {
         "ok",
     );
     assert_eq!(replies[0]["error"], "strategy_fallback_not_configured");
-    assert_eq!(replies[1]["error"], "strategy_options_fallback_required");
+    assert_eq!(replies[1]["error"], "strategy_not_found");
     assert_eq!(replies[2]["output"]["active_now"], orb, "{}", replies[2]);
     assert_eq!(replies[3]["output"]["sleeve"], "cash", "{}", replies[3]);
     assert_eq!(running().as_deref(), Some(pullback));

@@ -251,7 +251,33 @@ pub struct Metrics {
     pub return_bps: i64,
     pub max_drawdown: Amount,
     pub max_drawdown_bps: u64,
+    /// The run split by the calendar year of each session, oldest first.
+    pub yearly: Vec<YearMetrics>,
+    /// The peak-to-trough fall behind `max_drawdown`; `None` without one.
+    pub worst_drawdown: Option<DrawdownEpisode>,
     pub trade_log: Vec<Trade>,
+}
+
+/// One calendar year of a run. Its drawdown is measured from the highest
+/// equity reached inside the year, starting with the equity it opened on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct YearMetrics {
+    pub year: i32,
+    pub sessions: u64,
+    pub trades: u64,
+    pub wins: u64,
+    pub losses: u64,
+    pub net_pnl: Amount,
+    pub max_drawdown_bps: u64,
+}
+
+/// The session that set the equity peak and the session of the deepest fall
+/// below it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DrawdownEpisode {
+    pub peak_session: NaiveDate,
+    pub trough_session: NaiveDate,
+    pub drawdown_bps: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
