@@ -103,6 +103,8 @@ pub(crate) struct GoalSettings {
     /// Plain-language research objective the agent works toward continuously.
     pub objective: String,
     /// Number of kept incumbents in the campaign that completes the goal.
+    /// `0` means run continuously without early `goal_achieved` stop until
+    /// `trial_cap`, daily budget, or the overnight window ends.
     pub target_incumbents: u32,
 }
 
@@ -205,7 +207,7 @@ impl AutoresearchSettings {
             && self.goal.as_ref().is_none_or(|goal| {
                 !goal.objective.trim().is_empty()
                     && goal.objective.len() <= 2_000
-                    && (1..=100).contains(&goal.target_incumbents)
+                    && goal.target_incumbents <= 100
             })
             && self.stop_minute < 24 * 60
             // A longer delay would open the night after midnight, in the part of

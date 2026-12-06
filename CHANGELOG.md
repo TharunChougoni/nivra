@@ -28,6 +28,19 @@
 
 ### Added
 
+- **Nifty options backtesting (`option_backtest`) and unlimited hill-climb in
+  autonomous research.** Added `option_backtest` as a research-lane and
+  `autoresearch_goal` tool so the autonomous research agent can test and
+  hill-climb `strategy_actions_luau_v1` Nifty options strategies over
+  `nifty_options_minute` and `nifty_options_minute_2017` alongside 10-year
+  `nse_daily` equity strategies (and wired `search`/`fetch` into goal turns
+  when `web_tools` is enabled). Setting `autoresearch.goal.target_incumbents`
+  to `0` disables early `goal_achieved` stops so overnight hill-climb sessions
+  run until trials, daily budget, or the overnight window end.
+- **Archive universe fallback for `nivra history-download --top-liquid`.** When
+  a fresh future session directory has no `wide-universe.json` yet,
+  `nivra history-download --top-liquid <N>` falls back to ranking `NSE_EQ|`
+  keys already stored in `public.instruments` by recent `daily_bars` turnover.
 - **Continuous goal-driven hill-climb mode (`autoresearch.goal`).** Setting
   `autoresearch.goal` (`objective` and `target_incumbents`) switches the
   autonomous research loop from single-experiment micro-turns to a continuous

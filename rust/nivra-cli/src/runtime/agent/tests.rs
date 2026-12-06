@@ -347,6 +347,9 @@ fn args(name: &str) -> Value {
         "option_compare" => {
             json!({"ranking":"gate","hypothesis":"The frozen gate reproduces the control."})
         }
+        "option_backtest" => {
+            json!({"source_path":"strategies/cand-1/draft.luau","params":"{}","release":"nifty_options_minute","from":null,"to":null,"spread_bps":10})
+        }
         "finding_record" => {
             json!({"experiment_id":1,"kind":"negative","observation":"lost to cash",
             "scope":"daily bars","limitation":"one window","next_test":"tighter exit"})

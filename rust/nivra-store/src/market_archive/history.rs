@@ -17,6 +17,15 @@ pub fn lock_history_download(db: &mut Client) -> Result<()> {
     Ok(())
 }
 
+/// All `NSE_EQ|` instrument keys already present in the archive.
+pub fn equity_keys(db: &mut Client) -> Result<Vec<String>> {
+    let rows = db.query(
+        "SELECT key FROM instruments WHERE key LIKE 'NSE_EQ|%' ORDER BY key ASC",
+        &[],
+    )?;
+    Ok(rows.into_iter().map(|row| row.get(0)).collect())
+}
+
 /// Rank candidate instrument keys by recent average daily turnover (close * volume)
 /// over the last 90 calendar days in `daily_bars`, returning up to `limit` keys.
 pub fn top_liquid_keys(db: &mut Client, keys: &[&str], limit: usize) -> Result<Vec<String>> {

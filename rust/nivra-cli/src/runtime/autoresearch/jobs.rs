@@ -83,7 +83,7 @@ pub(super) fn task_id(store: &Store, experiment: &Experiment) -> Result<String> 
     ))
 }
 
-fn read_script(c: &Config, cfg: &PlannerConfig, path: &str) -> Result<String> {
+pub(super) fn read_script(c: &Config, cfg: &PlannerConfig, path: &str) -> Result<String> {
     let rel = workspace::normalize_rel(path)?;
     let parts: Vec<_> = rel
         .components()

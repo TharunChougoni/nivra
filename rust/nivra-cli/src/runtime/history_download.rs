@@ -387,8 +387,26 @@ pub fn entry(
         let c = super::rollover::current(&c)?;
         c.validate()?;
         data::verify_journal(&c)?;
-        let mut instruments = wide::history_instruments(&c)?;
         let mut db = super::market_archive::open(&c)?;
+        let mut instruments = match wide::history_instruments(&c) {
+            Ok(instruments) => instruments,
+            Err(error) if top_liquid.is_some() => {
+                let keys = archive::equity_keys(&mut db)?;
+                if keys.is_empty() {
+                    return Err(error);
+                }
+                keys.into_iter()
+                    .map(|key| Instrument {
+                        symbol: key.clone(),
+                        key,
+                        series: "EQ".into(),
+                        tick: nivra_core::finance::Price::parse("0.05").expect("positive tick"),
+                        etf: false,
+                    })
+                    .collect()
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(limit) = top_liquid {
             let keys: Vec<&str> = instruments.iter().map(|i| i.key.as_str()).collect();
             let top = archive::top_liquid_keys(&mut db, &keys, limit)?;

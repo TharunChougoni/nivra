@@ -147,7 +147,10 @@ impl TurnKind {
                 ("idea_record", Some("idea_record")),
                 ("finding_record", Some("finding_record")),
                 ("backtest", Some("experiment_submit")),
+                ("option_backtest", Some("option_backtest")),
                 ("option_compare", Some("option_compare")),
+                ("search", Some("web_search")),
+                ("fetch", Some("web_fetch")),
             ],
         }
     }
@@ -232,6 +235,26 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             json!(["ranking", "hypothesis"]),
         ),
         function(
+            "option_backtest",
+            "Run a self-contained Luau options strategy (strategy_actions_luau_v1) over a frozen research_history Nifty options minute release (nifty_options_minute: 2021-05-24..2026-07-02, or nifty_options_minute_2017: 2017-01-16..2020-12-31). Evaluates both normal_spread and double_spread in parallel with modeled NSE_FO costs and options-sleeve capital, returning metrics (net_pnl, return_bps, max_drawdown_bps, trades, wins, losses, fees, rejections, sessions). Research only; never places orders.",
+            json!({
+                "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau (or scratch/<name>.luau) in the research workspace."},
+                "params":{"type":"string","minLength":2,"maxLength":65536,"description":"A JSON object encoded as a string."},
+                "release":{"type":"string","enum":["nifty_options_minute","nifty_options_minute_2017"]},
+                "from":{"type":["string","null"],"description":"Optional start session YYYY-MM-DD (inclusive), or null for release start."},
+                "to":{"type":["string","null"],"description":"Optional end session YYYY-MM-DD (inclusive), or null for release end."},
+                "spread_bps":{"type":["integer","null"],"minimum":1,"maximum":100,"description":"Half-spread in bps for normal_spread (double_spread uses 2x). Default 10."}
+            }),
+            json!([
+                "source_path",
+                "params",
+                "release",
+                "from",
+                "to",
+                "spread_bps"
+            ]),
+        ),
+        function(
             "experiment_submit",
             "Submit one recorded idea for evaluation. Give the idea id, the workspace script path, its params and the stage. The host freezes the campaign's dates, universe, cash-sleeve capital, costs and comparator, reserves one trial and returns the experiment id. stage=bars queues one bounded archive job whose verdict reaches the next turn; stage=quote_replay replays recorded quotes inside this call and returns the verdict. An identical submission returns its earlier record and spends nothing.",
             json!({"idea_id":{"type":"integer","minimum":1},
@@ -267,6 +290,7 @@ pub(crate) enum MemoryOp {
     Finding(FindingArgs),
     Submit(SubmitArgs),
     OptionCompare(options::CompareArgs),
+    OptionBacktest(options::BacktestArgs),
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -390,6 +414,21 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
                 return Err(invalid());
             }
             MemoryOp::OptionCompare(args)
+        }
+        "option_backtest" => {
+            let args: options::BacktestArgs =
+                serde_json::from_value(args).map_err(|_| invalid())?;
+            if !matches!(
+                args.release.as_str(),
+                "nifty_options_minute" | "nifty_options_minute_2017"
+            ) || args.source_path.trim().is_empty()
+                || args.source_path.len() > 256
+                || args.params.len() > 65_536
+                || args.spread_bps.is_some_and(|bps| !(1..=100).contains(&bps))
+            {
+                return Err(invalid());
+            }
+            MemoryOp::OptionBacktest(args)
         }
         "experiment_submit" => {
             let a: SubmitArgs = serde_json::from_value(args).map_err(|_| invalid())?;
@@ -531,6 +570,12 @@ pub(crate) fn execute(
                 return Err("decision_preempted".into());
             }
             options::compare(c, &store, &args, now, preempted)
+        }
+        MemoryOp::OptionBacktest(args) => {
+            if preempted() {
+                return Err("decision_preempted".into());
+            }
+            options::backtest(c, cfg, &args)
         }
         MemoryOp::Submit(a) => {
             let grant = grant

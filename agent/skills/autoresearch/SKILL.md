@@ -24,40 +24,83 @@ A score you compute yourself is not a trial and not evidence.
 
 ## Continuous goal-driven hill-climbing (`autoresearch_goal`)
 
-When the brief kind is `autoresearch_goal`, you run a **continuous autonomous
-hill-climbing session** rather than stopping after one experiment. The host
-gives you up to a 5-hour window, all research tools (`research_history`,
-`idea_record`, `finding_record`, `backtest`, `shadow_status`, `option_compare`)
-plus full shell tools (`bash` with `nivra`, `python3`, `numpy`, `pandas`,
-`scipy`, `sqlite3`).
+When the brief kind is `autoresearch_goal`, you run an **ambitious, continuous
+autonomous hill-climbing session** across **both Indian equities and Nifty
+options**. The host gives you up to a 5-hour window, all research tools
+(`research_history`, `idea_record`, `finding_record`, `backtest`,
+`option_backtest`, `shadow_status`, `option_compare`, plus `search`/`fetch` when
+configured) and full shell tools (`bash` with `nivra`, `curl`, `python3`,
+`numpy`, `pandas`, `scipy`, `sqlite3`).
+
+### Core mindset: be ambitious, discover from the outside, hill-climb relentlessly
 
 1. **Orient once:** Read `research_history` once at the start of the session so
    you know current incumbents, prior winners/losers, and recorded findings. Do
    not re-read skill files repeatedly across iterations.
-2. **Explore & design freely:** Use your shell tools to inspect prior reports,
-   analyze failure modes, or prototype ideas before spending a trial.
-3. **Inline hill-climb loop:** Repeat autonomously without ending the turn:
-   - Record a falsifiable hypothesis with `idea_record` (name
-     `parent_experiment_id` when mutating an incumbent or refining a promising
-     near-miss).
-   - Write `strategies/<name>/draft.luau`, `draft.json`, and `STRATEGY.md`, and
-     verify with `nivra strategy-check --source ... --params ... --kind bar`.
-   - Call `backtest`: in goal mode, `stage: "bars"` runs the full frozen
-     evaluator inline (~13 s for 10 years of `nse_daily`) and returns the scored
-     verdict (`keep`/`reject`, `net_pnl`, `max_drawdown_bps`, `campaign_progress`)
-     immediately in the tool result.
-   - Immediately call `finding_record` with what the verdict taught, then decide
-     your next move:
-     - **Climb:** If an experiment was kept or came close (strong P&L, drawdown
-       slightly over limit), mutate one specific mechanism (e.g. volatility
-       scaling, exposure throttle, trend/breadth filter, stop/exit rule) to climb
-       higher on after-cost return and lower drawdown.
-     - **Pivot:** When a family stalls or lacks edge, pivot to a genuinely
-       distinct mechanism/family.
-4. **End state:** Keep iterating autonomously until
-   `campaign_progress.incumbents >= goal.target_incumbents` AND you have
-   hill-climbed the strongest incumbent(s) until improvement plateaus — or until
-   `trials_left == 0`, `preempted: true`, or the overnight window closes.
+2. **Search the web & literature for genuinely new ideas:** Do NOT stay trapped
+   inside vanilla RSI / moving-average / basic momentum tweaks. Actively use
+   `bash` (`curl`, `python3`) — and `search`/`fetch` if enabled — to hunt for
+   fresh quantitative ideas, papers, and market-structure edges:
+   - arXiv `q-fin.TR` / `q-fin.PM` / `q-fin.ST` API (`https://export.arxiv.org/api/query?...`)
+   - Quantpedia, SSRN abstracts, GitHub quant repositories, NSE/Nifty microstructure
+     & weekly-options research, volatility-risk-premium / gamma / intraday-seasonality /
+     cross-sectional factor timing / dispersion / skewness / liquidity-shock studies.
+   - Synthesize & adapt ideas you find on the internet into clean, deterministic,
+     self-contained Luau scripts (remember: the sandbox has no network, so encode
+     the mechanism and calibrated parameters directly in Luau + JSON).
+3. **Run BOTH research tracks in parallel alternation:**
+   - **Track A — Equity Daily (`archive_bars_luau_v1` via `backtest`):**
+     - Record a falsifiable hypothesis with `idea_record` (name
+       `parent_experiment_id` when mutating an incumbent or refining a strong
+       near-miss).
+     - Write `strategies/<name>/draft.luau`, `draft.json`, and `STRATEGY.md`,
+       verify with `nivra strategy-check --source ... --params ... --kind bar`.
+     - Call `backtest` (`stage: "bars"`): runs the full frozen 10-year
+       `nse_daily` evaluator inline (~13 s) and returns the scored verdict
+       (`keep`/`reject`, `net_pnl`, `max_drawdown_bps`, `campaign_progress`)
+       immediately.
+     - Record what it taught with `finding_record`.
+   - **Track B — Nifty Options Intraday (`strategy_actions_luau_v1` via `option_backtest`):**
+     - Inspect `reference/strategies/nifty_option_orb_vwap.luau` and
+       `reference/strategies/nifty_option_momentum_pullback.luau` plus
+       `strategy-abi` (`obs.options` view, `nivra.options` Black-Scholes/Greeks,
+       `exit_intent` with tick-aligned stops/targets/time exits).
+     - Record a falsifiable hypothesis with `idea_record` (e.g. family
+       `nifty-opt-<mechanism>`).
+     - Write `strategies/<name>/draft.luau`, `draft.json`, and `STRATEGY.md`,
+       verify with `nivra strategy-check --source ... --params ... --kind action`.
+     - Call `option_backtest`:
+       - Screen quickly on a 1–2 year slice of `nifty_options_minute` (e.g.
+         `from: "2024-01-01", to: "2025-12-31"`, ~45–55 s) to iterate fast.
+       - Promote promising option strategies to the **full 5-year**
+         `nifty_options_minute` (`2021-05-24`..`2026-07-02`) AND check
+         out-of-sample stability on `nifty_options_minute_2017`
+         (`2017-01-16`..`2020-12-31`).
+       - A real options winner must achieve **positive after-cost `net_pnl` on
+         BOTH `normal_spread` AND `double_spread`**, realistic trade count
+         (not 2 lucky trades), controlled drawdown, and 0 strategy failures.
+     - Record what it taught with `finding_record` (pass `idea_id`,
+       `experiment_id: null`).
+4. **Karpathy-style hill-climbing loop:**
+   - Maintain a concise running leaderboard in `notes/hillclimb-leaderboard.md`
+     covering both Equity Daily and Nifty Options champions (strategy path,
+     family, P&L, drawdown, fold/spread robustness, and mutation lineage).
+   - **Climb:** Whenever a strategy is kept or beats cash with strong signal,
+     mutate **one specific mechanism at a time** (regime/breadth gate, volatility
+     targeting, drawdown brake, DTE/moneyness/IV-rank selection, opening-hour vs
+     midday seasonality, trailing/time exit, spread/liquidity filter) to push
+     after-cost return higher and drawdown lower.
+   - **Pivot:** When 2–3 mutations on a branch fail to beat the champion, stop
+     polishing noise — go search the web or analyze failure modes in Python and
+     pivot to a genuinely distinct mechanism/family.
+   - **Cross-pollinate:** Combine orthogonal winners (e.g., an equity regime
+     filter or volatility-scaling rule adapted to options entry timing, or an
+     internet paper's signal tested across both tracks).
+5. **Do NOT stop early:** When `goal.target_incumbents == 0` (continuous mode) or
+   `campaign_progress.incumbents < goal.target_incumbents`, keep iterating
+   autonomously across both equity and options tracks until `trials_left == 0`,
+   `preempted: true`, or the overnight window closes. Stopping after 2 or 3
+   winners wastes the rest of the overnight budget.
 
 ## A proposal turn
 

@@ -1,9 +1,17 @@
-use crate::runtime::{Config, Result, digest, market_archive};
+use crate::runtime::{Config, Result, digest, market_archive, planner::PlannerConfig};
 use chrono::NaiveDate;
 use nivra_core::{autoresearch::Stage, market::Segment};
-use nivra_research::option_replay::{self as replay, Policy, Ranking, TAPE_UNAVAILABLE};
+use nivra_research::{
+    option_backtest::{
+        self, Request as BacktestRequest, Settings as BacktestSettings, Spread, Strategy,
+    },
+    option_replay::{self as replay, Policy, Ranking, TAPE_UNAVAILABLE},
+};
 use nivra_store::{
-    market_archive::options::{option_coverage, option_watermark},
+    market_archive::{
+        options::{option_coverage, option_watermark},
+        research_history::ReleaseRef,
+    },
     research_memory::{OptionStage, Store},
 };
 use serde::Deserialize;
@@ -14,6 +22,17 @@ use serde_json::{Value, json};
 pub(crate) struct CompareArgs {
     pub ranking: Ranking,
     pub hypothesis: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BacktestArgs {
+    pub source_path: String,
+    pub params: String,
+    pub release: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub spread_bps: Option<u32>,
 }
 
 pub(in crate::runtime) fn policy(c: &Config) -> Result<Policy> {
@@ -168,6 +187,90 @@ pub(super) fn compare(
         "waiting"
     });
     Ok(store.finish_option_comparison(stage.session, ranking, &output)?)
+}
+
+/// Run a self-contained Luau options strategy (`strategy_actions_luau_v1`) over
+/// a frozen `research_history` Nifty options minute release. Research only.
+pub(super) fn backtest(c: &Config, cfg: &PlannerConfig, args: &BacktestArgs) -> Result<Value> {
+    if !c.nifty_options.enabled {
+        return Ok(json!({
+            "status": "disabled",
+            "reason": "nifty_options_disabled",
+            "research_only": true,
+            "execution_authorized": false,
+        }));
+    }
+    let source = super::jobs::read_script(c, cfg, &args.source_path)?;
+    if source.len() > 262_144
+        || crate::runtime::transcript::redact(&json!(source)).as_str() != Some(source.as_str())
+    {
+        return Err("option_backtest_strategy_invalid".into());
+    }
+    let file: Value =
+        serde_json::from_str(&args.params).map_err(|_| "option_backtest_params_invalid")?;
+    if file.get("sleeve").is_some_and(|sleeve| sleeve != "options") {
+        return Err("option_backtest_strategy_not_options".into());
+    }
+    let params = match file.get("params") {
+        Some(params) => params.clone(),
+        None => file,
+    };
+    if !params.is_object() {
+        return Err("option_backtest_params_invalid".into());
+    }
+    let parse_date = |raw: Option<&str>, fallback: NaiveDate| -> Result<NaiveDate> {
+        match raw {
+            Some(text) => NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .map_err(|_| "option_backtest_window_invalid".into()),
+            None => Ok(fallback),
+        }
+    };
+    let from = parse_date(
+        args.from.as_deref(),
+        NaiveDate::from_ymd_opt(2000, 1, 1).expect("valid date"),
+    )?;
+    let to = parse_date(
+        args.to.as_deref(),
+        NaiveDate::from_ymd_opt(2100, 1, 1).expect("valid date"),
+    )?;
+    let spread_bps = args.spread_bps.unwrap_or(10);
+    if !(1..=100).contains(&spread_bps) {
+        return Err("option_backtest_spread_invalid".into());
+    }
+    let request = BacktestRequest {
+        release: ReleaseRef::active(&args.release),
+        underlying: "NIFTY".into(),
+        from,
+        to,
+        strategy: Strategy { params, source },
+        settings: BacktestSettings {
+            policy: policy(c)?,
+            spread: Spread::Bps(spread_bps),
+            spread_model: None,
+            budget: crate::runtime::strategy::worker::WorkerConfig::default().budget(),
+        },
+    };
+    let mut db = market_archive::open(c)?;
+    let report = option_backtest::run(&mut db, &request)?;
+    let metrics = |m: &option_backtest::Metrics| {
+        let mut value = serde_json::to_value(m).unwrap_or(Value::Null);
+        if let Some(object) = value.as_object_mut() {
+            object.remove("trade_log");
+        }
+        value
+    };
+    Ok(json!({
+        "research_only": report.research_only,
+        "execution_authorized": false,
+        "source_path": args.source_path,
+        "release": report.release,
+        "strategy": report.strategy,
+        "capital": report.capital,
+        "sessions": report.sessions,
+        "normal_spread": metrics(&report.normal_spread),
+        "double_spread": metrics(&report.double_spread),
+        "runtime_ms": report.runtime_ms,
+    }))
 }
 
 #[cfg(test)]
