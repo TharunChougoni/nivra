@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import {
@@ -75,6 +75,21 @@ interface Failure {
   error: string;
   providerAnswered: boolean;
 }
+
+const LANE_PLAYBOOKS: Record<Lane, readonly string[]> = {
+  desk: [
+    "pre_open",
+    "schedule",
+    "strategy_health_losing",
+    "strategy_health_refusals",
+    "strategy_health_idle",
+    "strategy_health_failing",
+    "strategy_health",
+    "quiet",
+  ],
+  research: ["request", "after_close", "agenda", "drift", "strategy_search"],
+  review: ["seal"],
+};
 
 const MAX_FALLBACK_ERROR_CHARS = 300;
 
@@ -254,7 +269,21 @@ export class LaneAgent {
   private prompt(lane: Lane): { text: string; sha256: string } {
     let prompt = this.prompts.get(lane);
     if (!prompt) {
-      const text = readFileSync(join(this.options.promptsDir, `${lane}.md`), "utf8");
+      const sections = [readFileSync(join(this.options.promptsDir, `${lane}.md`), "utf8").trim()];
+      const tasksDir = join(this.options.promptsDir, "tasks");
+      const loaded: string[] = [];
+      for (const name of LANE_PLAYBOOKS[lane]) {
+        const file = join(tasksDir, `${name}.md`);
+        if (existsSync(file)) {
+          loaded.push(`### Playbook: ${name}\n\n${readFileSync(file, "utf8").trim()}`);
+        }
+      }
+      if (loaded.length > 0) {
+        sections.push(
+          `## Trigger playbooks\n\nEach turn brief lists \`playbooks\` by name. Follow the matching section(s) below.\n\n${loaded.join("\n\n---\n\n")}`,
+        );
+      }
+      const text = `${sections.join("\n\n")}\n`;
       prompt = { text, sha256: createHash("sha256").update(text).digest("hex") };
       this.prompts.set(lane, prompt);
     }

@@ -67,9 +67,11 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
     let render =
         |work: &Work| serde_json::from_str::<Value>(&work.brief.render().unwrap()).unwrap();
     let brief = render(&work);
-    // The desk brief carries the strategy facts and the health playbook.
-    assert_eq!(brief["playbooks"][0]["name"], "strategy_health");
+    // The desk brief carries compact playbook refs (text lives in the cached system prompt).
+    assert_eq!(brief["playbooks"][0]["name"], "strategy_health_idle");
     assert_eq!(brief["playbooks"][0]["terminal"], "strategy_select");
+    assert!(brief["playbooks"][0].get("text").is_none());
+    assert!(brief["playbooks"][0].get("tools").is_none());
     let options = &brief["strategies"]["options"];
     assert_eq!(
         options["active_strategy_id"],

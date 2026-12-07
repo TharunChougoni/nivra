@@ -1,8 +1,8 @@
-//! Per-trigger playbooks: for each trigger kind, the lane that answers it,
-//! what the turn is for, which tools to use and the call that ends it. The
-//! text lives in `agent/prompts/tasks/<name>.md`; the brief carries the
-//! playbooks of the turn's triggers so the lane prompt stays identity and
-//! rules.
+//! Per-trigger playbooks: for each trigger kind (and strategy-health reason),
+//! the lane that answers it, what the turn is for, which tools to use and the
+//! call that ends it. The markdown text lives in `agent/prompts/tasks/<name>.md`
+//! and is loaded once into the lane's cached system prompt; the per-turn brief
+//! carries only the playbook `name` and `terminal` so repeated turns stay small.
 use super::Lane;
 use super::triggers::{Trigger, TriggerKind};
 use serde::Serialize;
@@ -36,10 +36,13 @@ pub(crate) struct Playbook {
     pub lane: Lane,
     pub terminal: Terminal,
     /// What the terminal call may contain.
+    #[serde(skip)]
     pub allowed: &'static str,
     /// The tools the playbook works with; each is in the lane's tool table, or
     /// one of pi's coding tools on the research lane.
+    #[serde(skip)]
     pub tools: &'static [&'static str],
+    #[serde(skip)]
     pub text: &'static str,
 }
 
@@ -95,6 +98,51 @@ playbook!(
         "strategy_comparison",
         "strategy_select"
     ]
+);
+playbook!(
+    STRATEGY_HEALTH_LOSING,
+    "strategy_health_losing",
+    Desk,
+    StrategySelect,
+    SELECT,
+    [
+        "decisions",
+        "strategy_compare",
+        "strategy_comparison",
+        "research",
+        "strategy_select"
+    ]
+);
+playbook!(
+    STRATEGY_HEALTH_REFUSALS,
+    "strategy_health_refusals",
+    Desk,
+    StrategySelect,
+    SELECT,
+    [
+        "decisions",
+        "prospects",
+        "strategy_compare",
+        "strategy_comparison",
+        "research",
+        "strategy_select"
+    ]
+);
+playbook!(
+    STRATEGY_HEALTH_IDLE,
+    "strategy_health_idle",
+    Desk,
+    StrategySelect,
+    SELECT,
+    ["strategy_compare", "strategy_select"]
+);
+playbook!(
+    STRATEGY_HEALTH_FAILING,
+    "strategy_health_failing",
+    Desk,
+    StrategySelect,
+    SELECT,
+    ["decisions", "research", "strategy_select"]
 );
 playbook!(
     QUIET,
@@ -215,12 +263,28 @@ pub(crate) const fn playbook(kind: TriggerKind) -> &'static Playbook {
     }
 }
 
+/// The playbook a specific trigger runs under, specializing `StrategyHealth`
+/// by its trigger reason so each failure/loss/refusal/idle case gets focused
+/// instructions.
+pub(crate) fn for_trigger(trigger: &Trigger) -> &'static Playbook {
+    if trigger.kind == TriggerKind::StrategyHealth {
+        return match trigger.reason.as_str() {
+            "losing" => &STRATEGY_HEALTH_LOSING,
+            "refusals" => &STRATEGY_HEALTH_REFUSALS,
+            "idle" => &STRATEGY_HEALTH_IDLE,
+            "failing" => &STRATEGY_HEALTH_FAILING,
+            _ => &STRATEGY_HEALTH,
+        };
+    }
+    playbook(trigger.kind)
+}
+
 /// The playbooks a lane turn on these triggers follows, in trigger order,
 /// each once.
 pub(crate) fn for_turn(lane: Lane, triggers: &[Trigger]) -> Vec<&'static Playbook> {
     let mut out: Vec<&'static Playbook> = Vec::new();
     for trigger in triggers {
-        let book = playbook(trigger.kind);
+        let book = for_trigger(trigger);
         if book.lane == lane && !out.iter().any(|seen| seen.name == book.name) {
             out.push(book);
         }
@@ -242,7 +306,13 @@ mod tests {
 
     #[test]
     fn every_trigger_kind_has_a_playbook_its_lane_can_follow() {
-        for book in TriggerKind::ALL.map(playbook) {
+        let extras = [
+            &STRATEGY_HEALTH_LOSING,
+            &STRATEGY_HEALTH_REFUSALS,
+            &STRATEGY_HEALTH_IDLE,
+            &STRATEGY_HEALTH_FAILING,
+        ];
+        for book in TriggerKind::ALL.map(playbook).into_iter().chain(extras) {
             let text = book.text.trim();
             assert!(text.len() > 80, "{} has no text", book.name);
             for section in ["Goal:", "Check:", "Finish:"] {
