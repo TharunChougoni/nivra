@@ -34,7 +34,8 @@ pub(crate) struct OptionView {
     pub chain: Chain,
     /// IST minute the session opens.
     pub open_minute: u32,
-    /// Bars since the host started today, oldest first. The last one is still
+    /// Today's bars, oldest first: from the open when a mid-session restart
+    /// could rebuild them from the archive, else from the restart. The last one is still
     /// forming. A minute without a tick has no bar.
     pub spot_bars: Vec<SpotBar>,
     /// Option buys filled today and the last option sell, so a strategy can

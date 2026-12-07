@@ -43,6 +43,14 @@
   task reads `strategy-review` only when a strategy was accepted that session.
   Upgrade: rebuild the agent (`npm ci --prefix agent && npm run build --prefix
   agent`) with the new binary.
+- **A mid-session restart keeps the day's intraday bars.** When the
+  controller starts after the session open, it rebuilds the index spot bars
+  from archived option-poll spots and the cash bars from archived REST and
+  pushed last-trade prices, each at its original receipt time, so
+  `spot_bars_from` stays at the open and opening-range strategies can still
+  trade. Minutes the archive lacks stay without a bar, and an archive that
+  cannot answer leaves the bars starting at the restart. Each restore writes
+  an `intraday_restore` diagnostic.
 
 - **Dashboard Research lane conversation shows autonomous research turns.**
   `GET /api/v1/agent/transcript` now reads both book-scoped Pi sessions under

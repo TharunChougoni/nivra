@@ -298,8 +298,12 @@ The desk lane also supervises the options sleeve. When `nifty_options` is
 enabled and `strategy_execution.options_fallback` names a strategy, the desk
 brief has `strategies.options`: the running strategy, the configured list, the
 lane's standing choice, live outcomes, and the executor's state, chain coverage
-and counters. `coverage.spot_bars_from` is the minute its index bars start, so
-the lane can see that a restart cost the opening-range strategy its day.
+and counters. `coverage.spot_bars_from` is the minute its index bars start. A
+controller that starts mid-session rebuilds the day's index and cash bars
+from the archive (option-poll spots, REST and pushed last-trade prices) at
+their original receipt times, so a restart keeps the opening range when the
+archive answers. When it cannot, the bars start at the restart and
+`spot_bars_from` shows it; `diagnostics.ndjson` records `intraday_restore`.
 `strategies.options.eligible` lists the accepted options versions, newest
 first, each with its backtest's net P&L, trades and drawdown on both spreads
 ([options acceptance](RESEARCH.md#options-acceptance)).

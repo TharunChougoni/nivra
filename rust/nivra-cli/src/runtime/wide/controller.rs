@@ -13,6 +13,7 @@ mod choice_watch;
 mod close;
 mod dispatch;
 mod health;
+mod intraday_restore;
 mod option_inputs;
 mod prepare;
 pub(super) mod quotes;
@@ -629,12 +630,14 @@ impl Controller {
         persist(&mut db, c, &p, millis(), None, None, "wide_reconciled")?;
         let token = dashboard_token(c)?;
         let view = Arc::new(Mutex::new(serde_json::json!({"status":"starting"})));
+        let mut evidence = SessionEvidence::load(&db, c, event_config.as_ref())?;
+        intraday_restore::restore(c, &mut evidence, millis());
         let SessionEvidence {
             scan,
             feature_store,
             index_features,
             option_status,
-        } = SessionEvidence::load(&db, c, event_config.as_ref())?;
+        } = evidence;
         let feature_store = Arc::new(Mutex::new(feature_store));
         let index_features = Arc::new(Mutex::new(index_features));
         let equity_series = Arc::new(Mutex::new(web::EquitySeries::new(

@@ -4,6 +4,7 @@ mod backtest;
 mod backup;
 mod corporate;
 mod history;
+pub mod intraday;
 mod layout;
 mod paise;
 pub use backtest::{

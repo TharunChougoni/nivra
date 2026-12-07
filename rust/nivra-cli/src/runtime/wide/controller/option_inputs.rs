@@ -176,7 +176,7 @@ impl Controller {
             "spot": view.chain.spot,
             "spot_age_ms": view.chain.spot_age_ms,
             "spot_minutes": view.spot_bars.len(),
-            // A restart loses earlier bars, so a strategy that needs the
+            // A restart the archive could not rebuild loses earlier bars, so a strategy that needs the
             // opening range cannot enter when this is after the open.
             "spot_bars_from": view.spot_bars.first().map(|bar| {
                 format!("{:02}:{:02}", bar.minute / 60, bar.minute % 60)
