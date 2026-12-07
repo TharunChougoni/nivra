@@ -8,6 +8,6 @@ Check:
 
 Decide:
 - If the market is `range/low_vol` or `weak` and no strategy would cleanly clear costs, staying idle is disciplined — keep the incumbent and state why.
-- If prospects are fresh, the regime is active (`trend`/`high_vol`), and the running strategy is emitting zero valid actions while another eligible or fallback strategy fits the regime: call `strategy_compare` (`from_ms: null, to_ms: null`) so the next turn can grade whether a challenger actually beat the incumbent on today's tape.
+- If prospects are fresh, the regime is active (`trend`/`high_vol`), and the running strategy is emitting zero valid actions while another eligible or fallback strategy fits the regime: switch to the fitting fallback, or to an accepted version when `strategies.host_selection` names it as the challenger on today's tape.
 
-Finish: call `strategy_select` once for cash citing idle time, fresh prospect count, regime, and any queued comparison.
+Finish: call `strategy_select` once for cash citing idle time, fresh prospect count, regime, and the host's last comparison.

@@ -330,8 +330,6 @@ fn args(name: &str) -> Value {
             "params":"{}","dataset_id":"current_session_features_v1","training_from_ms":0,"training_to_ms":1,
             "selection_from_ms":2,"selection_to_ms":3})
         }
-        "strategy_compare" => json!({"from_ms":null,"to_ms":null}),
-        "strategy_comparison" => json!({"task_id":"compare-0123456789abcdef"}),
         "list" => json!({"path":null}),
         "read" => json!({"path":"notes/brief.md"}),
         "search" => json!({"query":"RELIANCE results"}),
@@ -419,10 +417,6 @@ fn every_lane_tool_round_trips_through_the_bridge() {
             "research_status" | "research_result" | "research_cancel" | "bar_job" => {
                 Err("research_queue_unavailable")
             }
-            // A comparison needs a running strategy to be the incumbent, and
-            // reads only a comparison task this book queued.
-            "strategy_compare" => Err("comparison_incumbent_required"),
-            "strategy_comparison" => Err("candidate_task_unavailable"),
             "quotes" => Err("scorer_snapshots_unavailable"),
             "finding_record" => Err("research_experiment_unknown"),
             // The fixture never writes the script, so the screen stops at the read.
@@ -1437,7 +1431,7 @@ fn record_fallback_comparison(c: &Config, cfg: &planner::PlannerConfig, cutoff_m
     let record = json!({
         "task_id":format!("compare-{id}"),"status":"finished",
         "submitted_ms":cutoff_ms,"incumbent":incumbent,"policy_sha256":frozen,
-        "requested_by":{"session":c.session,"lane":"desk"},
+        "requested_by":{"session":c.session,"lane":"host"},
         "plan_sha256":plan,"result":{"status":"completed","plan_sha256":plan,
             "data":{"session":c.session,"previous_session":prev,
                 "cutoff_ms":cutoff_ms,"max_tick_id":1},
@@ -1589,8 +1583,9 @@ fn a_failed_desk_turn_does_not_switch_the_running_strategy() {
 }
 
 #[test]
-fn a_switch_waits_for_the_lanes_comparison_replays() {
-    use crate::runtime::harness::research::{BacktestArgs, pending};
+fn a_desk_switch_waits_for_the_hosts_comparison() {
+    use crate::runtime::harness::research::queue_comparison;
+    use crate::runtime::strategy_rotation::{Evidence, latest_comparison};
 
     let dir = tempfile::tempdir().unwrap();
     let (c, mut cfg) = all_tools(dir.path());
@@ -1610,40 +1605,16 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
         Some("fallback:vwap_trend")
     );
 
-    // A comparison replay the desk lane started is still waiting for the
-    // shared compute slot: its switch must wait too.
+    // The host queued a comparison that still waits for the shared compute
+    // slot: the desk lane's switch must wait for it too.
     let held = crate::runtime::harness::research::compute_slot(&c)
         .unwrap()
         .expect("the compute slot is free");
-    let started = crate::runtime::harness::research::backtest_submit(
-        &c,
-        &cfg,
-        Lane::Desk,
-        "fixture-model",
-        "desk-health",
-        BacktestArgs {
-            task_key: "compare-vwap".into(),
-            strategy: Some("fallback:vwap_trend".into()),
-            hypothesis: "vwap_trend should beat the alternatives after costs".into(),
-            source: "function on_observation(obs) return {} end".into(),
-            params: json!({}),
-            dataset_id: "current_session_features_v1".into(),
-            training_from_ms: now - 3,
-            training_to_ms: now - 2,
-            selection_from_ms: now - 1,
-            selection_to_ms: now - 1,
-            archive_daily_window: None,
-            as_of_receipt_id: None,
-            archive_bars: None,
-        },
-        now,
-    )
-    .unwrap();
-    assert_eq!(started["status"], "pending", "{started}");
-    let task = started["task_id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        pending(&c, c.session, "desk").unwrap(),
-        std::slice::from_ref(&task)
+    let queued = queue_comparison(&c, &cfg, now).unwrap();
+    assert_eq!(queued["status"], "pending", "{queued}");
+    let task = queued["task_id"].as_str().unwrap().to_owned();
+    assert!(
+        matches!(latest_comparison(&c), Evidence::Pending(ref awaiting) if awaiting == std::slice::from_ref(&task))
     );
 
     let mut context = context("100000");
@@ -1655,20 +1626,13 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
             "strategy_select",
             json!({"strategy_id":"fallback:vwap_reversion","reason":"the comparison is not in yet"}),
         );
-        // Keeping the running strategy needs no comparison.
-        let keep = peer.call(
-            &id,
-            "strategy_select",
-            json!({"strategy_id":"fallback:vwap_trend","reason":"waiting for its replay"}),
-        );
-        peer.finish(&id, "ok", "kept while the replay runs", 2, 0.0);
-        (switch, keep)
+        peer.finish(&id, "ok", "asked to switch", 1, 0.0);
+        switch
     });
     let settings = settings(100, 10.0);
     let clock = || now;
     let mut agent = fixture_agent(client);
-    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
-    let waited = runner
+    let waited = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock)
         .turn(
             Lane::Desk,
             json!({"kind":"strategy_health","reason":"losing"}),
@@ -1676,68 +1640,35 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
             &mut context,
         )
         .unwrap();
-    let (switch, keep) = peer.join().unwrap();
-    assert_eq!(switch["ok"], false, "{switch}");
-    let refusal = switch["error"].as_str().unwrap_or_default();
-    assert!(
-        refusal.starts_with("agent_strategy_select_comparison_pending"),
-        "{refusal}"
-    );
-    assert!(
-        refusal.contains(&task),
-        "{refusal} names the task it awaits"
-    );
-    assert_eq!(keep["ok"], true, "{keep}");
-    assert_eq!(waited.outcome.status, TurnStatus::Ok);
+    // The tool records the advice; the host's rule holds it after the turn.
+    let switch = peer.join().unwrap();
+    assert_eq!(switch["output"]["status"], "recorded", "{switch}");
+    assert_eq!(waited.outcome.status, TurnStatus::Error);
     assert_eq!(
         running_strategy(&c, &cfg).as_deref(),
         Some("fallback:vwap_trend")
     );
-
-    // Once the queue empties with no completed diagnostic, a configured
-    // fallback no longer waits on one: the switch goes ahead, labelled.
+    let record = crate::runtime::strategy_rotation::selection::SelectionRecord::read(
+        &c,
+        nivra_core::sleeve::Sleeve::Cash,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(record.authority, "lane");
+    assert_eq!(
+        record.decision,
+        crate::runtime::strategy_rotation::selection::Decision::Keep {
+            reason: "comparison_pending".into(),
+            awaiting: vec![task],
+        }
+    );
     drop(held);
-    let deadline = Instant::now() + std::time::Duration::from_secs(120);
-    while !pending(&c, c.session, "desk").unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the replay did not finish");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let (client, peer) = connect(move |peer| {
-        let (id, _) = peer.turn();
-        let switch = peer.call(
-            &id,
-            "strategy_select",
-            json!({"strategy_id":"fallback:vwap_reversion","reason":"its replay finished worse"}),
-        );
-        peer.finish(&id, "ok", "considered the replay", 1, 0.0);
-        switch
-    });
-    let later = || now + 1_000;
-    let mut agent = fixture_agent(client);
-    let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &later);
-    runner
-        .turn(
-            Lane::Desk,
-            json!({"kind":"strategy_health","reason":"losing"}),
-            json!(brief.render().unwrap()),
-            &mut context,
-        )
-        .unwrap();
-    let switch = peer.join().unwrap();
-    assert_eq!(switch["ok"], true, "{switch}");
-    assert_eq!(
-        switch["output"]["comparison_override"],
-        "comparison_unavailable_fallback"
-    );
-    assert_eq!(
-        running_strategy(&c, &cfg).as_deref(),
-        Some("fallback:vwap_reversion")
-    );
 }
 
 #[test]
-fn a_refused_diagnostic_lets_a_fallback_through_after_the_queue_empties() {
-    use crate::runtime::{autoresearch, strategy_rotation::Hold};
+fn a_refused_host_comparison_lets_a_desk_fallback_through() {
+    use crate::runtime::autoresearch;
+    use crate::runtime::strategy_rotation::{Evidence, latest_comparison};
 
     let dir = tempfile::tempdir().unwrap();
     let (c, mut cfg) = all_tools(dir.path());
@@ -1769,60 +1700,32 @@ fn a_refused_diagnostic_lets_a_fallback_through_after_the_queue_empties() {
     let protected_day = nivra_core::time::ist_midnight_ms(c.session);
     let now = protected_day + 43_200_000;
     let settings = settings(100, 10.0);
-    let clock = || now;
     let mut context = context("100000");
-    let (client, peer) = connect(move |peer| {
-        let (id, _) = peer.turn();
-        let first = peer.call(
-            &id,
-            "strategy_compare",
-            json!({"from_ms":null,"to_ms":null}),
-        );
-        let second = peer.call(
-            &id,
-            "strategy_compare",
-            json!({"from_ms":protected_day-86_400_000,"to_ms":protected_day+86_400_000}),
-        );
-        peer.finish(&id, "ok", "waiting for comparison", 2, 0.0);
-        [first, second]
-    });
-    let mut agent = fixture_agent(client);
-    LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock)
-        .turn(
-            Lane::Desk,
-            json!({"kind":"strategy_health","reason":"losing"}),
-            json!({}),
-            &mut context,
-        )
-        .unwrap();
-    let tasks = peer.join().unwrap().map(|reply| {
-        assert_eq!(reply["ok"], true, "{reply}");
-        reply["output"]["task_id"].as_str().unwrap().to_owned()
-    });
-    assert_ne!(tasks[0], tasks[1]);
+    // The host asks for its comparison over a session a reserved holdout
+    // seals.
+    let queued = crate::runtime::harness::research::queue_comparison(&c, &cfg, now).unwrap();
+    assert_eq!(queued["status"], "pending", "{queued}");
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    while !crate::runtime::harness::research::pending(&c, c.session, "desk")
-        .unwrap()
-        .is_empty()
-    {
+    while matches!(latest_comparison(&c), Evidence::Pending(_)) {
         assert!(Instant::now() < deadline, "comparison did not finish");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    assert!(
+        matches!(latest_comparison(&c), Evidence::Refused(ref reason) if reason == "comparison_window_protected")
+    );
     let (client, peer) = connect(move |peer| {
         let (id, _) = peer.turn();
-        let batches =
-            tasks.map(|task_id| peer.call(&id, "strategy_comparison", json!({"task_id":task_id})));
         let switch = peer.call(
             &id,
             "strategy_select",
             json!({"strategy_id":"fallback:vwap_reversion","reason":"switch anyway"}),
         );
-        peer.finish(&id, "ok", "kept the incumbent", 3, 0.0);
-        (batches, switch)
+        peer.finish(&id, "ok", "left the incumbent", 1, 0.0);
+        switch
     });
     let mut agent = fixture_agent(client);
     let later = || now + 1_000;
-    LaneRunner::new(&mut agent, &settings, &c, &cfg, &later)
+    let turn = LaneRunner::new(&mut agent, &settings, &c, &cfg, &later)
         .turn(
             Lane::Desk,
             json!({"kind":"strategy_health","reason":"losing"}),
@@ -1830,25 +1733,28 @@ fn a_refused_diagnostic_lets_a_fallback_through_after_the_queue_empties() {
             &mut context,
         )
         .unwrap();
-    let (batches, switch) = peer.join().unwrap();
-    for batch in batches {
-        assert_eq!(batch["ok"], true, "{batch}");
-        let batch = &batch["output"];
-        assert_eq!(batch["status"], "not_dispatched");
-        assert_eq!(batch["reason"], "comparison_window_protected");
-        assert!(batch["legs"].is_null(), "{batch}");
-    }
+    let switch = peer.join().unwrap();
+    assert_eq!(switch["output"]["status"], "recorded", "{switch}");
     // A refused comparison cannot pin the sleeve: the fallback switch goes
-    // ahead under its visible override and leaves no hold behind.
+    // ahead under its visible override.
+    assert_eq!(turn.outcome.status, TurnStatus::Ok);
+    let record = crate::runtime::strategy_rotation::selection::SelectionRecord::read(
+        &c,
+        nivra_core::sleeve::Sleeve::Cash,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
-        switch["output"]["comparison_override"], "comparison_unavailable_fallback",
-        "{switch}"
+        record.decision,
+        crate::runtime::strategy_rotation::selection::Decision::Switch {
+            to: "fallback:vwap_reversion".into(),
+            reason: "comparison_unavailable_fallback".into(),
+        }
     );
     assert_eq!(
         running_strategy(&c, &cfg).as_deref(),
         Some("fallback:vwap_reversion")
     );
-    assert!(Hold::read(&c, c.session).unwrap().is_none());
     assert_eq!(
         db.query_row("SELECT holdout_state FROM campaign", [], |row| row
             .get::<_, String>(0))
@@ -1900,8 +1806,6 @@ fn a_reviewer_session_cannot_read_a_reserved_holdout() {
             "backtest_result",
             "research_history",
             "shadow_status",
-            "strategy_compare",
-            "strategy_comparison",
         ] {
             assert!(
                 request["tools"]

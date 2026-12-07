@@ -170,29 +170,6 @@ pub(super) fn backtest_tool_definitions(
     ]
 }
 
-/// `strategy_compare` and its reader. A diagnostic comparison answers which of
-/// the strategies the book could run did best on the session's own tape. It
-/// grades nothing, spends no held-out date and registers no version.
-fn comparison_tool_definitions() -> Vec<Value> {
-    vec![
-        function(
-            "comparison_submit",
-            "Compare the running cash strategy against the fallbacks and accepted versions the book could run today, over the session tape the book has already traded. The roster, incumbent, capital, costs, policy and worker are frozen before it starts, and the answer names the plan hash. It runs in the background: read strategy_comparison once it reports finished. Nothing here grades a version, spends a held-out date or registers a strategy; a version that needs qualifying goes through candidate_submit.",
-            json!({
-                "from_ms":{"type":["integer","null"],"minimum":0},
-                "to_ms":{"type":["integer","null"],"minimum":0}
-            }),
-            json!(["from_ms", "to_ms"]),
-        ),
-        function(
-            "comparison_result",
-            "Read one diagnostic comparison by task ID. A finished batch names every leg's after-cost result or the code that refused it, the window it covered, the plan hash and the retention verdict. A comparison that is still running, was refused or produced no complete batch keeps the running strategy and gives the reason.",
-            json!({"task_id":{"type":"string","minLength":24,"maxLength":24,"pattern":"^compare-[a-f0-9]{16}$"}}),
-            json!(["task_id"]),
-        ),
-    ]
-}
-
 fn enabled_backtest(cfg: &PlannerConfig) -> Option<&research::CandidateComputeSettings> {
     cfg.research_tools
         .as_ref()
@@ -333,12 +310,6 @@ struct HistoryArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ComparisonTaskArgs {
-    task_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct QuoteCaptureArgs {
     instrument_keys: Vec<String>,
     from_ms: i64,
@@ -359,8 +330,6 @@ pub(super) enum Tool {
     CandidateStatus(String, u32),
     CandidateResult(String, u32),
     CandidateCancel(String, u32),
-    ComparisonSubmit(research::ComparisonArgs),
-    ComparisonResult(String),
     QuoteCapture(Vec<String>, i64, i64),
     ResearchRequest(ResearchRequestArgs),
     Scanner(usize, String),
@@ -553,10 +522,6 @@ pub(super) fn checked_call_with(
             }
         }
         "candidate_submit" => Tool::CandidateSubmit(serde_json::from_value(args)?),
-        "comparison_submit" => Tool::ComparisonSubmit(serde_json::from_value(args)?),
-        "comparison_result" => {
-            Tool::ComparisonResult(serde_json::from_value::<ComparisonTaskArgs>(args)?.task_id)
-        }
         "request_research" => Tool::ResearchRequest(serde_json::from_value(args)?),
         "research_quote_capture" => {
             let a: QuoteCaptureArgs = serde_json::from_value(args)?;
@@ -611,7 +576,6 @@ pub(crate) fn bridge_definitions(cfg: &PlannerConfig, lane_requests: bool) -> Re
     tools.retain(|tool| analysis || tool["name"] != "research_task_enqueue");
     if let Some(backtest) = enabled_backtest(cfg) {
         tools.extend(backtest_tool_definitions(backtest));
-        tools.extend(comparison_tool_definitions());
     }
     // The research record needs the loop's switch and the research workspace.
     if super::super::autoresearch::enabled(cfg).is_some() && owner.workspace {

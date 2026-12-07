@@ -1,30 +1,38 @@
-//! The host's own strategy rotation rule.
+//! The host's cash rotation: one deterministic decision path.
+//!
+//! [`choose`] picks which strategy may take new cash risk from the book's
+//! own results, the library's runnable versions and configured fallbacks, and
+//! the latest comparison the host queued this session. Two proposers reach it:
+//! the host's own scan, on a loss trigger or at the session boundary, and the
+//! desk lane's `strategy_select` advice once its turn completes ok. The host
+//! queues the comparison replays it needs itself; no model turn starts or
+//! reads one.
 //!
 //! A strategy that ran and lost this session can rotate in code even after the
-//! lane spends its budget. The book's own results establish the loss. A completed
-//! diagnostic comparison must name an eligible challenger before the host rotates
-//! to an accepted strategy. Without a usable comparison (none ran, it was
-//! refused, or it speaks to another incumbent, policy or session) the cash
-//! sleeve may still leave for a configured fallback or stand down, recorded as
-//! [`COMPARISON_UNAVAILABLE_FALLBACK`], so a lost comparison never pins a losing
-//! strategy in place.
+//! lane spends its budget. A completed comparison must name an eligible
+//! challenger before the host rotates to an accepted strategy. Without a
+//! usable comparison (none ran, it was refused, or it speaks to another
+//! incumbent, policy or session) the cash sleeve may still leave for a
+//! configured fallback or stand down, recorded as
+//! [`COMPARISON_UNAVAILABLE_FALLBACK`], so a lost comparison never pins a
+//! losing strategy in place.
 use crate::runtime::decision_journal::StrategySessionResult;
-use crate::runtime::{
-    Config, Result,
-    agent::Lane,
-    harness::research::{comparison::policy_sha256, comparison_evidence},
-};
+use crate::runtime::harness::research::{comparison::policy_sha256, comparison_evidence};
+use crate::runtime::strategy_library::{Library, choice};
+use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
+use nivra_core::finance::Amount;
+use nivra_core::selection::{PolicyFilterInput, SelectionPolicy};
+use nivra_core::sleeve::Sleeve;
+use selection::{Decision, Selection, SelectionRecord};
 use serde_json::Value;
 
-mod hold;
 pub(crate) mod selection;
-pub(super) use hold::Hold;
 
-/// What this session's diagnostic comparisons say about the strategy that ran.
+/// What this session's host comparisons say about the strategy that ran.
 #[derive(Clone, Debug, Default)]
 pub(crate) enum Evidence {
-    /// No diagnostic comparison was requested.
+    /// The host queued no comparison this session.
     #[default]
     None,
     /// A comparison this session started has not finished.
@@ -56,7 +64,7 @@ pub(crate) fn fallback_override(
         && evidence.unavailable(running, session, policy_sha256)
 }
 
-/// What the host does about a strategy that ran and lost.
+/// What a proposer asks of the cash sleeve, before the selector ratifies it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     /// Nothing to do: the strategy did not lose, or there is nothing to rotate
@@ -71,8 +79,231 @@ pub(crate) enum Step {
     },
 }
 
+impl Step {
+    fn hold(reason: &str) -> Self {
+        Self::Hold {
+            reason: reason.to_owned(),
+            awaiting: Vec::new(),
+        }
+    }
+}
+
+/// Who proposes a change to the cash sleeve.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Proposer<'a> {
+    /// The host's own scan; `losing` when a loss trigger fired.
+    Host { losing: bool },
+    /// The desk lane's `strategy_select` advice after its turn completed ok:
+    /// a target, or a stand-down (`None`) with its reason.
+    Desk {
+        turn_id: &'a str,
+        target: Option<&'a str>,
+        reason: &'a str,
+    },
+}
+
+/// Everything the host freezes at the cutoff to choose for the cash sleeve.
+pub(crate) struct Book {
+    pub session: NaiveDate,
+    /// Only evidence frozen before this can win.
+    pub cutoff_ms: i64,
+    pub now_ms: i64,
+    /// What the executor runs now.
+    pub running: Option<String>,
+    /// Why nothing runs, when nothing does.
+    pub running_blocked: Option<&'static str>,
+    /// What each strategy that ran this session did, from the book.
+    pub results: Vec<StrategySessionResult>,
+    /// Runnable library versions, then configured fallbacks.
+    pub eligible: Vec<String>,
+    /// The latest comparison the host queued this session.
+    pub evidence: Evidence,
+    /// The comparison policy the evidence must be frozen under.
+    pub comparison_policy: String,
+    pub owner_pinned: bool,
+    pub last_switch_session: Option<NaiveDate>,
+    pub session_boundary: bool,
+    pub risk_capacity_ok: bool,
+    pub capital: Amount,
+}
+
+/// The book's state the caller already holds: its results and the clock.
+pub(crate) struct Moment {
+    pub results: Vec<StrategySessionResult>,
+    pub cutoff_ms: i64,
+    pub now_ms: i64,
+    pub session_boundary: bool,
+    /// The book can take new risk: not halted or stopped.
+    pub book_open: bool,
+}
+
+impl Book {
+    /// Freeze the cash sleeve's inputs at the cutoff.
+    pub(crate) fn read(
+        c: &Config,
+        policy: &choice::ChoicePolicy,
+        library: &Library,
+        moment: Moment,
+    ) -> Result<Self> {
+        let choice = choice::choose(library, policy)?;
+        let running = choice.running.as_ref().map(|running| running.run_id());
+        let mut eligible: Vec<String> = choice
+            .runnable(library)
+            .into_iter()
+            .map(|entry| entry.strategy_id.clone())
+            .collect();
+        eligible.extend(
+            policy
+                .fallback
+                .iter()
+                .map(|name| format!("fallback:{name}")),
+        );
+        Ok(Self {
+            session: c.session,
+            cutoff_ms: moment.cutoff_ms,
+            now_ms: moment.now_ms,
+            running_blocked: running.is_none().then_some(choice.reason).flatten(),
+            running,
+            results: moment.results,
+            eligible,
+            evidence: latest_comparison(c),
+            comparison_policy: policy_sha256(c, &policy.policy_sha256)?,
+            owner_pinned: choice.resolved.pinned.is_some(),
+            last_switch_session: SelectionRecord::read(c, Sleeve::Cash)?
+                .and_then(|record| record.last_switch_session),
+            session_boundary: moment.session_boundary,
+            risk_capacity_ok: moment.book_open && c.sleeves.cash.capital > Amount::ZERO,
+            capital: c.sleeves.cash.capital,
+        })
+    }
+
+    /// Whether a fresh host comparison could answer for the running strategy:
+    /// none ran this session, or the latest was frozen for another incumbent
+    /// or policy, or does not cover the session. A refused one is not asked
+    /// again: the host would only be refused again.
+    pub(crate) fn wants_comparison(&self) -> bool {
+        self.running.is_some()
+            && match self.evidence {
+                Evidence::Pending(_) | Evidence::Refused(_) => false,
+                Evidence::None | Evidence::Finished { .. } => self.evidence.unavailable(
+                    self.running.as_deref(),
+                    self.session,
+                    &self.comparison_policy,
+                ),
+            }
+    }
+}
+
+/// The latest host comparison this session. An unreadable job directory is a
+/// refusal, never a crash.
+pub(crate) fn latest_comparison(c: &Config) -> Evidence {
+    comparison_evidence(c, c.session)
+        .unwrap_or_else(|_| Evidence::Refused("strategy_replay_jobs_unreadable".into()))
+}
+
+/// The host's decision on one proposal, and the record that keeps it.
+pub(crate) struct Choice {
+    pub proposal: Step,
+    pub decision: Decision,
+    pub record: SelectionRecord,
+}
+
+/// The one deterministic cash decision. The proposer suggests; the selector
+/// ratifies against the book's results, the eligible set and the latest
+/// comparison. The same inputs always choose the same way, whoever proposed.
+pub(crate) fn choose(book: &Book, library: &Library, proposer: Proposer<'_>) -> Choice {
+    let running = book.running.as_deref();
+    let (proposal, stand_down, authority, turn_id) = match proposer {
+        Proposer::Host { losing } => (host_proposal(book, losing), None, "host", None),
+        Proposer::Desk {
+            turn_id,
+            target,
+            reason,
+        } => (
+            // Choosing the incumbent again ratifies it; standing down
+            // proposes no strategy at all.
+            match target {
+                Some(id) if Some(id) != running => Step::Rotate(id.to_owned()),
+                _ => Step::Keep,
+            },
+            target.is_none().then_some(reason),
+            "lane",
+            Some(turn_id),
+        ),
+    };
+    let target = match &proposal {
+        Step::Rotate(target) => Some(target.as_str()),
+        _ => None,
+    };
+    let (challenger_mandate, current_hashes) =
+        selection::target_mandate_and_hashes(library, target);
+    let selection_policy = SelectionPolicy::frozen();
+    let input = Selection {
+        sleeve: Sleeve::Cash,
+        authority,
+        turn_id,
+        session: book.session,
+        cutoff_ms: book.cutoff_ms,
+        incumbent: running,
+        incumbent_blocked: book.running_blocked,
+        eligible: &book.eligible,
+        evidence: &book.evidence,
+        policy_sha256: &book.comparison_policy,
+        selection_policy: &selection_policy,
+        filters: PolicyFilterInput {
+            sleeve: Sleeve::Cash,
+            challenger_mandate,
+            current_hashes,
+            fresh_coverage: selection::evidence_fresh_coverage(&book.evidence),
+            risk_capacity_ok: book.risk_capacity_ok,
+            session: book.session,
+            session_boundary: book.session_boundary,
+            last_switch_session: book.last_switch_session,
+            capital: book.capital,
+        },
+        owner_pinned: book.owner_pinned,
+        proposal: proposal.clone(),
+        stand_down,
+        now_ms: book.now_ms,
+    };
+    let decision = selection::select(&input);
+    let record = SelectionRecord::of(&input, &decision);
+    Choice {
+        proposal,
+        decision,
+        record,
+    }
+}
+
+/// What the host's own scan proposes: leave a strategy that ran and lost, or,
+/// at the session boundary, follow the comparison's challenger.
+fn host_proposal(book: &Book, losing: bool) -> Step {
+    let Some(running) = book.running.as_deref() else {
+        return Step::Keep;
+    };
+    if losing {
+        return select_on_loss(
+            running,
+            &book.results,
+            &book.eligible,
+            &book.evidence,
+            book.session,
+            &book.comparison_policy,
+        );
+    }
+    match book
+        .evidence
+        .recommendation(Some(running), book.session, &book.comparison_policy)
+    {
+        Step::Rotate(target) if !book.eligible.contains(&target) => {
+            Step::hold("comparison_challenger_unavailable")
+        }
+        step => step,
+    }
+}
+
 /// The strategy to run now, or why the host kept the one that ran.
-pub(crate) fn select_on_loss(
+fn select_on_loss(
     running: &str,
     results: &[StrategySessionResult],
     alternatives: &[String],
@@ -101,15 +332,6 @@ pub(crate) fn select_on_loss(
             Step::hold("comparison_challenger_unavailable")
         }
         step => step,
-    }
-}
-
-impl Step {
-    fn hold(reason: &str) -> Self {
-        Self::Hold {
-            reason: reason.to_owned(),
-            awaiting: Vec::new(),
-        }
     }
 }
 
@@ -180,76 +402,6 @@ impl Evidence {
                 Step::Rotate(challenger.to_owned())
             }
         }
-    }
-}
-
-/// Check a lane's cash switch against this session's comparison. `Ok(Some)`
-/// names the override that let a fallback or stand-down through without one.
-pub(crate) fn check_lane_switch(
-    c: &Config,
-    running: Option<&str>,
-    target: Option<&str>,
-    planner_sha256: &str,
-    now: i64,
-) -> Result<Option<&'static str>> {
-    if target == running {
-        return Ok(None);
-    }
-    let evidence = comparison_evidence(c, c.session, Lane::Desk.as_str())
-        .unwrap_or_else(|_| Evidence::Refused("strategy_replay_jobs_unreadable".into()));
-    let policy = policy_sha256(c, planner_sha256)?;
-    let (reason, awaiting) = match lane_switch(&evidence, running, target, c.session, &policy) {
-        Ok(allowed) => return Ok(allowed),
-        Err(held) => held,
-    };
-    let error = if awaiting.is_empty() {
-        format!("agent_strategy_select_comparison_held: {reason}")
-    } else {
-        format!(
-            "agent_strategy_select_comparison_pending: {}",
-            awaiting.join(",")
-        )
-    };
-    if let Some(running) = running {
-        Hold::write(
-            c,
-            c.session,
-            &Hold {
-                running: running.into(),
-                reason,
-                awaiting,
-                at_ms: now,
-            },
-        )?;
-    }
-    Err(error.into())
-}
-
-/// The comparison's verdict on a lane switch from `running` to `target`:
-/// allowed (with the override that allowed it, if any), or held with a reason
-/// and what it waits for.
-fn lane_switch(
-    evidence: &Evidence,
-    running: Option<&str>,
-    target: Option<&str>,
-    session: NaiveDate,
-    policy: &str,
-) -> std::result::Result<Option<&'static str>, (String, Vec<String>)> {
-    if target == running {
-        return Ok(None);
-    }
-    if fallback_override(target, evidence, running, session, policy) {
-        return Ok(Some(COMPARISON_UNAVAILABLE_FALLBACK));
-    }
-    if target.is_none() {
-        return Ok(None);
-    }
-    match evidence.recommendation(running, session, policy) {
-        Step::Keep if running.is_none() => Ok(None),
-        Step::Keep => Err(("comparison_required".into(), Vec::new())),
-        Step::Rotate(challenger) if Some(challenger.as_str()) == target => Ok(None),
-        Step::Rotate(_) => Err(("comparison_challenger_mismatch".into(), Vec::new())),
-        Step::Hold { reason, awaiting } => Err((reason, awaiting)),
     }
 }
 
@@ -415,6 +567,103 @@ mod tests {
                 reason: "comparison_stale".into(),
                 awaiting: Vec::new()
             }
+        );
+    }
+
+    fn book(running: &str, evidence: Evidence, results: Vec<StrategySessionResult>) -> Book {
+        Book {
+            session: session(),
+            cutoff_ms: 200,
+            now_ms: 200,
+            running: Some(running.into()),
+            running_blocked: None,
+            results,
+            eligible: alternatives(&["accepted-x", "accepted-y", "fallback:calm"]),
+            evidence,
+            comparison_policy: "fixture".into(),
+            owner_pinned: false,
+            last_switch_session: None,
+            session_boundary: false,
+            risk_capacity_ok: true,
+            capital: Amount::from_integer(100_000),
+        }
+    }
+
+    #[test]
+    fn a_lost_comparison_never_pins_a_losing_cash_strategy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let library = Library::at(tmp.path().to_path_buf());
+        let lost = vec![result("accepted-x", Some("-120"))];
+        let switch = Decision::Switch {
+            to: "fallback:calm".into(),
+            reason: COMPARISON_UNAVAILABLE_FALLBACK.into(),
+        };
+        let stale = batch(
+            "accepted-x",
+            ("2026-11-27", "2026-11-30"),
+            Some("accepted-y"),
+        );
+        let refused = Evidence::Refused("strategy_replay_process_stopped".into());
+        for (evidence, asks) in [(refused, false), (Evidence::None, true), (stale, true)] {
+            let book = book("accepted-x", evidence, lost.clone());
+            // Only a comparison that could answer for the incumbent is asked
+            // for again; a refused one would only be refused again.
+            assert_eq!(book.wants_comparison(), asks);
+            let desk = |target| {
+                choose(
+                    &book,
+                    &library,
+                    Proposer::Desk {
+                        turn_id: "turn-1",
+                        target,
+                        reason: "flat tape",
+                    },
+                )
+                .decision
+            };
+            // The desk lane may leave for a fallback or stand down, visibly.
+            assert_eq!(desk(Some("fallback:calm")), switch);
+            assert_eq!(
+                desk(None),
+                Decision::StandDown {
+                    reason: "flat tape".into()
+                }
+            );
+            // An accepted challenger still needs the comparison.
+            assert!(matches!(desk(Some("accepted-y")), Decision::Keep { .. }));
+            // The host leaves a losing accepted strategy for the fallback
+            // through the same rule, under the override reason.
+            let host = choose(&book, &library, Proposer::Host { losing: true });
+            assert_eq!(host.proposal, Step::Rotate("fallback:calm".into()));
+            assert_eq!(host.decision, switch);
+            assert_eq!(host.record.authority, "host");
+        }
+        // A comparison still in flight is waited for, not overridden or asked
+        // for twice.
+        let book = book(
+            "accepted-x",
+            Evidence::Pending(vec!["compare-0".into()]),
+            lost,
+        );
+        assert!(!book.wants_comparison());
+        let held = Decision::Keep {
+            reason: "comparison_pending".into(),
+            awaiting: vec!["compare-0".into()],
+        };
+        let desk = choose(
+            &book,
+            &library,
+            Proposer::Desk {
+                turn_id: "turn-1",
+                target: Some("fallback:calm"),
+                reason: "flat tape",
+            },
+        );
+        assert_eq!(desk.decision, held);
+        assert_eq!(desk.record.authority, "lane");
+        assert_eq!(
+            choose(&book, &library, Proposer::Host { losing: true }).decision,
+            held
         );
     }
 }

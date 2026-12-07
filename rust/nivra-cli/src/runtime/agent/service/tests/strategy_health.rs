@@ -245,7 +245,7 @@ fn assert_host_rotation(refused: bool) {
             json!({
                 "task_id":"compare-0123456789abcdef",
                 "status":"finished","submitted_ms":now-1,
-                "requested_by":{"lane":"desk","session":c.session},
+                "requested_by":{"lane":"host","session":c.session},
                 "result":{"status":"not_dispatched","reason":"comparison_window_protected"},
             })
             .to_string(),
@@ -291,11 +291,13 @@ fn assert_host_rotation(refused: bool) {
     assert_eq!(running.as_deref(), Some("fallback:vwap_trend"));
     assert!(!journal.contains(r#""event":"rotation""#), "{journal}");
     assert!(journal.contains(r#""event":"rotation_held""#), "{journal}");
-    let hold = strategy_rotation::Hold::read(&c, c.session)
-        .unwrap()
-        .unwrap();
-    assert_eq!(hold.running, "fallback:vwap_trend");
-    assert_eq!(hold.reason, reason);
+    // Without a comparison the host asks for one itself; this book has no
+    // replay compute, so the request is refused and the hold stands.
+    assert_eq!(
+        journal.contains(r#""event":"comparison_queued""#),
+        !refused,
+        "{journal}"
+    );
     // The per-sleeve selection record outlives the scan: whatever was chosen, the
     // incumbent, the comparable result and the durable reason are on disk for
     // the next scan, a restart and the dashboard.
@@ -368,7 +370,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
             "task_id":"compare-2222222222222222","status":"finished",
             "submitted_ms":preopen - 100,"incumbent":"fallback:vwap_trend",
             "policy_sha256":frozen_cmp,
-            "requested_by":{"session":c.session,"lane":"desk"},
+            "requested_by":{"session":c.session,"lane":"host"},
             "plan_sha256":plan,
             "result":{
                 "status":"completed","plan_sha256":plan,
@@ -464,7 +466,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
             "task_id":"compare-3333333333333333","status":"finished",
             "submitted_ms":next_preopen - 100,"incumbent":"fallback:vwap_trend",
             "policy_sha256":frozen_cmp,
-            "requested_by":{"session":c_next.session,"lane":"desk"},
+            "requested_by":{"session":c_next.session,"lane":"host"},
             "plan_sha256":plan,
             "result":{
                 "status":"completed","plan_sha256":plan,

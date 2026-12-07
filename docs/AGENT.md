@@ -146,30 +146,42 @@ rotation evidence. The call and idle windows above still reset on switch.
 
 ### Rotation runs in code
 
+The host owns the cash rotation. One deterministic rule decides every cash
+switch from the book's own `session_results`, the library's runnable versions
+and configured fallbacks, and the latest comparison the host queued this
+session. Two proposers reach it: the host's own scan, on a `losing` trigger or
+once per session boundary, and the desk lane's `strategy_select`, which is
+advice the host ratifies after the turn.
+
 When `losing` fires and the book's `session_results` show a loss, the host
-checks for a completed comparison that names an eligible challenger. It
-keeps the incumbent and records `comparison_required` when there is no
-comparison. An accepted strategy that lost while no usable comparison speaks
-to it (none ran, it was refused, or it covers another incumbent, policy or
-session) moves to the first configured fallback instead, and the selection
-record carries `comparison_unavailable_fallback`. When the host rotates, the
-control log names the comparison and `triggers.ndjson` gets a `rotation` line
-with `from` and `to`.
+checks for a completed comparison that names an eligible challenger. An
+accepted strategy that lost while no usable comparison speaks to it (none ran,
+it was refused, or it covers another incumbent, policy or session) moves to the
+first configured fallback, and the selection record carries
+`comparison_unavailable_fallback`. A fallback that lost keeps the sleeve with
+`comparison_required` until a comparison names a challenger. When the host
+rotates, the control log names the comparison and `triggers.ndjson` gets a
+`rotation` line with `from` and `to`.
+
+The host queues the comparison itself. When a loss trigger, or the boundary
+after the close, finds no comparison that speaks to the running strategy this
+session, the host queues one and writes a `comparison_queued` line to
+`triggers.ndjson` with the task ID or the reason it was refused. It asks once
+per session and incumbent. A refused comparison is not asked for again that
+session. Before the open there is no session tape, so a boundary review
+without a comparison waits for the close. A review that waits on its
+comparison does not advance `next_review`, so the boundary review runs again
+once the batch finishes.
 
 The host keeps evaluating after the desk lane spends its daily call or cost
-budget. It can use a comparison that already completed. If no comparison
-exists, the incumbent stays. The health trigger uses the agent settings.
+budget. The health trigger uses the agent settings.
 
-Once the desk lane submits a diagnostic comparison, the host and the lane
-use the latest batch to judge a switch for that session. Both keep the running
-strategy while a comparison is pending or when the batch is refused, abandoned,
-stale, frozen for a different incumbent or policy, or inconclusive. For host
-loss rotation, the next `losing` trigger checks the evidence again. The host
-records the reason once per state in
-`<sessions_root>/strategy-rotation/<session>.json`. A host loss rotation that
-holds the incumbent also records `rotation_held` in `triggers.ndjson`.
-A complete batch can name a challenger only when every leg produced comparable
-evidence. Owner pins and disables remain authoritative.
+The host and the lane keep the running strategy while the comparison is
+pending, and when the batch is refused, abandoned, stale, frozen for a
+different incumbent or policy, or inconclusive. A held proposal writes
+`rotation_held` to `triggers.ndjson` once per state. A complete batch can name
+a challenger only when every leg produced comparable evidence. Owner pins and
+disables remain authoritative.
 
 When a host or desk lane selection changes, it writes the sleeve's record to
 `<sessions_root>/strategy-rotation/selection/cash.json` and a `selection` line
@@ -178,22 +190,24 @@ it was still eligible, the challenger the comparable result named, the compared
 window and the paired after-cost result on the legs' common dates, the cash
 baseline a stand-down keeps, the decision itself (keep, stand down or switch)
 with a durable reason, and the next session boundary the sleeve is reviewed at.
-Lane selections include the turn ID. The dashboard reads these records
-through `GET /api/v1/selection`.
+Lane selections include the turn ID. The desk brief carries the latest record
+as `strategies.host_selection`, and the dashboard reads these records through
+`GET /api/v1/selection`.
 The selector only accepts comparison evidence that was available at the cutoff,
 keeps the incumbent on a tie or partial evidence, stands the sleeve down when
 no eligible incumbent or challenger can take new risk, and never overrides an
-owner pin; a rotation the selector refuses clears the session's hold because
-the record carries the reason instead. Cash is the only sleeve so far. Before
-this selector is promoted over the loss rule, its policy is frozen and compared
-walk-forward against today's rotation with a fixed incumbent and cash.
+owner pin. Cash is the only sleeve so far. Before this selector is promoted
+over the loss rule, its policy is frozen and compared walk-forward against
+today's rotation with a fixed incumbent and cash.
 
 ### Compare the cash strategies
 
-`strategy_compare` returns a task ID and plan hash. The host freezes up to four
-cash strategies in order. It starts with the running strategy, then adds
-configured fallbacks and runnable accepted versions. Each leg starts with the
-configured cash sleeve capital and uses the same costs and execution policy.
+The host's comparison freezes up to four cash strategies in order. It starts
+with the running strategy, then adds configured fallbacks and runnable accepted
+versions. Each leg starts with the configured cash sleeve capital and uses the
+same costs and execution policy. It needs
+`research_tools.candidate_compute.strategy.enabled` and shares the replay
+compute slot.
 
 The batch streams today's session from the market archive, from the open to the
 host cutoff: REST reads, pushed depth and prepared daily volumes. The archive's
@@ -202,20 +216,18 @@ carries the `replay_universe_size` most liquid names, like a
 [strategy replay](RESEARCH.md#strategy-replay), so a strategy's result
 here differs from what it did live over the whole market. A book without a
 market archive reads its own quote journal instead, in memory and within
-`max_tape_bytes`. Pass `null` for both time bounds to compare the full session.
-A narrowed window is useful for diagnosis and holds the incumbent for selection.
+`max_tape_bytes`.
 
 Each leg is judged on `net_with_open_marks`: its cash, plus what it still holds
 at the last bid on the tape, less its starting capital. Strategies hold
 something through most of a session, so waiting for every leg to be flat would
 leave no answer before the close. The mark values a holding and never fills one.
 
-Read `strategy_comparison` with the task ID. A finished batch gives the
-observed window, after-cost results, leg refusals, and the host's
-`retention.reason`. A date reserved by a research campaign or spent by the
-strategy library gives `comparison_window_protected`. Research reservations
-remain protected when autoresearch is off. Candidate qualification uses
-`backtest` and its single-use ledger.
+A finished batch gives the observed window, after-cost results, leg refusals,
+and the host's `retention.reason`. A date reserved by a research campaign or
+spent by the strategy library gives `comparison_window_protected`. Research
+reservations remain protected when autoresearch is off. Candidate
+qualification uses `backtest` and its single-use ledger.
 
 ### Option chain signals
 
@@ -279,18 +291,16 @@ The desk lane chooses and supervises them: `pre_open`, `open`,
 `agent_strategy_select_fallback_required`, and an earlier stand-down keeps the
 first fallback running. A choice takes effect only after the turn that made it
 completes ok: a failed, aborted or cut-off turn leaves the running strategy
-alone and the turn journal records what it wanted. A switch while a replay or
-comparison is queued or running returns `agent_strategy_select_comparison_pending`
-with the task IDs. Read those jobs with `backtest_status` or
-`strategy_comparison`. Replacing the incumbent requires a completed diagnostic
-that names the challenger. The host checks the evidence against the turn's
-cutoff before it publishes the choice. A missing comparison returns
-`agent_strategy_select_comparison_held: comparison_required` for an accepted
-challenger. A configured `fallback:<name>` or a stand-down never waits on a
-missing, refused or stale comparison: the call returns
-`"comparison_override": "comparison_unavailable_fallback"` and the selection
-record carries the same reason. A comparison still in flight holds every
-switch.
+alone and the turn journal records what it wanted. The host ratifies a cash
+choice through its [rotation rule](#rotation-runs-in-code), checking the
+evidence against the turn's cutoff before it publishes the choice. Replacing
+the incumbent with an accepted version requires the host's completed
+comparison to name it as the challenger; a comparison still in flight holds
+every switch. A switch the rule does not back fails the turn with
+`agent_strategy_select_comparison_held` and the reason, for example
+`comparison_pending` or `comparison_required`. A configured `fallback:<name>`
+or a stand-down never waits on a missing, refused or stale comparison: the
+selection record carries `comparison_unavailable_fallback`.
 
 ### Who enters option positions
 
@@ -336,12 +346,11 @@ config enables. A call to a tool outside the lane fails with
 | `decisions` | All | This session's recorded decisions: strategy choices, any saved plan attempts, each one's fills and net result after costs, and what each strategy that ran did |
 | `analysis`, `research_status`, `research_result` | All | Queue and read registered analysis tasks and research answers |
 | `list`, `read` | Desk, review | Read the workspace. Desk reads the research workspace (strategy documents, references and notes) |
-| `strategy_select` | Desk | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. With `sleeve: "options"`, pick an accepted options version from `strategies.options.eligible` or one of `options_fallback`, or stand that sleeve down with `null`. Only with `strategy_execution.enabled`. Applies after a successful turn. A cash switch follows the session's comparison once requested. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
+| `strategy_select` | Desk | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. With `sleeve: "options"`, pick an accepted options version from `strategies.options.eligible` or one of `options_fallback`, or stand that sleeve down with `null`. Only with `strategy_execution.enabled`. Applies after a successful turn. The host ratifies a cash switch through its rotation rule and its own comparison. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
 | `research` | Desk | Queue a research request with up to eight `refs` |
 | `bash`, `read`, `write`, `edit`, `grep`, `find`, `ls` | Research | pi's own coding tools in the research workspace. They are not bridged: see [research coding tools](#research-coding-tools) |
 | `backtest`, `backtest_status`, `backtest_result` | Desk, research | Strategy backtests: a quote-tape replay queues behind the running replay and answers with a task ID, and an `archive_bars` run queues in the research queue; read the result when the job finishes |
 | `backtest_cancel` | Research | Cancel a queued backtest |
-| `strategy_compare`, `strategy_comparison` | Desk | Run and read the [cash strategy diagnostic](#compare-the-cash-strategies). Available with `research_tools.candidate_compute.strategy.enabled` |
 | `research_history` | Desk, research | Read the persistent research record; only with `planner.autoresearch.enabled` |
 | `idea_record`, `finding_record` | Research | Record an idea or a finding; only with `planner.autoresearch.enabled` |
 | `quotes`, `research_cancel` | Research | Archived quote receipts, cancel a request |

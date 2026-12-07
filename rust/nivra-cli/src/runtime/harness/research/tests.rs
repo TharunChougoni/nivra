@@ -452,14 +452,6 @@ fn a_replay_queues_behind_the_compute_slot_and_starts_when_it_frees() {
         backtest_status(&c, &cfg, &task, 1).unwrap()["status"],
         "queued"
     );
-    // Its lane owns it as an unfinished comparison; another lane's jobs are
-    // not that lane's work.
-    assert_eq!(
-        pending(&c, c.session, "desk").unwrap(),
-        std::slice::from_ref(&task)
-    );
-    assert!(pending(&c, c.session, "research").unwrap().is_empty());
-
     drop(held);
     let result = finished(&c, &cfg, submitted);
     assert_ne!(result["status"], "queued", "{result}");
@@ -467,7 +459,6 @@ fn a_replay_queues_behind_the_compute_slot_and_starts_when_it_frees() {
         backtest_status(&c, &cfg, &task, 1).unwrap()["status"],
         "finished"
     );
-    assert!(pending(&c, c.session, "desk").unwrap().is_empty());
 }
 
 #[test]
@@ -491,10 +482,13 @@ fn the_replay_queue_is_bounded_and_refuses_past_it() {
         )
         .unwrap()
     };
-    for index in 0..8 {
-        let submitted = submit(&format!("queued-{index}"));
-        assert_eq!(submitted["status"], "pending", "{submitted}");
-    }
+    let tasks: Vec<String> = (0..8)
+        .map(|index| {
+            let submitted = submit(&format!("queued-{index}"));
+            assert_eq!(submitted["status"], "pending", "{submitted}");
+            submitted["task_id"].as_str().unwrap().to_owned()
+        })
+        .collect();
     // The queue holds the running replay and its waiting depth, no more.
     let refused = submit("queued-overflow");
     assert_eq!(refused["status"], "not_dispatched", "{refused}");
@@ -503,7 +497,10 @@ fn the_replay_queue_is_bounded_and_refuses_past_it() {
     // Once the slot frees the queue drains and accepts new work again.
     drop(held);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while !pending(&c, c.session, "research").unwrap().is_empty() {
+    while tasks
+        .iter()
+        .any(|task| backtest_status(&c, &cfg, task, 1).unwrap()["status"] != "finished")
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "the queue did not drain"
@@ -1533,8 +1530,7 @@ fn a_replay_left_running_by_a_stopped_controller_reads_as_abandoned() -> Result<
     assert_eq!(status["status"], "abandoned", "{status}");
     assert_eq!(status["reason"], "strategy_replay_process_stopped");
     assert_eq!(backtest_result(&c, &cfg, task, 1)?["status"], "abandoned");
-    // A replay the stopped controller queued but never started reads the same,
-    // and never counts as a lane's pending comparison.
+    // A replay the stopped controller queued but never started reads the same.
     let queued = "replay-fedcba9876543210";
     fs::write(
         jobs.join("fedcba9876543210.json"),
@@ -1545,7 +1541,6 @@ fn a_replay_left_running_by_a_stopped_controller_reads_as_abandoned() -> Result<
     let status = backtest_status(&c, &cfg, queued, 1)?;
     assert_eq!(status["status"], "abandoned", "{status}");
     assert_eq!(status["reason"], "strategy_replay_process_stopped");
-    assert!(pending(&c, c.session, "desk")?.is_empty());
     Ok(())
 }
 
@@ -1599,40 +1594,34 @@ fn a_split_replay_report_carries_both_parts_of_the_window() -> Result<()> {
 }
 
 /// #77: a comparison publishes one batch. A task a stopped process left behind
-/// has no batch and keeps the incumbent; a finished one answers with its legs.
+/// has no batch and keeps the incumbent; a finished one answers with its legs,
+/// until a spent holdout seals its dates.
 #[test]
 fn a_comparison_publishes_one_batch_or_none() -> Result<()> {
+    use crate::runtime::strategy_rotation::Evidence;
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let (c, _cfg) = owner_fixture(root, &settings(root, &root.join("nivra-analysis")));
     let jobs = crate::runtime::rollover::root(&c)?.join("strategy-comparison-jobs");
     fs::create_dir_all(&jobs)?;
+    let host = json!({"lane":"host","session":c.session});
     // What a controller that stopped inside the pass leaves on disk: no legs,
     // no result, and the status the restart rule has to read.
     fs::write(
         jobs.join("0123456789abcdef.json"),
         json!({"task_id":"compare-0123456789abcdef","revision":1,"job":"comparison",
-            "status":"running","pid":1,"incumbent":"fallback:first"})
+            "status":"running","pid":1,"incumbent":"fallback:first","submitted_ms":1,
+            "requested_by":host})
         .to_string(),
     )?;
-    let stopped = comparison_result(&c, "compare-0123456789abcdef")?;
-    assert_eq!(stopped["status"], "abandoned", "{stopped}");
-    assert_eq!(stopped["retention"]["keep"], "fallback:first");
-    assert_eq!(
-        stopped["retention"]["reason"],
-        "strategy_replay_process_stopped"
-    );
-    assert!(
-        stopped["legs"].is_null(),
-        "a partial batch must not publish"
-    );
-    // A graded replay's task is not a comparison, so this reader refuses it
-    // instead of answering with someone else's record.
-    assert!(comparison_result(&c, "replay-0123456789abcdef").is_err());
+    assert!(matches!(
+        comparison_evidence(&c, c.session)?,
+        Evidence::Refused(reason) if reason == "strategy_replay_process_stopped"
+    ));
     // A finished comparison answers with the batch it recorded, leg by leg,
     // and records no acceptance or registration of its own.
     let batch = json!({"status":"completed","evidence":"forward_session_tape","graded":false,
-        "registered":false,"incumbent":"fallback:second",
+        "registered":false,"incumbent":"fallback:second","plan_sha256":"plan",
         "data":{"session":c.session,"previous_session":c.previous_session,"cutoff_ms":1,"max_tick_id":10},
         "legs":[{"run_id":"fallback:second","status":"reported","summary":{"net_pnl":"2.49"}},
             {"run_id":"fallback:first","status":"refused","reason":"strategy_review_unsafe"}],
@@ -1640,13 +1629,19 @@ fn a_comparison_publishes_one_batch_or_none() -> Result<()> {
     fs::write(
         jobs.join("fedcba9876543210.json"),
         json!({"task_id":"compare-fedcba9876543210","revision":1,"job":"comparison",
-            "status":"finished","pid":1,"incumbent":"fallback:second","result":batch})
+            "status":"finished","pid":1,"incumbent":"fallback:second","submitted_ms":2,
+            "plan_sha256":"plan","requested_by":host,"result":batch})
         .to_string(),
     )?;
-    let answer = comparison_result(&c, "compare-fedcba9876543210")?;
-    assert_eq!(answer, batch);
-    assert_eq!(answer["legs"][1]["reason"], "strategy_review_unsafe");
-    assert_eq!(answer["graded"], false);
+    let Evidence::Finished {
+        incumbent, result, ..
+    } = comparison_evidence(&c, c.session)?
+    else {
+        panic!("the finished batch governs");
+    };
+    assert_eq!(incumbent, "fallback:second");
+    assert_eq!(result, batch);
+    assert_eq!(result["legs"][1]["reason"], "strategy_review_unsafe");
     let at = nivra_core::time::ist_midnight_ms(c.previous_session);
     let library =
         crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(&c)?);
@@ -1660,9 +1655,10 @@ fn a_comparison_publishes_one_batch_or_none() -> Result<()> {
         verdict: "accepted".into(),
         at_ms: 1,
     })?;
-    let protected = comparison_result(&c, "compare-fedcba9876543210")?;
-    assert_eq!(protected["reason"], "comparison_window_protected");
-    assert!(protected["legs"].is_null(), "{protected}");
+    assert!(matches!(
+        comparison_evidence(&c, c.session)?,
+        Evidence::Refused(reason) if reason == "comparison_window_protected"
+    ));
     Ok(())
 }
 
@@ -1727,37 +1723,22 @@ fn a_spent_holdout_date_seals_a_comparison_window() -> Result<()> {
         protection.refuses_named(Some(at(earlier)), Some(at(sealed))),
         Some("comparison_window_protected")
     );
-    let compare = |from_ms, to_ms| -> Result<Value> {
-        let submitted = comparison_submit(
-            &c,
-            &cfg,
-            Lane::Desk,
-            "fixture",
-            ComparisonArgs { from_ms, to_ms },
-            candidate_at(9, 23),
-        )?;
-        let task_id = submitted["task_id"].as_str().expect("queued comparison");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let answer = comparison_result(&c, task_id)?;
-            if !matches!(answer["status"].as_str(), Some("queued" | "running")) {
-                return Ok(answer);
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "comparison did not finish"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
+    // The host's own comparison covers the clear session tape.
+    let queued = queue_comparison(&c, &cfg, candidate_at(9, 23))?;
+    assert_eq!(queued["status"], "pending", "{queued}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let allowed = loop {
+        match comparison_evidence(&c, c.session)? {
+            crate::runtime::strategy_rotation::Evidence::Pending(_) => {}
+            crate::runtime::strategy_rotation::Evidence::Finished { result, .. } => break result,
+            other => panic!("the comparison was refused: {other:?}"),
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "comparison did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    let refused = compare(Some(at(earlier)), Some(at(c.session)))?;
-    assert_eq!(
-        refused["reason"], "comparison_window_protected",
-        "{refused}"
-    );
-    assert!(refused["legs"].is_null());
-
-    let allowed = compare(None, None)?;
     assert_eq!(allowed["status"], "completed", "{allowed}");
     assert_eq!(allowed["legs"].as_array().unwrap().len(), 2);
     assert_eq!(allowed["legs"][0]["status"], "reported", "{allowed}");

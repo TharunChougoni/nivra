@@ -209,6 +209,18 @@
 
 ### Changed
 
+- **The host owns the cash rotation and its comparisons.** One deterministic
+  rule decides every cash switch from the book's results, the library's
+  runnable versions and fallbacks, and the latest comparison the host queued
+  this session. The host queues that comparison itself on a `losing` trigger
+  and at the boundary after the close, once per session and incumbent, and
+  journals `comparison_queued`. The desk lane's cash `strategy_select` is now
+  advice the host ratifies through the same rule after the turn: the tool no
+  longer refuses a switch mid-turn, a switch the rule does not back fails the
+  turn with `agent_strategy_select_comparison_held: <reason>`, and the desk
+  brief carries the latest selection record as `strategies.host_selection`.
+  A boundary review that waits on its comparison no longer advances
+  `next_review`.
 - **Archive replays read the archive once.** The pass that measures an
   archive window keeps its decoded events while they fit the tape's
   `max_tape_bytes` (default 32 MiB, about 40,000 two-name receipts), and every
@@ -342,6 +354,12 @@
 
 ### Removed
 
+- The desk tools `strategy_compare` and `strategy_comparison`, the
+  `agent_strategy_select_comparison_pending` refusal and the
+  `comparison_override` field of `strategy_select`. The per-session hold file
+  `<sessions_root>/strategy-rotation/<session>.json` is no longer written or
+  read; the selection record carries the reason instead. A desk lane's own
+  `backtest` replays no longer hold a cash switch.
 - Legacy Python strategy files (`strategies/*.py`, `strategies/check_actions.py`,
   `rust/nivra-research/src/strategy_python.py`), the `bwrap` Python scorer
   launcher in `nivra-sandbox`, and the `research_env` Python virtualenv builder
@@ -368,6 +386,13 @@
 
 ### Upgrade
 
+1. The host's comparisons need
+   `research_tools.candidate_compute.strategy.enabled`, which the retired
+   desk tools needed too; check it is on in the paper planner config. Comparison
+   records the desk lane requested are ignored, so the host asks for its own
+   at the next loss or close. Optionally delete the old hold files:
+   `rm -f <sessions_root>/strategy-rotation/*.json` (the `selection/`
+   directory stays).
 1. Nothing to run for the archive spool: an existing `archive-spool.sqlite`
    switches itself to WAL when the controller opens it, and `-wal` and `-shm`
    files now sit beside it while the controller runs. Do not copy the spool

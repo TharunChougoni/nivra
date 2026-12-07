@@ -1,9 +1,9 @@
 //! Strategy replays run in the background. `backtest` starts one and answers
 //! with its task ID at once; `backtest_status` and `backtest_result` read the
 //! job record. A replay over several full sessions takes minutes, longer than
-//! a lane turn should wait. A diagnostic comparison queues the same way and
-//! shares the one compute slot, but runs the comparison path and publishes one
-//! batch of leg outcomes instead of a grade.
+//! a lane turn should wait. The host's cash rotation queues a diagnostic
+//! comparison the same way; it shares the one compute slot, but runs the
+//! comparison path and publishes one batch of leg outcomes instead of a grade.
 //!
 //! Replays share the research compute slot with every other compute-heavy job.
 //! A replay request queues behind the running job instead of trying the slot
@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 /// the other.
 const PREFIX: &str = "replay-";
 const COMPARISON_PREFIX: &str = "compare-";
+
+/// Who asks for a comparison: only the host's cash rotation does.
+pub(crate) const HOST: &str = "host";
 
 /// The only revision a replay job has; the tools still pass one.
 const REVISION: u32 = 1;
@@ -69,20 +72,16 @@ struct Queued {
 
 /// One accepted replay this process has not finished: queued or running.
 struct Live {
-    /// The book's job directory, so one book's cap and pending list never
-    /// count another book's replays.
+    /// The book's job directory, so one book's cap never counts another
+    /// book's replays.
     directory: PathBuf,
-    /// The lane and session that asked for it.
-    lane: String,
-    session: Option<String>,
 }
 
 #[derive(Default)]
 struct Queue {
     /// Accepted replays that have not started, oldest first.
     waiting: VecDeque<Queued>,
-    /// Task ids this process accepted and has not finished, with who asked
-    /// for them.
+    /// Task ids this process accepted and has not finished.
     live: BTreeMap<String, Live>,
     /// The one worker thread that takes the next replay, if it is up.
     worker: Option<std::thread::JoinHandle<()>>,
@@ -106,7 +105,7 @@ pub(crate) fn is_replay_job(task_id: &str) -> bool {
 
 /// Whether this task ID names a diagnostic comparison. Only comparisons carry
 /// the diagnostic prefix, so a caller never reads one as a grade.
-pub(crate) fn is_comparison_job(task_id: &str) -> bool {
+fn is_comparison_job(task_id: &str) -> bool {
     task_id.starts_with(COMPARISON_PREFIX)
 }
 
@@ -182,7 +181,7 @@ pub(crate) fn start(
         record,
         queued_at: Instant::now(),
     };
-    match enqueue(&directory, queued, lane, session)? {
+    match enqueue(&directory, queued)? {
         Ok(ahead) => Ok(json!({
             "status":"pending","task_id":task_id,"revision":REVISION,"queued_ahead":ahead,
             "workspace":workspace::mirrored(kept.map(|_| None)),
@@ -235,11 +234,10 @@ pub(crate) fn compare(
         record,
         queued_at: Instant::now(),
     };
-    match enqueue(&directory, queued, lane, session)? {
+    match enqueue(&directory, queued)? {
         Ok(ahead) => Ok(json!({
             "status":"pending","task_id":task_id,"revision":REVISION,"queued_ahead":ahead,
             "plan_sha256":plan_sha256,"graded":false,"registered":false,
-            "next_condition":"call strategy_comparison once it reports finished"
         })),
         Err(reason) => Ok(json!({"status":"not_dispatched","reason":reason,"task_id":task_id})),
     }
@@ -254,12 +252,7 @@ fn requester(author: &Author) -> (String, Option<String>) {
 
 /// Take a job's place in the queue and notify the worker. `Err` is a queue this
 /// book has already filled, which the caller answers as `not_dispatched`.
-fn enqueue(
-    directory: &Path,
-    queued: Queued,
-    lane: String,
-    session: Option<String>,
-) -> Result<std::result::Result<usize, &'static str>> {
+fn enqueue(directory: &Path, queued: Queued) -> Result<std::result::Result<usize, &'static str>> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -285,8 +278,6 @@ fn enqueue(
             task_id.clone(),
             Live {
                 directory: directory.to_path_buf(),
-                lane,
-                session,
             },
         );
         let ahead = queue.waiting.len();
@@ -534,28 +525,6 @@ pub(crate) fn status(c: &Config, task_id: &str) -> Result<Value> {
     Ok(answer)
 }
 
-/// Read one diagnostic comparison. A job that has not finished, or that a
-/// stopped process left behind, has no batch: the answer keeps the incumbent
-/// and says why, and names no challenger.
-pub(crate) fn comparison_result(c: &Config, task_id: &str) -> Result<Value> {
-    if !is_comparison_job(task_id) {
-        return Err("candidate_task_unavailable".into());
-    }
-    let record = load(c, task_id)?;
-    Ok(match record["status"].as_str() {
-        Some("finished") => visible_comparison(c, &record)?,
-        _ => json!({
-            "task_id":record["task_id"],
-            "status":record["status"],
-            "reason":record["reason"],
-            "plan_sha256":record["plan_sha256"],
-            "retention":{"keep":record["incumbent"],"reason":
-                if record["status"] == "abandoned" {"strategy_replay_process_stopped"} else {"comparison_pending"}},
-            "next_condition":"call strategy_comparison again on a later turn"
-        }),
-    })
-}
-
 fn visible_comparison(c: &Config, record: &Value) -> Result<Value> {
     use super::comparison::{Data, Protection};
     let result = &record["result"];
@@ -585,40 +554,14 @@ pub(crate) fn result(c: &Config, task_id: &str) -> Result<Value> {
     })
 }
 
-/// The jobs `lane` asked this book for in `session` that have not finished: a
-/// switch of strategy waits for its comparisons, diagnostic or graded, so both
-/// registries are read. A record a stopped process left `queued` or `running` is
-/// abandoned by the restart rule, so only work this process still holds counts.
-pub(crate) fn pending(c: &Config, session: chrono::NaiveDate, lane: &str) -> Result<Vec<String>> {
-    let directories = [root(c)?, comparison_root(c)?];
-    let session = session.to_string();
-    let (lock, _) = &*QUEUE;
-    let queue = lock.lock().map_err(|_| "replay_jobs_lock")?;
-    let mut pending: Vec<String> = queue
-        .live
-        .iter()
-        .filter(|(_, live)| {
-            directories.contains(&live.directory)
-                && live.lane == lane
-                && live.session.as_deref() == Some(session.as_str())
-        })
-        .map(|(task_id, _)| task_id.clone())
-        .collect();
-    pending.sort();
-    Ok(pending)
-}
-
-/// What this session's diagnostic comparisons say about the strategy that ran.
+/// What the host's comparisons this session say about the strategy that ran:
+/// the one still queued or running, else the latest submitted. A record a
+/// stopped process left `queued` or `running` is abandoned by the restart rule.
 pub(crate) fn comparison_evidence(
     c: &Config,
     session: chrono::NaiveDate,
-    lane: &str,
 ) -> Result<crate::runtime::strategy_rotation::Evidence> {
     use crate::runtime::strategy_rotation::Evidence;
-    let awaiting = pending(c, session, lane)?;
-    if !awaiting.is_empty() {
-        return Ok(Evidence::Pending(awaiting));
-    }
     let entries = match fs::read_dir(comparison_root(c)?) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Evidence::None),
@@ -640,7 +583,7 @@ pub(crate) fn comparison_evidence(
         }
         let id = format!("{COMPARISON_PREFIX}{stem}");
         let record = load(c, &id)?;
-        if record["requested_by"]["lane"].as_str() != Some(lane)
+        if record["requested_by"]["lane"].as_str() != Some(HOST)
             || record["requested_by"]["session"].as_str() != Some(&session)
         {
             continue;

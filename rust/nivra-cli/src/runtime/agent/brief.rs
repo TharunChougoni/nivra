@@ -96,6 +96,10 @@ pub(crate) struct StrategyLibraryFacts {
     /// already lost. Read from the book, so switching strategy, disabling a
     /// library entry or restarting does not reset it mid-session.
     pub session_results: Vec<crate::runtime::decision_journal::StrategySessionResult>,
+    /// The host's last cash decision: who proposed, the comparison it read,
+    /// the challenger and the reason it stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_selection: Option<crate::runtime::strategy_rotation::selection::SelectionRecord>,
     pub eligible: Vec<EligibleStrategyFacts>,
     /// The options sleeve, when it has an executor to supervise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -462,6 +466,11 @@ pub(crate) fn strategy_facts(
                 session_results: crate::runtime::decision_journal::strategy_results(
                     db, c, p, None, now,
                 )?,
+                host_selection:
+                    crate::runtime::strategy_rotation::selection::SelectionRecord::read(
+                        c,
+                        nivra_core::sleeve::Sleeve::Cash,
+                    )?,
                 eligible: Vec::new(),
                 options,
             }));
@@ -515,6 +524,10 @@ pub(crate) fn strategy_facts(
                 .unwrap_or_else(|_| serde_json::json!({"state":"unavailable","reason":"strategy_shadow_status_unavailable"}))
         }),
         session_results,
+        host_selection: crate::runtime::strategy_rotation::selection::SelectionRecord::read(
+                    c,
+                    nivra_core::sleeve::Sleeve::Cash,
+                )?,
         eligible,
         options,
     }))

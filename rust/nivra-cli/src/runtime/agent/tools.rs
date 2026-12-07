@@ -66,8 +66,6 @@ pub(crate) const TOOLS: &[BridgeTool] = &[
     tool("research_cancel", "research_task_cancel", &[R]),
     tool("quotes", "research_quote_capture", &[R]),
     tool("backtest", "candidate_submit", &[E, R]),
-    tool("strategy_compare", "comparison_submit", &[E]),
-    tool("strategy_comparison", "comparison_result", &[E]),
     tool("backtest_status", "candidate_status", &[E, R]),
     tool("backtest_result", "candidate_result", &[E, R]),
     tool("backtest_cancel", "candidate_cancel", &[R]),
@@ -132,7 +130,7 @@ fn clip_reason(reason: &str) -> String {
 fn strategy_select_definition() -> Value {
     json!({
         "name":"strategy_select",
-        "description":"Select the action strategy one sleeve's executor runs. Cash, the default sleeve: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback; strategy_id: null runs no strategy and is refused while fallbacks are configured. Options: an accepted options strategy ID (or unique 8+ char prefix) from strategies.options.eligible, fallback:<name> from strategies.options.fallback, or null to stand the sleeve down; held options keep their exits. Each sleeve keeps its last choice of the turn, and it takes effect only when this turn completes ok. The rest applies to cash. An unfinished replay or comparison in this session holds a switch. When a diagnostic is finished, a switch to an accepted strategy requires the challenger named by its comparable evidence; refusals name the reason. A fallback or stand-down never waits on a missing, refused or stale comparison and reports comparison_override. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
+        "description":"Select the action strategy one sleeve's executor runs. Cash, the default sleeve: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback; strategy_id: null runs no strategy and is refused while fallbacks are configured. Options: an accepted options strategy ID (or unique 8+ char prefix) from strategies.options.eligible, fallback:<name> from strategies.options.fallback, or null to stand the sleeve down; held options keep their exits. Each sleeve keeps its last choice of the turn, and it takes effect only when this turn completes ok. The rest applies to cash. The host ratifies a cash choice with its own rotation rule and the comparison it queued: a switch to an accepted strategy needs the challenger that comparison named, an unfinished comparison holds a switch, and a fallback or stand-down never waits on a missing, refused or stale one. strategies.host_selection shows the host's last decision and why. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
         "parameters":{
             "type":"object",
             "properties":{
@@ -276,20 +274,6 @@ impl LaneHost<'_> {
             .map_err(|e| failure_reason(e.as_ref()))?
             .running
             .map(|running| running.run_id());
-        // Comparisons replay cash strategies, so only a cash switch has one to
-        // wait for.
-        let comparison_override = if sleeve == Sleeve::Cash {
-            crate::runtime::strategy_rotation::check_lane_switch(
-                self.bridge.c,
-                previous.as_deref(),
-                checked.strategy_id.as_deref(),
-                &policy.policy_sha256,
-                (self.clock)(),
-            )
-            .map_err(|error| error.to_string())?
-        } else {
-            None
-        };
         let pinned = checked.resolved.pinned.clone();
         let overridden = pinned.is_some() && pinned != checked.strategy_id;
         let intent = Selection {
@@ -306,7 +290,6 @@ impl LaneHost<'_> {
             "active_now": previous,
             "owner_pinned": pinned,
             "overridden_by_owner_pin": overridden,
-            "comparison_override": comparison_override,
         }))
     }
 

@@ -21,9 +21,7 @@ pub(crate) use archive_bars::{
 };
 pub(crate) use comparison::Plan;
 pub(crate) use recent_archive::{RECENT_ARCHIVE_DATASET_ID, RecentArchiveWindow};
-#[cfg(test)]
-pub(crate) use replay_jobs::pending;
-pub(crate) use replay_jobs::{compare, comparison_evidence, comparison_result, is_replay_job};
+pub(crate) use replay_jobs::{comparison_evidence, is_replay_job};
 #[cfg(test)]
 pub(crate) use strategy_replay::split_report;
 pub(crate) use strategy_replay::{ReplayGate, strategy_backtest};
@@ -73,32 +71,12 @@ fn not_dispatched(reason: &str) -> Value {
     json!({"status":"not_dispatched","reason":reason})
 }
 
-/// `strategy_compare`: the arguments a diagnostic comparison accepts. The
-/// caller may narrow the window; it cannot choose the roster, the incumbent,
-/// the capital, the costs or the policy, and it cannot reach a date
-/// qualification sealed.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ComparisonArgs {
-    #[serde(default)]
-    pub from_ms: Option<i64>,
-    #[serde(default)]
-    pub to_ms: Option<i64>,
-}
-
-/// Start a diagnostic comparison of the running cash strategy against the
-/// alternatives the book could run, over the session's own tape. The freezes
-/// happen here, before the job queues: roster, incumbent, capital, costs,
-/// sizing, exit policy and worker come from the host, never from the caller.
-/// The answer is a task ID; `strategy_comparison` reads the batch.
-pub(crate) fn comparison_submit(
-    c: &Config,
-    cfg: &PlannerConfig,
-    lane: crate::runtime::agent::Lane,
-    parent_turn_id: &str,
-    args: ComparisonArgs,
-    now: i64,
-) -> Result<Value> {
+/// Queue the host's diagnostic comparison of the running cash strategy
+/// against the alternatives the book could run, over the session's own tape.
+/// The freezes happen here, before the job queues: roster, incumbent,
+/// capital, costs, sizing, exit policy and worker all come from the host. The
+/// cash rotation reads the batch with [`comparison_evidence`].
+pub(crate) fn queue_comparison(c: &Config, cfg: &PlannerConfig, now: i64) -> Result<Value> {
     let settings = cfg
         .research_tools
         .as_ref()
@@ -115,34 +93,21 @@ pub(crate) fn comparison_submit(
         .filter(|strategy| strategy.enabled)
         .ok_or("candidate_strategy_disabled")?;
     strategy.validate()?;
-    if now < 0 || parent_turn_id.trim().is_empty() || parent_turn_id.len() > 256 {
+    if now < 0 {
         return Err("candidate_task_args_invalid".into());
-    }
-    if [args.from_ms, args.to_ms]
-        .into_iter()
-        .flatten()
-        .any(|at| at < 0 || nivra_core::time::ist_date_opt(at).is_none())
-        || args
-            .from_ms
-            .zip(args.to_ms)
-            .is_some_and(|(from, to)| from > to)
-    {
-        return Err("comparison_window_invalid".into());
     }
     // The book's rows and clock are frozen before the job queues, so a receipt
     // or a backfill written while it waits cannot change what it compares.
     let data = comparison::Data::freeze(c, now);
-    let mut plan = comparison::roster(c, cfg, data)?;
-    plan.from_ms = args.from_ms;
-    plan.to_ms = args.to_ms;
+    let plan = comparison::roster(c, cfg, data)?;
     let author = Author {
-        lane: lane.as_str().to_owned(),
+        lane: replay_jobs::HOST.to_owned(),
         model: None,
         model_revision: None,
-        turn_id: Some(parent_turn_id.to_owned()),
+        turn_id: None,
         session: Some(c.session),
     };
-    compare(c, cfg, strategy, plan, author, now)
+    replay_jobs::compare(c, cfg, strategy, plan, author, now)
 }
 
 /// The archive manifest's `previous_session`. A missing calendar gives

@@ -12,6 +12,6 @@ Check:
 - `strategies.options`, when present: whether its strategy can still enter today (`status.coverage.spot_bars_from` and the time), and whether the regime suits it.
 - `execution_refusals` for actions the gate refused.
 
-Tools: `session`, `prospects`, `decisions`, `strategy_compare`, `strategy_comparison` (a comparison runs in the background over today's quotes; read it in a later turn).
+Tools: `session`, `prospects`, `decisions`. The host runs the cash comparisons itself; `strategies.host_selection` shows its last decision and the comparison behind it.
 
 Finish: call `strategy_select` once with the strategy that should run and a short reason. Keep the running one by selecting it again.

@@ -345,11 +345,12 @@ fn apply_options_selection(
         )
 }
 
-/// Record the desk lane's validated cash choice, now that its turn completed
-/// ok. The control record carries the turn id, so rotation evidence names the
-/// turn that chose it. The per-sleeve selection record carries the decision
-/// with its evidence: the authority that proposed, the incumbent it was made
-/// against, and the reason it stands.
+/// Ratify the desk lane's validated cash choice, now that its turn completed
+/// ok, through the host's own rotation rule. The control record carries the
+/// turn id, so rotation evidence names the turn that chose it. The per-sleeve
+/// selection record carries the decision with its evidence: the authority
+/// that proposed, the incumbent it was made against, and the reason it
+/// stands.
 fn apply_selection(
     c: &Config,
     cfg: &PlannerConfig,
@@ -359,84 +360,39 @@ fn apply_selection(
     now: i64,
     cutoff_ms: i64,
 ) -> Result<crate::runtime::strategy_library::Resolved> {
-    use crate::runtime::strategy_rotation::{Step, selection::Decision};
+    use crate::runtime::strategy_rotation::selection::{Decision, is_session_boundary};
+    use crate::runtime::strategy_rotation::{self, Book, Moment, Proposer, Step};
 
     let library =
         crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?);
     let policy = cfg
         .strategy_policy()
         .map_err(|e| crate::runtime::harness::failure_reason(e.as_ref()))?;
-    let choice = crate::runtime::strategy_library::choice::choose(&library, &policy)?;
-    let running = choice.running.clone().map(|running| running.run_id());
-    let evidence =
-        crate::runtime::harness::research::comparison_evidence(c, c.session, Lane::Desk.as_str())
-            .unwrap_or_else(|_| {
-                crate::runtime::strategy_rotation::Evidence::Refused(
-                    "strategy_replay_jobs_unreadable".into(),
-                )
-            });
-    let comparison_policy =
-        crate::runtime::harness::research::comparison::policy_sha256(c, &policy.policy_sha256)?;
-    let eligible = super::service::rotation_alternatives(c, &policy)?;
-    let selection_policy = nivra_core::selection::SelectionPolicy::frozen();
-    let prior = crate::runtime::strategy_rotation::selection::SelectionRecord::read(
+    let book = Book::read(
         c,
-        nivra_core::sleeve::Sleeve::Cash,
+        &policy,
+        &library,
+        Moment {
+            results: Vec::new(),
+            cutoff_ms,
+            now_ms: now,
+            session_boundary: is_session_boundary(c, now),
+            book_open: !(portfolio.halted || portfolio.stopped),
+        },
     )?;
-    let (challenger_mandate, current_hashes) =
-        crate::runtime::strategy_rotation::selection::target_mandate_and_hashes(
-            &library,
-            selection.strategy_id.as_deref(),
-        );
-    let input = crate::runtime::strategy_rotation::selection::Selection {
-        sleeve: nivra_core::sleeve::Sleeve::Cash,
-        authority: "lane",
-        turn_id: Some(turn_id),
-        session: c.session,
-        cutoff_ms,
-        incumbent: running.as_deref(),
-        // Why nothing runs, when nothing does: a fallback that carries the
-        // sleeve is eligible even when an accepted version above it is
-        // blocked.
-        incumbent_blocked: running.is_none().then_some(choice.reason).flatten(),
-        eligible: &eligible,
-        evidence: &evidence,
-        policy_sha256: &comparison_policy,
-        selection_policy: &selection_policy,
-        filters: nivra_core::selection::PolicyFilterInput {
-            sleeve: nivra_core::sleeve::Sleeve::Cash,
-            challenger_mandate,
-            current_hashes,
-            fresh_coverage: crate::runtime::strategy_rotation::selection::evidence_fresh_coverage(
-                &evidence,
-            ),
-            risk_capacity_ok: !(portfolio.halted || portfolio.stopped)
-                && c.sleeves.cash.capital > nivra_core::finance::Amount::ZERO,
-            session: c.session,
-            session_boundary: crate::runtime::strategy_rotation::selection::is_session_boundary(
-                c, now,
-            ),
-            last_switch_session: prior.and_then(|record| record.last_switch_session),
-            capital: c.sleeves.cash.capital,
+    let choice = strategy_rotation::choose(
+        &book,
+        &library,
+        Proposer::Desk {
+            turn_id,
+            target: selection.strategy_id.as_deref(),
+            reason: &selection.reason,
         },
-        owner_pinned: choice.resolved.pinned.is_some(),
-        // Choosing the incumbent again ratifies it; standing down proposes no
-        // strategy at all.
-        proposal: match (&selection.strategy_id, running.as_deref()) {
-            (Some(id), Some(running)) if id == running => Step::Keep,
-            (Some(id), _) => Step::Rotate(id.clone()),
-            (None, _) => Step::Keep,
-        },
-        stand_down: (selection.strategy_id.is_none()).then_some(selection.reason.as_str()),
-        now_ms: now,
-    };
-    let decision = crate::runtime::strategy_rotation::selection::select(&input);
-    let record =
-        crate::runtime::strategy_rotation::selection::SelectionRecord::of(&input, &decision);
-    if matches!(input.proposal, Step::Rotate(_))
-        && let Decision::Keep { reason, .. } | Decision::StandDown { reason } = &decision
+    );
+    if matches!(choice.proposal, Step::Rotate(_))
+        && let Decision::Keep { reason, .. } | Decision::StandDown { reason } = &choice.decision
     {
-        super::service::record_selection(c, &record)?;
+        super::service::record_selection(c, &choice.record)?;
         return Err(format!("agent_strategy_select_comparison_held: {reason}").into());
     }
     let resolved = library.select_by_lane(
@@ -446,7 +402,7 @@ fn apply_selection(
         Some(turn_id),
         now,
     )?;
-    super::service::record_selection(c, &record)?;
+    super::service::record_selection(c, &choice.record)?;
     Ok(resolved)
 }
 

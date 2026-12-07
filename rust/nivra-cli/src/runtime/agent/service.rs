@@ -30,6 +30,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, channel, sync_channel};
 use std::thread::JoinHandle;
 
+mod rotation;
+
 const CONTEXT_RETRY_MS: i64 = 5_000;
 
 fn strategy_search_task(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
@@ -46,28 +48,6 @@ fn strategy_search_task(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
                 )
         });
     json!({"kind":"strategy_search","session":c.session.to_string(),"recent_archive":window})
-}
-
-/// The strategies the host may rotate to, in the planner's order: a runnable
-/// accepted version, newest first, then the configured fallbacks.
-pub(super) fn rotation_alternatives(
-    c: &Config,
-    policy: &choice::ChoicePolicy,
-) -> Result<Vec<String>> {
-    let library = Library::at(strategy_library::root(c)?);
-    let choice = choice::choose(&library, policy)?;
-    let mut alternatives: Vec<String> = choice
-        .runnable(&library)
-        .into_iter()
-        .map(|entry| entry.strategy_id.clone())
-        .collect();
-    alternatives.extend(
-        policy
-            .fallback
-            .iter()
-            .map(|name| format!("fallback:{name}")),
-    );
-    Ok(alternatives)
 }
 
 /// Serves intraday context from the controller's frozen evidence snapshot.
@@ -208,6 +188,8 @@ pub(crate) struct LaneService {
     option_signals: signal::SignalState,
     /// Why the chain could not be built, journalled once per change.
     chain_failure: Option<String>,
+    /// The session and incumbent the host last queued a comparison for.
+    comparison_asked: Option<(chrono::NaiveDate, String)>,
     /// This process claimed the after-close marker, so a requeued batch may
     /// still run its turn.
     after_close_claimed: bool,
@@ -233,15 +215,17 @@ fn append(c: &Config, file: &str, line: &Value) -> Result<()> {
     Ok(out.sync_all()?)
 }
 
-pub(super) fn record_selection(c: &Config, record: &SelectionRecord) -> Result<()> {
-    if SelectionRecord::write(c, record)? {
+/// Keep the sleeve's selection record and journal it when it changed.
+pub(super) fn record_selection(c: &Config, record: &SelectionRecord) -> Result<bool> {
+    let changed = SelectionRecord::write(c, record)?;
+    if changed {
         append(
             c,
             "triggers.ndjson",
             &json!({"event":"selection","lane":Lane::Desk,"at_ms":record.at_ms,"record":record}),
         )?;
     }
-    Ok(())
+    Ok(changed)
 }
 
 fn primary(triggers: &[Trigger]) -> Value {
@@ -377,6 +361,7 @@ impl LaneService {
             agenda: None,
             option_signals: signal::SignalState::default(),
             chain_failure: None,
+            comparison_asked: None,
             after_close_claimed: false,
             loop_next_ms: 0,
             loop_status: (i64::MIN, Value::Null),
@@ -489,7 +474,7 @@ impl LaneService {
                 &json!({"event":"fired","lane":trigger.kind.lane(),"trigger":trigger}),
             )?;
         }
-        self.rotate_on_loss(cycle, db, phase, &fired, supervision.active_id.as_deref())?;
+        self.rotate(cycle, db, phase, &fired, supervision.active_id.as_deref())?;
         // A running research or review turn yields to a waiting desk turn
         // that can run.
         let desk_due = self.settings.lanes.contains_key(&Lane::Desk)
@@ -585,221 +570,6 @@ impl LaneService {
             "triggers.ndjson",
             &json!({"event":"skipped","lane":lane,"reason":reason,"triggers":triggers}),
         )
-    }
-
-    /// Evaluate loss rotation before dispatching a model turn. A completed
-    /// comparison must name the challenger.
-    fn rotate_on_loss(
-        &mut self,
-        cycle: &Cycle<'_>,
-        db: &Connection,
-        phase: Phase,
-        fired: &[Trigger],
-        running: Option<&str>,
-    ) -> Result<()> {
-        let session_boundary = !phase.trading();
-        let losing = fired.iter().any(|trigger| {
-            trigger.kind == TriggerKind::StrategyHealth && trigger.reason == "losing"
-        });
-        let prior = SelectionRecord::read(cycle.c, nivra_core::sleeve::Sleeve::Cash)?;
-        let boundary_due = session_boundary
-            && prior
-                .as_ref()
-                .is_none_or(|record| record.next_review <= cycle.c.session);
-        let (true, Some(running), Ok(policy)) =
-            (losing || boundary_due, running, cycle.cfg.strategy_policy())
-        else {
-            return Ok(());
-        };
-        let results = crate::runtime::decision_journal::strategy_results(
-            db,
-            cycle.c,
-            cycle.portfolio,
-            Some(running),
-            cycle.now,
-        )?;
-        let evidence = crate::runtime::harness::research::comparison_evidence(
-            cycle.c,
-            cycle.c.session,
-            Lane::Desk.as_str(),
-        )
-        .unwrap_or_else(|_| {
-            strategy_rotation::Evidence::Refused("strategy_replay_jobs_unreadable".into())
-        });
-        // At a session boundary without a losing trigger, only act when there
-        // is comparison evidence to review.
-        if !losing && matches!(evidence, strategy_rotation::Evidence::None) {
-            return Ok(());
-        }
-        let comparison_policy = crate::runtime::harness::research::comparison::policy_sha256(
-            cycle.c,
-            &policy.policy_sha256,
-        )?;
-        let alternatives = rotation_alternatives(cycle.c, &policy)?;
-        let step = if losing {
-            strategy_rotation::select_on_loss(
-                running,
-                &results,
-                &alternatives,
-                &evidence,
-                cycle.c.session,
-                &comparison_policy,
-            )
-        } else {
-            match evidence.recommendation(Some(running), cycle.c.session, &comparison_policy) {
-                strategy_rotation::Step::Rotate(target) if !alternatives.contains(&target) => {
-                    strategy_rotation::Step::Hold {
-                        reason: "comparison_challenger_unavailable".into(),
-                        awaiting: Vec::new(),
-                    }
-                }
-                step => step,
-            }
-        };
-        // The per-sleeve selector is the authority over the rotation: it
-        // ratifies the step with a durable record, or refuses it with a
-        // reason the next scan, a restart and the dashboard all read. Cash is
-        // the only sleeve for now.
-        let library = Library::at(strategy_library::root(cycle.c)?);
-        let selection_policy = nivra_core::selection::SelectionPolicy::frozen();
-        let target_id = match &step {
-            strategy_rotation::Step::Rotate(target) => Some(target.as_str()),
-            _ => None,
-        };
-        let (challenger_mandate, current_hashes) =
-            strategy_rotation::selection::target_mandate_and_hashes(&library, target_id);
-        let risk_capacity_ok = !(cycle.portfolio.halted || cycle.portfolio.stopped)
-            && cycle.c.sleeves.cash.capital > nivra_core::finance::Amount::ZERO;
-        let selection = strategy_rotation::selection::Selection {
-            sleeve: nivra_core::sleeve::Sleeve::Cash,
-            authority: "host",
-            turn_id: None,
-            session: cycle.c.session,
-            cutoff_ms: cycle.now,
-            incumbent: Some(running),
-            incumbent_blocked: None,
-            eligible: &alternatives,
-            evidence: &evidence,
-            policy_sha256: &comparison_policy,
-            selection_policy: &selection_policy,
-            filters: nivra_core::selection::PolicyFilterInput {
-                sleeve: nivra_core::sleeve::Sleeve::Cash,
-                challenger_mandate,
-                current_hashes,
-                fresh_coverage: strategy_rotation::selection::evidence_fresh_coverage(&evidence),
-                risk_capacity_ok,
-                session: cycle.c.session,
-                session_boundary,
-                last_switch_session: prior.and_then(|record| record.last_switch_session),
-                capital: cycle.c.sleeves.cash.capital,
-            },
-            owner_pinned: library.resolve_for(&policy)?.pinned.is_some(),
-            proposal: step.clone(),
-            stand_down: None,
-            now_ms: cycle.now,
-        };
-        let decision = strategy_rotation::selection::select(&selection);
-        let record = SelectionRecord::of(&selection, &decision);
-        if !matches!(
-            (&step, &decision),
-            (
-                strategy_rotation::Step::Rotate(_),
-                strategy_rotation::selection::Decision::Switch { .. }
-            )
-        ) {
-            record_selection(cycle.c, &record)?;
-        }
-        match step {
-            strategy_rotation::Step::Keep => {
-                strategy_rotation::Hold::clear(cycle.c, cycle.c.session)
-            }
-            strategy_rotation::Step::Hold { reason, awaiting } => {
-                let hold = strategy_rotation::Hold {
-                    running: running.to_owned(),
-                    reason: reason.clone(),
-                    awaiting: awaiting.clone(),
-                    at_ms: cycle.now,
-                };
-                if !strategy_rotation::Hold::write(cycle.c, cycle.c.session, &hold)? {
-                    return Ok(());
-                }
-                append(
-                    cycle.c,
-                    "triggers.ndjson",
-                    &json!({"event":"rotation_held","lane":Lane::Desk,"at_ms":cycle.now,
-                        "running":running,"reason":reason,"awaiting":awaiting}),
-                )
-            }
-            strategy_rotation::Step::Rotate(target) => {
-                match decision {
-                    // The selector ratified the rotation: persist the switch
-                    // record only after `select_by_lane` commits cleanly so a
-                    // failed switch never arms the cooldown or advances review.
-                    strategy_rotation::selection::Decision::Switch {
-                        reason: ref decided,
-                        ..
-                    } => {
-                        let comparison = record
-                            .evidence
-                            .as_ref()
-                            .and_then(|evidence| evidence["plan_sha256"].as_str())
-                            .unwrap_or_default();
-                        let reason = if decided
-                            == strategy_rotation::COMPARISON_UNAVAILABLE_FALLBACK
-                        {
-                            format!(
-                                "host rotation: {running} lost this session with no usable comparison; {target} carries the sleeve ({decided})"
-                            )
-                        } else {
-                            format!(
-                                "host rotation: {target} led {running} after costs in comparison {comparison}"
-                            )
-                        };
-                        match library.select_by_lane(
-                            Some(&target),
-                            &policy,
-                            &reason,
-                            None,
-                            cycle.now,
-                        ) {
-                            Ok(resolved) => {
-                                record_selection(cycle.c, &record)?;
-                                strategy_rotation::Hold::clear(cycle.c, cycle.c.session)?;
-                                append(
-                                    cycle.c,
-                                    "triggers.ndjson",
-                                    &json!({"event":"rotation","lane":Lane::Desk,"at_ms":cycle.now,
-                                    "from":running,"to":target,"reason":reason,"active":resolved.active}),
-                                )
-                            }
-                            Err(error) => {
-                                let code = crate::runtime::failure_code(error.as_ref());
-                                let refused_decision =
-                                    strategy_rotation::selection::Decision::Keep {
-                                        reason: code.to_owned(),
-                                        awaiting: Vec::new(),
-                                    };
-                                let refused_record =
-                                    SelectionRecord::of(&selection, &refused_decision);
-                                record_selection(cycle.c, &refused_record)?;
-                                append(
-                                    cycle.c,
-                                    "triggers.ndjson",
-                                    &json!({"event":"rotation_refused","lane":Lane::Desk,"at_ms":cycle.now,
-                                        "from":running,"to":target,
-                                        "error":code}),
-                                )
-                            }
-                        }
-                    }
-                    // The selector refused: an owner pin holds the sleeve, the
-                    // challenger cannot run here, or its evidence was not
-                    // available at the cutoff. Nothing is owed any more: the
-                    // record carries the reason.
-                    _ => strategy_rotation::Hold::clear(cycle.c, cycle.c.session),
-                }
-            }
-        }
     }
 
     /// Archive this scan's option chain when it moved past a signal threshold.

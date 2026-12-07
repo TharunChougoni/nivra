@@ -230,15 +230,6 @@ impl<'a> Bridge<'a> {
             Tool::CandidateCancel(task_id, revision) => {
                 candidate(research::backtest_cancel(c, cfg, &task_id, revision, now))?
             }
-            Tool::ComparisonSubmit(args) => candidate(research::comparison_submit(
-                c,
-                cfg,
-                self.grant.lane,
-                turn,
-                args,
-                now,
-            ))?,
-            Tool::ComparisonResult(task_id) => candidate(research::comparison_result(c, &task_id))?,
             Tool::QuoteCapture(keys, from_ms, to_ms) => {
                 research_quote_capture(c, cfg, keys, from_ms, to_ms, now)?
             }

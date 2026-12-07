@@ -68,14 +68,7 @@ playbook!(
     Desk,
     StrategySelect,
     SELECT,
-    [
-        "session",
-        "prospects",
-        "decisions",
-        "strategy_compare",
-        "strategy_comparison",
-        "strategy_select"
-    ]
+    ["session", "prospects", "decisions", "strategy_select"]
 );
 playbook!(
     PRE_OPEN,
@@ -91,13 +84,7 @@ playbook!(
     Desk,
     StrategySelect,
     SELECT,
-    [
-        "decisions",
-        "prospects",
-        "strategy_compare",
-        "strategy_comparison",
-        "strategy_select"
-    ]
+    ["decisions", "prospects", "strategy_select"]
 );
 playbook!(
     STRATEGY_HEALTH_LOSING,
@@ -105,13 +92,7 @@ playbook!(
     Desk,
     StrategySelect,
     SELECT,
-    [
-        "decisions",
-        "strategy_compare",
-        "strategy_comparison",
-        "research",
-        "strategy_select"
-    ]
+    ["decisions", "research", "strategy_select"]
 );
 playbook!(
     STRATEGY_HEALTH_REFUSALS,
@@ -119,14 +100,7 @@ playbook!(
     Desk,
     StrategySelect,
     SELECT,
-    [
-        "decisions",
-        "prospects",
-        "strategy_compare",
-        "strategy_comparison",
-        "research",
-        "strategy_select"
-    ]
+    ["decisions", "prospects", "research", "strategy_select"]
 );
 playbook!(
     STRATEGY_HEALTH_IDLE,
@@ -134,7 +108,7 @@ playbook!(
     Desk,
     StrategySelect,
     SELECT,
-    ["strategy_compare", "strategy_select"]
+    ["prospects", "strategy_select"]
 );
 playbook!(
     STRATEGY_HEALTH_FAILING,
