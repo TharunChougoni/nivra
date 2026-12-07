@@ -25,6 +25,16 @@
   `read_failures` by lane, and `read_failure_reason` now names only the
   gating failure. `health_transition` diagnostics are written once a change
   holds for two passes or five seconds and no longer track the feed mode.
+- **Controller stalls are diagnosable and the strategy worker no longer waits
+  on model turns.** A controller pass phase (or a whole pass) slower than
+  10 s writes one `pass_slow` diagnostic with `phase` and `ms`. The desk
+  lanes lock the feature store only while they capture a turn's evidence
+  snapshot instead of for the whole agent tick. `nivra-paper.service` drops
+  `MemoryHigh=1G`, whose reclaim throttling stalled the watchdog heartbeat;
+  `MemoryMax=1280M` still bounds the unit. Upgrade: copy
+  `packaging/rust/nivra-paper.service` to `~/.config/systemd/user/`, run
+  `systemctl --user daemon-reload`, remove any drop-in that sets
+  `MemoryHigh`, and restart `nivra-paper.service`.
 
 - **Dashboard Research lane conversation shows autonomous research turns.**
   `GET /api/v1/agent/transcript` now reads both book-scoped Pi sessions under

@@ -19,7 +19,7 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
     service.jobs = Some(jobs);
     let portfolio = crate::runtime::tests::test_portfolio();
     let scanner = Scanner::default();
-    let store = FeatureStore::new(Default::default()).unwrap();
+    let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
     let mut db = crate::runtime::open_book(&c).unwrap();
     let now = chrono::DateTime::parse_from_rfc3339(&format!("{}T10:00:00+05:30", c.session))
         .unwrap()
@@ -222,7 +222,7 @@ fn assert_host_rotation(refused: bool) {
 
     let portfolio = losing_fallback_book(OPEN);
     let scanner = Scanner::default();
-    let store = FeatureStore::new(Default::default()).unwrap();
+    let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
     let mut db = crate::runtime::open_book(&c).unwrap();
     let mut service = LaneService::start(&cfg).unwrap();
     let (jobs, inbox) = sync_channel(1);
@@ -392,7 +392,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
 
     let portfolio = losing_fallback_book(OPEN);
     let scanner = Scanner::default();
-    let store = FeatureStore::new(Default::default()).unwrap();
+    let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
     let mut db = crate::runtime::open_book(&c).unwrap();
     let mut service = LaneService::start(&cfg).unwrap();
     let (jobs, _inbox) = sync_channel(4);

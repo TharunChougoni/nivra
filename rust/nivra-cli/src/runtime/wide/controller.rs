@@ -838,9 +838,6 @@ impl Controller {
         let (Some(agent), Some(cfg)) = (self.agent.as_mut(), self.event_config.as_ref()) else {
             return;
         };
-        let Ok(store) = self.feature_store.lock() else {
-            return;
-        };
         let rank_max_age = cfg
             .discovery
             .as_ref()
@@ -863,7 +860,11 @@ impl Controller {
                 .map_or(super::super::discovery::MAX_QUOTE_FRESHNESS_MS, |d| {
                     d.max_scan_age_ms
                 });
-            let minute_returns = store.market_minute_returns(regime_cfg.min_instruments);
+            let minute_returns = self
+                .feature_store
+                .lock()
+                .ok()?
+                .market_minute_returns(regime_cfg.min_instruments);
             let inputs = shadow::shadow_regime_inputs(&self.scan, t.now, max_age, &minute_returns);
             if inputs.instrument_count == 0
                 || inputs.minute_count == 0
@@ -920,7 +921,7 @@ impl Controller {
             decision_ready,
             prepared,
             scanner: &self.scan,
-            store: &store,
+            store: &self.feature_store,
             index: (self.config.index_feeds.enabled || self.derivatives_context.is_some())
                 .then(|| market_context(&self.index_context, self.derivatives_context.as_ref())),
             regime,

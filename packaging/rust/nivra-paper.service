@@ -36,7 +36,8 @@ ReadWritePaths=%h/nivra-data %h/.config/nivra %h/.local/state/nivra
 ReadWritePaths=-/var/lib/nivra-research
 # Measured on the paper host: the controller idles near 189 MB RSS and peaks
 # near 350 MB with pi, the strategy worker and the history threads running.
-MemoryHigh=1G
+# No `MemoryHigh`: reclaim throttling above it stalled the controller pass and
+# its watchdog heartbeat. `MemoryMax` still bounds the unit.
 MemoryMax=1280M
 MemorySwapMax=256M
 # The strategy worker, pi, the scanner and the replay threads together need

@@ -1,6 +1,59 @@
 //! Deadlines, session phases, and reply dispatch.
 use super::*;
 
+/// A phase or pass slower than this is recorded as `pass_slow`, so a
+/// watchdog restart has the phase that stalled in the diagnostics.
+const SLOW_PASS_MS: i64 = 10_000;
+
+/// Times one controller pass phase by phase.
+struct PassTimer<'a> {
+    directory: &'a std::path::Path,
+    started: i64,
+    phase_started: i64,
+    reported: bool,
+}
+
+impl<'a> PassTimer<'a> {
+    fn start(directory: &'a std::path::Path) -> Self {
+        let now = millis();
+        Self {
+            directory,
+            started: now,
+            phase_started: now,
+            reported: false,
+        }
+    }
+
+    /// Close the phase that just ran; record it when it was slow.
+    fn phase(&mut self, phase: &str) {
+        let now = millis();
+        let ms = now - std::mem::replace(&mut self.phase_started, now);
+        if ms > SLOW_PASS_MS {
+            self.reported = true;
+            diagnostics::note(
+                self.directory,
+                now,
+                "pass_slow",
+                serde_json::json!({"phase":phase,"ms":ms}),
+            );
+        }
+    }
+
+    /// Record a slow pass whose phases were each fast enough.
+    fn finish(self) {
+        let now = millis();
+        let ms = now - self.started;
+        if ms > SLOW_PASS_MS && !self.reported {
+            diagnostics::note(
+                self.directory,
+                now,
+                "pass_slow",
+                serde_json::json!({"phase":"pass","ms":ms}),
+            );
+        }
+    }
+}
+
 impl Controller {
     pub(super) fn time_until_due(&self) -> Duration {
         let now = millis();
@@ -33,14 +86,19 @@ impl Controller {
             day: local(now).date_naive(),
             m: minute(now),
         };
+        let directory = self.config.directory.clone();
+        let mut timer = PassTimer::start(&directory);
         if !maintenance {
             if self.active {
                 self.trade_session(t, self.history_admitted(), events, false)?;
+                timer.phase("trade_session");
             }
             if prepared {
                 self.prepare_universe(t)?;
                 self.prepare_options(t)?;
+                timer.phase("prepare");
             }
+            timer.finish();
             return Ok(Flow::Continue);
         }
 
@@ -51,11 +109,14 @@ impl Controller {
         self.active = self.session_active(t)?;
         let active = self.active;
         self.track_feed_activity(now, active);
+        timer.phase("session_state");
         if active {
             self.trade_session(t, self.history_admitted(), events, true)?;
+            timer.phase("trade_session");
         }
         self.record_archive_gaps(now)?;
         self.shadow_scorer.poll();
+        timer.phase("archive_and_shadow");
         let session_end_ms = session_end_ms(&self.config);
         let research_context_unavailable = self.event_config.is_some() && session_end_ms.is_none();
         if research_context_unavailable {
@@ -67,8 +128,10 @@ impl Controller {
         }
         self.prepare_universe(t)?;
         self.prepare_options(t)?;
+        timer.phase("prepare");
         self.prepare_history(t)?;
         self.check_readiness(t);
+        timer.phase("history_and_readiness");
         let mut status = if self.universe.is_some() {
             "sleeping_until_configured_session"
         } else {
@@ -79,7 +142,9 @@ impl Controller {
         if let Some(closed) = self.close_session(t)? {
             status = closed;
         }
+        timer.phase("close_session");
         self.owner_research(now, research_context_unavailable);
+        timer.phase("research_tasks");
         let agent_now = millis();
         self.agent_tick(
             Now {
@@ -93,9 +158,15 @@ impl Controller {
                 && self.read_failures.trading().is_none(),
             history_admitted && self.universe.is_some() && self.read_failures.trading().is_none(),
         );
+        timer.phase("agent");
         if t.day > self.config.session {
-            match self.rollover(t)? {
-                Advance::Adopted => return Ok(Flow::Continue),
+            let advance = self.rollover(t)?;
+            timer.phase("rollover");
+            match advance {
+                Advance::Adopted => {
+                    timer.finish();
+                    return Ok(Flow::Continue);
+                }
                 Advance::Idle(idle) => status = idle.to_owned(),
             }
         }
@@ -111,6 +182,8 @@ impl Controller {
             history_admitted,
             research_context_unavailable,
         )?;
+        timer.phase("publish");
+        timer.finish();
         self.next_maintenance = [
             millis().saturating_add(interval_ms as i64),
             session_minute_ms(&self.config, self.config.history_preparation_start_minute)

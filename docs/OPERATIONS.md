@@ -684,6 +684,7 @@ past the cap one `diagnostics_capped` line ends it. Each line has `at_ms` and
 | `startup`, `session_adopted` | The controller starts, or adopts the next session at rollover | Release version, session, process ID, book flags and health, position and fill counts, whether pi lanes run |
 | `health_transition` | Book health, halt, stop or close flags, a read lane's failure or the feed fallback change and hold for two passes or five seconds | The new values; `read_failure` is the held or plan failure that gates cash decisions, `read_failures` every lane's |
 | `failure` | The pi lanes fail a pass, or the paper runtime exits on an error | `stage` and a static `reason` code |
+| `pass_slow` | One controller pass phase, or a whole pass, takes more than 10 s | `phase` (or `pass`) and `ms` |
 | `shutdown` | The controller settles a stop | Stop kind, book flags, whether a decision was in flight, and the archive entry for the stop request |
 | `risk_reset` | An operator clears a `REDUCING` latch with `nivra risk-reset` | Session, invoking user, modes before and after, the daily loss and drawdown at reset, book flags and open positions |
 | `secret_guard`, `research_request_failed` | See [model lanes](AGENT.md#diagnostics) | |

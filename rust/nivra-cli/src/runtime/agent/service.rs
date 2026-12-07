@@ -114,7 +114,9 @@ pub(crate) struct Cycle<'a> {
     /// during it: the pre-open strategy choice may run.
     pub prepared: bool,
     pub scanner: &'a Scanner,
-    pub store: &'a FeatureStore,
+    /// Locked only while a turn's evidence snapshot is captured, so the
+    /// strategy worker never waits on a model turn.
+    pub store: &'a std::sync::Mutex<FeatureStore>,
     pub index: Option<Value>,
     pub regime: Option<RegimeFacts>,
     pub strategy_health: Option<&'a strategy_run::StrategyHealth>,
@@ -1048,13 +1050,17 @@ impl LaneService {
             .decision_evidence
             .as_ref()
             .map(|settings| {
+                let store = cycle
+                    .store
+                    .lock()
+                    .map_err(|_| "feature_store_lock_poisoned")?;
                 decision_evidence::Snapshot::capture(
                     settings,
                     cycle.c.session,
                     cycle.now,
                     cycle.instruments,
                     cycle.scanner,
-                    cycle.store,
+                    &store,
                     cycle.index.clone(),
                 )
             })
@@ -1163,7 +1169,7 @@ mod tests {
         let mut service = LaneService::start(&cfg).unwrap();
         let portfolio = crate::runtime::tests::test_portfolio();
         let scanner = Scanner::default();
-        let store = FeatureStore::new(Default::default()).unwrap();
+        let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
         let cycle = Cycle {
             c: &c,
             cfg: &cfg,
@@ -1210,7 +1216,7 @@ mod tests {
         let mut service = LaneService::start(&cfg).unwrap();
         let portfolio = crate::runtime::tests::test_portfolio();
         let scanner = Scanner::default();
-        let store = FeatureStore::new(Default::default()).unwrap();
+        let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
         let nine = chrono::DateTime::parse_from_rfc3339(&format!("{}T09:00:00+05:30", c.session))
             .unwrap()
             .timestamp_millis();
@@ -1297,7 +1303,7 @@ mod tests {
         let (archive, mut recorded) = OptionWriter::fixture();
         let mut portfolio = allocated("5000", "15000");
         portfolio.options = Some(catalog("26040"));
-        let store = FeatureStore::new(Default::default()).unwrap();
+        let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
         let at = |hh, mm| {
             chrono::DateTime::parse_from_rfc3339(&format!("{}T{hh:02}:{mm:02}:00+05:30", c.session))
                 .unwrap()
