@@ -87,8 +87,11 @@ impl Controller {
                 day: local(agent_now).date_naive(),
                 m: minute(agent_now),
             },
-            active && history_admitted && self.universe.is_some() && self.read_failure.is_none(),
-            history_admitted && self.universe.is_some() && self.read_failure.is_none(),
+            active
+                && history_admitted
+                && self.universe.is_some()
+                && self.read_failures.trading().is_none(),
+            history_admitted && self.universe.is_some() && self.read_failures.trading().is_none(),
         );
         if t.day > self.config.session {
             match self.rollover(t)? {

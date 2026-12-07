@@ -17,6 +17,14 @@
   validator forwards them, and the host records at most 400 characters,
   ending a clipped reason with `…[clipped]`. Reasons that carry a secret are
   still refused.
+- **A failed options, depth or scanner read no longer stops cash trading.**
+  The controller keeps each read lane's last failure. Only a held or plan
+  read failure gates new cash decisions; a side lane that cannot reach the
+  broker no longer blocks the planner or marks the book
+  `read_unavailable_no_financial_action`. `/api/v1/summary` adds
+  `read_failures` by lane, and `read_failure_reason` now names only the
+  gating failure. `health_transition` diagnostics are written once a change
+  holds for two passes or five seconds and no longer track the feed mode.
 
 - **Dashboard Research lane conversation shows autonomous research turns.**
   `GET /api/v1/agent/transcript` now reads both book-scoped Pi sessions under

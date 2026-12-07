@@ -17,6 +17,23 @@ pub(in crate::runtime::wide) enum ReadKind {
 }
 
 impl ReadKind {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::Plan => "plan",
+            Self::Scanner { .. } => "scanner",
+            Self::Options => "options",
+            Self::Depth => "depth",
+            Self::ShadowHeld => "shadow_held",
+        }
+    }
+
+    /// Whether the read carries the cash book's protection or plan: only these
+    /// may stop new cash decisions when they fail.
+    pub(super) fn trading(self) -> bool {
+        matches!(self, Self::Held | Self::Plan)
+    }
+
     fn slot(self) -> usize {
         match self {
             Self::Held => 0,
@@ -215,6 +232,7 @@ impl Controller {
                     &self.config,
                     &mut self.p,
                     cfg.is_some(),
+                    kind.trading(),
                 )?)
             }
             Ok(rows) => match kind {
@@ -291,11 +309,10 @@ impl Controller {
             },
         };
         self.note_read_outcome(&outcome);
-        self.read_failure = outcome.failure;
+        let failed = outcome.failure.is_some();
+        self.read_failures.record(kind, outcome.failure);
         if let ReadKind::Scanner { .. } = kind {
-            if self.read_failure.is_none()
-                && let Some(universe) = &self.universe
-            {
+            if !failed && let Some(universe) = &self.universe {
                 self.scan
                     .ranking
                     .sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));

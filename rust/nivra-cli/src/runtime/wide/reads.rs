@@ -220,8 +220,12 @@ pub(super) fn record_read_failure(
     c: &Config,
     p: &mut Portfolio,
     supervised: bool,
+    trading: bool,
 ) -> Result<String> {
     match error {
+        // A side lane (options, depth, scanner) that cannot reach the broker
+        // leaves the cash book alone: no quote it would have carried can fill.
+        QuoteReadError::Transport(reason) if !trading => Ok(reason),
         QuoteReadError::Transport(reason) => {
             if supervised {
                 block_read_failure(db, c, p, &reason);

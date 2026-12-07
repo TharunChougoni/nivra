@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod choice_watch;
 mod close;
 mod dispatch;
+mod health;
 mod option_inputs;
 mod prepare;
 pub(super) mod quotes;
@@ -128,7 +129,7 @@ pub(super) struct Controller {
     history_attempt: HistoryAttempts,
     history_worker: Option<preparation::PreparationWorker>,
     planner_status: serde_json::Value,
-    read_failure: Option<String>,
+    read_failures: health::ReadFailures,
     reported: bool,
     retention_status: serde_json::Value,
     last_plan_read: i64,
@@ -173,7 +174,7 @@ pub(super) struct Controller {
     stop_seen: bool,
     halt_seen: bool,
     /// The last health snapshot written to `diagnostics.ndjson`.
-    diagnosed_health: serde_json::Value,
+    diagnosed_health: health::HealthNote,
     /// The pi lane failure last written to `diagnostics.ndjson`.
     agent_failure: Option<String>,
     session_started: bool,
@@ -722,7 +723,7 @@ impl Controller {
             history_attempt,
             history_worker: None,
             planner_status: serde_json::json!({"status":"disabled_no_plan"}),
-            read_failure: None,
+            read_failures: health::ReadFailures::default(),
             reported,
             retention_status: serde_json::json!({"status":"not_run"}),
             last_plan_read: 0,
@@ -756,7 +757,7 @@ impl Controller {
             stale_mark_alerted: BTreeSet::new(),
             stop_seen: false,
             halt_seen: false,
-            diagnosed_health: serde_json::Value::Null,
+            diagnosed_health: health::HealthNote::default(),
             agent_failure: None,
             session_started: false,
             last_fresh_receipt: None,
@@ -964,27 +965,29 @@ impl Controller {
                 "planner_reason":self.event_config_reason,
             }),
         );
-        self.diagnosed_health = serde_json::Value::Null;
+        self.diagnosed_health.reset();
     }
 
-    /// Write the book's health flags, read failure and feed mode when they
-    /// change, so a closed day's transitions survive host journal retention.
+    /// Write the book's health flags, read failures and feed fallback once a
+    /// change settles, so a closed day's transitions survive host journal
+    /// retention without one line per flapping read.
     fn note_health(&mut self, now: i64) {
         let p = &self.p;
+        let failures: BTreeMap<&str, &str> = self
+            .read_failures
+            .by_lane()
+            .iter()
+            .map(|(lane, reason)| (*lane, diagnostics::code(reason)))
+            .collect();
         let health = serde_json::json!({
             "health":diagnostics::code(&p.health),"halted":p.halted,"stopped":p.stopped,
             "closed":p.closed,
-            "read_failure":self.read_failure.as_deref().map(diagnostics::code),
-            "feed_mode":self.feed_health["mode"],"feed_fallback":self.feed_health["fallback"],
+            "read_failure":self.read_failures.trading().map(diagnostics::code),
+            "read_failures":failures,
+            "feed_fallback":self.feed_health["fallback"],
         });
-        if health != self.diagnosed_health {
-            diagnostics::note(
-                &self.config.directory,
-                now,
-                "health_transition",
-                health.clone(),
-            );
-            self.diagnosed_health = health;
+        if let Some(health) = self.diagnosed_health.settle(health, now) {
+            diagnostics::note(&self.config.directory, now, "health_transition", health);
         }
     }
 

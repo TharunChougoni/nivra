@@ -75,7 +75,7 @@ impl Controller {
         if !self.p.halted && self.universe.is_some() {
             include(
                 self.history_admitted()
-                    && self.read_failure.is_none()
+                    && self.read_failures.trading().is_none()
                     && !self.quote_reads.pending(ReadKind::Plan),
                 self.last_plan_read,
                 QUOTE_POLL_MS,
@@ -496,7 +496,7 @@ impl Controller {
     ) -> Result<()> {
         let c = &self.config;
         if history_admitted
-            && self.read_failure.is_none()
+            && self.read_failures.trading().is_none()
             && !self.p.halted
             && now - self.last_plan_read >= QUOTE_POLL_MS
             && !self.quote_reads.pending(ReadKind::Plan)
@@ -914,7 +914,7 @@ impl Controller {
                 .is_some_and(|age| (0..=freshness).contains(&age))
         });
         if fresh
-            && self.read_failure.is_none()
+            && self.read_failures.trading().is_none()
             && !self.p.stopped
             && !self.p.halted
             && !self.p.closed

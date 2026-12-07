@@ -285,7 +285,7 @@ impl Controller {
         self.retry = 0;
         self.last_scan = 0;
         self.reported = false;
-        self.read_failure = None;
+        self.read_failures.clear();
         self.planner_status = serde_json::json!({"status":"disabled_no_plan"});
         self.research_tasks_status = if self.config.planner_config.is_some() {
             serde_json::json!({
