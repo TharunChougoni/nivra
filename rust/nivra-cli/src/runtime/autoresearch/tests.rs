@@ -1059,6 +1059,11 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
     assert_eq!(next["incumbents"][0]["verdict"], "keep");
     assert_eq!(next["campaign"]["trials_used"], 1);
     assert_eq!(next["slot"], "new_family");
+    // A kept bar incumbent without a confirmed finalist waits on qualification.
+    assert_eq!(
+        super::status(&c, &cfg, now.load(Ordering::SeqCst))["promotion_blocker"],
+        "qualification"
+    );
 
     let store = open(&c).unwrap();
     let campaign = store.campaign("bars-v2").unwrap().unwrap();
@@ -1365,6 +1370,7 @@ fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
     assert_eq!(sealed.verdict.as_deref(), Some("reject"), "{sealed:?}");
     let report: Value = serde_json::from_slice(&store.object(sealed.evidence.as_ref().unwrap())?)?;
     assert_eq!(report["reason"], "net_not_positive");
+    assert_eq!(report["confirmation_mode"], "future_months");
     assert!(report["scored_dates"].as_u64().unwrap() > 30);
     drop(store);
     c.market_archive = None;

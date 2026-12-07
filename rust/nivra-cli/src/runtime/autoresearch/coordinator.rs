@@ -935,6 +935,34 @@ fn interpretation_brief(store: &Store, experiment: &Experiment) -> Result<Value>
     }))
 }
 
+/// Where a campaign's bar incumbents wait on their way to paper: no finalist
+/// confirmed yet or its confirmation rejected (`qualification`), a finalist in
+/// its holdout (`holdout`), or a confirmed finalist with no quote-replay
+/// translation kept yet (`quote_replay`). `None` without bar incumbents or
+/// once a quote-replay incumbent is kept.
+fn promotion_blocker(
+    store: &nivra_store::research_memory::Store,
+    campaign_id: i64,
+    holdout: Option<&nivra_store::research_memory::Holdout>,
+) -> Result<Option<&'static str>> {
+    let mut bars = false;
+    for cell in store.cells(campaign_id)? {
+        match store
+            .experiment(cell.incumbent_experiment_id)?
+            .map(|e| e.stage)
+        {
+            Some(Stage::QuoteReplay) => return Ok(None),
+            Some(Stage::Bars) => bars = true,
+            _ => {}
+        }
+    }
+    Ok(bars.then(|| match holdout {
+        Some(h) if h.state != "retired" => "holdout",
+        Some(h) if h.verdict.as_deref() == Some("keep") => "quote_replay",
+        _ => "qualification",
+    }))
+}
+
 /// The loop's state for the dashboard: the last step, today's budget left,
 /// the campaign allowance and the latest verdict. Read only.
 pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
@@ -993,6 +1021,11 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
             .map(|campaign| store.holdout(campaign.id))
             .transpose()?
             .flatten();
+        let promotion_blocker = campaign
+            .as_ref()
+            .map(|campaign| promotion_blocker(&store, campaign.id, holdout.as_ref()))
+            .transpose()?
+            .flatten();
         Ok(json!({
             "enabled":true,
             "state":report["state"],"reason":report["reason"],
@@ -1019,6 +1052,7 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
             "latest":latest,
             "options":super::options::status(c, &store)?,
             "incumbents":kept,
+            "promotion_blocker":promotion_blocker,
         }))
     };
     read().unwrap_or_else(|error| {

@@ -98,16 +98,22 @@ pub(super) fn advance(
     if !store.open_holdout_once(campaign.id)? {
         return Ok("holdout_already_opened");
     }
-    let result = confirm(c, cfg, store, &holdout, dates, stop);
-    let (verdict, evidence) = match result {
-        Ok((verdict, report)) => (verdict, store.put_object(&serde_json::to_vec(&report)?)?),
+    // The paper fast path confirms on the selection window it already saw;
+    // every report says which kind of confirmation it is.
+    let mode = if selection_holdout {
+        "selection_window"
+    } else {
+        "future_months"
+    };
+    let (verdict, mut report) = match confirm(c, cfg, store, &holdout, dates, stop) {
+        Ok(confirmed) => confirmed,
         Err(error) => (
             "inconclusive",
-            store.put_object(&serde_json::to_vec(&json!({
-                "reason":crate::runtime::harness::failure_reason(error.as_ref())
-            }))?)?,
+            json!({"reason":crate::runtime::harness::failure_reason(error.as_ref())}),
         ),
     };
+    report["confirmation_mode"] = json!(mode);
+    let evidence = store.put_object(&serde_json::to_vec(&report)?)?;
     store.finish_holdout(campaign.id, verdict, Some(&evidence))?;
     Ok(if verdict == "keep" {
         "holdout_passed"

@@ -51,6 +51,11 @@
   trade. Minutes the archive lacks stay without a bar, and an archive that
   cannot answer leaves the bars starting at the restart. Each restore writes
   an `intraday_restore` diagnostic.
+- **Paper-fast holdout confirmations stay labelled, and a parked campaign
+  says why.** Holdout confirmation reports carry `confirmation_mode`
+  (`selection_window` or `future_months`). `/api/v1/summary`'s
+  `research_loop` adds `promotion_blocker` (`qualification`, `holdout` or
+  `quote_replay`) while a campaign's bar incumbents wait on that step.
 
 - **Dashboard Research lane conversation shows autonomous research turns.**
   `GET /api/v1/agent/transcript` now reads both book-scoped Pi sessions under

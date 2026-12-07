@@ -155,7 +155,9 @@ only the lease's current generation may publish a result.
    `archive_bars_months_incomplete`, naming the expected and observed months.
    Confirmation waits with `waiting_for_holdout_tape` until the pinned release
    has bars on the confirmation window's last session, so a release that ends
-   before then never opens it.
+   before then never opens it. The confirmation report records
+   `confirmation_mode`: `future_months`, or `selection_window` when
+   `autoresearch.paper_holdout` confirms on the already-seen selection months.
    Every
    regular scheduled exchange date in the covered calendar must have bars. A
    verified special session, such as a Union Budget Sunday or Diwali Muhurat,
@@ -273,7 +275,11 @@ skill draft that the turn was for stays queued.
 Inspect the loop with `nivra research-loop --config PAPER_CONFIG status`, or in
 `/api/v1/summary` under `research_loop`. Both show only the latest step and its
 reason detail, when the loop next works (`next_work_ms`) and the configured
-`close_delay_minutes`; the API also carries the durable `stall` wait. Each
+`close_delay_minutes`; the API also carries the durable `stall` wait and
+`promotion_blocker`: where the campaign's bar incumbents wait on their way to
+paper (`qualification` before a finalist is confirmed or after it is rejected,
+`holdout` while its confirmation window runs, `quote_replay` once confirmed
+until a quote-replay translation is kept, `null` otherwise). Each
 change of state or reason is also appended to
 `SESSIONS_ROOT/research/loop.ndjson`, so you can read why the loop waited or
 failed overnight.
