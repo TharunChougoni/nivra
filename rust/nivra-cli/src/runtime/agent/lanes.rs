@@ -632,6 +632,7 @@ impl<'a> LaneRunner<'a> {
         let (turn_id, model_id) = (id.clone(), model_id(&model));
         let requests_served =
             lane == Lane::Desk && self.settings.lanes.contains_key(&Lane::Research);
+        let skills_root = self.settings.skills_root();
         let mut host = LaneHost {
             lane,
             clock: self.clock,
@@ -655,6 +656,7 @@ impl<'a> LaneRunner<'a> {
                     requests: &self.requests,
                     preempt: &self.preempt,
                     autoresearch: auto.map(|plan| plan.grant),
+                    skills: skills_root.as_deref(),
                 },
                 context.web.as_mut(),
             )?,

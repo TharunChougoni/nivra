@@ -334,7 +334,7 @@ test("a lane compaction threshold becomes a per-model reserve for the primary an
   });
 });
 
-test("skills load from default repo skills and the workspace skills dir Rust names, and read resolves both", async () => {
+test("skills load from default repo skills and the workspace skills dir Rust names, and every read reaches Rust as written", async () => {
   const defaultAbiPath = join(defaultSkills, "strategy-abi", "SKILL.md");
   const bookDir = mkdtempSync(join(tmpdir(), "nivra-agent-skills-book-"));
   // The research workspace lives outside the dated book, under the sessions root.
@@ -343,8 +343,6 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
   const workspaceSkillPath = join(workspaceSkills, "custom-gap-fade", "SKILL.md");
   writeFileSync(workspaceSkillPath, "---\nname: custom-gap-fade\ndescription: Procedure for testing gap-fade setups.\n---\n\n# Gap Fade\nTest on 3+ dates.\n");
 
-  // A session resumed after an upgrade still holds the old install's skill path.
-  const oldInstallPath = "/opt/agent-v0.1.0/skills/strategy-abi/SKILL.md";
   const script: FakeScript = {
     turns: [
       {
@@ -352,7 +350,6 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
         steps: [
           {
             tool_calls: [
-              { name: "read", args: { path: oldInstallPath } },
               { name: "read", args: { path: defaultAbiPath } },
               { name: "read", args: { path: workspaceSkillPath } },
             ],
@@ -389,15 +386,8 @@ test("skills load from default repo skills and the workspace skills dir Rust nam
   assert.ok(sysPrompt.includes("strategy-abi"));
   assert.ok(sysPrompt.includes("custom-gap-fade"));
 
-  const abiText = readFileSync(defaultAbiPath, "utf8");
-  const reads = agent.contextMessages("desk").flatMap((m) =>
-    m.role === "toolResult" && m.toolName === "read" ? [m.content.map((c) => (c.type === "text" ? c.text : "")).join("")] : [],
-  );
-  assert.equal(JSON.parse(reads[0] ?? "{}").text, abiText, "the old path serves the installed skill");
-
-  // Default skill read is handled locally without hitting Rust workspace_read;
-  // workspace skill absolute location is rewritten to workspace-relative skills/... for Rust.
-  assert.deepEqual(rustReadPaths, ["skills/custom-gap-fade/SKILL.md"]);
+  // Rust resolves absolute skill locations, shipped and workspace alike.
+  assert.deepEqual(rustReadPaths, [defaultAbiPath, workspaceSkillPath]);
   assert.ok(!sent.some((m) => m.type === "event" && m.event.kind === "skill_diagnostic"));
 
   // Adding a new workspace skill mid-session reloads on the next turn.

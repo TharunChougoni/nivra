@@ -429,6 +429,13 @@ a non-empty `description`.
   system prompt and loads matching skills with `read` when needed. Default skills cover `autoresearch`, `strategy-abi`,
   `backtest-methodology`, `regime-check`, `strategy-library` and
   `strategy-review`.
+- Rust resolves every bridged `read`. It takes a workspace-relative path or
+  an absolute path that canonicalizes strictly inside the lane's workspace or
+  the shipped skills beside the agent entry (`agent/skills` for
+  `agent/dist/src/main.js`), so a skill's `<location>` reads as listed. A miss
+  returns `error`, `readable_roots` and `nearest` (the closest existing
+  directory and its entries) instead of a bare code. (The research lane reads
+  with pi's own native `read`.)
 - The research lane drafts learned procedures at
   `skills-proposed/<name>/SKILL.md`. A draft never reaches discovery on its
   own: a review-lane turn approves or rejects it and Rust writes approved

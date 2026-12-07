@@ -35,6 +35,14 @@
   `packaging/rust/nivra-paper.service` to `~/.config/systemd/user/`, run
   `systemctl --user daemon-reload`, remove any drop-in that sets
   `MemoryHigh`, and restart `nivra-paper.service`.
+- **Desk and review `read` resolve skill paths in one place.** Rust's
+  `workspace_read` accepts absolute paths that canonicalize inside the
+  workspace or the shipped `agent/skills` beside the agent entry, and a miss
+  returns `readable_roots` and the nearest directory's entries. The agent's
+  TypeScript skill-path shim (`resolveSkillRead`) is gone, and the post-seal
+  task reads `strategy-review` only when a strategy was accepted that session.
+  Upgrade: rebuild the agent (`npm ci --prefix agent && npm run build --prefix
+  agent`) with the new binary.
 
 - **Dashboard Research lane conversation shows autonomous research turns.**
   `GET /api/v1/agent/transcript` now reads both book-scoped Pi sessions under

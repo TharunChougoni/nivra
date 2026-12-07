@@ -346,3 +346,77 @@ end
 }
 
 mod research;
+
+#[test]
+fn a_read_takes_absolute_paths_inside_readable_roots_and_maps_a_miss() {
+    let (dir, root, settings) = enabled_book();
+    fs::write(root.join("notes").join("brief.md"), "brief").unwrap();
+    // The shipped skills, reached through a symlinked install directory the
+    // way `~/nivra-current` names a release.
+    let install = tempfile::tempdir().unwrap();
+    let skill = install
+        .path()
+        .join("release")
+        .join("skills")
+        .join("regime-check");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "skill body").unwrap();
+    std::os::unix::fs::symlink(
+        install.path().join("release"),
+        install.path().join("current"),
+    )
+    .unwrap();
+    let skills = install.path().join("current").join("skills");
+    let workspace = WorkspaceRoot::book(dir.path(), &settings)
+        .unwrap()
+        .with_skills(Some(&skills));
+    let read = |path: &str| {
+        execute_in_root(
+            &workspace,
+            &settings,
+            WorkspaceScope::Decision,
+            WorkspaceOp::Read(path.to_owned()),
+        )
+    };
+    let absolute = root.join("notes").join("brief.md");
+    let note = read(absolute.to_str().unwrap()).unwrap();
+    assert_eq!(
+        (note["path"].as_str(), note["text"].as_str()),
+        (Some("notes/brief.md"), Some("brief"))
+    );
+    let skill_md = skills.join("regime-check").join("SKILL.md");
+    assert_eq!(
+        read(skill_md.to_str().unwrap()).unwrap()["text"],
+        "skill body"
+    );
+    // Outside every readable root, or not there: a miss the model can act on.
+    let outside = install.path().join("release").join("other.md");
+    fs::write(&outside, "private").unwrap();
+    for path in [outside.to_str().unwrap(), "notes/missing.md"] {
+        let error = read(path).unwrap_err();
+        assert_eq!(
+            crate::runtime::failure_code(error.as_ref()),
+            "workspace_missing"
+        );
+    }
+    let miss = read_miss(&workspace, "notes/missing.md");
+    assert_eq!(miss["error"], "workspace_missing");
+    assert_eq!(miss["readable_roots"].as_array().unwrap().len(), 2);
+    assert_eq!(miss["nearest"]["path"], "notes");
+    assert!(
+        miss["nearest"]["entries"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("brief.md"))
+    );
+    let missing_skill = skills.join("regime-chek").join("SKILL.md");
+    let miss = read_miss(&workspace, missing_skill.to_str().unwrap());
+    assert!(
+        miss["nearest"]["entries"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("regime-check/")),
+        "{miss}"
+    );
+    assert!(read("../paper.sqlite").is_err());
+}

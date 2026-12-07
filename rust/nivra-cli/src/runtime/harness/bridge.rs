@@ -31,6 +31,8 @@ pub(crate) struct LaneGrant<'a> {
     pub preempt: &'a std::sync::atomic::AtomicBool,
     /// Held by an autonomous research-loop turn; it alone may submit experiments.
     pub autoresearch: Option<super::autoresearch::AutoGrant>,
+    /// The agent's shipped skills, readable by absolute path.
+    pub skills: Option<&'a Path>,
 }
 
 /// One lane turn's tool executor.
@@ -242,17 +244,27 @@ impl<'a> Bridge<'a> {
             }
             Tool::Workspace(op) => {
                 let settings = cfg.workspace.as_ref().ok_or("harness_workspace_disabled")?;
-                super::workspace::execute_in_root(
-                    &super::workspace::WorkspaceRoot::for_scope(
-                        c,
-                        cfg,
-                        settings,
-                        self.grant.workspace,
-                    )?,
+                let root = super::workspace::WorkspaceRoot::for_scope(
+                    c,
+                    cfg,
                     settings,
                     self.grant.workspace,
-                    op,
                 )?
+                .with_skills(self.grant.skills);
+                let read = match &op {
+                    super::workspace::WorkspaceOp::Read(path) => Some(path.clone()),
+                    _ => None,
+                };
+                match super::workspace::execute_in_root(&root, settings, self.grant.workspace, op) {
+                    // A model's read that missed gets a map, not a bare code.
+                    Err(error)
+                        if crate::runtime::failure_code(error.as_ref()) == "workspace_missing"
+                            && let Some(path) = read =>
+                    {
+                        super::workspace::read_miss(&root, &path)
+                    }
+                    result => result?,
+                }
             }
             Tool::Memory(op) => {
                 let preempt = self.grant.preempt;

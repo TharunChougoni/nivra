@@ -193,6 +193,11 @@ impl AgentSettings {
             Err("agent_settings_invalid".into())
         }
     }
+    /// The shipped skills beside the agent entry: `agent/skills` for
+    /// `agent/dist/src/main.js`, as the agent itself loads them.
+    pub(crate) fn skills_root(&self) -> Option<PathBuf> {
+        Some(self.entry.ancestors().nth(3)?.join("skills"))
+    }
     pub(crate) fn triggers(&self) -> TriggerSettings {
         self.triggers.clone().unwrap_or_default()
     }

@@ -34,7 +34,7 @@ import {
   type TurnStatus,
   type Usage,
 } from "./protocol.js";
-import { type LoadedLaneSkills, loadLaneSkills, resolveSkillRead } from "./skills.js";
+import { type LoadedLaneSkills, loadLaneSkills } from "./skills.js";
 
 export interface AgentOptions {
   runtime: ModelRuntime;
@@ -301,19 +301,8 @@ export class LaneAgent {
       execute: async (toolCallId, params) => {
         const turn = this.active;
         if (!turn) throw new Error("agent_turn_missing");
-        let args = (params ?? {}) as JsonValue;
-        if (spec.name === "read" && params && typeof params === "object" && "path" in params && typeof (params as { path?: unknown }).path === "string") {
-          const laneState = this.sessions.get(turn.request.lane);
-          if (laneState) {
-            const resolved = resolveSkillRead((params as { path: string }).path, laneState.skillsState.current);
-            if (resolved?.kind === "local") {
-              return { content: [{ type: "text", text: JSON.stringify(resolved.output) }], details: undefined };
-            }
-            if (resolved?.kind === "rewrite") {
-              args = { ...(params as JsonObject), path: resolved.path };
-            }
-          }
-        }
+        // Rust resolves every read, absolute skill locations included.
+        const args = (params ?? {}) as JsonValue;
         const callId = bridgeCallId(toolCallId, turn.callIds);
         const output = await new Promise<JsonValue>((resolve, reject) => {
           turn.pending.set(callId, { resolve, reject });
