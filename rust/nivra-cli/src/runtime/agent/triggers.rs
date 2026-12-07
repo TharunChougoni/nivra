@@ -290,7 +290,7 @@ pub(crate) struct TriggerEngine {
     drifted: BTreeSet<String>,
     pre_open: bool,
     strategy_search: bool,
-    health_cooldown_until: BTreeMap<&'static str, i64>,
+    health_cooldown_until: BTreeMap<String, i64>,
     sealed: bool,
     after_close: bool,
     pending: BTreeMap<Lane, Vec<Trigger>>,
@@ -351,6 +351,62 @@ impl TriggerEngine {
             self.push(trigger.clone());
         }
         fired
+    }
+
+    /// Rebuild what a restarted controller must not repeat from the
+    /// session's journal: the once-a-session triggers stay spent, the regime
+    /// and health cooldowns run from when they fired, and reported drift stays
+    /// reported. A trigger that fired but no turn took or skipped waits again,
+    /// in the order it fired.
+    pub(crate) fn restore(&mut self, fired: Vec<Trigger>, mut taken: Vec<Trigger>) {
+        for trigger in fired {
+            self.spend(&trigger);
+            match taken.iter().position(|took| *took == trigger) {
+                Some(index) => {
+                    taken.swap_remove(index);
+                }
+                None => self.push(trigger),
+            }
+        }
+    }
+
+    fn spend(&mut self, trigger: &Trigger) {
+        let at = trigger.observed_ms;
+        let desk = &self.settings.desk;
+        match (trigger.kind, trigger.reason.as_str()) {
+            (TriggerKind::Schedule, "open") => {
+                self.schedule.insert("open");
+            }
+            (TriggerKind::Schedule, "pre_close") => {
+                self.schedule.insert("pre_close");
+            }
+            (TriggerKind::Schedule, "regime_changed") => {
+                let until = at.saturating_add(desk.regime_cooldown_ms);
+                self.regime_cooldown_until = self.regime_cooldown_until.max(Some(until));
+            }
+            (TriggerKind::StrategyHealth, reason) => {
+                let until = at.saturating_add(desk.strategy_health.cooldown_ms);
+                let held = self
+                    .health_cooldown_until
+                    .entry(reason.to_owned())
+                    .or_insert(until);
+                *held = (*held).max(until);
+            }
+            (TriggerKind::PreOpen, _) => self.pre_open = true,
+            (TriggerKind::StrategySearch, _) => self.strategy_search = true,
+            (TriggerKind::Seal, _) => self.sealed = true,
+            (TriggerKind::AfterClose, _) => self.after_close = true,
+            (TriggerKind::Drift, _) => {
+                if let Some(name) = trigger
+                    .instrument_key
+                    .as_deref()
+                    .and_then(|key| key.strip_prefix("ranker:"))
+                {
+                    self.drifted.insert(name.to_owned());
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Queue a trigger raised outside the scan cycle, such as the agenda a

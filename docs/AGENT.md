@@ -278,6 +278,16 @@ the book is halted, stopped or closed. Any turn is skipped when its lane is not
 configured or its budget is spent. Each outcome goes to `triggers.ndjson` as
 `fired`, `dispatched`, `skipped` or `deferred`.
 
+A restarted controller reads this session's `triggers.ndjson` back before its
+first scan. A once-a-session trigger that already fired (`pre_open`, `open`,
+`pre_close`, `strategy_search`, `seal`, `after_close`) stays spent, the
+`regime_changed` and per-reason `strategy_health` cooldowns run from the
+original firing, and reported drift stays reported. A trigger that fired but
+was never dispatched or skipped is queued again with its original time. A turn
+that was running when the controller stopped counts as taken. A journal that
+cannot be read writes `trigger_restore_failed` to `diagnostics.ndjson` and the
+triggers start fresh.
+
 ### Who enters cash positions
 
 Cash entries belong to the strategies: an accepted schema-v3 library version that

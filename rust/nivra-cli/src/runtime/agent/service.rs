@@ -344,10 +344,65 @@ fn work(
     let _ = agent.shutdown();
 }
 
+/// Newest bytes of `triggers.ndjson` a restart reads back.
+const TRIGGER_JOURNAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// One `triggers.ndjson` line as a restart reads it back.
+#[derive(serde::Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum Journaled {
+    Fired {
+        trigger: Trigger,
+    },
+    Dispatched {
+        triggers: Vec<Trigger>,
+    },
+    Skipped {
+        triggers: Vec<Trigger>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+/// The session's fired triggers, and those a turn took or skipped, in
+/// journal order. A missing journal holds none. A line that does not parse,
+/// such as a final line a crash cut off, is no evidence and is passed over.
+fn journaled_triggers(c: &Config) -> Result<(Vec<Trigger>, Vec<Trigger>)> {
+    let path = lanes::root(c).join("triggers.ndjson");
+    let bytes = match crate::read_bounded(&path, TRIGGER_JOURNAL_MAX_BYTES) {
+        Ok(bytes) => bytes,
+        Err(()) if !path.exists() => return Ok(Default::default()),
+        Err(()) => return Err("agent_trigger_journal_unreadable".into()),
+    };
+    let (mut fired, mut taken) = (Vec::new(), Vec::new());
+    for line in bytes.split(|byte| *byte == b'\n') {
+        match serde_json::from_slice(line) {
+            Ok(Journaled::Fired { trigger }) => fired.push(trigger),
+            Ok(Journaled::Dispatched { triggers } | Journaled::Skipped { triggers }) => {
+                taken.extend(triggers)
+            }
+            Ok(Journaled::Other) | Err(_) => {}
+        }
+    }
+    Ok((fired, taken))
+}
+
 impl LaneService {
     /// `None` without a `planner.agent` block: no agent process, no triggers.
-    pub(crate) fn start(cfg: &PlannerConfig) -> Option<Self> {
+    /// The trigger engine resumes from this session's journal, so a restart
+    /// does not fire again what already fired.
+    pub(crate) fn start(c: &Config, cfg: &PlannerConfig) -> Option<Self> {
         let settings = cfg.agent.clone()?;
+        let mut engine = TriggerEngine::new(settings.triggers());
+        match journaled_triggers(c) {
+            Ok((fired, taken)) => engine.restore(fired, taken),
+            Err(error) => crate::runtime::diagnostics::note(
+                &c.directory,
+                crate::runtime::millis(),
+                "trigger_restore_failed",
+                json!({"reason":crate::runtime::failure_code(error.as_ref())}),
+            ),
+        }
         let (jobs, inbox) = sync_channel(1);
         let (out, done) = channel();
         let preempt = Arc::new(AtomicBool::new(false));
@@ -359,7 +414,7 @@ impl LaneService {
             .ok()?;
         Some(Self {
             mode: settings.mode,
-            engine: TriggerEngine::new(settings.triggers()),
+            engine,
             settings,
             jobs: Some(jobs),
             done,
@@ -945,7 +1000,7 @@ mod tests {
             max_age_ms: 0,
             ..Default::default()
         });
-        let mut service = LaneService::start(&cfg).unwrap();
+        let mut service = LaneService::start(&c, &cfg).unwrap();
         let portfolio = crate::runtime::tests::test_portfolio();
         let scanner = Scanner::default();
         let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
@@ -992,7 +1047,7 @@ mod tests {
             fallback: vec!["vwap_trend".into()],
             ..Default::default()
         });
-        let mut service = LaneService::start(&cfg).unwrap();
+        let mut service = LaneService::start(&c, &cfg).unwrap();
         let portfolio = crate::runtime::tests::test_portfolio();
         let scanner = Scanner::default();
         let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
@@ -1073,7 +1128,7 @@ mod tests {
             fallback: vec!["vwap_trend".into()],
             ..Default::default()
         });
-        let mut service = LaneService::start(&cfg).unwrap();
+        let mut service = LaneService::start(&c, &cfg).unwrap();
         // Hold the worker's channels so each turn is settled by hand.
         let (jobs, inbox) = sync_channel(1);
         let (out, done) = channel();

@@ -132,7 +132,7 @@ impl TriggerEngine {
                     })
             {
                 self.health_cooldown_until.insert(
-                    reason,
+                    reason.to_owned(),
                     observation.now.saturating_add(thresholds.cooldown_ms),
                 );
                 fired.push(Trigger::new(

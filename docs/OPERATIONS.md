@@ -686,6 +686,7 @@ past the cap one `diagnostics_capped` line ends it. Each line has `at_ms` and
 | `failure` | The pi lanes fail a pass, or the paper runtime exits on an error | `stage` and a static `reason` code |
 | `intraday_restore` | The controller starts mid-session and rebuilds the day's bars from the archive | `status` (`restored`, `partial` or `unavailable`), the window and per-source observation counts or `reason` |
 | `pass_slow` | One controller pass phase, or a whole pass, takes more than 10 s | `phase` (or `pass`) and `ms` |
+| `trigger_restore_failed` | The controller starts and cannot read the session's `triggers.ndjson` back, so its triggers start fresh | `reason` |
 | `shutdown` | The controller settles a stop | Stop kind, book flags, whether a decision was in flight, and the archive entry for the stop request |
 | `risk_reset` | An operator clears a `REDUCING` latch with `nivra risk-reset` | Session, invoking user, modes before and after, the daily loss and drawdown at reset, book flags and open positions |
 | `secret_guard`, `research_request_failed` | See [model lanes](AGENT.md#diagnostics) | |

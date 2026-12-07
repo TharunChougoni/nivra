@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **A mid-session restart no longer fires every trigger again.** The pi
+  lanes rebuild the trigger engine from the session's `triggers.ndjson`:
+  once-a-session triggers stay spent, `regime_changed` and per-reason
+  `strategy_health` cooldowns run from the original firing, and a trigger
+  that fired but never reached a turn is queued again. An unreadable journal
+  writes `trigger_restore_failed` to `diagnostics.ndjson` and starts fresh.
 - **The controller pass stops re-reading unchanged files.** Lane spend
   (`usage.json`), strategy supervision (the strategy library's controls and
   entries), the research-loop status (`research.sqlite`), the dashboard's

@@ -466,7 +466,7 @@ fn attach_agent(
         if redecision::initialize(db, c, p, Some(&cfg), millis())? {
             redecision::decision_startup_check(db, c, &cfg)?;
         }
-        let agent = super::super::agent::service::LaneService::start(&cfg)
+        let agent = super::super::agent::service::LaneService::start(c, &cfg)
             .ok_or("pi_paper_service_unavailable")?;
         Ok((cfg, agent))
     })();

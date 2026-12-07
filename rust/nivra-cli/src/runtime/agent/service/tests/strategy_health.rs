@@ -14,7 +14,7 @@ fn strategy_health_dispatches_without_a_ranking_and_reaches_the_rendered_brief()
         options_fallback: vec!["nifty_option_orb_vwap".into()],
         ..Default::default()
     });
-    let mut service = LaneService::start(&cfg).unwrap();
+    let mut service = LaneService::start(&c, &cfg).unwrap();
     let (jobs, inbox) = sync_channel(1);
     service.jobs = Some(jobs);
     let portfolio = crate::runtime::tests::test_portfolio();
@@ -224,7 +224,7 @@ fn assert_host_rotation(refused: bool) {
     let scanner = Scanner::default();
     let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
     let mut db = crate::runtime::open_book(&c).unwrap();
-    let mut service = LaneService::start(&cfg).unwrap();
+    let mut service = LaneService::start(&c, &cfg).unwrap();
     let (jobs, inbox) = sync_channel(1);
     service.jobs = Some(jobs);
     let health = StrategyHealth {
@@ -396,7 +396,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
     let scanner = Scanner::default();
     let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
     let mut db = crate::runtime::open_book(&c).unwrap();
-    let mut service = LaneService::start(&cfg).unwrap();
+    let mut service = LaneService::start(&c, &cfg).unwrap();
     let (jobs, _inbox) = sync_channel(4);
     service.jobs = Some(jobs);
     let health = StrategyHealth {
@@ -487,7 +487,7 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
         .to_string(),
     )
     .unwrap();
-    let mut restarted = LaneService::start(&cfg).unwrap();
+    let mut restarted = LaneService::start(&c, &cfg).unwrap();
     let (jobs2, _inbox2) = sync_channel(4);
     restarted.jobs = Some(jobs2);
     let boundary = Cycle {
@@ -526,4 +526,115 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
     );
     assert_eq!(switched.last_switch_session, Some(c_next.session));
     restarted.stop();
+}
+
+#[test]
+fn a_restart_keeps_fired_triggers_spent_and_requeues_the_untaken() {
+    use crate::runtime::wide::strategy_run::{HealthBasis, StrategyHealth};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (c, mut cfg) = crate::runtime::decision::decision_fixture_config(dir.path());
+    cfg.agent.as_mut().unwrap().mode = AgentMode::Shadow;
+    cfg.strategy_execution = Some(planner::StrategyExecution {
+        enabled: true,
+        fallback: vec!["vwap_trend".into()],
+        ..Default::default()
+    });
+    let portfolio = crate::runtime::tests::test_portfolio();
+    let scanner = Scanner::default();
+    let store = std::sync::Mutex::new(FeatureStore::new(Default::default()).unwrap());
+    let mut db = crate::runtime::open_book(&c).unwrap();
+    let idle = StrategyHealth {
+        active_strategy_id: Some("fallback:vwap_trend".into()),
+        active_basis: HealthBasis::Accepted,
+        fresh_prospects: true,
+        idle_minutes: 15,
+        ..StrategyHealth::default()
+    };
+    let behind = StrategyHealth {
+        session_net_pnl_bps: Some(5.0),
+        replay_expected_bps: Some(80.0),
+        ..idle.clone()
+    };
+    let cycle = |now: i64, health| Cycle {
+        c: &c,
+        cfg: &cfg,
+        now,
+        minute: 600,
+        sealed: false,
+        portfolio: &portfolio,
+        instruments: &[],
+        ranking: &[],
+        decision_ready: true,
+        prepared: true,
+        scanner: &scanner,
+        store: &store,
+        index: None,
+        regime: None,
+        strategy_health: Some(health),
+        options_status: Value::Null,
+        spot: None,
+        option_archive: None,
+    };
+    let start = |service: &mut Option<LaneService>| {
+        if let Some(old) = service.take() {
+            old.stop();
+        }
+        let mut next = LaneService::start(&c, &cfg).unwrap();
+        // One slot: a second turn waits while the first is not taken.
+        let (jobs, inbox) = sync_channel(1);
+        next.jobs = Some(jobs);
+        *service = Some(next);
+        inbox
+    };
+    let reasons = |work: &Work| {
+        work.triggers
+            .iter()
+            .map(|t| t.reason.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let fired = || {
+        std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson"))
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(r#""event":"fired""#))
+            .count()
+    };
+    let at = OPEN + 45 * 60_000;
+    let mut service = None;
+
+    let inbox = start(&mut service);
+    let running = service.as_mut().unwrap();
+    running.tick(&cycle(at, &idle), &mut db).unwrap();
+    // The first turn holds the worker, so the next trigger fires and waits.
+    running.tick(&cycle(at + 1_000, &behind), &mut db).unwrap();
+    assert_eq!(reasons(&inbox.try_recv().unwrap().work), ["idle"]);
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(fired(), 2);
+
+    // Two minutes later the controller restarts mid-session.
+    let inbox = start(&mut service);
+    let restarted = service.as_mut().unwrap();
+    restarted
+        .tick(&cycle(at + 120_000, &behind), &mut db)
+        .unwrap();
+    let work = inbox.try_recv().unwrap().work;
+    assert_eq!(reasons(&work), ["below_expectation"]);
+    assert_eq!(work.triggers[0].observed_ms, at + 1_000);
+    assert_eq!(fired(), 2, "nothing fires again inside its cooldown");
+
+    // Once the cooldown has run from the original firing, it fires again.
+    let cooldown = cfg
+        .agent
+        .as_ref()
+        .unwrap()
+        .triggers()
+        .desk
+        .strategy_health
+        .cooldown_ms;
+    restarted
+        .tick(&cycle(at + cooldown, &idle), &mut db)
+        .unwrap();
+    assert_eq!(reasons(&inbox.try_recv().unwrap().work), ["idle"]);
+    service.unwrap().stop();
 }
