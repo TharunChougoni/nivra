@@ -556,7 +556,9 @@ fn advance(
             return Ok(wait("goal_achieved"));
         }
         brief["kind"] = json!("autoresearch_goal");
-        brief["instructions"] = json!(GOAL_TASK);
+        if brief["confirmed_finalist"].is_null() {
+            brief["instructions"] = json!(GOAL_TASK);
+        }
         brief["goal"] = json!({
             "objective": goal.objective,
             "target_incumbents": goal.target_incumbents,

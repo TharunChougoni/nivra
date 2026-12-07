@@ -13,6 +13,19 @@ pub(crate) const MIN_SELECTION_MONTHS: u32 = 3;
 /// The longest delay after a close the loop accepts.
 pub(crate) const MAX_DELAY_AFTER_CLOSE_MINUTES: u32 = 8 * 60 + 30;
 
+/// How paper-mode autoresearch chooses its finalist confirmation window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PaperHoldoutMode {
+    /// Strict default: reserve two future calendar months after the freeze month.
+    #[default]
+    FutureMonths,
+    /// Paper dev fast-path: confirm immediately on the campaign's already-reserved
+    /// `selection_months` out-of-sample window so winners can translate to
+    /// `quote_replay` and enter shadow without a two-month calendar wait.
+    SelectionWindow,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct AutoresearchSettings {
@@ -49,6 +62,8 @@ pub(crate) struct AutoresearchSettings {
     pub forward_sessions_paper: u32,
     /// Forward shadow sessions a live candidate would need. Live is out of scope.
     pub forward_sessions_live: u32,
+    /// Paper-only holdout confirmation window policy.
+    pub paper_holdout: PaperHoldoutMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -135,6 +150,7 @@ impl Default for AutoresearchSettings {
             goal: None,
             forward_sessions_paper: 1,
             forward_sessions_live: 10,
+            paper_holdout: PaperHoldoutMode::FutureMonths,
         }
     }
 }
@@ -236,5 +252,19 @@ impl AutoresearchSettings {
             calls: self.day.calls,
             usd_micros: usd_micros(self.day.usd),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paper_holdout_defaults_to_future_months_and_accepts_selection_window() {
+        let default: AutoresearchSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(default.paper_holdout, PaperHoldoutMode::FutureMonths);
+        let fast: AutoresearchSettings =
+            serde_json::from_str(r#"{"paper_holdout":"selection_window"}"#).unwrap();
+        assert_eq!(fast.paper_holdout, PaperHoldoutMode::SelectionWindow);
     }
 }

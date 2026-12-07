@@ -29,6 +29,7 @@
 		"idle_poll_ms": 300000,
 		"skill_review": true,
 		"forward_sessions_paper": 1,
-		"forward_sessions_live": 10
+		"forward_sessions_live": 10,
+		"paper_holdout": "future_months"
 	}
 }

@@ -1,4 +1,5 @@
 use super::jobs::{self, BarManifest};
+use super::settings::PaperHoldoutMode;
 use crate::runtime::harness::research as harness;
 use crate::runtime::planner::PlannerConfig;
 use crate::runtime::{Config, Result};
@@ -33,29 +34,44 @@ pub(super) fn advance(
     now: i64,
     stop: &dyn Fn() -> bool,
 ) -> Result<&'static str> {
-    let Some(holdout) = store.holdout(campaign.id)? else {
-        let finalist = store
-            .cells(campaign.id)?
-            .into_iter()
-            .map(|cell| store.experiment(cell.incumbent_experiment_id))
-            .collect::<std::result::Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .filter(|e| e.stage == Stage::Bars && e.status == "scored")
-            .filter_map(|e| e.score.as_ref().map(|score| (score.net_pnl, e.id)))
-            .max_by_key(|&(net, id)| (net, std::cmp::Reverse(id)));
-        let Some((_, finalist)) = finalist else {
-            return Ok("qualification_no_finalist");
-        };
-        let (from, to) = future_months(now)?;
-        let Some(_slot) = harness::compute_slot(c)? else {
-            return Ok("research_compute_busy");
-        };
-        return Ok(if store.freeze_finalist(campaign.id, finalist, from, to)? {
-            "waiting_for_future_holdout"
-        } else {
-            "research_holdout_window_reserved"
-        });
+    let selection_holdout = cfg
+        .autoresearch
+        .as_ref()
+        .is_some_and(|a| a.paper_holdout == PaperHoldoutMode::SelectionWindow);
+    let holdout = match store.holdout(campaign.id)? {
+        Some(holdout) => holdout,
+        None => {
+            let finalist = store
+                .cells(campaign.id)?
+                .into_iter()
+                .map(|cell| store.experiment(cell.incumbent_experiment_id))
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .filter(|e| e.stage == Stage::Bars && e.status == "scored")
+                .filter_map(|e| e.score.as_ref().map(|score| (score.net_pnl, e.id)))
+                .max_by_key(|&(net, id)| (net, std::cmp::Reverse(id)));
+            let Some((_, finalist)) = finalist else {
+                return Ok("qualification_no_finalist");
+            };
+            let (from, to) = if selection_holdout {
+                (campaign.selection_from, campaign.development_to)
+            } else {
+                future_months(now)?
+            };
+            let Some(_slot) = harness::compute_slot(c)? else {
+                return Ok("research_compute_busy");
+            };
+            if !store.freeze_finalist(campaign.id, finalist, from, to)? {
+                return Ok("research_holdout_window_reserved");
+            }
+            if !selection_holdout {
+                return Ok("waiting_for_future_holdout");
+            }
+            store
+                .holdout(campaign.id)?
+                .ok_or("research_holdout_window_reserved")?
+        }
     };
     match holdout.state.as_str() {
         "retired" if holdout.verdict.as_deref() == Some("keep") => return Ok("holdout_passed"),
@@ -73,7 +89,7 @@ pub(super) fn advance(
     let Some(last) = dates.last().filter(|&&day| day <= last_sealed) else {
         return Ok("waiting_for_future_holdout");
     };
-    if !holdout_covered(c, store, &holdout, *last)? {
+    if !holdout_covered(c, store, &holdout, *last, selection_holdout)? {
         return Ok("waiting_for_holdout_tape");
     }
     let Some(_slot) = harness::compute_slot(c)? else {
@@ -103,7 +119,13 @@ pub(super) fn advance(
 /// Whether the finalist's own source has bars on `last`. A campaign on a
 /// research history release confirms only from that release, so it waits
 /// instead of opening its one confirmation on the live archive's coverage.
-fn holdout_covered(c: &Config, store: &Store, holdout: &Holdout, last: NaiveDate) -> Result<bool> {
+fn holdout_covered(
+    c: &Config,
+    store: &Store,
+    holdout: &Holdout,
+    last: NaiveDate,
+    selection_holdout: bool,
+) -> Result<bool> {
     let finalist = store
         .experiment(holdout.finalist)?
         .ok_or("research_finalist_unavailable")?;
@@ -112,12 +134,20 @@ fn holdout_covered(c: &Config, store: &Store, holdout: &Holdout, last: NaiveDate
         return super::cli::archive_covers(c, last);
     };
     let window = nivra_store::market_archive::BarWindow {
-        from: last,
-        to: last,
+        from: if selection_holdout {
+            holdout.from
+        } else {
+            last
+        },
+        to: if selection_holdout { holdout.to } else { last },
         ..manifest.window
     };
     let (_, snapshot) = jobs::read_snapshot(c, Some(&release), &window)?;
-    Ok(snapshot.dates == [last])
+    if selection_holdout {
+        Ok(!snapshot.dates.is_empty())
+    } else {
+        Ok(snapshot.dates == [last])
+    }
 }
 
 pub(super) fn exchange_dates(c: &Config, from: NaiveDate, to: NaiveDate) -> Result<Vec<NaiveDate>> {
@@ -168,7 +198,13 @@ fn confirm(
         .copied()
         .filter(|day| *day >= holdout.from)
         .collect();
-    if observed != expected {
+    let selection_release_ok = cfg
+        .autoresearch
+        .as_ref()
+        .is_some_and(|a| a.paper_holdout == PaperHoldoutMode::SelectionWindow)
+        && manifest.release.is_some()
+        && !observed.is_empty();
+    if !selection_release_ok && observed != expected {
         return Err("research_holdout_coverage_incomplete".into());
     }
     manifest.splits.training_to_ms = ist_midnight_ms(holdout.from) - 1;

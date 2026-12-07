@@ -28,6 +28,15 @@
 
 ### Added
 
+- **Optional paper-mode selection-window holdout confirmation (`autoresearch.paper_holdout`).**
+  Set `autoresearch.paper_holdout` to `"selection_window"` in the planner config
+  to confirm a campaign finalist immediately on its already-reserved
+  `selection_months` out-of-sample window instead of waiting two future calendar
+  months (`"future_months"`, default), allowing bar winners to translate to
+  `quote_replay` and enter paper shadow without a two-month calendar wait. Also
+  preserves the `confirmed_finalist` translation instruction in `autoresearch_goal`
+  mode so goal-driven runs hand off confirmed finalists to `quote_replay`.
+
 - **Tavily search provider in `web_tools` (`provider: "tavily"`).** Adds
   SSRF-checked, Bearer-authenticated `POST` search against the configured
   Tavily endpoint (key read from `api_key_file`, never logged or exposed in
