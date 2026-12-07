@@ -1694,7 +1694,8 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
         Some("fallback:vwap_trend")
     );
 
-    // An empty queue still needs a completed diagnostic to name a challenger.
+    // Once the queue empties with no completed diagnostic, a configured
+    // fallback no longer waits on one: the switch goes ahead, labelled.
     drop(held);
     let deadline = Instant::now() + std::time::Duration::from_secs(120);
     while !pending(&c, c.session, "desk").unwrap().is_empty() {
@@ -1723,19 +1724,19 @@ fn a_switch_waits_for_the_lanes_comparison_replays() {
         )
         .unwrap();
     let switch = peer.join().unwrap();
-    assert_eq!(switch["ok"], false, "{switch}");
+    assert_eq!(switch["ok"], true, "{switch}");
     assert_eq!(
-        switch["error"],
-        "agent_strategy_select_comparison_held: comparison_required"
+        switch["output"]["comparison_override"],
+        "comparison_unavailable_fallback"
     );
     assert_eq!(
         running_strategy(&c, &cfg).as_deref(),
-        Some("fallback:vwap_trend")
+        Some("fallback:vwap_reversion")
     );
 }
 
 #[test]
-fn a_refused_diagnostic_keeps_the_incumbent_after_the_queue_empties() {
+fn a_refused_diagnostic_lets_a_fallback_through_after_the_queue_empties() {
     use crate::runtime::{autoresearch, strategy_rotation::Hold};
 
     let dir = tempfile::tempdir().unwrap();
@@ -1837,17 +1838,17 @@ fn a_refused_diagnostic_keeps_the_incumbent_after_the_queue_empties() {
         assert_eq!(batch["reason"], "comparison_window_protected");
         assert!(batch["legs"].is_null(), "{batch}");
     }
+    // A refused comparison cannot pin the sleeve: the fallback switch goes
+    // ahead under its visible override and leaves no hold behind.
     assert_eq!(
-        switch["error"],
-        "agent_strategy_select_comparison_held: comparison_window_protected"
+        switch["output"]["comparison_override"], "comparison_unavailable_fallback",
+        "{switch}"
     );
     assert_eq!(
         running_strategy(&c, &cfg).as_deref(),
-        Some("fallback:vwap_trend")
+        Some("fallback:vwap_reversion")
     );
-    let hold = Hold::read(&c, c.session).unwrap().unwrap();
-    assert_eq!(hold.running, "fallback:vwap_trend");
-    assert_eq!(hold.reason, "comparison_window_protected");
+    assert!(Hold::read(&c, c.session).unwrap().is_none());
     assert_eq!(
         db.query_row("SELECT holdout_state FROM campaign", [], |row| row
             .get::<_, String>(0))

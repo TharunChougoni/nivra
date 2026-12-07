@@ -216,6 +216,23 @@ pub(crate) fn select(selection: &Selection<'_>) -> Decision {
         // partial evidence.
         Step::Hold { reason, awaiting } => Decision::Keep { reason, awaiting },
         Step::Rotate(target) => {
+            // No usable comparison cannot hold a cash sleeve on its
+            // incumbent: a configured fallback may still take it, visibly.
+            if super::fallback_override(
+                Some(&target),
+                selection.evidence,
+                selection.incumbent,
+                selection.session,
+                selection.policy_sha256,
+            ) {
+                if !selection.eligible.contains(&target) {
+                    return ineligible(selection, "selection_challenger_ineligible");
+                }
+                return Decision::Switch {
+                    to: target,
+                    reason: super::COMPARISON_UNAVAILABLE_FALLBACK.into(),
+                };
+            }
             match selection.evidence.recommendation(
                 selection.incumbent,
                 selection.session,
@@ -692,6 +709,74 @@ mod tests {
                 reason: "comparison_pending".into(),
                 awaiting: vec!["compare-0".into()]
             }
+        );
+    }
+
+    #[test]
+    fn a_lost_comparison_never_pins_a_losing_cash_strategy() {
+        use super::super::{COMPARISON_UNAVAILABLE_FALLBACK, lane_switch, select_on_loss};
+        let lost = crate::runtime::decision_journal::StrategySessionResult {
+            strategy_id: "accepted-x".into(),
+            selected_at_ms: Some(1),
+            selected_reason: None,
+            outcomes: Default::default(),
+            evaluations: 1,
+            applied_actions: 1,
+            refused_actions: 0,
+            fills: 1,
+            net_pnl_after_costs: Some("-120".into()),
+            ran: true,
+            lost_this_session: true,
+        };
+        let eligible = runnable_ids(&["accepted-x", "accepted-y", "fallback:calm"]);
+        let mut stale = finished("accepted-x", Some("accepted-y"), 100);
+        if let Evidence::Finished { result, .. } = &mut stale {
+            result["window"] = json!({"from_day":"2026-11-27","to_day":"2026-11-30"});
+        }
+        let refused = Evidence::Refused("strategy_replay_process_stopped".into());
+        for evidence in [&refused, &Evidence::None, &stale] {
+            let lane =
+                |target| lane_switch(evidence, Some("accepted-x"), target, session(), "policy");
+            // The lane may leave for a fallback or stand down, visibly.
+            assert_eq!(
+                lane(Some("fallback:calm")),
+                Ok(Some(COMPARISON_UNAVAILABLE_FALLBACK))
+            );
+            assert_eq!(lane(None), Ok(Some(COMPARISON_UNAVAILABLE_FALLBACK)));
+            // An accepted challenger still needs the comparison.
+            assert!(lane(Some("accepted-y")).is_err());
+            // The host leaves a losing accepted strategy for the fallback,
+            // and the selector ratifies it under the override reason.
+            let step = select_on_loss(
+                "accepted-x",
+                std::slice::from_ref(&lost),
+                &eligible,
+                evidence,
+                session(),
+                "policy",
+            );
+            assert_eq!(step, Step::Rotate("fallback:calm".into()));
+            let mut selection = input(Some("accepted-x"), &eligible, evidence, step);
+            selection.filters.session_boundary = false;
+            assert_eq!(
+                select(&selection),
+                Decision::Switch {
+                    to: "fallback:calm".into(),
+                    reason: COMPARISON_UNAVAILABLE_FALLBACK.into()
+                }
+            );
+        }
+        // A comparison still in flight is waited for, not overridden.
+        let pending = Evidence::Pending(vec!["compare-0".into()]);
+        assert!(
+            lane_switch(
+                &pending,
+                Some("accepted-x"),
+                Some("fallback:calm"),
+                session(),
+                "policy"
+            )
+            .is_err()
         );
     }
 

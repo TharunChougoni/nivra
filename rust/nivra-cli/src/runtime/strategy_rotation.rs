@@ -2,7 +2,12 @@
 //!
 //! A strategy that ran and lost this session can rotate in code even after the
 //! lane spends its budget. The book's own results establish the loss. A completed
-//! diagnostic comparison must name an eligible challenger before the host rotates.
+//! diagnostic comparison must name an eligible challenger before the host rotates
+//! to an accepted strategy. Without a usable comparison (none ran, it was
+//! refused, or it speaks to another incumbent, policy or session) the cash
+//! sleeve may still leave for a configured fallback or stand down, recorded as
+//! [`COMPARISON_UNAVAILABLE_FALLBACK`], so a lost comparison never pins a losing
+//! strategy in place.
 use crate::runtime::decision_journal::StrategySessionResult;
 use crate::runtime::{
     Config, Result,
@@ -32,6 +37,25 @@ pub(crate) enum Evidence {
     },
 }
 
+/// The visible reason a cash switch went ahead without a usable comparison.
+pub(crate) const COMPARISON_UNAVAILABLE_FALLBACK: &str = "comparison_unavailable_fallback";
+
+/// Whether a cash switch to `target` may skip the comparison: the target is a
+/// configured fallback or a stand-down, a strategy runs, and no usable
+/// comparison speaks to it. Accepted-to-accepted switches always need the
+/// comparison.
+pub(crate) fn fallback_override(
+    target: Option<&str>,
+    evidence: &Evidence,
+    running: Option<&str>,
+    session: NaiveDate,
+    policy_sha256: &str,
+) -> bool {
+    running.is_some()
+        && target.is_none_or(|target| target.starts_with("fallback:"))
+        && evidence.unavailable(running, session, policy_sha256)
+}
+
 /// What the host does about a strategy that ran and lost.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -59,6 +83,18 @@ pub(crate) fn select_on_loss(
     if !lost(results, running) {
         return Step::Keep;
     }
+    // An accepted strategy that lost with no usable comparison leaves for the
+    // first configured fallback instead of holding until one appears.
+    if !running.starts_with("fallback:")
+        && let Some(fallback) = alternatives
+            .iter()
+            .find(|id| id.starts_with("fallback:"))
+            .filter(|id| {
+                fallback_override(Some(id), evidence, Some(running), session, policy_sha256)
+            })
+    {
+        return Step::Rotate(fallback.clone());
+    }
     match evidence.recommendation(Some(running), session, policy_sha256) {
         Step::Keep => Step::hold("comparison_required"),
         Step::Rotate(target) if !alternatives.contains(&target) => {
@@ -78,6 +114,31 @@ impl Step {
 }
 
 impl Evidence {
+    /// Whether no usable comparison speaks to `running` this session: none
+    /// ran, the jobs were refused or unreadable, or the finished one was frozen
+    /// for another incumbent or policy or does not cover the session. A
+    /// comparison still in flight is not unavailable: the host waits for it.
+    pub(crate) fn unavailable(
+        &self,
+        running: Option<&str>,
+        session: NaiveDate,
+        current_policy: &str,
+    ) -> bool {
+        match self {
+            Evidence::None | Evidence::Refused(_) => true,
+            Evidence::Pending(_) => false,
+            Evidence::Finished {
+                incumbent,
+                policy_sha256,
+                result,
+            } => {
+                Some(incumbent.as_str()) != running
+                    || policy_sha256 != current_policy
+                    || !covers(result, session)
+            }
+        }
+    }
+
     pub(crate) fn recommendation(
         &self,
         running: Option<&str>,
@@ -122,25 +183,24 @@ impl Evidence {
     }
 }
 
+/// Check a lane's cash switch against this session's comparison. `Ok(Some)`
+/// names the override that let a fallback or stand-down through without one.
 pub(crate) fn check_lane_switch(
     c: &Config,
     running: Option<&str>,
     target: Option<&str>,
     planner_sha256: &str,
     now: i64,
-) -> Result<()> {
-    if target.is_none() || target == running {
-        return Ok(());
+) -> Result<Option<&'static str>> {
+    if target == running {
+        return Ok(None);
     }
     let evidence = comparison_evidence(c, c.session, Lane::Desk.as_str())
         .unwrap_or_else(|_| Evidence::Refused("strategy_replay_jobs_unreadable".into()));
     let policy = policy_sha256(c, planner_sha256)?;
-    let (reason, awaiting) = match evidence.recommendation(running, c.session, &policy) {
-        Step::Keep if running.is_none() => return Ok(()),
-        Step::Keep => ("comparison_required".into(), Vec::new()),
-        Step::Rotate(challenger) if Some(challenger.as_str()) == target => return Ok(()),
-        Step::Rotate(_) => ("comparison_challenger_mismatch".into(), Vec::new()),
-        Step::Hold { reason, awaiting } => (reason, awaiting),
+    let (reason, awaiting) = match lane_switch(&evidence, running, target, c.session, &policy) {
+        Ok(allowed) => return Ok(allowed),
+        Err(held) => held,
     };
     let error = if awaiting.is_empty() {
         format!("agent_strategy_select_comparison_held: {reason}")
@@ -163,6 +223,34 @@ pub(crate) fn check_lane_switch(
         )?;
     }
     Err(error.into())
+}
+
+/// The comparison's verdict on a lane switch from `running` to `target`:
+/// allowed (with the override that allowed it, if any), or held with a reason
+/// and what it waits for.
+fn lane_switch(
+    evidence: &Evidence,
+    running: Option<&str>,
+    target: Option<&str>,
+    session: NaiveDate,
+    policy: &str,
+) -> std::result::Result<Option<&'static str>, (String, Vec<String>)> {
+    if target == running {
+        return Ok(None);
+    }
+    if fallback_override(target, evidence, running, session, policy) {
+        return Ok(Some(COMPARISON_UNAVAILABLE_FALLBACK));
+    }
+    if target.is_none() {
+        return Ok(None);
+    }
+    match evidence.recommendation(running, session, policy) {
+        Step::Keep if running.is_none() => Ok(None),
+        Step::Keep => Err(("comparison_required".into(), Vec::new())),
+        Step::Rotate(challenger) if Some(challenger.as_str()) == target => Ok(None),
+        Step::Rotate(_) => Err(("comparison_challenger_mismatch".into(), Vec::new())),
+        Step::Hold { reason, awaiting } => Err((reason, awaiting)),
+    }
 }
 
 fn covers(batch: &Value, session: NaiveDate) -> bool {

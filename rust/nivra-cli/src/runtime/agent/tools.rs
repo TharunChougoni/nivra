@@ -112,7 +112,7 @@ pub(crate) fn autonomous_definitions(cfg: &PlannerConfig, kind: TurnKind) -> Res
 fn strategy_select_definition() -> Value {
     json!({
         "name":"strategy_select",
-        "description":"Select the action strategy one sleeve's executor runs. Cash, the default sleeve: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback; strategy_id: null runs no strategy and is refused while fallbacks are configured. Options: an accepted options strategy ID (or unique 8+ char prefix) from strategies.options.eligible, fallback:<name> from strategies.options.fallback, or null to stand the sleeve down; held options keep their exits. Each sleeve keeps its last choice of the turn, and it takes effect only when this turn completes ok. The rest applies to cash. An unfinished replay or comparison in this session holds a switch. When a diagnostic is finished, a switch requires the challenger named by its comparable evidence; refusals name the reason. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
+        "description":"Select the action strategy one sleeve's executor runs. Cash, the default sleeve: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback; strategy_id: null runs no strategy and is refused while fallbacks are configured. Options: an accepted options strategy ID (or unique 8+ char prefix) from strategies.options.eligible, fallback:<name> from strategies.options.fallback, or null to stand the sleeve down; held options keep their exits. Each sleeve keeps its last choice of the turn, and it takes effect only when this turn completes ok. The rest applies to cash. An unfinished replay or comparison in this session holds a switch. When a diagnostic is finished, a switch to an accepted strategy requires the challenger named by its comparable evidence; refusals name the reason. A fallback or stand-down never waits on a missing, refused or stale comparison and reports comparison_override. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
         "parameters":{
             "type":"object",
             "properties":{
@@ -258,7 +258,7 @@ impl LaneHost<'_> {
             .map(|running| running.run_id());
         // Comparisons replay cash strategies, so only a cash switch has one to
         // wait for.
-        if sleeve == Sleeve::Cash {
+        let comparison_override = if sleeve == Sleeve::Cash {
             crate::runtime::strategy_rotation::check_lane_switch(
                 self.bridge.c,
                 previous.as_deref(),
@@ -266,8 +266,10 @@ impl LaneHost<'_> {
                 &policy.policy_sha256,
                 (self.clock)(),
             )
-            .map_err(|error| error.to_string())?;
-        }
+            .map_err(|error| error.to_string())?
+        } else {
+            None
+        };
         let pinned = checked.resolved.pinned.clone();
         let overridden = pinned.is_some() && pinned != checked.strategy_id;
         let intent = Selection {
@@ -284,6 +286,7 @@ impl LaneHost<'_> {
             "active_now": previous,
             "owner_pinned": pinned,
             "overridden_by_owner_pin": overridden,
+            "comparison_override": comparison_override,
         }))
     }
 

@@ -733,15 +733,26 @@ impl LaneService {
                     // The selector ratified the rotation: persist the switch
                     // record only after `select_by_lane` commits cleanly so a
                     // failed switch never arms the cooldown or advances review.
-                    strategy_rotation::selection::Decision::Switch { .. } => {
+                    strategy_rotation::selection::Decision::Switch {
+                        reason: ref decided,
+                        ..
+                    } => {
                         let comparison = record
                             .evidence
                             .as_ref()
                             .and_then(|evidence| evidence["plan_sha256"].as_str())
                             .unwrap_or_default();
-                        let reason = format!(
-                            "host rotation: {target} led {running} after costs in comparison {comparison}"
-                        );
+                        let reason = if decided
+                            == strategy_rotation::COMPARISON_UNAVAILABLE_FALLBACK
+                        {
+                            format!(
+                                "host rotation: {running} lost this session with no usable comparison; {target} carries the sleeve ({decided})"
+                            )
+                        } else {
+                            format!(
+                                "host rotation: {target} led {running} after costs in comparison {comparison}"
+                            )
+                        };
                         match library.select_by_lane(
                             Some(&target),
                             &policy,

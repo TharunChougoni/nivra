@@ -149,8 +149,12 @@ rotation evidence. The call and idle windows above still reset on switch.
 When `losing` fires and the book's `session_results` show a loss, the host
 checks for a completed comparison that names an eligible challenger. It
 keeps the incumbent and records `comparison_required` when there is no
-comparison. When the host rotates, the control log names the comparison
-and `triggers.ndjson` gets a `rotation` line with `from` and `to`.
+comparison. An accepted strategy that lost while no usable comparison speaks
+to it (none ran, it was refused, or it covers another incumbent, policy or
+session) moves to the first configured fallback instead, and the selection
+record carries `comparison_unavailable_fallback`. When the host rotates, the
+control log names the comparison and `triggers.ndjson` gets a `rotation` line
+with `from` and `to`.
 
 The host keeps evaluating after the desk lane spends its daily call or cost
 budget. It can use a comparison that already completed. If no comparison
@@ -281,7 +285,12 @@ with the task IDs. Read those jobs with `backtest_status` or
 `strategy_comparison`. Replacing the incumbent requires a completed diagnostic
 that names the challenger. The host checks the evidence against the turn's
 cutoff before it publishes the choice. A missing comparison returns
-`agent_strategy_select_comparison_held: comparison_required`.
+`agent_strategy_select_comparison_held: comparison_required` for an accepted
+challenger. A configured `fallback:<name>` or a stand-down never waits on a
+missing, refused or stale comparison: the call returns
+`"comparison_override": "comparison_unavailable_fallback"` and the selection
+record carries the same reason. A comparison still in flight holds every
+switch.
 
 ### Who enters option positions
 

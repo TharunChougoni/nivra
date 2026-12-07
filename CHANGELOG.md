@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- **A failed or missing comparison no longer pins a losing cash strategy.**
+  When no usable comparison speaks to the running cash strategy (none ran,
+  the replay jobs were refused or unreadable, or the finished one covers
+  another incumbent, policy or session), `strategy_select` may still switch to
+  any configured `fallback:<name>` or stand down, and host loss rotation moves
+  a losing accepted strategy to the first configured fallback. Both record
+  `comparison_unavailable_fallback`. Accepted-to-accepted switches still need
+  a completed comparison, and a comparison in flight still holds every switch.
+
 - **Dashboard Research lane conversation shows autonomous research turns.**
   `GET /api/v1/agent/transcript` now reads both book-scoped Pi sessions under
   `model/agent/pi/<lane>/` and autonomous research-loop sessions under
