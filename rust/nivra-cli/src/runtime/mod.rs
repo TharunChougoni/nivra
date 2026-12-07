@@ -12,6 +12,7 @@ mod diagnostics;
 mod discovery;
 pub mod exit_backtest;
 pub(crate) mod experiment_ledger;
+pub(crate) mod file_stamp;
 pub(crate) mod harness;
 pub mod history_download;
 pub mod instrument_display;

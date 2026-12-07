@@ -6,6 +6,7 @@ use super::requests::Requests;
 use super::tools::{LaneHost, Selection, autonomous_definitions, lane_definitions};
 use super::{AgentSettings, Lane, ModelSpec};
 use crate::runtime::autoresearch::coordinator::{SkillVerdict, TurnPlan};
+use crate::runtime::file_stamp::{Cached, FileStamp};
 use crate::runtime::harness::{Bridge, LaneGrant};
 use crate::runtime::lane_queue::{LaneMessage, MessageBody, TransitionReason};
 use crate::runtime::planner::{Backend, CallGuard, PlannerConfig};
@@ -981,6 +982,22 @@ impl<'a> LaneRunner<'a> {
 /// still in flight. Read only.
 pub(crate) fn spend(c: &Config) -> BTreeMap<String, Usage> {
     read_spend(c).unwrap_or_default()
+}
+
+/// [`read_spend`] for reads on every pass: `usage.json` is parsed again only
+/// after it changes or the session does.
+#[derive(Default)]
+pub(crate) struct SpendReader(Cached<(NaiveDate, Option<FileStamp>), Option<LaneSpend>>);
+
+type LaneSpend = BTreeMap<String, Usage>;
+
+impl SpendReader {
+    pub(crate) fn read(&mut self, c: &Config) -> Option<LaneSpend> {
+        let key = FileStamp::of(&Ledger::new(c).path)
+            .ok()
+            .map(|stamp| (c.session, stamp));
+        self.0.get(key, || read_spend(c).ok())
+    }
 }
 
 pub(crate) fn read_spend(c: &Config) -> Result<BTreeMap<String, Usage>> {

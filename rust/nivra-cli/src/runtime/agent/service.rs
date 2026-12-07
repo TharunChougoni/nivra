@@ -198,6 +198,15 @@ pub(crate) struct LaneService {
     /// The loop state the dashboard reads, refreshed every few seconds.
     loop_status: (i64, Value),
     status: Value,
+    reads: Reads,
+}
+
+/// Files every tick reads, parsed again only after they change.
+#[derive(Default)]
+struct Reads {
+    spend: lanes::SpendReader,
+    supervision: strategy_run::SupervisionReader,
+    research_loop: autoresearch::StatusReader,
 }
 
 fn append(c: &Config, file: &str, line: &Value) -> Result<()> {
@@ -366,6 +375,7 @@ impl LaneService {
             loop_next_ms: 0,
             loop_status: (i64::MIN, Value::Null),
             status: json!({"status":"idle"}),
+            reads: Reads::default(),
         })
     }
 
@@ -381,10 +391,6 @@ impl LaneService {
     /// Ranks of the live ranking that count as the top K.
     pub(crate) fn top_k(&self) -> usize {
         self.engine.settings().desk.top_k
-    }
-
-    fn spent(&self, c: &Config) -> BTreeMap<String, Usage> {
-        lanes::spend(c)
     }
 
     fn fraction(&self, lane: Lane, spent: &BTreeMap<String, Usage>) -> f64 {
@@ -410,9 +416,12 @@ impl LaneService {
             Err(_) => {}
         }
         if cycle.now.saturating_sub(self.loop_status.0) >= 15_000 {
-            self.loop_status = (cycle.now, autoresearch::status(c, cycle.cfg, cycle.now));
+            self.loop_status = (
+                cycle.now,
+                self.reads.research_loop.read(c, cycle.cfg, cycle.now),
+            );
         }
-        let spent = self.spent(c);
+        let spent = self.reads.spend.read(c).unwrap_or_default();
         let in_session = crate::runtime::local(cycle.now).date_naive() == c.session;
         let phase = if (in_session && cycle.decision_ready) || cycle.sealed {
             Phase::at(
@@ -439,7 +448,7 @@ impl LaneService {
         } else {
             0
         };
-        let supervision = strategy_run::supervision_state(c, cycle.cfg);
+        let supervision = self.reads.supervision.read(c, cycle.cfg);
         let rankers = ranker_registry();
         let fired = self.engine.observe(&Observation {
             now: cycle.now,

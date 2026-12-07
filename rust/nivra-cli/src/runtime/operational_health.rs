@@ -137,7 +137,7 @@ pub(crate) enum AlertStoreStatus {
     Disabled,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct AlertScope {
     pub(crate) account: String,
     pub(crate) session: String,
@@ -154,7 +154,7 @@ impl AlertScope {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct AlertRetainedWindow {
     pub(crate) start_ms: i64,
     pub(crate) end_ms: i64,
@@ -166,7 +166,7 @@ pub(crate) struct AlertRetainedWindow {
     pub(crate) clock_anomaly: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct AlertCounts {
     pub(crate) queued: i64,
     pub(crate) retrying: i64,
@@ -187,7 +187,7 @@ pub(crate) struct AlertCounts {
     pub(crate) in_flight_or_transport_error_scope: &'static str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct AlertTransportStatus {
     pub(crate) status: AlertStoreStatus,
     pub(crate) store: &'static str,

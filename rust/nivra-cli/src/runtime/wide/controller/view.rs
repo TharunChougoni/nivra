@@ -1,8 +1,18 @@
 //! Alerts, planner status and the published dashboard view.
 use super::*;
+use crate::runtime::file_stamp::{Cached, FileStamp};
 
 /// Least time a held mark stays stale before the operator hears about it.
 const HELD_STALE_ALERT_MS: i64 = 30_000;
+
+/// Files the dashboard view reads on every pass, parsed again only after they
+/// change.
+#[derive(Default)]
+pub(super) struct ViewReads {
+    spend: crate::runtime::agent::lanes::SpendReader,
+    research_library: Cached<(String, [Option<FileStamp>; 2]), serde_json::Value>,
+    transport: crate::alert::TransportReader,
+}
 
 impl Controller {
     /// The archive writer's own state, never inferred from a missing reference.
@@ -210,8 +220,7 @@ impl Controller {
         self.planner_status["execution"] = serde_json::json!(execution);
         self.planner_status["nifty_options"] = self.option_status.clone();
         self.planner_status["authority"] = serde_json::json!("pi");
-        self.planner_status["calls_used"] =
-            serde_json::to_value(super::super::super::agent::read_spend(c).ok())?;
+        self.planner_status["calls_used"] = serde_json::to_value(self.reads.spend.read(c))?;
         Ok(())
     }
 
@@ -290,6 +299,7 @@ impl Controller {
             status = entry_status.to_owned();
         }
         let discovery_status = self.discovery_status();
+        let research_library = self.research_library();
         let c = &self.config;
         let oldest = discovery_status
             .as_ref()
@@ -331,7 +341,6 @@ impl Controller {
         {
             self.display_catalog_status = status;
         }
-        let research_library = self.research_library();
         // One completion sample owns as_of_ms, the heartbeat and research
         // projections. Request time in the dashboard API never renews it.
         let completed_at_ms = millis();
@@ -402,6 +411,7 @@ impl Controller {
             self.loop_generation,
         );
         v_json["operational_health"] = self.operational_health(day, completed_at_ms)?;
+        let c = &self.config;
         if c.index_feeds.enabled || self.derivatives_context.is_some() {
             // Additive, non-tradeable index context; cash fields stay unchanged.
             v_json["index_feeds"] =
@@ -412,15 +422,21 @@ impl Controller {
         Ok(interval_ms)
     }
 
-    fn research_library(&self) -> Option<serde_json::Value> {
-        self.event_config.as_ref().map(|cfg|
-            super::super::super::experiment_ledger::research::library(&self.config, cfg)
+    fn research_library(&mut self) -> Option<serde_json::Value> {
+        let cfg = self.event_config.as_ref()?;
+        let c = &self.config;
+        let ledger = crate::runtime::experiment_ledger::file_path(&c.directory);
+        let key = serde_json::to_string(&cfg.research_tools)
+            .ok()
+            .zip(FileStamp::sqlite(&ledger));
+        Some(self.reads.research_library.get(key, || {
+            crate::runtime::experiment_ledger::research::library(c, cfg)
                 .unwrap_or_else(|_| serde_json::json!({"status":"unavailable","reason":"original_research_library_unavailable","items":[],"activation_authorized":false}))
-        )
+        }))
     }
 
     pub(super) fn operational_health(
-        &self,
+        &mut self,
         day: NaiveDate,
         completed_at_ms: i64,
     ) -> Result<serde_json::Value> {
@@ -428,7 +444,9 @@ impl Controller {
         let operational_health = super::super::super::operational_health::capture(
             completed_at_ms,
             c.calendar_coverage_at(day)?,
-            crate::alert::transport_status(&c.account, &c.session.to_string(), completed_at_ms),
+            self.reads
+                .transport
+                .read(&c.account, &c.session.to_string(), completed_at_ms),
             c.disk_space_health(),
         );
         Ok(serde_json::to_value(operational_health)?)

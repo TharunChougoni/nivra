@@ -14,6 +14,7 @@
 //! renamed into place, so a crash leaves either the old state or the new one.
 //! Reacceptance on a new engine or adapter replaces the entry atomically. The
 //! old report remains content-addressed, and owner controls keep the same id.
+use super::file_stamp::FileStamp;
 use super::{Config, Result, rollover};
 use acceptance::Accepted;
 use chrono::NaiveDate;
@@ -27,7 +28,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::atomic::{AtomicU64, Ordering},
@@ -48,14 +49,7 @@ const MAX_HOLDOUTS_BYTES: u64 = 1024 * 1024;
 /// Identity of the atomically published strategy choices. Sources and reports
 /// are content-addressed and verified when the controller resolves a choice.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ChoiceRevision([Option<PublishedFile>; 2]);
-
-#[derive(Debug, PartialEq, Eq)]
-struct PublishedFile {
-    identity: (u64, u64),
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
+pub(crate) struct ChoiceRevision([Option<FileStamp>; 2]);
 
 /// Who wrote the strategy, where known.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -717,14 +711,8 @@ impl Library {
     }
 
     pub(crate) fn choice_revision(&self) -> Result<ChoiceRevision> {
-        let identity = |name| match fs::metadata(self.root.join(name)) {
-            Ok(metadata) => Ok(Some(PublishedFile {
-                identity: (metadata.dev(), metadata.ino()),
-                modified: (metadata.mtime(), metadata.mtime_nsec()),
-                changed: (metadata.ctime(), metadata.ctime_nsec()),
-            })),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err("strategy_choice_revision_unavailable"),
+        let identity = |name| {
+            FileStamp::of(&self.root.join(name)).map_err(|_| "strategy_choice_revision_unavailable")
         };
         Ok(ChoiceRevision([
             identity("controls.json")?,

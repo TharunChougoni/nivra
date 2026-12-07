@@ -1,4 +1,5 @@
 //! Optional HTTPS notifications. Only typed events and numeric/report details cross this boundary.
+use crate::runtime::file_stamp::{Cached, FileStamp};
 use crate::runtime::operational_health::{
     ALERT_MAX_OUTBOX_ROWS, ALERT_MAX_RETAINED_DELIVERY_ROWS, ALERT_OUTBOX_DEAD_SCOPE,
     ALERT_OUTBOX_ROW_SCOPE, ALERT_OUTBOX_SCOPE, ALERT_RETAINED_WINDOW_SCOPE,
@@ -364,6 +365,36 @@ pub(crate) fn transport_status(account: &str, session: &str, now_ms: i64) -> Ale
     };
     transport_status_at(&dir, account, session, now_ms)
 }
+/// [`transport_status`] for reads on every pass. The outbox is opened again
+/// only after one of its files changes or the minute turns, which moves the
+/// one-hour retained window.
+#[derive(Default)]
+pub(crate) struct TransportReader(Cached<TransportKey, AlertTransportStatus>);
+
+type TransportKey = (String, String, i64, [Option<FileStamp>; 3]);
+
+impl TransportReader {
+    pub(crate) fn read(
+        &mut self,
+        account: &str,
+        session: &str,
+        now_ms: i64,
+    ) -> AlertTransportStatus {
+        let key = status_directory().and_then(|dir| {
+            let [db, wal] = FileStamp::sqlite(&dir.join("delivery.sqlite"))?;
+            let marker = FileStamp::of(&dir.join("last-failure")).ok()?;
+            Some((
+                account.to_owned(),
+                session.to_owned(),
+                now_ms.div_euclid(60_000),
+                [db, wal, marker],
+            ))
+        });
+        self.0
+            .get(key, || transport_status(account, session, now_ms))
+    }
+}
+
 pub(crate) fn transport_status_at(
     dir: &Path,
     account: &str,

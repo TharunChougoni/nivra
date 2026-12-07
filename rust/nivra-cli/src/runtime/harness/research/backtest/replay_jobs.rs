@@ -11,11 +11,12 @@
 //! the slot to free and then runs it. The queue is bounded, and a job queued
 //! when its process stops is abandoned, exactly like a running one.
 use super::*;
+use crate::runtime::file_stamp::FileStamp;
 use crate::runtime::strategy_library::Author;
 use crate::runtime::workspace::{WorkspaceRoot, research as workspace};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// Task IDs of graded strategy replays start with this prefix; bar jobs never
@@ -88,6 +89,26 @@ struct Queue {
 }
 
 static QUEUE: LazyLock<(Mutex<Queue>, Condvar)> = LazyLock::new(Default::default);
+
+/// Every comparison record [`comparison_evidence`] last read, by path, so a
+/// pass parses only the records written since. A record a pass no longer
+/// finds is dropped.
+#[derive(Default)]
+struct Comparisons {
+    records: BTreeMap<PathBuf, Comparison>,
+}
+
+/// One record as of its stamp. Only the host's records for the session last
+/// asked about keep their body; the directory outlives sessions.
+struct Comparison {
+    stamp: FileStamp,
+    host_session: Option<String>,
+    record: Option<Arc<Value>>,
+}
+
+static COMPARISONS: Mutex<Comparisons> = Mutex::new(Comparisons {
+    records: BTreeMap::new(),
+});
 
 /// The 16 lowercase hex digits that follow `prefix` in a job's task ID.
 fn job_id<'a>(task_id: &'a str, prefix: &str) -> Option<&'a str> {
@@ -492,9 +513,23 @@ fn mirror(
 }
 
 fn load(c: &Config, task_id: &str) -> Result<Value> {
-    let bytes = crate::read_bounded(&record_path(c, task_id)?, 32 * 1024 * 1024)
-        .map_err(|_| "candidate_task_unavailable")?;
-    let mut record: Value = serde_json::from_slice(&bytes)?;
+    let mut record = read_record(&record_path(c, task_id)?)?;
+    abandon_stopped(task_id, &mut record)?;
+    Ok(record)
+}
+
+fn read_record(path: &Path) -> Result<Value> {
+    let bytes =
+        crate::read_bounded(path, 32 * 1024 * 1024).map_err(|_| "candidate_task_unavailable")?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// A record its process left `queued` or `running` is abandoned once no
+/// worker in this process holds it.
+fn abandon_stopped(task_id: &str, record: &mut Value) -> Result<()> {
+    if !matches!(record["status"].as_str(), Some("queued" | "running")) {
+        return Ok(());
+    }
     let live = {
         let (lock, _) = &*QUEUE;
         lock.lock()
@@ -502,11 +537,11 @@ fn load(c: &Config, task_id: &str) -> Result<Value> {
             .live
             .contains_key(task_id)
     };
-    if matches!(record["status"].as_str(), Some("queued" | "running")) && !live {
+    if !live {
         record["status"] = json!("abandoned");
         record["reason"] = json!("strategy_replay_process_stopped");
     }
-    Ok(record)
+    Ok(())
 }
 
 pub(crate) fn status(c: &Config, task_id: &str) -> Result<Value> {
@@ -568,7 +603,11 @@ pub(crate) fn comparison_evidence(
         Err(error) => return Err(error.into()),
     };
     let session = session.to_string();
-    let mut latest = None::<((i64, u64), String, Value)>;
+    // Taken out while the directory is read, so the lock is never held
+    // across file reads; a concurrent reader only misses the cache.
+    let mut cache = std::mem::take(&mut *COMPARISONS.lock().map_err(|_| "replay_jobs_lock")?);
+    let mut seen = BTreeMap::new();
+    let mut latest = None::<((i64, u64), String, PathBuf)>;
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
@@ -582,13 +621,42 @@ pub(crate) fn comparison_evidence(
             continue;
         }
         let id = format!("{COMPARISON_PREFIX}{stem}");
-        let record = load(c, &id)?;
-        if record["requested_by"]["lane"].as_str() != Some(HOST)
-            || record["requested_by"]["session"].as_str() != Some(&session)
-        {
+        let Some(stamp) = FileStamp::of(&path)? else {
             continue;
-        }
-        if matches!(record["status"].as_str(), Some("queued" | "running")) {
+        };
+        let held = cache.records.remove(&path).filter(|held| {
+            held.stamp == stamp
+                && (held.record.is_some() || held.host_session.as_deref() != Some(&session))
+        });
+        let comparison = match held {
+            Some(held) => held,
+            None => {
+                let record = read_record(&path)?;
+                let host_session = (record["requested_by"]["lane"].as_str() == Some(HOST))
+                    .then(|| {
+                        record["requested_by"]["session"]
+                            .as_str()
+                            .map(str::to_owned)
+                    })
+                    .flatten();
+                Comparison {
+                    stamp,
+                    record: (host_session.as_deref() == Some(&session)).then(|| Arc::new(record)),
+                    host_session,
+                }
+            }
+        };
+        let record = comparison.record.clone();
+        seen.insert(path.clone(), comparison);
+        let Some(record) = record else {
+            continue;
+        };
+        let mut status = json!({"status":record["status"]});
+        abandon_stopped(&id, &mut status)?;
+        if matches!(status["status"].as_str(), Some("queued" | "running")) {
+            // The records this pass did not reach stay for the next one.
+            seen.append(&mut cache.records);
+            *COMPARISONS.lock().map_err(|_| "replay_jobs_lock")? = Comparisons { records: seen };
             return Ok(Evidence::Pending(vec![id]));
         }
         let submitted = (
@@ -599,10 +667,15 @@ pub(crate) fn comparison_evidence(
             .as_ref()
             .is_none_or(|(latest_ms, latest_id, _)| (submitted, &id) > (*latest_ms, latest_id))
         {
-            latest = Some((submitted, id, record));
+            latest = Some((submitted, id, path));
         }
     }
-    let Some((_, _, record)) = latest else {
+    let record = latest.and_then(|(_, id, path)| {
+        let mut record = Value::clone(seen[&path].record.as_ref()?);
+        Some(abandon_stopped(&id, &mut record).map(|()| record))
+    });
+    *COMPARISONS.lock().map_err(|_| "replay_jobs_lock")? = Comparisons { records: seen };
+    let Some(record) = record.transpose()? else {
         return Ok(Evidence::None);
     };
     let result = if record["status"] == "finished" {

@@ -9,6 +9,7 @@
 //! Paper only.
 use super::*;
 use crate::runtime::controller_events::Notify;
+use crate::runtime::file_stamp::Cached;
 use crate::runtime::options::strategy_view::OptionView;
 use crate::runtime::strategy::{
     self, ActionResult, Market, Observation, Prospect, WorkerConfig, WorkerKey,
@@ -17,7 +18,7 @@ use crate::runtime::strategy::{
 };
 use crate::runtime::strategy_library::{
     ChoiceRevision, Library,
-    choice::{self, Running},
+    choice::{self, ChoicePolicy, Running},
     reference,
 };
 use nivra_core::decision::{
@@ -73,18 +74,36 @@ impl SupervisionState {
     }
 }
 
-/// What the executor would run now when `strategy_execution` is enabled.
-pub(crate) fn supervision_state(c: &Config, cfg: &planner::PlannerConfig) -> SupervisionState {
-    if !cfg.runs_strategies() {
-        return SupervisionState::default();
-    }
-    let active_id = crate::runtime::strategy_library::root(c)
-        .ok()
-        .and_then(|root| choice::choose(&Library::at(root), &cfg.strategy_policy().ok()?).ok())
-        .and_then(|choice| choice.running.map(|running| running.run_id()));
-    SupervisionState {
-        active_id,
-        supervised: true,
+/// What the executor would run now when `strategy_execution` is enabled. The
+/// library is resolved again only after its published choices change: sources
+/// and reports are content-addressed, so the controls and the entry directory
+/// name every input.
+#[derive(Default)]
+pub(crate) struct SupervisionReader(Cached<(ChoiceRevision, ChoicePolicy), SupervisionState>);
+
+impl SupervisionReader {
+    pub(crate) fn read(&mut self, c: &Config, cfg: &planner::PlannerConfig) -> SupervisionState {
+        if !cfg.runs_strategies() {
+            return SupervisionState::default();
+        }
+        let library = crate::runtime::strategy_library::root(c).map(Library::at);
+        let policy = cfg.strategy_policy();
+        let key = library
+            .as_ref()
+            .ok()
+            .and_then(|library| library.choice_revision().ok())
+            .zip(policy.as_ref().ok().cloned());
+        self.0.get(key, || {
+            let active_id = library
+                .ok()
+                .zip(policy.ok())
+                .and_then(|(library, policy)| choice::choose(&library, &policy).ok())
+                .and_then(|choice| choice.running.map(|running| running.run_id()));
+            SupervisionState {
+                active_id,
+                supervised: true,
+            }
+        })
     }
 }
 

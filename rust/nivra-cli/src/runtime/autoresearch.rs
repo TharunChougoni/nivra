@@ -23,7 +23,7 @@ mod stall;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use coordinator::{Step, StepReport, status, step};
+pub(crate) use coordinator::{StatusReader, Step, StepReport, step};
 pub(crate) use jobs::QueueJobs;
 pub(crate) use settings::AutoresearchSettings;
 

@@ -6,6 +6,7 @@ use super::jobs::{self, JobEnd, Jobs};
 use super::skills;
 use super::{AutoGrant, AutoresearchSettings, LEASE, TurnKind, enabled, open};
 use crate::runtime::agent::Lane;
+use crate::runtime::file_stamp::{Cached, FileStamp};
 use crate::runtime::planner::PlannerConfig;
 use crate::runtime::workspace::{self, WorkspaceRoot};
 use crate::runtime::{Config, Result};
@@ -961,6 +962,34 @@ fn promotion_blocker(
         Some(h) if h.verdict.as_deref() == Some("keep") => "quote_replay",
         _ => "qualification",
     }))
+}
+
+/// [`status`] read again only after `research.sqlite` changes, or the date,
+/// the calendar facts or the settings it projects do.
+#[derive(Default)]
+pub(crate) struct StatusReader(Cached<StatusKey, Value>);
+
+type StatusKey = (
+    [Option<FileStamp>; 2],
+    NaiveDate,
+    (bool, bool, NaiveDate),
+    Option<i64>,
+    AutoresearchSettings,
+);
+
+impl StatusReader {
+    pub(crate) fn read(&mut self, c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
+        let Some(settings) = enabled(cfg) else {
+            return json!({"enabled":false});
+        };
+        let key = (|| {
+            let db = FileStamp::sqlite(&super::research_root(c).ok()?.join("research.sqlite"))?;
+            let calendar = super::cli::calendar(c, now);
+            let opens_at = super::close_delay_wait(c, cfg, calendar.0, now).ok()?;
+            Some((db, ist_date(now), calendar, opens_at, settings.clone()))
+        })();
+        self.0.get(key, || status(c, cfg, now))
+    }
 }
 
 /// The loop's state for the dashboard: the last step, today's budget left,

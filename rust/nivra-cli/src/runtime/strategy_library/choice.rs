@@ -80,7 +80,7 @@ pub(crate) fn accepted_top_n(report: &Value) -> Result<usize> {
 
 /// What the planner policy says about strategy choice: the configured
 /// fallbacks, and the planner policy hash that each lane choice is bound to.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChoicePolicy {
     pub sleeve: Sleeve,
     pub fallback: Vec<String>,

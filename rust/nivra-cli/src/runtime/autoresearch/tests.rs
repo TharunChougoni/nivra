@@ -1061,7 +1061,7 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
     assert_eq!(next["slot"], "new_family");
     // A kept bar incumbent without a confirmed finalist waits on qualification.
     assert_eq!(
-        super::status(&c, &cfg, now.load(Ordering::SeqCst))["promotion_blocker"],
+        super::coordinator::status(&c, &cfg, now.load(Ordering::SeqCst))["promotion_blocker"],
         "qualification"
     );
 
@@ -1257,7 +1257,7 @@ fn previous_tape_fallback_is_bounded_and_reported() {
         let report_json = serde_json::to_value(&report).unwrap();
         assert_eq!(report_json["tape_state"], json!("using_previous_tape"));
         assert_eq!(report_json["tape_session"], json!("2026-10-31"));
-        let status_json = super::status(&c, &cfg, dec_clock());
+        let status_json = super::coordinator::status(&c, &cfg, dec_clock());
         assert_eq!(status_json["tape_state"], json!("using_previous_tape"));
         assert_eq!(status_json["tape_session"], json!("2026-10-31"));
         assert_eq!(
@@ -1899,7 +1899,7 @@ fn an_enabled_loop_reports_a_wait_over_more_than_one_night_from_either_entry_poi
         assert_eq!(notice["reason"], "waiting_for_tape");
         // The dashboard's research section shows the durable wait.
         assert_eq!(
-            super::status(&c, &cfg, ist("2026-11-26", 21, 1))["stall"]["since"],
+            super::coordinator::status(&c, &cfg, ist("2026-11-26", 21, 1))["stall"]["since"],
             "2026-11-25"
         );
 
@@ -2022,7 +2022,7 @@ fn a_disabled_loop_drops_the_wait_instead_of_reporting_it() {
     let dir = tempfile::tempdir().unwrap();
     let (c, cfg) = loop_config(dir.path(), |settings| settings.enabled = false);
     assert_eq!(
-        super::status(&c, &cfg, ist("2026-11-27", 21, 0))["enabled"],
+        super::coordinator::status(&c, &cfg, ist("2026-11-27", 21, 0))["enabled"],
         false
     );
 }

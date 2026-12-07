@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- **The controller pass stops re-reading unchanged files.** Lane spend
+  (`usage.json`), strategy supervision (the strategy library's controls and
+  entries), the research-loop status (`research.sqlite`), the dashboard's
+  research library (`experiment-trials.sqlite`) and the alert transport
+  status (`delivery.sqlite`) are read again only after the file's inode,
+  length or modification time changes. The alert transport status also
+  refreshes once a minute, so its one-hour retained window can lag by up to
+  a minute. Host cash rotation parses only the comparison job records
+  written since its last read.
 - **A failed or missing comparison no longer pins a losing cash strategy.**
   When no usable comparison speaks to the running cash strategy (none ran,
   the replay jobs were refused or unreadable, or the finished one covers
