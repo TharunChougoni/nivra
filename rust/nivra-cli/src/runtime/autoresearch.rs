@@ -289,7 +289,7 @@ pub(crate) fn skill_verdict_definition() -> Value {
             "name":{"type":"string","minLength":1,"maxLength":64},
             "digest":{"type":"string","minLength":64,"maxLength":64},
             "approve":{"type":"boolean"},
-            "reason":{"type":"string","minLength":1,"maxLength":400},
+            "reason":{"type":"string","minLength":1,"maxLength":crate::runtime::agent::REASON_SCHEMA_CHARS},
             "finding_ids":{"type":"array","maxItems":16,"items":{"type":"integer","minimum":1}}
         },"required":["name","digest","approve","reason","finding_ids"],"additionalProperties":false}
     })

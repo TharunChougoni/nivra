@@ -12,6 +12,11 @@
   a losing accepted strategy to the first configured fallback. Both record
   `comparison_unavailable_fallback`. Accepted-to-accepted switches still need
   a completed comparison, and a comparison in flight still holds every switch.
+- **Long `strategy_select` and `skill_verdict` reasons are clipped, not
+  refused.** The tool schemas accept reasons up to 2,000 characters so pi's
+  validator forwards them, and the host records at most 400 characters,
+  ending a clipped reason with `…[clipped]`. Reasons that carry a secret are
+  still refused.
 
 - **Dashboard Research lane conversation shows autonomous research turns.**
   `GET /api/v1/agent/transcript` now reads both book-scoped Pi sessions under

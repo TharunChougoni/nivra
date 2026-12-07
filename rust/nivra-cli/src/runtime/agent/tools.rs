@@ -109,6 +109,26 @@ pub(crate) fn autonomous_definitions(cfg: &PlannerConfig, kind: TurnKind) -> Res
         .collect())
 }
 
+/// The longest reason the host records; a longer one is clipped, not refused.
+const REASON_CHARS: usize = 400;
+/// What the tool schemas accept, so pi's validator never refuses a long
+/// reason before the host can clip it.
+pub(crate) const REASON_SCHEMA_CHARS: usize = 2000;
+const CLIPPED: &str = "…[clipped]";
+
+/// The reason as recorded: at most [`REASON_CHARS`] characters, with a
+/// visible marker when it was cut. Cuts on character boundaries.
+fn clip_reason(reason: &str) -> String {
+    if reason.chars().count() <= REASON_CHARS {
+        return reason.to_owned();
+    }
+    let keep = REASON_CHARS - CLIPPED.chars().count();
+    let mut clipped: String = reason.chars().take(keep).collect();
+    clipped.truncate(clipped.trim_end().len());
+    clipped.push_str(CLIPPED);
+    clipped
+}
+
 fn strategy_select_definition() -> Value {
     json!({
         "name":"strategy_select",
@@ -129,7 +149,7 @@ fn strategy_select_definition() -> Value {
                 "reason":{
                     "type":"string",
                     "minLength":1,
-                    "maxLength":400,
+                    "maxLength":REASON_SCHEMA_CHARS,
                     "description":"Why this strategy (or none) fits the current session and regime."
                 }
             },
@@ -207,7 +227,7 @@ impl LaneHost<'_> {
         let parsed: Args =
             serde_json::from_value(args.clone()).map_err(|_| "agent_strategy_select_invalid")?;
         let reason = parsed.reason.trim();
-        if reason.is_empty() || reason.chars().count() > 400 {
+        if reason.is_empty() {
             return Err("agent_strategy_select_invalid".into());
         }
         let (redacted, findings) = crate::runtime::transcript::redact_with_findings(&json!(reason));
@@ -274,7 +294,7 @@ impl LaneHost<'_> {
         let overridden = pinned.is_some() && pinned != checked.strategy_id;
         let intent = Selection {
             strategy_id: checked.strategy_id.clone(),
-            reason: reason.to_owned(),
+            reason: clip_reason(reason),
             previous: previous.clone(),
         };
         self.selections.insert(sleeve, intent);
@@ -292,16 +312,16 @@ impl LaneHost<'_> {
 
     /// Record one skill review answer. Rust applies it after the turn.
     fn skill_verdict(&mut self, args: &Value) -> std::result::Result<Value, String> {
-        let verdict: SkillVerdict =
+        let mut verdict: SkillVerdict =
             serde_json::from_value(args.clone()).map_err(|_| "agent_skill_verdict_invalid")?;
         let reason = verdict.reason.trim();
         if reason.is_empty()
-            || reason.chars().count() > 400
             || !nivra_core::hash::is_sha256_hex(&verdict.digest)
             || crate::runtime::transcript::redact(&json!(reason)).as_str() != Some(reason)
         {
             return Err("agent_skill_verdict_invalid".into());
         }
+        verdict.reason = clip_reason(reason);
         self.skill_verdicts.retain(|v| v.digest != verdict.digest);
         self.skill_verdicts.push(verdict.clone());
         Ok(json!({"status":"recorded","name":verdict.name,"approve":verdict.approve}))
@@ -335,5 +355,33 @@ impl ToolHost for LaneHost<'_> {
         if let Some(record) = self.on_usage.as_mut() {
             record(usage);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_reason_is_clipped_on_a_character_boundary_and_marked() {
+        assert_eq!(clip_reason("short and kept"), "short and kept");
+        let exact = "é".repeat(REASON_CHARS);
+        assert_eq!(clip_reason(&exact), exact);
+        let long = format!("{} {}", "₹".repeat(REASON_CHARS), "tail");
+        let clipped = clip_reason(&long);
+        assert_eq!(clipped.chars().count(), REASON_CHARS);
+        assert!(clipped.ends_with("…[clipped]"), "{clipped}");
+        assert!(clipped.starts_with("₹₹₹"));
+        // The published schema admits the long reason so pi forwards it.
+        let schema = strategy_select_definition();
+        assert_eq!(
+            schema["parameters"]["properties"]["reason"]["maxLength"],
+            REASON_SCHEMA_CHARS
+        );
+        assert_eq!(
+            crate::runtime::autoresearch::skill_verdict_definition()["parameters"]["properties"]["reason"]
+                ["maxLength"],
+            REASON_SCHEMA_CHARS
+        );
     }
 }
