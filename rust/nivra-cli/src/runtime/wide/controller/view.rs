@@ -5,6 +5,43 @@ use crate::runtime::file_stamp::{Cached, FileStamp};
 /// Least time a held mark stays stale before the operator hears about it.
 const HELD_STALE_ALERT_MS: i64 = 30_000;
 
+/// Least time between two published views while nothing in [`Transition`]
+/// changed. A pass that comes sooner skips building the view.
+const PUBLISH_MIN_MS: i64 = 1_000;
+
+/// What the dashboard shows at once: the status line, the book's flags, its
+/// trades and positions, read and archive health, and the lanes' state. Any
+/// other change waits out [`PUBLISH_MIN_MS`].
+#[derive(PartialEq)]
+pub(super) struct Transition {
+    status: String,
+    flags: [bool; 3],
+    fills: usize,
+    positions: usize,
+    read_failures: BTreeMap<&'static str, String>,
+    archive_degraded: bool,
+    agent: Option<serde_json::Value>,
+}
+
+/// When the last view was published, and the transition state it showed.
+#[derive(Default)]
+pub(super) struct PublishThrottle {
+    last: Option<(i64, Transition)>,
+}
+
+impl PublishThrottle {
+    /// Whether a view showing `transition` at `now` should be published.
+    fn due(&mut self, now: i64, transition: Transition) -> bool {
+        let due = self.last.as_ref().is_none_or(|(at, shown)| {
+            *shown != transition || now.saturating_sub(*at) >= PUBLISH_MIN_MS
+        });
+        if due {
+            self.last = Some((now, transition));
+        }
+        due
+    }
+}
+
 /// Files the dashboard view reads on every pass, parsed again only after they
 /// change.
 #[derive(Default)]
@@ -280,7 +317,23 @@ impl Controller {
         discovery_status
     }
 
-    /// Publish the dashboard view; returns the sleep before the next pass.
+    /// The sleep before the next pass: the feed's tick while the session is
+    /// active, at most two seconds, else the idle poll.
+    fn pass_interval_ms(&self, active: bool) -> u64 {
+        if !active {
+            return self.config.idle_poll_interval_ms;
+        }
+        self.event_config
+            .as_ref()
+            .and_then(|c| c.discovery.as_ref())
+            .and_then(|d| d.market_feed.as_ref())
+            .map(|s| s.tick_ms.min(2000) as u64)
+            .unwrap_or(2000)
+    }
+
+    /// Publish the dashboard view; returns the sleep before the next pass. A
+    /// pass within [`PUBLISH_MIN_MS`] of the last published view that changes
+    /// no [`Transition`] publishes nothing.
     pub(super) fn publish(
         &mut self,
         t: Now,
@@ -290,6 +343,19 @@ impl Controller {
         research_context_unavailable: bool,
     ) -> Result<u64> {
         let Now { now, day, .. } = t;
+        let interval_ms = self.pass_interval_ms(active);
+        let transition = Transition {
+            status: status.clone(),
+            flags: [self.p.halted, self.p.stopped, self.p.closed],
+            fills: self.p.fills.len(),
+            positions: self.p.positions.len(),
+            read_failures: self.read_failures.by_lane().clone(),
+            archive_degraded: self.archive_degraded.is_some(),
+            agent: self.agent.as_ref().map(|agent| agent.status()),
+        };
+        if !self.publish_throttle.due(millis(), transition) {
+            return Ok(interval_ms);
+        }
         self.refresh_planner_status()?;
         if self.p.halted {
             status = "risk_halted_protective_exits_only".into();
@@ -348,18 +414,6 @@ impl Controller {
             .loop_generation
             .checked_add(1)
             .ok_or_else(|| Fail::new("controller_loop_generation_exhausted"))?;
-        let active_tick_ms = self
-            .event_config
-            .as_ref()
-            .and_then(|c| c.discovery.as_ref())
-            .and_then(|d| d.market_feed.as_ref())
-            .map(|s| s.tick_ms.min(2000) as u64)
-            .unwrap_or(2000);
-        let interval_ms = if active {
-            active_tick_ms
-        } else {
-            c.idle_poll_interval_ms
-        };
         let research_context_status = research_context_status(research_context_unavailable);
         let options = self.option_strategy_status()?;
         let c = &self.config;
@@ -417,8 +471,8 @@ impl Controller {
             v_json["index_feeds"] =
                 super::market_context(&self.index_context, self.derivatives_context.as_ref());
         }
-        *self.view.lock().map_err(|_| Fail::new("dashboard_lock"))? = v_json.clone();
-        super::super::super::web::publish_summary(v_json, Some(&c.directory));
+        *self.view.lock().map_err(|_| Fail::new("dashboard_lock"))? = v_json;
+        super::super::super::web::publish_shared_summary(&self.view, Some(&c.directory));
         Ok(interval_ms)
     }
 
@@ -471,4 +525,30 @@ pub(in crate::runtime) fn risk_status(p: &Portfolio, now: i64) -> Result<serde_j
         "drawdown": report.drawdown,
         "latch": report.latch,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_steady_view_publishes_once_a_second_and_a_transition_at_once() {
+        let state = |status: &str, fills| Transition {
+            status: status.into(),
+            flags: [false; 3],
+            fills,
+            positions: 0,
+            read_failures: BTreeMap::new(),
+            archive_degraded: false,
+            agent: None,
+        };
+        let mut throttle = PublishThrottle::default();
+        assert!(throttle.due(10_000, state("model_plan_ready", 0)));
+        assert!(!throttle.due(10_400, state("model_plan_ready", 0)));
+        // A fill is shown at once, and restarts the second.
+        assert!(throttle.due(10_500, state("model_plan_ready", 1)));
+        assert!(!throttle.due(11_400, state("model_plan_ready", 1)));
+        assert!(throttle.due(11_450, state("operator_stopped", 1)));
+        assert!(throttle.due(12_450, state("operator_stopped", 1)));
+    }
 }

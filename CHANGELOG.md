@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **The controller builds the dashboard summary at most once a second.** A
+  pass within a second of the last summary skips building it unless the
+  status line, the book's flags, fills or positions, read or archive health,
+  or the lanes' state changed. The controller no longer copies the whole
+  view for the summary publisher; the publisher thread reads the shared view
+  itself.
 - **A mid-session restart no longer fires every trigger again.** The pi
   lanes rebuild the trigger engine from the session's `triggers.ndjson`:
   once-a-session triggers stay spent, `regime_changed` and per-reason

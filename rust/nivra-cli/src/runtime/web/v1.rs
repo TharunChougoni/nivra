@@ -29,7 +29,7 @@ pub(crate) use stream::{PriceBatches, poll_events, start_sse, wants_sse};
 #[cfg(test)]
 pub(crate) use summary::reset_prepared_summary;
 use summary::*;
-pub(crate) use summary::{publish_summary, update_prepared_summary};
+pub(crate) use summary::{publish_shared_summary, publish_summary, update_prepared_summary};
 
 pub(crate) fn error(code: &'static str, reason: &str) -> Response {
     response(

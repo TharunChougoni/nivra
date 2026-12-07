@@ -130,6 +130,11 @@ The stream carries two frame types:
 
 **Refresh**, a stream gap and returning to the tab refetch every projection.
 
+The controller builds the summary at most once a second. A pass that comes
+sooner builds it anyway when the status line, the book's halt, stop or close
+flags, its fills or positions, a read lane's failure, the archive writer or
+the lanes' state changed.
+
 Only the controller loop sends `summary_changed`. Stream heartbeats and
 `price_batch` frames keep flowing when the loop stalls. If no
 `summary_changed` arrives for 15 seconds (three summary refreshes), the browser

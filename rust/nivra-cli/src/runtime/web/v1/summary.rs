@@ -275,10 +275,28 @@ pub(crate) fn update_prepared_summary(
     replace_prepared_summary(view, revisions(view, root))
 }
 
-/// A view waiting for the summary publisher thread.
+/// A view waiting for the summary publisher thread. A shared view is read
+/// when the publisher reaches it, so the controller never copies it.
 struct SummaryJob {
-    view: serde_json::Value,
+    view: Arc<Mutex<serde_json::Value>>,
     root: Option<PathBuf>,
+}
+
+impl SummaryJob {
+    /// The view to encode: taken whole when this job is its only holder,
+    /// else copied under the lock.
+    fn take_view(self) -> (serde_json::Value, Option<PathBuf>) {
+        let view = match Arc::try_unwrap(self.view) {
+            Ok(owned) => owned
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Err(shared) => match shared.lock() {
+                Ok(view) => view.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            },
+        };
+        (view, self.root)
+    }
 }
 
 /// One coalescing slot: a newer view replaces one not yet encoded, and the
@@ -341,10 +359,22 @@ fn start_publisher() -> bool {
 /// compresses it and announces it when [`PublishGate`] fires. The controller
 /// thread only swaps the view into the slot.
 pub(crate) fn publish_summary(view: serde_json::Value, root: Option<&Path>) {
-    let job = SummaryJob {
-        view,
+    publish_job(SummaryJob {
+        view: Arc::new(Mutex::new(view)),
         root: root.map(Path::to_path_buf),
-    };
+    });
+}
+
+/// [`publish_summary`] for the controller's shared view: the publisher reads
+/// the view itself, after the controller has moved on.
+pub(crate) fn publish_shared_summary(view: &Arc<Mutex<serde_json::Value>>, root: Option<&Path>) {
+    publish_job(SummaryJob {
+        view: Arc::clone(view),
+        root: root.map(Path::to_path_buf),
+    });
+}
+
+fn publish_job(job: SummaryJob) {
     if !*PUBLISHER_STARTED.get_or_init(start_publisher) {
         // Without a publisher thread the view is encoded here, never lost.
         encode_summary(job);
@@ -355,7 +385,8 @@ pub(crate) fn publish_summary(view: serde_json::Value, root: Option<&Path>) {
 }
 
 fn encode_summary(job: SummaryJob) {
-    let current = revisions(&job.view, job.root.as_deref());
+    let (view, root) = job.take_view();
+    let current = revisions(&view, root.as_deref());
     let (fire, announced) = {
         let mut gate = match PUBLISH_GATE.lock() {
             Ok(guard) => guard,
@@ -363,7 +394,7 @@ fn encode_summary(job: SummaryJob) {
         };
         (gate.step(&current, millis()), gate.announced())
     };
-    let prepared = replace_prepared_summary(&job.view, announced);
+    let prepared = replace_prepared_summary(&view, announced);
     if fire {
         nivra_cli::event_feed::summary_changed(&prepared.etag, &prepared.revisions);
     }
