@@ -861,9 +861,15 @@ fn replay_observation(
         })
         .transpose()?;
     // A pushed frame carries no circuit bands; it reuses the last REST read's,
-    // which a split must restate the same way as a price.
+    // which a split must restate the same way as a price. When neither the
+    // frame nor an earlier REST read has a positive band, keep Amount::ZERO
+    // (absent) instead of feeding 0 paise into corporate-action restatement.
     let band = |raw: Option<i64>, fallback: i64| -> std::result::Result<Amount, &'static str> {
-        price(raw.filter(|value| *value > 0).unwrap_or(fallback))
+        let paise = raw.filter(|value| *value > 0).unwrap_or(fallback);
+        if paise <= 0 {
+            return Ok(Amount::ZERO);
+        }
+        price(paise)
     };
     Ok(Some(Observation {
         key: row.key,
@@ -897,4 +903,50 @@ fn replay_observation(
             .into(),
         ),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nivra_store::market_archive::ReplayQuoteFields;
+
+    #[test]
+    fn pushed_quote_without_prior_circuit_band_keeps_zero_instead_of_failing() {
+        let row = ReplayQuote {
+            receipt_ms: 1_796_631_000_000,
+            receipt_id: 1,
+            key: "NSE_EQ|INE002A01018".into(),
+            source_ms: 1_796_630_999_500,
+            screening: false,
+            pushed: true,
+            bid: 10_000,
+            ask: 10_005,
+            bid_qty: 100,
+            ask_qty: 100,
+            volume: 1_000,
+            lower_circuit: None,
+            upper_circuit: None,
+            open_interest: None,
+            deeper_bids: Vec::new(),
+            fields: ReplayQuoteFields {
+                session_vwap: None,
+                total_buy_qty: None,
+                total_sell_qty: None,
+            },
+            receipt_sha256: [0; 32],
+        };
+        let instrument = Instrument {
+            key: row.key.clone(),
+            symbol: "RELIANCE".into(),
+            series: "EQ".into(),
+            etf: false,
+            tick: Price::try_from(Amount::from_paise(5)).unwrap(),
+        };
+
+        let obs = replay_observation(row, &instrument, "deadbeef", (0, 0), &[])
+            .expect("missing circuit band must not fail corporate-action adjustment")
+            .expect("valid pushed quote must produce an observation");
+        assert_eq!(obs.lower_circuit_limit, Amount::ZERO);
+        assert_eq!(obs.upper_circuit_limit, Amount::ZERO);
+    }
 }
