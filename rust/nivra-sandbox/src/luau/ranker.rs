@@ -2,28 +2,14 @@
 //!
 //! [`RankerVm`] calls a script's `score(snapshot)` with a frozen snapshot of
 //! instrument feature rows and returns finite scores for a subset of those
-//! instruments. [`run_ranker_worker_stdio`] serves one in a hardened process,
-//! and [`score_luau_in_worker`] runs one snapshot in that process with a
-//! wall-clock kill backstop.
-
-mod wire;
+//! instruments. `nivra strategy-check` runs it in process.
 
 use super::{
     LuauError, LuauErrorCode, LuauLimits, LuauVm, RANKER_MEMORY_LIMIT, check_finite_f64,
     params_table, strict_metatable,
-    wire::{Decoded, LuauWorker, run_worker_stdio},
 };
-use crate::{Failure, stream::Stream};
 use mlua::{Function, Lua, Table, Value};
-use std::{
-    collections::BTreeMap,
-    os::unix::process::CommandExt,
-    path::Path,
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
-
-pub use wire::{decode_ready, decode_reply, max_ready_bytes, max_reply_bytes};
+use std::{collections::BTreeMap, time::Duration};
 
 pub const RANKER_ABI: &str = "ranker_luau_v1";
 pub const RANKER_ENTRYPOINT: &str = "score";
@@ -33,13 +19,6 @@ pub const MAX_RANKER_KEYS: usize = 4096;
 const MAX_KEY_BYTES: usize = 512;
 const MAX_FEATURE_NAME_BYTES: usize = 128;
 const MAX_FEATURES_PER_ROW: usize = 256;
-const MAX_SOURCE_BYTES: usize = 256 * 1024;
-/// Room for a full script heap, full rings, the binary and one frame.
-const WORKER_ADDRESS_SPACE: u64 = 2 * RANKER_MEMORY_LIMIT as u64 + 256 * 1024 * 1024;
-/// Time for process startup, pipe I/O and scheduling on top of the script's
-/// own deadline, so a slow script reports its error before the launcher kills
-/// the worker.
-const REPLY_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RankerRow {
@@ -51,15 +30,6 @@ pub struct RankerRow {
 pub struct RankerSnapshot {
     pub rows: Vec<RankerRow>,
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RankerWorkerInit {
-    pub source: String,
-    pub params_json: String,
-    pub wall_ms: u64,
-}
-
-pub type RankerWorkerReply = Result<BTreeMap<String, f64>, LuauError>;
 
 pub struct RankerVm {
     vm: LuauVm,
@@ -252,182 +222,6 @@ fn read_scores(
         scores.insert(key, score);
     }
     Ok(Ok(scores))
-}
-
-fn from_features(
-    features: &BTreeMap<String, serde_json::Value>,
-) -> Result<(RankerSnapshot, String), Failure> {
-    let mut params_json = "{}".to_owned();
-    let mut rows = Vec::with_capacity(features.len());
-    for (key, value) in features {
-        if key == "params" {
-            if !value.is_object() {
-                return Err(Failure::Input);
-            }
-            params_json = value.to_string();
-            continue;
-        }
-        if key.is_empty() || key.len() > MAX_KEY_BYTES || rows.len() >= MAX_RANKER_KEYS {
-            return Err(Failure::Input);
-        }
-        let Some(object) = value.as_object() else {
-            return Err(Failure::Input);
-        };
-        if object.len() > MAX_FEATURES_PER_ROW {
-            return Err(Failure::Input);
-        }
-        let mut row_features = BTreeMap::new();
-        for (name, val) in object {
-            if name.is_empty() || name.len() > MAX_FEATURE_NAME_BYTES {
-                return Err(Failure::Input);
-            }
-            match val {
-                serde_json::Value::Null => {}
-                serde_json::Value::Number(n) => {
-                    let Some(f) = n.as_f64().filter(|f| f.is_finite()) else {
-                        return Err(Failure::Input);
-                    };
-                    row_features.insert(name.clone(), f);
-                }
-                _ => return Err(Failure::Input),
-            }
-        }
-        rows.push(RankerRow {
-            key: key.clone(),
-            features: row_features,
-        });
-    }
-    Ok((RankerSnapshot { rows }, params_json))
-}
-
-fn map_luau_error(code: LuauErrorCode) -> Failure {
-    match code {
-        LuauErrorCode::LimitsInvalid => Failure::Config,
-        LuauErrorCode::SourceTooLarge | LuauErrorCode::InputInvalid => Failure::Input,
-        LuauErrorCode::WallDeadline | LuauErrorCode::InstructionLimit => Failure::WallTimeout,
-        LuauErrorCode::OutputInvalid => Failure::OutputInvalid,
-        LuauErrorCode::Syntax
-        | LuauErrorCode::EntrypointMissing
-        | LuauErrorCode::MemoryLimit
-        | LuauErrorCode::Runtime => Failure::Exit,
-    }
-}
-
-impl LuauWorker for RankerVm {
-    const NAME: &'static str = "ranker_worker";
-    const ADDRESS_SPACE: u64 = WORKER_ADDRESS_SPACE;
-
-    fn init(frame: &[u8], reply: &mut Vec<u8>) -> Decoded<Option<Self>> {
-        let init = RankerWorkerInit::decode(frame)?;
-        let loaded = Self::load(
-            &init.source,
-            &init.params_json,
-            Duration::from_millis(init.wall_ms),
-        );
-        wire::encode_ready(loaded.as_ref().map(|_| ()), reply);
-        Ok(loaded.ok())
-    }
-
-    fn handle(&mut self, frame: &[u8], reply: &mut Vec<u8>) -> Decoded<bool> {
-        let snapshot = RankerSnapshot::decode(frame)?;
-        let outcome = self.score(&snapshot);
-        wire::encode_reply(&outcome, reply);
-        Ok(outcome.is_ok())
-    }
-}
-
-/// Serve one ranker over stdin and stdout until stdin closes or the script
-/// fails. Call it first in a process of its own: it takes away the process's
-/// files, network and children before it reads anything.
-pub fn run_ranker_worker_stdio() -> Result<(), String> {
-    run_worker_stdio::<RankerVm>()
-}
-
-/// Run a `ranker_luau_v1` script in a hardened `<worker_exe> ranker-worker`
-/// process with an empty environment, binary frames and a wall-clock kill
-/// backstop.
-pub fn score_luau_in_worker(
-    worker_exe: &Path,
-    source: &str,
-    features: &BTreeMap<String, serde_json::Value>,
-    timeout: Duration,
-) -> Result<BTreeMap<String, f64>, Failure> {
-    if timeout.is_zero() {
-        return Err(Failure::Config);
-    }
-    if source.is_empty() || source.len() > MAX_SOURCE_BYTES {
-        return Err(Failure::Input);
-    }
-    let (snapshot, params_json) = from_features(features)?;
-    let wall_ms = u64::try_from(timeout.as_millis())
-        .unwrap_or(u64::MAX)
-        .max(1);
-    let init = RankerWorkerInit {
-        source: source.to_owned(),
-        params_json,
-        wall_ms,
-    };
-
-    let child = Command::new(worker_exe)
-        .arg("ranker-worker")
-        .env_clear()
-        .current_dir("/")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Failure::Unavailable
-            } else {
-                Failure::Setup
-            }
-        })?;
-
-    let deadline = Instant::now() + timeout.saturating_add(REPLY_GRACE);
-    let mut stream = Stream::from_pipes(child, REPLY_GRACE)?;
-    let (mut frame, mut reply) = (Vec::new(), Vec::new());
-
-    init.encode(&mut frame);
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(Failure::WallTimeout);
-    }
-    stream.exchange_frame(&frame, &mut reply, max_ready_bytes(), remaining)?;
-    match decode_ready(&reply).map_err(|_| Failure::OutputInvalid)? {
-        Ok(()) => {}
-        Err(error) => {
-            let _ = stream.finish();
-            return Err(map_luau_error(error.code));
-        }
-    }
-
-    frame.clear();
-    snapshot.encode(&mut frame);
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(Failure::WallTimeout);
-    }
-    let max_reply = max_reply_bytes(snapshot.rows.len());
-    stream.exchange_frame(&frame, &mut reply, max_reply, remaining)?;
-    let scores = match decode_reply(&reply).map_err(|_| Failure::OutputInvalid)? {
-        Ok(scores) => scores,
-        Err(error) => {
-            let _ = stream.finish();
-            return Err(map_luau_error(error.code));
-        }
-    };
-
-    if scores.len() > MAX_RANKER_KEYS
-        || scores.iter().any(|(key, value)| {
-            key.is_empty() || !value.is_finite() || !snapshot.rows.iter().any(|row| row.key == *key)
-        })
-    {
-        return Err(Failure::OutputInvalid);
-    }
-    stream.finish()?;
-    Ok(scores)
 }
 
 #[cfg(test)]

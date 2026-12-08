@@ -4,16 +4,6 @@
     "min_traded_value": "1000000",
     "min_circuit_distance_bps": "100"
   },
-  "prefilter": {
-    "enabled": false,
-    "enter_rank": 100,
-    "exit_rank": 150,
-    "shortlist_size": 100,
-    "market_relative_weight": 1.0,
-    "rel_volume_tod_weight": 1.0,
-    "vwap_distance_weight": 1.0,
-    "spread_weight": 1.0
-  },
   "feature_store": {
     "max_bars": 375,
     "min_instruments": 200
@@ -54,20 +44,5 @@
       "option_expiries": 2,
       "future_expiries": 2
     }
-  },
-  "strategy_selection": {
-    "enabled": false,
-    "library_path": "",
-    "evaluate_ms": 60000,
-    "regime": {},
-    "selector": {}
-  },
-  "shadow_scorer": {
-    "enabled": false,
-    "shortlist_only": false,
-    "scorer_path": "",
-    "params_path": "",
-    "evaluate_ms": 60000,
-    "top_n": 10
   }
 }

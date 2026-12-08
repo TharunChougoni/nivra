@@ -611,10 +611,8 @@ Build and test the agent with the [pi agent gate](../AGENTS.md). Then:
 | `nivra agent-turn --config PAPER_CONFIG --lane research --research-question 'QUESTION'` | Runs one real research turn on that question against the current book. Needs the controller stopped. Uses the lane budget. |
 | `nivra probe --config PAPER_CONFIG` | Checks the broker read path. |
 
-To register a ranker that a research turn wrote, take the source hash from its
-report and use `nivra planner register-ranker` with `--planner`,
-`--session`, `--sessions-root`, `--script`, `--expected-sha256` and `--author-model`.
-See [STRATEGY](STRATEGY.md) and [RESEARCH](RESEARCH.md).
+See [STRATEGY](STRATEGY.md) and [RESEARCH](RESEARCH.md) for how a strategy a
+research turn wrote becomes a library version.
 
 ## Files in the book's `model/agent/` directory
 

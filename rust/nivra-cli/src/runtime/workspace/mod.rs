@@ -7,39 +7,33 @@ mod read;
 pub(crate) mod research;
 pub(crate) use read::miss as read_miss;
 
-use nivra_sandbox::ScorerSandboxConfig;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::Write,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const MAX_RANKER_INPUT_BYTES: usize = 65_536;
-
 const README: &str = r#"# Orchestrator workspace
 
 This directory belongs to the persistent paper decision owner. Files here are
-notes, skills, advisory scanner output and installed tools. They are untrusted
-evidence, never prices, quotes, fills or execution authority.
+notes, skills and advisory reports. They are untrusted evidence, never prices,
+quotes, fills or execution authority.
 
 Layout:
 
 - `notes/` persistent notes across turns
 - `skills/` standing procedures the owner writes for itself
-- `tools/` files installed only when name and sha256 match the reviewed allowlist
 - `reference/strategies/` shipped strategy sources, parameters and benchmark notes
-- `data/` bounded input JSON the owner prepares for a script
+- `data/` bounded JSON the owner keeps as evidence
 - `reports/` advisory output the owner chooses to keep
 - `journal/` workspace notes, not the trading book journal
 
 The decision owner can write under `notes/`, `skills/`, `reports/`, `data/` and
-`journal/` and run reviewed scripts. The pi research lane keeps its own
-persistent workspace under the sessions root.
-Its sandbox always disables network access. All scores are advisory.
+`journal/`. The pi research lane keeps its own persistent workspace under the
+sessions root.
 "#;
 
 fn default_root() -> PathBuf {
@@ -54,33 +48,9 @@ fn default_max_write_bytes() -> u64 {
 fn default_max_list_entries() -> usize {
     256
 }
-fn default_run_allowlist() -> Vec<String> {
-    Vec::new()
-}
-fn default_cpu_seconds() -> u64 {
-    30
-}
-fn default_memory_mb() -> u64 {
-    512
-}
-fn default_wall_ms() -> u64 {
-    30_000
-}
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct InstallAllow {
-    pub name: String,
-    pub sha256: String,
-}
-
 /// Research turns may only write notes/skills. Decision turns keep the existing
 /// notes/skills/reports/data/journal scope. The pi research lane writes like a
-/// research turn, can write Luau rankers, may run rankers and allowlisted
-/// scripts in the no-network sandbox, and may install hash-allowlisted files.
+/// research turn and may also write Luau sources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceScope {
     Decision,
@@ -100,25 +70,6 @@ pub(crate) struct WorkspaceSettings {
     pub max_write_bytes: u64,
     #[serde(default = "default_max_list_entries")]
     pub max_list_entries: usize,
-    #[serde(default = "default_run_allowlist")]
-    pub run_allowlist: Vec<String>,
-    #[serde(default)]
-    pub install_allowlist: Vec<InstallAllow>,
-    #[serde(default = "default_cpu_seconds")]
-    pub cpu_seconds: u64,
-    #[serde(default = "default_memory_mb")]
-    pub memory_mb: u64,
-    #[serde(default = "default_wall_ms")]
-    pub wall_ms: u64,
-    /// Explicit opt-in outbound network for allowlisted scanner scripts (#222).
-    /// Default off and omitted from serialized policy when disabled. The scorer
-    /// trigger never enables it.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub network: bool,
-    /// Optional memory cap (MiB) for `scratch/` rankers. When absent, rankers
-    /// stay capped at `min(memory_mb, 256)` MiB.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ranker_memory_mb: Option<u64>,
 }
 
 impl WorkspaceSettings {
@@ -127,32 +78,9 @@ impl WorkspaceSettings {
         if !(1..=1_048_576).contains(&self.max_file_bytes)
             || !(1..=65_536).contains(&self.max_write_bytes)
             || !(1..=1_024).contains(&self.max_list_entries)
-            || self.run_allowlist.len() > 32
-            || self.install_allowlist.len() > 32
         {
             return Err("workspace_settings_invalid".into());
         }
-        for path in &self.run_allowlist {
-            normalize_rel(path).map_err(|_| "workspace_run_allowlist_invalid")?;
-        }
-        let mut names = BTreeSet::new();
-        for entry in &self.install_allowlist {
-            if !file_name_ok(&entry.name)
-                || !hash_ok(&entry.sha256)
-                || !names.insert(entry.name.as_str())
-            {
-                return Err("workspace_install_allowlist_invalid".into());
-            }
-        }
-        if self
-            .ranker_memory_mb
-            .is_some_and(|mb| !(32..=2048).contains(&mb))
-        {
-            return Err("workspace_sandbox_invalid".into());
-        }
-        sandbox_config(self)
-            .validate()
-            .map_err(|_| "workspace_sandbox_invalid")?;
         Ok(())
     }
 }
@@ -161,22 +89,8 @@ impl WorkspaceSettings {
 pub(crate) enum WorkspaceOp {
     List(Option<String>),
     Read(String),
-    Write {
-        path: String,
-        text: String,
-    },
-    Run {
-        script: String,
-        input: Option<Value>,
-        input_path: Option<String>,
-    },
-    Install {
-        name: String,
-        text: String,
-    },
+    Write { path: String, text: String },
 }
-
-impl WorkspaceOp {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -194,20 +108,6 @@ struct WriteArgs {
     path: String,
     text: String,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RunArgs {
-    script: String,
-    input: Option<Value>,
-    input_path: Option<String>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InstallArgs {
-    name: String,
-    text: String,
-}
-
 fn function(name: &str, description: &str, properties: Value, required: Value) -> Value {
     json!({"type":"function","name":name,"description":description,"strict":true,"parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
@@ -232,27 +132,10 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             json!({"path":{"type":"string","minLength":1,"maxLength":256},"text":{"type":"string","maxLength":65536}}),
             json!(["path", "text"]),
         ),
-        function(
-            "workspace_run",
-            "Run one allowlisted workspace script in the resource-limited sandbox (network disabled unless the reviewed workspace setting enables it). Supply input as a JSON-encoded object string, a workspace input_path, or nulls to use the script's sibling params file. Returned scores are advisory evidence, never orders.",
-            json!({
-                "script":{"type":"string","minLength":1,"maxLength":256},
-                "input":{"type":["string","null"],"maxLength":65536},
-                "input_path":{"type":["string","null"],"maxLength":256}
-            }),
-            json!(["script", "input", "input_path"]),
-        ),
-        function(
-            "workspace_install",
-            "Install one file into tools/ only when the reviewed allowlist names it and the content sha256 matches. Empty allowlists refuse every install. This authorizes no trade.",
-            json!({"name":{"type":"string","minLength":1,"maxLength":128},"text":{"type":"string","maxLength":65536}}),
-            json!(["name", "text"]),
-        ),
     ]
 }
 
-/// Research turns get only list/read/write. Run/install stay decision-only and
-/// never become a native execution or installation capability.
+/// Research turns get only list/read/write.
 pub(crate) fn research_tool_definitions() -> Vec<Value> {
     vec![
         function(
@@ -290,35 +173,6 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<WorkspaceOp> {
             let a: WriteArgs = serde_json::from_value(args)?;
             Ok(WorkspaceOp::Write {
                 path: a.path,
-                text: a.text,
-            })
-        }
-        "workspace_run" => {
-            let mut a: RunArgs = serde_json::from_value(args)?;
-            // Legacy archived calls may contain an object; new strict calls use
-            // a string so arbitrary script keys never become free-form schemas.
-            if let Some(Value::String(text)) = &a.input {
-                let ranker = normalize_rel(&a.script).is_ok_and(|rel| ranker_script(&rel));
-                let decoded = if ranker {
-                    nivra_core::native::decode_bounded(text.as_bytes(), MAX_RANKER_INPUT_BYTES).ok()
-                } else {
-                    serde_json::from_str(text).ok()
-                };
-                a.input = Some(decoded.ok_or("workspace_run_input_invalid")?);
-            }
-            if a.input.as_ref().is_some_and(|value| !value.is_object()) {
-                return Err("workspace_run_input_invalid".into());
-            }
-            Ok(WorkspaceOp::Run {
-                script: a.script,
-                input: a.input,
-                input_path: a.input_path.filter(|path| !path.is_empty()),
-            })
-        }
-        "workspace_install" => {
-            let a: InstallArgs = serde_json::from_value(args)?;
-            Ok(WorkspaceOp::Install {
-                name: a.name,
                 text: a.text,
             })
         }
@@ -390,11 +244,6 @@ impl WorkspaceRoot {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn execute(book: &Path, settings: &WorkspaceSettings, op: WorkspaceOp) -> Result<Value> {
-    execute_scoped(book, settings, WorkspaceScope::Decision, op)
-}
-
 /// The root a scope resolves to for the test config, whose sessions root
 /// is `<book>/sessions`.
 #[cfg(test)]
@@ -442,35 +291,17 @@ pub(crate) fn execute_in_root(
     if !settings.enabled {
         return Err("workspace_disabled".into());
     }
-    if scope == WorkspaceScope::Research
-        && matches!(op, WorkspaceOp::Run { .. } | WorkspaceOp::Install { .. })
-    {
-        return Err("workspace_research_scope_invalid".into());
-    }
     let skills = root.skills.as_deref();
     let root = ensure(root, settings)?;
     match op {
         WorkspaceOp::List(path) => list(&root, settings, path.as_deref()),
         WorkspaceOp::Read(path) => read::read_file(&root, skills, settings, &path),
         WorkspaceOp::Write { path, text } => write_file(&root, settings, scope, &path, &text),
-        WorkspaceOp::Run {
-            script,
-            input,
-            input_path,
-        } => run_script(
-            &root,
-            settings,
-            scope,
-            &script,
-            input,
-            input_path.as_deref(),
-        ),
-        WorkspaceOp::Install { name, text } => install_tool(&root, settings, &name, &text),
     }
 }
 
 /// The book layout. The research layout lives in `research::DIRS`.
-const BOOK_DIRS: &[&str] = &["notes", "skills", "tools", "data", "reports", "journal"];
+const BOOK_DIRS: &[&str] = &["notes", "skills", "data", "reports", "journal"];
 
 pub(crate) fn ensure(root: &WorkspaceRoot, settings: &WorkspaceSettings) -> Result<PathBuf> {
     settings.validate()?;
@@ -617,261 +448,6 @@ fn put_file(
     }))
 }
 
-fn run_script(
-    root: &Path,
-    settings: &WorkspaceSettings,
-    scope: WorkspaceScope,
-    script: &str,
-    input: Option<Value>,
-    input_path: Option<&str>,
-) -> Result<Value> {
-    if input.is_some() && input_path.is_some() {
-        return Err("workspace_run_input_ambiguous".into());
-    }
-    let rel = normalize_rel(script)?;
-    let mut sandbox = sandbox_config(settings);
-    if scope == WorkspaceScope::ResearchSandbox {
-        sandbox.network = false;
-    }
-    if ranker_script(&rel) {
-        if scope != WorkspaceScope::ResearchSandbox {
-            return Err("workspace_run_not_allowlisted".into());
-        }
-        sandbox.memory_mb = settings
-            .ranker_memory_mb
-            .unwrap_or_else(|| sandbox.memory_mb.min(256));
-        return run_ranker(root, settings, &sandbox, &rel, input);
-    }
-    let allowed = settings.run_allowlist.iter().any(|entry| {
-        normalize_rel(entry)
-            .ok()
-            .is_some_and(|allowed| allowed == rel)
-    });
-    if !allowed {
-        return Err("workspace_run_not_allowlisted".into());
-    }
-    let script_path = resolve(root, &rel, true)?;
-    let source = fs::read(&script_path).map_err(|_| "workspace_run_missing")?;
-    if source.len() as u64 > settings.max_file_bytes {
-        return Err("workspace_file_too_large".into());
-    }
-    let mut features = match input {
-        Some(Value::Object(map)) => map_features(map),
-        None => BTreeMap::new(),
-        Some(_) => return Err("workspace_run_input_invalid".into()),
-    };
-    if let Some(path) = input_path {
-        let input_rel = normalize_rel(path)?;
-        let file = resolve(root, &input_rel, true)?;
-        let bytes = fs::read(&file).map_err(|_| "workspace_run_input_missing")?;
-        if bytes.len() as u64 > settings.max_file_bytes {
-            return Err("workspace_file_too_large".into());
-        }
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| "workspace_run_input_invalid")?;
-        let Value::Object(map) = value else {
-            return Err("workspace_run_input_invalid".into());
-        };
-        features = map_features(map);
-    }
-    let mut params_source = Value::Null;
-    if !features.contains_key("params") {
-        let params_rel = rel.with_extension("params.json");
-        if let Ok(params_path) = resolve(root, &params_rel, true)
-            && let Ok(bytes) = fs::read(&params_path)
-            && bytes.len() as u64 <= settings.max_file_bytes
-            && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
-        {
-            features.insert("params".into(), value);
-            params_source = json!(rel_display(&params_rel));
-        }
-    } else {
-        params_source = json!("input");
-    }
-    score_script(&sandbox, &rel, &source, &features, params_source)
-}
-
-fn run_ranker(
-    root: &Path,
-    settings: &WorkspaceSettings,
-    sandbox: &ScorerSandboxConfig,
-    rel: &Path,
-    input: Option<Value>,
-) -> Result<Value> {
-    let Some(Value::Object(rows)) = input else {
-        return Err("workspace_run_ranker_input_required".into());
-    };
-    if rows.is_empty()
-        || rows.iter().any(|(key, row)| {
-            key == "params" || key.chars().any(char::is_control) || !row.is_object()
-        })
-    {
-        return Err("workspace_run_input_invalid".into());
-    }
-    let features = map_features(rows);
-    if serde_json::to_vec(&features)?.len() > MAX_RANKER_INPUT_BYTES {
-        return Err("workspace_run_input_invalid".into());
-    }
-
-    let source = read_ranker(root, settings, rel)?;
-    let mut result = score_script(sandbox, rel, &source, &features, Value::Null)?;
-    result["source_sha256"] = json!(digest(&source));
-    Ok(result)
-}
-
-fn read_ranker(root: &Path, settings: &WorkspaceSettings, rel: &Path) -> Result<Vec<u8>> {
-    let path = resolve(root, rel, true)?;
-    ensure_private_dir(root, &root.join("scratch"))?;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|_| "workspace_run_missing")?;
-    let meta = file.metadata().map_err(|_| "workspace_run_missing")?;
-    if !meta.is_file() || meta.nlink() != 1 {
-        return Err("workspace_not_file".into());
-    }
-    if meta.uid() != current_uid() || meta.mode() & 0o077 != 0 {
-        return Err("workspace_permissions".into());
-    }
-    let limit = settings.max_file_bytes.min(settings.max_write_bytes);
-    let mut source = Vec::new();
-    file.take(limit + 1)
-        .read_to_end(&mut source)
-        .map_err(|_| "workspace_run_missing")?;
-    if source.len() as u64 > limit {
-        return Err("workspace_file_too_large".into());
-    }
-    Ok(source)
-}
-
-pub(crate) fn register_ranker(
-    root: &Path,
-    settings: &WorkspaceSettings,
-    script: &str,
-    expected_sha256: &str,
-    author_model: &str,
-    library_path: &Path,
-) -> Result<nivra_sandbox::library::Version> {
-    settings.validate()?;
-    let rel = normalize_rel(script)?;
-    if !settings.enabled || !ranker_script(&rel) || !hash_ok(expected_sha256) {
-        return Err("workspace_ranker_registration_invalid".into());
-    }
-    let source = read_ranker(root, settings, &rel)?;
-    if digest(&source) != expected_sha256 {
-        return Err("workspace_ranker_hash_mismatch".into());
-    }
-    let body = std::str::from_utf8(&source).map_err(|_| "workspace_ranker_source_invalid")?;
-    let name = rel
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or("workspace_ranker_registration_invalid")?;
-    let mut library = nivra_sandbox::library::Library::open(library_path)?;
-    Ok(library.add_version(nivra_sandbox::library::NewVersion {
-        name,
-        file_body: body,
-        author_model,
-        intent: "operator-reviewed research ranker",
-        inputs: &Value::Null,
-        created_at_ms: millis(),
-    })?)
-}
-
-fn score_script(
-    sandbox: &ScorerSandboxConfig,
-    rel: &Path,
-    source: &[u8],
-    features: &nivra_sandbox::Features,
-    params_source: Value,
-) -> Result<Value> {
-    sandbox.validate().map_err(sandbox_error)?;
-    let source = std::str::from_utf8(source).map_err(|_| "workspace_run_input_invalid")?;
-    let row_count = features
-        .len()
-        .saturating_sub(usize::from(features.contains_key("params")));
-    if row_count > sandbox.max_keys {
-        return Err("workspace_run_input_invalid".into());
-    }
-    let worker = crate::runtime::harness::research::worker_program()
-        .map_err(|_| "workspace_run_sandbox_unavailable")?;
-    let scores = nivra_sandbox::luau::ranker::score_luau_in_worker(
-        &worker,
-        source,
-        features,
-        std::time::Duration::from_millis(sandbox.wall_ms),
-    )
-    .map_err(sandbox_error)?;
-    Ok(json!({
-        "script": rel_display(rel),
-        "status": "ok",
-        "scores": scores,
-        "score_count": scores.len(),
-        "params_source": params_source,
-        "execution_authorized": false,
-        "evidence_only": true,
-        "authority": "advisory_scores_not_orders"
-    }))
-}
-
-fn install_tool(
-    root: &Path,
-    settings: &WorkspaceSettings,
-    name: &str,
-    text: &str,
-) -> Result<Value> {
-    if !file_name_ok(name) {
-        return Err("workspace_install_name_invalid".into());
-    }
-    let hash = digest(text.as_bytes());
-    let allowed = settings
-        .install_allowlist
-        .iter()
-        .any(|entry| entry.name == name && entry.sha256 == hash);
-    if !allowed {
-        return Err("workspace_install_not_allowlisted".into());
-    }
-    if text.len() as u64 > settings.max_write_bytes
-        || text
-            .chars()
-            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-        || super::transcript::redact(&json!(text)).as_str() != Some(text)
-    {
-        return Err("workspace_install_invalid".into());
-    }
-    let rel = PathBuf::from("tools").join(name);
-    put_file(root, settings, &rel_display(&rel), text, |path| path == rel)
-}
-
-fn map_features(map: Map<String, Value>) -> BTreeMap<String, Value> {
-    map.into_iter().collect()
-}
-
-fn sandbox_config(settings: &WorkspaceSettings) -> ScorerSandboxConfig {
-    ScorerSandboxConfig {
-        cpu_seconds: settings.cpu_seconds,
-        memory_mb: settings.memory_mb,
-        wall_ms: settings.wall_ms,
-        max_output_bytes: settings.max_write_bytes.min(262_144) as usize,
-        network: settings.network,
-        ..ScorerSandboxConfig::default()
-    }
-}
-
-fn sandbox_error(failure: nivra_sandbox::Failure) -> Box<dyn std::error::Error> {
-    match failure {
-        nivra_sandbox::Failure::Config => "workspace_run_sandbox_config",
-        nivra_sandbox::Failure::Input => "workspace_run_input_invalid",
-        nivra_sandbox::Failure::Setup => "workspace_run_sandbox_setup",
-        nivra_sandbox::Failure::Unavailable => "workspace_run_sandbox_unavailable",
-        nivra_sandbox::Failure::Exit => "workspace_run_script_exit",
-        nivra_sandbox::Failure::WallTimeout => "workspace_run_timeout",
-        nivra_sandbox::Failure::OutputLimit => "workspace_run_output_limit",
-        nivra_sandbox::Failure::OutputInvalid => "workspace_run_output_invalid",
-    }
-    .into()
-}
-
 fn write_allowed(rel: &Path) -> bool {
     let mut components = rel.components();
     let Some(Component::Normal(first)) = components.next() else {
@@ -908,10 +484,6 @@ fn research_write_allowed(rel: &Path, sandbox: bool) -> bool {
         },
         _ => false,
     }
-}
-
-fn ranker_script(rel: &Path) -> bool {
-    rel.parent() == Some(Path::new("scratch")) && rel.extension().is_some_and(|ext| ext == "luau")
 }
 
 pub(crate) fn normalize_rel(path: &str) -> Result<PathBuf> {
@@ -953,14 +525,6 @@ fn component_ok(name: &str) -> bool {
         && name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
-}
-
-fn file_name_ok(name: &str) -> bool {
-    !name.contains('/') && component_ok(name)
-}
-
-fn hash_ok(value: &str) -> bool {
-    nivra_core::hash::is_sha256_hex(value)
 }
 
 fn resolve(root: &Path, rel: &Path, must_exist: bool) -> Result<PathBuf> {

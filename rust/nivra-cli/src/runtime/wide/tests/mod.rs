@@ -10,8 +10,6 @@ mod quote_reads;
 mod recovery;
 mod resume;
 mod risk_reset;
-mod selection;
-mod shadow_scoring;
 mod stop_requests;
 mod strategy_cycle;
 

@@ -147,10 +147,6 @@ pub(super) struct Controller {
     last_shadow_read: i64,
     pub(in crate::runtime::wide) last_depth: i64,
     last_rank: i64,
-    prefilter_status: Option<serde_json::Value>,
-    prefilter_previous: BTreeSet<String>,
-    shadow_scorer: ShadowScorer,
-    shadow_selection: ShadowSelection,
     feed_fallback_seen: bool,
     checked_feed_retry: i64,
     index_context: super::IndexContext,
@@ -273,41 +269,41 @@ pub(super) fn session_minute_ms(c: &Config, minute: u32) -> Option<i64> {
         .map(|stamp| stamp.timestamp_millis())
 }
 
-/// Bounded shortlist over the fresh cash rows; returns the dashboard status.
-fn prefilter_shortlist(
+/// Market regime inputs from today's fresh scanner samples, the fallback when
+/// the index context has no regime facts.
+fn market_regime_inputs(
     scan: &Scanner,
-    instruments: &[Instrument],
-    settings: &super::super::discovery::Settings,
-    rank_now: i64,
-    previous: &mut BTreeSet<String>,
-) -> serde_json::Value {
-    let mut cache = scan.clone();
-    cache
-        .samples
-        .retain(|key, _| instruments.iter().any(|i| &i.key == key));
-    let strategy = settings.strategy.clone().unwrap_or_default();
-    let snapshot = nivra_core::strategy::extract_features_with_settings(
-        &cache,
-        rank_now,
-        settings.max_scan_age_ms,
-        settings
-            .market_feed
-            .as_ref()
-            .map(|f| f.metadata_stale_ms)
-            .unwrap_or(settings.max_scan_age_ms),
-        nivra_core::strategy::default_lookback_samples(),
-        &strategy.feature_settings,
-    );
-    // Shadow extraction failure cannot stop the paper loop.
-    let rows = snapshot.map(|s| s.rows).unwrap_or_default();
-    let shortlist = nivra_core::prefilter::prefilter(&rows, previous, &settings.prefilter);
-    let status = serde_json::json!({
-        "size": shortlist.keys.len(), "entered": shortlist.entered.len(),
-        "exited": shortlist.exited.len(),
-        "top10": shortlist.keys.iter().take(10).collect::<Vec<_>>()
-    });
-    *previous = shortlist.keys.into_iter().collect();
-    status
+    now: i64,
+    max_age: i64,
+    minute_returns: &[f64],
+) -> nivra_core::regime::RegimeInputs {
+    let mut prior = Vec::new();
+    let mut opening = Vec::new();
+    let mut current = Vec::new();
+    for sample in scan.samples.values() {
+        let Some((receipt, close, open)) = sample.regime_references else {
+            continue;
+        };
+        if local(receipt).date_naive() != local(now).date_naive()
+            || sample.seen <= 0
+            || !now
+                .checked_sub(sample.scan_activity.unwrap_or(sample.seen))
+                .is_some_and(|age| {
+                    (0..=sample.fresh_for_ms.unwrap_or(max_age).min(max_age)).contains(&age)
+                })
+        {
+            continue;
+        }
+        let Some(price) = sample.current else {
+            continue;
+        };
+        let as_f64 = |p: Price| p.amount().to_string().parse::<f64>().unwrap_or(f64::NAN);
+        prior.push(as_f64(close));
+        opening.push(as_f64(open));
+        current.push(as_f64(price));
+    }
+    nivra_core::regime::compute_inputs(&prior, &opening, &current, minute_returns)
+        .expect("aligned regime slices")
 }
 
 fn fresh_drop_alert(
@@ -760,10 +756,6 @@ impl Controller {
             last_shadow_read: 0,
             last_depth: 0,
             last_rank: 0,
-            prefilter_status: None,
-            prefilter_previous: BTreeSet::new(),
-            shadow_scorer: ShadowScorer::default(),
-            shadow_selection: ShadowSelection::default(),
             feed_fallback_seen: false,
             checked_feed_retry: 0,
             index_context: super::IndexContext::default(),
@@ -883,12 +875,7 @@ impl Controller {
             &[]
         };
         let regime = self.index_context.regime_facts().or_else(|| {
-            let regime_cfg = cfg
-                .discovery
-                .as_ref()
-                .and_then(|d| d.strategy_selection.as_ref())
-                .map(|s| s.regime.clone())
-                .unwrap_or_default();
+            let regime_cfg = nivra_core::regime::RegimeConfig::default();
             let max_age = cfg
                 .discovery
                 .as_ref()
@@ -900,7 +887,7 @@ impl Controller {
                 .lock()
                 .ok()?
                 .market_minute_returns(regime_cfg.min_instruments);
-            let inputs = shadow::shadow_regime_inputs(&self.scan, t.now, max_age, &minute_returns);
+            let inputs = market_regime_inputs(&self.scan, t.now, max_age, &minute_returns);
             if inputs.instrument_count == 0
                 || inputs.minute_count == 0
                 || !inputs.session_return.is_finite()

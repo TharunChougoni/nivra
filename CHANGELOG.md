@@ -430,6 +430,16 @@
   `nivra-tools migration-audit` subcommand. Before upgrading, remove any of the
   three retired keys from the host paper config and check it with
   `nivra planner config-check`.
+- The Tier-1 declarative strategy lab and the pre-Luau ranker shadow: the
+  `nivra strategy-lab` lab subcommands (`init`, `export-features`, `replay`,
+  `replay-actions`, `qualify`, `approve`, `default-spec` and the rest;
+  `strategy-lab replay-strategy` stays), the strategy results database,
+  `nivra planner register-ranker`, the hidden `nivra ranker-worker`, the
+  `strategy-library.sqlite` ranker library and selector, the shadow scorer,
+  the scanner prefilter, live ranking and the `workspace_run` and
+  `workspace_install` tools. The scanner always uses its built-in ranking;
+  `nivra strategy-check --kind ranker` still checks a ranker in process. The
+  fallback market regime uses the default regime thresholds.
 
 ### Upgrade
 
@@ -484,6 +494,20 @@
    then validate with `nivra planner config-check` and apply with `config-apply`.
 9. Backtest library strategies again. The strategy runner changed, so entries
    report `strategy_adapter_changed` until a new replay accepts them.
+10. Before restarting on this build, delete the retired keys from the installed
+   planner config, then validate with `nivra planner config-check` and apply
+   with `config-apply`; the build refuses them. Under `discovery`:
+   `strategy_selection`, `shadow_scorer`, `scorer_sandbox`, `prefilter`,
+   `strategy`, `strategy_results_database`, `strategy_results` and
+   `strategy_min_shadow_days`. Under `workspace`: `run_allowlist`,
+   `install_allowlist`, `cpu_seconds`, `memory_mb`, `wall_ms`, `network` and
+   `ranker_memory_mb`. A shadow-mode `strategy_selection` block never entered
+   the policy hash. The `workspace` block always serialized its sandbox
+   defaults, so every planner config with a `workspace` block gets a new
+   policy digest on this build, which clears a lane strategy choice made under
+   the old digest; configured fallbacks run until the desk chooses again. The
+   `strategy-library.sqlite` ranker library and any strategy results database
+   may be deleted.
 
 ## 0.28.0 — 2026-12-04
 

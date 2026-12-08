@@ -298,12 +298,11 @@ impl Controller {
             {
                 Some(projection.clone())
             }
-            _ => Some(super::super::super::discovery::project_with_live(
+            _ => Some(super::super::super::discovery::project(
                 &self.scan,
                 &u.instruments,
                 settings,
                 now,
-                self.shadow_selection.cached_live(),
             )),
         };
         if let Some(serde_json::Value::Object(health)) = discovery_status.as_mut()
@@ -316,11 +315,6 @@ impl Controller {
         {
             status["feature_store"] = store.status();
         }
-        if let (Some(status), Some(prefilter)) = (&mut discovery_status, &self.prefilter_status) {
-            status["prefilter"] = prefilter.clone();
-        }
-        self.shadow_selection.attach(&mut discovery_status);
-        self.shadow_scorer.attach(&mut discovery_status);
         discovery_status
     }
 

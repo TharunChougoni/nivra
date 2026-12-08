@@ -165,18 +165,6 @@ fn data_and_granted_tool_schemas_use_configured_limits() {
             }
         }
     }
-    let run = owner
-        .iter()
-        .find(|tool| tool["name"] == "workspace_run")
-        .unwrap();
-    assert_eq!(
-        run["parameters"]["properties"]["input"]["type"],
-        json!(["string", "null"])
-    );
-    assert_eq!(
-        run["parameters"]["properties"]["input_path"]["type"],
-        json!(["string", "null"])
-    );
     let backtest = backtest_tool_definitions(&serde_json::from_value(json!({
         "enabled":true,"sandbox":{},"max_source_bytes":1024,"max_params_bytes":1024,"wall_millis":2000,
         "datasets":[{"dataset_id":"recent","kind":{"archive_window":{"from_session":"2026-11-20","to_session":"2026-11-25"}}}]

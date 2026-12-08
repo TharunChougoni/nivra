@@ -196,110 +196,6 @@ impl StrategySpec {
         Ok(())
     }
 }
-/// Configurable admission ceilings. Defaults preserve the existing accepted domain.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SpecAdmissionBounds {
-    pub max_specs: usize,
-    pub max_features: usize,
-    pub max_filters: usize,
-    pub max_weights: usize,
-    pub max_lookback_samples: usize,
-    pub max_shortlist_size: usize,
-    pub max_cooldown_ms: i64,
-    pub max_abs_weight: f64,
-    pub max_abs_filter_threshold: f64,
-    pub max_abs_trigger_score: f64,
-    pub max_trigger_threshold: f64,
-}
-impl Default for SpecAdmissionBounds {
-    fn default() -> Self {
-        Self {
-            max_specs: 16,
-            max_features: 9,
-            max_filters: 32,
-            max_weights: 32,
-            max_lookback_samples: 20,
-            max_shortlist_size: 200,
-            max_cooldown_ms: 86_400_000,
-            max_abs_weight: 1e6,
-            max_abs_filter_threshold: 1e15,
-            max_abs_trigger_score: 1e12,
-            max_trigger_threshold: 1e12,
-        }
-    }
-}
-impl SpecAdmissionBounds {
-    fn is_default(&self) -> bool {
-        self == &Self::default()
-    }
-    pub fn validate(&self) -> Result<(), String> {
-        let defaults = Self::default();
-        if self.max_specs == 0
-            || self.max_features == 0
-            || self.max_features > 9
-            || self.max_filters == 0
-            || self.max_weights == 0
-            || !(1..=20).contains(&self.max_lookback_samples)
-            || self.max_shortlist_size == 0
-            || self.max_cooldown_ms < 0
-            || [
-                self.max_abs_weight,
-                self.max_abs_filter_threshold,
-                self.max_abs_trigger_score,
-                self.max_trigger_threshold,
-            ]
-            .iter()
-            .any(|v| !v.is_finite() || *v < 0.0)
-            || self.max_specs > defaults.max_specs
-            || self.max_filters > defaults.max_filters
-            || self.max_weights > defaults.max_weights
-            || self.max_shortlist_size > defaults.max_shortlist_size
-            || self.max_cooldown_ms > defaults.max_cooldown_ms
-            || self.max_abs_weight > defaults.max_abs_weight
-            || self.max_abs_filter_threshold > defaults.max_abs_filter_threshold
-            || self.max_abs_trigger_score > defaults.max_abs_trigger_score
-            || self.max_trigger_threshold > defaults.max_trigger_threshold
-        {
-            return Err("strategy_admission_bounds_invalid".into());
-        }
-        Ok(())
-    }
-    pub fn admit(&self, spec: &StrategySpec) -> Result<(), String> {
-        self.validate()?;
-        spec.validate()?;
-        let features: std::collections::BTreeSet<_> = spec
-            .filters
-            .iter()
-            .map(|f| f.feature)
-            .chain(spec.weights.iter().map(|w| w.feature))
-            .chain(spec.trigger.iter().map(|t| t.feature))
-            .collect();
-        if features.len() > self.max_features
-            || spec.filters.len() > self.max_filters
-            || spec.weights.len() > self.max_weights
-            || spec.lookback_samples > self.max_lookback_samples
-            || spec.shortlist_size > self.max_shortlist_size
-            || spec.cooldown_ms > self.max_cooldown_ms
-            || spec.trigger_score.abs() > self.max_abs_trigger_score
-            || spec
-                .filters
-                .iter()
-                .any(|f| f.threshold.abs() > self.max_abs_filter_threshold)
-            || spec
-                .weights
-                .iter()
-                .any(|w| w.weight.abs() > self.max_abs_weight)
-            || spec
-                .trigger
-                .as_ref()
-                .is_some_and(|t| t.threshold > self.max_trigger_threshold)
-        {
-            return Err("strategy_spec_admission_limit".into());
-        }
-        Ok(())
-    }
-}
 /// Time-of-day volume proxy; no per-minute historical volume curve is assumed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -318,9 +214,6 @@ impl Default for FeatureSettings {
     }
 }
 impl FeatureSettings {
-    fn is_default(&self) -> bool {
-        self == &Self::default()
-    }
     pub fn validate(&self) -> Result<(), String> {
         if !self.session_minutes.is_finite()
             || self.session_minutes <= 0.0
@@ -350,37 +243,6 @@ impl FeatureSettings {
         (denominator.is_finite() && denominator > 0.0 && value.is_finite()).then_some(value)
     }
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct StrategySettings {
-    #[serde(skip_serializing_if = "FeatureSettings::is_default")]
-    pub feature_settings: FeatureSettings,
-    #[serde(skip_serializing_if = "SpecAdmissionBounds::is_default")]
-    pub admission_bounds: SpecAdmissionBounds,
-    pub enabled: bool,
-    pub champion: String,
-    pub specs: Vec<StrategySpec>,
-}
-impl StrategySettings {
-    pub fn validate(&self) -> Result<(), String> {
-        self.feature_settings.validate()?;
-        self.admission_bounds.validate()?;
-        if self.specs.len() > self.admission_bounds.max_specs {
-            return Err("strategy_spec_limit".into());
-        }
-        let mut ids = std::collections::BTreeSet::new();
-        for spec in &self.specs {
-            self.admission_bounds.admit(spec)?;
-            if !ids.insert(&spec.id) {
-                return Err("strategy_duplicate_id".into());
-            }
-        }
-        if self.enabled && !ids.contains(&self.champion) {
-            return Err("strategy_champion_missing".into());
-        }
-        Ok(())
-    }
-}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanRow {
     pub key: String,
@@ -394,12 +256,6 @@ pub struct ScanRow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanSnapshot {
     pub scan_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scorer_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scorer_source_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scorer_failure: Option<String>,
     pub spec_hash: String,
     pub spec_id: String,
     pub spec_version: u32,
@@ -418,9 +274,6 @@ impl ScanSnapshot {
 pub fn evaluate(spec: &StrategySpec, snapshot: &FeatureSnapshot) -> Result<ScanSnapshot, String> {
     let mut result = ScanSnapshot {
         scan_id: String::new(),
-        scorer_id: None,
-        scorer_source_hash: None,
-        scorer_failure: None,
         spec_hash: crate::replay::digest(
             &serde_json::to_vec(spec).map_err(|_| "strategy_spec_encoding")?,
         ),
@@ -1123,122 +976,6 @@ mod tests {
         assert_eq!(id, augmented.scan_id);
     }
     #[test]
-    fn configured_spec_admission_is_fail_closed() {
-        let legacy: StrategySettings = serde_json::from_str(r#"{"specs":[]}"#).unwrap();
-        assert!(legacy.validate().is_ok());
-        assert!(
-            legacy
-                .admission_bounds
-                .admit(&StrategySpec::default())
-                .is_ok()
-        );
-        assert!(
-            serde_json::to_value(&legacy)
-                .unwrap()
-                .get("admission_bounds")
-                .is_none()
-        );
-        let defaults = serde_json::to_value(SpecAdmissionBounds::default()).unwrap();
-        // Every ceiling admits its exact boundary and rejects one step beyond it.
-        for (field, boundary) in [
-            ("max_features", 4.0),
-            ("max_filters", 3.0),
-            ("max_weights", 1.0),
-            ("max_lookback_samples", 20.0),
-            ("max_shortlist_size", 10.0),
-            ("max_cooldown_ms", 900_000.0),
-            ("max_abs_weight", 1.0),
-            ("max_abs_filter_threshold", 1_000_000.0),
-            ("max_abs_trigger_score", 0.0),
-            ("max_trigger_threshold", 200.0),
-        ] {
-            let mut config = defaults.clone();
-            config[field] = serde_json::json!(if field.starts_with("max_abs")
-                || field == "max_trigger_threshold"
-            {
-                serde_json::json!(boundary)
-            } else {
-                serde_json::json!(boundary as u64)
-            });
-            let bounds: SpecAdmissionBounds = serde_json::from_value(config.clone()).unwrap();
-            assert!(bounds.admit(&StrategySpec::default()).is_ok(), "{field}");
-            if boundary > 1.0 {
-                config[field] = if field.starts_with("max_abs") || field == "max_trigger_threshold"
-                {
-                    serde_json::json!(boundary - 1.0)
-                } else {
-                    serde_json::json!((boundary - 1.0) as u64)
-                };
-                let tighter: SpecAdmissionBounds = serde_json::from_value(config).unwrap();
-                assert!(tighter.admit(&StrategySpec::default()).is_err(), "{field}");
-            } else {
-                let mut spec = StrategySpec::default();
-                match field {
-                    "max_weights" => spec.weights.push(spec.weights[0].clone()),
-                    "max_abs_weight" => spec.weights[0].weight = 1.01,
-                    "max_abs_trigger_score" => spec.trigger_score = -0.01,
-                    _ => unreachable!(),
-                }
-                assert!(bounds.admit(&spec).is_err(), "{field}");
-            }
-        }
-        for field in defaults.as_object().unwrap().keys() {
-            let mut invalid = defaults.clone();
-            invalid[field] = serde_json::json!(-1);
-            assert!(
-                serde_json::from_value::<SpecAdmissionBounds>(invalid)
-                    .map_or(true, |b| b.validate().is_err()),
-                "{field}"
-            );
-        }
-        for (field, value) in defaults.as_object().unwrap() {
-            let mut invalid = defaults.clone();
-            invalid[field] = if value.is_u64() {
-                serde_json::json!(value.as_u64().unwrap() + 1)
-            } else {
-                serde_json::json!(value.as_f64().unwrap() * 2.0)
-            };
-            assert!(
-                serde_json::from_value::<SpecAdmissionBounds>(invalid)
-                    .unwrap()
-                    .validate()
-                    .is_err(),
-                "{field}"
-            );
-        }
-        let mut invalid = SpecAdmissionBounds {
-            max_abs_weight: f64::NAN,
-            ..Default::default()
-        };
-        assert!(invalid.validate().is_err());
-        invalid.max_abs_weight = f64::INFINITY;
-        assert!(invalid.validate().is_err());
-        assert!(
-            serde_json::from_str::<StrategySettings>(r#"{"admission_bounds":{"typo":1}}"#).is_err()
-        );
-        let mut settings = StrategySettings {
-            specs: vec![StrategySpec::default()],
-            ..Default::default()
-        };
-        settings.admission_bounds.max_specs = 1;
-        assert!(settings.validate().is_ok());
-        settings.specs.push(StrategySpec {
-            id: "other".into(),
-            ..Default::default()
-        });
-        assert_eq!(settings.validate().unwrap_err(), "strategy_spec_limit");
-        settings.specs.pop();
-        settings.admission_bounds.max_features = 3;
-        assert_eq!(
-            settings.validate().unwrap_err(),
-            "strategy_spec_admission_limit"
-        );
-        settings.specs.clear();
-        settings.admission_bounds.max_lookback_samples = 0;
-        assert!(settings.validate().is_err());
-    }
-
-    #[test]
     fn invalid_specs_and_nonfinite_inputs_fail_closed() {
         let mut invalid = spec();
         invalid.weights[0].weight = f64::INFINITY;
@@ -1253,7 +990,6 @@ mod tests {
             }],
         };
         assert!(evaluate(&spec(), &snapshot).is_err());
-        assert!(!StrategySettings::default().enabled);
         let mut scanner = crate::execution::Scanner::default();
         scanner.samples.insert(
             "A".into(),

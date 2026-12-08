@@ -157,14 +157,7 @@ pub(crate) fn all_tools(dir: &std::path::Path) -> (Config, planner::PlannerConfi
     .unwrap();
     cfg.decision_evidence =
         Some(serde_json::from_value(fragment["decision_evidence"].clone()).unwrap());
-    let install_hash = crate::runtime::digest(b"print(1)");
-    cfg.workspace = Some(
-        serde_json::from_value(json!({
-            "enabled":true,
-            "install_allowlist":[{"name":"scan.py","sha256":install_hash}]
-        }))
-        .unwrap(),
-    );
+    cfg.workspace = Some(serde_json::from_value(json!({"enabled":true})).unwrap());
     cfg.web_tools = Some(
         serde_json::from_value(json!({"enabled":true,"provider":"searxng",
             "search_url":"https://search.example.test/search","news_feeds":["https://news.example.test/feed"],

@@ -659,7 +659,6 @@ impl Controller {
 
     /// Rank the entire dated universe before truncating prospects.
     fn rank(&mut self, u: &Universe, now: i64) -> Result<()> {
-        let binding = self.binding()?;
         let c = &self.config;
         let discovery = self
             .event_config
@@ -674,62 +673,6 @@ impl Controller {
                 settings,
                 rank_now,
             );
-            let mut rank_shortlist = None;
-            if settings.prefilter.enabled {
-                self.prefilter_status = Some(prefilter_shortlist(
-                    &self.scan,
-                    &u.instruments,
-                    settings,
-                    rank_now,
-                    &mut self.prefilter_previous,
-                ));
-                rank_shortlist = Some(&self.prefilter_previous);
-            } else {
-                self.prefilter_previous.clear();
-                self.prefilter_status = None;
-            }
-            self.shadow_scorer.evaluate(
-                settings,
-                &self.scan,
-                &u.instruments,
-                rank_now,
-                rank_shortlist,
-            );
-            super::super::super::strategy_results::record_results(
-                settings,
-                &projection,
-                &self.scan,
-                &binding,
-            )?;
-            let minute_returns = self
-                .feature_store
-                .lock()
-                .map_err(|_| Fail::new("feature_store_lock"))?
-                .market_minute_returns(settings.feature_store.min_instruments);
-            self.shadow_selection.evaluate(
-                settings,
-                &self.scan,
-                now,
-                projection["fresh_count"].as_u64().unwrap_or(0) == 0,
-                &minute_returns,
-            );
-            let live_ranking = self.shadow_selection.live_ranking(
-                settings,
-                &self.scan,
-                &u.instruments,
-                &projection,
-                rank_now,
-            );
-            let projection = match live_ranking.as_ref() {
-                Some(live) => super::super::super::discovery::project_with_live(
-                    &self.scan,
-                    &u.instruments,
-                    settings,
-                    rank_now,
-                    Some(live),
-                ),
-                None => projection,
-            };
             if let Some(agent) = self.agent.as_ref() {
                 self.live_ranking = super::super::super::agent::service::ranking(&projection);
                 self.tape.observe(now, &self.live_ranking, agent.top_k());

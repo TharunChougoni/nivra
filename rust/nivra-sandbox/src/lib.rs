@@ -1,9 +1,7 @@
 //! Bounded script execution through the embedded Luau VM.
 //! Never starts sessions or selects a runtime strategy.
 pub mod hardening;
-pub mod library;
 pub mod luau;
-pub mod selector;
 pub mod stream;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

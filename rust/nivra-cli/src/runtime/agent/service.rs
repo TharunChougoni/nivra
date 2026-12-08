@@ -61,7 +61,7 @@ impl Backend for LaneBackend {
 }
 
 /// The live ranking from a discovery projection: its prospects, best first,
-/// scored by the selected strategy or else the sampled move in bps.
+/// scored by the sampled move in bps.
 pub(crate) fn ranking(projection: &Value) -> Vec<Ranked> {
     projection["prospects"]
         .as_array()
@@ -70,9 +70,8 @@ pub(crate) fn ranking(projection: &Value) -> Vec<Ranked> {
         .filter_map(|row| {
             Some(Ranked {
                 instrument_key: row["instrument_key"].as_str()?.to_owned(),
-                score: row["strategy_score"]
+                score: row["sample_change_bps"]
                     .as_f64()
-                    .or_else(|| row["sample_change_bps"].as_f64())
                     .filter(|score| score.is_finite())?,
             })
         })

@@ -57,5 +57,3 @@ mod thesis_tests;
 
 #[cfg(test)]
 mod executable_quote_tests;
-#[cfg(test)]
-mod strategy_tests;

@@ -20,14 +20,10 @@ mod projection;
 mod reads;
 #[cfg(test)]
 use reads::*;
-mod shadow;
 mod shutdown;
 pub(in crate::runtime) mod strategy_run;
 mod tape;
 use projection::execution_projection;
-use shadow::{ShadowScorer, ShadowSelection};
-#[cfg(test)]
-use shadow::{sandbox_failure_detail, shadow_regime_inputs};
 pub(in crate::runtime) mod universe;
 use alerts::{scanner_fresh_drop, scanner_fresh_drop_feed_ready};
 use nivra_core::execution::{Portfolio, Scanner, a};
@@ -964,16 +960,6 @@ fn commit_quotes_screened(
     })();
     if audit_result.is_err() {
         planner_incident(db, c, p, now)?;
-    }
-    if saved_plan
-        .as_ref()
-        .is_some_and(|plan| !plan["strategy_attribution"].is_null())
-        && let Some(path) = &c.planner_config
-    {
-        let config = planner::PlannerConfig::load_for_session(path, c.session)?;
-        if let Some(settings) = &config.discovery {
-            super::strategy_results::record_pipeline(settings, c, p, saved_plan.as_ref())?;
-        }
     }
     Ok(remaining_quotes)
 }

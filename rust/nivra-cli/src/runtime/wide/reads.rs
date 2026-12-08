@@ -255,14 +255,7 @@ pub(super) fn update_regime_references(
     receipt: i64,
     event_config: Option<&planner::PlannerConfig>,
 ) {
-    if !event_config.is_some_and(|cfg| {
-        cfg.runs_strategies()
-            || cfg
-                .discovery
-                .as_ref()
-                .and_then(|d| d.strategy_selection.as_ref())
-                .is_some_and(|s| s.enabled)
-    }) {
+    if !event_config.is_some_and(|cfg| cfg.runs_strategies()) {
         return;
     }
     for row in rows.values() {
