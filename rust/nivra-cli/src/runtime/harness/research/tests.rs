@@ -1642,7 +1642,9 @@ fn a_comparison_publishes_one_batch_or_none() -> Result<()> {
     assert_eq!(incumbent, "fallback:second");
     assert_eq!(result, batch);
     assert_eq!(result["legs"][1]["reason"], "strategy_review_unsafe");
-    let at = nivra_core::time::ist_midnight_ms(c.previous_session);
+    // Spending `previous_session` does not hide a finished batch that only
+    // covered `session`, while spending `session` itself does.
+    let at_prev = nivra_core::time::ist_midnight_ms(c.previous_session);
     let library =
         crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(&c)?);
     library.record_holdout(crate::runtime::strategy_library::HoldoutUse {
@@ -1650,10 +1652,25 @@ fn a_comparison_publishes_one_batch_or_none() -> Result<()> {
         source_sha256: "b".repeat(64),
         report_sha256: "c".repeat(64),
         sessions: vec![c.previous_session],
+        from_ms: at_prev,
+        to_ms: at_prev + 86_399_999,
+        verdict: "accepted".into(),
+        at_ms: 1,
+    })?;
+    assert!(matches!(
+        comparison_evidence(&c, c.session)?,
+        Evidence::Finished { .. }
+    ));
+    let at = nivra_core::time::ist_midnight_ms(c.session);
+    library.record_holdout(crate::runtime::strategy_library::HoldoutUse {
+        strategy_id: "d".repeat(64),
+        source_sha256: "e".repeat(64),
+        report_sha256: "f".repeat(64),
+        sessions: vec![c.session],
         from_ms: at,
         to_ms: at + 86_399_999,
         verdict: "accepted".into(),
-        at_ms: 1,
+        at_ms: 2,
     })?;
     assert!(matches!(
         comparison_evidence(&c, c.session)?,

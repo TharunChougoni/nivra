@@ -85,7 +85,10 @@ pub(super) fn advance(
     if ist_date(now) <= holdout.to {
         return Ok("waiting_for_future_holdout");
     }
-    let dates = exchange_dates(c, holdout.from, holdout.to)?;
+    let dates = holdout_dates(c, store, &holdout, selection_holdout)?;
+    if dates.is_empty() && selection_holdout {
+        return Ok("waiting_for_holdout_tape");
+    }
     let Some(last) = dates.last().filter(|&&day| day <= last_sealed) else {
         return Ok("waiting_for_future_holdout");
     };
@@ -154,6 +157,36 @@ fn holdout_covered(
     } else {
         Ok(snapshot.dates == [last])
     }
+}
+
+/// Expected trading dates for the confirmation window. In `selection_window`
+/// mode against a `research_history` release, the selection window can span
+/// years outside the bundled live exchange calendar (for example Dec 2025 with
+/// a 2026 calendar), so read dates from the finalist's pinned release snapshot
+/// instead of calling `is_trading_day`.
+fn holdout_dates(
+    c: &Config,
+    store: &Store,
+    holdout: &Holdout,
+    selection_holdout: bool,
+) -> Result<Vec<NaiveDate>> {
+    if selection_holdout {
+        let finalist = store
+            .experiment(holdout.finalist)?
+            .ok_or("research_finalist_unavailable")?;
+        let manifest: BarManifest =
+            serde_json::from_slice(&store.object(&finalist.manifest_blob)?)?;
+        if let Some(release) = manifest.release {
+            let window = nivra_store::market_archive::BarWindow {
+                from: holdout.from,
+                to: holdout.to,
+                ..manifest.window
+            };
+            let (_, snapshot) = jobs::read_snapshot(c, Some(&release), &window)?;
+            return Ok(snapshot.dates);
+        }
+    }
+    exchange_dates(c, holdout.from, holdout.to)
 }
 
 pub(super) fn exchange_dates(c: &Config, from: NaiveDate, to: NaiveDate) -> Result<Vec<NaiveDate>> {

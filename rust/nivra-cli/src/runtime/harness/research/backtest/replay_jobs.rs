@@ -568,7 +568,16 @@ fn visible_comparison(c: &Config, record: &Value) -> Result<Value> {
     }
     let data: Data = serde_json::from_value(result["data"].clone())
         .map_err(|_| "comparison_summary_malformed")?;
-    if let Some(reason) = Protection::load(c)?.refuses_sessions(data) {
+    let protection = Protection::load(c)?;
+    let sealed = result
+        .get("window")
+        .and_then(|window| {
+            let from = window.get("from_day")?.as_str()?.parse().ok()?;
+            let to = window.get("to_day")?.as_str()?.parse().ok()?;
+            Some(protection.refuses_day_range(from, to))
+        })
+        .unwrap_or_else(|| protection.refuses_sessions(data));
+    if let Some(reason) = sealed {
         return Ok(super::comparison::refusal(
             record["incumbent"].as_str().unwrap_or_default(),
             record["plan_sha256"].as_str().unwrap_or_default(),

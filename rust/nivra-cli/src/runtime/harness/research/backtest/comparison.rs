@@ -106,11 +106,15 @@ impl Data {
         }
     }
 
-    fn boundary(self) -> Option<TapeBoundary> {
+    fn boundary(self, include_previous: bool) -> Option<TapeBoundary> {
         Some(TapeBoundary::frozen(
             self.cutoff_ms,
             self.max_tick_id?,
-            self.previous_session,
+            if include_previous {
+                self.previous_session
+            } else {
+                self.session
+            },
             self.session,
         ))
     }
@@ -228,16 +232,12 @@ impl Protection {
         })
     }
 
-    fn seals(&self, day: NaiveDate) -> bool {
+    pub(crate) fn seals(&self, day: NaiveDate) -> bool {
         self.spent.contains(&day)
             || self
                 .reserved
                 .iter()
                 .any(|(from, to)| *from <= day && *to >= day)
-    }
-
-    fn seals_any(&self, days: impl IntoIterator<Item = NaiveDate>) -> bool {
-        days.into_iter().any(|day| self.seals(day))
     }
 
     /// The refusal the dates a caller named earn. Both endpoints are checked,
@@ -257,16 +257,21 @@ impl Protection {
         sealed.then_some(SEALED)
     }
 
-    /// The refusal the sessions this book's tape can hold earn, known before
-    /// anything is read.
+    /// The refusal the active session earns, known before anything is read.
+    /// When only `previous_session` is sealed, the tape read clips to
+    /// `session` so a spent prior holdout does not block today's comparison.
     pub(crate) fn refuses_sessions(&self, data: Data) -> Option<&'static str> {
-        self.seals_any([data.session, data.previous_session])
-            .then_some(SEALED)
+        self.seals(data.session).then_some(SEALED)
+    }
+
+    /// The refusal any date range earns.
+    pub(crate) fn refuses_day_range(&self, from: NaiveDate, to: NaiveDate) -> Option<&'static str> {
+        self.seals_day_range(from, to).then_some(SEALED)
     }
 
     /// The refusal the measured window earns, after the tape is read.
     pub(crate) fn refuses_cover(&self, window: &Window) -> Option<&'static str> {
-        (self.seals_day_range(window.from_day, window.to_day)).then_some(SEALED)
+        self.refuses_day_range(window.from_day, window.to_day)
     }
 
     fn seals_day_range(&self, from: NaiveDate, to: NaiveDate) -> bool {
@@ -608,18 +613,21 @@ fn session_tape(
     c: &Config,
     settings: &CandidateStrategySettings,
     plan: &Plan,
+    protection: &Protection,
     stop: &dyn Fn() -> Option<&'static str>,
 ) -> std::result::Result<(Tape, (i64, i64)), String> {
     let limits = settings.tape_limits();
     let data = plan.data;
     if c.market_archive.is_none() {
+        let include_previous = !protection.seals(data.previous_session);
         let tape = execution_tape_bounded_with_stop(
             c.quote_source(),
             data.session,
-            Some(data.previous_session),
+            include_previous.then_some(data.previous_session),
             plan.capital,
             limits,
-            data.boundary().ok_or("comparison_data_unavailable")?,
+            data.boundary(include_previous)
+                .ok_or("comparison_data_unavailable")?,
             stop,
         )?;
         let range = tape.receipt_range;
@@ -693,7 +701,7 @@ pub(crate) fn run(
             None
         }
     };
-    let (tape, receipt_range) = match session_tape(c, settings, plan, &stop) {
+    let (tape, receipt_range) = match session_tape(c, settings, plan, &protection, &stop) {
         Ok(tape) => tape,
         Err(reason) => return Ok(refused(plan, plan_sha256, &reason)),
     };

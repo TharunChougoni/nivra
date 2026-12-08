@@ -299,10 +299,14 @@ fn a_sealed_date_is_refused_whichever_caller_asks() {
     );
     assert_eq!(named(Some(at(day("2026-11-20"))), None), Some(SEALED));
     assert_eq!(named(Some(at(day("2026-11-24"))), None), None);
-    // The session the tape holds is refused before anything is read, and a
-    // clear window still passes.
+    // The active session is refused before anything is read, while a sealed
+    // previous_session alone does not block a clear active session (the tape
+    // read clips to `session`).
     let mut held = plan(vec![leg("incumbent", "0.9", "100.40")]);
     assert_eq!(protection.refuses_sessions(held.data), Some(SEALED));
+    held.data.session = day("2026-11-26");
+    held.data.previous_session = sealed;
+    assert_eq!(protection.refuses_sessions(held.data), None);
     held.data.session = day("2026-11-27");
     held.data.previous_session = day("2026-11-26");
     assert_eq!(protection.refuses_sessions(held.data), None);
