@@ -1,6 +1,6 @@
 //! The trusted paper book one split of a bar run fills, marks and reports.
 use super::*;
-use nivra_sandbox::luau::bar::{BarExecution, BarPosition};
+use nivra_luau::luau::bar::{BarExecution, BarPosition};
 
 #[derive(Clone, Copy)]
 struct Pending {

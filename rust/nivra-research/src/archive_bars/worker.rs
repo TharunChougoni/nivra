@@ -1,7 +1,7 @@
 //! Runs a bar strategy in a process of its own. The strategy never shares
 //! memory, files or environment with the process that can read the archive.
 use super::*;
-use nivra_sandbox::{
+use nivra_luau::{
     Failure,
     luau::{
         BAR_MEMORY_LIMIT,

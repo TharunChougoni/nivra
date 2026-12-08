@@ -1,8 +1,8 @@
-use nivra_research::archive_bars::BarWorkerProcess;
-use nivra_sandbox::{
+use nivra_luau::{
     SandboxConfig,
     luau::bar::{BarExecution, BarPosition, BarSplit, BarWorkerBatch},
 };
+use nivra_research::archive_bars::BarWorkerProcess;
 use serde_json::json;
 use std::{fs, path::Path, time::Duration};
 

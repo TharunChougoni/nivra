@@ -5,10 +5,10 @@ use nivra_core::{
     finance::{Amount, CostStack},
     time::ist_midnight_ms,
 };
+use nivra_luau::SandboxConfig;
 use nivra_research::archive_bars::{
     ABI, MAX_BAR_WORKERS, Request, StrategyFailure, Trace, WorkerUsage, run_traced,
 };
-use nivra_sandbox::SandboxConfig;
 use nivra_store::{
     market_archive::{self, BarUnit, BarWindow},
     research_jobs::BacktestWindows,

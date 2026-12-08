@@ -30,7 +30,7 @@ pub(in crate::runtime::autoresearch) struct BarManifest {
     pub capital: Amount,
     pub costs: CostStack,
     pub comparator: String,
-    pub sandbox: nivra_sandbox::SandboxConfig,
+    pub sandbox: nivra_luau::SandboxConfig,
 }
 
 /// The last calendar day of the last complete month on or before `to`.

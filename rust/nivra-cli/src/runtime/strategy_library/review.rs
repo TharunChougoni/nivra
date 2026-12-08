@@ -2,10 +2,7 @@
 //! bytes, runner bytes, Luau runtime fingerprint and review-policy version.
 use super::super::strategy::{WorkerConfig, runner_sha256};
 use nivra_core::replay::digest;
-use nivra_sandbox::luau::{
-    ACTION_MEMORY_LIMIT, LuauLimits, action::ACTION_ENTRYPOINT, compile_check,
-    luau_runtime_fingerprint,
-};
+use nivra_luau::luau::{action::static_check, luau_runtime_fingerprint};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const REVIEW_POLICY_VERSION: u32 = 3;
@@ -51,20 +48,7 @@ impl EntryReview {
 /// removes everything else a review would look for: files, network, clocks,
 /// modules and bytecode.
 pub(crate) fn luau_static_check(source: &[u8]) -> Result<(), Vec<String>> {
-    let limits = LuauLimits {
-        memory_limit_bytes: ACTION_MEMORY_LIMIT,
-        wall_deadline: Some(WorkerConfig::default().budget().startup),
-        ..LuauLimits::default()
-    };
-    if source.len() > limits.max_source_bytes {
-        return Err(vec![format!(
-            "source_too_large: {} bytes, limit {}",
-            source.len(),
-            limits.max_source_bytes
-        )]);
-    }
-    let source = std::str::from_utf8(source).map_err(|_| vec!["invalid_utf8".to_owned()])?;
-    compile_check(source, &[ACTION_ENTRYPOINT], &limits).map_err(|error| vec![error.to_string()])
+    static_check(source, WorkerConfig::default().budget().startup)
 }
 
 /// Run the deterministic Luau static check and return a current review record
@@ -114,7 +98,7 @@ mod tests {
             assert!(refused.contains(reason), "{source}: {refused}");
         }
         assert_eq!(luau_static_check(&[0xff]), Err(vec!["invalid_utf8".into()]));
-        let oversized = vec![b' '; LuauLimits::default().max_source_bytes + 1];
+        let oversized = vec![b' '; nivra_luau::luau::LuauLimits::default().max_source_bytes + 1];
         let refused = luau_static_check(&oversized).unwrap_err();
         assert!(refused[0].starts_with("source_too_large"), "{}", refused[0]);
     }

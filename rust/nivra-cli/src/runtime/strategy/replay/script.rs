@@ -1,6 +1,6 @@
 //! A candidate's strategy, run in the replay's own process.
 use crate::runtime::strategy::Failure;
-use nivra_sandbox::luau::action::{ActionBudget, ActionObservation, ActionOutput, ActionVm};
+use nivra_luau::luau::action::{ActionBudget, ActionObservation, ActionOutput, ActionVm};
 
 pub(super) struct Script {
     source: String,

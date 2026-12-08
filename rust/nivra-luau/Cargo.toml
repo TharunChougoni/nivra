@@ -1,5 +1,5 @@
 [package]
-name = "nivra-sandbox"
+name = "nivra-luau"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,10 +10,7 @@ nivra-core = { path = "../nivra-core" }
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
-tempfile.workspace = true
-rusqlite.workspace = true
 sha2.workspace = true
-chrono.workspace = true
 mlua.workspace = true
 
 [lints.clippy]

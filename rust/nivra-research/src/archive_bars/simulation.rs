@@ -5,7 +5,7 @@ use super::{
     book::{Book, Summary, instrument_id},
     *,
 };
-use nivra_sandbox::luau::bar::{BarDetail, BarExecution, BarSplit, BarWorkerBatch};
+use nivra_luau::luau::bar::{BarDetail, BarExecution, BarSplit, BarWorkerBatch};
 use std::collections::BTreeSet;
 
 /// One requested start of a fresh execution book. The strategy is told to

@@ -6,7 +6,7 @@ use nivra_core::{
     finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
     spread::{SpreadModel, SpreadScale},
 };
-use nivra_sandbox::SandboxConfig;
+use nivra_luau::SandboxConfig;
 use nivra_store::{
     market_archive::{
         self, ArchiveClient, Bar, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ReleaseRef,

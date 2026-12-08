@@ -525,7 +525,7 @@ fn run(
 
     // On Linux niceness is per thread. The worker process and its I/O thread
     // inherit this priority, while the paper controller retains its priority.
-    if nivra_sandbox::hardening::lower_worker_priority().is_err() {
+    if nivra_luau::hardening::lower_worker_priority().is_err() {
         store.interrupt_shadow(id, "strategy_shadow_priority_failed")?;
         return publish_stored(&store, shared);
     }

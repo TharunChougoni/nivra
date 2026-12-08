@@ -13,7 +13,7 @@ use nivra_core::{
     spread::{SpreadModel, SpreadScale},
     time::ist_minute,
 };
-use nivra_sandbox::luau::{
+use nivra_luau::luau::{
     LuauError,
     action::{
         ActionBook, ActionBudget, ActionChainRow, ActionCosts, ActionExitIntent, ActionHeld,

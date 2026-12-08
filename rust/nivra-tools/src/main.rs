@@ -162,7 +162,7 @@ enum Task {
 }
 fn main() -> ExitCode {
     match Args::parse().command {
-        Task::BarWorker => match nivra_sandbox::luau::bar::run_bar_worker_stdio() {
+        Task::BarWorker => match nivra_luau::luau::bar::run_bar_worker_stdio() {
             Ok(()) => ExitCode::SUCCESS,
             Err(code) => {
                 eprintln!("{code}");

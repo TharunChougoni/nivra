@@ -4,7 +4,7 @@ use nivra_core::{
     finance::CostStack,
     sleeve::Sleeve,
 };
-use nivra_sandbox::luau::action::ActionSide;
+use nivra_luau::luau::action::ActionSide;
 
 const SOURCE: &[u8] = include_bytes!("../../../../../fixtures/strategy/strategy.luau");
 const MANIFEST: &[u8] = include_bytes!("../../../../../fixtures/strategy/manifest.json");

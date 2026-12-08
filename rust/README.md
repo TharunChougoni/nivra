@@ -2,7 +2,7 @@
 
 The workspace has six crates: `nivra-core`, `nivra-cli` (binaries `nivra` and
 `nivra-analysis`), `nivra-store`, `nivra-tools`, `nivra-research` and
-`nivra-sandbox`. `rust-toolchain.toml` pins the toolchain and `Cargo.lock` pins
+`nivra-luau`. `rust-toolchain.toml` pins the toolchain and `Cargo.lock` pins
 dependencies. The version comes from the root `Cargo.toml`.
 
 See [architecture](../docs/ARCHITECTURE.md) for crate ownership and

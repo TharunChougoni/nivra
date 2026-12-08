@@ -570,6 +570,26 @@ impl LuauWorker for ActionVm {
     }
 }
 
+/// Validate UTF-8 and source size, compile `source` in the action sandbox,
+/// run its top level, and verify it defines `on_observation`.
+pub fn static_check(source: &[u8], wall_deadline: Duration) -> Result<(), Vec<String>> {
+    let limits = LuauLimits {
+        memory_limit_bytes: ACTION_MEMORY_LIMIT,
+        wall_deadline: Some(wall_deadline),
+        ..LuauLimits::default()
+    };
+    if source.len() > limits.max_source_bytes {
+        return Err(vec![format!(
+            "source_too_large: {} bytes, limit {}",
+            source.len(),
+            limits.max_source_bytes
+        )]);
+    }
+    let source = std::str::from_utf8(source).map_err(|_| vec!["invalid_utf8".to_owned()])?;
+    super::compile_check(source, &[ACTION_ENTRYPOINT], &limits)
+        .map_err(|error| vec![error.to_string()])
+}
+
 /// Serve one strategy over stdin and stdout until stdin closes or the script
 /// fails. Call it first in a process of its own: it takes away the process's
 /// files, network and children before it reads anything.

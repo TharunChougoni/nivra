@@ -136,7 +136,7 @@ fn run() -> Result<(), ()> {
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let failed = match args.iter().map(|arg| arg.to_str()).collect::<Vec<_>>()[..] {
-        [Some("bar-worker")] => nivra_sandbox::luau::bar::run_bar_worker_stdio()
+        [Some("bar-worker")] => nivra_luau::luau::bar::run_bar_worker_stdio()
             .err()
             .map(|error| error.to_string()),
         [Some("--archive-bars"), _] => {

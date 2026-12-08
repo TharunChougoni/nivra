@@ -9,7 +9,7 @@ publish.workspace = true
 libc.workspace = true
 chrono.workspace = true
 nivra-core = { path = "../nivra-core" }
-nivra-sandbox = { path = "../nivra-sandbox" }
+nivra-luau = { path = "../nivra-luau" }
 nivra-store = { path = "../nivra-store" }
 rusqlite.workspace = true
 serde.workspace = true

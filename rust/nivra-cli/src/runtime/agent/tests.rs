@@ -181,7 +181,7 @@ pub(crate) fn all_tools(dir: &std::path::Path) -> (Config, planner::PlannerConfi
         }),
         candidate_compute: Some(CandidateComputeSettings {
             enabled: true,
-            sandbox: nivra_sandbox::SandboxConfig {
+            sandbox: nivra_luau::SandboxConfig {
                 wall_ms: 2_000,
                 ..Default::default()
             },

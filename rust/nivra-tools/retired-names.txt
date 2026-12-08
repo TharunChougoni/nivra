@@ -36,7 +36,7 @@
 1	scorer	rust/nivra-cli/src/runtime/agent/tests.rs
 1	scorer	rust/nivra-cli/src/runtime/harness/lane_tool_tests.rs
 24	scorer	rust/nivra-cli/src/runtime/paper_replay/receipts.rs
-4	scorer	rust/nivra-sandbox/src/lib.rs
+4	scorer	rust/nivra-luau/src/lib.rs
 2	scorer	rust/nivra-tools/src/retired.rs
 4	supervisor	rust/nivra-cli/src/alert.rs
 1	supervisor	rust/nivra-cli/src/runtime/harness/lane_tool_tests.rs

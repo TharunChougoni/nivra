@@ -9,7 +9,7 @@ use nivra_core::{
     quant::OptionKind,
     sleeve::{SizingPolicy, Sleeve},
 };
-use nivra_sandbox::luau::action::{
+use nivra_luau::luau::action::{
     ActionBook, ActionChainRow, ActionCosts, ActionExitIntent, ActionHeld, ActionInstrument,
     ActionObservation, ActionOptionView, ActionProspect, ActionQuote, ActionSizing, ActionSpotBar,
 };

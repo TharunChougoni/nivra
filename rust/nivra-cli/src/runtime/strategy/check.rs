@@ -18,8 +18,7 @@ use nivra_core::{
     strategy::Feature,
     time::ExchangeDate,
 };
-use nivra_research::archive_bars::ABI as BAR_ABI;
-use nivra_sandbox::{
+use nivra_luau::{
     SandboxConfig,
     luau::{
         BAR_MEMORY_LIMIT, LuauError, LuauLimits, LuauVm,
@@ -30,6 +29,7 @@ use nivra_sandbox::{
         },
     },
 };
+use nivra_research::archive_bars::ABI as BAR_ABI;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

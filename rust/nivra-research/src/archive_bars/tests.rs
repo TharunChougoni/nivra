@@ -1,7 +1,7 @@
 use super::*;
 use chrono::{Datelike, NaiveDate};
 use nivra_core::time::{ist_date, ist_midnight_ms};
-use nivra_sandbox::luau::{
+use nivra_luau::luau::{
     BAR_MEMORY_LIMIT,
     bar::{BarVm, BarWorkerInit},
 };

@@ -9,7 +9,7 @@ publish.workspace = true
 nivra-cli = { path = "../nivra-cli" }
 nivra-core = { path = "../nivra-core" }
 nivra-research = { path = "../nivra-research" }
-nivra-sandbox = { path = "../nivra-sandbox" }
+nivra-luau = { path = "../nivra-luau" }
 nivra-store = { path = "../nivra-store" }
 serde.workspace = true
 serde_json.workspace = true

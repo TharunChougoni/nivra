@@ -105,7 +105,7 @@ The workspace is layered. A crate may depend only on crates below it:
 | --- | --- | --- |
 | `nivra-core` | Domain types and pure rules: money, instruments, execution, fees, strategy contracts | nothing in the workspace |
 | `nivra-store` | Persistence: SQLite paper books, the TimescaleDB market archive, research job queues | core |
-| `nivra-sandbox` | Bounded Python execution and the pinned research environment | core |
+| `nivra-luau` | Bounded Python execution and the pinned research environment | core |
 | `nivra-research` | The research worker: archive bar jobs and sandboxed runs | core, store, sandbox |
 | `nivra-cli` | The `nivra` binary: controller, lanes, dashboard, updater, commands | all of the above |
 | `nivra-tools` | Developer tools: release checks, test budget, benches | all of the above |

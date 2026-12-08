@@ -1,5 +1,5 @@
 //! Persistent strategy worker: a hardened `nivra strategy-worker` process with
-//! one I/O thread, bounded binary frames via `nivra_sandbox::stream::Stream`, a
+//! one I/O thread, bounded binary frames via `nivra_luau::stream::Stream`, a
 //! monotonic per-call deadline, backoff and quarantine.
 use super::{Failure, accept};
 use crate::runtime::{
@@ -8,7 +8,7 @@ use crate::runtime::{
     millis,
 };
 use nivra_core::execution::Instrument;
-use nivra_sandbox::{
+use nivra_luau::{
     Failure as Transport,
     hardening::kill_process_group,
     luau::action::{

@@ -146,7 +146,7 @@ fn candidate_settings(root: &Path, base: &ResearchSettings) -> ResearchSettings 
     });
     settings.candidate_compute = Some(CandidateComputeSettings {
         enabled: true,
-        sandbox: nivra_sandbox::SandboxConfig {
+        sandbox: nivra_luau::SandboxConfig {
             wall_ms: 2_000,
             ..Default::default()
         },

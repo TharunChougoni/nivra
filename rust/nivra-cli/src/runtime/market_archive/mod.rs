@@ -226,7 +226,7 @@ fn run(command: Command) -> Result<()> {
             max_chunks,
         } => {
             refuse_controller_cgroup()?;
-            nivra_sandbox::hardening::lower_worker_priority()
+            nivra_luau::hardening::lower_worker_priority()
                 .map_err(|_| "archive_quote_backfill_priority_failed")?;
             let mut db = connect_from_config(&options.config)?;
             market_archive::init(&mut db)?;

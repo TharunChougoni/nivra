@@ -12,7 +12,7 @@ use nivra_core::{
     market::MAX_FINANCIAL_AGE_MS,
     strategy::{Feature, StrategySpec, extract_features_with_lookback, rank},
 };
-use nivra_sandbox::luau::{
+use nivra_luau::luau::{
     LuauError, LuauErrorCode,
     action::{ActionExitIntent, ActionOutput},
 };
@@ -28,7 +28,7 @@ pub(crate) mod replay;
 pub(crate) mod selection;
 pub(crate) mod worker;
 
-pub(crate) use nivra_sandbox::luau::action::{
+pub(crate) use nivra_luau::luau::action::{
     ACTION_ABI as ABI, MAX_ACTIONS, action_runner_sha256 as runner_sha256,
 };
 pub(crate) use observation::{Market, Observation};

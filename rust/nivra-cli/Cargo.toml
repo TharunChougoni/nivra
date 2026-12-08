@@ -10,7 +10,7 @@ name = "nivra"
 path = "src/main.rs"
 
 [dependencies]
-nivra-sandbox = { path = "../nivra-sandbox" }
+nivra-luau = { path = "../nivra-luau" }
 nivra-core = { path = "../nivra-core" }
 serde_json.workspace = true
 clap.workspace = true

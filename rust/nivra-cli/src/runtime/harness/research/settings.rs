@@ -1,5 +1,5 @@
 use super::*;
-use nivra_sandbox::SandboxConfig;
+use nivra_luau::SandboxConfig;
 
 pub(crate) const DEFAULT_TASK_TTL_MS: u64 = 6 * 60 * 60 * 1000;
 pub(crate) const DEFAULT_TERMINATION_GRACE_MS: u64 = 30_000;

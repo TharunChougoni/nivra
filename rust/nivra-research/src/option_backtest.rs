@@ -25,7 +25,7 @@ use nivra_core::{
     sleeve::SizingPolicy,
     spread::{SpreadModel, SpreadScale},
 };
-use nivra_sandbox::luau::action::{ACTION_ABI, ActionBudget};
+use nivra_luau::luau::action::{ACTION_ABI, ActionBudget};
 use nivra_store::market_archive::{
     Client,
     research_history::{OptionSessionData, OptionSessionReader, OptionSessionRef, ReleaseRef},

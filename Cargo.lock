@@ -980,8 +980,8 @@ dependencies = [
  "fs2",
  "libc",
  "nivra-core",
+ "nivra-luau",
  "nivra-research",
- "nivra-sandbox",
  "nivra-store",
  "prost",
  "rusqlite",
@@ -1010,34 +1010,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "nivra-research"
+name = "nivra-luau"
 version = "0.28.0"
 dependencies = [
- "chrono",
  "libc",
+ "mlua",
  "nivra-core",
- "nivra-sandbox",
- "nivra-store",
- "postgres",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2",
 ]
 
 [[package]]
-name = "nivra-sandbox"
+name = "nivra-research"
 version = "0.28.0"
 dependencies = [
  "chrono",
  "libc",
- "mlua",
  "nivra-core",
+ "nivra-luau",
+ "nivra-store",
+ "postgres",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
 ]
 
 [[package]]
@@ -1065,8 +1062,8 @@ dependencies = [
  "libc",
  "nivra-cli",
  "nivra-core",
+ "nivra-luau",
  "nivra-research",
- "nivra-sandbox",
  "nivra-store",
  "serde",
  "serde_json",
