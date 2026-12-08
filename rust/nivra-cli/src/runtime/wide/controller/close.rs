@@ -158,7 +158,6 @@ impl Controller {
                 context_unavailable: research_context_unavailable,
             });
             let mut status = match harness::research_tick_tasks(
-                &mut self.db,
                 c,
                 cfg,
                 launch,
@@ -208,11 +207,8 @@ impl Controller {
         );
         self.lock.try_lock_exclusive()?;
         self.db = open_book(&next)?;
-        let action_fault = ensure_actions(&self.db).is_err();
+        ensure_actions(&self.db)?;
         self.p = load_wide(&mut self.db, &next)?;
-        if action_fault {
-            planner_incident(&mut self.db, &next, &mut self.p, millis())?;
-        }
         if !self.p.closed {
             self.p.risk_evaluate(now)?;
         }
@@ -275,7 +271,6 @@ impl Controller {
         self.depth_candidates.clear();
         self.last_protection_read = 0;
         self.last_shadow_read = 0;
-        self.last_plan_read = 0;
         self.last_rank = 0;
         self.last_depth = 0;
         self.retry = 0;

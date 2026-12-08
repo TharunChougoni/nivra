@@ -6,7 +6,6 @@ use nivra_core::sleeve::Sleeve;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod turn;
-pub(crate) use nivra_core::decision::{PlanSide, Verdict};
 pub(super) use turn::call_time_input;
 mod guard;
 pub(crate) use guard::CallGuard;
@@ -369,9 +368,6 @@ pub(crate) trait Backend {
     }
 }
 
-/// No prospect and no managed position: the planner has nothing to decide. This
-/// is a normal no-op, not a failed attempt, a block or an alert (#221).
-pub(crate) const NO_DECISION_WORK: &str = "model_plan_no_prospects_no_positions";
 fn reference_document(c: &Config, closes: &BTreeMap<String, (NaiveDate, Price)>) -> Value {
     let prices = closes
         .iter()
@@ -477,100 +473,6 @@ fn bundle_with_references(
     ))
 }
 
-fn is_saved_hash(value: &Value) -> bool {
-    value.as_str().is_some_and(nivra_core::hash::is_sha256_hex)
-}
-pub(crate) fn option_entry_bound(c: &Config, p: &Portfolio, input: &Value, key: &str) -> bool {
-    let session = nivra_core::time::ExchangeDate::from_date(c.session);
-    let terms = serde_json::from_value::<nivra_core::decision::OptionEntryTerms>(
-        input["option_entry_terms"][key].clone(),
-    );
-    session
-        .ok()
-        .zip(terms.ok())
-        .is_some_and(|(session, terms)| terms.matches(p.options.as_ref(), session, key))
-}
-
-pub(crate) fn validate_saved(c: &Config, plan: &Value) -> Result<()> {
-    let id = plan["decision_id"]
-        .as_str()
-        .ok_or("planner_saved_plan_invalid")?;
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        || plan["session_binding"] != book_binding(c)?
-        || plan["input_hash"] != digest(&serde_json::to_vec(&plan["input"])?)
-        || plan["fake"] != false
-        || plan["dry_run"] != false
-        || plan["verdicts"].as_array().is_none_or(|v| v.len() > 200)
-    {
-        return Err("planner_saved_binding_invalid".into());
-    }
-    // A1 intent binding. A present revision must be a well-formed digest; a
-    // missing value keeps old archived plans readable and executable.
-    for key in [
-        "portfolio_revision",
-        "policy_sha256",
-        "profile_sha256",
-        "digest_id",
-    ] {
-        if let Some(value) = plan.get(key)
-            && !value.is_null()
-            && !is_saved_hash(value)
-        {
-            return Err("planner_saved_binding_invalid".into());
-        }
-    }
-    if let Some(references) = plan.get("market_references")
-        && (plan["market_references_hash"] != digest(&serde_json::to_vec(references)?)
-            || references["session"] != c.session.to_string()
-            || references["as_of"] != c.previous_session.to_string()
-            || references["closes"]
-                .as_object()
-                .is_none_or(|m| m.len() > 20000))
-    {
-        return Err("planner_saved_references_invalid".into());
-    }
-    Ok(())
-}
-/// Admission for initial planning does not require an existing model plan.
-/// Empty feature bundles must not burn the one-shot legacy attempt.
-pub(super) fn has_eligible_input(
-    c: &Config,
-    p: &Portfolio,
-    instruments: &[Instrument],
-) -> Result<bool> {
-    let cfg = c
-        .planner_config
-        .as_deref()
-        .map(|path| PlannerConfig::load_for_session(path, c.session))
-        .transpose()?;
-    if cfg.is_some() && !p.positions.is_empty() {
-        // A held book is evidence enough to compile a fresh factual digest,
-        // even when the scanner has no new prospect.
-        return Ok(true);
-    }
-    if let Some(settings) = cfg.as_ref().and_then(|cfg| cfg.discovery.as_ref()) {
-        let snapshot = super::discovery::snapshot(c, instruments, settings, millis())?;
-        let fresh = snapshot["fresh_count"].as_u64().unwrap_or(0) > 0
-            || snapshot["eligible_count"].as_u64().unwrap_or(0) > 0
-            || snapshot["prospects"]
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty());
-        return Ok(fresh);
-    }
-    let (input, _) = bundle_with_references(c, p, instruments, 1)?;
-    Ok(input["shortlist"].as_array().is_some_and(|a| !a.is_empty())
-        || p.positions
-            .values()
-            .any(|p| instruments.contains(&p.instrument)))
-}
-
-pub(crate) fn status(plan: &Value) -> Value {
-    json!({"status":"validated_plan","decision_id":plan["decision_id"],"model_id":plan["model_id"],"provider":plan["provider"],"actions":plan["verdicts"],"budget_used":plan["budget_used"],"budgets":plan["budgets"]})
-}
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Validate and describe a dated planner config without credentials or model calls.

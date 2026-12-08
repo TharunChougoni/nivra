@@ -75,26 +75,16 @@ pub(super) fn resume_preflight(p: &Portfolio) -> std::result::Result<(), &'stati
     Ok(())
 }
 pub(in crate::runtime) fn planner_recover(c: &Config, confirm: bool) -> Result<()> {
-    planner_recover_checked(c, confirm, false, |c, p, _| {
-        let instruments =
-            history_instruments(c).map_err(|_| "planner_recover_input_unavailable")?;
-        if !planner::has_eligible_input(c, p, &instruments)? {
-            return Err("planner_recover_no_eligible_input".into());
-        }
-        Ok(())
-    })
+    planner_recover_checked(c, confirm, false)
 }
 /// Reviewed protection-only recovery. The halt stays set, so entries remain
 /// blocked by `Portfolio::halted`; held positions continue under surgical exits.
 pub(in crate::runtime) fn planner_recover_protection_only(c: &Config, confirm: bool) -> Result<()> {
-    planner_recover_checked(c, confirm, true, |_, _, _| Ok(()))
+    planner_recover_checked(c, confirm, true)
 }
-pub(super) fn planner_recover_checked(
-    c: &Config,
-    confirm: bool,
-    protection_only: bool,
-    revalidate: impl FnOnce(&Config, &Portfolio, &planner::PlannerConfig) -> Result<()>,
-) -> Result<()> {
+/// Clear a reviewed planner or carried-protective halt. The book's cash,
+/// positions and fills never change.
+fn planner_recover_checked(c: &Config, confirm: bool, protection_only: bool) -> Result<()> {
     if !confirm {
         return Err("planner_recover_confirm_paper_review_required".into());
     }
@@ -134,12 +124,8 @@ pub(super) fn planner_recover_checked(
         {
             return Err("planner_recover_halt_not_eligible_last_halt_not_planner_authority".into());
         }
-        if !redecision::has_authority(&db)? {
-            return Err("planner_recover_authority_missing".into());
-        }
         let prior = p.clone();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        redecision::recover(&tx, c, &cfg, redecision::RecoveryClearance::RetainIntegrity)?;
         p.halted = false;
         p.health = "closed".into();
         let financial_unchanged = p.cash == prior.cash
@@ -175,12 +161,8 @@ pub(super) fn planner_recover_checked(
         if p.positions.is_empty() {
             return Err("planner_recover_protection_only_requires_open_position".into());
         }
-        if !redecision::has_authority(&db)? {
-            return Err("planner_recover_authority_missing".into());
-        }
         let prior = p.clone();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        redecision::recover(&tx, c, &cfg, redecision::RecoveryClearance::RetainIntegrity)?;
         // Halt stays set: entries remain blocked while held positions continue
         // under the frozen protection policy on the next controller start.
         p.stopped = false;
@@ -204,48 +186,20 @@ pub(super) fn planner_recover_checked(
     }
     // A reviewed halted carry starts a protection-only successor whose halt is
     // cleared only here, and only once the carried position is flat.
-    let protective_flat = p.halted && rollover::protective_carry_evidence(c, &db)?.is_some();
-    let reviewed_halt = if p.halted {
-        Some(last_halt_reason(&db)?)
-    } else {
-        None
-    };
-    let reviewed_block = if let Some((reason, _)) = &reviewed_halt {
-        if reason == "planner_authority_invalid_recovery_required"
-            || (protective_flat && reason == rollover::PROTECTIVE_HEALTH)
-        {
-            match redecision::recovery_block(&db, c)? {
-                redecision::RecoveryBlock::Reviewed(block) => Some(block),
-                _ => None,
-            }
-        } else {
-            return Err("planner_recover_halt_not_eligible_last_halt_not_planner_authority".into());
-        }
-    } else {
-        if !p.stopped || p.health != "operator_stopped" {
-            return Err("planner_recover_halt_not_eligible_requires_operator_stopped_book".into());
-        }
-        Some(redecision::reviewed_stopped_block(&db, c)?)
-    };
+    if !p.halted {
+        return Err("planner_recover_halt_not_eligible_book_not_halted".into());
+    }
+    let protective_flat = rollover::protective_carry_evidence(c, &db)?.is_some();
+    let reviewed_halt = last_halt_reason(&db)?;
+    if reviewed_halt.0 != "planner_authority_invalid_recovery_required"
+        && !(protective_flat && reviewed_halt.0 == rollover::PROTECTIVE_HEALTH)
+    {
+        return Err("planner_recover_halt_not_eligible_last_halt_not_planner_authority".into());
+    }
     if !p.positions.is_empty() {
         return Err("planner_recover_book_not_flat".into());
     }
-    if !redecision::has_authority(&db)? {
-        return Err("planner_recover_authority_missing".into());
-    }
-    // A stopped flat book revalidates every reviewed block. A halted book
-    // revalidates only market-data blocks; a configuration block is resolved by
-    // the exact rebind and an interrupted claim by exact retirement.
-    let inputs_revalidated = if reviewed_halt.is_some() {
-        reviewed_block.is_some_and(|block| block.requires_input_revalidation())
-    } else {
-        reviewed_block.is_some()
-    };
-    if inputs_revalidated {
-        revalidate(c, &p, &cfg)?;
-    }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    redecision::recover(&tx, c, &cfg, redecision::RecoveryClearance::Reviewed)?;
     let prior_health = p.health.clone();
     p.halted = false;
     p.stopped = true;
@@ -255,18 +209,16 @@ pub(super) fn planner_recover_checked(
     } else {
         "flat_open"
     };
-    let reviewed_block = reviewed_block.map(|block| block.code());
     tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'operator_planner_recovery_confirmed_paper_review')",
-        rusqlite::params![millis(), serde_json::to_string(&serde_json::json!({"mode":mode,"prior_health":prior_health,"reviewed_halt":reviewed_halt,"reviewed_block":reviewed_block,"inputs_revalidated":inputs_revalidated,"stopped":true,"entries_blocked_before":protective_flat}))?])?;
+        rusqlite::params![millis(), serde_json::to_string(&serde_json::json!({"mode":mode,"prior_health":prior_health,"reviewed_halt":reviewed_halt,"stopped":true,"entries_blocked_before":protective_flat}))?])?;
     tx.execute(
         "UPDATE state SET body=? WHERE id=1",
         [serde_json::to_string(&p)?],
     )?;
     tx.commit()?;
     println!("planner_recovered_operator_stopped");
-    if let Some((reason, source)) = reviewed_halt {
-        println!("planner_recovery_reviewed_halt: reason={reason}, source={source}");
-    }
+    let (reason, source) = reviewed_halt;
+    println!("planner_recovery_reviewed_halt: reason={reason}, source={source}");
     Ok(())
 }
 /// Reviewed config transition, audited beside the policy hashes.
@@ -309,7 +261,6 @@ pub(in crate::runtime) fn config_apply(c: &Config, confirm: bool) -> Result<()> 
         return Err("config_apply_model_led_requires_pristine_book".into());
     }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    redecision::apply_config(&tx, c, &cfg)?;
     if cfg.risk.is_some() {
         attach_risk_policy(c, &mut p, Some(&cfg))?;
     } else if p.risk.as_ref().is_some_and(|state| state.latch.is_none()) {
@@ -492,13 +443,6 @@ pub(in crate::runtime) fn resume(c: &Config, confirm: bool) -> Result<()> {
         .as_deref()
         .map(|path| planner::PlannerConfig::load_for_session(path, c.session))
         .transpose()?;
-    // Starting with an unapplied planner config halts on planner authority; refuse here.
-    if p.model_led
-        && let Some(cfg) = &planner_cfg
-        && !redecision::config_current(&db, cfg)?
-    {
-        return Err(Fail::new("resume_planner_config_not_applied").into());
-    }
     let migrating = !p.model_led
         && c.strategy == "model_planner_v1"
         && planner_cfg
@@ -508,9 +452,7 @@ pub(in crate::runtime) fn resume(c: &Config, confirm: bool) -> Result<()> {
         if !p.fills.is_empty() || p.cash != c.allocation()? {
             return Err("resume_model_led_requires_pristine_book".into());
         }
-        // Keep the serialized config and event authority hash unchanged. This is
-        // an audited financial-state transition, not a config/journal replacement.
-        redecision::check_model_led_migration(&db, c)?;
+        // An audited financial-state transition, not a config/journal replacement.
         p.model_led = true;
     }
     p.stopped = false;

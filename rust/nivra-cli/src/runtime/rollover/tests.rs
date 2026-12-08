@@ -166,14 +166,8 @@ fn stopped_carry_fixture(dir: &Path) -> (Config, i64) {
     let now = DateTime::parse_from_rfc3339("2026-10-19T08:30:00+05:30")
         .unwrap()
         .timestamp_millis();
-    let mut db = open_book(&c).unwrap();
+    let db = open_book(&c).unwrap();
     let mut p: Portfolio = serde_json::from_str(&state_body(&c)).unwrap();
-    let cfg: planner::PlannerConfig = serde_json::from_str(PI_POLICY).unwrap();
-    // Authority is recorded while the book can still trade. A closed book
-    // skips initialization so a later config restart cannot halt it.
-    p.closed = false;
-    redecision::initialize(&mut db, &c, &p, Some(&cfg), now).unwrap();
-    redecision::block(&mut db, &c, "operator_stopped_no_replay").unwrap();
     p.closed = true;
     p.stopped = true;
     db.execute(
@@ -192,7 +186,7 @@ fn stopped_carry_fixture(dir: &Path) -> (Config, i64) {
     (c, now)
 }
 
-fn halted_carry_fixture(dir: &Path) -> (Config, i64, planner::PlannerConfig) {
+fn halted_carry_fixture(dir: &Path) -> (Config, i64) {
     use nivra_core::{
         execution::{ExitIntent, Instrument, Quote},
         finance::Price,
@@ -249,9 +243,6 @@ fn halted_carry_fixture(dir: &Path) -> (Config, i64, planner::PlannerConfig) {
         .is_ok()
     );
     p.model_led = true;
-    // Authority exists while the book can still trade; a later restart of a
-    // closed or halted book never initializes a fresh authority.
-    redecision::initialize(&mut db, &c, &p, Some(&cfg), at).unwrap();
     p.halted = true;
     p.closed = true;
     p.health = "risk_halted".into();
@@ -264,7 +255,7 @@ fn halted_carry_fixture(dir: &Path) -> (Config, i64, planner::PlannerConfig) {
         )
         .unwrap();
     record_review(&c).unwrap();
-    (c, at, cfg)
+    (c, at)
 }
 fn carried_closed_fixture(dir: &Path) -> (Config, PathBuf) {
     use nivra_core::{
@@ -342,7 +333,7 @@ fn rewrite_book(c: &Config, p: &Portfolio) {
 fn halted_carry_reaches_protection_only_successor_and_clears_only_after_review() {
     use nivra_core::{execution::Quote, finance::Price};
     let d = tempfile::tempdir().unwrap();
-    let (c, at, cfg) = halted_carry_fixture(d.path());
+    let (c, at) = halted_carry_fixture(d.path());
     let source = state_body(&c);
     let source_state = fs::read(c.directory.join("paper.sqlite")).unwrap();
     let source_report = fs::read(c.directory.join("report.json")).unwrap();
@@ -455,18 +446,6 @@ fn halted_carry_reaches_protection_only_successor_and_clears_only_after_review()
         failure_code(wide::resume(&next, true).unwrap_err().as_ref()),
         "resume_not_operator_stopped"
     );
-    // Controller startup records the adopted halt and fresh authority.
-    redecision::initialize(&mut db, &next, &carried, Some(&cfg), monday).unwrap();
-    let marker: String = db
-        .query_row(
-            "SELECT body FROM planner_authority_owner WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let marker: serde_json::Value = serde_json::from_str(&marker).unwrap();
-    assert_eq!(marker["owner"], "pi");
-    assert_eq!(marker["binding"], book_binding(&next).unwrap());
     assert_eq!(
         failure_code(wide::config_apply(&next, true).unwrap_err().as_ref()),
         "config_apply_halted_requires_planner_recover"
@@ -556,7 +535,7 @@ fn halted_carry_reaches_protection_only_successor_and_clears_only_after_review()
 /// operator clears it; the reviewed recovery still clears only the halt.
 fn halted_carry_closed_flat_clear(dir: &Path) {
     use nivra_core::{execution::Quote, finance::Price};
-    let (c, at, cfg) = halted_carry_fixture(dir);
+    let (c, at) = halted_carry_fixture(dir);
     let next_day = DateTime::parse_from_rfc3339("2026-10-19T08:30:00+05:30")
         .unwrap()
         .timestamp_millis();
@@ -565,7 +544,6 @@ fn halted_carry_closed_flat_clear(dir: &Path) {
     let next = current(&c).unwrap();
     let mut db = open_book(&next).unwrap();
     let mut p = wide::load_wide(&mut db, &next).unwrap();
-    redecision::initialize(&mut db, &next, &p, Some(&cfg), next_day).unwrap();
     wide::persist(
         &mut db,
         &next,
@@ -706,17 +684,7 @@ fn updater_adopts_closed_carried_book_only_outside_market_hours() {
         host.guard(true),
         Ok(Admission::Forced("outside_session_flat"))
     );
-    // An unsettled attempt defers even outside market hours.
     rewrite_book(&c, &book);
-    let db = open_book(&c).unwrap();
-    db.execute_batch("CREATE TABLE IF NOT EXISTS planner_attempt_log(id TEXT PRIMARY KEY,event_id TEXT NOT NULL UNIQUE,body TEXT NOT NULL,state TEXT NOT NULL,result TEXT);").unwrap();
-    db.execute(
-        "INSERT INTO planner_attempt_log VALUES('pending','event','{}','reserved',NULL)",
-        [],
-    )
-    .unwrap();
-    drop(db);
-    assert!(!update_safe(&path, close).unwrap());
     // The probe is read-only: the bound state and identity are preserved.
     assert_eq!(state_body(&c), body);
     assert!(c.directory.join("book-identity.json").is_file());
@@ -820,11 +788,7 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
         "strategy",
         "flat",
         "unreconciled",
-        "pending_claim",
-        "integrity_block",
-        "authority_binding",
         "partial_receipt",
-        "pending_attempt",
         "no_operator_stop",
         "live",
         "not_paper",
@@ -833,7 +797,6 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
         "state_hash",
         "accepted_report_changed",
         "accepted_state_changed",
-        "accepted_attempt_changed",
         "busy",
         "symlink_lock",
     ] {
@@ -868,69 +831,11 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
                 p.closed = true;
             }
             "unreconciled" => p.positions.clear(),
-            "pending_claim" => {
-                let raw: String = db
-                    .query_row(
-                        "SELECT body FROM planner_event_control WHERE id=1",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                let mut control: Value = serde_json::from_str(&raw).unwrap();
-                control["pending"] = json!({"id":"pending","event_id":"event","trigger":{},"binding":"fixture","portfolio_hash":"fixture","started_ms":now,"deadline_ms":now+1000,"predecessor":null,"previous_attempts":0});
-                db.execute(
-                    "UPDATE planner_event_control SET body=? WHERE id=1",
-                    [control.to_string()],
-                )
-                .unwrap();
-            }
-            "authority_binding" => {
-                let raw: String = db
-                    .query_row(
-                        "SELECT body FROM planner_event_control WHERE id=1",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                let mut control: Value = serde_json::from_str(&raw).unwrap();
-                control["binding"] = json!("different-book");
-                db.execute(
-                    "UPDATE planner_event_control SET body=? WHERE id=1",
-                    [control.to_string()],
-                )
-                .unwrap();
-            }
             "partial_receipt" => {
                 fs::write(c.directory.join(STOPPED_CARRY_FILE), b"{").unwrap();
                 fs::set_permissions(
                     c.directory.join(STOPPED_CARRY_FILE),
                     fs::Permissions::from_mode(0o600),
-                )
-                .unwrap();
-            }
-            "integrity_block" => {
-                let raw: String = db
-                    .query_row(
-                        "SELECT body FROM planner_event_control WHERE id=1",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                let mut control: Value = serde_json::from_str(&raw).unwrap();
-                control["blocked"] = json!("planner_data_failed_no_replay");
-                db.execute(
-                    "UPDATE planner_event_control SET body=? WHERE id=1",
-                    [control.to_string()],
-                )
-                .unwrap();
-            }
-            "pending_attempt" => {
-                db.execute("INSERT INTO planner_attempt_log VALUES('pending','event','{}','reserved',NULL)", []).unwrap();
-            }
-            "accepted_attempt_changed" => {
-                db.execute(
-                    "INSERT INTO planner_attempt_log VALUES('settled','event','{}','failed','{}')",
-                    [],
                 )
                 .unwrap();
             }
@@ -998,17 +903,15 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
         "stopped",
         "flat",
         "strategy",
-        "pending_attempt",
         "partial_receipt",
         "state_hash",
         "report_state",
         "accepted_state_changed",
-        "accepted_attempt_changed",
         "busy",
         "symlink_lock",
     ] {
         let d = tempfile::tempdir().unwrap();
-        let (mut c, at, _cfg) = halted_carry_fixture(d.path());
+        let (mut c, at) = halted_carry_fixture(d.path());
         if case.starts_with("accepted_") {
             accept_halted_carry(&c, true, at).unwrap();
         }
@@ -1039,9 +942,6 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
                 p.health = "risk_halted".into();
             }
             "strategy" => c.strategy = "model_abstain".into(),
-            "pending_attempt" => {
-                db.execute("INSERT INTO planner_attempt_log VALUES('pending','event','{}','reserved',NULL)", []).unwrap();
-            }
             "partial_receipt" => {
                 fs::write(c.directory.join(HALTED_CARRY_FILE), b"{").unwrap();
                 fs::set_permissions(
@@ -1053,13 +953,6 @@ fn stopped_carry_refuses_ineligible_or_changed_evidence() {
             "state_hash" => seal["state_hash"] = json!("stale"),
             "report_state" => report["portfolio"]["stopped"] = json!(true),
             "accepted_state_changed" => p.health = "changed".into(),
-            "accepted_attempt_changed" => {
-                db.execute(
-                    "INSERT INTO planner_attempt_log VALUES('settled','event','{}','failed','{}')",
-                    [],
-                )
-                .unwrap();
-            }
             "busy" => {
                 lock.as_ref().unwrap().try_lock_exclusive().unwrap();
             }
@@ -1228,25 +1121,6 @@ fn rollover_refuses_a_legacy_successor_to_pi_before_writing() {
     assert!(!c.directory.join("review.json").exists());
     assert!(!root.join("current.json").exists());
     assert!(!root.join("2026-10-19").exists());
-
-    let mut db = open_book(&c).unwrap();
-    let cfg = planner::PlannerConfig::load_for_session(&head, c.session).unwrap();
-    let mut p: Portfolio = serde_json::from_str(&state_body(&c)).unwrap();
-    p.closed = false;
-    redecision::initialize(&mut db, &c, &p, Some(&cfg), now).unwrap();
-    assert!(redecision::has_pi_authority(&db, &c).unwrap());
-    drop(db);
-    fs::write(&head, br#"{"enabled":false}"#).unwrap();
-    let source = fs::read(c.directory.join("paper.sqlite")).unwrap();
-    let error = advance_offline(&c, now, true).unwrap_err();
-    assert_eq!(
-        failure_code(error.as_ref()),
-        "rollover_pi_paper_config_required"
-    );
-    assert!(!c.directory.join("review.json").exists());
-    assert!(!root.join("current.json").exists());
-    assert!(!root.join("2026-10-19").exists());
-    assert_eq!(fs::read(c.directory.join("paper.sqlite")).unwrap(), source);
 
     fs::write(&head, pi.to_string()).unwrap();
     let next = advance_pi(&c, now).unwrap().unwrap();

@@ -844,7 +844,7 @@ fn execute(args: &Args) -> Result<()> {
                 "paper_only": true,
                 "live_enabled": false,
                 "as_of_ms": snapshot.now,
-                "status": "model_plan_ready",
+                "status": "strategy_execution_active",
                 "portfolio": &p,
                 "ranking": scan.ranking.iter().take(10).collect::<Vec<_>>(),
                 "discovery": {

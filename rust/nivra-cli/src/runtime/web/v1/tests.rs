@@ -776,7 +776,7 @@ fn price_batches_are_shared_bounded_and_send_only_moved_receipts() {
 fn loop_view(at: i64, generation: u64) -> serde_json::Value {
     serde_json::json!({
         "paper_only":true,"live_enabled":false,"account":"fixture","authorized_session":"2026-11-25",
-        "status":"model_plan_ready","as_of_ms":at,
+        "status":"strategy_execution_active","as_of_ms":at,
         "controller_heartbeat":crate::runtime::operational_health::heartbeat(at, 500, generation),
         "operational_health":{"version":2,"captured_at_ms":at,"calendar":{"covered":true,"days_remaining":30},
             "alert_transport":{"status":"available","last_accepted_at_ms":null,

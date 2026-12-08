@@ -10,7 +10,6 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 pub(in crate::runtime::wide) enum ReadKind {
     Held,
     ShadowHeld,
-    Plan,
     Scanner { metadata_only: bool },
     Options,
     Depth,
@@ -20,7 +19,6 @@ impl ReadKind {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Held => "held",
-            Self::Plan => "plan",
             Self::Scanner { .. } => "scanner",
             Self::Options => "options",
             Self::Depth => "depth",
@@ -28,20 +26,19 @@ impl ReadKind {
         }
     }
 
-    /// Whether the read carries the cash book's protection or plan: only these
-    /// may stop new cash decisions when they fail.
+    /// Whether the read carries the cash book's protection: only it may stop
+    /// new cash decisions when it fails.
     pub(super) fn trading(self) -> bool {
-        matches!(self, Self::Held | Self::Plan)
+        matches!(self, Self::Held)
     }
 
     fn slot(self) -> usize {
         match self {
             Self::Held => 0,
-            Self::Plan => 1,
-            Self::Scanner { .. } => 2,
-            Self::Options => 3,
-            Self::Depth => 4,
-            Self::ShadowHeld => 5,
+            Self::Scanner { .. } => 1,
+            Self::Options => 2,
+            Self::Depth => 3,
+            Self::ShadowHeld => 4,
         }
     }
 }
@@ -97,14 +94,14 @@ impl Reader {
 }
 
 /// Three serial lanes. Held protection and the option chain each read on
-/// their own, so neither waits behind a scanner, plan or depth batch on the
+/// their own, so neither waits behind a scanner or depth batch on the
 /// market lane. Every read still reserves the shared Upstox read journal
 /// before it is sent, so a lane adds concurrency, never quota.
 pub(super) struct QuoteReads {
     protection: Reader,
     options: Reader,
     market: Reader,
-    pending: [bool; 6],
+    pending: [bool; 5],
 }
 
 impl QuoteReads {
@@ -119,9 +116,9 @@ impl QuoteReads {
         Ok(Self {
             protection: lane("held-quotes", 1)?,
             options: lane("option-quotes", 1)?,
-            // Plan, scanner, depth and shadow-held: one pending read each.
-            market: lane("market-quotes", 4)?,
-            pending: [false; 6],
+            // Scanner, depth and shadow-held: one pending read each.
+            market: lane("market-quotes", 3)?,
+            pending: [false; 5],
         })
     }
 
@@ -169,7 +166,6 @@ impl Controller {
     pub(in crate::runtime::wide) fn commit_read(&mut self, completed: Completed) -> Result<()> {
         let Request { kind, instruments } = completed.request;
         self.quote_reads.pending[kind.slot()] = false;
-        let gate = self.buy_gate();
         let cfg = self.event_config.as_ref();
         if matches!(kind, ReadKind::ShadowHeld) {
             if self
@@ -193,7 +189,6 @@ impl Controller {
                     QuoteReadTarget::Shadow,
                     self.strategy.as_ref().and_then(|run| run.shadow_slot()),
                     self.archive.as_ref(),
-                    gate,
                 )),
                 Err(_) => None,
             };
@@ -231,7 +226,6 @@ impl Controller {
                     &mut self.db,
                     &self.config,
                     &mut self.p,
-                    cfg.is_some(),
                     kind.trading(),
                 )?)
             }
@@ -254,7 +248,6 @@ impl Controller {
                         ReadKind::Held => QuoteReadTarget::Held {
                             depth_sink: self.strategy.is_some().then_some(&mut self.scan),
                         },
-                        ReadKind::Plan => QuoteReadTarget::Plan,
                         ReadKind::ShadowHeld => unreachable!("shadow-only read handled separately"),
                         ReadKind::Options => QuoteReadTarget::Options {
                             scan: &mut self.scan,
@@ -282,7 +275,6 @@ impl Controller {
                         target,
                         self.strategy.as_ref().and_then(|run| run.shadow_slot()),
                         self.archive.as_ref(),
-                        gate,
                     )?;
                     if matches!(kind, ReadKind::Options)
                         && outcome.failure.is_none()
@@ -292,7 +284,6 @@ impl Controller {
                     }
                     let full = self.full_strategy_depth();
                     if outcome.failure.is_none()
-                        && !matches!(kind, ReadKind::Plan)
                         && let Some(run) = self.strategy.as_mut()
                         && self.strategy_inputs.rest_read(
                             &self.scan,
@@ -366,7 +357,7 @@ mod tests {
             options: Reader::start(inbox.notify(), "fixture-option", 1, slow_fetch.clone())
                 .unwrap(),
             market: Reader::start(inbox.notify(), "fixture-market", 4, slow_fetch).unwrap(),
-            pending: [false; 6],
+            pending: [false; 5],
         };
         reads
             .request(

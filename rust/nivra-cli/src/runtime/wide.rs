@@ -11,19 +11,17 @@ pub(in crate::runtime) mod controller;
 mod equity;
 pub(super) use controller::run;
 mod operator;
+#[cfg(test)]
+use operator::resume_preflight;
 pub(super) use operator::{
     config_apply, planner_recover, planner_recover_protection_only, resume, risk_reset, stop,
 };
-#[cfg(test)]
-use operator::{planner_recover_checked, resume_preflight};
-mod projection;
 mod reads;
 #[cfg(test)]
 use reads::*;
 mod shutdown;
 pub(in crate::runtime) mod strategy_run;
 mod tape;
-use projection::execution_projection;
 pub(in crate::runtime) mod universe;
 use alerts::{scanner_fresh_drop, scanner_fresh_drop_feed_ready};
 use nivra_core::execution::{Portfolio, Scanner, a};
@@ -618,48 +616,6 @@ impl QuoteEvidence {
     }
 }
 
-/// What the buy path may take on one receipt. Protective exits and sells never
-/// consult it.
-#[derive(Clone, Copy)]
-pub(super) enum BuyPolicy<'a> {
-    /// Only these instrument keys passed the fresh-receipt screen. `None` is
-    /// the legacy/test path with no screen.
-    Screen(Option<&'a BTreeSet<String>>),
-    /// New risk is refused with this code and never reaches the execution gate.
-    Refuse(&'static str),
-}
-
-/// Why a saved plan action may not trade the session's dated instrument
-/// master, if it may not. The date comes first: a plan sized on another day's
-/// file is refused before the key is looked up, and a key the master lists as
-/// suspended is refused by name instead of being skipped for want of a quote.
-pub(super) fn authority_refusal(
-    authority: Option<&nivra_core::instruments::SessionMaster>,
-    session: NaiveDate,
-    plan: &serde_json::Value,
-    key: &str,
-) -> Option<&'static str> {
-    // The cash master authorises cash keys. An F&O key's date, lot and tick
-    // come from the dated option catalogue the book itself checks.
-    if nivra_core::market::Segment::from_key(key) != Some(nivra_core::market::Segment::NseEq) {
-        return None;
-    }
-    let master = authority?;
-    match master.tradeable(session, key) {
-        Err(code) => Some(code),
-        Ok(terms) => {
-            // The plan's own snapshot holds the tick its sizing used.
-            let recorded = plan["input"]["allowlist"]
-                .as_array()?
-                .iter()
-                .find(|row| row["key"] == key)
-                .and_then(|row| row["tick"].as_str())
-                .and_then(|tick| Price::parse(tick).ok())?;
-            (recorded != terms.tick).then_some("instrument_tick_authority_changed")
-        }
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)] // Explicit transaction inputs, including the injectable post-lock clock.
 pub(super) fn commit_quotes(
@@ -675,31 +631,41 @@ pub(super) fn commit_quotes(
         db,
         c,
         p,
-        quotes,
-        receipt,
-        &QuoteEvidence::recorded(raw.to_owned()),
+        QuoteReceipt {
+            quotes,
+            at: receipt,
+            evidence: &QuoteEvidence::recorded(raw.to_owned()),
+        },
         clock,
-        BuyPolicy::Screen(None),
         false,
     )?;
     Ok(())
 }
-#[allow(clippy::too_many_arguments)] // Runtime supplies the explicit revalidated buy screen; protection/sells bypass it.
+/// One quote response as the book commits it: its quotes, receipt time and
+/// archive evidence.
+struct QuoteReceipt<'a> {
+    quotes: &'a BTreeMap<String, Quote>,
+    at: i64,
+    evidence: &'a QuoteEvidence,
+}
+/// Commit one receipt: protection, the risk evaluation and the tick record.
+/// New entries come from strategy runs, which commit on their own path.
 fn commit_quotes_screened(
     db: &mut Connection,
     c: &Config,
     p: &mut Portfolio,
-    quotes: &BTreeMap<String, Quote>,
-    receipt: i64,
-    evidence: &QuoteEvidence,
+    QuoteReceipt {
+        quotes,
+        at: receipt,
+        evidence,
+    }: QuoteReceipt<'_>,
     clock: impl FnOnce() -> i64,
-    buys: BuyPolicy<'_>,
     held_positions: bool,
 ) -> Result<BTreeMap<String, Quote>> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let now = clock();
     let mut next = p.clone();
-    let mut remaining_quotes = apply_protection_receipt(
+    let remaining_quotes = apply_protection_receipt(
         &mut next,
         ProtectionReceipt {
             session: c.session,
@@ -710,217 +676,6 @@ fn commit_quotes_screened(
         quotes.clone(),
     )?
     .remaining_quotes;
-    let protected = next.clone();
-    let protected_quotes = remaining_quotes.clone();
-    tx.execute_batch("SAVEPOINT planner_decision")?;
-    let action_result = (|| -> Result<Option<serde_json::Value>> {
-        ensure_actions(&tx)?;
-        let saved_plan = redecision::active_plan(&tx, c)?;
-        if let Some(plan) = &saved_plan
-            && local(now).date_naive() == c.session
-            && (c.execution.session_start_minute..c.execution.session_end_minute)
-                .contains(&minute(now))
-        {
-            let decision = plan["decision_id"]
-                .as_str()
-                .ok_or("planner_saved_plan_invalid")?;
-            // A1 intent binding: revalidate the book and policy revision the
-            // intent was produced against. Missing values keep archived legacy
-            // plans executable; present values must match exactly.
-            let stale_portfolio = plan["portfolio_revision"].as_str().is_some_and(|expected| {
-                redecision::portfolio_hash(&next).map_or(true, |current| current != expected)
-            });
-            let current_cfg = c
-                .planner_config
-                .as_deref()
-                .and_then(|path| planner::PlannerConfig::load_for_session(path, c.session).ok());
-            let policy_changed = plan["policy_sha256"].as_str().is_some_and(|expected| {
-                current_cfg
-                    .as_ref()
-                    .and_then(|cfg| planner::policy_bytes(cfg).ok())
-                    .map(|bytes| digest(&bytes))
-                    .as_deref()
-                    != Some(expected)
-            });
-            let binding_refusal = if stale_portfolio {
-                Some("portfolio_changed")
-            } else if policy_changed {
-                Some("policy_changed")
-            } else {
-                None
-            };
-            let verdicts: Vec<planner::Verdict> = serde_json::from_value(plan["verdicts"].clone())?;
-            for verdict in verdicts {
-                let Some(action) = verdict.action else {
-                    continue;
-                };
-                let done: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM planner_action WHERE decision=? AND idx=?)",
-                    rusqlite::params![decision, verdict.index as i64],
-                    |r| r.get(0),
-                )?;
-                if done {
-                    continue;
-                }
-                if let Some(reason) = binding_refusal {
-                    tx.execute(
-                        "INSERT INTO planner_action VALUES(?,?,?)",
-                        rusqlite::params![decision, verdict.index as i64, reason],
-                    )?;
-                    continue;
-                }
-                if plan["valid_until_ms"]
-                    .as_i64()
-                    .is_some_and(|deadline| now > deadline)
-                {
-                    tx.execute(
-                        "INSERT INTO planner_action VALUES(?,?,'plan_expired')",
-                        rusqlite::params![decision, verdict.index as i64],
-                    )?;
-                    continue;
-                }
-                let instrument: Instrument = serde_json::from_value(
-                    plan["input"]["allowlist"]
-                        .as_array()
-                        .ok_or("planner_allowlist_missing")?
-                        .iter()
-                        .find(|v| v["key"] == action.instrument_key)
-                        .ok_or("planner_instrument_missing")?
-                        .clone(),
-                )?;
-                if matches!(action.side, planner::PlanSide::ReviseExit) {
-                    let revised =
-                        next.revise_exit(now, &instrument, &action.exit_intent, decision)?;
-                    tx.execute(
-                        "INSERT INTO planner_action VALUES(?,?,?)",
-                        rusqlite::params![
-                            decision,
-                            verdict.index as i64,
-                            if revised {
-                                "exit_revised"
-                            } else {
-                                "exit_revision_rejected"
-                            }
-                        ],
-                    )?;
-                    continue;
-                }
-                let Some(q) = remaining_quotes.get_mut(&action.instrument_key) else {
-                    continue;
-                };
-                if matches!(action.side, planner::PlanSide::Buy) {
-                    if nivra_core::market::Segment::from_key(&action.instrument_key)
-                        == Some(nivra_core::market::Segment::NseFo)
-                        && !planner::option_entry_bound(
-                            c,
-                            &next,
-                            &plan["input"],
-                            &action.instrument_key,
-                        )
-                    {
-                        tx.execute(
-                            "INSERT INTO planner_action VALUES(?,?,'option_terms_changed')",
-                            rusqlite::params![decision, verdict.index as i64],
-                        )?;
-                        continue;
-                    }
-                    if let BuyPolicy::Refuse(code) = buys {
-                        tx.execute(
-                            "INSERT INTO planner_action VALUES(?,?,?)",
-                            rusqlite::params![decision, verdict.index as i64, code],
-                        )?;
-                        continue;
-                    }
-                    if let BuyPolicy::Screen(Some(keys)) = buys
-                        && !keys.contains(&action.instrument_key)
-                    {
-                        tx.execute(
-                            "INSERT INTO planner_action VALUES(?,?,'screen_rejected')",
-                            rusqlite::params![decision, verdict.index as i64],
-                        )?;
-                        continue;
-                    }
-                    let sleeve = nivra_core::sleeve::Sleeve::of_key(&action.instrument_key);
-                    let receipt = redecision::writer_receipt(plan, sleeve);
-                    if let Some(reason) = nivra_store::sleeve_writer::refusal(
-                        &tx,
-                        sleeve,
-                        redecision::PI_WRITER,
-                        receipt.as_ref(),
-                    )? {
-                        tx.execute(
-                            "INSERT INTO planner_action VALUES(?,?,?)",
-                            rusqlite::params![decision, verdict.index as i64, reason],
-                        )?;
-                        continue;
-                    }
-                }
-                let buy = matches!(action.side, planner::PlanSide::Buy);
-                let max_price = action.max_price.ok_or("planner_action_max_price_missing")?;
-                let before_action = next.fills.len();
-                let outcome = next.execute_plan(
-                    now,
-                    &instrument,
-                    q,
-                    buy,
-                    verdict.units,
-                    max_price,
-                    action.exit_intent,
-                    decision,
-                )?;
-                let verdict_code = if outcome.is_ok() {
-                    for fill in &next.fills[before_action..] {
-                        q.consume(fill);
-                    }
-                    "filled"
-                } else {
-                    "execution_gate_rejected"
-                };
-                tx.execute(
-                    "INSERT INTO planner_action VALUES(?,?,?)",
-                    rusqlite::params![decision, verdict.index as i64, verdict_code],
-                )?;
-                if let Err(refused) = outcome {
-                    tx.execute(
-                        "INSERT INTO planner_refusal VALUES(?,?,?)",
-                        rusqlite::params![decision, verdict.index as i64, refused.code()],
-                    )?;
-                    let refused_action = RefusedAction {
-                        side: if buy { "buy" } else { "sell" },
-                        instrument_key: &action.instrument_key,
-                        units: verdict.units,
-                        max_price: max_price.amount().to_string(),
-                    };
-                    record_refusal(
-                        &tx,
-                        now,
-                        RefusalSource::Decision(decision),
-                        verdict.index,
-                        &refused_action,
-                        &refused,
-                    )?;
-                }
-            }
-        }
-        Ok(saved_plan)
-    })();
-    let saved_plan = match action_result {
-        Ok(plan) => {
-            tx.execute_batch("RELEASE planner_decision")?;
-            plan
-        }
-        Err(_) => {
-            tx.execute_batch("ROLLBACK TO planner_decision; RELEASE planner_decision")?;
-            next = protected;
-            remaining_quotes = protected_quotes;
-            if !next.halted {
-                next.health = "planner_authority_invalid_recovery_required".into();
-            }
-            next.halted = true;
-            tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,NULL,'planner_authority_invalid')",[now])?;
-            None
-        }
-    };
     record_halt_transition(&tx, &next, now)?;
     if !next.closed {
         next.risk_evaluate(now)?;
@@ -935,32 +690,6 @@ fn commit_quotes_screened(
     )?;
     tx.commit()?;
     *p = next;
-
-    let audit_result = (|| -> Result<()> {
-        if let Some(plan) = &saved_plan {
-            let id = plan["decision_id"]
-                .as_str()
-                .ok_or("planner_saved_plan_invalid")?;
-            let rows = db
-            .prepare("SELECT a.idx,a.verdict,r.reason,e.body FROM planner_action a LEFT JOIN planner_refusal r ON r.decision=a.decision AND r.idx=a.idx LEFT JOIN execution_refusal e ON e.source='decision' AND e.source_id=a.decision AND e.idx=a.idx WHERE a.decision=? ORDER BY a.idx")?
-            .query_map([id], |r| {
-                let facts = r
-                    .get::<_, Option<String>>(3)?
-                    .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
-                    .map(|body| body["facts"].clone());
-                Ok(serde_json::json!({"index":r.get::<_,i64>(0)?,"verdict":r.get::<_,String>(1)?,"reason":r.get::<_,Option<String>>(2)?,"facts":facts}))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-            let audit = c.directory.join("model").join(id);
-            if audit.is_dir() {
-                rollover::atomic(&audit.join("execution.json"), &serde_json::json!(rows))?;
-            }
-        }
-        Ok(())
-    })();
-    if audit_result.is_err() {
-        planner_incident(db, c, p, now)?;
-    }
     Ok(remaining_quotes)
 }
 #[cfg(test)]
@@ -974,7 +703,7 @@ pub(super) fn check_closed_incident_guard(
     let ticks: i64 = db
         .query_row("SELECT count(*) FROM ticks", [], |r| r.get(0))
         .unwrap();
-    planner_incident(db, c, p, now).unwrap();
+    planner_incident(db, c, p, now, "pi_paper_service_unavailable").unwrap();
     assert_eq!(*p, original);
     assert_eq!(
         db.query_row("SELECT count(*) FROM ticks", [], |r| r.get::<_, i64>(0))
@@ -983,33 +712,24 @@ pub(super) fn check_closed_incident_guard(
     );
 }
 
-fn planner_incident(db: &mut Connection, c: &Config, p: &mut Portfolio, now: i64) -> Result<()> {
-    planner_incident_cause(db, c, p, now, None)
-}
-fn planner_incident_cause(
+/// The paper policy or its agent could not attach: halt the open book for a
+/// reviewed `planner-recover`. A sealed or closed book is never halted.
+fn planner_incident(
     db: &mut Connection,
     c: &Config,
     p: &mut Portfolio,
     now: i64,
-    cause: Option<&str>,
+    cause: &str,
 ) -> Result<()> {
     if closed_incident::closed_sealed(c, p) {
         return Ok(());
     }
-    let mut check = match cause {
-        Some("planner_event_configuration_changed" | "planner_configuration_failed") => {
-            redecision::configuration_check(db, c)
-        }
-        Some(code) => serde_json::json!({"failed_check": code}),
-        None => serde_json::json!({"failed_check": "planner_authority_invalid"}),
-    };
+    let mut check = serde_json::json!({"failed_check": cause});
     check["paper_only"] = serde_json::json!(true);
     check["live_enabled"] = serde_json::json!(LIVE_ENABLED);
     check["config_transition_command"] =
         serde_json::json!("nivra config-apply --config PAPER_CONFIG --confirm-paper-review");
-    check["recovery_command"] = if p.closed {
-        serde_json::json!("nivra planner-recover --config PAPER_CONFIG --confirm-paper-review")
-    } else if p.model_led && !p.positions.is_empty() {
+    check["recovery_command"] = if p.model_led && !p.positions.is_empty() && !p.closed {
         serde_json::json!(
             "nivra planner-recover --config PAPER_CONFIG --protection-only --confirm-paper-review"
         )
@@ -1031,45 +751,22 @@ fn planner_incident_cause(
     p.halted = true;
     persist(db, c, p, now, None, None, "planner_authority_invalid")
 }
+/// The gate-refusal journal strategy runs write to.
 pub(super) fn ensure_actions(db: &Connection) -> Result<()> {
-    let present: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='planner_action')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !present {
-        if redecision::has_authority(db)? {
-            return Err("planner_action_journal_missing".into());
-        }
-        db.execute_batch("CREATE TABLE IF NOT EXISTS planner_action(decision TEXT,idx INTEGER,verdict TEXT NOT NULL,PRIMARY KEY(decision,idx));\n         CREATE TABLE IF NOT EXISTS planner_refusal(decision TEXT,idx INTEGER,reason TEXT NOT NULL,PRIMARY KEY(decision,idx));\n         CREATE TABLE IF NOT EXISTS execution_refusal(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,source TEXT NOT NULL,source_id TEXT NOT NULL,idx INTEGER NOT NULL,reason TEXT NOT NULL,body TEXT NOT NULL,UNIQUE(source,source_id,idx));")?;
-    } else {
-        let refusal_present: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_refusal')",
-            [],
-            |r| r.get(0),
-        )?;
-        if !refusal_present {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS planner_refusal(decision TEXT,idx INTEGER,reason TEXT NOT NULL,PRIMARY KEY(decision,idx));\n             CREATE TABLE IF NOT EXISTS execution_refusal(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,source TEXT NOT NULL,source_id TEXT NOT NULL,idx INTEGER NOT NULL,reason TEXT NOT NULL,body TEXT NOT NULL,UNIQUE(source,source_id,idx));")?;
-        }
-    }
+    db.execute_batch("CREATE TABLE IF NOT EXISTS execution_refusal(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,source TEXT NOT NULL,source_id TEXT NOT NULL,idx INTEGER NOT NULL,reason TEXT NOT NULL,body TEXT NOT NULL,UNIQUE(source,source_id,idx));")?;
     Ok(())
 }
 /// Who proposed a refused action.
 #[derive(Clone, Copy)]
 pub(crate) enum RefusalSource<'a> {
-    Decision(&'a str),
     /// A registered strategy's call on the observation taken at `observed_at`.
-    Strategy {
-        id: &'a str,
-        observed_at: i64,
-    },
+    Strategy { id: &'a str, observed_at: i64 },
 }
 impl RefusalSource<'_> {
-    /// The kind and the id that is unique per proposal: a decision id, or a
-    /// strategy id and its observation time as `<strategy_id>@<ms>`.
+    /// The kind and the id that is unique per proposal: a strategy id and its
+    /// observation time as `<strategy_id>@<ms>`.
     fn parts(&self) -> (&'static str, String) {
         match self {
-            Self::Decision(id) => ("decision", (*id).to_owned()),
             Self::Strategy { id, observed_at } => ("strategy", format!("{id}@{observed_at}")),
         }
     }
@@ -1142,82 +839,6 @@ pub(crate) fn recent_refusals(db: &Connection, limit: usize) -> Result<Vec<serde
             }))
         })
         .collect()
-}
-fn block_data_failure(db: &mut Connection, c: &Config, p: &mut Portfolio) {
-    // The caller records the original read failure and current halted state next.
-    if redecision::block(db, c, redecision::DATA_BLOCK).is_err() {
-        p.halted = true;
-    }
-}
-fn block_read_failure(db: &mut Connection, c: &Config, p: &mut Portfolio, reason: &str) {
-    let block = if redecision::transient_read_failure(reason) {
-        redecision::READ_TRANSIENT_BLOCK
-    } else {
-        redecision::DATA_BLOCK
-    };
-    if redecision::block(db, c, block).is_err() {
-        p.halted = true;
-    }
-}
-#[allow(clippy::too_many_arguments)] // Contain optional planner failure without replacing the financial book.
-#[cfg(test)]
-fn contain_event_error(
-    result: Result<()>,
-    db: &mut Connection,
-    c: &Config,
-    p: &mut Portfolio,
-    cfg: &mut Option<planner::PlannerConfig>,
-    fallback: &mut Option<planner::PlannerConfig>,
-    config_reason: &mut Option<&'static str>,
-    now: i64,
-) -> Result<()> {
-    if let Err(error) = result {
-        let code = failure_code(error.as_ref());
-        if redecision::recoverable_block(&code)
-            || matches!(
-                code.as_str(),
-                "planner_call_timeout"
-                    | "harness_deadline_expired"
-                    | "harness_turn_budget_exhausted"
-                    | "harness_decision_tool_failed_no_entries"
-            )
-        {
-            redecision::fail_pending(db, c, &code)?;
-            return Ok(());
-        }
-        // A live config/prompt edit is an explicit config-apply transition, not
-        // an integrity halt. Suspend the planner and keep protection running.
-        if code == "planner_event_configuration_changed" {
-            if let Some(config) = cfg.take() {
-                *fallback = Some(config);
-            }
-            *config_reason = Some("planner_event_configuration_changed");
-            redecision::block(db, c, &code)?;
-            let mut check = redecision::configuration_check(db, c);
-            check["paper_only"] = serde_json::json!(true);
-            check["live_enabled"] = serde_json::json!(LIVE_ENABLED);
-            check["recovery_command"] = serde_json::json!(
-                "nivra config-apply --config PAPER_CONFIG --confirm-paper-review"
-            );
-            check["resume_command"] =
-                serde_json::json!("nivra resume --config PAPER_CONFIG --confirm-paper-review");
-            db.execute(
-                "INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'planner_configuration_changed_apply_required')",
-                rusqlite::params![now, serde_json::to_string(&check)?],
-            )?;
-            return Ok(());
-        }
-        if let Some(config) = cfg.take() {
-            *fallback = Some(config);
-        }
-        *config_reason = Some("planner_integrity_failure");
-        db.execute(
-            "INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'planner_integrity_failure')",
-            rusqlite::params![now, serde_json::json!({"reason":code}).to_string()],
-        )?;
-        planner_incident_cause(db, c, p, now, Some(&code))?;
-    }
-    Ok(())
 }
 mod history;
 #[cfg(test)]

@@ -258,10 +258,8 @@ pub(crate) fn drive_task(
     result.map_err(|_| "research_worker_failed")
 }
 
-/// Low-priority controller tick: terminal events are deduped by the owner
-/// ledger, and at most one task runs at a time.
+/// Low-priority controller tick: at most one task runs at a time.
 pub(crate) fn tick_tasks(
-    db: &mut Connection,
     c: &Config,
     cfg: &PlannerConfig,
     launch: ResearchLaunch,
@@ -301,28 +299,6 @@ pub(crate) fn tick_tasks(
             .iter()
             .filter(|row| row.spec.book_binding == binding),
     )?;
-    for row in terminal.iter().filter(|row| {
-        row.spec.book_binding == binding
-            && matches!(
-                row.status,
-                jobs::TaskState::Succeeded
-                    | jobs::TaskState::Terminated
-                    | jobs::TaskState::Cancelled
-                    | jobs::TaskState::Refused
-            )
-    }) {
-        let status = task_state_name(row.status);
-        let terminal_at_ms = row.terminal_at_ms.ok_or("research_terminal_time_missing")?;
-        super::super::super::redecision::enqueue_research_event(
-            db,
-            c,
-            &row.spec.task_id,
-            row.spec.revision,
-            row.job.result_hash.as_deref(),
-            status,
-            terminal_at_ms,
-        )?;
-    }
     for row in &terminal {
         runtime.clear_blocked_if_terminal(&row.spec.task_id, row.spec.revision, row.status);
     }

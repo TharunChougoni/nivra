@@ -505,18 +505,11 @@ values. Nothing is defaulted, and an older day's file never speaks for today.
   in that context as `suspended_contracts` and never streamed. The context
   carries the master's `master_session`.
 
-A saved cash plan action trades only on the session's dated master. Before a
-quote is read for it, the lane refuses a key the master lists as suspended
-(`instrument_suspended`), a key with no terms
-(`instrument_authority_missing`), an action whose terms are for another session
-(`instrument_authority_session_mismatch`) and an action sized on another day's
-tick (`instrument_tick_authority_changed`). Each refusal is recorded in
-`planner_action` and `planner_refusal`, so the plans view names the reason
-instead of leaving the action silently unexecuted. A suspended key is never
-traded, sized or quoted as if live; a held one keeps its older mark, which the
-dashboard reports as a stale mark until it ticks again. An `NSE_FO` key is
-authorised by the dated option catalogue the book already checks, so the cash
-master's date never refuses an option.
+A key the session's dated master lists as suspended never enters the
+tradeable universe, so no strategy run can size, quote or buy it. A held one
+keeps its older mark, which the dashboard reports as a stale mark until it
+ticks again. An `NSE_FO` key is authorised by the dated option catalogue the
+book already checks, so the cash master's date never refuses an option.
 
 ### Feed health
 

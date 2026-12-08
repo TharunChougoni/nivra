@@ -4,7 +4,7 @@ use nivra_core::sleeve::Sleeve;
 use nivra_store::sleeve_writer::{self, Assignment};
 use serde_json::{Value, json};
 
-/// A run or plan that may open new risk on one sleeve.
+/// A strategy run that may open new risk on one sleeve.
 struct Writer {
     kind: &'static str,
     id: String,
@@ -27,8 +27,8 @@ impl Writer {
 
 /// One row per funded sleeve. `strategy` is the controller's
 /// `strategy_execution` projection, whose `options` block is the options
-/// sleeve's own executor, `risk` its `risk_status`, `entry_status`
-/// the book-wide entry gate and `plan` the active model plan, if any.
+/// sleeve's own executor, `risk` its `risk_status` and `entry_status`
+/// the book-wide entry gate.
 pub(in crate::runtime::wide) fn rows(
     db: &Connection,
     p: &Portfolio,
@@ -36,7 +36,6 @@ pub(in crate::runtime::wide) fn rows(
     strategy: &Value,
     risk: &Value,
     entry_status: &str,
-    plan: Option<&Value>,
 ) -> Result<Value> {
     let mut rows = Vec::new();
     for view in p.sleeve_views()? {
@@ -47,19 +46,8 @@ pub(in crate::runtime::wide) fn rows(
         let receipt = sleeve_writer::read(db, view.sleeve)?;
         let owner = receipt.as_ref().and_then(Assignment::writer);
         let run = run.as_ref().filter(|run| owner == Some(run.id.as_str()));
-        let plan =
-            plan.filter(|plan| entry_status == "model_plan_ready" && plan_buys(plan, view.sleeve));
-        let plan_receipt = plan.and_then(|plan| redecision::writer_receipt(plan, view.sleeve));
-        let plan_allowed = owner == Some(redecision::PI_WRITER) && plan_receipt == receipt;
-        let model_writer = plan.filter(|_| plan_allowed).map(plan_writer);
-        let writer = run.or(model_writer.as_ref()).map(Writer::json);
-        let blocked = blocking_reason(p, risk, entry_status, writer.is_some()).map(|reason| {
-            if reason == "plan_has_no_action_here" && plan.is_some() {
-                "sleeve_writer_unauthorized".into()
-            } else {
-                reason
-            }
-        });
+        let writer = run.map(Writer::json);
+        let blocked = blocking_reason(p, risk, entry_status, writer.is_some());
         let status = if blocked.is_none() {
             "active"
         } else {
@@ -110,32 +98,9 @@ fn strategy_run_writer(strategy: &Value) -> Option<Writer> {
     })
 }
 
-/// Whether the active plan still names an action in `sleeve`. Only the
-/// instruments it plans to touch say which sleeves it may write.
-fn plan_buys(plan: &Value, sleeve: Sleeve) -> bool {
-    plan["verdicts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|verdict| &verdict["action"])
-        .filter(|action| action["side"] == "buy")
-        .filter_map(|action| action["instrument_key"].as_str())
-        .any(|key| Sleeve::of_key(key) == sleeve)
-}
-
-/// The model plan the host will run, named by the decision it executes.
-fn plan_writer(plan: &Value) -> Writer {
-    Writer {
-        kind: "model_plan",
-        id: plan["decision_id"].as_str().unwrap_or_default().to_owned(),
-        basis: None,
-        version: None,
-    }
-}
-
 /// Why nothing may open new risk in a sleeve right now. The book-level gates
-/// outrank the entry paths. With no writer, the entry gate's own reason says
-/// why, and a ready plan that touches no instrument here says so.
+/// outrank the entry paths. With no writer, an active strategy lane says no
+/// run holds this sleeve; otherwise the entry gate's own reason says why.
 fn blocking_reason(
     p: &Portfolio,
     risk: &Value,
@@ -157,8 +122,8 @@ fn blocking_reason(
     if has_writer {
         return None;
     }
-    Some(if entry_status == "model_plan_ready" {
-        "plan_has_no_action_here".to_string()
+    Some(if entry_status == "strategy_execution_active" {
+        "no_strategy_run_here".to_string()
     } else {
         entry_status.to_string()
     })
@@ -236,9 +201,6 @@ mod tests {
         sleeve_writer::assign(&db, Sleeve::Cash, None, Some(cash))
             .unwrap()
             .unwrap();
-        sleeve_writer::assign(&db, Sleeve::Options, None, Some(redecision::PI_WRITER))
-            .unwrap()
-            .unwrap();
         db
     }
 
@@ -250,8 +212,7 @@ mod tests {
             1_500,
             &run("run_b"),
             &json!({"enabled":true,"mode":"active"}),
-            "model_plan_ready",
-            None,
+            "strategy_execution_active",
         )
         .unwrap();
         let cash = &rows[0];
@@ -266,9 +227,9 @@ mod tests {
         assert_eq!(cash["exposure"], json!(a("1000").to_string()));
         assert_eq!(cash["evidence"]["oldest_mark_age_ms"], 500);
         assert_eq!(cash["evidence"]["stale_marks"], 0);
-        // Nothing writes options, and the plan names no option instrument.
+        // No strategy run holds the options sleeve.
         assert_eq!(rows[1]["entries"]["status"], "standing_down");
-        assert_eq!(rows[1]["entries"]["reason"], "plan_has_no_action_here");
+        assert_eq!(rows[1]["entries"]["reason"], "no_strategy_run_here");
     }
 
     #[test]
@@ -279,8 +240,7 @@ mod tests {
             1_500,
             &run("run_a"),
             &json!({"enabled":true,"mode":"reducing","latch":{"reason":{"sleeve_loss":"options"}}}),
-            "model_plan_ready",
-            None,
+            "strategy_execution_active",
         )
         .unwrap();
         assert_eq!(rows[0]["entries"]["status"], "standing_down");
@@ -291,46 +251,19 @@ mod tests {
     }
 
     #[test]
-    fn a_model_plan_writes_only_the_sleeves_it_names() {
-        let db = authority(redecision::PI_WRITER);
-        let receipt = sleeve_writer::read(&db, Sleeve::Cash).unwrap().unwrap();
-        let plan = json!({"decision_id":"p1","sleeve_writers":{"cash":receipt},"verdicts":[
-            {"index":0,"action":{"instrument_key":"NSE_EQ|INE002A01018","side":"buy"}}
-        ]});
-        let view = || {
-            rows(
-                &db,
-                &book(),
-                1_500,
-                &json!({"enabled":false}),
-                &json!({"enabled":true,"mode":"active"}),
-                "model_plan_ready",
-                Some(&plan),
-            )
-            .unwrap()
-        };
-        let rows = view();
-        assert_eq!(rows[0]["entries"]["status"], "active");
-        assert_eq!(rows[0]["entries"]["writers"][0]["kind"], "model_plan");
-        assert_eq!(rows[0]["entries"]["writers"][0]["id"], "p1");
-        // A model plan is not a version, so inheritance stays unreported.
-        assert_eq!(rows[0]["inherited_positions"], Value::Null);
-        assert_eq!(rows[1]["entries"]["status"], "standing_down");
-        let stopped = sleeve_writer::assign(&db, Sleeve::Cash, Some(&receipt), None)
-            .unwrap()
-            .unwrap();
-        sleeve_writer::assign(
-            &db,
-            Sleeve::Cash,
-            Some(&stopped),
-            Some(redecision::PI_WRITER),
+    fn a_book_without_strategy_execution_says_entries_are_off() {
+        let rows = rows(
+            &authority("run_a"),
+            &book(),
+            1_500,
+            &json!({"enabled":false}),
+            &json!({"enabled":true,"mode":"active"}),
+            "strategy_execution_off",
         )
-        .unwrap()
         .unwrap();
-        let stale = view();
-        assert_eq!(stale[0]["entries"]["status"], "standing_down");
-        assert_eq!(stale[0]["entries"]["assignment"]["generation"], 3);
-        assert_eq!(stale[0]["entries"]["writers"], json!([]));
+        assert_eq!(rows[0]["entries"]["status"], "standing_down");
+        assert_eq!(rows[0]["entries"]["reason"], "strategy_execution_off");
+        assert_eq!(rows[0]["entries"]["writers"], json!([]));
     }
 
     #[test]
@@ -344,7 +277,6 @@ mod tests {
             &run("run_a"),
             &json!({"enabled":true,"mode":"halted"}),
             "risk_halted_protective_exits_only",
-            None,
         )
         .unwrap();
         assert_eq!(rows[0]["entries"]["status"], "standing_down");

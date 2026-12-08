@@ -121,7 +121,6 @@ financial writer ownership or credentials.
 | `agent/` | The pi agent client, lane runner, trigger engine and tool bridge |
 | `harness/` | Lane tool schemas, argument checks and the data-tool executor |
 | `planner.rs`, `planner/` | Paper policy shape and hash, the trade plan validator and the brief's call-time evidence |
-| `redecision.rs` | The durable plan head: claims, settlement and recovery |
 | `web_tools/` | Opt-in web search, fetch and news tools for the decision and research lanes |
 | `web/` | Dashboard API and the embedded React bundle |
 

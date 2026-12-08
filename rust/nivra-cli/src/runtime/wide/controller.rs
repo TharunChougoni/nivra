@@ -142,7 +142,6 @@ pub(super) struct Controller {
     read_failures: health::ReadFailures,
     reported: bool,
     retention_status: serde_json::Value,
-    last_plan_read: i64,
     last_protection_read: i64,
     last_shadow_read: i64,
     pub(in crate::runtime::wide) last_depth: i64,
@@ -480,8 +479,8 @@ fn attach_agent(
         if LIVE_ENABLED || c.strategy != "model_planner_v1" || !cfg.uses_pi_paper() {
             return Err("agent_paper_book_required".into());
         }
-        if redecision::initialize(db, c, p, Some(&cfg), millis())? {
-            redecision::decision_startup_check(db, c, &cfg)?;
+        if !p.closed {
+            cfg.validate_pi_lanes()?;
         }
         let agent = super::super::agent::service::LaneService::start(c, &cfg)
             .ok_or("pi_paper_service_unavailable")?;
@@ -493,7 +492,7 @@ fn attach_agent(
             Ok(Some((cfg, agent)))
         }
         Err(error) => {
-            planner_incident_cause(db, c, p, millis(), Some(&failure_code(error.as_ref())))?;
+            planner_incident(db, c, p, millis(), &failure_code(error.as_ref()))?;
             Ok(None)
         }
     }
@@ -625,7 +624,7 @@ impl Controller {
         lock.try_lock_exclusive()?;
         let lock = AdvisoryLock::new(lock);
         let mut db = open_book(c)?;
-        let action_fault = ensure_actions(&db).is_err();
+        ensure_actions(&db)?;
         let mut p = load_wide(&mut db, c)?;
         if let Some(warning) = stopped_restart_warning(&p) {
             eprintln!("{warning}");
@@ -633,9 +632,6 @@ impl Controller {
         // Before any lane starts: a stop request left by an interrupted
         // shutdown must stop the book rather than let it reopen trading.
         recover_interrupted_stop(&mut db, c, &mut p, millis())?;
-        if action_fault {
-            planner_incident(&mut db, c, &mut p, millis())?;
-        }
         let (event_config, agent, event_config_reason) = attach_policy(&mut db, c, &mut p, policy)?;
         let events = Inbox::new();
         let strategy = strategy_runner(c, event_config.as_ref(), events.notify())?;
@@ -751,7 +747,6 @@ impl Controller {
             read_failures: health::ReadFailures::default(),
             reported,
             retention_status: serde_json::json!({"status":"not_run"}),
-            last_plan_read: 0,
             last_protection_read: 0,
             last_shadow_read: 0,
             last_depth: 0,

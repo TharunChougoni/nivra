@@ -262,10 +262,9 @@ fn stopped_carry_evidence(c: &Config, db: &Connection, body: &str) -> Result<Val
     {
         return Err("stopped_carry_review_binding_changed".into());
     }
-    let planner = redecision::stopped_carry_evidence(db, c)?;
     Ok(json!({"binding":book_binding(c)?,"session":c.session,
         "state_hash":digest(body.as_bytes()),"report_hash":digest(&report),
-        "planner":planner,"live_enabled":false}))
+        "live_enabled":false}))
 }
 fn accepted_stopped_carry(c: &Config, db: &Connection, body: &str) -> Result<Option<Value>> {
     let path = c.directory.join(STOPPED_CARRY_FILE);
@@ -365,11 +364,10 @@ fn halted_carry_evidence(c: &Config, db: &Connection, body: &str) -> Result<Valu
     {
         return Err("halted_carry_review_binding_changed".into());
     }
-    let planner = redecision::halted_carry_evidence(db, c)?;
     Ok(json!({"binding":book_binding(c)?,"session":c.session,
         "state_hash":digest(body.as_bytes()),"report_hash":digest(&report),
         "halt_reason":halt_reason,"halt_source":halt_source,"health":p.health,
-        "open_positions":p.positions.len(),"planner":planner,"live_enabled":false}))
+        "open_positions":p.positions.len(),"live_enabled":false}))
 }
 fn accepted_halted_carry(c: &Config, db: &Connection, body: &str) -> Result<Option<Value>> {
     let path = c.directory.join(HALTED_CARRY_FILE);
@@ -709,7 +707,7 @@ fn verify_decision(c: &Config, v: &Value) -> Result<()> {
 fn decision(c: &Config, old: &Value, day: NaiveDate) -> Result<Value> {
     Ok(json!({"reviewer":"none_model_led","live_enabled":false,
         "chosen":{"strategy_id":"model_led_v1","execution_selector":c.strategy,"capital":c.allocation()?},
-        "capital":c.allocation()?,"carry_required":old.get("carry_admitted").unwrap_or(&old["model_led_account"])==true,"status":"model_plan_unavailable_no_trades",
+        "capital":c.allocation()?,"carry_required":old.get("carry_admitted").unwrap_or(&old["model_led_account"])==true,
         "prior_review_hash":digest(&serde_json::to_vec(old)?),
         "migration":migration_evidence(c, day)?}))
 }
@@ -847,9 +845,7 @@ fn advance_checked(c: &Config, now: i64, require_pi: bool) -> Result<Option<Conf
         // receipt as well because the selected planner file can change.
         let (db, body) = bound_state(c)?;
         let target = serde_json::from_value(plan["session"].clone())?;
-        if (require_pi || redecision::has_pi_authority(&db, c)? || configured_for_pi(c, c.session))
-            && !configured_for_pi(c, target)
-        {
+        if (require_pi || configured_for_pi(c, c.session)) && !configured_for_pi(c, target) {
             return Err(Fail::new("rollover_pi_paper_config_required").into());
         }
         Some((db, body))
@@ -1122,7 +1118,7 @@ pub(super) fn update_book(path: &Path) -> Result<BookAdmission> {
     let c: Config = serde_json::from_slice(&fs::read(path)?)?;
     c.validate()?;
     let c = current(&c)?;
-    let (db, body) = bound_state(&c)?;
+    let (_, body) = bound_state(&c)?;
     let (open, stopped, halted, closed) = book_flags(&body)?;
     let portfolio = serde_json::from_str::<Portfolio>(&body).ok();
     // The flat rule stays the in-session contract. A carried book can only be
@@ -1130,7 +1126,6 @@ pub(super) fn update_book(path: &Path) -> Result<BookAdmission> {
     // still starts through the reviewed rollover/carry path.
     let carried_safe = closed
         && !halted
-        && !redecision::pending_attempt(&db)?
         && portfolio.as_ref().is_some_and(|p| {
             p.reconcile().is_ok()
                 && p.closed

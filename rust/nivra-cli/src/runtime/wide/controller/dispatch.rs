@@ -90,7 +90,7 @@ impl Controller {
         let mut timer = PassTimer::start(&directory);
         if !maintenance {
             if self.active {
-                self.trade_session(t, self.history_admitted(), events, false)?;
+                self.trade_session(t, events, false)?;
                 timer.phase("trade_session");
             }
             if prepared {
@@ -111,7 +111,7 @@ impl Controller {
         self.track_feed_activity(now, active);
         timer.phase("session_state");
         if active {
-            self.trade_session(t, self.history_admitted(), events, true)?;
+            self.trade_session(t, events, true)?;
             timer.phase("trade_session");
         }
         self.record_archive_gaps(now)?;

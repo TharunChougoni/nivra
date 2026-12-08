@@ -3,11 +3,10 @@ use super::quotes::ReadKind;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// The last failure of each read lane. Only held and plan reads gate new
-/// cash decisions: an options, depth or scanner batch that fails leaves the
-/// cash book's trading health alone. Any read that succeeds shows the broker
-/// answers again, so it clears the trading lanes as well as its own; plan
-/// reads wait on that, so a plan failure cannot hold itself.
+/// The last failure of each read lane. Only held reads gate new cash
+/// decisions: an options, depth or scanner batch that fails leaves the cash
+/// book's trading health alone. Any read that succeeds shows the broker
+/// answers again, so it clears the held lane as well as its own.
 #[derive(Default)]
 pub(super) struct ReadFailures(BTreeMap<&'static str, String>);
 
@@ -20,16 +19,13 @@ impl ReadFailures {
             None => {
                 self.0.remove(kind.name());
                 self.0.remove(ReadKind::Held.name());
-                self.0.remove(ReadKind::Plan.name());
             }
         }
     }
 
-    /// The failure that stops new cash decisions, if a held or plan read failed.
+    /// The failure that stops new cash decisions, if a held read failed.
     pub(super) fn trading(&self) -> Option<&str> {
-        [ReadKind::Held, ReadKind::Plan]
-            .iter()
-            .find_map(|kind| self.0.get(kind.name()).map(String::as_str))
+        self.0.get(ReadKind::Held.name()).map(String::as_str)
     }
 
     /// Every lane's last failure, by lane name.
@@ -99,7 +95,7 @@ mod tests {
         }
         assert_eq!(failures.trading(), None, "side lanes never gate trading");
         assert_eq!(failures.by_lane().len(), 3);
-        failures.record(ReadKind::Plan, Some("read_timeout".into()));
+        failures.record(ReadKind::Held, Some("read_timeout".into()));
         assert_eq!(failures.trading(), Some("read_timeout"));
         // Any answered read shows the broker is back.
         failures.record(ReadKind::Depth, None);
