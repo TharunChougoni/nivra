@@ -4,7 +4,7 @@ The repository has three build units:
 
 | Unit | Path | Toolchain |
 | --- | --- | --- |
-| Rust workspace, six crates | `rust/` | Rust `1.95.0` from `rust-toolchain.toml`, edition 2024 |
+| Rust workspace, eight crates | `rust/` | Rust `1.95.0` from `rust-toolchain.toml`, edition 2024 |
 | Dashboard client | `rust/nivra-web/src/web/v2` | Node 24, React, Vite and TypeScript |
 | pi agent | `agent/` | Node 22.19 or later, TypeScript |
 

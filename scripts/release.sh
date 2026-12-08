@@ -35,6 +35,8 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 zig_cc="$repo_root/scripts/zig-cc-musl"
 zig_cxx="$repo_root/scripts/zig-cxx-musl"
 command -v zig >/dev/null 2>&1 || { echo "missing zig compiler on PATH" >&2; exit 1; }
+command -v gh >/dev/null 2>&1 || { echo "missing gh CLI on PATH" >&2; exit 1; }
+gh auth status >/dev/null 2>&1 || { echo "gh CLI is not authenticated (run: gh auth login)" >&2; exit 1; }
 
 target/debug/nivra-tools check-release
 CARGO_INCREMENTAL=0 \
@@ -76,10 +78,22 @@ tree=$(GIT_INDEX_FILE="$idx" git write-tree)
 commit=$(git commit-tree "$tree" -m "Release assets for $tag")
 git push origin "$commit:$asset_ref"
 
+notes_file=$(mktemp "/tmp/nivra-release-notes-${tag}.XXXXXX")
+trap 'rm -rf "$stage" "$idx" "$notes_file"' EXIT
+ver="${tag#v}"
+awk -v ver="$ver" '
+  $1 == "##" && $2 == ver { in_sec = 1; next }
+  in_sec && /^## / { exit }
+  in_sec { print }
+' "$repo_root/CHANGELOG.md" > "$notes_file"
+if [ ! -s "$notes_file" ]; then
+  printf 'Signed musl release %s.\n' "$tag" > "$notes_file"
+fi
+
 gh release create "$tag" \
   --verify-tag \
   --title "$tag" \
-  --notes "Signed musl release $tag." \
+  --notes-file "$notes_file" \
   "$stage/nivra-x86_64-unknown-linux-musl" \
   "$stage/nivra-x86_64-unknown-linux-musl.sha256" \
   "$stage/nivra-analysis-x86_64-unknown-linux-musl" \

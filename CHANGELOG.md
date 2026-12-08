@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.29.0 — 2026-12-08
+
 ### Fixed
 
 - **Workspace crate split and vertical E2E test consolidation (Phase 6).**
