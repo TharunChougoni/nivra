@@ -1,12 +1,13 @@
 //! Frozen per-sleeve selection policy and walk-forward comparator.
 //!
 //! Roadmap milestone 4. One deterministic policy governs when a challenger may
-//! replace a sleeve's incumbent at a fixed session boundary:
+//! replace a sleeve's incumbent: at a fixed session boundary, or intraday once
+//! the incumbent ran and lost this session:
 //! - Filters first: compatible mandate, current hashes, fresh coverage,
 //!   complete comparable windows, risk capacity, and conclusive shadow status.
-//! - Paired comparison on common dates: minimum common dates (blocking a
-//!   single last-session winner), minimum observations (blocking zero-observation
-//!   versions), drawdown, worst session, turnover, stressed costs, predeclared
+//! - Paired comparison on common dates: minimum common dates, minimum
+//!   observations (blocking zero-observation versions), zero strategy
+//!   failures, drawdown, worst session, turnover, stressed costs, predeclared
 //!   improvement margin + switch cost, and post-switch cooldown.
 //! - Tie retains the incumbent. No eligible incumbent stands down to cash
 //!   while existing lots keep their exit protection.
@@ -35,8 +36,9 @@ pub fn sleeve_mandate(sleeve: Sleeve) -> PaperMandate {
 #[serde(deny_unknown_fields)]
 pub struct SelectionPolicy {
     pub version: u32,
-    /// Minimum common sessions required before replacing an incumbent.
-    /// Must be >= 2 so a single last-session winner cannot win by default.
+    /// Minimum common sessions required before replacing an incumbent. A
+    /// market-archive host compares on the live session alone, so one is the
+    /// floor; the margin, switch cost and cooldown stop a noisy one-day winner.
     pub min_common_dates: u32,
     /// Minimum comparable observations (calls with fresh quotes) required.
     pub min_observations: u64,
@@ -57,11 +59,11 @@ pub struct SelectionPolicy {
 }
 
 impl SelectionPolicy {
-    /// The frozen v1 selection policy.
+    /// The frozen v2 selection policy.
     pub fn frozen() -> Self {
         Self {
-            version: 1,
-            min_common_dates: 2,
+            version: 2,
+            min_common_dates: 1,
             min_observations: 5,
             min_improvement_bps: 25,
             switch_cost_bps: 10,
@@ -75,7 +77,7 @@ impl SelectionPolicy {
 
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.version == 0
-            || self.min_common_dates < 2
+            || self.min_common_dates == 0
             || self.min_observations == 0
             || self.stressed_cost_multiplier_bps < BPS_DENOM as u32
             || self.max_drawdown_bps == 0
@@ -128,7 +130,7 @@ impl SelectionPolicy {
         challenger: &LegMetrics,
     ) -> Result<(), &'static str> {
         self.validate()?;
-        if !filter.session_boundary {
+        if !filter.session_boundary && !filter.incumbent_losing {
             return Err("selection_not_at_session_boundary");
         }
         if filter.challenger_mandate != Some(sleeve_mandate(filter.sleeve)) {
@@ -157,8 +159,8 @@ impl SelectionPolicy {
         if challenger.observations < self.min_observations {
             return Err("selection_insufficient_observations");
         }
-        if challenger.common_dates < 2 || incumbent.common_dates < 2 {
-            return Err("selection_last_session_only");
+        if challenger.strategy_failures > 0 || incumbent.strategy_failures > 0 {
+            return Err("selection_strategy_failures");
         }
         if challenger.common_dates < self.min_common_dates
             || incumbent.common_dates < self.min_common_dates
@@ -243,6 +245,9 @@ pub struct PolicyFilterInput {
     pub risk_capacity_ok: bool,
     pub session: NaiveDate,
     pub session_boundary: bool,
+    /// The incumbent ran and lost this session: a comparison that proves a
+    /// better challenger may switch the sleeve before the boundary.
+    pub incumbent_losing: bool,
     pub last_switch_session: Option<NaiveDate>,
     pub capital: Amount,
 }
@@ -261,6 +266,9 @@ pub struct LegMetrics {
     pub turnover: Amount,
     #[serde(default)]
     pub shadow_inconclusive: bool,
+    /// Calls the strategy failed on the compared tape.
+    #[serde(default)]
+    pub strategy_failures: u64,
 }
 
 /// One session's point-in-time evidence for the walk-forward comparison.
@@ -370,6 +378,7 @@ pub fn walk_forward_compare(
                 risk_capacity_ok: day.risk_capacity_ok,
                 session: day.session,
                 session_boundary: true,
+                incumbent_losing: false,
                 last_switch_session: frozen_last_switch,
                 capital,
             };
@@ -544,6 +553,7 @@ mod tests {
             risk_capacity_ok: true,
             session: day("2026-12-05"),
             session_boundary: true,
+            incumbent_losing: false,
             last_switch_session: None,
             capital: Amount::from_integer(100_000),
         }
@@ -560,11 +570,12 @@ mod tests {
             fees: Amount::from_integer(fees),
             turnover: Amount::from_integer(200_000),
             shadow_inconclusive: false,
+            strategy_failures: 0,
         }
     }
 
     #[test]
-    fn frozen_policy_enforces_filters_margin_switch_cost_cooldown_and_no_last_session_winner() {
+    fn frozen_policy_enforces_filters_margin_switch_cost_cooldown_and_intraday_only_on_loss() {
         let policy = SelectionPolicy::frozen();
         assert_eq!(policy.validate(), Ok(()));
         assert_eq!(policy.sha256().len(), 64);
@@ -574,12 +585,37 @@ mod tests {
         let ch = metrics("accepted:ch", 600, 30);
         assert_eq!(policy.evaluate_switch(&filter(), &inc, &ch), Ok(()));
 
-        // Intra-session is refused.
+        // Intra-session is refused while the incumbent holds up, and allowed
+        // once it ran and lost this session, on one live session's tape.
         let mut f = filter();
         f.session_boundary = false;
         assert_eq!(
             policy.evaluate_switch(&f, &inc, &ch),
             Err("selection_not_at_session_boundary")
+        );
+        f.incumbent_losing = true;
+        let one_day = |m: &LegMetrics| LegMetrics {
+            common_dates: 1,
+            ..m.clone()
+        };
+        assert_eq!(
+            policy.evaluate_switch(&f, &one_day(&inc), &one_day(&ch)),
+            Ok(())
+        );
+        // A leg that failed calls on the compared tape proves nothing.
+        let failed = LegMetrics {
+            strategy_failures: 1,
+            ..ch.clone()
+        };
+        assert_eq!(
+            policy.evaluate_switch(&f, &inc, &failed),
+            Err("selection_strategy_failures")
+        );
+        // Cooldown still holds an intraday switch.
+        f.last_switch_session = Some(day("2026-12-04"));
+        assert_eq!(
+            policy.evaluate_switch(&f, &inc, &ch),
+            Err("selection_cooldown_active")
         );
 
         // Incompatible mandate is refused.
@@ -616,13 +652,7 @@ mod tests {
             Err("selection_cooldown_active")
         );
 
-        // Single last-session winner, zero observations, inconclusive shadow.
-        let mut one_day = ch.clone();
-        one_day.common_dates = 1;
-        assert_eq!(
-            policy.evaluate_switch(&filter(), &inc, &one_day),
-            Err("selection_last_session_only")
-        );
+        // Zero observations, inconclusive shadow.
         let mut zero_obs = ch.clone();
         zero_obs.observations = 0;
         assert_eq!(
@@ -660,7 +690,7 @@ mod tests {
     fn walk_forward_comparison_reproduces_journal_and_beats_noisy_rotation() {
         let policy = SelectionPolicy::frozen();
         let capital = Amount::from_integer(100_000);
-        // Day 1: 1-day last-session noise favors challenger by +150 (below margin, 1 day).
+        // Day 1: 1-day last-session noise favors challenger by +150 (below margin).
         //        Legacy whipsaws and pays 100 switch cost, then loses on day 1.
         // Day 2: Evidence past cutoff (must be ignored).
         // Day 3: Multi-day clear edge (+600) passes frozen policy; frozen switches once.
@@ -761,7 +791,10 @@ mod tests {
             report.fixed_incumbent.net_pnl
         );
         assert!(report.frozen_selector.net_pnl > report.cash.net_pnl);
-        assert_eq!(report.journal[0].reason, "selection_last_session_only");
+        assert_eq!(
+            report.journal[0].reason,
+            "selection_below_margin_and_switch_cost"
+        );
         assert_eq!(report.journal[1].reason, "selection_evidence_after_cutoff");
         assert_eq!(report.journal[2].reason, "selection_challenger_ahead");
         assert!(report.journal[2].switched);

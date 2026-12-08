@@ -632,6 +632,14 @@ fn registration_is_immutable_and_controls_change_the_active_strategy() {
     );
     assert_eq!(active(Command::Unpin), None);
 
+    // A published options version changes the choice revision the executor
+    // reloads on, as a cash entry or a control does.
+    let before = library.choice_revision().unwrap();
+    let options_entries = dir.path().join("strategy-library").join(options::ENTRIES);
+    fs::create_dir(&options_entries).unwrap();
+    write_new(&options_entries, &format!("{}.json", "a".repeat(64)), b"{}").unwrap();
+    assert_ne!(library.choice_revision().unwrap(), before);
+
     // Controls never touch an entry, and a changed source fails its hash.
     assert_eq!(fs::read(&path).unwrap(), written);
     fs::write(

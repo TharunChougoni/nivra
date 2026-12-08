@@ -15,29 +15,35 @@ use std::{
     thread,
 };
 
-/// Atomically published controls and entries can come from the decision
-/// lane or an operator command in a separate process.
+/// Atomically published controls, cash entries and options entries can come
+/// from a desk lane turn or an operator command in a separate process.
 pub(super) struct ChoiceWatch {
     _stop: UnixStream,
 }
 
 impl ChoiceWatch {
     pub(super) fn start(root: &Path, notify: Notify) -> Result<Self> {
-        let entries = root.join("entries");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&entries)?;
         let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+        let entries = |name: &str| -> Result<_> {
+            let dir = root.join(name);
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)?;
+            Ok(inotify::add_watch(
+                &fd,
+                &dir,
+                WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::DELETE,
+            )?)
+        };
+        let entries = [
+            entries("entries")?,
+            entries(crate::runtime::strategy_library::options::ENTRIES)?,
+        ];
         let control = inotify::add_watch(
             &fd,
             root,
             WatchFlags::MOVED_TO | WatchFlags::DELETE | WatchFlags::CLOSE_WRITE,
-        )?;
-        let entries = inotify::add_watch(
-            &fd,
-            &entries,
-            WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::DELETE,
         )?;
         let (stop, stop_reader) = UnixStream::pair()?;
         thread::Builder::new()
@@ -65,7 +71,7 @@ impl ChoiceWatch {
                                 let name = event.file_name().map(|name| name.to_bytes());
                                 if event.events().contains(ReadFlags::QUEUE_OVERFLOW)
                                     || (event.wd() == control && name == Some(b"controls.json"))
-                                    || (event.wd() == entries
+                                    || (entries.contains(&event.wd())
                                         && name.is_some_and(|name| {
                                             name.ends_with(b".json") && !name.starts_with(b".")
                                         }))

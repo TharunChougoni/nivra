@@ -7,7 +7,9 @@ use crate::runtime::strategy_rotation::{Book, Choice, Moment, Proposer, Step};
 
 impl LaneService {
     /// Evaluate the cash rotation before dispatching a model turn: on a loss
-    /// trigger, or once per session boundary.
+    /// trigger, once per session boundary, and on every scan while a hold
+    /// waits on this session's comparison, so a comparison that finishes
+    /// intraday can rotate a losing strategy before the close.
     pub(super) fn rotate(
         &mut self,
         cycle: &Cycle<'_>,
@@ -22,12 +24,20 @@ impl LaneService {
         let losing = fired.iter().any(|trigger| {
             trigger.kind == TriggerKind::StrategyHealth && trigger.reason == "losing"
         });
+        let record = SelectionRecord::read(c, nivra_core::sleeve::Sleeve::Cash)?;
         let boundary_due = session_boundary
-            && SelectionRecord::read(c, nivra_core::sleeve::Sleeve::Cash)?
+            && record
+                .as_ref()
                 .is_none_or(|record| record.next_review <= c.session);
-        let (true, Some(running), Ok(policy)) =
-            (losing || boundary_due, running, cycle.cfg.strategy_policy())
-        else {
+        let awaiting = record.as_ref().is_some_and(|record| {
+            record.session == c.session
+                && matches!(&record.decision, Decision::Keep { awaiting, .. } if !awaiting.is_empty())
+        });
+        let (true, Some(running), Ok(policy)) = (
+            losing || boundary_due || awaiting,
+            running,
+            cycle.cfg.strategy_policy(),
+        ) else {
             return Ok(());
         };
         let library = Library::at(strategy_library::root(c)?);
