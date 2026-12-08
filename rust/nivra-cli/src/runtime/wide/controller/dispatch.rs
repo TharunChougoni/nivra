@@ -115,8 +115,7 @@ impl Controller {
             timer.phase("trade_session");
         }
         self.record_archive_gaps(now)?;
-        self.shadow_scorer.poll();
-        timer.phase("archive_and_shadow");
+        timer.phase("archive_gaps");
         let session_end_ms = session_end_ms(&self.config);
         let research_context_unavailable = self.event_config.is_some() && session_end_ms.is_none();
         if research_context_unavailable {

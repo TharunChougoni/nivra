@@ -376,9 +376,9 @@ Use `strategy-health.fragment.json` as a reference. Merge custom values
 into the existing planner's `agent` block. See [strategy health](../../docs/AGENT.md#strategy-health)
 for the measurement windows.
 
-> **Sandbox:** `strategy_actions_luau_v1` strategies run in a persistent hardened worker, `nivra strategy-worker` (rlimits, Landlock, seccomp), after passing the deterministic `luau_static_check` review gate. Bar strategies (`archive_bars_luau_v1`) run in `nivra bar-worker`, and rankers (`ranker_luau_v1`) run in `nivra ranker-worker`, under the same embedded Luau VM and process hardening.
+> **Sandbox:** `strategy_actions_luau_v1` strategies run in a persistent hardened worker, `nivra strategy-worker` (rlimits, Landlock, seccomp), after passing the deterministic `luau_static_check` review gate. Bar strategies (`archive_bars_luau_v1`) run in `nivra bar-worker` under the same embedded Luau VM and process hardening.
 >
-> `SandboxConfig` (under `research_tools.candidate_compute.sandbox`, and the discovery ranker sandbox settings) takes `cpu_seconds` (`1..=30`, default `1`), `memory_mb` (`32..=2048`, default `128`), `wall_ms` (`1..=30000`, default `2000`), `max_output_bytes` (`1..=262144`, default `65536`), `max_keys` (`1..=4096`, default `4096`), `max_processes` (`8..=256`, default `64`), and `max_open_files` (`16..=128`, default `32`). See [research](../../docs/RESEARCH.md#sandbox-and-action-worker).
+> `SandboxConfig` (under `research_tools.candidate_compute.sandbox`) takes `cpu_seconds` (`1..=30`, default `1`), `memory_mb` (`32..=2048`, default `128`), `wall_ms` (`1..=30000`, default `2000`), `max_output_bytes` (`1..=262144`, default `65536`), `max_keys` (`1..=4096`, default `4096`), `max_processes` (`8..=256`, default `64`), and `max_open_files` (`16..=128`, default `32`). See [research](../../docs/RESEARCH.md#sandbox-and-action-worker).
 
 `packaging/rust/strategy-execution.fragment.json` holds the block with an
 empty fallback list. A fallback name that is not a shipped

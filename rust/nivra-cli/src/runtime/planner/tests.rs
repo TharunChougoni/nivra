@@ -9,7 +9,6 @@ fn default_discovery_blocks_do_not_change_policy_bytes() {
     }))
     .unwrap();
     let bytes = String::from_utf8(super::policy_bytes(&cfg).unwrap()).unwrap();
-    assert!(!bytes.contains("prefilter"), "{bytes}");
     assert!(!bytes.contains("feature_store"), "{bytes}");
     for added in [
         "connect_timeout_ms",
@@ -29,62 +28,9 @@ fn default_discovery_blocks_do_not_change_policy_bytes() {
         "pre-existing fields keep serializing"
     );
     let mut changed = cfg.clone();
-    changed.discovery.as_mut().unwrap().prefilter.enabled = true;
     changed.discovery.as_mut().unwrap().feature_store.max_bars = 10;
     let bytes = String::from_utf8(super::policy_bytes(&changed).unwrap()).unwrap();
-    assert!(bytes.contains("prefilter") && bytes.contains("feature_store"));
-}
-#[test]
-fn shadow_selector_does_not_change_trading_policy() {
-    let mut cfg: super::PlannerConfig = serde_json::from_value(serde_json::json!({
-        "discovery":{"max_scan_age_ms":180000,"max_prospects":40}
-    }))
-    .unwrap();
-    let original = super::policy_bytes(&cfg).unwrap();
-    cfg.discovery.as_mut().unwrap().strategy_selection = Some(
-        serde_json::from_value(
-            serde_json::json!({"enabled":true,"library_path":"/shadow/library"}),
-        )
-        .unwrap(),
-    );
-    assert_eq!(super::policy_bytes(&cfg).unwrap(), original);
-    cfg.discovery.as_mut().unwrap().max_prospects += 1;
-    assert_ne!(super::policy_bytes(&cfg).unwrap(), original);
-}
-#[test]
-fn live_selector_mode_is_bound_by_the_trading_policy_hash() {
-    let mut cfg: super::PlannerConfig = serde_json::from_value(serde_json::json!({
-        "discovery":{"max_scan_age_ms":180000,"max_prospects":40}
-    }))
-    .unwrap();
-    let absent = super::policy_bytes(&cfg).unwrap();
-    cfg.discovery.as_mut().unwrap().strategy_selection = Some(
-        serde_json::from_value(serde_json::json!({"enabled":true,"library_path":"/live/library"}))
-            .unwrap(),
-    );
-    // An old config that omits `mode` is still shadow and keeps the legacy hash.
-    assert_eq!(super::policy_bytes(&cfg).unwrap(), absent);
-    cfg.discovery
-        .as_mut()
-        .unwrap()
-        .strategy_selection
-        .as_mut()
-        .unwrap()
-        .mode = super::discovery::StrategySelectionMode::Live;
-    let live = super::policy_bytes(&cfg).unwrap();
-    assert_ne!(live, absent);
-    let text = String::from_utf8(live).unwrap();
-    assert!(text.contains("\"strategy_selection\""));
-    assert!(text.contains("\"mode\":\"live\""));
-    // Flipping back must restore byte-identical legacy policy.
-    cfg.discovery
-        .as_mut()
-        .unwrap()
-        .strategy_selection
-        .as_mut()
-        .unwrap()
-        .mode = super::discovery::StrategySelectionMode::Shadow;
-    assert_eq!(super::policy_bytes(&cfg).unwrap(), absent);
+    assert!(bytes.contains("feature_store"));
 }
 use super::*;
 use nivra_core::decision::{Intent, Proposer, validate_actions};

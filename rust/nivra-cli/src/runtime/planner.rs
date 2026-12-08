@@ -194,19 +194,10 @@ impl StrategyExecution {
         Ok(())
     }
 }
-/// Operational allowances do not change the frozen trading policy. Shadow-only
-/// selector diagnostics remain excluded; live ranking participates in the policy.
+/// Operational allowances do not change the frozen trading policy.
 pub(super) fn policy_bytes(cfg: &PlannerConfig) -> Result<Vec<u8>> {
     let mut cfg = cfg.clone();
     cfg.autoresearch = None;
-    if let Some(discovery) = &mut cfg.discovery
-        && discovery
-            .strategy_selection
-            .as_ref()
-            .is_none_or(|s| !s.mode.is_live())
-    {
-        discovery.strategy_selection = None;
-    }
     Ok(serde_json::to_vec(&cfg)?)
 }
 impl PlannerConfig {
@@ -589,22 +580,6 @@ pub enum Command {
         #[arg(long)]
         session: NaiveDate,
     },
-    /// Copy a reviewed, hash-pinned research script into the configured strategy library.
-    RegisterRanker {
-        #[arg(long)]
-        planner: PathBuf,
-        #[arg(long)]
-        session: NaiveDate,
-        /// The sessions root; the script resolves in its research workspace.
-        #[arg(long)]
-        sessions_root: PathBuf,
-        #[arg(long)]
-        script: String,
-        #[arg(long)]
-        expected_sha256: String,
-        #[arg(long)]
-        author_model: String,
-    },
 }
 pub fn entry(cmd: Command) -> ExitCode {
     match cmd {
@@ -627,52 +602,6 @@ pub fn entry(cmd: Command) -> ExitCode {
                 }
                 Err(error) => {
                     eprintln!("planner_config_refused: {}", failure_code(error.as_ref()));
-                    ExitCode::FAILURE
-                }
-            }
-        }
-        Command::RegisterRanker {
-            planner,
-            session,
-            sessions_root,
-            script,
-            expected_sha256,
-            author_model,
-        } => {
-            let register = || -> Result<_> {
-                let cfg = PlannerConfig::load_for_session(&planner, session)?;
-                let workspace = cfg.workspace.as_ref().ok_or("workspace_disabled")?;
-                let selection = cfg
-                    .discovery
-                    .as_ref()
-                    .and_then(|discovery| discovery.strategy_selection.as_ref())
-                    .filter(|selection| selection.enabled)
-                    .ok_or("strategy_selection_library_required")?;
-                super::workspace::register_ranker(
-                    &sessions_root.join("research").join("workspace"),
-                    workspace,
-                    &script,
-                    &expected_sha256,
-                    &author_model,
-                    Path::new(&selection.library_path),
-                )
-            };
-            match register() {
-                Ok(version) => {
-                    println!(
-                        "{}",
-                        json!({
-                            "status":"ranker_registered","name":version.name,"sha256":version.sha256,
-                            "version":version.version,"paper_only":true
-                        })
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(error) => {
-                    eprintln!(
-                        "ranker_registration_refused: {}",
-                        failure_code(error.as_ref())
-                    );
                     ExitCode::FAILURE
                 }
             }

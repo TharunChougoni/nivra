@@ -5,8 +5,9 @@ places an order or changes a running session.
 
 A strategy is one of two kinds of script:
 
-- A **ranker** (`ranker_luau_v1`) scores scanner prospects. The top prospects become the
-  candidates the lanes see. It cannot buy, sell, size or exit.
+- A **ranker** (`ranker_luau_v1`) scores a frozen feature snapshot.
+  `nivra strategy-check` tests one, but nothing runs a ranker in the paper
+  controller: the scanner always uses its built-in ranking.
 - An **action strategy** (`strategy_actions_luau_v1`) returns buys, sells and exit
   revisions. It runs in an after-cost replay, an accepted version is
   registered in the action-strategy library, and when `strategy_execution` is
@@ -19,8 +20,6 @@ A strategy is one of two kinds of script:
 | Test | The research lane checks a script with `nivra strategy-check` | [Rankers](#rankers) |
 | Backtest | An action strategy trades a recorded quote tape, or archived bars, after costs | [Action strategies](#action-strategies) |
 | Accept | An accepted replay registers the action strategy with no operator step | [Acceptance and the library](#acceptance-and-the-library) |
-| Register | An operator copies a reviewed script into the strategy library | [Registering a ranker](#registering-a-ranker) |
-| Select | The scanner ranks with a library version, or falls back to the built-in ranking | [Live ranking selection](#live-ranking-selection) |
 | Analyse | Pre-registered analyses run in a contained worker | [Registered research jobs](#registered-research-jobs) |
 
 ## Workspace
@@ -76,8 +75,7 @@ written.
 
 The review lane keeps the book's own workspace
 (`<book>/<root>`, default `workspace`) with `notes/`, `skills/`, `data/`,
-`reports/`, `journal/` and `tools/` (files installed only when name and SHA-256
-match `install_allowlist`).
+`reports/` and `journal/`.
 
 On its first step the research loop copies every dated book's
 `workspace/notes/` and `workspace/skills/` once into the research workspace, deduplicated by SHA-256. Book skills become proposed
@@ -95,8 +93,8 @@ every strategy the paper controller runs, executes in the locked
 installed in the workspace.
 
 `max_file_bytes` (default 1 MiB) bounds a file that `list` and `read` serve and
-a script the loop submits. `max_write_bytes` (default 65,536) also bounds a
-ranker you register.
+a script the loop submits. `max_write_bytes` (default 65,536) bounds a file the
+host writes into a workspace.
 
 ## The autonomous research loop
 
@@ -450,14 +448,13 @@ The key `params` is reserved in feature inputs. When present, it populates
 
 ### Sandbox and action worker
 
-Rankers run as one-shot Luau evaluations in a hardened worker process, the
-hidden `nivra ranker-worker` command, over length-prefixed binary frames.
-Before reading the first frame it drops its environment, descriptors past
-stdio, every filesystem path (Landlock), sockets, file opens, new processes and
-`ptrace` (seccomp), and caps its address space. The Luau VM runs with no
-clock, files, modules, network or random numbers, bounded by `SandboxConfig`
-(`memory_mb`, `wall_ms`, `max_keys`, `max_output_bytes`) and per-call
-instruction limits.
+Strategy and bar workers run in hardened worker processes over
+length-prefixed binary frames. Before reading the first frame a worker drops
+its environment, descriptors past stdio, every filesystem path (Landlock),
+sockets, file opens, new processes and `ptrace` (seccomp), and caps its address
+space. The Luau VM runs with no clock, files, modules, network or random
+numbers, bounded by `SandboxConfig` (`memory_mb`, `wall_ms`, `max_keys`,
+`max_output_bytes`) and per-call instruction limits.
 
 An action strategy runs in a **persistent hardened worker**, the hidden
 `nivra strategy-worker` command. The worker hosts one Luau VM and talks to the
@@ -488,19 +485,19 @@ before replay and execution.
 
 ### Test a ranker
 
-Test a Luau ranker locally with `nivra strategy-check --source scratch/<name>.luau --kind ranker`
-and record its `sha256sum`. Use that hash when you register the ranker. The
-scanner runs a registered ranker in the locked `nivra ranker-worker` sandbox.
+Test a Luau ranker locally with `nivra strategy-check --source scratch/<name>.luau --kind ranker`.
+The check runs the ranker in process under the same Luau VM limits. No paper
+path runs a ranker.
 
 Every session, the research lane also gets one `after_close` turn after the
 review (see [AGENT](AGENT.md#triggers)). It writes or revises strategies from
 the day's quote tape and keeps a note per strategy under `notes/`.
 
-To ask for a ranker by hand, stop the controller and run one research turn:
+To ask for a strategy by hand, stop the controller and run one research turn:
 
 ```sh
 nivra agent-turn --config PAPER_CONFIG --lane research \
-  --research-question 'Write and test a Luau prospect ranker in scratch/. Report its source hash and any replay evidence.'
+  --research-question 'Write and check a Luau action strategy in strategies/<name>/. Report its source hash and any replay evidence.'
 ```
 
 The turn uses the research lane's budget.
@@ -1174,9 +1171,6 @@ clears an earlier lane choice or stand-down. Owner pins, rollbacks and
 disables always override lane selections. To pin, disable or roll back a version, see
 [operations](OPERATIONS.md#manage-action-strategies).
 
-This library is separate from the ranker library below. The ranker selector
-does not read it.
-
 ### In the paper controller
 
 With `strategy_execution` enabled in the planner config (see
@@ -1206,8 +1200,7 @@ holdings.
 
 `/api/v1/summary` reports `strategy_execution.coverage`. `nominated` counts
 strategy nominees and `covered` counts nominees with fresh, valid pushed
-depth. `fresh_prospects` includes ranker picks and follows the reported
-`source` of `full` or `rest`.
+depth. `fresh_prospects` follows the reported `source` of `full` or `rest`.
 
 The summary API reports the last 256 completed calls under
 `strategy_execution.latency`. Each hop reports its sample count and p50, p95,
@@ -1331,174 +1324,9 @@ instrument's observations. A full day can exceed the replay input limits, so
 pass the keys you test. The manifest counts compacted receipts it skipped and
 the `quote_tape_gap` ticks by reason. The output directory must not exist.
 
-Export features from a capture, then replay a declarative ranking spec:
-
-```sh
-nivra strategy-lab init --database results.sqlite
-nivra strategy-lab export-features --manifest manifest.json --events events.jsonl \
-  --output features.json
-nivra strategy-lab replay --spec spec.json --input features.json \
-  --run replay-1 --database results.sqlite --config replay.json
-```
-
-`export-features` defaults to `--max-age-ms 2000` and `--lookback-samples 20`.
-The replay config sets the forward-mark horizon, the allowed mark delay and the
-costs:
-
-```json
-{"horizon_ms":900000,"max_mark_delay_ms":2000,
- "costs":{"notional":"5000","round_trip_spread_bps":10,
-          "fees":{"per_order":"0.01","buy_bps":"5","sell_bps":"7","rounding_increment":"0.01"}}}
-```
-
-| Field | Default | Range |
-| --- | --- | --- |
-| `horizon_ms` | 300,000 | 1 to 86,400,000 |
-| `max_mark_delay_ms` | 2,000 | 0 to 60,000 |
-| `selection_from_ms`, `selection_to_ms` | none | Inclusive window for new selections |
-| `costs` | none | Without it, replay reports gross returns only |
-
-A forward mark is the first recorded price at or after the horizon, within the
-allowed delay. With `costs`, each selection is an independent round trip of
-`notional` rupees. Replay applies the shared exact-decimal fees and subtracts
-the declared spread. The report then includes net expectancy, hit rate,
-turnover, fees and drawdown. These are hypothetical marks, not fills.
-
-Each missing mark gets one reason in `missing_mark_reasons`, such as
-`recording_ends_before_horizon` or `instrument_absent_in_window`.
-
-To simulate an explicit list of entries with real fills, use `replay-actions`:
-
-```sh
-nivra strategy-lab replay-actions --source entries.json --parameters parameters.json \
-  --manifest capture-manifest.json --events capture-events.jsonl --output new-report.json
-```
-
-`entries.json` is an ordered array of `{at_ms, key, units, max_price}`. The
-parameters set the windows, `holding_ms`, `max_exit_delay_ms`, `capital` and
-`costs` in the `paper_costs` schema. Each exit fills only on a real executable
-quote after the holding period. The report gives net P&L only when the
-simulation ends flat.
-
-Reports bind the exact input hashes and are always new files. Run
-`nivra strategy-lab --help` for the other subcommands.
-
-## Registering a ranker
-
-The strategy library is a separate, append-only SQLite file. It stores each
-script version by SHA-256.
-
-1. Read the script and its sandbox and replay evidence.
-2. Register the exact bytes you reviewed:
-
-   ```sh
-   nivra planner register-ranker --planner PLANNER_CONFIG --session YYYY-MM-DD \
-     --sessions-root SESSIONS_ROOT --script scratch/ranker.luau \
-     --expected-sha256 REVIEWED_SHA256 --author-model PROVIDER/MODEL
-   ```
-
-The command reads the script from the research workspace under
-`SESSIONS_ROOT/research/workspace/` and the workspace settings from the
-planner config. It needs an
-enabled `discovery.strategy_selection` block, and it writes to that block's
-`library_path`, which should be a private path. It refuses a script outside
-`scratch/` or bytes whose hash differs from `--expected-sha256`. Success prints
-`ranker_registered` with the name, hash and version.
-
-Registration does not change what the scanner uses. Selection does.
-
-## Live ranking selection
-
-`discovery.strategy_selection` in the planner config controls which ranker the
-scanner uses:
-
-```json
-"strategy_selection": {
-  "enabled": true,
-  "mode": "live",
-  "library_path": "STRATEGY_LIBRARY",
-  "paper_trial_sha256": "REVIEWED_SHA256",
-  "evaluate_ms": 60000,
-  "regime": {},
-  "selector": {}
-}
-```
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `enabled` | `false` | Off means no library reads and no selection |
-| `mode` | `shadow` | `shadow` only records a choice. `live` ranks with it |
-| `library_path` | empty | Required when enabled |
-| `paper_trial_sha256` | none | Live only. Use this exact version, skipping the selector |
-| `evaluate_ms` | 60,000 | How often the selection runs |
-| `regime`, `selector` | defaults | Market regime and selector thresholds |
-
-Live mode refuses to load next to an enabled `discovery.strategy` champion. It
-is part of the trading-policy hash, so turning it on or off goes through the
-reviewed config-apply flow in [operations](OPERATIONS.md).
-
-### How a ranker is chosen
-
-On each evaluation, Nivra classifies the market regime from the scanner's
-recent minute returns. The key has four parts, for example
-`up_trend/high_vol/strong/gap`. With fewer than 200 instruments or 15 minutes of
-evidence the regime is `unknown`.
-
-With `paper_trial_sha256` set, that version is active unless the data is stale.
-Otherwise the selector reads the library and picks the version with the best
-shadow expectancy for the exact current regime. A version qualifies with these
-defaults:
-
-| Setting | Default |
-| --- | --- |
-| Replay sessions | 5 |
-| Shadow sessions | 5 |
-| Trades | 30 |
-| Expectancy | Above 0 |
-| Last 3 paper sessions | Each at least 0 |
-| Cooldown between switches | 1,800,000 ms |
-| Required improvement to switch | 0.0005 |
-
-No command writes the session results that the selector reads, so the selector
-always keeps the built-in ranking today. Use `paper_trial_sha256` to rank with a
-registered version.
-
-### What live ranking does
-
-In live mode, the rank step loads the active version by hash from the library,
-read-only. It sends the current fresh feature snapshot to the sandbox. The
-scores order the prospects, highest first, with ties broken by instrument key.
-Unscored prospects drop out. The result feeds the same candidate, trigger and
-shortlist paths as the built-in ranking. The two-second quote gate and all
-execution checks are unchanged.
-
-The sandbox scores on its own thread, once per `evaluate_ms`, so a slow
-ranker never holds up the controller's quotes and orders. Until a new score
-lands, the last admitted ranking for the same version and universe stays in
-force; before the first score lands the built-in ranking is used. A score is
-admitted only if the active version and the dated universe are still the ones
-it was scored for. Otherwise it is discarded and the new selection is scored.
-
-The scanner falls back to the built-in ranking and logs
-`strategy_selection_fallback` when any of these happen:
-
-- The regime is unknown, the data is stale, or no version qualifies.
-- The library or source is missing, too large, or fails its hash check.
-- The sandbox fails, or the output is invalid or scores no prospect.
-
-Recovery logs `strategy_selection_recovered`. The discovery status shows the
-active hash under `live_ranking.sha256` and the selection under
-`strategy_selection`, including the fallback reason.
-
-### Declarative specs
-
-`discovery.strategy` is a separate ranking path. It holds up to 16 JSON specs of
-filters and weighted feature sums, with no code. One `champion` ranks for the
-lanes. The others record shadow scans. A champion needs an approval in
-the results database set by `discovery.strategy_results_database`, recorded
-with `strategy-lab qualify` and `strategy-lab approve`, and at least
-`strategy_min_shadow_days` (default 5). `nivra strategy-lab default-spec` prints
-the built-in composition.
+Replay an action strategy over the capture with
+[`strategy-lab replay-strategy`](#strategy-replay). Reports bind the exact
+input hashes and are always new files.
 
 ## Registered research jobs
 

@@ -38,14 +38,12 @@ enum StrategyLabCommand {
         #[arg(long)]
         output: PathBuf,
     },
-    #[command(flatten)]
-    Lab(nivra_cli::strategy_lab::Commands),
 }
 #[derive(Subcommand)]
 enum Command {
     /// Prepare a fresh current-policy paper installation; never starts trading.
     Setup(runtime::setup::Args),
-    /// Offline strategy proposals, recorded-data evaluation and read-only evidence.
+    /// Offline strategy replay over a recorded quote tape; never trades.
     StrategyLab {
         #[command(subcommand)]
         command: StrategyLabCommand,
@@ -274,9 +272,6 @@ enum Command {
     /// Internal: serve one action strategy over stdin and stdout, without files or network.
     #[command(hide = true)]
     StrategyWorker,
-    /// Internal: serve one ranker script over stdin and stdout, without files or network.
-    #[command(hide = true)]
-    RankerWorker,
     /// Internal: local live-bot paper simulation and latency harness (invoked by `nivra-tools live-sim`).
     #[command(hide = true)]
     LiveSim(runtime::live_sim::Args),
@@ -363,22 +358,9 @@ fn main() -> ExitCode {
                     output,
                 },
         } => runtime::strategy::replay_entry(&source, &parameters, &manifest, &events, &output),
-        Command::StrategyLab {
-            command: StrategyLabCommand::Lab(command),
-        } => match nivra_cli::strategy_lab::run(
-            command,
-            runtime::market_archive::connect_from_config,
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => {
-                eprintln!("strategy_lab_failed: check configuration and recorded evidence");
-                ExitCode::FAILURE
-            }
-        },
         Command::Planner { command } => runtime::planner::entry(command),
         Command::BarWorker => served(nivra_sandbox::luau::bar::run_bar_worker_stdio()),
         Command::StrategyWorker => served(nivra_sandbox::luau::action::run_action_worker_stdio()),
-        Command::RankerWorker => served(nivra_sandbox::luau::ranker::run_ranker_worker_stdio()),
         Command::StrategyCheck(args) => runtime::strategy::check::entry(&args),
         Command::OptionBacktest(args) => runtime::market_archive::option_backtest::entry(&args),
         Command::Strategy { config, command } => runtime::strategy_library::entry(&config, command),

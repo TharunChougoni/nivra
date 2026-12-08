@@ -35,7 +35,6 @@ pub mod rollover;
 pub(crate) mod setup;
 pub(crate) mod strategy;
 pub(crate) mod strategy_library;
-mod strategy_results;
 mod strategy_rotation;
 pub mod subscription_plan;
 pub(crate) mod systemd;

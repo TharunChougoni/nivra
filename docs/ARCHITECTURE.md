@@ -12,7 +12,7 @@ no live order path.
 | `nivra-store` | SQLite ledger, durable journals and writer bindings |
 | `nivra-cli` | The `nivra` and `nivra-analysis` binaries: controller, scanner, pi lanes, history, dashboard, recovery and updater |
 | `nivra-research` | Research jobs, leases, the systemd/bubblewrap worker for registered analyses, Luau archive bar jobs and result contracts |
-| `nivra-sandbox` | Embedded Luau VM, hardened worker containment and strategy/ranker library API, with no CLI |
+| `nivra-sandbox` | Embedded Luau VM and hardened worker containment, with no CLI |
 | `nivra-tools` | Release assembly, repository checks and offline replay tools |
 
 The paper controller and offline replay share one financial engine,
@@ -119,7 +119,7 @@ financial writer ownership or credentials.
 | --- | --- |
 | `wide/controller.rs` | The dated paper loop |
 | `agent/` | The pi agent client, lane runner, trigger engine and tool bridge |
-| `harness/` | Lane tool schemas, argument checks, the data-tool executor and the research ranker runner |
+| `harness/` | Lane tool schemas, argument checks and the data-tool executor |
 | `planner.rs`, `planner/` | Paper policy shape and hash, the trade plan validator and the brief's call-time evidence |
 | `redecision.rs` | The durable plan head: claims, settlement and recovery |
 | `web_tools/` | Opt-in web search, fetch and news tools for the decision and research lanes |
@@ -128,8 +128,8 @@ financial writer ownership or credentials.
 The freshness limit is `nivra_core::market::MAX_FINANCIAL_AGE` (2 seconds).
 Quote receipt timestamps are archived unchanged.
 
-The web tools have no broker credential or order path. The strategy and ranker
-sandboxes always refuse network. The research lane's own shell has the network
+The web tools have no broker credential or order path. The strategy sandboxes
+always refuse network. The research lane's own shell has the network
 and is [not a sandbox](AGENT.md#research-coding-tools).
 
 See [operations](OPERATIONS.md) and [pi agent lanes](AGENT.md).

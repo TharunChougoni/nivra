@@ -268,10 +268,6 @@ impl Controller {
         if let Ok(mut series) = self.equity_series.lock() {
             series.reset();
         }
-        self.shadow_selection = ShadowSelection::default();
-        self.shadow_scorer = ShadowScorer::default();
-        self.prefilter_previous.clear();
-        self.prefilter_status = None;
         self.active = false;
         self.next_maintenance = 0;
         self.quote_reads = quotes::QuoteReads::start(&self.config, self.events.notify())?;

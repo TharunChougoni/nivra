@@ -67,23 +67,6 @@ fn default_spec_matches_existing_warmed_scanner_ranking() {
         }))
         .unwrap();
         let legacy = project(&scan, &instruments, &settings, now);
-        let mut rejected = settings.clone();
-        rejected.strategy = Some(
-            serde_json::from_value(json!({
-                "enabled":true,"champion":"missing","specs":[]
-            }))
-            .unwrap(),
-        );
-        assert_eq!(project(&scan, &instruments, &rejected, now), legacy);
-        rejected.strategy.as_mut().unwrap().specs = vec![Default::default()];
-        rejected.strategy.as_mut().unwrap().champion = "legacy_scanner".into();
-        rejected
-            .strategy
-            .as_mut()
-            .unwrap()
-            .admission_bounds
-            .max_weights = 0;
-        assert_eq!(project(&scan, &instruments, &rejected, now), legacy);
         let spec = strategy::StrategySpec {
             shortlist_size: limit,
             ..Default::default()
@@ -283,23 +266,6 @@ fn default_spec_exact_legacy_edges() {
         let settings: Settings =
             serde_json::from_value(json!({"max_scan_age_ms":2000,"max_prospects":limit})).unwrap();
         let legacy = project(&scan, &instruments, &settings, now);
-        let mut rejected = settings.clone();
-        rejected.strategy = Some(
-            serde_json::from_value(json!({
-                "enabled":true,"champion":"missing","specs":[]
-            }))
-            .unwrap(),
-        );
-        assert_eq!(project(&scan, &instruments, &rejected, now), legacy);
-        rejected.strategy.as_mut().unwrap().specs = vec![Default::default()];
-        rejected.strategy.as_mut().unwrap().champion = "legacy_scanner".into();
-        rejected
-            .strategy
-            .as_mut()
-            .unwrap()
-            .admission_bounds
-            .max_weights = 0;
-        assert_eq!(project(&scan, &instruments, &rejected, now), legacy);
         let spec: strategy::StrategySpec = serde_json::from_value(
             serde_json::to_value(strategy::StrategySpec {
                 shortlist_size: limit,
