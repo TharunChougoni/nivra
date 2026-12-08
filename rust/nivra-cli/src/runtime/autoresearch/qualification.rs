@@ -24,7 +24,9 @@ fn future_months(now: i64) -> Result<(NaiveDate, NaiveDate)> {
 }
 
 /// Run at most one confirmation per campaign. Remember a crash after the first
-/// data read as inconclusive, since reopening could expose revised inputs.
+/// data read as inconclusive, since reopening could expose revised inputs,
+/// unless the confirmation reads the selection window of a pinned research
+/// history release: that release cannot change, so the read runs again.
 pub(super) fn advance(
     c: &Config,
     cfg: &PlannerConfig,
@@ -73,15 +75,16 @@ pub(super) fn advance(
                 .ok_or("research_holdout_window_reserved")?
         }
     };
-    match holdout.state.as_str() {
+    let reopen = match holdout.state.as_str() {
         "retired" if holdout.verdict.as_deref() == Some("keep") => return Ok("holdout_passed"),
         "retired" => return Ok("holdout_finished"),
+        "opened" if rerunnable(store, campaign, &holdout, selection_holdout)? => true,
         "opened" => {
             store.finish_holdout(campaign.id, "inconclusive", None)?;
             return Ok("holdout_interrupted");
         }
-        _ => {}
-    }
+        _ => false,
+    };
     if ist_date(now) <= holdout.to {
         return Ok("waiting_for_future_holdout");
     }
@@ -98,7 +101,7 @@ pub(super) fn advance(
     let Some(_slot) = harness::compute_slot(c)? else {
         return Ok("research_compute_busy");
     };
-    if !store.open_holdout_once(campaign.id)? {
+    if !reopen && !store.open_holdout_once(campaign.id)? {
         return Ok("holdout_already_opened");
     }
     // The paper fast path confirms on the selection window it already saw;
@@ -110,6 +113,10 @@ pub(super) fn advance(
     };
     let (verdict, mut report) = match confirm(c, cfg, store, &holdout, dates, stop) {
         Ok(confirmed) => confirmed,
+        // A rerunnable confirmation stopped for trading runs again later.
+        Err(_) if stop() && rerunnable(store, campaign, &holdout, selection_holdout)? => {
+            return Ok("decision_preempted");
+        }
         Err(error) => (
             "inconclusive",
             json!({"reason":crate::runtime::harness::failure_reason(error.as_ref())}),
@@ -123,6 +130,30 @@ pub(super) fn advance(
     } else {
         "holdout_finished"
     })
+}
+
+/// Whether an opened confirmation may run again: one over the campaign's own
+/// selection window on a research history release pinned by its checksum,
+/// whose bars cannot change between two reads.
+fn rerunnable(
+    store: &Store,
+    campaign: &Campaign,
+    holdout: &Holdout,
+    selection_holdout: bool,
+) -> Result<bool> {
+    if !selection_holdout
+        || holdout.from != campaign.selection_from
+        || holdout.to != campaign.development_to
+    {
+        return Ok(false);
+    }
+    let finalist = store
+        .experiment(holdout.finalist)?
+        .ok_or("research_finalist_unavailable")?;
+    let manifest: BarManifest = serde_json::from_slice(&store.object(&finalist.manifest_blob)?)?;
+    Ok(manifest
+        .release
+        .is_some_and(|release| release.manifest_sha256.is_some()))
 }
 
 /// Whether the finalist's own source has bars on `last`. A campaign on a

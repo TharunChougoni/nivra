@@ -18,7 +18,7 @@ mod objects;
 mod options;
 pub use options::OptionStage;
 mod qualification;
-pub use qualification::Holdout;
+pub use qualification::{BarSharpe, Holdout};
 mod records;
 mod shadow;
 pub use lineage::Lineage;
@@ -387,7 +387,22 @@ impl Store {
             [s.campaign_id],
             |row| row.get(0),
         )?;
-        if status != "active" || trials >= cap {
+        // A translation of the confirmed finalist has its own allowance past
+        // the cap, so confirmation never strands the finalist.
+        let translation = s.stage == nivra_core::autoresearch::Stage::QuoteReplay
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM campaign c JOIN holdout_report h ON h.campaign_id=c.id
+                 WHERE c.id=?1 AND c.finalist_experiment_id=?2 AND c.holdout_state='retired'
+                   AND h.verdict='keep')",
+                params![s.campaign_id, idea.parent_experiment_id],
+                |row| row.get::<_, bool>(0),
+            )?;
+        let allowance = if translation {
+            cap.saturating_add(nivra_core::autoresearch::TRANSLATION_TRIALS)
+        } else {
+            cap
+        };
+        if status != "active" || trials >= allowance {
             return Ok(Reserved::Refused("trial_allowance_spent"));
         }
         let spent = control::day_spend(&tx, s.day)?;

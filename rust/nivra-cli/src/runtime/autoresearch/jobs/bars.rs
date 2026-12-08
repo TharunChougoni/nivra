@@ -3,6 +3,7 @@ use chrono::{Datelike, Months};
 use harness::{Admit, Admitted};
 use nivra_core::autoresearch::{Verdict, qualification};
 use nivra_core::finance::{Amount, CostStack};
+use nivra_research::archive_bars;
 use nivra_store::market_archive::{BarSnapshot, BarWindow, ReleaseRef, research_history};
 use nivra_store::research_jobs::BacktestWindows;
 use nivra_store::research_memory::{Campaign, NewCampaign, Outcome};
@@ -159,7 +160,7 @@ impl BarReport {
 }
 
 pub(in crate::runtime::autoresearch) fn bar_outcome(
-    store: &Store,
+    store: &mut Store,
     experiment: &Experiment,
     report: &[u8],
 ) -> Result<Outcome> {
@@ -213,17 +214,24 @@ pub(in crate::runtime::autoresearch) fn bar_outcome(
     let trial_count = store.trials(experiment.campaign_id)?;
     let moments = qualification::daily_moments(&folds, manifest.capital);
     let mut sharpes: Vec<_> = moments.iter().map(|m| m.sharpe).collect();
-    for other in store.recent_experiments(experiment.campaign_id, trial_count as usize)? {
-        if other.id != experiment.id
-            && other.status == "scored"
-            && other.manifest_blob == experiment.manifest_blob
-            && let Some(blob) = other.report_blob
-        {
-            let (_, baseline) = BarReport::read(&store.object(&blob)?)?;
-            if let Some(moments) = qualification::daily_moments(&baseline, manifest.capital) {
-                sharpes.push(moments.sharpe);
+    // Each other report is read once; its Sharpe is cached on its score.
+    for other in store.bar_sharpes(
+        experiment.campaign_id,
+        &experiment.manifest_blob,
+        experiment.id,
+    )? {
+        let sharpe = match (other.sharpe, other.report_blob) {
+            (Some(cached), _) => cached,
+            (None, None) => continue,
+            (None, Some(blob)) => {
+                let (_, baseline) = BarReport::read(&store.object(&blob)?)?;
+                let sharpe =
+                    qualification::daily_moments(&baseline, manifest.capital).map(|m| m.sharpe);
+                store.cache_sharpe(other.experiment_id, sharpe)?;
+                sharpe
             }
-        }
+        };
+        sharpes.extend(sharpe);
     }
     body["qualification"]["deflated_sharpe"] = json!(qualification::deflated_sharpe(
         moments,
@@ -340,6 +348,31 @@ pub(in crate::runtime::autoresearch) fn coverage(
 /// How long one snapshot read of a campaign window may take.
 pub(in crate::runtime::autoresearch) const SNAPSHOT_BUDGET: Duration = Duration::from_secs(20);
 
+/// The snapshot a new bar submission scores against. A research history
+/// release pinned by its checksum cannot change, so only its metadata is
+/// checked and the campaign's frozen snapshot reused; the run still verifies
+/// every bar it reads against that snapshot. The live archive is read again.
+pub(in crate::runtime::autoresearch) fn current_snapshot(
+    c: &Config,
+    manifest: &BarManifest,
+) -> Result<BarSnapshot> {
+    let pinned = manifest
+        .release
+        .as_ref()
+        .filter(|release| release.manifest_sha256.is_some());
+    let (Some(release), Some(snapshot)) = (pinned, &manifest.snapshot) else {
+        return Ok(read_snapshot(c, manifest.release.as_ref(), &manifest.window)?.1);
+    };
+    let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
+    let mut db = crate::runtime::market_archive::connect(archive)
+        .map_err(|_| "archive_connection_failed")?;
+    market_archive::resolve_release(&mut db, release).map_err(|error| match error.to_string() {
+        code if code.starts_with("research_history_") => code,
+        _ => "archive_bars_snapshot_unavailable".into(),
+    })?;
+    Ok(snapshot.clone())
+}
+
 /// The window's snapshot from its one source. A research history release
 /// comes back pinned to the manifest the read used, so a campaign that named
 /// only the dataset freezes the release that was active.
@@ -369,16 +402,14 @@ pub(in crate::runtime::autoresearch) fn read_snapshot(
     ))
 }
 
-/// Admit an experiment's frozen bar job to the loop queue. Admitting the same
-/// experiment again returns its existing job.
-pub(in crate::runtime::autoresearch) fn admit_bar(
+/// A bar experiment's frozen job: its source, the request every run of it
+/// reads and the candidate limits it runs under.
+fn bar_job(
     c: &Config,
     cfg: &PlannerConfig,
     store: &Store,
     experiment: &Experiment,
-    goal: &str,
-    now: i64,
-) -> Result<std::result::Result<(String, u32), Value>> {
+) -> Result<(Vec<u8>, archive_bars::Request, CandidateComputeSettings)> {
     let code = store.object(&experiment.source_blob)?;
     let params: Value = serde_json::from_slice(&store.object(&experiment.params_blob)?)?;
     let manifest: BarManifest = serde_json::from_slice(&store.object(&experiment.manifest_blob)?)?;
@@ -386,7 +417,7 @@ pub(in crate::runtime::autoresearch) fn admit_bar(
         return Err("archive_bars_runner_changed".into());
     }
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
-    let (research, mut candidate) = loop_settings(c, cfg)?;
+    let (_, mut candidate) = loop_settings(c, cfg)?;
     candidate.sandbox = manifest.sandbox.clone();
     let mut request = harness::bar_request(
         archive,
@@ -399,13 +430,64 @@ pub(in crate::runtime::autoresearch) fn admit_bar(
     )
     .ok_or("candidate_archive_bars_invalid")?;
     request.release = manifest.release;
-    request.qualification = Some(nivra_research::archive_bars::Qualification {
+    request.qualification = Some(archive_bars::Qualification {
         snapshot: manifest
             .snapshot
             .ok_or("archive_bars_snapshot_unavailable")?,
         fold_boundaries_ms: Some(manifest.fold_boundaries_ms),
         embargo_sessions: manifest.embargo_sessions,
     });
+    Ok((code, request, candidate))
+}
+
+/// Run a bar experiment's frozen job inside the call under the shared
+/// compute slot, as a queued job would: the same request on the same
+/// archive, with only the strategy in its isolated `bar-worker`. A crash
+/// leaves the attempt reserved, and the loop then queues it.
+pub(in crate::runtime::autoresearch) fn run_bar(
+    c: &Config,
+    cfg: &PlannerConfig,
+    store: &Store,
+    experiment: &Experiment,
+    stop: &dyn Fn() -> bool,
+) -> Result<JobEnd> {
+    let (code, request, candidate) = bar_job(c, cfg, store, experiment)?;
+    let source = String::from_utf8(code).map_err(|_| "research_source_unreadable")?;
+    let worker = harness::worker_program()?;
+    let Some(_slot) = harness::compute_slot(c)? else {
+        return Ok(JobEnd::Busy);
+    };
+    let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
+    let Ok(mut db) = crate::runtime::market_archive::connect(archive) else {
+        return Ok(JobEnd::Failed("archive_connection_failed".into()));
+    };
+    // The wall a queued job of the same candidate gets.
+    let wall = match candidate.unit_wall_millis {
+        0 => candidate.wall_millis,
+        unit => candidate.wall_millis.min(unit),
+    };
+    let budget = Duration::from_millis(wall.into()).min(Duration::from_secs(600));
+    Ok(
+        match archive_bars::run_stoppable(&request, &source, &worker, &mut db, budget, stop) {
+            Ok(report) => JobEnd::Report(report),
+            Err(_) if stop() => JobEnd::Stopped,
+            Err(error) => JobEnd::Invalid(crate::runtime::harness::failure_reason(error.as_ref())),
+        },
+    )
+}
+
+/// Admit an experiment's frozen bar job to the loop queue. Admitting the same
+/// experiment again returns its existing job.
+pub(in crate::runtime::autoresearch) fn admit_bar(
+    c: &Config,
+    cfg: &PlannerConfig,
+    store: &Store,
+    experiment: &Experiment,
+    goal: &str,
+    now: i64,
+) -> Result<std::result::Result<(String, u32), Value>> {
+    let (code, request, candidate) = bar_job(c, cfg, store, experiment)?;
+    let research = loop_settings(c, cfg)?.0;
     let input = serde_json::to_vec(&request)?;
     let root = research_root(c)?;
     let mut db = harness::open_queue(&research, &root, true)?;

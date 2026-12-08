@@ -13,6 +13,10 @@ pub mod qualification;
 pub const PROTOCOL_VERSION: u32 = 2;
 /// The keep rule's identity, part of every experiment key.
 pub const EVALUATOR: &str = "keep_v2:walk_forward_paired_after_cost";
+/// Quote replay trials a campaign may spend past its trial cap translating
+/// the bar finalist that passed confirmation. Bar trials stay capped, so a
+/// campaign that spent its cap reaching confirmation can still translate.
+pub const TRANSLATION_TRIALS: u32 = 3;
 
 /// Which harness scores an experiment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

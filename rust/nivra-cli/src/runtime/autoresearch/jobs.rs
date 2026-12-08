@@ -26,7 +26,7 @@ pub(super) use bars::campaign_manifest;
 pub(super) use bars::coverage;
 pub(super) use bars::{
     BarManifest, CoverageGap, SNAPSHOT_BUDGET, admit_bar, bar_outcome, complete_month_end,
-    ensure_campaign, read_snapshot,
+    ensure_campaign, read_snapshot, run_bar,
 };
 pub(super) use quotes::run_quote;
 use quotes::{QuoteManifest, Translation};
@@ -229,7 +229,7 @@ pub(super) fn submit(
                     json!({"status":"not_dispatched","reason":"archive_bars_runner_changed"}),
                 );
             }
-            let (_, snapshot) = read_snapshot(c, manifest.release.as_ref(), &manifest.window)?;
+            let snapshot = bars::current_snapshot(c, &manifest)?;
             manifest.snapshot = Some(snapshot.clone());
             let bytes = canonical(&serde_json::to_value(&manifest)?)?;
             store.invalidate_old_bar_scores(campaign.id, &digest(&bytes), now)?;
@@ -402,15 +402,18 @@ pub(super) fn submit(
             let translation = if let Some(parent) = translation {
                 let mut origin: BarManifest =
                     serde_json::from_slice(&store.object(&parent.manifest_blob)?)?;
-                if origin.window.unit != market_archive::BarUnit::Minute {
-                    return Ok(
-                        json!({"status":"not_dispatched","reason":"translation_features_unavailable"}),
-                    );
-                }
-                origin.window.to = to;
+                // Parity replays the bar rule on the quote window's own bars.
+                // A daily rule has no bars inside those sessions to compare,
+                // so its translation is judged by the replay alone.
+                let snapshot = if origin.window.unit == market_archive::BarUnit::Minute {
+                    origin.window.to = to;
+                    Some(read_snapshot(c, origin.release.as_ref(), &origin.window)?.1)
+                } else {
+                    None
+                };
                 Some(Translation {
                     origin_id: parent.id,
-                    snapshot: read_snapshot(c, origin.release.as_ref(), &origin.window)?.1,
+                    snapshot,
                 })
             } else {
                 None
@@ -482,67 +485,66 @@ pub(super) fn submit(
     mirror_experiment(c, cfg, store, experiment.id)?;
     match stage {
         Stage::OptionReplay => unreachable!("option rankings use option_compare"),
+        // A goal turn waits for its verdict, so the job runs inside the call.
+        Stage::Bars if grant.kind == super::TurnKind::Goal => {
+            let end = run_bar(c, cfg, store, &experiment, preempted)?;
+            // Where the scored run made and lost money, so the next
+            // mutation can target the weak years.
+            let mut diagnostics = json!({});
+            let outcome = match end {
+                JobEnd::Busy => {
+                    return Ok(json!({"status":"busy","experiment":view(&experiment),
+                        "note":"Research compute is busy; retry or work on analysis meanwhile."}));
+                }
+                JobEnd::Report(report) => {
+                    let outcome = bar_outcome(store, &experiment, &report)?;
+                    if matches!(outcome, Outcome::Scored { .. }) {
+                        diagnostics =
+                            match nivra_research::archive_bars::report_diagnostics(&report) {
+                                Ok(found) => json!(found),
+                                Err(error) => json!({"error":error.to_string()}),
+                            };
+                    }
+                    outcome
+                }
+                JobEnd::Invalid(reason) => Outcome::Invalid { reason },
+                JobEnd::Failed(reason) => Outcome::Failed { reason },
+                JobEnd::Stopped => Outcome::Preempted {
+                    reason: "decision_preempted".into(),
+                },
+            };
+            let done_ms = crate::runtime::millis();
+            store.finish(attempt.id, grant.generation, &outcome, done_ms)?;
+            if !matches!(outcome, Outcome::Preempted { .. }) {
+                let _ = store.mark_interpreted(experiment.id);
+            }
+            mirror_experiment(c, cfg, store, experiment.id)?;
+            let done = store
+                .experiment(experiment.id)?
+                .ok_or("research_experiment_unknown")?;
+            let trials_used = store.trials(campaign.id)?;
+            let incumbents = store.cells(campaign.id)?.len();
+            let target = settings.goal.as_ref().map(|g| g.target_incumbents);
+            Ok(json!({
+                "status": done.status,
+                "experiment": view(&done),
+                "preempted": matches!(outcome, Outcome::Preempted { .. }),
+                "yearly": diagnostics["yearly"],
+                "worst_drawdown": diagnostics["worst_drawdown"],
+                "diagnostics_error": diagnostics["error"],
+                "campaign_progress": {
+                    "trials_used": trials_used,
+                    "trial_cap": campaign.trial_cap,
+                    "trials_left": campaign.trial_cap.saturating_sub(trials_used),
+                    "incumbents": incumbents,
+                    "target_incumbents": target,
+                },
+                "paper_only": true,
+            }))
+        }
         Stage::Bars => match admit_bar(c, cfg, store, &experiment, &idea.hypothesis, now)? {
             Ok((task_id, revision)) => {
                 store.bind_job(attempt.id, &task_id, revision, grant.generation, now)?;
-                if grant.kind == super::TurnKind::Goal {
-                    let mut runner = QueueJobs::new(c, cfg)?;
-                    let end = runner.run(&task_id, revision, preempted)?;
-                    // Where the scored run made and lost money, so the next
-                    // mutation can target the weak years.
-                    let mut diagnostics = json!({});
-                    let outcome = match end {
-                        JobEnd::Busy => {
-                            return Ok(json!({"status":"busy","experiment":view(&experiment),
-                                "note":"Research compute is busy; retry or work on analysis meanwhile."}));
-                        }
-                        JobEnd::Report(report) => {
-                            let outcome = bar_outcome(store, &experiment, &report)?;
-                            if matches!(outcome, Outcome::Scored { .. }) {
-                                diagnostics =
-                                    match nivra_research::archive_bars::report_diagnostics(&report)
-                                    {
-                                        Ok(found) => json!(found),
-                                        Err(error) => json!({"error":error.to_string()}),
-                                    };
-                            }
-                            outcome
-                        }
-                        JobEnd::Invalid(reason) => Outcome::Invalid { reason },
-                        JobEnd::Failed(reason) => Outcome::Failed { reason },
-                        JobEnd::Stopped => Outcome::Preempted {
-                            reason: "decision_preempted".into(),
-                        },
-                    };
-                    let done_ms = crate::runtime::millis();
-                    store.finish(attempt.id, grant.generation, &outcome, done_ms)?;
-                    if !matches!(outcome, Outcome::Preempted { .. }) {
-                        let _ = store.mark_interpreted(experiment.id);
-                    }
-                    mirror_experiment(c, cfg, store, experiment.id)?;
-                    let done = store
-                        .experiment(experiment.id)?
-                        .ok_or("research_experiment_unknown")?;
-                    let trials_used = store.trials(campaign.id)?;
-                    let incumbents = store.cells(campaign.id)?.len();
-                    let target = settings.goal.as_ref().map(|g| g.target_incumbents);
-                    return Ok(json!({
-                        "status": done.status,
-                        "experiment": view(&done),
-                        "preempted": matches!(outcome, Outcome::Preempted { .. }),
-                        "yearly": diagnostics["yearly"],
-                        "worst_drawdown": diagnostics["worst_drawdown"],
-                        "diagnostics_error": diagnostics["error"],
-                        "campaign_progress": {
-                            "trials_used": trials_used,
-                            "trial_cap": campaign.trial_cap,
-                            "trials_left": campaign.trial_cap.saturating_sub(trials_used),
-                            "incumbents": incumbents,
-                            "target_incumbents": target,
-                        },
-                        "paper_only": true,
-                    }));
-                }
                 Ok(json!({"status":"queued","experiment":view(&experiment),
                     "next":"The host runs this job and brings its verdict to the next turn. End the turn now."}))
             }

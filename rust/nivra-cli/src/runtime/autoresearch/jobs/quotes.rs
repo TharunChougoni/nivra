@@ -32,10 +32,13 @@ pub(super) struct QuoteManifest {
     pub comparator: String,
 }
 
+/// The bar experiment a quote replay translates. `snapshot` is the minute
+/// bars parity replays the origin on; a daily origin has none and is judged
+/// by the replay alone.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Translation {
     pub(super) origin_id: i64,
-    pub(super) snapshot: BarSnapshot,
+    pub(super) snapshot: Option<BarSnapshot>,
 }
 
 /// Replay a quote-stage experiment inside the call. An accepted replay
@@ -64,8 +67,14 @@ pub(in crate::runtime::autoresearch) fn run_quote(
             json!({"reason":"research_compute_busy"}),
         ));
     };
-    let parity = if let Some(translation) = &manifest.translation {
-        match translation_parity(c, cfg, store, &manifest, translation, preempted) {
+    let parity_snapshot = manifest.translation.as_ref().and_then(|translation| {
+        translation
+            .snapshot
+            .as_ref()
+            .map(|snapshot| (translation.origin_id, snapshot))
+    });
+    let parity = if let Some((origin_id, snapshot)) = parity_snapshot {
+        match translation_parity(c, cfg, store, &manifest, origin_id, snapshot, preempted) {
             Ok(parity) => Some(parity),
             Err(error) => {
                 let reason = crate::runtime::harness::failure_reason(error.as_ref());
@@ -238,11 +247,12 @@ fn translation_parity(
     cfg: &PlannerConfig,
     store: &Store,
     quote: &QuoteManifest,
-    translation: &Translation,
+    origin_id: i64,
+    snapshot: &BarSnapshot,
     stop: &dyn Fn() -> bool,
 ) -> Result<crate::runtime::strategy::replay::TranslationParity> {
     let origin = store
-        .experiment(translation.origin_id)?
+        .experiment(origin_id)?
         .filter(|e| e.status == "scored")
         .ok_or("research_finalist_unavailable")?;
     let mut bar: BarManifest = serde_json::from_slice(&store.object(&origin.manifest_blob)?)?;
@@ -273,7 +283,7 @@ fn translation_parity(
     request.sandbox = bar.sandbox;
     request.release = bar.release;
     request.qualification = Some(nivra_research::archive_bars::Qualification {
-        snapshot: translation.snapshot.clone(),
+        snapshot: snapshot.clone(),
         fold_boundaries_ms: None,
         embargo_sessions: bar.embargo_sessions,
     });

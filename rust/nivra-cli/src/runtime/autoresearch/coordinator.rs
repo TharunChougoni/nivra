@@ -513,9 +513,19 @@ fn advance(
             }
         });
     }
-    let trials = store.trials(campaign.id)?;
-    let cap = campaign.trial_cap.min(settings.campaign.trial_cap);
-    if trials >= cap.saturating_sub(1).max(1) {
+    let progress = Progress {
+        trials: store.trials(campaign.id)?,
+        cap: campaign.trial_cap.min(settings.campaign.trial_cap),
+        goal_met: match settings
+            .goal
+            .as_ref()
+            .map_or(0, |goal| goal.target_incumbents)
+        {
+            0 => false,
+            target => store.cells(campaign.id)?.len() >= target as usize,
+        },
+    };
+    if progress.qualifies() {
         let state = super::qualification::advance(
             s.c,
             s.cfg,
@@ -525,14 +535,9 @@ fn advance(
             now,
             s.stop,
         )?;
-        if state != "holdout_passed" || trials >= cap {
-            return Ok(wait(
-                if state == "qualification_no_finalist" && trials >= cap {
-                    "trial_allowance_spent"
-                } else {
-                    state
-                },
-            ));
+        let translated = state == "holdout_passed" && finalist_translated(store, campaign.id)?;
+        if let Some(reason) = progress.after_qualification(state, translated) {
+            return Ok(wait(reason));
         }
     }
     if store.consecutive_failures(day_start)? >= settings.max_consecutive_failures {
@@ -553,9 +558,6 @@ fn advance(
     }
     if let Some(goal) = &settings.goal {
         let current_incumbents = store.cells(campaign.id)?.len();
-        if goal.target_incumbents > 0 && current_incumbents >= goal.target_incumbents as usize {
-            return Ok(wait("goal_achieved"));
-        }
         brief["kind"] = json!("autoresearch_goal");
         if brief["confirmed_finalist"].is_null() {
             brief["instructions"] = json!(GOAL_TASK);
@@ -593,15 +595,8 @@ fn advance(
         );
         return Ok(match gated_turn(s, settings, store, plan, now)? {
             Err(reason) => wait(reason),
-            Ok(end) if end.result == TurnResult::Ok => {
-                if goal.target_incumbents > 0
-                    && store.cells(campaign.id)?.len() >= goal.target_incumbents as usize
-                {
-                    wait("goal_achieved")
-                } else {
-                    done("goal_step_finished", None)
-                }
-            }
+            // The next step qualifies a goal that this turn met.
+            Ok(end) if end.result == TurnResult::Ok => done("goal_step_finished", None),
             Ok(_) => done("goal_turn_failed", None),
         });
     }
@@ -619,6 +614,70 @@ fn advance(
         Ok(end) if end.result == TurnResult::Ok => done("proposed", None),
         Ok(_) => done("proposal_turn_failed", None),
     })
+}
+
+/// How far a campaign has come, as the loop decides whether to confirm.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Progress {
+    pub trials: u32,
+    pub cap: u32,
+    /// The goal's incumbent target is set and reached.
+    pub goal_met: bool,
+}
+
+impl Progress {
+    /// Confirm once the goal is met or one trial is left for the translation.
+    pub(super) fn qualifies(self) -> bool {
+        self.goal_met || self.trials >= self.cap.saturating_sub(1).max(1)
+    }
+
+    /// The wait after qualification advanced to `state`, or `None` to run a
+    /// turn. A passed finalist keeps the loop running until a translation is
+    /// kept or the translation allowance past the cap is spent; a met goal
+    /// waits only once its confirmation has ended.
+    pub(super) fn after_qualification(
+        self,
+        state: &'static str,
+        translated: bool,
+    ) -> Option<&'static str> {
+        let goal = |reason| {
+            Some(if self.goal_met {
+                "goal_achieved"
+            } else {
+                reason
+            })
+        };
+        match state {
+            "holdout_passed" if translated => goal("holdout_passed"),
+            "holdout_passed"
+                if self.trials
+                    >= self
+                        .cap
+                        .saturating_add(nivra_core::autoresearch::TRANSLATION_TRIALS) =>
+            {
+                goal("trial_allowance_spent")
+            }
+            "holdout_passed" => None,
+            "holdout_finished" => goal("holdout_finished"),
+            "qualification_no_finalist" if self.trials >= self.cap => Some("trial_allowance_spent"),
+            other => Some(other),
+        }
+    }
+}
+
+/// Whether the confirmed finalist has a kept quote replay translation.
+fn finalist_translated(store: &Store, campaign: i64) -> Result<bool> {
+    let Some(finalist) = store
+        .holdout(campaign)?
+        .map(|holdout| store.experiment(holdout.finalist))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(false);
+    };
+    Ok(store
+        .accepted_quote_child(&finalist.source_blob, &finalist.params_blob)?
+        .is_some())
 }
 
 fn plan(
@@ -889,7 +948,11 @@ fn proposal_brief(
         "closed_families":stalled,
         "allowance":{"day_variants_left":limits.variants.saturating_sub(spent.variants),
             "day_turns_left":limits.turns.saturating_sub(spent.turns),
-            "trials_left":campaign.trial_cap.saturating_sub(trials)},
+            "trials_left":campaign.trial_cap.saturating_add(if confirmed.is_some() {
+                nivra_core::autoresearch::TRANSLATION_TRIALS
+            } else {
+                0
+            }).saturating_sub(trials)},
         "instructions":if confirmed.is_some() {
             "Confirmation is complete. Record a translation idea with the confirmed bar experiment as its parent, submit an action ABI source with stage quote_replay, and wait for unseen tape if needed."
         } else { PROPOSAL_TASK },

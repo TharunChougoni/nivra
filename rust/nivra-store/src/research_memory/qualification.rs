@@ -12,7 +12,57 @@ pub struct Holdout {
     pub evidence: Option<String>,
 }
 
+/// One other scored bar experiment on a campaign's manifest, for the
+/// deflated Sharpe. `sharpe` is `None` until its report was read once, then
+/// the Sharpe that report gave, itself `None` when the report had none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarSharpe {
+    pub experiment_id: i64,
+    pub report_blob: Option<String>,
+    pub sharpe: Option<Option<f64>>,
+}
+
 impl Store {
+    /// The scored bar experiments of `campaign` on `manifest`, other than
+    /// `except`, with the Sharpe each score has cached.
+    pub fn bar_sharpes(
+        &self,
+        campaign: i64,
+        manifest: &str,
+        except: i64,
+    ) -> Result<Vec<BarSharpe>> {
+        let mut statement = self.db.prepare(
+            "SELECT id, report_blob, json_type(score,'$.sharpe'), json_extract(score,'$.sharpe')
+             FROM experiment WHERE campaign_id=?1 AND stage='bars' AND status='scored'
+               AND manifest_blob=?2 AND id<>?3 ORDER BY id",
+        )?;
+        Ok(statement
+            .query_map(params![campaign, manifest, except], |r| {
+                let cached: Option<String> = r.get(2)?;
+                Ok(BarSharpe {
+                    experiment_id: r.get(0)?,
+                    report_blob: r.get(1)?,
+                    sharpe: cached.map(|_| r.get(3)).transpose()?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Cache the Sharpe a scored experiment's report gave, so the next
+    /// deflated Sharpe reads it without the report. A non-finite value is
+    /// never cached.
+    pub fn cache_sharpe(&mut self, experiment: i64, sharpe: Option<f64>) -> Result<()> {
+        if sharpe.is_some_and(|sharpe| !sharpe.is_finite()) {
+            return Ok(());
+        }
+        self.db.execute(
+            "UPDATE experiment SET score=json_set(score,'$.sharpe',?2)
+             WHERE id=?1 AND status='scored' AND score IS NOT NULL",
+            params![experiment, sharpe],
+        )?;
+        Ok(())
+    }
+
     pub fn holdout(&self, campaign: i64) -> Result<Option<Holdout>> {
         Ok(self.db.query_row(
             "SELECT c.finalist_experiment_id,c.holdout_from,c.holdout_to,c.holdout_state,h.verdict,h.report_blob

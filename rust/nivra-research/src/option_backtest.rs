@@ -29,10 +29,7 @@ use nivra_core::{
 use nivra_sandbox::luau::action::{ACTION_ABI, ActionBudget};
 use nivra_store::market_archive::{
     Client,
-    research_history::{
-        OptionSessionData, OptionSessionRef, ReleaseRef, option_session_data,
-        usable_option_sessions,
-    },
+    research_history::{OptionSessionData, OptionSessionReader, OptionSessionRef, ReleaseRef},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -349,24 +346,19 @@ pub fn nearest_expiries(refs: &[OptionSessionRef]) -> (Vec<OptionSessionRef>, us
 }
 
 /// Run the strategy over every usable session of the release in the window,
-/// once with the spread and once with it doubled. Every read pins the
-/// release the first one resolved.
+/// once with the spread and once with it doubled. The listing and every
+/// session are read in one snapshot of the release it resolved first.
 pub fn run(db: &mut Client, request: &Request) -> Result<Report> {
     request.validate()?;
     let started = Instant::now();
-    let (info, refs) = usable_option_sessions(
-        db,
-        &request.release,
-        &request.underlying,
-        (request.from, request.to),
-        READ_BUDGET,
-    )?;
-    let pinned = ReleaseRef::pinned(info.name.clone(), info.manifest_sha256.clone());
+    let mut reader =
+        OptionSessionReader::open(db, &request.release, &request.underlying, READ_BUDGET)?;
+    let refs = reader.sessions((request.from, request.to))?;
+    let info = reader.release();
     let release = PinnedRelease {
-        name: info.name,
-        manifest_sha256: info.manifest_sha256,
+        name: info.name.clone(),
+        manifest_sha256: info.manifest_sha256.clone(),
     };
-    let pinned_sha = release.manifest_sha256.clone();
     let (chosen, farther) = nearest_expiries(&refs);
     let sessions = SessionCounts {
         usable_session_expiries: refs.len(),
@@ -374,14 +366,9 @@ pub fn run(db: &mut Client, request: &Request) -> Result<Report> {
         farther_expiries_not_run: farther,
         ..SessionCounts::default()
     };
-    let data = chosen.into_iter().map(|session| {
-        let data = option_session_data(db, &pinned, &request.underlying, session, READ_BUDGET)?;
-        if data.release.manifest_sha256 != pinned_sha {
-            return Err("research_history_release_mismatch".into());
-        }
-        Ok(data)
-    });
+    let data = chosen.into_iter().map(|session| reader.read(session));
     let mut report = replay(request, release, sessions, data)?;
+    reader.finish()?;
     report.runtime_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(report)
 }
