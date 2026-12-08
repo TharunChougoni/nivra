@@ -284,6 +284,112 @@ fn trial_sixty_one_is_refused_and_confirmation_opens_once_across_restarts() {
         })
         .unwrap();
     assert_eq!(history.experiments[0].verdict.as_deref(), Some("reject"));
+    a_confirmed_finalist_translates_past_the_cap_and_a_sharpe_is_read_once();
+}
+
+/// A confirmed finalist translates past a spent cap, and a scored report's
+/// Sharpe is read once.
+fn a_confirmed_finalist_translates_past_the_cap_and_a_sharpe_is_read_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let campaign = campaign(&mut store, 2);
+    let blob = store.put_object(b"frozen evidence").unwrap();
+    let lease = store
+        .acquire_lease("coordinator", "test", 1, 0, 1_000, &|_| true)
+        .unwrap()
+        .unwrap();
+    let mut scored_ids = Vec::new();
+    for trial in 1..=2 {
+        let proposal = idea(&mut store, Some(campaign.id), &format!("bars {trial}"));
+        let key = format!("{trial:064x}");
+        let Reserved::New(experiment, attempt) = store
+            .reserve(&submit(
+                campaign.id,
+                proposal.id,
+                &key,
+                &blob,
+                lease.generation,
+            ))
+            .unwrap()
+        else {
+            panic!("bar trial {trial}")
+        };
+        let outcome = scored(if trial == 1 { 10 } else { -10 }, &blob);
+        store
+            .finish(attempt.id, lease.generation, &outcome, 4)
+            .unwrap();
+        scored_ids.push(experiment.id);
+    }
+    let finalist = scored_ids[0];
+    // Uncached rows name their report; a cached Sharpe, even an absent one,
+    // is read back without it and leaves the score as it was.
+    let uncached = store.bar_sharpes(campaign.id, &blob, -1).unwrap();
+    assert_eq!(
+        uncached.iter().map(|row| row.sharpe).collect::<Vec<_>>(),
+        [None, None]
+    );
+    assert_eq!(uncached[0].report_blob.as_deref(), Some(blob.as_str()));
+    let score = store.experiment(finalist).unwrap().unwrap().score;
+    store.cache_sharpe(finalist, Some(1.5)).unwrap();
+    store.cache_sharpe(scored_ids[1], None).unwrap();
+    let cached = store
+        .bar_sharpes(campaign.id, &blob, scored_ids[1])
+        .unwrap();
+    assert_eq!((cached.len(), cached[0].sharpe), (1, Some(Some(1.5))));
+    assert_eq!(
+        store.bar_sharpes(campaign.id, &blob, finalist).unwrap()[0].sharpe,
+        Some(None)
+    );
+    assert_eq!(store.experiment(finalist).unwrap().unwrap().score, score);
+    let translate = |store: &mut Store, trial: u32| {
+        let (proposal, _) = store
+            .record_idea(&NewIdea {
+                campaign_id: Some(campaign.id),
+                origin_request_key: None,
+                family: "breakout",
+                regime: Regime::Trend,
+                mechanism: &format!("translation {trial}"),
+                hypothesis: "The confirmed breakout survives quotes",
+                falsifier: "Net P&L after costs is not above cash",
+                comparator: "cash",
+                parent_experiment_id: Some(finalist),
+                now: 2,
+            })
+            .unwrap();
+        let key = format!("{:064x}", 100 + trial);
+        let mut submission = submit(campaign.id, proposal.id, &key, &blob, lease.generation);
+        submission.stage = Stage::QuoteReplay;
+        submission.limits = limits(30);
+        store.reserve(&submission).unwrap()
+    };
+    // The cap binds until the finalist passes confirmation.
+    assert_eq!(
+        translate(&mut store, 0),
+        Reserved::Refused("trial_allowance_spent")
+    );
+    let (from, to) = ("2026-08-26".parse().unwrap(), "2026-11-26".parse().unwrap());
+    assert!(
+        store
+            .freeze_finalist(campaign.id, finalist, from, to)
+            .unwrap()
+    );
+    assert!(store.open_holdout_once(campaign.id).unwrap());
+    assert!(
+        store
+            .finish_holdout(campaign.id, "keep", Some(&blob))
+            .unwrap()
+    );
+    let allowance = nivra_core::autoresearch::TRANSLATION_TRIALS;
+    for trial in 1..=allowance {
+        assert!(
+            matches!(translate(&mut store, trial), Reserved::New(ref e, _) if e.ordinal == 2 + trial),
+            "translation {trial}"
+        );
+    }
+    assert_eq!(
+        translate(&mut store, allowance + 1),
+        Reserved::Refused("trial_allowance_spent")
+    );
 }
 
 #[test]

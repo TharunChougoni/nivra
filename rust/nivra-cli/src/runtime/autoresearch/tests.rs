@@ -1382,6 +1382,177 @@ fn confirmation_reads_real_bars_once_and_keeps_only_the_sealed_verdict()
 }
 
 #[test]
+fn a_met_goal_confirms_a_passed_finalist_translates_and_a_pinned_rerun_survives_a_crash() {
+    use super::coordinator::Progress;
+    use super::settings::PaperHoldoutMode;
+    let at = |trials, goal_met| Progress {
+        trials,
+        cap: 60,
+        goal_met,
+    };
+    // A goal met early still confirms its finalist instead of idling.
+    assert!(at(2, true).qualifies() && !at(2, false).qualifies() && at(59, false).qualifies());
+    let gate = |trials, goal_met, state, translated| {
+        at(trials, goal_met).after_qualification(state, translated)
+    };
+    assert_eq!(
+        gate(2, true, "research_compute_busy", false),
+        Some("research_compute_busy")
+    );
+    // A passed finalist translates past a spent cap, within its allowance.
+    assert_eq!(gate(60, false, "holdout_passed", false), None);
+    assert_eq!(
+        gate(63, false, "holdout_passed", false),
+        Some("trial_allowance_spent")
+    );
+    assert_eq!(gate(2, true, "holdout_passed", false), None);
+    assert_eq!(gate(2, true, "holdout_passed", true), Some("goal_achieved"));
+    assert_eq!(
+        gate(2, true, "holdout_finished", false),
+        Some("goal_achieved")
+    );
+    assert_eq!(
+        gate(30, false, "holdout_finished", false),
+        Some("holdout_finished")
+    );
+    assert_eq!(
+        gate(60, false, "qualification_no_finalist", false),
+        Some("trial_allowance_spent")
+    );
+    // A crash between opening and finishing a confirmation burns it, unless
+    // it reads the selection window of a pinned release.
+    for (mode, pinned, reruns) in [
+        (PaperHoldoutMode::SelectionWindow, true, true),
+        (PaperHoldoutMode::SelectionWindow, false, false),
+        (PaperHoldoutMode::FutureMonths, true, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, mut cfg) = loop_config(dir.path(), |s| s.paper_holdout = mode);
+        let settings = cfg.autoresearch.clone().unwrap();
+        let mut manifest =
+            super::jobs::campaign_manifest(&c, &cfg, &settings, "2026-10-31".parse().unwrap())
+                .unwrap();
+        manifest.release = pinned
+            .then(|| nivra_store::market_archive::ReleaseRef::pinned("nse_daily", "a".repeat(64)));
+        manifest.snapshot = Some(snapshot_of(&campaign_calendar_days(&c)));
+        let selection_from = nivra_core::time::ist_date(manifest.splits.selection_from_ms);
+        let mut store = open(&c).unwrap();
+        let campaign = store
+            .ensure_campaign(&nivra_store::research_memory::NewCampaign {
+                name: &settings.campaign.name,
+                segment: super::SEGMENT,
+                manifest: &serde_json::to_vec(&manifest).unwrap(),
+                development_from: manifest.window.from,
+                development_to: manifest.window.to,
+                selection_from,
+                trial_cap: settings.campaign.trial_cap,
+                now: 1,
+            })
+            .unwrap();
+        let (idea, _) = store
+            .record_idea(&NewIdea {
+                campaign_id: Some(campaign.id),
+                origin_request_key: None,
+                family: "trend",
+                regime: Regime::Trend,
+                mechanism: "Confirmation reruns on a frozen release",
+                hypothesis: "A restart never decides a confirmation",
+                falsifier: "Confirmation must earn positive P&L",
+                comparator: "cash",
+                parent_experiment_id: None,
+                now: 2,
+            })
+            .unwrap();
+        let blob = store.put_object(b"{}").unwrap();
+        let generation = store
+            .acquire_lease(super::LEASE, "test", 1, 3, 1000, &|_| true)
+            .unwrap()
+            .unwrap()
+            .generation;
+        let Reserved::New(finalist, attempt) = store
+            .reserve(&Submission {
+                campaign_id: campaign.id,
+                idea_id: idea.id,
+                stage: Stage::Bars,
+                quote_window: None,
+                source_path: "strategies/finalist/draft.luau",
+                source_blob: &blob,
+                params_blob: &blob,
+                manifest_blob: &campaign.manifest_digest,
+                evaluator_digest: nivra_core::autoresearch::EVALUATOR,
+                experiment_key: &"b".repeat(64),
+                lease_generation: generation,
+                deadline_ms: 5000,
+                day: "2026-10-31".parse().unwrap(),
+                limits: settings.day_limits(),
+                now: 4,
+            })
+            .unwrap()
+        else {
+            panic!("finalist fixture did not reserve");
+        };
+        let score = Score {
+            net_pnl: Amount::from_integer(10),
+            max_drawdown_bps: 5,
+            closed_trades: 3,
+            open_positions: 0,
+        };
+        let decision = keep(
+            &score,
+            &[Comparator::Cash],
+            Rule {
+                max_drawdown_bps: 300,
+                require_flat: true,
+            },
+        );
+        store
+            .finish(
+                attempt.id,
+                generation,
+                &Outcome::Scored {
+                    score,
+                    decision,
+                    report_blob: blob.clone(),
+                },
+                5,
+            )
+            .unwrap();
+        assert!(
+            store
+                .freeze_finalist(campaign.id, finalist.id, selection_from, manifest.window.to)
+                .unwrap()
+        );
+        assert!(store.open_holdout_once(campaign.id).unwrap());
+        // The restarted process finds the confirmation opened. With no archive
+        // here, a rerun fails before reading and stays open for the next step.
+        cfg.autoresearch.as_mut().unwrap().paper_holdout = mode;
+        let advanced = super::qualification::advance(
+            &c,
+            &cfg,
+            &mut store,
+            &campaign,
+            "2026-11-30".parse().unwrap(),
+            ist("2026-12-01", 20, 0),
+            &|| false,
+        );
+        let holdout = store.holdout(campaign.id).unwrap().unwrap();
+        if reruns {
+            assert_eq!(
+                advanced.unwrap_err().to_string(),
+                "archive_connection_failed"
+            );
+            assert_eq!((holdout.state.as_str(), holdout.verdict), ("opened", None));
+        } else {
+            assert_eq!(advanced.unwrap(), "holdout_interrupted");
+            assert_eq!(
+                (holdout.state.as_str(), holdout.verdict.as_deref()),
+                ("retired", Some("inconclusive"))
+            );
+        }
+    }
+}
+
+#[test]
 fn day_ideas_and_findings_without_campaign_reach_history_and_proposal_brief() {
     let dir = tempfile::tempdir().unwrap();
     let (c, cfg) = loop_config(dir.path(), |_| {});
@@ -2103,6 +2274,7 @@ fn only_waits_the_schedule_or_owner_ceilings_explain_are_not_stalls() {
         "trial_allowance_spent",
         "holdout_passed",
         "holdout_finished",
+        "goal_achieved",
         "waiting_for_future_holdout",
         "waiting_for_holdout_tape",
     ] {

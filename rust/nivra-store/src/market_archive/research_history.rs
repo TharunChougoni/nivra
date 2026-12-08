@@ -25,8 +25,8 @@ use std::{
 
 mod options;
 pub use options::{
-    HistoryIndexBar, HistoryOptionBar, HistoryOptionContract, OptionSessionData, OptionSessionRef,
-    option_session_data, usable_option_sessions,
+    HistoryIndexBar, HistoryOptionBar, HistoryOptionContract, OptionSessionData,
+    OptionSessionReader, OptionSessionRef, option_session_data, usable_option_sessions,
 };
 
 /// The budget for resolving a release on its own.

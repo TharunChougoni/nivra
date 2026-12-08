@@ -261,6 +261,14 @@ pub(super) fn backtest(
             budget: crate::runtime::strategy::worker::WorkerConfig::default().budget(),
         },
     };
+    let Some(_slot) = crate::runtime::harness::research::compute_slot(c)? else {
+        return Ok(json!({
+            "status": "busy",
+            "research_only": true,
+            "execution_authorized": false,
+            "note": "Research compute is busy; retry or work on analysis meanwhile.",
+        }));
+    };
     let mut db = market_archive::open(c)?;
     let report = option_backtest::run(&mut db, &request)?;
     let acceptance = library_options::option_backtest_accepted(&report);
