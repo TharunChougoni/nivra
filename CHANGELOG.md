@@ -4,6 +4,32 @@
 
 ### Fixed
 
+- **Losing cash strategies can now rotate intraday on a one-day archive
+  comparison, and `ChoiceWatch` watches `options-entries/`.** Selection policy
+  v2 lowers `min_common_dates` from 2 to 1 (matching archived live comparisons),
+  reads `net_with_open_marks` and refuses legs with strategy failures, permits
+  intraday rotation when the incumbent is losing on the book, re-checks waiting
+  comparisons mid-session, and starts `ChoiceWatch` whenever either cash or
+  options execution is active.
+- **Daily autoresearch finalists are unblocked through holdout and quote-replay
+  translation, and bar/option backtests are faster.** Daily-bar finalists skip
+  minute-bar parity on `quote_replay`, get 3 translation trials past
+  `trial_cap`, and compare against cash when their bar parent has no quote
+  translation yet; `selection_window` holdouts on pinned `research_history`
+  releases retry cleanly after a restart; hitting `target_incumbents` runs
+  confirmation/translation before `goal_achieved`; Goal-mode daily bar jobs run
+  in-process under the compute slot without `jobs.sqlite`/`systemd-run`
+  overhead, reuse frozen release snapshots, and cache experiment Sharpe in
+  `research.sqlite`; `option_backtest` shares one repeatable-read Postgres
+  transaction per run and takes the compute slot.
+- **Controller hot-loop writes, portfolio parsing, and REST lookups are
+  throttled and indexed.** `checkpoint_scanner` writes at most every 30 s plus
+  shutdown, mark-only pushed ticks update in memory without an `IMMEDIATE`
+  transaction or full `Portfolio::reconcile()` (checkpointing at least every
+  15 s), `book_binding` is hashed once per dated book, `summary.rs` reads
+  precomputed equity and stale marks instead of deserializing `Portfolio` three
+  times per encode, `view.rs` reuses `rank()`'s discovery projection, and REST
+  quote matching uses a `HashMap`.
 - **The controller builds the dashboard summary at most once a second.** A
   pass within a second of the last summary skips building it unless the
   status line, the book's flags, fills or positions, read or archive health,

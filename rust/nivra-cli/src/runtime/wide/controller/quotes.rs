@@ -322,7 +322,7 @@ impl Controller {
                 } else {
                     end
                 };
-                checkpoint_scanner(&self.db, &self.scan)?;
+                self.checkpoint_scanner_due(millis())?;
             }
             self.last_scan = millis();
         }

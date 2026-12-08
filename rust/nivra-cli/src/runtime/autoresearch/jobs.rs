@@ -382,14 +382,12 @@ pub(super) fn submit(
                     let parent = store
                         .experiment(parent_id)?
                         .ok_or("research_parent_unavailable")?;
-                    let Some(action) =
-                        store.accepted_quote_child(&parent.source_blob, &parent.params_blob)?
-                    else {
-                        return Ok(
-                            json!({"status":"not_dispatched","reason":"quote_parent_version_unavailable"}),
-                        );
-                    };
-                    Some(action.id)
+                    // Compare against the parent's quote-replay version when
+                    // one exists; a hill-climbed bar parent that was never
+                    // translated compares against cash.
+                    store
+                        .accepted_quote_child(&parent.source_blob, &parent.params_blob)?
+                        .map(|action| action.id)
                 } else {
                     None
                 }

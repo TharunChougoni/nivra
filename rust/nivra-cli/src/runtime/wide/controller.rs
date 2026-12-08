@@ -433,10 +433,10 @@ fn stop_disabled_shadow(c: &Config) {
 
 fn watch_strategy_choices(
     c: &Config,
-    strategy: &Option<super::strategy_run::StrategyRun>,
+    active: bool,
     notify: Notify,
 ) -> Option<choice_watch::ChoiceWatch> {
-    strategy.as_ref()?;
+    active.then_some(())?;
     let watch = super::super::strategy_library::root(c)
         .and_then(|root| choice_watch::ChoiceWatch::start(&root, notify));
     match watch {
@@ -644,7 +644,11 @@ impl Controller {
         let events = Inbox::new();
         let strategy = strategy_runner(c, event_config.as_ref(), events.notify())?;
         let option_strategy = option_inputs::runner(c, event_config.as_ref(), events.notify())?;
-        let choice_watch = watch_strategy_choices(c, &strategy, events.notify());
+        let choice_watch = watch_strategy_choices(
+            c,
+            strategy.is_some() || option_strategy.is_some(),
+            events.notify(),
+        );
         let quote_reads = quotes::QuoteReads::start(c, events.notify())?;
         if !p.closed {
             p.risk_evaluate(millis())?;

@@ -146,12 +146,16 @@ rotation evidence. The call and idle windows above still reset on switch.
 
 ### Rotation runs in code
 
-The host owns the cash rotation. One deterministic rule decides every cash
-switch from the book's own `session_results`, the library's runnable versions
-and configured fallbacks, and the latest comparison the host queued this
-session. Two proposers reach it: the host's own scan, on a `losing` trigger or
-once per session boundary, and the desk lane's `strategy_select`, which is
-advice the host ratifies after the turn.
+The host owns the cash rotation. One deterministic rule (selection policy v2)
+decides every cash switch from the book's own `session_results`, the library's
+runnable versions and configured fallbacks, and the latest comparison the host
+queued this session. Two proposers reach it: the host's own scan (on a `losing`
+trigger, while waiting on a queued comparison, or once per session boundary) and
+the desk lane's `strategy_select`, which is advice the host ratifies after the
+turn. A losing cash strategy may switch during the session once a one-day
+comparison proves a strictly better eligible challenger with zero strategy
+failures (above the improvement margin and switch cost); a strategy that is not
+losing waits for a completed comparison unless the comparison was refused.
 
 When `losing` fires and the book's `session_results` show a loss, the host
 checks for a completed comparison that names an eligible challenger. An

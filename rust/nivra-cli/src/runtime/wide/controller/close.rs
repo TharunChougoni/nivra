@@ -316,8 +316,11 @@ impl Controller {
             self.event_config.as_ref(),
             self.events.notify(),
         )?;
-        self._choice_watch =
-            watch_strategy_choices(&self.config, &self.strategy, self.events.notify());
+        self._choice_watch = watch_strategy_choices(
+            &self.config,
+            self.strategy.is_some() || self.option_strategy.is_some(),
+            self.events.notify(),
+        );
         self.event_config_reason = event_config_reason;
         let mut evidence =
             SessionEvidence::load(&self.db, &self.config, self.event_config.as_ref())?;

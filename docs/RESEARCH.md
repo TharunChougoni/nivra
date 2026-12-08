@@ -206,8 +206,10 @@ The same compute lock covers both research lanes and quote replay.
 possible. It freezes at most one discovery finalist and its comparator, then
 waits for the first two full months after the freeze month. Only the host can
 open this window, once. The report records an aggregate verdict and evidence
-digest. An interrupted read retires the confirmation as inconclusive. A
-passing confirmation still requires separate action evidence.
+digest. An interrupted read retires a `future_months` confirmation as
+inconclusive; a `selection_window` confirmation on a pinned `research_history`
+release reruns cleanly on restart. A passing confirmation still requires
+separate action evidence.
 
 **Counting.** The experiment key hashes the protocol, evaluator, stage, ABI,
 exact source, canonical params, frozen manifest and runner image. A duplicate
@@ -223,12 +225,13 @@ research lane's daily limits also cap each turn.
 parameters before its first eligible tape session. The host uses at least
 three unseen completed exchange sessions and pins the receipt high-water
 mark. The candidate and its action comparator share the same tape, sizing,
-costs and capital. A bar translation is a separate action experiment with
-its own source identity. The current adapter checks close-price feature
+costs and capital. A bar translation is a separate action experiment with its own source identity
+and gets up to 3 translation trials past the campaign's `trial_cap` once the
+holdout passes. For minute-bar parents, the adapter checks close-price feature
 and buy/sell decision parity on common completed minute bars and tape
-observations. Daily bars and strategies requiring OHLCV fields the action
-observation lacks need a different adapter. A mutation also needs a frozen
-action version of its parent for comparison.
+observations; daily-bar finalists skip minute parity and are judged by the quote
+replay alone. When a hill-climbed parent has no frozen quote-replay version yet,
+the translation is compared against cash.
 
 Passing quote coverage, paired after-cost P&L, existing acceptance thresholds
 and exact-source review permits direct paper registration. The desk lane
