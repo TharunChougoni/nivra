@@ -115,7 +115,7 @@ financial writer ownership or credentials.
 
 ## Module map
 
-| Path under `rust/nivra-cli/src/runtime/` | Owns |
+| Path under `rust/nivra-engine/src/runtime/` | Owns |
 | --- | --- |
 | `wide/controller.rs` | The dated paper loop |
 | `agent/` | The pi agent client, lane runner, trigger engine and tool bridge |

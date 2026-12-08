@@ -4,7 +4,6 @@ mod bundle;
 mod docs;
 mod futures_ledger;
 mod goldens;
-mod live_sim;
 mod progress;
 mod release;
 mod replay;
@@ -97,26 +96,7 @@ enum Task {
     #[command(hide = true)]
     BarWorker,
     /// Run a local paper-only live-bot simulation and tick-to-order latency benchmark.
-    LiveSim {
-        /// Duration of the paced market-feed burst, in seconds.
-        #[arg(long, default_value_t = 6)]
-        duration_secs: u64,
-        /// Synthetic market feed rate across LTPC and Full sockets, in ticks/s.
-        #[arg(long, default_value_t = 540)]
-        rate: usize,
-        /// Number of cash equities streamed on the LTPC socket.
-        #[arg(long, default_value_t = 2_000)]
-        names: usize,
-        /// Number of shortlist cash equities streamed in Full depth mode.
-        #[arg(long, default_value_t = 20)]
-        full: usize,
-        /// Optional path to write the full JSON metrics report.
-        #[arg(long)]
-        json: Option<PathBuf>,
-        /// Explicit path to the `nivra` binary (default: sibling `nivra`).
-        #[arg(long)]
-        nivra: Option<PathBuf>,
-    },
+    LiveSim(nivra_engine::runtime::live_sim::Args),
     /// Backtest every bar strategy in a directory against an archive and write a leaderboard.
     BarBench {
         /// Archive URL without a password, as in `market_archive.url`.
@@ -289,27 +269,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Task::LiveSim {
-            duration_secs,
-            rate,
-            names,
-            full,
-            json,
-            nivra,
-        } => match live_sim::exec(&live_sim::Options {
-            duration_secs,
-            rate,
-            names,
-            full,
-            json,
-            nivra,
-        }) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(code) => {
-                eprintln!("{code}");
-                ExitCode::FAILURE
-            }
-        },
+        Task::LiveSim(args) => nivra_engine::runtime::live_sim::run(&args),
         Task::BarBench {
             archive_url,
             password_file,

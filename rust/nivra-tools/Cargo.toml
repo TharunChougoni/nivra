@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 nivra-cli = { path = "../nivra-cli" }
 nivra-core = { path = "../nivra-core" }
+nivra-engine = { path = "../nivra-engine" }
 nivra-research = { path = "../nivra-research" }
 nivra-luau = { path = "../nivra-luau" }
 nivra-store = { path = "../nivra-store" }

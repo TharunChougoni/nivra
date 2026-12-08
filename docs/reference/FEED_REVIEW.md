@@ -12,7 +12,7 @@ limits per socket.
 
 LTPC is not the name of the socket. It is one of three subscription modes on one
 Upstox V3 socket, and the mode is chosen per key. The wire format in
-[MarketDataFeed.proto](../../rust/nivra-cli/src/runtime/market_feed/MarketDataFeed.proto)
+[MarketDataFeed.proto](../../rust/nivra-engine/src/runtime/market_feed/MarketDataFeed.proto)
 defines all three variants. Nivra decodes only the first.
 
 | Variant | Field | Carries | Depth |

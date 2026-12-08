@@ -121,7 +121,7 @@ The workspace is layered. A crate may depend only on crates below it:
   what they test. Integration tests that need a service are `#[ignore]`d.
 - Market data lives only in the TimescaleDB archive. Paper books hold ledger
   events and archive references, not bulk quote bodies.
-- The dashboard source is `rust/nivra-cli/src/runtime/web/v2/src/`. Text for
+- The dashboard source is `rust/nivra-engine/src/runtime/web/v2/src/`. Text for
   the owner lives in `labels.ts` in plain language.
 
 ### Making changes
@@ -149,9 +149,9 @@ After frontend changes, build the bundle and commit source, lockfile and
 bundle together:
 
 ```sh
-npm ci --prefix rust/nivra-cli/src/runtime/web/v2
-npm run build --prefix rust/nivra-cli/src/runtime/web/v2
-npm test --prefix rust/nivra-cli/src/runtime/web/v2
+npm ci --prefix rust/nivra-engine/src/runtime/web/v2
+npm run build --prefix rust/nivra-engine/src/runtime/web/v2
+npm test --prefix rust/nivra-engine/src/runtime/web/v2
 ```
 
 ### Pi agent

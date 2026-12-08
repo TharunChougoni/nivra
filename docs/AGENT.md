@@ -31,7 +31,7 @@ its role.
 Every trigger kind has a playbook: the lane that answers it, the goal, what to
 check, which tools to use and the call that ends the turn with its allowed
 values. The registry is
-[playbooks.rs](../rust/nivra-cli/src/runtime/agent/playbooks.rs) and the text
+[playbooks.rs](../rust/nivra-engine/src/runtime/agent/playbooks.rs) and the text
 is `agent/prompts/tasks/<kind>.md`.
 The brief's `playbooks` list carries the playbook of each trigger kind in the
 turn, once each. The brief carries the trigger facts and ids; the model reads
@@ -84,7 +84,7 @@ PI_CODING_AGENT_DIR=AGENT_DIR pi auth login mistral --api-key
 ## Triggers
 
 Rust's trigger engine
-([triggers.rs](../rust/nivra-cli/src/runtime/agent/triggers.rs)) reads one
+([triggers.rs](../rust/nivra-engine/src/runtime/agent/triggers.rs)) reads one
 observation per scan cycle. Each trigger fires once. Triggers that arrive while
 a turn runs merge into the next batch for their lane. The worker runs one turn
 at a time: desk first, then research and review. A waiting desk trigger

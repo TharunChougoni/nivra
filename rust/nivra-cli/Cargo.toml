@@ -10,6 +10,7 @@ name = "nivra"
 path = "src/main.rs"
 
 [dependencies]
+nivra-engine = { path = "../nivra-engine" }
 nivra-luau = { path = "../nivra-luau" }
 nivra-core = { path = "../nivra-core" }
 serde_json.workspace = true
@@ -22,19 +23,11 @@ rusqlite.workspace = true
 nivra-store = { path = "../nivra-store" }
 nivra-research = { path = "../nivra-research" }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-flate2 = "1"
-csv = "1"
 fs2 = "0.4"
-prost = "0.14"
-tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
-signal-hook = "0.3"
-tokio = { version = "1.53.1", default-features = false, features = ["rt", "time"] }
-
-rustix = { version = "=1.1.4", features = ["event", "fs", "process", "thread"] }
+rustix = { version = "=1.1.4", features = ["fs"] }
 tempfile.workspace = true
 
 [dev-dependencies]
-tokio = { version = "=1.53.1", default-features = false, features = ["test-util"] }
 rusqlite.workspace = true
 
 [lints]

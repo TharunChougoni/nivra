@@ -349,7 +349,7 @@ With `depth_mode: "full"` and `max_connections: 1`, socket B stays closed,
 the health reports `feed_full_needs_two_connections`, and depth comes from
 REST as with `depth_mode: "rest"`.
 
-The [wire format](../rust/nivra-cli/src/runtime/market_feed/MarketDataFeed.proto)
+The [wire format](../rust/nivra-engine/src/runtime/market_feed/MarketDataFeed.proto)
 defines `ltpc`, `fullFeed.marketFF`, and `firstLevelWithGreeks`. Nivra
 decodes all three. Full frames provide the first level's bid, ask, and sizes,
 average traded price, cumulative traded volume, and total buy and sell

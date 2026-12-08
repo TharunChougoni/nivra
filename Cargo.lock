@@ -975,6 +975,41 @@ version = "0.28.0"
 dependencies = [
  "chrono",
  "clap",
+ "fs2",
+ "libc",
+ "nivra-core",
+ "nivra-engine",
+ "nivra-luau",
+ "nivra-research",
+ "nivra-store",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
+name = "nivra-core"
+version = "0.28.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
+]
+
+[[package]]
+name = "nivra-engine"
+version = "0.28.0"
+dependencies = [
+ "chrono",
+ "clap",
  "csv",
  "flate2",
  "fs2",
@@ -994,19 +1029,6 @@ dependencies = [
  "tokio",
  "tungstenite",
  "ureq",
-]
-
-[[package]]
-name = "nivra-core"
-version = "0.28.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "rust_decimal",
- "serde",
- "serde_json",
- "sha2",
- "url",
 ]
 
 [[package]]
@@ -1062,6 +1084,7 @@ dependencies = [
  "libc",
  "nivra-cli",
  "nivra-core",
+ "nivra-engine",
  "nivra-luau",
  "nivra-research",
  "nivra-store",

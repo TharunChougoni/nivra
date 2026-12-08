@@ -144,7 +144,7 @@ last update time. The browser clock never decides this. The next `summary_change
 
 ## API routes
 
-All routes live in `rust/nivra-cli/src/runtime/web/` and return JSON with
+All routes live in `rust/nivra-engine/src/runtime/web/` and return JSON with
 `"v":1`. List routes take `cursor` and `limit` and return `next`.
 
 | Route | Returns |
@@ -377,7 +377,7 @@ screen readers and a designed empty state.
 
 ## Change the frontend
 
-The source is in `rust/nivra-cli/src/runtime/web/v2`: Vite, React and strict
+The source is in `rust/nivra-engine/src/runtime/web/v2`: Vite, React and strict
 TypeScript. The built `bundle/` is committed and embedded in the binary.
 After a frontend change, run the
 [dashboard frontend gate](../AGENTS.md) and commit the source, the lockfile
@@ -388,5 +388,5 @@ workspace on `127.0.0.1:5173` with a fixture API. Unlock it with any 64-hex
 token. The fixture API never enters the built bundle.
 
 ```sh
-npm run dev:mock --prefix rust/nivra-cli/src/runtime/web/v2
+npm run dev:mock --prefix rust/nivra-engine/src/runtime/web/v2
 ```

@@ -1,18 +1,11 @@
 #![recursion_limit = "512"]
-mod alert;
 mod backtest;
 mod preflight;
 mod research;
-mod runtime;
 mod update;
 use clap::{Parser, Subcommand};
-use std::{
-    fs::OpenOptions,
-    io::Read,
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use nivra_engine::{alert, runtime};
+use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
 #[command(version, about = "Nivra Rust paper-only runner")]
@@ -272,9 +265,6 @@ enum Command {
     /// Internal: serve one action strategy over stdin and stdout, without files or network.
     #[command(hide = true)]
     StrategyWorker,
-    /// Internal: local live-bot paper simulation and latency harness (invoked by `nivra-tools live-sim`).
-    #[command(hide = true)]
-    LiveSim(runtime::live_sim::Args),
     /// Compile a Luau strategy in its sandbox and run it on a synthetic market; never trades.
     StrategyCheck(runtime::strategy::check::Args),
     /// Backtest an option strategy on research_history minute bars; research only, never trades.
@@ -505,27 +495,7 @@ fn main() -> ExitCode {
                 runtime::dashboard_token_rotate_entry(&config, token.as_deref())
             }
         },
-        Command::LiveSim(args) => runtime::live_sim::run(&args),
     }
-}
-
-pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ()> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| ())?;
-    if !file.metadata().map_err(|_| ())?.is_file() {
-        return Err(());
-    }
-    let mut bytes = Vec::new();
-    file.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ())?;
-    if bytes.len() as u64 > limit {
-        return Err(());
-    }
-    Ok(bytes)
 }
 
 fn self_check(expected: Option<&str>) -> ExitCode {

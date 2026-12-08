@@ -5,7 +5,7 @@ The repository has three build units:
 | Unit | Path | Toolchain |
 | --- | --- | --- |
 | Rust workspace, six crates | `rust/` | Rust `1.95.0` from `rust-toolchain.toml`, edition 2024 |
-| Dashboard client | `rust/nivra-cli/src/runtime/web/v2` | Node 24, React, Vite and TypeScript |
+| Dashboard client | `rust/nivra-engine/src/runtime/web/v2` | Node 24, React, Vite and TypeScript |
 | pi agent | `agent/` | Node 22.19 or later, TypeScript |
 
 Build and test on a development host, never on the paper host.
@@ -23,7 +23,7 @@ cargo test --workspace --locked
 target/debug/nivra-tools test-budget
 target/debug/nivra-tools check-release
 target/debug/nivra-tools golden-check
-npm test --prefix rust/nivra-cli/src/runtime/web/v2
+npm test --prefix rust/nivra-engine/src/runtime/web/v2
 ```
 
 Strategies run in the embedded Luau VM, so the test suite needs no
@@ -46,8 +46,8 @@ runtime dependency. After you change client source or dependencies, rebuild
 before you compile Rust:
 
 ```sh
-npm ci --prefix rust/nivra-cli/src/runtime/web/v2
-npm run build --prefix rust/nivra-cli/src/runtime/web/v2
+npm ci --prefix rust/nivra-engine/src/runtime/web/v2
+npm run build --prefix rust/nivra-engine/src/runtime/web/v2
 ```
 
 Commit the source, the lockfile and the generated `bundle/` together. `npm test`

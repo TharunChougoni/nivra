@@ -352,27 +352,7 @@ pub(crate) fn preflight_reason(stderr: &[u8]) -> String {
         .unwrap_or_else(|| "preflight_failed_unspecified".into())
 }
 pub(crate) fn preflight_status(state: &Path) -> Option<serde_json::Value> {
-    let record = read_record(&state.join("preflight-failure.json"), 4096)?;
-    let reason = record["reason"].as_str()?;
-    if reason.len() > 64
-        || !reason
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return None;
-    }
-    let phase = record["phase"]
-        .as_str()
-        .filter(|p| *p == "candidate" || *p == "rollback")?;
-    let version = record["version"]
-        .as_str()
-        .filter(|v| v.len() <= 32 && Version::parse(v).is_ok());
-    Some(serde_json::json!({
-        "reason":reason,
-        "phase":phase,
-        "version":version,
-        "since":record["at"].as_str().filter(|a| a.len() <= 40),
-    }))
+    nivra_engine::updater_status::preflight_status(state)
 }
 pub(crate) fn record_preflight_failure(
     state: &Path,
@@ -393,23 +373,6 @@ pub(crate) fn clear_preflight_failure(state: &Path) {
     if exists(&path) {
         let _ = fs::remove_file(path);
     }
-}
-/// Bounded dashboard projection: a reason code and timestamps, never config bytes.
-pub(crate) fn dashboard_status() -> serde_json::Value {
-    let Ok(home) = std::env::var("HOME") else {
-        return serde_json::Value::Null;
-    };
-    let state = Path::new(&home).join(".local/state/nivra");
-    let Some(preflight) = preflight_status(&state) else {
-        return serde_json::Value::Null;
-    };
-    serde_json::json!({
-        "status":"preflight_failed",
-        "reason":preflight["reason"],
-        "version":preflight["version"],
-        "phase":preflight["phase"],
-        "since":preflight["since"],
-    })
 }
 /// Bounded recovery projection for the critical alert. No paths or config bytes.
 pub(crate) fn recovery_status(state: &Path) -> Option<serde_json::Value> {

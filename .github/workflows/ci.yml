@@ -35,11 +35,11 @@ jobs:
           node-version: 24
       - name: Install dashboard dependencies
         run: |
-          npm ci --prefix rust/nivra-cli/src/runtime/web/v2
+          npm ci --prefix rust/nivra-engine/src/runtime/web/v2
       - name: Test release CI admission and recovery
         run: node --test .github/scripts/release-ci.test.mjs .github/scripts/release-selection.test.mjs .github/scripts/release-recovery.test.mjs
       - name: Run dashboard tests
-        run: npm test --prefix rust/nivra-cli/src/runtime/web/v2
+        run: npm test --prefix rust/nivra-engine/src/runtime/web/v2
 
   agent-js:
     name: pi agent tests

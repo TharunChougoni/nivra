@@ -1,12 +1,8 @@
 //! Offline libraries shared by the nivra binaries; no session activation or provider client.
 
-pub mod dashboard_host;
-pub mod event_feed;
-pub mod lock;
 pub mod release_signature;
 
-pub mod archive_reconcile;
-pub mod canonical_json;
-pub mod catalog_measure;
-pub mod strategy_actions;
-pub mod strategy_archive;
+pub use nivra_engine::{
+    archive_reconcile, canonical_json, catalog_measure, dashboard_host, event_feed, lock,
+    strategy_actions, strategy_archive,
+};
