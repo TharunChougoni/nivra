@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- **A quote-tape backtest reads its archive window once.** The in-sample run,
+  the held-out run and the parent comparator share one pass over the tape
+  instead of two. An archive tape past `max_tape_bytes` measures on the
+  connection that resolved the window, counts events past the bound without
+  building them, and hands that connection to the replay. Acceptance grades
+  the report tree the stored bytes were encoded from instead of reading the
+  file back, and autoresearch files the bytes the replay returns. The quote
+  `backtest` answer now carries the report's `qualification` block. No upgrade
+  step.
 - **Losing cash strategies can now rotate intraday on a one-day archive
   comparison, and `ChoiceWatch` watches `options-entries/`.** Selection policy
   v2 lowers `min_common_dates` from 2 to 1 (matching archived live comparisons),

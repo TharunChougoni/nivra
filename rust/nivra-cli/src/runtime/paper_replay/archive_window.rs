@@ -7,9 +7,11 @@ use nivra_core::{
     time::ExchangeDate,
 };
 use nivra_store::market_archive::{
-    QuoteReplayRows, ReplayQuote, corporate_actions, quote_replay_coverage, quote_watermark,
+    ArchiveClient, QuoteReplayRows, ReplayQuote, corporate_actions, quote_replay_coverage,
+    quote_watermark,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -311,6 +313,9 @@ pub(crate) struct ArchiveTape {
     pub manifest: Vec<u8>,
     body: TapeBody,
     held: Option<Vec<Event>>,
+    /// A streamed tape's measuring connection, kept for its first replay pass
+    /// so building and replaying the tape opens one archive connection.
+    parked: Mutex<Option<Box<QuoteReplayRows>>>,
 }
 
 struct TapeBody {
@@ -505,7 +510,8 @@ fn archive_window_tape_with(
         watermark,
         actions,
     };
-    let (size, held) = body.measure(limits.max_tape_bytes)?;
+    // The measuring pass reads on the connection that resolved the window.
+    let (size, held, rows) = body.measure(db, limits.max_tape_bytes)?;
     report.receipts = size.receipts;
     report.observations = size.observations;
     if let Some(code) = tape_over_limit(size, limits) {
@@ -556,6 +562,7 @@ fn archive_window_tape_with(
     Ok((
         Some(ArchiveTape {
             manifest,
+            parked: Mutex::new(held.is_none().then(|| Box::new(rows))),
             body,
             held,
         }),
@@ -607,12 +614,22 @@ struct CorporateActionProvenance<'a> {
 }
 
 impl TapeBody {
-    fn stream(&self) -> std::result::Result<ArchiveStream<'_>, String> {
-        let db = super::super::market_archive::connect(&self.settings)
-            .map_err(|_| "archive_connection_failed")?;
+    /// A pass from the first session on `rows`, a connection whose earlier
+    /// pass finished, or on a new connection.
+    fn stream(
+        &self,
+        rows: Option<QuoteReplayRows>,
+    ) -> std::result::Result<ArchiveStream<'_>, String> {
+        let rows = match rows {
+            Some(rows) => rows,
+            None => QuoteReplayRows::new(
+                super::super::market_archive::connect(&self.settings)
+                    .map_err(|_| "archive_connection_failed")?,
+            ),
+        };
         Ok(ArchiveStream {
             tape: self,
-            rows: QuoteReplayRows::new(db),
+            rows,
             session: 0,
             started: false,
             next: None,
@@ -623,16 +640,28 @@ impl TapeBody {
     /// Count one full pass: the exact size the bounds are checked against,
     /// measured before the strategy runs. The pass keeps its events while
     /// their heap stays within `budget`, so the replay reads them instead of
-    /// the archive; past it they are dropped and the replay streams.
-    fn measure(&self, budget: u64) -> std::result::Result<(TapeSize, Option<Vec<Event>>), String> {
+    /// the archive; past it they are dropped and the rest of the pass only
+    /// counts, running every check a built event runs without building it.
+    /// The finished connection comes back for a replay pass to reuse.
+    fn measure(
+        &self,
+        db: ArchiveClient,
+        budget: u64,
+    ) -> std::result::Result<(TapeSize, Option<Vec<Event>>, QuoteReplayRows), String> {
+        let mut stream = self.stream(Some(QuoteReplayRows::new(db)))?;
         let mut size = TapeSize::default();
         let mut held = Some(Vec::new());
         let mut held_bytes = 0u64;
-        for event in self.stream()? {
-            let event = event.map_err(|error| crate::runtime::failure_code(error.as_ref()))?;
+        loop {
+            let mut observations = Vec::new();
+            let Some(head) = stream.read_receipt(held.is_some().then_some(&mut observations))?
+            else {
+                break;
+            };
             size.receipts += 1;
-            size.observations += event.observations.len();
+            size.observations += head.observations;
             if let Some(events) = &mut held {
+                let event = head.event(observations);
                 held_bytes = held_bytes.saturating_add(heap_bytes(&event));
                 if held_bytes > budget {
                     held = None;
@@ -641,7 +670,7 @@ impl TapeBody {
                 }
             }
         }
-        Ok((size, held))
+        Ok((size, held, stream.rows))
     }
 }
 
@@ -662,7 +691,15 @@ impl ArchiveTape {
     pub(crate) fn events(&self) -> std::result::Result<ArchiveEvents<'_>, String> {
         Ok(match &self.held {
             Some(events) => ArchiveEvents::Held(events.iter()),
-            None => ArchiveEvents::Streamed(Box::new(self.body.stream()?)),
+            None => {
+                let parked = self
+                    .parked
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                    .map(|rows| *rows);
+                ArchiveEvents::Streamed(Box::new(self.body.stream(parked)?))
+            }
         })
     }
 
@@ -701,13 +738,41 @@ pub(crate) struct ArchiveStream<'a> {
     circuits: BTreeMap<String, (i64, i64)>,
 }
 
+/// A receipt with at least one usable row.
+struct ReceiptHead {
+    at: i64,
+    screening: bool,
+    observations: usize,
+}
+
+impl ReceiptHead {
+    fn event(self, observations: Vec<Observation>) -> Event {
+        Event {
+            at: self.at,
+            available_at: self.at,
+            kind: if self.screening {
+                EventKind::Screen
+            } else {
+                EventKind::Protection
+            },
+            observations,
+        }
+    }
+}
+
 impl ArchiveStream<'_> {
-    fn read_event(&mut self) -> std::result::Result<Option<Event>, &'static str> {
+    /// The next receipt with a usable row. Its observations go to `out` in key
+    /// order; without `out` the rows are checked and counted but not built.
+    fn read_receipt(
+        &mut self,
+        mut out: Option<&mut Vec<Observation>>,
+    ) -> std::result::Result<Option<ReceiptHead>, &'static str> {
         let failed = |_| "archive_quote_read_failed";
-        while let Some(session) = self.tape.sessions.get(self.session) {
+        let tape = self.tape;
+        while let Some(session) = tape.sessions.get(self.session) {
             if !self.started {
                 self.rows
-                    .start_session(session.from, session.to, self.tape.watermark)
+                    .start_session(session.from, session.to, tape.watermark)
                     .map_err(failed)?;
                 self.started = true;
             }
@@ -720,34 +785,31 @@ impl ArchiveStream<'_> {
                 self.started = false;
                 continue;
             };
-            let receipt_id = row.receipt_id;
-            let sha256 = nivra_core::hash::hex_encode(&row.receipt_sha256);
-            let mut event = Event {
+            let mut head = ReceiptHead {
                 at: row.receipt_ms,
-                available_at: row.receipt_ms,
-                kind: if row.screening {
-                    EventKind::Screen
-                } else {
-                    EventKind::Protection
-                },
-                observations: Vec::new(),
+                screening: row.screening,
+                observations: 0,
             };
+            let receipt_id = row.receipt_id;
+            let sha256 = out
+                .is_some()
+                .then(|| nivra_core::hash::hex_encode(&row.receipt_sha256));
             loop {
-                let actions = self
-                    .tape
+                let actions = tape
                     .actions
                     .get(&row.key)
                     .map_or([].as_slice(), Vec::as_slice);
-                let instrument = session.instruments.get(&row.key).cloned();
                 let circuits = self.circuits(&row);
-                if let Some(i) = instrument
-                    && let Some(observation) =
-                        replay_observation(row, &i, &sha256, circuits, actions)?
+                if let Some(i) = session.instruments.get(&row.key)
+                    && let Some(checked) = check_observation(&row, i, circuits, actions)?
                 {
-                    event.observations.push(observation);
+                    head.observations += 1;
+                    if let (Some(out), Some(sha256)) = (out.as_deref_mut(), &sha256) {
+                        out.push(checked.observation(row, sha256));
+                    }
                 }
                 match self.rows.next_row().map_err(failed)? {
-                    Some(next) if next.receipt_id == receipt_id && next.receipt_ms == event.at => {
+                    Some(next) if next.receipt_id == receipt_id && next.receipt_ms == head.at => {
                         row = next;
                     }
                     next => {
@@ -756,10 +818,12 @@ impl ArchiveStream<'_> {
                     }
                 }
             }
-            if !event.observations.is_empty() {
-                // Rows arrive in receipt order; keys order them within one.
-                event.observations.sort_by(|a, b| a.key.cmp(&b.key));
-                return Ok(Some(event));
+            if head.observations > 0 {
+                if let Some(out) = out {
+                    // Rows arrive in receipt order; keys order them within one.
+                    out.sort_by(|a, b| a.key.cmp(&b.key));
+                }
+                return Ok(Some(head));
             }
         }
         Ok(None)
@@ -770,7 +834,12 @@ impl ArchiveStream<'_> {
     fn circuits(&mut self, row: &ReplayQuote) -> (i64, i64) {
         match (row.lower_circuit, row.upper_circuit) {
             (Some(lower), Some(upper)) => {
-                self.circuits.insert(row.key.clone(), (lower, upper));
+                match self.circuits.get_mut(&row.key) {
+                    Some(known) => *known = (lower, upper),
+                    None => {
+                        self.circuits.insert(row.key.clone(), (lower, upper));
+                    }
+                }
                 (lower, upper)
             }
             _ => self.circuits.get(&row.key).copied().unwrap_or((0, 0)),
@@ -782,8 +851,9 @@ impl Iterator for ArchiveStream<'_> {
     type Item = Result<Event>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self.read_event() {
-            Ok(event) => event.map(Ok),
+        let mut observations = Vec::new();
+        match self.read_receipt(Some(&mut observations)) {
+            Ok(head) => head.map(|head| Ok(head.event(observations))),
             Err(error) => {
                 self.session = self.tape.sessions.len();
                 Some(Err(error.into()))
@@ -794,19 +864,14 @@ impl Iterator for ArchiveStream<'_> {
 
 /// A pushed frame's deeper bids only reach the tape when the live book could
 /// have executed on them: on the tick grid and no higher than the touch.
-fn replay_deeper_bids(row: &ReplayQuote, i: &Instrument, bid: Price) -> Vec<BidLevel> {
-    let grid = CashOrderGrid::new(1, i.tick).ok();
+fn replay_deeper_bids(row: &ReplayQuote, grid: &CashOrderGrid, bid: Price) -> Vec<BidLevel> {
     let mut previous = bid;
     row.deeper_bids
         .iter()
         .filter_map(|level| {
             let price = Price::try_from(Amount::from_paise(level.price)).ok()?;
             let units = u64::try_from(level.units).ok().filter(|units| *units > 0)?;
-            if price > previous
-                || grid
-                    .as_ref()
-                    .is_none_or(|grid| grid.validate(1, price).is_err())
-            {
+            if price > previous || grid.validate(1, price).is_err() {
                 return None;
             }
             previous = price;
@@ -816,13 +881,28 @@ fn replay_deeper_bids(row: &ReplayQuote, i: &Instrument, bid: Price) -> Vec<BidL
         .collect()
 }
 
-fn replay_observation(
-    row: ReplayQuote,
+/// The restated figures of a row that passed every check a replayed
+/// observation needs. Building one from them cannot fail.
+struct CheckedRow {
+    grid: CashOrderGrid,
+    bid: Price,
+    ask: Price,
+    bid_units: u64,
+    ask_units: u64,
+    volume: u64,
+    session_vwap: Option<Price>,
+    lower_circuit_limit: Amount,
+    upper_circuit_limit: Amount,
+}
+
+/// Check one archived row against its instrument and restate its prices.
+/// `None` drops the row from the tape; an error refuses the whole tape.
+fn check_observation(
+    row: &ReplayQuote,
     i: &Instrument,
-    sha256: &str,
     circuits: (i64, i64),
     actions: &[RecordedAction],
-) -> std::result::Result<Option<Observation>, &'static str> {
+) -> std::result::Result<Option<CheckedRow>, &'static str> {
     let day = nivra_core::time::ist_date(row.receipt_ms);
     let price = |paise: i64| -> std::result::Result<Amount, &'static str> {
         Ok(Amount::from_paise(adjust_paise(paise, day, actions)?))
@@ -841,8 +921,7 @@ fn replay_observation(
     if bid > ask || grid.validate(1, bid).is_err() || grid.validate(1, ask).is_err() {
         return Ok(None);
     }
-    let deeper_bids = replay_deeper_bids(&row, i, bid);
-    let (Some(bid_qty), Some(ask_qty), Ok(volume)) = (
+    let (Some(bid_units), Some(ask_units), Ok(volume)) = (
         u64::try_from(row.bid_qty).ok(),
         u64::try_from(row.ask_qty).ok(),
         u64::try_from(row.volume),
@@ -871,38 +950,54 @@ fn replay_observation(
         }
         price(paise)
     };
-    Ok(Some(Observation {
-        key: row.key,
-        quote: Quote {
-            bid,
-            ask,
-            bid_units: bid_qty,
-            deeper_bids,
-            ask_units: ask_qty,
-            source: row.source_ms,
-            receipt: row.receipt_ms,
-        },
-        lower_circuit_limit: band(row.lower_circuit, circuits.0)?,
-        upper_circuit_limit: band(row.upper_circuit, circuits.1)?,
+    Ok(Some(CheckedRow {
+        grid,
+        bid,
+        ask,
+        bid_units,
+        ask_units,
         volume,
         session_vwap,
-        total_buy_quantity: row.fields.total_buy_qty.and_then(|qty| qty.try_into().ok()),
-        total_sell_quantity: row
-            .fields
-            .total_sell_qty
-            .and_then(|qty| qty.try_into().ok()),
-        archive_sha256: Some(sha256.to_owned()),
-        event_at_ms: None,
-        available_at_ms: None,
-        purpose: Some(
-            if row.screening {
-                "scanner"
-            } else {
-                "execution_or_protection"
-            }
-            .into(),
-        ),
+        lower_circuit_limit: band(row.lower_circuit, circuits.0)?,
+        upper_circuit_limit: band(row.upper_circuit, circuits.1)?,
     }))
+}
+
+impl CheckedRow {
+    fn observation(self, row: ReplayQuote, sha256: &str) -> Observation {
+        Observation {
+            quote: Quote {
+                bid: self.bid,
+                ask: self.ask,
+                bid_units: self.bid_units,
+                deeper_bids: replay_deeper_bids(&row, &self.grid, self.bid),
+                ask_units: self.ask_units,
+                source: row.source_ms,
+                receipt: row.receipt_ms,
+            },
+            lower_circuit_limit: self.lower_circuit_limit,
+            upper_circuit_limit: self.upper_circuit_limit,
+            volume: self.volume,
+            session_vwap: self.session_vwap,
+            total_buy_quantity: row.fields.total_buy_qty.and_then(|qty| qty.try_into().ok()),
+            total_sell_quantity: row
+                .fields
+                .total_sell_qty
+                .and_then(|qty| qty.try_into().ok()),
+            archive_sha256: Some(sha256.to_owned()),
+            event_at_ms: None,
+            available_at_ms: None,
+            purpose: Some(
+                if row.screening {
+                    "scanner"
+                } else {
+                    "execution_or_protection"
+                }
+                .into(),
+            ),
+            key: row.key,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -943,9 +1038,10 @@ mod tests {
             tick: Price::try_from(Amount::from_paise(5)).unwrap(),
         };
 
-        let obs = replay_observation(row, &instrument, "deadbeef", (0, 0), &[])
+        let obs = check_observation(&row, &instrument, (0, 0), &[])
             .expect("missing circuit band must not fail corporate-action adjustment")
-            .expect("valid pushed quote must produce an observation");
+            .expect("valid pushed quote must produce an observation")
+            .observation(row, "deadbeef");
         assert_eq!(obs.lower_circuit_limit, Amount::ZERO);
         assert_eq!(obs.upper_circuit_limit, Amount::ZERO);
     }

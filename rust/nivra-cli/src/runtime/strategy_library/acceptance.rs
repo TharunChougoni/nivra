@@ -343,7 +343,7 @@ pub(crate) fn metadata_of(report: &Value) -> std::result::Result<StrategyMetadat
     Ok(metadata)
 }
 
-/// A report that passed every check. Only [`accept`] makes one, so only an
+/// A report that passed every check. Only [`accept_parsed`] makes one, so only an
 /// accepted strategy can be registered.
 pub(crate) struct Accepted<'a> {
     pub report: &'a [u8],
@@ -357,6 +357,9 @@ pub(crate) struct Accepted<'a> {
     pub metadata: StrategyMetadata,
 }
 
+/// Grade stored report bytes. The host grades the tree it encoded with
+/// [`accept_parsed`]; tests and the bench grade bytes they read.
+#[cfg(test)]
 pub(crate) fn accept<'a>(
     report: &'a [u8],
     report_sha256: &str,
@@ -372,7 +375,39 @@ pub(crate) fn accept<'a>(
     }
     let value: Value =
         serde_json::from_slice(report).map_err(|_| refused(Reason::ReportInvalid))?;
-    let parsed: Report = Report::deserialize(&value).map_err(|_| refused(Reason::ReportInvalid))?;
+    grade(report, &value, report_sha256, source, thresholds)
+}
+
+/// [`accept`] for a caller that made `report` from `value` with the canonical
+/// encoding, so the bytes are not parsed again.
+pub(crate) fn accept_parsed<'a>(
+    report: &'a [u8],
+    value: &Value,
+    report_sha256: &str,
+    source: &'a [u8],
+    thresholds: &Thresholds,
+) -> Result<Accepted<'a>, Refused> {
+    if digest(report) != report_sha256 {
+        return Err(Refused {
+            reasons: vec![Reason::ReportHashMismatch],
+            figures: Value::Null,
+        });
+    }
+    grade(report, value, report_sha256, source, thresholds)
+}
+
+fn grade<'a>(
+    report: &'a [u8],
+    value: &Value,
+    report_sha256: &str,
+    source: &'a [u8],
+    thresholds: &Thresholds,
+) -> Result<Accepted<'a>, Refused> {
+    let refused = |reason: Reason| Refused {
+        reasons: vec![reason],
+        figures: Value::Null,
+    };
+    let parsed: Report = Report::deserialize(value).map_err(|_| refused(Reason::ReportInvalid))?;
     if parsed.abi != ABI || parsed.report_version != 1 {
         return Err(refused(Reason::ReportAbiUnsupported));
     }
@@ -382,7 +417,7 @@ pub(crate) fn accept<'a>(
     if digest(source) != parsed.source_sha256 {
         return Err(refused(Reason::SourceHashMismatch));
     }
-    let metadata = metadata_of(&value).map_err(refused)?;
+    let metadata = metadata_of(value).map_err(refused)?;
     let derived = derived(&parsed.fills).map_err(|_| refused(Reason::ReportInvalid))?;
     verify_split(&parsed, &derived).map_err(refused)?;
     let figures = figures(&parsed, &derived);
