@@ -17,15 +17,20 @@ pub(super) fn scan_rest_rows(
     metadata_only: bool,
     mut feature_store: Option<&mut FeatureStore>,
 ) -> Result<()> {
+    // One pass over the batch: each token maps to its first row and how many
+    // rows carry it, so a duplicate still refuses the batch.
+    let mut by_token = std::collections::HashMap::<&str, (&serde_json::Value, usize)>::new();
+    for row in rows.values() {
+        if let Some(token) = row["instrument_token"].as_str() {
+            by_token.entry(token).or_insert((row, 0)).1 += 1;
+        }
+    }
     for instrument in instruments {
-        let matched = rows
-            .values()
-            .filter(|r| r["instrument_token"] == instrument.key)
-            .collect::<Vec<_>>();
-        if matched.len() > 1 {
+        let matched = by_token.get(instrument.key.as_str());
+        if matched.is_some_and(|(_, count)| *count > 1) {
             return Err("duplicate_quote".into());
         }
-        let Some(row) = matched.first() else {
+        let Some((row, _)) = matched else {
             if metadata_only {
                 scan.samples
                     .entry(instrument.key.clone())
@@ -423,10 +428,14 @@ pub(super) fn apply_executable_quotes(
     } = fetched;
     let mut quotes = BTreeMap::new();
     let mut duplicate = BTreeSet::new();
+    let mut by_key = std::collections::HashMap::with_capacity(instruments.len());
+    for i in instruments {
+        by_key.entry(i.key.as_str()).or_insert(i);
+    }
     for row in rows.values() {
-        let Some(i) = instruments
-            .iter()
-            .find(|i| row["instrument_token"] == i.key)
+        let Some(&i) = row["instrument_token"]
+            .as_str()
+            .and_then(|token| by_key.get(token))
         else {
             continue;
         };

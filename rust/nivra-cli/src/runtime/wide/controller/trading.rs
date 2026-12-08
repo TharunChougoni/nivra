@@ -45,7 +45,7 @@ impl Controller {
         }
     }
 
-    fn rank_interval(&self) -> i64 {
+    pub(super) fn rank_interval(&self) -> i64 {
         self.feed_settings()
             .map_or_else(|| self.scan_interval(), |s| s.tick_ms)
     }
@@ -374,7 +374,6 @@ impl Controller {
 
     /// Journal and alert a feed fallback or recovery once per transition.
     pub(super) fn note_feed_transition(&mut self, feed_fallback: bool) -> Result<()> {
-        let c = &self.config;
         if feed_fallback && !self.feed_fallback_seen && !self.feed_health["reason"].is_null() {
             eprintln!(
                 "market_feed_fallback reason={} fallback=rate_limited_rest",
@@ -382,31 +381,17 @@ impl Controller {
                     .as_str()
                     .unwrap_or("feed_unavailable")
             );
-            persist(
-                &mut self.db,
-                c,
-                &self.p,
-                millis(),
-                None,
-                Some(&self.feed_health.to_string()),
-                "market_feed_fallback",
-            )?;
-            self.alerts.emit(Event::MarketFeedFallback,c.session,serde_json::json!({"reason":self.feed_health["reason"],"feed_generation":self.feed_health["reconnects"],"fallback":"rate_limited_rest"}));
+            let health = self.feed_health.to_string();
+            self.persist_book(millis(), None, Some(&health), "market_feed_fallback")?;
+            self.alerts.emit(Event::MarketFeedFallback,self.config.session,serde_json::json!({"reason":self.feed_health["reason"],"feed_generation":self.feed_health["reconnects"],"fallback":"rate_limited_rest"}));
             self.feed_fallback_seen = true;
         } else if !feed_fallback && self.feed_fallback_seen {
             eprintln!("market_feed_recovered mode=ltpc");
-            persist(
-                &mut self.db,
-                c,
-                &self.p,
-                millis(),
-                None,
-                Some(&self.feed_health.to_string()),
-                "market_feed_recovered",
-            )?;
+            let health = self.feed_health.to_string();
+            self.persist_book(millis(), None, Some(&health), "market_feed_recovered")?;
             self.alerts.emit(
                 Event::MarketFeedRecovered,
-                c.session,
+                self.config.session,
                 serde_json::json!({"feed_generation":self.feed_health["reconnects"]}),
             );
             self.feed_fallback_seen = false;
@@ -674,6 +659,7 @@ impl Controller {
 
     /// Rank the entire dated universe before truncating prospects.
     fn rank(&mut self, u: &Universe, now: i64) -> Result<()> {
+        let binding = self.binding()?;
         let c = &self.config;
         let discovery = self
             .event_config
@@ -713,7 +699,7 @@ impl Controller {
                 settings,
                 &projection,
                 &self.scan,
-                &book_binding(c)?,
+                &binding,
             )?;
             let minute_returns = self
                 .feature_store
@@ -779,13 +765,17 @@ impl Controller {
                 "stale":projection["stale_count"]
             });
             self.depth_candidates = super::super::super::discovery::candidates(&projection);
-            checkpoint_scanner(&self.db, &self.scan)?;
+            self.discovery_projection = Some((rank_now, projection));
         }
-        if discovery.is_none() && self.strategy.is_some() {
+        let ranked = discovery.is_some();
+        if !ranked && self.strategy.is_some() {
             self.depth_candidates = crate::runtime::strategy::prospects(&self.scan, now, 20)?
                 .into_iter()
                 .map(|prospect| (prospect.key, Some(prospect.score)))
                 .collect();
+        }
+        if ranked {
+            self.checkpoint_scanner_due(now)?;
         }
         Ok(())
     }
@@ -896,15 +886,7 @@ impl Controller {
     /// Journal a stretch the research tape could not cover.
     pub(super) fn tape_gap(&mut self, now: i64, reason: &str, dropped: usize) -> Result<()> {
         let body = serde_json::json!({"reason":reason,"watched":self.tape.len(),"dropped":dropped});
-        persist(
-            &mut self.db,
-            &self.config,
-            &self.p,
-            now,
-            None,
-            Some(&body.to_string()),
-            QUOTE_TAPE_GAP_EVENT,
-        )
+        self.persist_book(now, None, Some(&body.to_string()), QUOTE_TAPE_GAP_EVENT)
     }
 
     pub(super) fn clear_read_block(&mut self, freshness: i64) -> Result<()> {

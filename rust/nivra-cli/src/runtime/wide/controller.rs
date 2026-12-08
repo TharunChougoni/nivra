@@ -73,6 +73,15 @@ const HISTORY_CANCEL_WAIT: Duration = Duration::from_secs(5);
 /// How long a failed archive coverage read waits before it is tried again.
 const COVERAGE_RETRY_MS: i64 = 60_000;
 
+/// Least time between two scanner checkpoints. The scanner is rebuilt from the
+/// feed and the REST walk, so a restart that loses its last half minute only
+/// re-reads it; a graceful stop always writes it.
+const SCANNER_CHECKPOINT_MS: i64 = 30_000;
+
+/// Least time between two book writes for marks alone. A fill, exit, halt or
+/// any other change beside the marks is written before the pass moves on.
+pub(super) const MARK_CHECKPOINT_MS: i64 = 15_000;
+
 /// How long a degraded archive waits before it tries to open its spool again.
 /// Protection never waits on this; the gap only records evidence debt.
 pub(super) const ARCHIVE_RESTART_MS: i64 = 60_000;
@@ -158,6 +167,8 @@ pub(super) struct Controller {
     previous_fresh_count: Option<u64>,
     feed_worker: Option<super::super::market_feed::Worker>,
     last_scan: i64,
+    /// When the scanner was last written to the book.
+    last_scanner_checkpoint: i64,
     scan: Scanner,
     retry: i64,
     rollover_seen: bool,
@@ -225,11 +236,20 @@ pub(super) struct Controller {
     pub(super) option_strategy: Option<super::strategy_run::StrategyRun>,
     /// The built-in ranking the last rank pass produced, best first.
     live_ranking: Vec<super::super::agent::Ranked>,
+    /// The discovery projection the last rank pass built, with its clock. The
+    /// dashboard reuses it instead of projecting the universe again.
+    discovery_projection: Option<(i64, serde_json::Value)>,
     /// Top-K names the depth read keeps on the research quote tape.
     pub(in crate::runtime::wide) tape: super::tape::TapeWatch,
     event_config_reason: Option<&'static str>,
     event_config: Option<planner::PlannerConfig>,
     pub(super) p: Portfolio,
+    /// When `p` was last written to the book. Marks applied since then wait
+    /// for [`MARK_CHECKPOINT_MS`] or the next write of any kind.
+    last_book_write: i64,
+    /// The book binding hashed for one dated book, keyed by its session and
+    /// directory so an adopted successor hashes its own.
+    binding: Option<(NaiveDate, PathBuf, String)>,
     pub(super) db: Connection,
     lock: AdvisoryLock,
     config: Config,
@@ -751,6 +771,7 @@ impl Controller {
             previous_fresh_count: None,
             feed_worker: None,
             last_scan: 0,
+            last_scanner_checkpoint: millis(),
             scan,
             retry: 0,
             rollover_seen: false,
@@ -799,10 +820,13 @@ impl Controller {
             strategy,
             option_strategy,
             live_ranking: Vec::new(),
+            discovery_projection: None,
             tape: super::tape::TapeWatch::default(),
             event_config_reason,
             event_config,
             p,
+            last_book_write: millis(),
+            binding: None,
             db,
             lock,
             config,
@@ -1121,6 +1145,45 @@ impl Controller {
         Ok(())
     }
 
+    /// The book binding of the current dated book, hashed once per book.
+    pub(super) fn binding(&mut self) -> Result<String> {
+        let c = &self.config;
+        if let Some((session, directory, binding)) = &self.binding
+            && *session == c.session
+            && *directory == c.directory
+        {
+            return Ok(binding.clone());
+        }
+        let binding = book_binding(c)?;
+        self.binding = Some((c.session, c.directory.clone(), binding.clone()));
+        Ok(binding)
+    }
+
+    /// Write the book with the cached binding.
+    pub(super) fn persist_book(
+        &mut self,
+        at: i64,
+        receipt: Option<i64>,
+        raw: Option<&str>,
+        event: &str,
+    ) -> Result<()> {
+        let binding = self.binding()?;
+        persist_bound(&mut self.db, &binding, &self.p, at, receipt, raw, event)?;
+        self.last_book_write = at;
+        Ok(())
+    }
+
+    /// Write the scanner once [`SCANNER_CHECKPOINT_MS`] has passed since the
+    /// last write.
+    pub(super) fn checkpoint_scanner_due(&mut self, now: i64) -> Result<()> {
+        if now.saturating_sub(self.last_scanner_checkpoint) < SCANNER_CHECKPOINT_MS {
+            return Ok(());
+        }
+        checkpoint_scanner(&self.db, &self.scan)?;
+        self.last_scanner_checkpoint = now;
+        Ok(())
+    }
+
     /// Cancel workers, then settle the book for an operator or service stop.
     fn stop(mut self, now: i64) -> Result<()> {
         self.stop_archive()?;
@@ -1141,6 +1204,14 @@ impl Controller {
             agent.stop();
         }
         let details = shutdown::settle(&mut self.db, &self.config, &mut self.p, &intent, now)?;
+        // After the stop is on record: a restart resumes from this scanner,
+        // and a failed write only costs it the scanner's last half minute.
+        if let Err(error) = checkpoint_scanner(&self.db, &self.scan) {
+            eprintln!(
+                "scanner_checkpoint_failed reason={}",
+                failure_code(error.as_ref())
+            );
+        }
         // Consumed last: the request is evidence for a stop that is already
         // recorded, so a crash here leaves the stop and only a stale request.
         let archived = shutdown::consume(&self.config, &intent, now)

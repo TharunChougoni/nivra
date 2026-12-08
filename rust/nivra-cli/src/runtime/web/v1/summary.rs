@@ -6,12 +6,24 @@ pub(crate) fn portfolio_equity(portfolio: &serde_json::Value) -> Option<String> 
         .and_then(|p| p.equity().ok())
         .map(|equity| equity.to_string())
 }
+/// The equity the controller computed for this view, or the portfolio's own
+/// when a view does not carry one.
+fn view_equity(view: &serde_json::Value) -> Option<String> {
+    match view.get("portfolio_equity") {
+        Some(equity) => equity.as_str().map(str::to_owned),
+        None => portfolio_equity(&view["portfolio"]),
+    }
+}
 /// Held marks the view records as older than the executable bound. The view's
 /// `as_of_ms` is the only clock used; a view without one proves nothing stale.
+/// The controller's own list at that clock is used when the view carries it.
 pub(crate) fn stale_held_marks(view: &serde_json::Value) -> Vec<nivra_core::execution::StaleMark> {
     let at = view["as_of_ms"].as_i64().unwrap_or(0);
     if at <= 0 {
         return Vec::new();
+    }
+    if let Some(marks) = view.get("portfolio_stale_marks") {
+        return Vec::deserialize(marks).unwrap_or_default();
     }
     serde_json::from_value::<Portfolio>(view["portfolio"].clone())
         .map(|portfolio| portfolio.stale_marks(at))
@@ -462,7 +474,7 @@ pub(crate) fn build_summary_envelope(view: &serde_json::Value) -> serde_json::Va
     body["capital"] = view["capital"].clone();
     body["sleeves"] = view["sleeves"].clone();
     body["cash"] = portfolio["cash"].clone();
-    body["equity"] = portfolio_equity(portfolio)
+    body["equity"] = view_equity(view)
         .map(serde_json::Value::String)
         .unwrap_or(serde_json::Value::Null);
     body["valuation"] = portfolio_valuation(view);

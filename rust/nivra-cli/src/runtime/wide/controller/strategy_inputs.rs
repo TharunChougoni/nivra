@@ -20,6 +20,47 @@ fn clock(quote: &Quote) -> (i64, i64) {
     (quote.source, quote.receipt)
 }
 
+/// What a held receipt that only moves marks leaves unchanged: everything
+/// the book persists except position marks and the equity high-water marks.
+/// Any difference is a fill, exit, halt, trailed stop or health change.
+#[derive(PartialEq)]
+struct Durable {
+    fills: usize,
+    settlements: usize,
+    allocations: usize,
+    cash: nivra_core::finance::Amount,
+    flags: [bool; 3],
+    health: String,
+    positions: Vec<nivra_core::execution::Position>,
+    risk: Option<nivra_core::risk::RiskState>,
+}
+
+impl Durable {
+    fn of(p: &Portfolio) -> Self {
+        Self {
+            fills: p.fills.len(),
+            settlements: p.settlements.len(),
+            allocations: p.allocations.len(),
+            cash: p.cash,
+            flags: [p.halted, p.stopped, p.closed],
+            health: p.health.clone(),
+            positions: p
+                .positions
+                .values()
+                .map(|position| nivra_core::execution::Position {
+                    mark: position.entry,
+                    marked_at: 0,
+                    ..position.clone()
+                })
+                .collect(),
+            risk: p.risk.clone().map(|mut risk| {
+                risk.high_water = nivra_core::finance::Amount::ZERO;
+                risk
+            }),
+        }
+    }
+}
+
 impl Inputs {
     fn matches(index: &BTreeMap<String, (i64, i64)>, scan: &Scanner, key: &str, now: i64) -> bool {
         executable(scan, key, now).is_some_and(|quote| index.get(key) == Some(&clock(&quote)))
@@ -274,23 +315,18 @@ impl Controller {
         }
         let mut changed = false;
         if !updates.held.is_empty() {
-            let protects_live = updates
-                .held
-                .iter()
-                .any(|(key, _)| self.p.positions.contains_key(key));
-            let tx = protects_live
-                .then(|| {
-                    self.db
-                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                })
-                .transpose()?;
-            let mut next = self.p.clone();
+            let before = Durable::of(&self.p);
             let mut newest_held = None;
             let mut held_samples = BTreeMap::new();
             let mut shadow_receipts = Vec::new();
-            let shadow = self.strategy.as_ref().and_then(|run| run.shadow_slot());
+            let shadowed = self
+                .strategy
+                .as_ref()
+                .and_then(|run| run.shadow_slot())
+                .is_some();
             for (key, point) in updates.held {
-                let Some(instrument) = next
+                let Some(instrument) = self
+                    .p
                     .positions
                     .get(&key)
                     .map(|position| &position.instrument)
@@ -313,17 +349,19 @@ impl Controller {
                     continue;
                 };
                 changed |= quote.bid_units > 0 && quote.ask_units > 0;
-                if shadow.is_some() {
+                if shadowed {
                     shadow_receipts.push(BTreeMap::from([(key.clone(), quote.clone())]));
                 }
-                if !next.positions.contains_key(&key) {
+                if !self.p.positions.contains_key(&key) {
                     if let Some(quote) = sample.executable.as_mut() {
-                        next.restore_quote_depth(&key, quote);
+                        self.p.restore_quote_depth(&key, quote);
                     }
                     continue;
                 }
+                // The receipt applies to the book in place: a failure leaves
+                // it as it was and stops the controller before any write.
                 let remaining = apply_protection_receipt(
-                    &mut next,
+                    &mut self.p,
                     ProtectionReceipt {
                         session: self.config.session,
                         at_ms: now,
@@ -335,21 +373,18 @@ impl Controller {
                 sample.executable = remaining.into_values().next();
                 newest_held = Some(point.receipt);
             }
-            if let (Some(receipt), Some(tx)) = (newest_held, tx) {
-                persist_state(
-                    &tx,
-                    &self.config,
-                    &next,
-                    millis(),
-                    Some(receipt),
-                    None,
-                    "pushed_protection",
-                )?;
-                tx.commit()?;
-                self.p = next;
+            if let Some(receipt) = newest_held {
+                // A fill, exit, halt or protection change is written before
+                // the pass moves on; marks alone wait for the checkpoint.
+                let now = millis();
+                if Durable::of(&self.p) != before
+                    || now.saturating_sub(self.last_book_write) >= super::MARK_CHECKPOINT_MS
+                {
+                    self.persist_book(now, Some(receipt), None, "pushed_protection")?;
+                }
             }
             self.scan.samples.extend(held_samples);
-            if let Some(slot) = shadow {
+            if let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot()) {
                 for receipt in shadow_receipts {
                     slot.receipts(receipt);
                 }

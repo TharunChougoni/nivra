@@ -352,11 +352,11 @@ impl Worker {
                     .points
                     .iter()
                     .map(|(key, point)| {
-                        let mut point = point.clone();
-                        if cache.held.contains(key) || cache.strategy_keys.contains(key) {
-                            point.depth = None;
-                        }
-                        (key.clone(), point)
+                        // The book drains held and strategy depth itself, so
+                        // that depth is never copied here.
+                        let drained = cache.held.contains(key) || cache.strategy_keys.contains(key);
+                        let depth = if drained { None } else { point.depth.clone() };
+                        (key.clone(), Point { depth, ..*point })
                     })
                     .collect()
             } else {

@@ -524,15 +524,29 @@ pub(in crate::runtime) fn persist(
     raw: Option<&str>,
     event: &str,
 ) -> Result<()> {
+    persist_bound(db, &book_binding(c)?, p, at, receipt, raw, event)
+}
+
+/// [`persist`] with the book binding the caller already hashed for this
+/// dated book.
+pub(super) fn persist_bound(
+    db: &mut Connection,
+    binding: &str,
+    p: &Portfolio,
+    at: i64,
+    receipt: Option<i64>,
+    raw: Option<&str>,
+    event: &str,
+) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    persist_state(&tx, c, p, at, receipt, raw, event)?;
+    persist_state(&tx, binding, p, at, receipt, raw, event)?;
     tx.commit()?;
     Ok(())
 }
 
 fn persist_state(
     tx: &rusqlite::Transaction<'_>,
-    c: &Config,
+    binding: &str,
     p: &Portfolio,
     at: i64,
     receipt: Option<i64>,
@@ -547,7 +561,7 @@ fn persist_state(
     )?;
     tx.execute(
         "INSERT INTO state VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-        rusqlite::params![book_binding(c)?, serde_json::to_string(p)?],
+        rusqlite::params![binding, serde_json::to_string(p)?],
     )?;
     Ok(())
 }

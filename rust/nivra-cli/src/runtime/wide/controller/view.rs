@@ -282,23 +282,30 @@ impl Controller {
         }
     }
 
+    /// The scanner projection for the dashboard. The last rank pass's
+    /// projection is reused while it is no older than one rank interval; a
+    /// quiet ranker gets a fresh projection, so ages never freeze.
     pub(super) fn discovery_status(&self) -> Option<serde_json::Value> {
-        let cached_live = self.shadow_selection.cached_live().cloned();
-        let mut discovery_status = self
+        let settings = self
             .event_config
             .as_ref()
-            .and_then(|cfg| cfg.discovery.as_ref())
-            .and_then(|settings| {
-                self.universe.as_ref().map(|u| {
-                    super::super::super::discovery::project_with_live(
-                        &self.scan,
-                        &u.instruments,
-                        settings,
-                        millis(),
-                        cached_live.as_ref(),
-                    )
-                })
-            });
+            .and_then(|cfg| cfg.discovery.as_ref())?;
+        let u = self.universe.as_ref()?;
+        let now = millis();
+        let mut discovery_status = match &self.discovery_projection {
+            Some((at, projection))
+                if (0..=self.rank_interval()).contains(&now.saturating_sub(*at)) =>
+            {
+                Some(projection.clone())
+            }
+            _ => Some(super::super::super::discovery::project_with_live(
+                &self.scan,
+                &u.instruments,
+                settings,
+                now,
+                self.shadow_selection.cached_live(),
+            )),
+        };
         if let Some(serde_json::Value::Object(health)) = discovery_status.as_mut()
             && let Some(telemetry) = self.scan_telemetry.as_object()
         {
@@ -378,7 +385,8 @@ impl Controller {
             .as_ref()
             .and_then(|d| d["fresh_count"].as_u64())
             .unwrap_or(0);
-        if let Ok(equity) = self.p.equity()
+        let equity = self.p.equity().ok();
+        if let Some(equity) = equity
             && let Ok(mut series) = self.equity_series.lock()
             && let Err(error) = equity::sample(
                 &self.db,
@@ -458,6 +466,10 @@ impl Controller {
                 })
                 .collect::<std::collections::BTreeMap<_, _>>()
         );
+        // The summary reads these instead of parsing the portfolio again.
+        v_json["portfolio_equity"] = serde_json::json!(equity.map(|equity| equity.to_string()));
+        v_json["portfolio_stale_marks"] =
+            serde_json::to_value(self.p.stale_marks(completed_at_ms))?;
         v_json["research_context"] = research_context_status;
         v_json["controller_heartbeat"] = super::super::super::operational_health::heartbeat(
             completed_at_ms,
