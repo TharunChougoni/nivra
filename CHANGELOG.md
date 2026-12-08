@@ -4,6 +4,21 @@
 
 ### Fixed
 
+- **Workspace crate split and vertical E2E test consolidation (Phase 6).**
+  Reshaped the Rust workspace into 8 layered crates: renamed `nivra-sandbox`
+  to `nivra-luau` (owning the Luau VM, static AST check, and worker runners),
+  extracted `nivra-web` (HTTP/SSE dashboard server, v1 projections, redaction,
+  and embedded React `v2` bundle) and `nivra-engine` (paper controller, market
+  feeds, strategy execution, sleeve rotation, pi lanes, autoresearch, and
+  rollover) out of `nivra-cli`, left `nivra-cli` as a thin CLI + preflight +
+  updater binary, and switched `nivra-tools live-sim` to run
+  `nivra_engine::runtime::live_sim` directly in-process (removing the hidden
+  `nivra live-sim` subcommand). Consolidated fragmented runtime/web unit tests
+  outside `nivra-core` and `nivra-luau` into vertical E2E suites
+  (`nivra-engine/src/runtime/e2e_tests/` and `nivra-web/src/web/e2e_tests.rs`),
+  removing ~36.7k LOC of mocked test scaffolding and tightening the test budget
+  from `588` to `222`. Upgrade: rebuild the `nivra` binary (`nivra-cli`) and
+  ensure dashboard builds target `rust/nivra-web/src/web/v2`.
 - **Storage, lock, and dashboard label consolidation (Phase 5).** Inter-lane
   research requests (`lane_messages` and `lane_message_events`) now live in
   `<sessions_root>/research/research.sqlite` instead of a separate

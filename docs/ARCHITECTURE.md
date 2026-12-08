@@ -8,12 +8,14 @@ no live order path.
 
 | Crate | Owns |
 | --- | --- |
-| `nivra-core` | Decimal finance, fees, instruments and calendar, quotes, paper execution and replay |
-| `nivra-store` | SQLite ledger, durable journals and writer bindings |
-| `nivra-cli` | The `nivra` and `nivra-analysis` binaries: controller, scanner, pi lanes, history, dashboard, recovery and updater |
-| `nivra-research` | Research jobs, leases, the systemd/bubblewrap worker for registered analyses, Luau archive bar jobs and result contracts |
-| `nivra-luau` | Embedded Luau VM and hardened worker containment, with no CLI |
-| `nivra-tools` | Release assembly, repository checks and offline replay tools |
+| `nivra-core` | Decimal finance, fees, instruments and calendar, quotes, paper execution, risk, selection policy, and replay |
+| `nivra-store` | SQLite ledger, durable journals, `research.sqlite`, writer bindings, and TimescaleDB market archive |
+| `nivra-luau` | Embedded Luau VM, static AST safety review, and hardened worker containment, with no CLI |
+| `nivra-research` | Research jobs, leases, the systemd/bubblewrap worker for registered analyses, Luau archive bar jobs, option backtest, and result contracts |
+| `nivra-web` | Authenticated read-only HTTP/SSE dashboard server, v1 API projections, secret redaction, operational health, and the embedded React `v2` bundle |
+| `nivra-engine` | Paper controller, Upstox feeds, strategy execution, sleeve rotation, pi agent lanes, autoresearch loop, rollover, and alerts |
+| `nivra-cli` | Thin `nivra` and `nivra-analysis` binaries: CLI dispatch, config preflight, and signed updater |
+| `nivra-tools` | Release assembly, repository checks, `live-sim`, `bar-bench`, and offline replay tools |
 
 The paper controller and offline replay share one financial engine,
 `nivra-core`. Research cannot place, size or promote a trade.
@@ -115,14 +117,17 @@ financial writer ownership or credentials.
 
 ## Module map
 
-| Path under `rust/nivra-engine/src/runtime/` | Owns |
+| Path | Owns |
 | --- | --- |
-| `wide/controller.rs` | The dated paper loop |
-| `agent/` | The pi agent client, lane runner, trigger engine and tool bridge |
-| `harness/` | Lane tool schemas, argument checks and the data-tool executor |
-| `planner.rs`, `planner/` | Paper policy shape and hash, the trade plan validator and the brief's call-time evidence |
-| `web_tools/` | Opt-in web search, fetch and news tools for the decision and research lanes |
-| `web/` | Dashboard API and the embedded React bundle |
+| `rust/nivra-engine/src/runtime/wide/controller.rs` | The dated paper loop |
+| `rust/nivra-engine/src/runtime/market_feed/` | Upstox WebSocket (`ltpc` + `full`), quote cache, and observation batching |
+| `rust/nivra-engine/src/runtime/strategy_rotation/` | Cash & options sleeve selection and comparison-backed rotation |
+| `rust/nivra-engine/src/runtime/autoresearch/` | Goal-mode autonomous research loop, in-process `archive_bars`, and holdout confirmation |
+| `rust/nivra-engine/src/runtime/agent/` | The pi agent client, lane runner, trigger engine and tool bridge |
+| `rust/nivra-engine/src/runtime/harness/` | Lane tool schemas, argument checks and the data-tool executor |
+| `rust/nivra-engine/src/runtime/planner.rs`, `planner/` | Paper policy shape and hash, and the brief's call-time evidence |
+| `rust/nivra-engine/src/runtime/web_tools/` | Opt-in web search, fetch and news tools for the research lane |
+| `rust/nivra-web/src/web/` | Authenticated HTTP/SSE dashboard API and the embedded React `v2` bundle |
 
 The freshness limit is `nivra_core::market::MAX_FINANCIAL_AGE` (2 seconds).
 Quote receipt timestamps are archived unchanged.

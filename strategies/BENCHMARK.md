@@ -152,7 +152,7 @@ archived NSE quote receipts through the production research-lane path:
 worker (each depth receipt is one `on_observation(obs)` call; held exits run first), then
 `strategy_library::acceptance::accept` with the default thresholds. The
 bench is the ignored test `action_bench` in
-`rust/nivra-cli/src/runtime/harness/research/backtest/action_bench.rs`. It
+`rust/nivra-engine/src/runtime/harness/research/backtest/action_bench.rs`. It
 shares the `backtest` tool's replay and acceptance code and skips only the
 model call, library registration and the tool's admission caps.
 
@@ -195,7 +195,7 @@ session and does not grade acceptance.
 
 ```sh
 printf '%s' research > /tmp/archive-password && chmod 600 /tmp/archive-password
-cargo test -p nivra-cli --locked action_bench -- --ignored --nocapture --exact \
+cargo test -p nivra-engine --lib --locked action_bench -- --ignored --nocapture --exact \
   runtime::harness::research::backtest::action_bench::action_bench
 ```
 

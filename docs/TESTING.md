@@ -15,7 +15,7 @@ existing scenario when you can, and avoid duplicate micro-tests.
 - Each Rust fixture owns a unique `tempfile::tempdir()`. Never coordinate tests
   through a fixed `/tmp` path, a process-wide environment change or a shared
   lock file.
-- Take advisory locks in fixtures with `nivra_cli::lock::AdvisoryLock`. If a
+- Take advisory locks in fixtures with `nivra_engine::lock::AdvisoryLock`. If a
   test returns an unexplained `*_locked` result, find the leak. Do not retry or
   serialize the suite to hide it.
 - Do not refresh the frozen golden vectors in `fixtures/rust/` to hide a
@@ -40,15 +40,23 @@ asset hashes.
 
 ## Coverage map
 
+Pure unit tests live in `nivra-core` and `nivra-luau`. Multi-step protocol and
+state-machine invariants are model-checked with TLA+ under `.agents/skills/`.
+Higher layers (`nivra-engine`, `nivra-web`, `nivra-cli`, `nivra-store`,
+`nivra-research`) are covered by vertical E2E scenario tests over real SQLite
+books, real TCP sockets, and real `nivra strategy-worker` subprocesses.
+
 | Area | What the tests prove | Where |
 | --- | --- | --- |
-| Finance and execution | Exact costs and rounding, cash and held units, tick and lot identity, atomic fills, 2-second receipts | `nivra-core/tests`, runtime execution tests |
-| Storage and recovery | Writer fencing, crash boundaries, stopped and halted state, dated pointers, carry seals | `nivra-store`, runtime controller tests |
-| pi lanes and planner | Strict JSON and tools, evidence checks, failed calls, cancellation, plan supersession | `runtime/agent`, `runtime/planner`, `runtime/harness` |
-| Data and history | Source times, malformed rows, immutable receipts, missing bars, partial coverage | Parser, download and preparation fixtures |
-| Dashboard | Bearer, Host, method and origin checks, bounded inputs, redaction, no trading controls | Runtime web tests and `web/v2/src` |
-| Delivery | Immutable tags and checksums, update admission, rollback on failed health | Updater and preflight tests |
-| Research | Registration hashes, leases, hostile output, cancellation, no unsandboxed fallback | `nivra-research` |
+| Finance, risk, and sleeves | Exact costs and rounding, cash and held units, tick and lot identity, atomic fills, 2-second receipts, risk latches, selection policy | `nivra-core` pure unit tests |
+| Luau sandbox and static check | AST safety bounds, worker limits, deterministic bar & action execution | `nivra-luau` pure unit tests |
+| Storage and recovery | Writer fencing, crash boundaries, stopped and halted state, dated pointers, carry seals, `research.sqlite` | `nivra-store`, `nivra-engine/src/runtime/e2e_tests/book_and_rollover.rs` |
+| Strategy execution and feeds | Hardened `nivra strategy-worker` IPC, cash/options fills, Full-socket subscription reconciliation and REST fallback | `nivra-engine/src/runtime/e2e_tests/{strategy_execution,market_feed_and_archive}.rs` |
+| Sleeve rotation, autoresearch, and pi lanes | 1-day comparison rotation, Goal-mode autoresearch & holdout crash retry, strict JSON tools, trigger replay, lane budgets | `nivra-engine/src/runtime/e2e_tests/{sleeve_rotation,autoresearch_goal,agent_lanes}.rs` |
+| Dashboard | Real TCP server, bearer/Host/method/Origin checks, bounded inputs, secret redaction, SSE/long-poll events, bundle integrity | `nivra-web/src/web/e2e_tests.rs` and `rust/nivra-web/src/web/v2/src/` |
+| Delivery | Immutable tags and checksums, update admission, rollback on failed health | `nivra-cli` updater and preflight tests |
+| Research workers | Registration hashes, leases, hostile output, cancellation, no unsandboxed fallback, archive bar & option backtests | `nivra-research` |
+| Formal state-machine invariants | Full-socket subscription safety, bar backtest split/embargo/cash isolation, release lifecycle, daily scale integrity, sleeve rotation, daily finalist promotion | `.agents/skills/*/model/*.tla` (6 TLC models) |
 
 ## Limits
 
@@ -101,7 +109,7 @@ beside it:
 
 ```sh
 cargo build --release --locked -p nivra-cli --bins
-TMPDIR=/tmp cargo test --release --locked -p nivra-cli --bin nivra a_decade_campaign -- --ignored --nocapture
+TMPDIR=/tmp cargo test --release --locked -p nivra-engine --lib a_decade_campaign -- --ignored --nocapture
 ```
 
 The ignored `shipped_option_strategies_backtest_loaded_releases` test runs
@@ -116,22 +124,6 @@ Set `NIVRA_OPTION_BACKTEST_REPORT_DIR` to an existing directory to save each
 report there, without its timing and source digest. Compare the files from
 two builds to prove that a change to the engine or a shipped strategy's code
 left every trade and total unchanged.
-
-### Synthetic feed load
-
-Run the feed probe in a release build on Linux.
-
-```sh
-NIVRA_FEED_LOAD=1 cargo test --release -p nivra-cli --bin nivra --locked \
-  synthetic_feed_load -- --ignored --nocapture
-```
-
-The probe alternates six-second idle and 540-message-per-second samples.
-It measures CPU time on the feed reader and observation preparation threads,
-and counts each time either thread returns from its wait. It runs the
-protobuf decoder, screening snapshot, selection, and observation encoder
-with 2,000 keys, 20 in full mode. The strategy worker, book transaction, and
-network are outside this probe.
 
 ### Local live-bot simulation (`nivra-tools live-sim`)
 

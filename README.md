@@ -17,7 +17,7 @@ Nivra is an experimental Rust paper-trading engine and research platform for **N
 
 ## Highlights
 
-- **Algorithms-first, low-latency execution:** Sandboxed Luau strategy workers (`nivra-sandbox` + Landlock, zero network) run accepted or shipped reference strategies on both funded sleeves — **Cash** (`bollinger_reversion`, `vwap_trend`, `opening_range_breakout`) and **Options** (`nifty_option_orb_vwap`, `nifty_option_momentum_pullback`) — with full stage-by-stage latency histograms from quote receipt to fill gate.
+- **Algorithms-first, low-latency execution:** Sandboxed Luau strategy workers (`nivra-luau` + Landlock, zero network) run accepted or shipped reference strategies on both funded sleeves — **Cash** (`bollinger_reversion`, `vwap_trend`, `opening_range_breakout`) and **Options** (`nifty_option_orb_vwap`, `nifty_option_momentum_pullback`) — with full stage-by-stage latency histograms from quote receipt to fill gate.
 - **Three canonical model lanes (`pi` agent):**
   - **Desk** (`desk` / `portfolio` role) — supervises strategy selection across both cash and options sleeves.
   - **Review** (`reviewer` role) — grades closed sessions and approves or rejects learned research skills.
@@ -35,11 +35,11 @@ Nivra is an experimental Rust paper-trading engine and research platform for **N
 
 | Layer | Technology | Responsibility |
 | --- | --- | --- |
-| **Controller & execution gate** | Rust (`nivra-cli`, `nivra-core`) | Upstox WebSocket/REST feeds, universe & option-chain prep, paper fills, stops/targets/expiry, sleeve fencing |
-| **Strategy workers** | Locked Luau (`nivra-sandbox`) | Landlock-isolated, no-network `strategy_actions_luau_v1` and `archive_bars_luau_v1` execution & replay |
+| **Controller & execution gate** | Rust (`nivra-engine`, `nivra-core`) | Upstox WebSocket/REST feeds, universe & option-chain prep, paper fills, stops/targets/expiry, sleeve fencing |
+| **Strategy workers** | Locked Luau (`nivra-luau`) | Landlock-isolated, no-network `strategy_actions_luau_v1` and `archive_bars_luau_v1` execution & replay |
 | **Model lanes** | TypeScript (`agent/` on `pi`) | **Desk**, **Review**, and **Research** turns with isolated sessions, budgets, and tool bridges |
 | **Market archive & books** | TimescaleDB + SQLite (`nivra-store`) | Market data archive in Postgres/TimescaleDB; paper ledger, journals, and research memory in SQLite |
-| **Dashboard** | React + Vite (`web/v2`) | Embedded authenticated read-only workspace served over SSE |
+| **Dashboard** | Rust + React/Vite (`nivra-web`) | Embedded authenticated read-only workspace served over HTTP/SSE |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DIRECTION.md](docs/DIRECTION.md) for the full design.
 
@@ -92,11 +92,13 @@ Nivra ships with 20+ reference strategies under [strategies/](strategies/README.
 | Path | Responsibility |
 | --- | --- |
 | `rust/nivra-core` | Decimal finance, statutory fees, instruments, exchange calendar, quotes, paper execution, replay rules |
-| `rust/nivra-store` | SQLite paper books, durable journals, research memory, and TimescaleDB market archive |
-| `rust/nivra-sandbox` | Landlock strategy sandbox and replay containment |
-| `rust/nivra-research` | Archive bar backtest worker, option replay, and job leases |
-| `rust/nivra-cli` | `nivra` binary: controller, feeds, strategy executor, agent lanes, dashboard, updater |
-| `rust/nivra-tools` | Release assembly, Ed25519 signing/verification, test budget, and doc checks |
+| `rust/nivra-store` | SQLite paper books, durable journals, `research.sqlite`, and TimescaleDB market archive |
+| `rust/nivra-luau` | Embedded Luau VM, static AST safety check, and Landlock strategy worker containment |
+| `rust/nivra-research` | Archive bar backtest engine, option backtest, and sandboxed research workers |
+| `rust/nivra-web` | Authenticated HTTP/SSE dashboard API, redaction, operational health, and React `v2` bundle |
+| `rust/nivra-engine` | Paper controller, market feeds, strategy execution, sleeve rotation, pi lanes, autoresearch, rollover |
+| `rust/nivra-cli` | Thin `nivra` & `nivra-analysis` binaries: CLI subcommands, preflight, and signed updater |
+| `rust/nivra-tools` | Release assembly, Ed25519 signing/verification, `live-sim`, `bar-bench`, test budget, and doc checks |
 | `agent/` | TypeScript `pi` agent package (lanes, prompts, skills, tool bridge) |
 | `strategies/` | Shipped reference strategies and benchmarks |
 | `packaging/rust/` | Systemd units, configuration reference, and example configs |

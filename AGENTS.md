@@ -104,21 +104,27 @@ The workspace is layered. A crate may depend only on crates below it:
 | Crate | Owns | Depends on |
 | --- | --- | --- |
 | `nivra-core` | Domain types and pure rules: money, instruments, execution, fees, strategy contracts | nothing in the workspace |
-| `nivra-store` | Persistence: SQLite paper books, the TimescaleDB market archive, research job queues | core |
-| `nivra-luau` | Bounded Python execution and the pinned research environment | core |
-| `nivra-research` | The research worker: archive bar jobs and sandboxed runs | core, store, sandbox |
-| `nivra-cli` | The `nivra` binary: controller, lanes, dashboard, updater, commands | all of the above |
-| `nivra-tools` | Developer tools: release checks, test budget, benches | all of the above |
+| `nivra-store` | Persistence: SQLite paper books, the TimescaleDB market archive, `research.sqlite` | core |
+| `nivra-luau` | Embedded Luau VM, static AST safety check, hardened worker runners | core |
+| `nivra-research` | The research worker: archive bar jobs, option backtest, sandboxed runs | core, store, luau |
+| `nivra-web` | Authenticated HTTP/SSE dashboard API, redaction, operational health, React `v2` bundle | core, store |
+| `nivra-engine` | Paper runtime: controller, feeds, strategy execution, sleeve rotation, pi lanes, autoresearch, rollover | core, store, luau, research, web |
+| `nivra-cli` | Thin `nivra` & `nivra-analysis` binaries: CLI dispatch, preflight, updater, release signature | core, store, luau, research, engine |
+| `nivra-tools` | Developer tools: `live-sim`, `bar-bench`, release checks, test budget | core, store, luau, research, engine, cli |
 
 - Put a rule in the lowest crate that can own it. Domain logic goes in
   `nivra-core` as pure functions. I/O stays in `nivra-store` or at the edge in
-  `nivra-cli`.
-- In `nivra-cli/src/runtime/`, one directory per area (`wide/`, `agent/`,
-  `market_archive/`, `harness/`, `web/`). `area.rs` holds the public surface,
-  `area/*.rs` the parts. Split by responsibility so a typical change touches
-  one file. Treat about 800 lines as the point to split.
-- Tests sit next to the code: `area/tests.rs`, or `area/tests/*.rs` named for
-  what they test. Integration tests that need a service are `#[ignore]`d.
+  `nivra-engine` / `nivra-web` / `nivra-cli`.
+- In `nivra-engine/src/runtime/`, one directory per area (`wide/`, `agent/`,
+  `market_archive/`, `market_feed/`, `harness/`, `autoresearch/`, `rollover/`).
+  `area.rs` holds the public surface, `area/*.rs` the parts. Split by
+  responsibility so a typical change touches one file. Treat about 800 lines as
+  the point to split.
+- Keep pure unit tests in `nivra-core` and `nivra-luau`; outside those two
+  crates, prefer vertical E2E scenario tests (`nivra-engine/src/runtime/e2e_tests/`,
+  `nivra-web/src/web/e2e_tests.rs`, `nivra-cli` integration tests) and TLA+
+  models for multi-step state machines. Integration tests that need a local
+  service are `#[ignore]`d.
 - Market data lives only in the TimescaleDB archive. Paper books hold ledger
   events and archive references, not bulk quote bodies.
 - The dashboard source is `rust/nivra-web/src/web/v2/src/`. Text for
