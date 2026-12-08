@@ -1422,9 +1422,11 @@ fn record_fallback_comparison(c: &Config, cfg: &planner::PlannerConfig, cutoff_m
     let dates = [prev, c.session];
     let legs = [
         json!({"run_id":incumbent,"status":"reported",
+            "net_with_open_marks":"-120","strategy_failures":{},
             "summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50","turnover":"15000"},
             "tape":{"dates":dates,"strategy_calls":10}}),
         json!({"run_id":challenger,"status":"reported",
+            "net_with_open_marks":"600","strategy_failures":{},
             "summary":{"net_pnl":"600","worst_drawdown":"15","fees":"1.10","turnover":"20000"},
             "tape":{"dates":dates,"strategy_calls":10}}),
     ];

@@ -9,13 +9,15 @@
 //! reads one.
 //!
 //! A strategy that ran and lost this session can rotate in code even after the
-//! lane spends its budget. A completed comparison must name an eligible
+//! lane spends its budget, intraday as soon as the session's comparison proves
+//! a better eligible challenger. A completed comparison must name an eligible
 //! challenger before the host rotates to an accepted strategy. Without a
 //! usable comparison (none ran, it was refused, or it speaks to another
-//! incumbent, policy or session) the cash sleeve may still leave for a
-//! configured fallback or stand down, recorded as
-//! [`COMPARISON_UNAVAILABLE_FALLBACK`], so a lost comparison never pins a
-//! losing strategy in place.
+//! incumbent, policy or session) a losing cash sleeve may still leave for a
+//! configured fallback, recorded as [`COMPARISON_UNAVAILABLE_FALLBACK`], so a
+//! lost comparison never pins a losing strategy in place. A strategy that is
+//! not losing leaves for a fallback without a comparison only when one cannot
+//! run.
 use crate::runtime::decision_journal::StrategySessionResult;
 use crate::runtime::harness::research::{comparison::policy_sha256, comparison_evidence};
 use crate::runtime::strategy_library::{Library, choice};
@@ -49,18 +51,21 @@ pub(crate) enum Evidence {
 pub(crate) const COMPARISON_UNAVAILABLE_FALLBACK: &str = "comparison_unavailable_fallback";
 
 /// Whether a cash switch to `target` may skip the comparison: the target is a
-/// configured fallback or a stand-down, a strategy runs, and no usable
-/// comparison speaks to it. Accepted-to-accepted switches always need the
+/// configured fallback or a stand-down, a strategy runs, no usable comparison
+/// speaks to it, and either the strategy lost this session or the comparison
+/// was refused and cannot run. Accepted-to-accepted switches always need the
 /// comparison.
 pub(crate) fn fallback_override(
     target: Option<&str>,
     evidence: &Evidence,
     running: Option<&str>,
+    losing: bool,
     session: NaiveDate,
     policy_sha256: &str,
 ) -> bool {
     running.is_some()
         && target.is_none_or(|target| target.starts_with("fallback:"))
+        && (losing || matches!(evidence, Evidence::Refused(_)))
         && evidence.unavailable(running, session, policy_sha256)
 }
 
@@ -258,6 +263,7 @@ pub(crate) fn choose(book: &Book, library: &Library, proposer: Proposer<'_>) -> 
             risk_capacity_ok: book.risk_capacity_ok,
             session: book.session,
             session_boundary: book.session_boundary,
+            incumbent_losing: running.is_some_and(|running| lost(&book.results, running)),
             last_switch_session: book.last_switch_session,
             capital: book.capital,
         },
@@ -275,8 +281,9 @@ pub(crate) fn choose(book: &Book, library: &Library, proposer: Proposer<'_>) -> 
     }
 }
 
-/// What the host's own scan proposes: leave a strategy that ran and lost, or,
-/// at the session boundary, follow the comparison's challenger.
+/// What the host's own scan proposes: leave a strategy that ran and lost, or
+/// follow the comparison's challenger. The selector decides whether that may
+/// happen before the boundary.
 fn host_proposal(book: &Book, losing: bool) -> Step {
     let Some(running) = book.running.as_deref() else {
         return Step::Keep;
@@ -321,7 +328,14 @@ fn select_on_loss(
             .iter()
             .find(|id| id.starts_with("fallback:"))
             .filter(|id| {
-                fallback_override(Some(id), evidence, Some(running), session, policy_sha256)
+                fallback_override(
+                    Some(id),
+                    evidence,
+                    Some(running),
+                    true,
+                    session,
+                    policy_sha256,
+                )
             })
     {
         return Step::Rotate(fallback.clone());
@@ -637,6 +651,33 @@ mod tests {
             assert_eq!(host.proposal, Step::Rotate("fallback:calm".into()));
             assert_eq!(host.decision, switch);
             assert_eq!(host.record.authority, "host");
+        }
+        // A strategy that is not losing leaves for a fallback without a
+        // comparison only when one cannot run.
+        for (evidence, decision) in [
+            (
+                Evidence::None,
+                Decision::Keep {
+                    reason: "comparison_required".into(),
+                    awaiting: Vec::new(),
+                },
+            ),
+            (
+                Evidence::Refused("comparison_window_protected".into()),
+                switch.clone(),
+            ),
+        ] {
+            let book = book("accepted-x", evidence, Vec::new());
+            let desk = choose(
+                &book,
+                &library,
+                Proposer::Desk {
+                    turn_id: "turn-1",
+                    target: Some("fallback:calm"),
+                    reason: "flat tape",
+                },
+            );
+            assert_eq!(desk.decision, decision);
         }
         // A comparison still in flight is waited for, not overridden or asked
         // for twice.

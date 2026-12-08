@@ -4,6 +4,7 @@
 //! ```text
 //! <sessions_root>/strategy-library/
 //!   entries/<strategy_id>.json   accepted replay for each (source, params)
+//!   options-entries/<strategy_id>.json   one accepted options version
 //!   sources/<source_sha256>.luau   content-addressed strategy source
 //!   reports/<report_sha256>.json content-addressed acceptance replay
 //!   controls.json                owner pin/disable/rollback log, append-only
@@ -49,7 +50,7 @@ const MAX_HOLDOUTS_BYTES: u64 = 1024 * 1024;
 /// Identity of the atomically published strategy choices. Sources and reports
 /// are content-addressed and verified when the controller resolves a choice.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ChoiceRevision([Option<FileStamp>; 2]);
+pub(crate) struct ChoiceRevision([Option<FileStamp>; 3]);
 
 /// Who wrote the strategy, where known.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -717,6 +718,7 @@ impl Library {
         Ok(ChoiceRevision([
             identity("controls.json")?,
             identity("entries")?,
+            identity(options::ENTRIES)?,
         ]))
     }
 

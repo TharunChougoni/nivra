@@ -369,12 +369,30 @@ fn apply_selection(
     let policy = cfg
         .strategy_policy()
         .map_err(|e| crate::runtime::harness::failure_reason(e.as_ref()))?;
+    // The book's own results say whether the running strategy lost this
+    // session: only then may the lane leave it for a fallback without a
+    // comparison, or switch before the boundary.
+    let running = crate::runtime::strategy_library::choice::choose(&library, &policy)?
+        .running
+        .map(|running| running.run_id());
+    // A book not yet created has no results: nothing ran.
+    let book_path = c.directory.join("paper.sqlite");
+    let results = match running.as_deref() {
+        Some(running) if book_path.exists() => crate::runtime::decision_journal::strategy_results(
+            &crate::runtime::open_book_current_read_only(&book_path)?,
+            c,
+            portfolio,
+            Some(running),
+            now,
+        )?,
+        _ => Vec::new(),
+    };
     let book = Book::read(
         c,
         &policy,
         &library,
         Moment {
-            results: Vec::new(),
+            results,
             cutoff_ms,
             now_ms: now,
             session_boundary: is_session_boundary(c, now),

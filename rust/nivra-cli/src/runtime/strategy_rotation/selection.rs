@@ -10,7 +10,9 @@
 //!
 //! The policy only accepts comparison evidence that was available at the
 //! cutoff, and a tie or insufficient evidence keeps the incumbent: the sleeve
-//! never switches on partial evidence. Owner precedence is unchanged: a pin
+//! never switches on partial evidence. Legs are compared on their after-cost
+//! net with open positions marked, so a comparison on the live session's tape
+//! can rotate a losing incumbent before the close. Owner precedence is unchanged: a pin
 //! outranks every selection, and a challenger that cannot run on this build —
 //! an edited source hash, a version with nothing behind it — cannot win by
 //! default.
@@ -222,6 +224,7 @@ pub(crate) fn select(selection: &Selection<'_>) -> Decision {
                 Some(&target),
                 selection.evidence,
                 selection.incumbent,
+                selection.filters.incumbent_losing,
                 selection.session,
                 selection.policy_sha256,
             ) {
@@ -445,13 +448,13 @@ fn paired(result: &Value, incumbent: Option<&str>, challenger: Option<&str>) -> 
         return None;
     }
     let metrics = |id: Option<&str>| {
-        let summary = legs
+        let leg = legs
             .iter()
             .find(|leg| leg["run_id"].as_str() == id)
-            .map(|leg| &leg["summary"])
             .unwrap_or(&Value::Null);
+        let summary = &leg["summary"];
         json!({
-            "run_id": id, "net_pnl_after_costs": summary["net_pnl"],
+            "run_id": id, "net_pnl_after_costs": leg["net_with_open_marks"],
             "worst_drawdown": summary["worst_drawdown"], "fees": summary["fees"]
         })
     };
@@ -471,8 +474,9 @@ fn paired(result: &Value, incumbent: Option<&str>, challenger: Option<&str>) -> 
 }
 
 /// Extract paired metrics for incumbent and challenger from a completed
-/// comparison batch, requiring identical date arrays and valid risk/cost
-/// summary fields (failing closed as `None` on missing/malformed metrics).
+/// comparison batch, requiring identical date arrays, the after-cost net with
+/// open marks, the strategy failure map and valid risk/cost summary fields
+/// (failing closed as `None` on missing/malformed metrics).
 fn paired_leg_metrics(
     result: &Value,
     incumbent_id: &str,
@@ -499,7 +503,8 @@ fn paired_leg_metrics(
             .or_else(|| tape["strategy_calls"].as_u64())
             .unwrap_or(0);
         let amount = |value: &Value| serde_json::from_value::<Amount>(value.clone()).ok();
-        let net_pnl = amount(&summary["net_pnl"])?;
+        let net_pnl = amount(&leg["net_with_open_marks"])?;
+        let strategy_failures = u64::try_from(leg["strategy_failures"].as_object()?.len()).ok()?;
         let worst_drawdown = amount(&summary["worst_drawdown"])?;
         let worst_session_pnl = summary.get("worst_session_pnl").and_then(amount);
         let fees = amount(&summary["fees"])?;
@@ -515,6 +520,7 @@ fn paired_leg_metrics(
             fees,
             turnover,
             shadow_inconclusive,
+            strategy_failures,
         })
     };
     Some((parse(inc_leg, incumbent_id)?, parse(ch_leg, challenger_id)?))
@@ -552,8 +558,11 @@ mod tests {
         ids.iter().map(|id| (*id).to_owned()).collect()
     }
 
-    /// A finished comparison over two sessions' tape. `challenger` is the leg
-    /// ahead of the incumbent, or `None` for a tie the batch refused to name.
+    /// A finished comparison over the live session's tape, as a market-archive
+    /// host runs it. Each leg's summary net leaves out what it still holds;
+    /// the marked net is what the legs are compared on. `challenger` is the
+    /// leg ahead of the incumbent, or `None` for a tie the batch refused to
+    /// name.
     fn finished(incumbent: &str, challenger: Option<&str>, cutoff_ms: i64) -> Evidence {
         let ahead = challenger.is_some();
         Evidence::Finished {
@@ -562,11 +571,11 @@ mod tests {
             result: json!({
                 "status":"completed",
                 "plan_sha256":"plan",
-                "window":{"from_day":"2026-11-30","to_day":"2026-12-01","from_ms":0,"to_ms":1},
+                "window":{"from_day":"2026-12-01","to_day":"2026-12-01","from_ms":0,"to_ms":1},
                 "data":{"cutoff_ms":cutoff_ms},
                 "legs":[
-                    {"run_id":incumbent,"status":"reported","summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50","turnover":"15000"},"tape":{"dates":["2026-11-30","2026-12-01"],"strategy_calls":10}},
-                    {"run_id":"fallback:fresh","status":"reported","summary":{"net_pnl":"400","worst_drawdown":"15","fees":"1.10","turnover":"20000"},"tape":{"dates":["2026-11-30","2026-12-01"],"strategy_calls":10}}
+                    {"run_id":incumbent,"status":"reported","net_with_open_marks":"-120","strategy_failures":{},"summary":{"net_pnl":"-80","worst_drawdown":"40","fees":"1.50","turnover":"15000"},"tape":{"dates":["2026-12-01"],"strategy_calls":10}},
+                    {"run_id":"fallback:fresh","status":"reported","net_with_open_marks":"400","strategy_failures":{},"summary":{"net_pnl":"0","worst_drawdown":"15","fees":"1.10","turnover":"20000"},"tape":{"dates":["2026-12-01"],"strategy_calls":10}}
                 ],
                 "retention":{"keep":incumbent,"challenger":challenger,
                     "reason": if ahead {"challenger_ahead"} else {"incumbent_best"}}
@@ -605,6 +614,7 @@ mod tests {
                 risk_capacity_ok: true,
                 session: session(),
                 session_boundary: true,
+                incumbent_losing: false,
                 last_switch_session: None,
                 capital: Amount::from_integer(100_000),
             },
@@ -661,14 +671,14 @@ mod tests {
         assert_eq!(record.next_review, "2026-12-02".parse().unwrap());
         assert_eq!(
             record.window,
-            Some(json!({"from_day":"2026-11-30","to_day":"2026-12-01","from_ms":0,"to_ms":1}))
+            Some(json!({"from_day":"2026-12-01","to_day":"2026-12-01","from_ms":0,"to_ms":1}))
         );
         assert_eq!(
             record.comparable,
             Some(json!({
                 "incumbent": {"run_id":"fallback:lost","net_pnl_after_costs":"-120","worst_drawdown":"40","fees":"1.50"},
                 "challenger": {"run_id":"fallback:fresh","net_pnl_after_costs":"400","worst_drawdown":"15","fees":"1.10"},
-                "common_dates": 2
+                "common_dates": 1
             }))
         );
         assert_eq!(
@@ -678,6 +688,17 @@ mod tests {
                     "cutoff_ms":100,"reason":"challenger_ahead"})
             )
         );
+        // Intraday, the one-day comparison holds a sleeve whose incumbent is
+        // not losing until the boundary, and rotates one that ran and lost
+        // now. That switch does not spend the boundary review.
+        let mut intraday = input(Some("fallback:lost"), &eligible, &evidence, rotate.clone());
+        intraday.filters.session_boundary = false;
+        assert_eq!(select(&intraday), keep("selection_not_at_session_boundary"));
+        intraday.filters.incumbent_losing = true;
+        assert_eq!(select(&intraday), decision);
+        let record = SelectionRecord::of(&intraday, &decision);
+        assert_eq!(record.last_switch_session, Some(session()));
+        assert_eq!(record.next_review, session());
         // Evidence frozen after the decision cutoff was not available then:
         // the incumbent keeps the sleeve.
         let late = finished("fallback:lost", Some("fallback:fresh"), 300);

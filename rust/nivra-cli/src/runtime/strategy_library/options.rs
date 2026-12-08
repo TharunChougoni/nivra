@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 use std::fs;
 
 const OPTIONS_ENTRY_VERSION: u32 = 1;
-const ENTRIES: &str = "options-entries";
+/// The directory each accepted options version is published in.
+pub(crate) const ENTRIES: &str = "options-entries";
 
 /// What an options backtest must show on both spreads before its strategy may
 /// be selected.

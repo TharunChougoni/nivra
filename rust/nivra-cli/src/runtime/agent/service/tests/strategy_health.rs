@@ -337,7 +337,8 @@ fn assert_host_rotation(refused: bool) {
 }
 
 #[test]
-fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_across_restart() {
+fn host_rotates_a_losing_fallback_intraday_on_a_one_day_comparison_and_keeps_cooldown_across_restart()
+ {
     use crate::runtime::wide::strategy_run::{HealthBasis, StrategyHealth};
 
     let dir = tempfile::tempdir().unwrap();
@@ -361,36 +362,52 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
         .unwrap()
         .join("strategy-comparison-jobs");
     std::fs::create_dir_all(&jobs_dir).unwrap();
-    let preopen = OPEN - 15 * 60_000;
     let plan = "b".repeat(64);
-    let dates = [c.previous_session, c.session];
-    std::fs::write(
-        jobs_dir.join("2222222222222222.json"),
-        json!({
-            "task_id":"compare-2222222222222222","status":"finished",
-            "submitted_ms":preopen - 100,"incumbent":"fallback:vwap_trend",
-            "policy_sha256":frozen_cmp,
-            "requested_by":{"session":c.session,"lane":"host"},
-            "plan_sha256":plan,
-            "result":{
-                "status":"completed","plan_sha256":plan,
-                "data":{"session":c.session,"previous_session":c.previous_session,
-                    "cutoff_ms":preopen - 100,"max_tick_id":1},
-                "window":{"from_day":c.previous_session,"to_day":c.session},
-                "legs":[
-                    {"run_id":"fallback:vwap_trend","status":"reported",
-                        "summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50","turnover":"15000"},
-                        "tape":{"dates":dates,"strategy_calls":10}},
-                    {"run_id":"fallback:vwap_reversion","status":"reported",
-                        "summary":{"net_pnl":"600","worst_drawdown":"15","fees":"1.10","turnover":"20000"},
-                        "tape":{"dates":dates,"strategy_calls":10}}
-                ],
-                "retention":{"keep":"fallback:vwap_trend","challenger":"fallback:vwap_reversion","reason":"challenger_ahead"}
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
+    // A market-archive host compares on the live session's tape alone: one
+    // common date, legs valued with their open positions marked.
+    let one_day = |name: &str,
+                   (session, previous_session): (chrono::NaiveDate, chrono::NaiveDate),
+                   cutoff_ms: i64,
+                   incumbent: &str,
+                   challenger: &str| {
+        std::fs::write(
+            jobs_dir.join(format!("{name}.json")),
+            json!({
+                "task_id":format!("compare-{name}"),"status":"finished",
+                "submitted_ms":cutoff_ms,"incumbent":incumbent,
+                "policy_sha256":frozen_cmp,
+                "requested_by":{"session":session,"lane":"host"},
+                "plan_sha256":plan,
+                "result":{
+                    "status":"completed","plan_sha256":plan,
+                    "data":{"session":session,"previous_session":previous_session,
+                        "cutoff_ms":cutoff_ms,"max_tick_id":1},
+                    "window":{"from_day":session,"to_day":session},
+                    "legs":[
+                        {"run_id":incumbent,"status":"reported",
+                            "net_with_open_marks":"-120","strategy_failures":{},
+                            "summary":{"net_pnl":"-80","worst_drawdown":"40","fees":"1.50","turnover":"15000"},
+                            "tape":{"dates":[session],"strategy_calls":10}},
+                        {"run_id":challenger,"status":"reported",
+                            "net_with_open_marks":"600","strategy_failures":{},
+                            "summary":{"net_pnl":"0","worst_drawdown":"15","fees":"1.10","turnover":"20000"},
+                            "tape":{"dates":[session],"strategy_calls":10}}
+                    ],
+                    "retention":{"keep":incumbent,"challenger":challenger,"reason":"challenger_ahead"}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let now = OPEN + 10 * 60_000;
+    one_day(
+        "2222222222222222",
+        (c.session, c.previous_session),
+        now - 100,
+        "fallback:vwap_trend",
+        "fallback:vwap_reversion",
+    );
 
     let portfolio = losing_fallback_book(OPEN);
     let scanner = Scanner::default();
@@ -407,11 +424,12 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
         ..StrategyHealth::default()
     };
 
-    // 1. Intra-session losing trigger cannot switch: held at boundary rule.
+    // 1. Intraday, the running fallback lost and the session's comparison
+    //    proves a better eligible challenger: the host rotates now.
     let intraday = Cycle {
         c: &c,
         cfg: &cfg,
-        now: OPEN + 10 * 60_000,
+        now,
         minute: 565,
         sealed: false,
         portfolio: &portfolio,
@@ -435,11 +453,14 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
             .unwrap();
     assert_eq!(
         rec.decision,
-        strategy_rotation::selection::Decision::Keep {
-            reason: "selection_not_at_session_boundary".into(),
-            awaiting: Vec::new()
+        strategy_rotation::selection::Decision::Switch {
+            to: "fallback:vwap_reversion".into(),
+            reason: "selection_challenger_ahead".into(),
         }
     );
+    assert_eq!(rec.last_switch_session, Some(c.session));
+    // The intraday switch leaves the session's boundary review in place.
+    assert_eq!(rec.next_review, c.session);
     assert_eq!(
         rec.policy_sha256.as_deref(),
         Some(
@@ -448,10 +469,25 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
                 .as_str()
         )
     );
+    let library = crate::runtime::strategy_library::Library::at(
+        crate::runtime::strategy_library::root(&c).unwrap(),
+    );
+    let running = |library: &crate::runtime::strategy_library::Library| {
+        crate::runtime::strategy_library::choice::choose(library, &policy)
+            .unwrap()
+            .running
+            .map(|running| running.run_id())
+    };
+    assert_eq!(
+        running(&library).as_deref(),
+        Some("fallback:vwap_reversion")
+    );
+    let journal = std::fs::read_to_string(lanes::root(&c).join("triggers.ndjson")).unwrap();
+    assert!(journal.contains(r#""event":"rotation""#), "{journal}");
     service.stop();
 
-    // 2. At the fixed session boundary (PreOpen) after a restart, selection
-    //    switches and persists `last_switch_session`.
+    // 2. At the next session boundary after a restart, a comparison that now
+    //    favours the strategy it left is held by the persisted cooldown.
     let mut c_next = c.clone();
     c_next.session = c.session.succ_opt().unwrap();
     c_next.previous_session = c.session;
@@ -459,34 +495,13 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
         chrono::DateTime::parse_from_rfc3339(&format!("{}T09:00:00+05:30", c_next.session))
             .unwrap()
             .timestamp_millis();
-    let next_dates = [c_next.previous_session, c_next.session];
-    std::fs::write(
-        jobs_dir.join("3333333333333333.json"),
-        json!({
-            "task_id":"compare-3333333333333333","status":"finished",
-            "submitted_ms":next_preopen - 100,"incumbent":"fallback:vwap_trend",
-            "policy_sha256":frozen_cmp,
-            "requested_by":{"session":c_next.session,"lane":"host"},
-            "plan_sha256":plan,
-            "result":{
-                "status":"completed","plan_sha256":plan,
-                "data":{"session":c_next.session,"previous_session":c_next.previous_session,
-                    "cutoff_ms":next_preopen - 100,"max_tick_id":1},
-                "window":{"from_day":c_next.previous_session,"to_day":c_next.session},
-                "legs":[
-                    {"run_id":"fallback:vwap_trend","status":"reported",
-                        "summary":{"net_pnl":"-120","worst_drawdown":"40","fees":"1.50","turnover":"15000"},
-                        "tape":{"dates":next_dates,"strategy_calls":10}},
-                    {"run_id":"fallback:vwap_reversion","status":"reported",
-                        "summary":{"net_pnl":"600","worst_drawdown":"15","fees":"1.10","turnover":"20000"},
-                        "tape":{"dates":next_dates,"strategy_calls":10}}
-                ],
-                "retention":{"keep":"fallback:vwap_trend","challenger":"fallback:vwap_reversion","reason":"challenger_ahead"}
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
+    one_day(
+        "3333333333333333",
+        (c_next.session, c_next.previous_session),
+        next_preopen - 100,
+        "fallback:vwap_reversion",
+        "fallback:vwap_trend",
+    );
     let mut restarted = LaneService::start(&c, &cfg).unwrap();
     let (jobs2, _inbox2) = sync_channel(4);
     restarted.jobs = Some(jobs2);
@@ -511,20 +526,24 @@ fn host_selection_refuses_intraday_switch_and_enforces_boundary_and_cooldown_acr
         option_archive: None,
     };
     restarted.tick(&boundary, &mut db).unwrap();
-    let switched = strategy_rotation::selection::SelectionRecord::read(
+    let held = strategy_rotation::selection::SelectionRecord::read(
         &c_next,
         nivra_core::sleeve::Sleeve::Cash,
     )
     .unwrap()
     .unwrap();
     assert_eq!(
-        switched.decision,
-        strategy_rotation::selection::Decision::Switch {
-            to: "fallback:vwap_reversion".into(),
-            reason: "selection_challenger_ahead".into(),
+        held.decision,
+        strategy_rotation::selection::Decision::Keep {
+            reason: "selection_cooldown_active".into(),
+            awaiting: Vec::new(),
         }
     );
-    assert_eq!(switched.last_switch_session, Some(c_next.session));
+    assert_eq!(held.last_switch_session, Some(c.session));
+    assert_eq!(
+        running(&library).as_deref(),
+        Some("fallback:vwap_reversion")
+    );
     restarted.stop();
 }
 

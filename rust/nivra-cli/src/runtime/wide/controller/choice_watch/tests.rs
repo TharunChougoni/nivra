@@ -23,4 +23,14 @@ fn published_lane_and_owner_controls_notify_the_controller() {
         })
         .unwrap();
     assert!(inbox.wait(Duration::from_secs(1)).contains(Event::Choice));
+    // A registered options version is a choice too.
+    crate::runtime::strategy_library::write_new(
+        &dir.path()
+            .join("library")
+            .join(crate::runtime::strategy_library::options::ENTRIES),
+        &format!("{}.json", "a".repeat(64)),
+        b"{}",
+    )
+    .unwrap();
+    assert!(inbox.wait(Duration::from_secs(1)).contains(Event::Choice));
 }
