@@ -160,6 +160,15 @@ test("a sleeve writer reads in plain language and unknown states stay honest", (
     "1 mark is older than the executable bound",
   );
   assert.equal(SLEEVE_TEXT.markAge("1.2 s"), "oldest 1.2 s old");
+  assert.equal(plain("strategy_execution_active"), "Strategy execution is active");
+  assert.equal(
+    plain("strategy_execution_off"),
+    "Strategy execution is off; no new entries open",
+  );
+  assert.equal(
+    plain("no_strategy_run_here"),
+    "No strategy runner is configured for this sleeve",
+  );
   assert.equal(plain("plan_has_no_action_here"), "The current plan names nothing in this sleeve");
 });
 

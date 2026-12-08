@@ -54,6 +54,9 @@ export const LABELS: Record<string, string> = {
   risk_halted_protective_exits_only:
     "Risk halted the book; protective exits only",
   operator_stopped: "The operator stopped the book",
+  strategy_execution_active: "Strategy execution is active",
+  strategy_execution_off: "Strategy execution is off; no new entries open",
+  no_strategy_run_here: "No strategy runner is configured for this sleeve",
   model_plan_ready: "A model plan is ready to trade",
   model_plan_unavailable_no_trades:
     "No model plan is available, so no new entries open",

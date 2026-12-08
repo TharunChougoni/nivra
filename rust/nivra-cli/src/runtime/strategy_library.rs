@@ -415,7 +415,7 @@ impl Library {
 
     /// Record that `used` was graded on these held-out dates. Later attempts
     /// by another strategy are refused, accepted or not.
-    pub(crate) fn record_holdout(&self, used: HoldoutUse) -> Result<()> {
+    pub(super) fn lock_library(&self) -> Result<nivra_cli::lock::AdvisoryLock> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -425,9 +425,13 @@ impl Library {
             .truncate(false)
             .write(true)
             .mode(0o600)
-            .open(self.root.join("holdouts.lock"))?;
+            .open(self.root.join("library.lock"))?;
         lock.lock_exclusive()?;
-        let _lock = nivra_cli::lock::AdvisoryLock::new(lock);
+        Ok(nivra_cli::lock::AdvisoryLock::new(lock))
+    }
+
+    pub(crate) fn record_holdout(&self, used: HoldoutUse) -> Result<()> {
+        let _lock = self.lock_library()?;
         let mut uses = self.holdouts()?;
         if uses.contains(&used) {
             return Ok(());
@@ -483,14 +487,7 @@ impl Library {
         }
         let id = strategy_id(&accepted.source_sha256, &accepted.params)?;
         let entries = self.dir("entries")?;
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(self.root.join("registration.lock"))?;
-        lock.lock_exclusive()?;
-        let _lock = nivra_cli::lock::AdvisoryLock::new(lock);
+        let _lock = self.lock_library()?;
         let (previous, replace) = match self.get(&id) {
             Ok(entry) => {
                 let exists = entry.is_some();
@@ -744,18 +741,7 @@ impl Library {
     /// Append one control under the library lock. Earlier records are kept
     /// byte for byte; the file is replaced atomically.
     pub(crate) fn append(&self, record: ControlRecord) -> Result<()> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.root)?;
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(self.root.join("controls.lock"))?;
-        lock.lock_exclusive()?;
-        let _lock = nivra_cli::lock::AdvisoryLock::new(lock);
+        let _lock = self.lock_library()?;
         let mut controls = self.controls()?;
         controls.push(record);
         let bytes = serde_json::to_vec_pretty(&ControlLog {

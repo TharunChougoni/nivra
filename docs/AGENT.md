@@ -473,7 +473,9 @@ a non-empty `description`.
 
 ### Research requests
 
-Requests sit in `model/agent/requests.sqlite`. At most `max_open_requests` (4)
+Requests sit in the `lane_messages` and `lane_message_events` tables of
+`<sessions_root>/research/research.sqlite`, scoped by session. At most
+`max_open_requests` (4)
 are open, and each expires after `request_ttl_ms` (2 hours). One research pass
 answers up to four requests, one turn each. A finished answer goes into the
 next desk brief. A failed or preempted turn fails its request, which never
@@ -621,5 +623,4 @@ research turn wrote becomes a library version.
 | `triggers.ndjson` | Fired, dispatched, skipped and deferred triggers, and strategy rotations |
 | `turns/<turn-id>/` | The turn's archived tool calls and events |
 | `usage.json` | Daily spend per lane |
-| `requests.sqlite` | The research request queue |
 | `memory.json` | The review text |

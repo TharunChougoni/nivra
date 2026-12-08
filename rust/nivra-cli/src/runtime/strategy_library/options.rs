@@ -142,6 +142,7 @@ impl Library {
             review::review_source(source, self.cached_review(&source_sha256).as_ref(), now)
                 .map_err(|_| "strategy_review_unsafe")?;
         let id = strategy_id(&source_sha256, params)?;
+        let _lock = self.lock_library()?;
         if let Some(entry) = self.options_entry(&id)? {
             return Ok((entry, RegistrationStatus::AlreadyRegistered));
         }

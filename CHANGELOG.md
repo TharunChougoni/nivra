@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- **Storage, lock, and dashboard label consolidation (Phase 5).** Inter-lane
+  research requests (`lane_messages` and `lane_message_events`) now live in
+  `<sessions_root>/research/research.sqlite` instead of a separate
+  `model/agent/requests.sqlite` file; `strategy-library/` consolidates
+  `controls.lock`, `registration.lock`, and `holdouts.lock` into one
+  `library.lock` (also guarding options registration); the dashboard adds
+  plain-language labels for `strategy_execution_active`,
+  `strategy_execution_off`, and `no_strategy_run_here`; and the Rust test
+  budget ceiling is tightened from `653` to `588`. No upgrade step; old
+  `model/agent/requests.sqlite` and `strategy-library/{controls,registration,holdouts}.lock`
+  files are ignored.
 - **A quote-tape backtest reads its archive window once.** The in-sample run,
   the held-out run and the parent comparator share one pass over the tape
   instead of two. An archive tape past `max_tape_bytes` measures on the

@@ -39,7 +39,6 @@ CREATE TABLE IF NOT EXISTS lane_message_events(
 
 const MAX_QUESTION_CHARS: usize = 1_000;
 const MAX_SUMMARY_CHARS: usize = 600;
-const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2_000);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -239,14 +238,6 @@ pub(crate) struct Posted {
 
 pub(crate) fn message_id(session: &str, kind: MessageKind, key: &str) -> String {
     digest(format!("lane-message-v1\n{session}\n{}\n{key}", kind.as_str()).as_bytes())
-}
-
-/// A queue in its own file, for a lane set that must not share messages with
-/// the harness lanes.
-pub(crate) fn open_file(file: &std::path::Path) -> Result<Connection> {
-    let db = super::experiment_ledger::open_file(file)?;
-    db.busy_timeout(BUSY_TIMEOUT)?;
-    Ok(db)
 }
 
 const COLUMNS: &str =

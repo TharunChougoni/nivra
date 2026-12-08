@@ -174,3 +174,28 @@ CREATE TABLE IF NOT EXISTS strategy_shadow_session(
   ledger BLOB,
   PRIMARY KEY(window_id, session)
 );
+
+-- Durable typed requests between the trading and research lanes.
+CREATE TABLE IF NOT EXISTS lane_messages(
+  id TEXT PRIMARY KEY,
+  session TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  state TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_ms INTEGER NOT NULL,
+  expires_ms INTEGER NOT NULL,
+  updated_ms INTEGER NOT NULL,
+  turn_id TEXT,
+  reason TEXT,
+  UNIQUE(session, kind, idempotency_key)
+);
+CREATE TABLE IF NOT EXISTS lane_message_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id TEXT NOT NULL,
+  from_state TEXT,
+  to_state TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  turn_id TEXT,
+  at_ms INTEGER NOT NULL
+);

@@ -711,7 +711,9 @@ fn request_research_reaches_a_research_turn_and_the_next_desk_brief() {
     assert_eq!(updates[0]["request_id"], queued["output"]["request_id"]);
     assert_eq!(updates[0]["summary"], "Gap fades only before costs.");
     assert_eq!(next.outcome.status, TurnStatus::Ok);
-    let db = lane_queue::open_file(&c.directory.join("model/agent/requests.sqlite")).unwrap();
+    let db = crate::runtime::autoresearch::open(&c)
+        .unwrap()
+        .into_connection();
     let request = lane_queue::load(&db, queued["output"]["request_id"].as_str().unwrap())
         .unwrap()
         .unwrap();
@@ -793,7 +795,9 @@ fn research_publication_failure_rolls_back_and_preserves_the_answer() {
         .post("decision-1", "Check evidence", Vec::new(), clock())
         .unwrap();
     let id = posted["request_id"].as_str().unwrap();
-    let mut db = lane_queue::open_file(&c.directory.join("model/agent/requests.sqlite")).unwrap();
+    let mut db = crate::runtime::autoresearch::open(&c)
+        .unwrap()
+        .into_connection();
     db.execute_batch(
         "CREATE TRIGGER fail_completion BEFORE UPDATE OF state ON lane_messages
          WHEN NEW.state='done'
@@ -957,7 +961,9 @@ fn budgets_preemption_and_agent_exit_stop_turns() {
     assert_eq!(abort["reason"], "agent_budget_exhausted");
     assert_eq!(preempted["reason"], "agent_preempted");
     assert_eq!(research[0].outcome.status, TurnStatus::Aborted);
-    let db = lane_queue::open_file(&c.directory.join("model/agent/requests.sqlite")).unwrap();
+    let db = crate::runtime::autoresearch::open(&c)
+        .unwrap()
+        .into_connection();
     let failed = lane_queue::list(
         &db,
         &c.session.to_string(),

@@ -139,6 +139,10 @@ impl Store {
         &self.root
     }
 
+    pub fn into_connection(self) -> Connection {
+        self.db
+    }
+
     /// Store `bytes` as an immutable object and return its digest.
     pub fn put_object(&self, bytes: &[u8]) -> Result<String> {
         objects::put(&self.root, bytes)

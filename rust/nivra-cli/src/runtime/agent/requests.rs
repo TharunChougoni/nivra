@@ -1,6 +1,6 @@
-//! Research requests between the pi lanes. They live in their own queue file,
-//! `model/agent/requests.sqlite`, so a pi lane and a harness lane never claim
-//! or answer each other's requests.
+//! Research requests between the pi lanes. They live in
+//! `<sessions_root>/research/research.sqlite` (`lane_messages` and
+//! `lane_message_events`), scoped by session.
 use super::triggers::ResearchTriggers;
 use crate::runtime::harness::LaneRequests;
 use crate::runtime::lane_queue::{
@@ -16,7 +16,7 @@ const MAX_UPDATES: i64 = 4;
 const MAX_ANSWER_CHARS: usize = 16_000;
 
 pub(crate) struct Requests {
-    file: PathBuf,
+    research_root: PathBuf,
     /// The session directory that holds `diagnostics.ndjson`.
     directory: PathBuf,
     /// Where research answers are stored, relative paths under `model/`.
@@ -29,8 +29,10 @@ pub(crate) struct Requests {
 impl Requests {
     pub(crate) fn new(c: &Config, settings: &ResearchTriggers) -> Self {
         let model = c.directory.join("model");
+        let research_root = crate::runtime::autoresearch::research_root(c)
+            .unwrap_or_else(|_| c.directory.join("research"));
         Self {
-            file: model.join("agent").join("requests.sqlite"),
+            research_root,
             directory: c.directory.clone(),
             model,
             session: c.session.to_string(),
@@ -40,7 +42,7 @@ impl Requests {
     }
 
     fn open(&self) -> Result<Connection> {
-        lane_queue::open_file(&self.file)
+        Ok(nivra_store::research_memory::Store::open(&self.research_root)?.into_connection())
     }
 
     fn find(&self, id: &str) -> Result<Option<LaneMessage>> {
