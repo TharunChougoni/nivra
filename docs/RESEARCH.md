@@ -98,21 +98,24 @@ host writes into a workspace.
 ## The autonomous research loop
 
 With `planner.autoresearch.enabled`, Rust runs a bounded research loop. Rust
-keeps the experiment log and the clock; pi gets one falsifiable hypothesis and
-one editable strategy per turn. A recorded rejection is a good outcome.
+keeps the experiment log and the clock; pi works toward a configured goal each
+turn, recording ideas and findings and running frozen backtests inline inside
+the turn. A recorded rejection is a good outcome.
 
 The record lives in `<sessions_root>/research/research.sqlite` (WAL, foreign
 keys) beside immutable blobs in `research/objects/sha256/<digest>`: campaigns,
 ideas, experiments with their attempts, findings, skill revisions, cell
 incumbents, leases and IST-day budget reservations. Promotion and shadow
-tables exist for the forward stage and stay empty for now. Bar jobs run in the
-loop's own queue, `research/jobs.sqlite`.
+tables exist for the forward stage and stay empty for now. Both bar and
+quote-replay backtests run in-process inside the turn under the shared compute
+slot (no `research/jobs.sqlite` queue); only strategy Luau code executes in its
+isolated `bar-worker` or `strategy-worker` process.
 
 Ideas and findings recorded during the trading day via `idea_record` and
 `finding_record` before a campaign exists are kept unattached (`campaign_id`
 null for ideas; `experiment_id` and `idea_id` optional for findings) and
 returned by `research_history` across sessions and campaigns. When the loop
-creates or resumes a campaign, proposal turns include unassigned ideas and
+creates or resumes a campaign, goal turns include unassigned ideas and
 unattached findings in their brief; submitting an unassigned idea or recording
 a matching mechanism adopts it into the active campaign.
 
@@ -165,16 +168,22 @@ only the lease's current generation may publish a result.
    operator recorded in the archive; a window that spans an ex-date with no
    recorded action is read as archived. Revised inputs receive a new content
    address, and superseded scores stay searchable as unreproducible.
-2. An unfinished experiment runs its frozen job. A restart adopts the job the
-   queue already holds; a preemption or an infrastructure failure starts a new
-   attempt of the same frozen experiment without spending another trial.
-3. A verified report is scored and the verdict is committed before any model
-   reads it.
-4. An interpretation turn records findings. An invalid source gets one repair.
-5. Proposed skill drafts go to a review-lane turn.
-6. Otherwise a proposal turn records one idea, writes one strategy and submits
-   it. The slot cycles through mutating an incumbent, revisiting a failure and
-   a new family.
+2. An unfinished experiment (for example one left reserved when compute was
+   busy, or interrupted by a process crash) settles or retries in-process
+   without spending another trial; a preemption or an infrastructure failure
+   starts a new attempt of the same frozen experiment up to `max_attempts`.
+3. Proposed skill drafts go to a review-lane turn.
+4. Once the campaign reaches `goal.target_incumbents` (when non-zero) or nears
+   `trial_cap`, confirmation advances and holds until the finalist is confirmed
+   and translated.
+5. Otherwise a goal turn runs with the full research toolset (`idea_record`,
+   `finding_record`, `backtest`, `minute_backtest`, `option_backtest`,
+   `research_history`, `shadow_status`) to record hypotheses, run frozen
+   backtests inline, and record findings. Every `backtest` scores its verified
+   report and commits the verdict before returning it to the turn; the brief's
+   slot cycles through mutating an incumbent, revisiting a failure and a new
+   family. When `autoresearch.goal` is omitted, the loop uses its default
+   continuous objective (`target_incumbents: 0`).
 
 **The keep rule.** The test split keeps one book across its three folds. A
 fill waits for the next observed open even when that open falls in the next

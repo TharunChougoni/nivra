@@ -265,6 +265,17 @@
 
 ### Changed
 
+- **Autoresearch runs one unified Goal-mode loop with in-process `archive_bars`.**
+  The legacy three-step Classic Proposal/Drive/Interpretation loop
+  (`TurnKind::Proposal`, `TurnKind::Interpretation`, `awaiting_interpretation`)
+  and `autoresearch`'s `jobs.sqlite` / `QueueJobs` / `archive-bar-inputs/`
+  queue indirection are removed. Every autoresearch turn now runs as
+  `TurnKind::Goal` (defaulting to a continuous objective with
+  `target_incumbents: 0` when `autoresearch.goal` is omitted), evaluating both
+  `bars` and `quote_replay` submissions inline under the shared compute slot
+  and settling any interrupted attempt cleanly on restart. No upgrade step;
+  any leftover `research/jobs.sqlite` or `research/archive-bar-inputs/` on an
+  existing host is ignored and may be deleted.
 - **The host owns the cash rotation and its comparisons.** One deterministic
   rule decides every cash switch from the book's results, the library's
   runnable versions and fallbacks, and the latest comparison the host queued

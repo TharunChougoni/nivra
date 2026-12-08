@@ -1,10 +1,8 @@
-//! Frozen manifests, submission and the loop's own bounded job queue. The
-//! model names an idea, a workspace script and params; everything else that
-//! sets a score comes from the frozen campaign.
-use super::{AutoGrant, AutoresearchSettings, SubmitArgs, research_root};
-use crate::runtime::harness::research::{
-    self as harness, CandidateComputeSettings, ResearchSettings,
-};
+//! Frozen manifests, submission and inline evaluation. The model names an
+//! idea, a workspace script and params; everything else that sets a score
+//! comes from the frozen campaign.
+use super::{AutoGrant, AutoresearchSettings, SubmitArgs};
+use crate::runtime::harness::research::{self as harness, CandidateComputeSettings};
 use crate::runtime::planner::PlannerConfig;
 use crate::runtime::workspace::{self, WorkspaceOp, WorkspaceRoot, WorkspaceScope};
 use crate::runtime::{Config, Result, digest};
@@ -13,10 +11,9 @@ use nivra_core::autoresearch::{ExperimentIdentity, Rule, Stage};
 
 use nivra_core::time::{ist_date, ist_midnight_ms};
 use nivra_store::market_archive;
-use nivra_store::research_jobs as queue;
 use nivra_store::research_memory::{Experiment, Outcome, Reserved, Store, Submission};
 use serde_json::{Value, json};
-use std::path::{Component, PathBuf};
+use std::path::Component;
 
 mod bars;
 mod quotes;
@@ -25,11 +22,9 @@ pub(super) use bars::campaign_manifest;
 #[cfg(test)]
 pub(super) use bars::coverage;
 pub(super) use bars::{
-    BarManifest, CoverageGap, SNAPSHOT_BUDGET, admit_bar, bar_outcome, complete_month_end,
-    ensure_campaign, read_snapshot, run_bar,
+    BarManifest, CoverageGap, SNAPSHOT_BUDGET, complete_month_end, ensure_campaign, read_snapshot,
 };
-pub(super) use quotes::run_quote;
-use quotes::{QuoteManifest, Translation};
+use quotes::{QuoteManifest, Translation, run_quote};
 
 /// Canonical JSON for hashing: keys sorted, compact. Floats are kept as the
 /// evaluator receives them.
@@ -39,48 +34,20 @@ fn canonical(value: &Value) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&value)?)
 }
 
-/// The research settings with the queue moved under the research root, so
-/// loop jobs never mix with a book's own research tasks.
-pub(super) fn loop_settings(
-    c: &Config,
-    cfg: &PlannerConfig,
-) -> Result<(ResearchSettings, CandidateComputeSettings)> {
-    let mut research = cfg
-        .research_tools
-        .clone()
-        .ok_or("autoresearch_research_tools_missing")?;
-    let candidate = research
+/// The candidate compute limits every loop evaluation runs under.
+pub(super) fn candidate_settings(cfg: &PlannerConfig) -> Result<CandidateComputeSettings> {
+    cfg.research_tools
+        .as_ref()
+        .ok_or("autoresearch_research_tools_missing")?
         .candidate_compute
         .clone()
         .filter(|candidate| candidate.enabled)
-        .ok_or("candidate_compute_disabled")?;
-    research.queue = research_root(c)?.join("jobs.sqlite");
-    Ok((research, candidate))
+        .ok_or_else(|| "candidate_compute_disabled".into())
 }
 
-/// The queue task key of an experiment: stable, so a restart finds its job.
+/// A stable key of an experiment, so its replay records group across attempts.
 pub(super) fn task_key(experiment: &Experiment) -> String {
     format!("ar-{}", &experiment.experiment_key[..40])
-}
-
-/// The queue binding every loop job carries instead of a book's.
-fn loop_binding() -> String {
-    digest(b"nivra-autoresearch-loop")
-}
-
-/// The queue's session of a bar experiment: its campaign's last date.
-fn loop_session(store: &Store, experiment: &Experiment) -> Result<String> {
-    let manifest: BarManifest = serde_json::from_slice(&store.object(&experiment.manifest_blob)?)?;
-    Ok(manifest.window.to.to_string())
-}
-
-/// The queue task id of a bar experiment's job.
-pub(super) fn task_id(store: &Store, experiment: &Experiment) -> Result<String> {
-    Ok(queue::scoped_task_id(
-        &loop_binding(),
-        &loop_session(store, experiment)?,
-        &task_key(experiment),
-    ))
 }
 
 pub(super) fn read_script(c: &Config, cfg: &PlannerConfig, path: &str) -> Result<String> {
@@ -193,7 +160,7 @@ pub(super) fn submit(
         .idea(args.idea_id)?
         .filter(|idea| idea.campaign_id.is_none_or(|id| id == campaign.id))
         .ok_or("research_idea_unknown")?;
-    let (_, candidate) = loop_settings(c, cfg)?;
+    let candidate = candidate_settings(cfg)?;
     let source = read_script(c, cfg, &args.source_path)?;
     if source.len() > candidate.max_source_bytes as usize
         || crate::runtime::transcript::redact(&json!(source)).as_str() != Some(source.as_str())
@@ -477,162 +444,84 @@ pub(super) fn submit(
         Reserved::New(experiment, attempt) => (experiment, attempt),
     };
     mirror_experiment(c, cfg, store, experiment.id)?;
-    match stage {
-        // A goal turn waits for its verdict, so the job runs inside the call.
-        Stage::Bars if grant.kind == super::TurnKind::Goal => {
-            let end = run_bar(c, cfg, store, &experiment, preempted)?;
-            // Where the scored run made and lost money, so the next
-            // mutation can target the weak years.
-            let mut diagnostics = json!({});
-            let outcome = match end {
-                JobEnd::Busy => {
-                    return Ok(json!({"status":"busy","experiment":view(&experiment),
-                        "note":"Research compute is busy; retry or work on analysis meanwhile."}));
-                }
-                JobEnd::Report(report) => {
-                    let outcome = bar_outcome(store, &experiment, &report)?;
-                    if matches!(outcome, Outcome::Scored { .. }) {
-                        diagnostics =
-                            match nivra_research::archive_bars::report_diagnostics(&report) {
-                                Ok(found) => json!(found),
-                                Err(error) => json!({"error":error.to_string()}),
-                            };
-                    }
-                    outcome
-                }
-                JobEnd::Invalid(reason) => Outcome::Invalid { reason },
-                JobEnd::Failed(reason) => Outcome::Failed { reason },
-                JobEnd::Stopped => Outcome::Preempted {
-                    reason: "decision_preempted".into(),
-                },
-            };
-            let done_ms = crate::runtime::millis();
-            store.finish(attempt.id, grant.generation, &outcome, done_ms)?;
-            if !matches!(outcome, Outcome::Preempted { .. }) {
-                let _ = store.mark_interpreted(experiment.id);
-            }
-            mirror_experiment(c, cfg, store, experiment.id)?;
-            let done = store
-                .experiment(experiment.id)?
-                .ok_or("research_experiment_unknown")?;
-            let trials_used = store.trials(campaign.id)?;
-            let incumbents = store.cells(campaign.id)?.len();
-            let target = settings.goal.as_ref().map(|g| g.target_incumbents);
-            Ok(json!({
-                "status": done.status,
-                "experiment": view(&done),
-                "preempted": matches!(outcome, Outcome::Preempted { .. }),
-                "yearly": diagnostics["yearly"],
-                "worst_drawdown": diagnostics["worst_drawdown"],
-                "diagnostics_error": diagnostics["error"],
-                "campaign_progress": {
-                    "trials_used": trials_used,
-                    "trial_cap": campaign.trial_cap,
-                    "trials_left": campaign.trial_cap.saturating_sub(trials_used),
-                    "incumbents": incumbents,
-                    "target_incumbents": target,
-                },
-                "paper_only": true,
-            }))
-        }
-        Stage::Bars => match admit_bar(c, cfg, store, &experiment, &idea.hypothesis, now)? {
-            Ok((task_id, revision)) => {
-                store.bind_job(attempt.id, &task_id, revision, grant.generation, now)?;
-                Ok(json!({"status":"queued","experiment":view(&experiment),
-                    "next":"The host runs this job and brings its verdict to the next turn. End the turn now."}))
-            }
-            Err(value) => Ok(json!({"status":"reserved","experiment":view(&experiment),
-                "queue":value,"next":"The host retries the frozen job. End the turn now."})),
+    let Some((outcome, detail)) = evaluate(
+        c,
+        cfg,
+        store,
+        &experiment,
+        attempt.id,
+        grant.generation,
+        now,
+        preempted,
+    )?
+    else {
+        return Ok(json!({"status":"busy","experiment":view(&experiment),
+            "note":"Research compute is busy. The host runs this experiment on its next step; work on analysis meanwhile."}));
+    };
+    let done = store
+        .experiment(experiment.id)?
+        .ok_or("research_experiment_unknown")?;
+    let trials_used = store.trials(campaign.id)?;
+    let mut answer = json!({
+        "status": done.status,
+        "experiment": view(&done),
+        "preempted": matches!(outcome, Outcome::Preempted { .. }),
+        "campaign_progress": {
+            "trials_used": trials_used,
+            "trial_cap": campaign.trial_cap,
+            "trials_left": campaign.trial_cap.saturating_sub(trials_used),
+            "incumbents": store.cells(campaign.id)?.len(),
+            "target_incumbents": settings.goal.target_incumbents,
         },
-        Stage::QuoteReplay => {
-            let (outcome, replay) = run_quote(c, cfg, store, &experiment, now, preempted)?;
-            store.finish(attempt.id, grant.generation, &outcome, now)?;
-            mirror_experiment(c, cfg, store, experiment.id)?;
-            let done = store
-                .experiment(experiment.id)?
-                .ok_or("research_experiment_unknown")?;
-            Ok(json!({"status":done.status,"experiment":view(&done),
-                "acceptance":replay["acceptance"],"summary":replay["summary"],
-                "reason":replay["reason"],"paper_only":true}))
-        }
+        "paper_only": true,
+    });
+    // Bars: where the scored run made and lost money, so the next mutation
+    // can target the weak years. Quote replay: what acceptance graded.
+    let keys: &[&str] = match stage {
+        Stage::Bars => &["yearly", "worst_drawdown", "diagnostics_error"],
+        Stage::QuoteReplay => &["acceptance", "summary", "reason"],
+    };
+    for key in keys {
+        answer[*key] = detail[*key].clone();
     }
+    Ok(answer)
 }
 
-/// How the loop's job ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum JobEnd {
-    /// The verified report bytes.
-    Report(Vec<u8>),
-    Busy,
-    /// The strategy failed, overran its wall limit or broke the ABI.
-    Invalid(String),
-    /// The worker or queue failed; the frozen job may run again.
-    Failed(String),
-    /// Stopped for a trading lane turn or host pressure.
-    Stopped,
-}
-
-/// Drives one admitted job to its end. The controller and the timer use the
-/// queue; tests substitute a scripted runner.
-pub(crate) trait Jobs {
-    fn run(&mut self, task_id: &str, revision: u32, stop: &dyn Fn() -> bool) -> Result<JobEnd>;
-}
-
-/// The loop's job queue under the research root.
-pub(crate) struct QueueJobs {
-    config: Config,
-    research: ResearchSettings,
-    root: PathBuf,
-}
-
-impl QueueJobs {
-    pub(crate) fn new(c: &Config, cfg: &PlannerConfig) -> Result<Self> {
-        Ok(Self {
-            config: c.clone(),
-            research: loop_settings(c, cfg)?.0,
-            root: research_root(c)?,
-        })
-    }
-}
-
-impl Jobs for QueueJobs {
-    fn run(&mut self, task_id: &str, revision: u32, stop: &dyn Fn() -> bool) -> Result<JobEnd> {
-        let Some(_slot) = harness::compute_slot(&self.config)? else {
-            return Ok(JobEnd::Busy);
-        };
-        if let Err(code) = harness::drive_task(
-            self.research.clone(),
-            self.root.clone(),
-            task_id.to_owned(),
-            revision,
-            stop,
-        ) {
-            return Ok(JobEnd::Failed(code.into()));
-        }
-        let mut db = harness::open_queue(&self.research, &self.root, false)?;
-        let record = queue::load_scoped(&mut db, task_id, revision)
-            .map_err(|_| "research_task_unavailable")?;
-        Ok(match record.status {
-            queue::TaskState::Succeeded => {
-                let verified =
-                    nivra_research::worker::read_verified_result(&mut db, task_id, revision)
-                        .ok()
-                        .flatten();
-                let report = verified.and_then(|verified| {
-                    let (hash, chunks) = verified.result.observations.split_first()?;
-                    let report = chunks.concat().into_bytes();
-                    (digest(&report) == *hash).then_some(report)
-                });
-                match report {
-                    Some(report) => JobEnd::Report(report),
-                    None => JobEnd::Invalid("archive_bars_report_invalid".into()),
-                }
+/// Run a reserved attempt's frozen job inside the call and commit how it
+/// ended. The attempt is marked running first, so a later step that still
+/// finds it running knows the process that ran it died. `None` leaves the
+/// attempt reserved while another holder has the compute slot.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate(
+    c: &Config,
+    cfg: &PlannerConfig,
+    store: &mut Store,
+    experiment: &Experiment,
+    attempt_id: i64,
+    generation: i64,
+    now: i64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<(Outcome, Value)>> {
+    let (outcome, detail) = match experiment.stage {
+        Stage::Bars => {
+            let Some(_slot) = harness::compute_slot(c)? else {
+                return Ok(None);
+            };
+            if !store.start_attempt(attempt_id, generation, now)? {
+                return Err("research_lease_lost".into());
             }
-            queue::TaskState::Terminated if stop() => JobEnd::Stopped,
-            queue::TaskState::Terminated => JobEnd::Invalid("archive_bars_run_failed".into()),
-            queue::TaskState::Cancelled => JobEnd::Stopped,
-            queue::TaskState::Refused => JobEnd::Failed("research_task_refused".into()),
-            _ => JobEnd::Failed("research_task_not_terminal".into()),
-        })
-    }
+            bars::run_bar(c, cfg, store, experiment, stop)?
+        }
+        // The replay takes the compute slot itself and reports a busy slot
+        // as a preemption.
+        Stage::QuoteReplay => {
+            if !store.start_attempt(attempt_id, generation, now)? {
+                return Err("research_lease_lost".into());
+            }
+            run_quote(c, cfg, store, experiment, now, stop)?
+        }
+    };
+    store.finish(attempt_id, generation, &outcome, now)?;
+    mirror_experiment(c, cfg, store, experiment.id)?;
+    Ok(Some((outcome, detail)))
 }

@@ -1,6 +1,5 @@
 use super::*;
 use chrono::{Datelike, Months};
-use harness::{Admit, Admitted};
 use nivra_core::autoresearch::{Verdict, qualification};
 use nivra_core::finance::{Amount, CostStack};
 use nivra_research::archive_bars;
@@ -65,7 +64,7 @@ pub(in crate::runtime::autoresearch) fn campaign_manifest(
             .map(ist_midnight_ms)
             .ok_or("autoresearch_campaign_invalid")
     };
-    let (_, candidate) = loop_settings(c, cfg)?;
+    let candidate = candidate_settings(cfg)?;
     if c.sleeves.cash.capital <= Amount::ZERO {
         return Err("cash_sleeve_capital_required".into());
     }
@@ -159,11 +158,7 @@ impl BarReport {
     }
 }
 
-pub(in crate::runtime::autoresearch) fn bar_outcome(
-    store: &mut Store,
-    experiment: &Experiment,
-    report: &[u8],
-) -> Result<Outcome> {
+fn bar_outcome(store: &mut Store, experiment: &Experiment, report: &[u8]) -> Result<Outcome> {
     let invalid = |reason: &str| Outcome::Invalid {
         reason: reason.into(),
     };
@@ -417,7 +412,7 @@ fn bar_job(
         return Err("archive_bars_runner_changed".into());
     }
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
-    let (_, mut candidate) = loop_settings(c, cfg)?;
+    let mut candidate = candidate_settings(cfg)?;
     candidate.sandbox = manifest.sandbox.clone();
     let mut request = harness::bar_request(
         archive,
@@ -440,81 +435,53 @@ fn bar_job(
     Ok((code, request, candidate))
 }
 
-/// Run a bar experiment's frozen job inside the call under the shared
-/// compute slot, as a queued job would: the same request on the same
-/// archive, with only the strategy in its isolated `bar-worker`. A crash
-/// leaves the attempt reserved, and the loop then queues it.
-pub(in crate::runtime::autoresearch) fn run_bar(
+/// Run a bar experiment's frozen job inside the call: the frozen request on
+/// the same archive, with only the strategy in its isolated `bar-worker`.
+/// The caller holds the compute slot. Returns how it ended and, for a scored
+/// run, the report's yearly and worst-drawdown diagnostics.
+pub(super) fn run_bar(
     c: &Config,
     cfg: &PlannerConfig,
-    store: &Store,
+    store: &mut Store,
     experiment: &Experiment,
     stop: &dyn Fn() -> bool,
-) -> Result<JobEnd> {
+) -> Result<(Outcome, Value)> {
     let (code, request, candidate) = bar_job(c, cfg, store, experiment)?;
     let source = String::from_utf8(code).map_err(|_| "research_source_unreadable")?;
     let worker = harness::worker_program()?;
-    let Some(_slot) = harness::compute_slot(c)? else {
-        return Ok(JobEnd::Busy);
-    };
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
+    let ended = |outcome| Ok((outcome, Value::Null));
     let Ok(mut db) = crate::runtime::market_archive::connect(archive) else {
-        return Ok(JobEnd::Failed("archive_connection_failed".into()));
+        return ended(Outcome::Failed {
+            reason: "archive_connection_failed".into(),
+        });
     };
-    // The wall a queued job of the same candidate gets.
     let wall = match candidate.unit_wall_millis {
         0 => candidate.wall_millis,
         unit => candidate.wall_millis.min(unit),
     };
     let budget = Duration::from_millis(wall.into()).min(Duration::from_secs(600));
-    Ok(
+    let report =
         match archive_bars::run_stoppable(&request, &source, &worker, &mut db, budget, stop) {
-            Ok(report) => JobEnd::Report(report),
-            Err(_) if stop() => JobEnd::Stopped,
-            Err(error) => JobEnd::Invalid(crate::runtime::harness::failure_reason(error.as_ref())),
+            Ok(report) => report,
+            Err(_) if stop() => {
+                return ended(Outcome::Preempted {
+                    reason: "decision_preempted".into(),
+                });
+            }
+            Err(error) => {
+                return ended(Outcome::Invalid {
+                    reason: crate::runtime::harness::failure_reason(error.as_ref()),
+                });
+            }
+        };
+    let outcome = bar_outcome(store, experiment, &report)?;
+    let diagnostics = match &outcome {
+        Outcome::Scored { .. } => match archive_bars::report_diagnostics(&report) {
+            Ok(found) => json!(found),
+            Err(error) => json!({"diagnostics_error":error.to_string()}),
         },
-    )
-}
-
-/// Admit an experiment's frozen bar job to the loop queue. Admitting the same
-/// experiment again returns its existing job.
-pub(in crate::runtime::autoresearch) fn admit_bar(
-    c: &Config,
-    cfg: &PlannerConfig,
-    store: &Store,
-    experiment: &Experiment,
-    goal: &str,
-    now: i64,
-) -> Result<std::result::Result<(String, u32), Value>> {
-    let (code, request, candidate) = bar_job(c, cfg, store, experiment)?;
-    let research = loop_settings(c, cfg)?.0;
-    let input = serde_json::to_vec(&request)?;
-    let root = research_root(c)?;
-    let mut db = harness::open_queue(&research, &root, true)?;
-    let parent_turn_id = format!(
-        "autoresearch:campaign:{}:exp:{}",
-        experiment.campaign_id, experiment.id
-    );
-    let admitted = harness::admit(&mut Admit {
-        settings: &research,
-        candidate: &candidate,
-        db: &mut db,
-        authority: &root,
-        binding: loop_binding(),
-        session: loop_session(store, experiment)?,
-        task_key: &task_key(experiment),
-        parent_turn_id: &parent_turn_id,
-        model_id: "autoresearch",
-        goal,
-        dataset_id: harness::ARCHIVE_BARS_DATASET_ID,
-        policy_sha256: experiment.manifest_blob.clone(),
-        code: &code,
-        input: &input,
-        limits: None,
-        now,
-    })?;
-    Ok(match admitted {
-        Admitted::Queued(record) => Ok((record.spec.task_id, record.spec.revision)),
-        Admitted::Refused(value) => Err(value),
-    })
+        _ => Value::Null,
+    };
+    Ok((outcome, diagnostics))
 }

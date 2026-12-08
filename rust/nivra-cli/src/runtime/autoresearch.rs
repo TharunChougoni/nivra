@@ -1,6 +1,6 @@
 //! The autonomous research loop. Rust keeps the experiment log and the
-//! clock; pi gets one falsifiable hypothesis and one editable strategy per
-//! turn. The record lives in `<sessions_root>/research/research.sqlite`, the
+//! clock; pi works toward one goal per turn, recording ideas and running
+//! frozen backtests inside the turn. The record lives in `<sessions_root>/research/research.sqlite`, the
 //! drafts in `<sessions_root>/research/workspace/`, both outside every book.
 use super::planner::PlannerConfig;
 use super::{Config, Result, rollover};
@@ -24,7 +24,6 @@ mod stall;
 mod tests;
 
 pub(crate) use coordinator::{StatusReader, Step, StepReport, step};
-pub(crate) use jobs::QueueJobs;
 pub(crate) use settings::AutoresearchSettings;
 
 /// The research segment every Phase 2 campaign belongs to.
@@ -107,13 +106,10 @@ pub(crate) fn close_delay_wait(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TurnKind {
-    /// Record one idea, write one strategy, submit it.
-    Proposal,
-    /// Read one verdict, record findings, repair an invalid source once.
-    Interpretation,
     /// Approve or reject learned skill drafts. Runs on the review lane.
     SkillReview,
-    /// Continuous goal-driven hill-climb run with inline bar backtests.
+    /// Goal-driven hill-climb: record ideas and findings and run frozen
+    /// backtests inside the turn.
     Goal,
 }
 
@@ -123,18 +119,6 @@ impl TurnKind {
     /// also have pi's own coding tools in the workspace.
     pub(crate) fn tools(self) -> &'static [(&'static str, Option<&'static str>)] {
         match self {
-            Self::Proposal => &[
-                ("research_history", Some("research_history")),
-                ("shadow_status", Some("shadow_status")),
-                ("idea_record", Some("idea_record")),
-                ("backtest", Some("experiment_submit")),
-            ],
-            Self::Interpretation => &[
-                ("research_history", Some("research_history")),
-                ("shadow_status", Some("shadow_status")),
-                ("finding_record", Some("finding_record")),
-                ("backtest", Some("experiment_submit")),
-            ],
             Self::SkillReview => &[
                 ("research_history", Some("research_history")),
                 ("skill_verdict", None),
@@ -259,7 +243,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         function(
             "experiment_submit",
-            "Submit one recorded idea for evaluation. Give the idea id, the workspace script path, its params and the stage. The host freezes the campaign's dates, universe, cash-sleeve capital, costs and comparator, reserves one trial and returns the experiment id. stage=bars queues one bounded archive job whose verdict reaches the next turn; stage=quote_replay replays recorded quotes inside this call and returns the verdict. An identical submission returns its earlier record and spends nothing.",
+            "Submit one recorded idea for evaluation. Give the idea id, the workspace script path, its params and the stage. The host freezes the campaign's dates, universe, cash-sleeve capital, costs and comparator, reserves one trial and returns the experiment id. Both stages run inside this call and return the verdict: stage=bars scores the frozen archive bar folds, stage=quote_replay replays recorded quotes. An identical submission returns its earlier record and spends nothing.",
             json!({"idea_id":{"type":"integer","minimum":1},
                 "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau (or scratch/<name>.luau) in the research workspace."},
                 "params":{"type":"string","minLength":2,"maxLength":65536,"description":"A JSON object encoded as a string."},
@@ -582,12 +566,7 @@ pub(crate) fn execute(
         }
         MemoryOp::Submit(a) => {
             let grant = grant
-                .filter(|g| {
-                    matches!(
-                        g.kind,
-                        TurnKind::Proposal | TurnKind::Interpretation | TurnKind::Goal
-                    )
-                })
+                .filter(|g| g.kind == TurnKind::Goal)
                 .ok_or("research_autonomous_turn_required")?;
             jobs::submit(c, cfg, settings, &mut store, grant, &a, now, preempted)
         }

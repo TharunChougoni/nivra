@@ -147,7 +147,6 @@ fn loop_step(
     (trading_today, sealed_today, last_sealed): (bool, bool, chrono::NaiveDate),
 ) -> Result<autoresearch::StepReport> {
     let (c, cfg) = (runner.c, runner.cfg);
-    let mut jobs = autoresearch::QueueJobs::new(c, cfg)?;
     let preempt = runner.preempt.clone();
     let stop = move || preempt.load(Ordering::Acquire) || autoresearch::cli::host_pressure();
     let owner = format!("controller:{}", std::process::id());
@@ -162,7 +161,6 @@ fn loop_step(
             runner,
             context: &mut job.context,
         },
-        jobs: &mut jobs,
         stop: &stop,
         tape: &mut tape,
         trading_today,

@@ -71,7 +71,7 @@ pub(super) fn backtest(
     args: &Args,
     preempted: &dyn Fn() -> bool,
 ) -> Result<Value> {
-    let (_, candidate) = jobs::loop_settings(c, cfg)?;
+    let candidate = jobs::candidate_settings(cfg)?;
     let source = jobs::read_script(c, cfg, &args.source_path)?;
     if source.len() > candidate.max_source_bytes as usize
         || crate::runtime::transcript::redact(&json!(source)).as_str() != Some(source.as_str())
