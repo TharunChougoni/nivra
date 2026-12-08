@@ -285,7 +285,7 @@ fn confirm(
             .succ_opt()
             .ok_or("research_holdout_window_invalid")?,
     ) - 1;
-    let (_, candidate) = jobs::loop_settings(c, cfg)?;
+    let candidate = jobs::candidate_settings(cfg)?;
     let deadline = Instant::now()
         + Duration::from_millis(candidate.wall_millis.into()).min(Duration::from_secs(300));
     let mut run = |experiment: &Experiment| -> Result<qualification::Fold> {

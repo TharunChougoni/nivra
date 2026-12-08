@@ -482,23 +482,18 @@ impl Store {
             .optional()?)
     }
 
-    /// Bind the queue job to an attempt. Only the current lease generation
-    /// may write it; `false` means a newer holder owns the loop.
-    pub fn bind_job(
-        &mut self,
-        attempt_id: i64,
-        job_id: &str,
-        revision: u32,
-        generation: i64,
-        now: i64,
-    ) -> Result<bool> {
+    /// Mark a reserved attempt as running just before its job starts, so a
+    /// later step that still finds it running knows the process that ran it
+    /// died. Only the current lease generation may write it; `false` means a
+    /// newer holder owns the loop.
+    pub fn start_attempt(&mut self, attempt_id: i64, generation: i64, now: i64) -> Result<bool> {
         if !self.generation_current(generation)? {
             return Ok(false);
         }
         Ok(self.db.execute(
-            "UPDATE attempt SET job_id=?2, job_revision=?3, state='running', lease_generation=?4, updated_at_ms=?5
-             WHERE id=?1 AND state IN ('reserved','running')",
-            params![attempt_id, job_id, revision, generation, now],
+            "UPDATE attempt SET state='running', lease_generation=?2, updated_at_ms=?3
+             WHERE id=?1 AND state='reserved'",
+            params![attempt_id, generation, now],
         )? == 1)
     }
 
@@ -654,26 +649,6 @@ impl Store {
             .attempt(experiment.id)?
             .ok_or(Error("research_attempt_missing"))?;
         Ok(Some((experiment, attempt)))
-    }
-
-    /// The oldest verdict no interpretation turn has seen yet.
-    pub fn awaiting_interpretation(&self, campaign_id: i64) -> Result<Option<Experiment>> {
-        Ok(self
-            .db
-            .query_row(
-                &format!("{EXPERIMENT} WHERE campaign_id=?1 AND status IN ('scored','invalid') AND interpreted=0 ORDER BY id LIMIT 1"),
-                [campaign_id],
-                experiment_row,
-            )
-            .optional()?)
-    }
-
-    pub fn mark_interpreted(&mut self, experiment_id: i64) -> Result<()> {
-        self.db.execute(
-            "UPDATE experiment SET interpreted=1 WHERE id=?1",
-            [experiment_id],
-        )?;
-        Ok(())
     }
 
     /// Failed attempts since `since_ms` and since the last attempt that ran

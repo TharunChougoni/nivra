@@ -2,7 +2,7 @@
 //! plus status and backup. It runs the same coordinator as the controller,
 //! against the last sealed session, under the same lease.
 use super::coordinator::{Step, StepReport, TurnEnd, TurnPlan, TurnResult, Turns, status, step};
-use super::{QueueJobs, enabled, open};
+use super::{enabled, open};
 use crate::runtime::agent::lanes::{LaneRunner, TurnContext};
 use crate::runtime::agent::protocol::TurnStatus;
 use crate::runtime::agent::service::LaneBackend;
@@ -189,7 +189,6 @@ fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepRep
     let spawn = settings.clone();
     let mut agent = Agent::new(Box::new(move || AgentClient::spawn(&spawn, &[])));
     let clock = millis;
-    let mut jobs = QueueJobs::new(c, cfg)?;
     let owner = format!("timer:{}", std::process::id());
     let deadline = millis().saturating_add((max_minutes.clamp(1, 600) * 60_000) as i64);
     let mut reports = Vec::new();
@@ -207,7 +206,6 @@ fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepRep
                     runner: &mut runner,
                     context: &mut context,
                 },
-                jobs: &mut jobs,
                 stop: &host_pressure,
                 tape: &mut tape,
                 trading_today,

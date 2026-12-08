@@ -53,11 +53,10 @@ pub(crate) struct AutoresearchSettings {
     pub idle_poll_ms: i64,
     /// Review learned skill drafts with a review-lane turn.
     pub skill_review: bool,
-    /// Optional continuous goal-driven hill-climb mode. When set, the research
-    /// agent runs continuously across multiple inline bar backtests until the
-    /// target number of kept incumbents is reached (or the campaign/window ends).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub goal: Option<GoalSettings>,
+    /// What every research turn works toward. Each turn hill-climbs with
+    /// inline backtests until the target number of kept incumbents is reached
+    /// or the trial allowance, the day's budget or the window ends.
+    pub goal: GoalSettings,
     /// Forward shadow sessions a paper candidate needs (phase 4).
     pub forward_sessions_paper: u32,
     /// Forward shadow sessions a live candidate would need. Live is out of scope.
@@ -118,8 +117,8 @@ pub(crate) struct GoalSettings {
     /// Plain-language research objective the agent works toward continuously.
     pub objective: String,
     /// Number of kept incumbents in the campaign that completes the goal.
-    /// `0` means run continuously without early `goal_achieved` stop until
-    /// `trial_cap`, daily budget, or the overnight window ends.
+    /// `0`, the default, runs without an early `goal_achieved` stop until
+    /// `trial_cap`, the daily budget or the overnight window ends.
     pub target_incumbents: u32,
 }
 
@@ -127,7 +126,7 @@ impl Default for GoalSettings {
     fn default() -> Self {
         Self {
             objective: "Find kept strategies that beat cash after modeled costs across the frozen folds within drawdown limits, then hill-climb the strongest incumbent(s).".into(),
-            target_incumbents: 3,
+            target_incumbents: 0,
         }
     }
 }
@@ -147,7 +146,7 @@ impl Default for AutoresearchSettings {
             family_stall: 3,
             idle_poll_ms: 300_000,
             skill_review: true,
-            goal: None,
+            goal: GoalSettings::default(),
             forward_sessions_paper: 1,
             forward_sessions_live: 10,
             paper_holdout: PaperHoldoutMode::FutureMonths,
@@ -220,11 +219,9 @@ impl AutoresearchSettings {
             && self.turn.usd <= self.day.usd
             && (1..=2_000).contains(&self.turn.max_tool_calls)
             && (10_000..=18_000_000).contains(&self.turn.timeout_ms)
-            && self.goal.as_ref().is_none_or(|goal| {
-                !goal.objective.trim().is_empty()
-                    && goal.objective.len() <= 2_000
-                    && goal.target_incumbents <= 100
-            })
+            && !self.goal.objective.trim().is_empty()
+            && self.goal.objective.len() <= 2_000
+            && self.goal.target_incumbents <= 100
             && self.stop_minute < 24 * 60
             // A longer delay would open the night after midnight, in the part of
             // the schedule the next session owns.

@@ -109,7 +109,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
     let mut book = c.clone();
     book.sleeves.cash.capital = manifest.capital;
     book.paper_costs = Some(manifest.costs.clone());
-    let (_, candidate) = loop_settings(c, cfg)?;
+    let candidate = candidate_settings(cfg)?;
     let author = crate::runtime::strategy_library::Author {
         lane: "research".into(),
         model: Some("autoresearch".into()),
@@ -256,7 +256,7 @@ fn translation_parity(
     bar.splits.selection_to_ms =
         ist_midnight_ms(last.succ_opt().ok_or("translation_parity_unavailable")?) - 1;
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
-    let (_, candidate) = loop_settings(c, cfg)?;
+    let candidate = candidate_settings(cfg)?;
     let params = serde_json::from_slice(&store.object(&origin.params_blob)?)?;
     let source = String::from_utf8(store.object(&origin.source_blob)?)?;
     let mut request = harness::bar_request(

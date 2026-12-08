@@ -1,8 +1,7 @@
-//! One durable transition per step: reconcile the unfinished experiment, run
-//! its job, interpret a verdict, review skill drafts, or propose the next
-//! idea. The controller and the off-hours timer call the same step under the
-//! same SQLite lease.
-use super::jobs::{self, JobEnd, Jobs};
+//! One durable transition per step: finish the unfinished experiment, review
+//! skill drafts, or run the next goal turn. The controller and the off-hours
+//! timer call the same step under the same SQLite lease.
+use super::jobs;
 use super::skills;
 use super::{AutoGrant, AutoresearchSettings, LEASE, TurnKind, enabled, open};
 use crate::runtime::agent::Lane;
@@ -13,13 +12,10 @@ use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
 use nivra_core::autoresearch::{Slot, Stage, slot, usd_micros, window};
 use nivra_core::time::{ist_date, ist_midnight_ms, ist_minute};
-use nivra_store::research_jobs as queue;
 use nivra_store::research_memory::{Attempt, Campaign, Experiment, Outcome, Store};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-const PROPOSAL_TASK: &str = "You run one step of Nivra's autonomous research loop. Follow the autoresearch skill. Propose exactly one falsifiable idea for the slot below: read research_history first (and check unassigned_ideas in this brief if non-empty), record the idea with idea_record (or reuse an unassigned idea_id) with mechanism, falsifier, family, regime and comparator, write one Luau strategy at strategies/<name>/draft.luau (archive_bars_luau_v1 for stage bars, strategy_actions_luau_v1 for stage quote_replay) and verify it with `nivra strategy-check` before submitting, then call backtest once with the idea id, the script path, its params and the stage. The host freezes the dates, universe, cash-sleeve capital and costs and keeps only what beats cash and its pinned parent. Change one thing from a parent. End the turn after the submission.";
-const INTERPRET_TASK: &str = "The host scored one experiment under its frozen evaluator; the verdict below is final. Record what it teaches with finding_record: the observation, where it holds, its limitation and the next test. A negative result is a good result. If the status is invalid and repair_allowed is true, fix the cause in a new script version and call backtest once more with the same idea id; otherwise do not submit. Keep a short note under notes/ that cites the experiment and finding ids.";
 const REVIEW_TASK: &str = "Review each learned skill draft below for the research lane. Approve a reproducible procedure supported by findings from at least two distinct experiments that uses only research tools. Reject a performance claim dressed as a procedure, a draft that conflicts with recorded evidence, or one that asks for tools research does not have. Call skill_verdict once per draft with its name and digest.";
 const GOAL_TASK: &str = "You are running in ambitious continuous goal-driven hill-climbing mode across daily equities, Nifty options and one-minute intraday equities. Follow the autoresearch skill. Do NOT stop early after a few winners — use the full overnight window and trial budget to push every leaderboard as high as possible. Actively search the web (via `bash` with `curl`/`python3`, or `search`/`fetch` if present) for novel quantitative papers, arXiv q-fin ideas, Quantpedia/GitHub strategies, and Indian NSE/Nifty microstructure & options mechanisms, and synthesize genuinely new Luau strategies from what you find. Run THREE tracks in alternation: (1) Equity Daily (`archive_bars_luau_v1` via `backtest`, stage `bars`, inline 10-year `nse_daily` folds; use its `yearly` and `worst_drawdown` diagnostics to aim each mutation at the weakest years), (2) Nifty Options Intraday (`strategy_actions_luau_v1` via `option_backtest` on `nifty_options_minute` 2021-2026 and out-of-sample `nifty_options_minute_2017` 2017-2020, requiring positive after-cost P&L on BOTH `normal_spread` and `double_spread`), and (3) Intraday Equity 1m (`archive_bars_luau_v1` via `minute_backtest` over at most 90 days of one-minute bars for the most liquid NSE_EQ keys; a screen that spends no trial). Verify every draft with `nivra strategy-check`, record hypotheses (`idea_record`) and learnings (`finding_record`), maintain `notes/hillclimb-leaderboard.md`, hill-climb your strongest champions with targeted single-mechanism mutations, and pivot to fresh web-inspired families whenever a branch plateaus.";
 /// Maximum trading sessions before `last_sealed` to fall back when the latest
@@ -91,7 +87,6 @@ pub(crate) struct Step<'a> {
     pub owner: &'a str,
     pub clock: &'a dyn Fn() -> i64,
     pub turns: &'a mut dyn Turns,
-    pub jobs: &'a mut dyn Jobs,
     /// Set when a trading lane turn or host pressure needs the machine.
     pub stop: &'a dyn Fn() -> bool,
     /// Whether the archive covers a closed session's bars.
@@ -405,26 +400,6 @@ fn advance(
             done(state, Some(experiment.id))
         });
     }
-    if let Some(experiment) = store.awaiting_interpretation(campaign.id)? {
-        let brief = interpretation_brief(store, &experiment)?;
-        let plan = plan(
-            settings,
-            Lane::Research,
-            TurnKind::Interpretation,
-            brief,
-            generation,
-            Some(campaign.id),
-            now,
-        );
-        // The verdict is already committed; a failed interpretation does not undo it.
-        return Ok(match gated_turn(s, settings, store, plan, now)? {
-            Err(reason) => wait(reason),
-            Ok(_) => {
-                store.mark_interpreted(experiment.id)?;
-                done("interpreted", Some(experiment.id))
-            }
-        });
-    }
     let drafts = store.skills(Some("proposed"))?;
     let reviewer = s
         .cfg
@@ -483,11 +458,7 @@ fn advance(
     let progress = Progress {
         trials: store.trials(campaign.id)?,
         cap: campaign.trial_cap.min(settings.campaign.trial_cap),
-        goal_met: match settings
-            .goal
-            .as_ref()
-            .map_or(0, |goal| goal.target_incumbents)
-        {
+        goal_met: match settings.goal.target_incumbents {
             0 => false,
             target => store.cells(campaign.id)?.len() >= target as usize,
         },
@@ -516,55 +487,11 @@ fn advance(
     {
         return Ok(wait(reason));
     }
-    let mut brief = proposal_brief(store, settings, &campaign, now)?;
-    if let Some(goal) = &settings.goal {
-        let current_incumbents = store.cells(campaign.id)?.len();
-        brief["kind"] = json!("autoresearch_goal");
-        if brief["confirmed_finalist"].is_null() {
-            brief["instructions"] = json!(GOAL_TASK);
-        }
-        brief["goal"] = json!({
-            "objective": goal.objective,
-            "target_incumbents": goal.target_incumbents,
-            "current_incumbents": current_incumbents,
-            "continuous_until_budget_or_window": goal.target_incumbents == 0,
-        });
-        if s.c.nifty_options.enabled {
-            brief["options_backtest"] = json!({
-                "enabled": true,
-                "tool": "option_backtest",
-                "abi": "strategy_actions_luau_v1",
-                "acceptance": "sessions.run >= 200; on both normal_spread and double_spread: net_pnl > 0, trades >= 20, no strategy_failures, max_drawdown_bps <= 3000. The response's acceptance names each failed rule; a pass registers the strategy for the Desk's options strategy_select.",
-                "releases": [
-                    {"name": "nifty_options_minute", "range": "2021-05-24..2026-07-02", "sessions": 1938},
-                    {"name": "nifty_options_minute_2017", "range": "2017-01-16..2020-12-31", "sessions": 349}
-                ],
-                "reference_examples": [
-                    "reference/strategies/nifty_option_orb_vwap.luau",
-                    "reference/strategies/nifty_option_momentum_pullback.luau"
-                ]
-            });
-        }
-        let plan = plan(
-            settings,
-            Lane::Research,
-            TurnKind::Goal,
-            brief,
-            generation,
-            Some(campaign.id),
-            now,
-        );
-        return Ok(match gated_turn(s, settings, store, plan, now)? {
-            Err(reason) => wait(reason),
-            // The next step qualifies a goal that this turn met.
-            Ok(end) if end.result == TurnResult::Ok => done("goal_step_finished", None),
-            Ok(_) => done("goal_turn_failed", None),
-        });
-    }
+    let brief = goal_brief(s.c, store, settings, &campaign, now)?;
     let plan = plan(
         settings,
         Lane::Research,
-        TurnKind::Proposal,
+        TurnKind::Goal,
         brief,
         generation,
         Some(campaign.id),
@@ -572,8 +499,9 @@ fn advance(
     );
     Ok(match gated_turn(s, settings, store, plan, now)? {
         Err(reason) => wait(reason),
-        Ok(end) if end.result == TurnResult::Ok => done("proposed", None),
-        Ok(_) => done("proposal_turn_failed", None),
+        // The next step qualifies a goal that this turn met.
+        Ok(end) if end.result == TurnResult::Ok => done("goal_step_finished", None),
+        Ok(_) => done("goal_turn_failed", None),
     })
 }
 
@@ -726,31 +654,10 @@ fn gated_turn(
     }
 }
 
-/// The job of an attempt the loop may adopt: still running or succeeded.
-fn adoptable_job(
-    c: &Config,
-    cfg: &PlannerConfig,
-    store: &Store,
-    experiment: &Experiment,
-) -> Result<Option<(String, u32)>> {
-    let (research, _) = jobs::loop_settings(c, cfg)?;
-    let root = super::research_root(c)?;
-    let Ok(mut db) = crate::runtime::harness::research::open_queue(&research, &root, false) else {
-        return Ok(None);
-    };
-    Ok(
-        queue::latest_scoped(&mut db, &jobs::task_id(store, experiment)?)
-            .ok()
-            .flatten()
-            .filter(|record| {
-                !crate::runtime::harness::research::task_state_terminal(record.status)
-                    || record.status == queue::TaskState::Succeeded
-            })
-            .map(|record| (record.spec.task_id, record.spec.revision)),
-    )
-}
-
-/// Move the unfinished experiment one transition forward.
+/// Move the unfinished experiment one transition forward. Only the lease
+/// holder runs jobs, so an attempt still marked running belonged to a process
+/// that died: it fails, and the next step retries the frozen experiment as a
+/// new attempt without spending another trial.
 fn drive(
     s: &mut Step<'_>,
     settings: &AutoresearchSettings,
@@ -760,65 +667,28 @@ fn drive(
     attempt: &Attempt,
     now: i64,
 ) -> Result<&'static str> {
-    let deadline = now.saturating_add(settings.turn.timeout_ms as i64);
     match attempt.state.as_str() {
-        "reserved" if experiment.stage == Stage::QuoteReplay => {
-            let (outcome, _) = jobs::run_quote(s.c, s.cfg, store, experiment, now, s.stop)?;
-            store.finish(attempt.id, generation, &outcome, now)?;
-            Ok(outcome_state(&outcome))
-        }
-        "reserved" => {
-            let job = match adoptable_job(s.c, s.cfg, store, experiment)? {
-                Some(job) => Ok(job),
-                None => {
-                    let goal = store
-                        .idea(experiment.idea_id)?
-                        .map(|idea| idea.hypothesis)
-                        .unwrap_or_default();
-                    jobs::admit_bar(s.c, s.cfg, store, experiment, &goal, now)?
-                }
-            };
-            match job {
-                Ok((task_id, revision)) => {
-                    store.bind_job(attempt.id, &task_id, revision, generation, now)?;
-                    Ok("queued")
-                }
-                Err(_) => {
-                    store.finish(
-                        attempt.id,
-                        generation,
-                        &Outcome::Failed {
-                            reason: "research_task_admission_refused".into(),
-                        },
-                        now,
-                    )?;
-                    Ok("failed")
-                }
-            }
-        }
+        "reserved" => Ok(
+            match jobs::evaluate(
+                s.c, s.cfg, store, experiment, attempt.id, generation, now, s.stop,
+            )? {
+                Some((outcome, _)) => outcome_state(&outcome),
+                None => "research_compute_busy",
+            },
+        ),
         "running" => {
-            let (Some(task_id), Some(revision)) = (&attempt.job_id, attempt.job_revision) else {
-                return Err("research_attempt_job_missing".into());
+            let interrupted = Outcome::Failed {
+                reason: "research_attempt_interrupted".into(),
             };
-            let outcome = match s.jobs.run(task_id, revision, s.stop)? {
-                JobEnd::Busy => return Ok("research_compute_busy"),
-                JobEnd::Report(report) => jobs::bar_outcome(store, experiment, &report)?,
-                JobEnd::Invalid(reason) => Outcome::Invalid { reason },
-                JobEnd::Failed(reason) => Outcome::Failed { reason },
-                JobEnd::Stopped => Outcome::Preempted {
-                    reason: "decision_preempted".into(),
-                },
-            };
-            store.finish(attempt.id, generation, &outcome, (s.clock)())?;
-            Ok(outcome_state(&outcome))
+            store.finish(attempt.id, generation, &interrupted, now)?;
+            Ok(outcome_state(&interrupted))
         }
-        // The attempt ended without a verdict: run the frozen experiment again
-        // as a new attempt, or give up after the allowed attempts.
-        _ if attempt.state == "failed" && attempt.attempt_no >= settings.max_attempts => {
+        "failed" if attempt.attempt_no >= settings.max_attempts => {
             store.abandon(experiment.id, "research_attempts_exhausted", now)?;
             Ok("abandoned")
         }
         _ => {
+            let deadline = now.saturating_add(settings.turn.timeout_ms as i64);
             store.next_attempt(experiment.id, generation, deadline, now)?;
             Ok("retrying")
         }
@@ -848,7 +718,10 @@ fn experiment_fact(store: &Store, experiment: &Experiment) -> Result<Value> {
     }))
 }
 
-fn proposal_brief(
+/// The goal turn's brief: the campaign, its incumbents and recent verdicts,
+/// the next slot, unassigned day ideas and the allowance left.
+fn goal_brief(
+    c: &Config,
     store: &Store,
     settings: &AutoresearchSettings,
     campaign: &Campaign,
@@ -884,8 +757,8 @@ fn proposal_brief(
     }
     let spent = store.day_spend(ist_date(now))?;
     let limits = settings.day_limits();
-    Ok(json!({
-        "kind":"autoresearch_proposal",
+    let mut brief = json!({
+        "kind":"autoresearch_goal",
         "campaign":{"name":campaign.name,"segment":campaign.segment,
             "development_from":campaign.development_from,"development_to":campaign.development_to,
             "selection_from":campaign.selection_from,"capital_rupees":manifest.capital,
@@ -916,48 +789,31 @@ fn proposal_brief(
             }).saturating_sub(trials)},
         "instructions":if confirmed.is_some() {
             "Confirmation is complete. Record a translation idea with the confirmed bar experiment as its parent, submit an action ABI source with stage quote_replay, and wait for unseen tape if needed."
-        } else { PROPOSAL_TASK },
-    }))
-}
-
-fn interpretation_brief(store: &Store, experiment: &Experiment) -> Result<Value> {
-    let report = match &experiment.report_blob {
-        Some(blob) => {
-            let mut report: Value = serde_json::from_slice(&store.object(blob)?)?;
-            fn summarize(summary: &mut Value) {
-                if let Some(summary) = summary.as_object_mut() {
-                    summary.remove("fill_sample");
-                    summary.remove("daily_net_pnl");
-                    summary.remove("daily_equity");
-                }
-            }
-            for split in ["training", "test"] {
-                summarize(&mut report[split]);
-            }
-            if let Some(folds) = report["folds"].as_array_mut() {
-                for fold in folds {
-                    summarize(fold);
-                }
-            }
-            if let Some(object) = report.as_object_mut() {
-                for key in ["trades", "action_outcomes", "costs", "bar_snapshot"] {
-                    object.remove(key);
-                }
-            }
-            report
-        }
-        None => Value::Null,
-    };
-    let idea = store
-        .idea(experiment.idea_id)?
-        .ok_or("research_idea_unknown")?;
-    Ok(json!({
-        "kind":"autoresearch_interpretation",
-        "experiment":experiment_fact(store, experiment)?,
-        "report":report,
-        "repair_allowed":experiment.status == "invalid" && idea.repairs == 0,
-        "instructions":INTERPRET_TASK,
-    }))
+        } else { GOAL_TASK },
+        "goal":{
+            "objective":settings.goal.objective,
+            "target_incumbents":settings.goal.target_incumbents,
+            "current_incumbents":cells.len(),
+            "continuous_until_budget_or_window":settings.goal.target_incumbents == 0,
+        },
+    });
+    if c.nifty_options.enabled {
+        brief["options_backtest"] = json!({
+            "enabled": true,
+            "tool": "option_backtest",
+            "abi": "strategy_actions_luau_v1",
+            "acceptance": "sessions.run >= 200; on both normal_spread and double_spread: net_pnl > 0, trades >= 20, no strategy_failures, max_drawdown_bps <= 3000. The response's acceptance names each failed rule; a pass registers the strategy for the Desk's options strategy_select.",
+            "releases": [
+                {"name": "nifty_options_minute", "range": "2021-05-24..2026-07-02", "sessions": 1938},
+                {"name": "nifty_options_minute_2017", "range": "2017-01-16..2020-12-31", "sessions": 349}
+            ],
+            "reference_examples": [
+                "reference/strategies/nifty_option_orb_vwap.luau",
+                "reference/strategies/nifty_option_momentum_pullback.luau"
+            ]
+        });
+    }
+    Ok(brief)
 }
 
 /// Where a campaign's bar incumbents wait on their way to paper: no finalist

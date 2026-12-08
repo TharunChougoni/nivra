@@ -1,8 +1,7 @@
-//! Phase 1 and 2 proofs on the real lane runner, bridge, workspace, store and
-//! queue. Only the agent (a scripted pipe) and the bar worker are stand-ins.
+//! Phase 1 and 2 proofs on the real lane runner, bridge, workspace and store.
+//! Only the agent is a stand-in (a scripted pipe).
 use super::cli::RunnerTurns;
 use super::coordinator::{Step, StepReport, step};
-use super::jobs::{JobEnd, Jobs};
 use super::{AutoresearchSettings, HistoryArgs, MemoryOp, execute, open, research_root, skills};
 use crate::runtime::Config;
 use crate::runtime::agent::Lane;
@@ -71,28 +70,6 @@ fn book(c: &Config, session: &str) -> Config {
     book.directory = c.sessions_root.as_ref().unwrap().join(session);
     std::fs::create_dir_all(&book.directory).unwrap();
     book
-}
-
-/// A bar worker stand-in: each run pops the next scripted end.
-struct ScriptedJobs(Vec<JobEnd>);
-impl Jobs for ScriptedJobs {
-    fn run(&mut self, _: &str, _: u32, _: &dyn Fn() -> bool) -> crate::runtime::Result<JobEnd> {
-        Ok(self.0.remove(0))
-    }
-}
-
-fn report(net: &str, snapshot: &nivra_store::market_archive::BarSnapshot) -> JobEnd {
-    let fold = |day: &str| {
-        json!({"qualification_net_pnl":net,"max_drawdown_bps":40,
-        "closed_trades":12,"open_positions":0,"daily_net_pnl":[[day,net]]})
-    };
-    JobEnd::Report(
-        serde_json::to_vec(
-            &json!({"abi":nivra_research::archive_bars::ABI,"bar_snapshot":snapshot,
-        "test":fold("2026-08-03"),"folds":[fold("2026-09-01"),fold("2026-10-01")]}),
-        )
-        .unwrap(),
-    )
 }
 
 fn seed_qualification_bars(
@@ -371,7 +348,7 @@ fn a_decade_campaign_reads_research_history_and_runs_luau_strategies() -> crate:
     );
     assert_eq!(gap, None);
 
-    let (_, candidate) = super::jobs::loop_settings(&c, &cfg)?;
+    let candidate = super::jobs::candidate_settings(&cfg)?;
     let worker = crate::runtime::harness::research::worker_program()?;
     let mut db = crate::runtime::market_archive::connect(&archive)?;
     for name in ["cross_sectional_momentum", "rsi2_reversion"] {
@@ -442,7 +419,7 @@ fn revised_archive_changes_identity_and_next_open_fills_across_folds() -> crate:
     let window = seed_qualification_bars(&c)?;
     let snapshot = super::jobs::read_snapshot(&c, None, &window)?.1;
     let mut db = crate::runtime::market_archive::connect(&archive)?;
-    let (_, candidate) = super::jobs::loop_settings(&c, &cfg)?;
+    let candidate = super::jobs::candidate_settings(&cfg)?;
     let date = |s: &str| ist_midnight_ms(s.parse().unwrap());
     let last = [date("2026-08-31"), date("2026-09-30"), date("2026-10-30")];
     let mut request = crate::runtime::harness::research::bar_request(
@@ -612,7 +589,6 @@ struct Run<'a> {
     c: &'a Config,
     cfg: &'a PlannerConfig,
     now: &'a dyn Fn() -> i64,
-    jobs: &'a mut ScriptedJobs,
     tape: bool,
 }
 
@@ -629,7 +605,6 @@ fn run_step(runner: &mut LaneRunner<'_>, run: &mut Run<'_>) -> StepReport {
             runner,
             context: &mut context,
         },
-        jobs: run.jobs,
         stop: &|| false,
         tape: &mut covers,
         trading_today: false,
@@ -719,7 +694,6 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
         (turn, history, skill_state)
     });
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &day1, &cfg, &clock);
         let reviewed = run_step(
@@ -728,7 +702,6 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
                 c: &day1,
                 cfg: &cfg,
                 now: &clock,
-                jobs: &mut jobs,
                 tape: true,
             },
         );
@@ -926,26 +899,119 @@ fn two_dated_books_share_scripts_reviewed_skills_and_losing_experiments() {
 }
 
 #[test]
-fn a_loop_job_yields_to_any_other_holder_of_the_shared_compute_slot() {
+fn an_interrupted_attempt_fails_once_then_retries_inline_and_yields_a_busy_slot() {
     let dir = tempfile::tempdir().unwrap();
     let (c, cfg) = loop_config(dir.path(), |_| {});
-    let held = crate::runtime::harness::research::compute_slot(&c)
+    let loop_settings = cfg.autoresearch.as_ref().unwrap();
+    let manifest =
+        super::jobs::campaign_manifest(&c, &cfg, loop_settings, "2026-11-26".parse().unwrap())
+            .unwrap();
+    let mut store = open(&c).unwrap();
+    let campaign = store
+        .ensure_campaign(&nivra_store::research_memory::NewCampaign {
+            name: &loop_settings.campaign.name,
+            segment: super::SEGMENT,
+            manifest: &serde_json::to_vec(&manifest).unwrap(),
+            development_from: manifest.window.from,
+            development_to: manifest.window.to,
+            selection_from: "2026-08-01".parse().unwrap(),
+            trial_cap: loop_settings.campaign.trial_cap,
+            now: ist("2026-11-27", 21, 0),
+        })
+        .unwrap();
+    let (idea, _) = store
+        .record_idea(&NewIdea {
+            campaign_id: Some(campaign.id),
+            origin_request_key: None,
+            family: "breakout",
+            regime: Regime::Trend,
+            mechanism: "volume breakout above the 20 day high",
+            hypothesis: "Breakouts on volume continue",
+            falsifier: "Net after costs below cash",
+            comparator: "cash",
+            parent_experiment_id: None,
+            now: 1,
+        })
+        .unwrap();
+    let blob = store
+        .put_object(b"function on_bars() return {} end\n")
+        .unwrap();
+    let generation = store
+        .acquire_lease(super::LEASE, "controller:1", 1, 2, 1_000, &|_| true)
         .unwrap()
-        .expect("first slot holder");
-    let mut jobs = super::jobs::QueueJobs::new(&c, &cfg).unwrap();
-    assert_eq!(jobs.run("unused-task", 1, &|| false).unwrap(), JobEnd::Busy);
-    drop(held);
-    let mut jobs = super::jobs::QueueJobs::new(&c, &cfg).unwrap();
-    // The slot is free now; the queue itself has no such task.
-    assert!(matches!(
-        jobs.run("unused-task", 1, &|| false).unwrap(),
-        JobEnd::Failed(_)
-    ));
+        .unwrap()
+        .generation;
+    let Reserved::New(experiment, attempt) = store
+        .reserve(&Submission {
+            campaign_id: campaign.id,
+            idea_id: idea.id,
+            stage: Stage::Bars,
+            quote_window: None,
+            source_path: "strategies/breakout/draft.luau",
+            source_blob: &blob,
+            params_blob: &blob,
+            manifest_blob: &campaign.manifest_digest,
+            evaluator_digest: nivra_core::autoresearch::EVALUATOR,
+            experiment_key: &"e".repeat(64),
+            lease_generation: generation,
+            deadline_ms: 0,
+            day: "2026-11-27".parse().unwrap(),
+            limits: loop_settings.day_limits(),
+            now: 3,
+        })
+        .unwrap()
+    else {
+        panic!("reserved");
+    };
+    // The process running the frozen job died mid-run.
+    assert!(store.start_attempt(attempt.id, generation, 4).unwrap());
+    store.release_lease(super::LEASE, "controller:1").unwrap();
+    drop(store);
+
+    let clock = || ist("2026-11-27", 23, 0);
+    let (client, peer) = connect(|_| {});
+    let mut agent = fixture_agent(client);
+    let agent_settings = settings(100, 10.0);
+    let mut states = Vec::new();
+    {
+        let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
+        let mut run = Run {
+            c: &c,
+            cfg: &cfg,
+            now: &clock,
+            tape: true,
+        };
+        for _ in 0..2 {
+            let report = run_step(&mut runner, &mut run);
+            states.push(report.reason.clone().unwrap_or(report.state.into()));
+        }
+        // Another research run holds the compute slot: the retry waits for it.
+        let held = crate::runtime::harness::research::compute_slot(&c)
+            .unwrap()
+            .expect("first slot holder");
+        let report = run_step(&mut runner, &mut run);
+        states.push(report.reason.clone().unwrap_or(report.state.into()));
+        drop(held);
+    }
+    peer.join().unwrap();
+    assert_eq!(states, ["failed", "retrying", "research_compute_busy"]);
+    let store = open(&c).unwrap();
+    let retry = store.attempt(experiment.id).unwrap().unwrap();
+    assert_eq!((retry.attempt_no, retry.state.as_str()), (2, "reserved"));
+    assert_eq!(
+        store.trials(campaign.id).unwrap(),
+        1,
+        "a retry spends no trial"
+    );
+    // No loop queue is created beside the research record.
+    let root = research_root(&c).unwrap();
+    assert!(!root.join("jobs.sqlite").exists());
+    assert!(!root.join("archive-bar-inputs").exists());
 }
 
 #[test]
-#[ignore = "requires NIVRA_ARCHIVE_TEST_URL for frozen bar identity"]
-fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() {
+#[ignore = "requires NIVRA_ARCHIVE_TEST_URL and a built nivra"]
+fn after_the_seal_a_goal_turn_scores_its_backtest_inline_under_budget() {
     let dir = tempfile::tempdir().unwrap();
     let (mut c, mut cfg) = loop_config(dir.path(), |s| {
         s.day.usd = 1.0;
@@ -953,13 +1019,10 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
     });
     c.market_archive = Some(crate::runtime::market_archive::test_settings(dir.path()).unwrap());
     let window = seed_qualification_bars(&c).unwrap();
-    let snapshot = super::jobs::read_snapshot(&c, None, &window).unwrap().1;
     cfg.autoresearch.as_mut().unwrap().campaign.instruments = window.instruments;
     let now = Arc::new(AtomicI64::new(ist("2026-11-27", 23, 40)));
     let clock_now = now.clone();
     let clock = move || clock_now.load(Ordering::SeqCst);
-    // Debug builds hash the worker image on each admission; the loop's own
-    // 120 s turn ceiling is the bound this test exercises, not the fixture's.
     let mut agent_settings = settings(100, 10.0);
     for lane in agent_settings.lanes.values_mut() {
         lane.turn_timeout_ms = 120_000;
@@ -967,17 +1030,14 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
     let source = "function on_bars() return {} end\n";
     let (client, peer) = connect(move |peer| {
         let (id, turn) = peer.turn();
-        assert_eq!(
-            names(&turn),
-            [
-                "research_history",
-                "shadow_status",
-                "idea_record",
-                "backtest"
-            ]
-        );
-        assert_eq!(brief(&turn)["kind"], "autoresearch_proposal");
-        assert_eq!(brief(&turn)["slot"], "new_family");
+        let tools = names(&turn);
+        for tool in ["idea_record", "finding_record", "backtest"] {
+            assert!(tools.iter().any(|name| name == tool), "{tools:?}");
+        }
+        let goal = brief(&turn);
+        assert_eq!(goal["kind"], "autoresearch_goal");
+        assert_eq!(goal["slot"], "new_family");
+        assert_eq!(goal["goal"]["continuous_until_budget_or_window"], true);
         let idea = peer.call(&id, "idea_record", json!({"family":"breakout","regime":"trend",
             "mechanism":"volume breakout above the 20 day high","hypothesis":"Breakouts on volume continue",
             "falsifier":"Net after costs below cash","comparator":"cash","parent_experiment_id":null}));
@@ -990,28 +1050,26 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
         std::fs::write(workspace.join("strategies/breakout/draft.luau"), source).unwrap();
         let submit = json!({"idea_id":idea_id,"source_path":"strategies/breakout/draft.luau",
             "params":"{\"lookback\":20}","stage":"bars"});
+        // The verdict comes back inside the call.
         let first = peer.call(&id, "backtest", submit.clone());
         // A duplicate submission spends nothing.
         let second = peer.call(&id, "backtest", submit);
-        peer.finish(&id, "ok", "submitted", 3, 0.05);
-        let (id, turn) = peer.turn();
-        let interpretation = brief(&turn);
-        let experiment = interpretation["experiment"]["experiment_id"].clone();
         let finding = peer.call(
             &id,
             "finding_record",
-            json!({"experiment_id":experiment,"kind":"positive",
-            "observation":"Volume breakouts beat cash after costs","scope":"daily bars, one window",
-            "limitation":"one selection window","next_test":"tighten the exit"}),
+            json!({"experiment_id":first["output"]["experiment"]["experiment_id"],"kind":"negative",
+            "observation":"A strategy that never trades cannot beat cash","scope":"daily bars, one window",
+            "limitation":"one selection window","next_test":"trade the breakout"}),
         );
-        peer.finish(&id, "ok", "noted", 2, 0.7);
-        // After midnight a new research day allows the next proposal.
+        peer.finish(&id, "ok", "scored", 3, 0.05);
+        let (id, _) = peer.turn();
+        peer.finish(&id, "ok", "nothing new", 2, 0.95);
+        // After midnight a new research day allows the next goal turn.
         let (id, turn) = peer.turn();
         peer.finish(&id, "ok", "nothing new", 1, 0.01);
-        (first, second, interpretation, finding, turn)
+        (first, second, finding, turn)
     });
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(vec![JobEnd::Stopped, report("120", &snapshot)]);
     let mut states = Vec::new();
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
@@ -1019,17 +1077,15 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
             c: &c,
             cfg: &cfg,
             now: &clock,
-            jobs: &mut jobs,
             tape: false,
         };
         let waiting = run_step(&mut runner, &mut run);
         assert_eq!(waiting.reason.as_deref(), Some("waiting_for_tape"));
         run.tape = true;
-        // proposed, preempted, retrying, queued (the restart adopts the
-        // queued job), scored, interpreted, then the day's money is spent.
-        for _ in 0..7 {
+        for _ in 0..3 {
             let report = run_step(&mut runner, &mut run);
             states.push(report.reason.clone().unwrap_or(report.state.into()));
+            now.fetch_add(60_000, Ordering::SeqCst);
         }
         now.store(ist("2026-11-28", 0, 5), Ordering::SeqCst);
         let report = run_step(&mut runner, &mut run);
@@ -1038,49 +1094,32 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
     assert_eq!(
         states,
         [
-            "proposed",
-            "preempted",
-            "retrying",
-            "queued",
-            "scored",
-            "interpreted",
+            "goal_step_finished",
+            "goal_step_finished",
             "day_usd_exhausted",
-            "proposed"
+            "goal_step_finished"
         ]
     );
-    let (first, second, interpretation, finding, last) = peer.join().unwrap();
-    assert_eq!(first["output"]["status"], "queued", "{first}");
+    let (first, second, finding, last) = peer.join().unwrap();
+    assert_eq!(first["output"]["status"], "scored", "{first}");
+    assert_eq!(
+        first["output"]["experiment"]["verdict"], "reject",
+        "{first}"
+    );
+    assert!(first["output"]["yearly"].is_array(), "{first}");
     assert_eq!(second["output"]["status"], "duplicate", "{second}");
-    assert_eq!(interpretation["experiment"]["verdict"], "keep");
     assert_eq!(finding["ok"], true, "{finding}");
-    // The next brief carries the kept incumbent; trial 2 takes the cycle's
-    // next open slot (no failure to revisit yet).
     let next = brief(&last);
-    assert_eq!(next["incumbents"][0]["verdict"], "keep");
+    assert_eq!(next["recent"][0]["verdict"], "reject");
     assert_eq!(next["campaign"]["trials_used"], 1);
-    assert_eq!(next["slot"], "new_family");
-    // A kept bar incumbent without a confirmed finalist waits on qualification.
+    // A rejected variant keeps nothing to promote.
     assert_eq!(
         super::coordinator::status(&c, &cfg, now.load(Ordering::SeqCst))["promotion_blocker"],
-        "qualification"
+        Value::Null
     );
 
     let store = open(&c).unwrap();
     let campaign = store.campaign("bars-v2").unwrap().unwrap();
-    let turns = std::fs::read_to_string(c.directory.join("model/agent/turns.ndjson")).unwrap();
-    let budgets = turns
-        .lines()
-        .map(|line| {
-            let turn: Value = serde_json::from_str(line).unwrap();
-            assert_eq!(
-                turn["scope"],
-                json!({"kind":"campaign","campaign_id":campaign.id})
-            );
-            assert_eq!(turn["budget_left"]["basis"], "research_day");
-            turn["budget_left"]["cost_left_usd"].as_f64().unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(budgets, [0.95, 0.25, 0.99]);
     assert_eq!(
         store.trials(campaign.id).unwrap(),
         1,
@@ -1090,7 +1129,7 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
     let attempt = store.attempt(experiment.id).unwrap().unwrap();
     assert_eq!(
         (attempt.attempt_no, attempt.state.as_str()),
-        (2, "succeeded")
+        (1, "succeeded")
     );
     // The host mirrors the experiment and its scored state into the workspace.
     let mirrored = WorkspaceRoot::research(&c, &cfg)
@@ -1103,27 +1142,17 @@ fn after_the_seal_one_idea_runs_one_job_to_a_verdict_under_budget_and_restart() 
     );
     let record: Value =
         serde_json::from_slice(&std::fs::read(mirrored.join("experiment.json")).unwrap()).unwrap();
-    assert_eq!(record["verdict"], "keep", "{record}");
+    assert_eq!(record["verdict"], "reject", "{record}");
     assert_eq!(record["source_path"], "strategies/breakout/draft.luau");
-    // The restarted attempt bound the job already queued: no second job.
-    let (research, _) = super::jobs::loop_settings(&c, &cfg).unwrap();
-    let mut queue = crate::runtime::harness::research::open_queue(
-        &research,
-        &research_root(&c).unwrap(),
-        false,
-    )
-    .unwrap();
-    let task_id = super::jobs::task_id(&store, &experiment).unwrap();
-    let task = nivra_store::research_jobs::latest_scoped(&mut queue, &task_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(task.spec.revision, 1);
-    assert_eq!(attempt.job_id.as_deref(), Some(task_id.as_str()));
+    // No loop queue is created beside the research record.
+    let root = research_root(&c).unwrap();
+    assert!(!root.join("jobs.sqlite").exists());
+    assert!(!root.join("archive-bar-inputs").exists());
     // Each call was charged once; the reservation settled to actual usage.
     let day = store.day_spend("2026-11-27".parse().unwrap()).unwrap();
     assert_eq!(
         (day.variants, day.turns, day.calls, day.usd_micros),
-        (1, 2, 5, usd_micros(0.75))
+        (1, 2, 5, usd_micros(1.0))
     );
     assert_eq!(
         store
@@ -1153,7 +1182,6 @@ fn previous_tape_fallback_is_bounded_and_reported() {
     // -> stays waiting_for_tape.
     let (client, peer) = connect(|_| {});
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
         let mut ctx = context("5000");
@@ -1167,7 +1195,6 @@ fn previous_tape_fallback_is_bounded_and_reported() {
                 runner: &mut runner,
                 context: &mut ctx,
             },
-            jobs: &mut jobs,
             stop: &|| false,
             tape: &mut covers,
             trading_today: false,
@@ -1231,7 +1258,6 @@ fn previous_tape_fallback_is_bounded_and_reported() {
         peer.finish(&id, "ok", "done", 1, 0.01);
     });
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &dec_clock);
         let mut ctx = context("5000");
@@ -1245,7 +1271,6 @@ fn previous_tape_fallback_is_bounded_and_reported() {
                 runner: &mut runner,
                 context: &mut ctx,
             },
-            jobs: &mut jobs,
             stop: &|| false,
             tape: &mut covers,
             trading_today: false,
@@ -1253,7 +1278,7 @@ fn previous_tape_fallback_is_bounded_and_reported() {
             last_sealed: "2026-12-01".parse().unwrap(),
         })
         .unwrap();
-        assert_eq!(report.state, "proposed");
+        assert_eq!(report.state, "goal_step_finished");
         let report_json = serde_json::to_value(&report).unwrap();
         assert_eq!(report_json["tape_state"], json!("using_previous_tape"));
         assert_eq!(report_json["tape_session"], json!("2026-10-31"));
@@ -1553,7 +1578,7 @@ fn a_met_goal_confirms_a_passed_finalist_translates_and_a_pinned_rerun_survives_
 }
 
 #[test]
-fn day_ideas_and_findings_without_campaign_reach_history_and_proposal_brief() {
+fn day_ideas_and_findings_without_campaign_reach_history_and_goal_brief() {
     let dir = tempfile::tempdir().unwrap();
     let (c, cfg) = loop_config(dir.path(), |_| {});
     let day_now = ist("2026-11-26", 11, 30);
@@ -1666,7 +1691,7 @@ fn day_ideas_and_findings_without_campaign_reach_history_and_proposal_brief() {
     assert!(finding_ids.contains(&standalone_finding["finding_id"].as_i64().unwrap()));
 
     // When the overnight loop creates/resumes a campaign, research_history keeps returning
-    // unassigned ideas and the proposal brief includes them.
+    // unassigned ideas and the goal brief includes them.
     let loop_settings = cfg.autoresearch.as_ref().unwrap();
     let manifest =
         super::jobs::campaign_manifest(&c, &cfg, loop_settings, "2026-11-26".parse().unwrap())
@@ -1741,7 +1766,6 @@ fn day_ideas_and_findings_without_campaign_reach_history_and_proposal_brief() {
         turn_brief
     });
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &night_clock);
         let report = run_step(
@@ -1750,11 +1774,10 @@ fn day_ideas_and_findings_without_campaign_reach_history_and_proposal_brief() {
                 c: &c,
                 cfg: &cfg,
                 now: &night_clock,
-                jobs: &mut jobs,
                 tape: true,
             },
         );
-        assert_eq!(report.state, "proposed");
+        assert_eq!(report.state, "goal_step_finished");
     }
     peer.join().unwrap();
     assert!(open(&c).unwrap().unassigned_ideas(10).unwrap().is_empty());
@@ -1811,7 +1834,6 @@ fn a_model_outage_backs_off_and_spends_no_research_turns_or_drafts() {
     });
     let agent_settings = settings(100, 10.0);
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     let mut waits = std::collections::BTreeSet::new();
     let mut last = None;
     // The controller asks again every 30 s for two and a half hours. Each step
@@ -1831,7 +1853,6 @@ fn a_model_outage_backs_off_and_spends_no_research_turns_or_drafts() {
                 c: &c,
                 cfg: &cfg,
                 now: &clock,
-                jobs: &mut jobs,
                 tape: true,
             },
         );
@@ -1861,7 +1882,6 @@ fn observe(
     c: &Config,
     cfg: &PlannerConfig,
     clock: &dyn Fn() -> i64,
-    jobs: &mut ScriptedJobs,
     owner: &str,
     calendar: (bool, bool, NaiveDate),
     tape: bool,
@@ -1878,7 +1898,6 @@ fn observe(
             runner,
             context: &mut context,
         },
-        jobs,
         stop: &|| false,
         tape: &mut covers,
         trading_today,
@@ -1946,25 +1965,15 @@ fn the_loop_waits_the_close_delay_and_a_restarted_runner_keeps_that_wait() {
     let sealed = (true, true, date("2026-11-25"));
     let agent_settings = settings(100, 10.0);
     let (client, peer) = connect(|peer| {
-        // One ordinary proposal turn once the night has opened.
+        // One ordinary goal turn once the night has opened.
         let (id, turn) = peer.turn();
         assert_eq!(turn["lane"], "research");
         peer.finish(&id, "ok", "done", 1, 0.01);
     });
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
-        let early = observe(
-            &mut runner,
-            &c,
-            &cfg,
-            &clock,
-            &mut jobs,
-            "controller:1",
-            sealed,
-            true,
-        );
+        let early = observe(&mut runner, &c, &cfg, &clock, "controller:1", sealed, true);
         assert_eq!(early.state, "waiting", "{early:?}");
         assert_eq!(early.reason.as_deref(), Some("waiting_for_close_delay"));
         assert_eq!(early.next_step_ms, opens);
@@ -1974,16 +1983,7 @@ fn the_loop_waits_the_close_delay_and_a_restarted_runner_keeps_that_wait() {
         assert!(held(&c).is_empty());
         // One minute short of the delay is still the same wait.
         now.store(opens - 60_000, Ordering::SeqCst);
-        let almost = observe(
-            &mut runner,
-            &c,
-            &cfg,
-            &clock,
-            &mut jobs,
-            "controller:1",
-            sealed,
-            true,
-        );
+        let almost = observe(&mut runner, &c, &cfg, &clock, "controller:1", sealed, true);
         assert_eq!(almost.reason.as_deref(), Some("waiting_for_close_delay"));
         // The off-hours timer takes that same early exit from the calendar
         // alone, before a step opens a book or spawns the agent.
@@ -1998,17 +1998,8 @@ fn the_loop_waits_the_close_delay_and_a_restarted_runner_keeps_that_wait() {
     now.store(opens, Ordering::SeqCst);
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
-        let late = observe(
-            &mut runner,
-            &c,
-            &cfg,
-            &clock,
-            &mut jobs,
-            "controller:2",
-            sealed,
-            true,
-        );
-        assert_eq!(late.state, "proposed", "{late:?}");
+        let late = observe(&mut runner, &c, &cfg, &clock, "controller:2", sealed, true);
+        assert_eq!(late.state, "goal_step_finished", "{late:?}");
     }
     peer.join().unwrap();
 }
@@ -2023,7 +2014,6 @@ fn an_enabled_loop_reports_a_wait_over_more_than_one_night_from_either_entry_poi
     let agent_settings = settings(100, 10.0);
     let (client, peer) = connect(|_| {});
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
         // Night one waits under the controller. One night is an ordinary
@@ -2033,7 +2023,6 @@ fn an_enabled_loop_reports_a_wait_over_more_than_one_night_from_either_entry_poi
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "controller:1",
             (false, false, date("2026-11-25")),
             false,
@@ -2052,7 +2041,6 @@ fn an_enabled_loop_reports_a_wait_over_more_than_one_night_from_either_entry_poi
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "timer:2",
             (false, false, date("2026-11-26")),
             false,
@@ -2082,7 +2070,6 @@ fn an_enabled_loop_reports_a_wait_over_more_than_one_night_from_either_entry_poi
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "controller:3",
             (false, false, date("2026-11-27")),
             false,
@@ -2108,7 +2095,6 @@ fn a_skipped_night_is_not_credited_and_a_daytime_wait_never_counts() {
     let agent_settings = settings(100, 10.0);
     let (client, peer) = connect(|_| {});
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
         observe(
@@ -2116,7 +2102,6 @@ fn a_skipped_night_is_not_credited_and_a_daytime_wait_never_counts() {
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "controller:1",
             (false, false, date("2026-11-25")),
             false,
@@ -2129,7 +2114,6 @@ fn a_skipped_night_is_not_credited_and_a_daytime_wait_never_counts() {
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "controller:1",
             (true, false, date("2026-11-26")),
             false,
@@ -2146,7 +2130,6 @@ fn a_skipped_night_is_not_credited_and_a_daytime_wait_never_counts() {
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "controller:1",
             (false, false, date("2026-11-27")),
             false,
@@ -2222,7 +2205,7 @@ fn progress_ends_the_wait_and_a_later_wait_is_a_new_incident() {
             Some(&held),
             date("2026-11-26"),
             Some(date("2026-11-25")),
-            &waiting("proposed", "")
+            &waiting("goal_step_finished", "")
         ),
         None
     );
@@ -2309,7 +2292,6 @@ fn an_unavailable_alert_store_never_stops_the_loop() {
     let agent_settings = settings(100, 10.0);
     let (client, peer) = connect(|_| {});
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
         observe(
@@ -2317,7 +2299,6 @@ fn an_unavailable_alert_store_never_stops_the_loop() {
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "timer:1",
             (false, false, date("2026-11-25")),
             false,
@@ -2328,7 +2309,6 @@ fn an_unavailable_alert_store_never_stops_the_loop() {
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "timer:1",
             (false, false, date("2026-11-26")),
             false,
@@ -2359,7 +2339,6 @@ fn a_refused_notice_outlives_the_wait_that_earned_it() {
     // These two nights run no turn: tapping the tape keeps them waiting.
     let (client, peer) = connect(|_| {});
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
         observe(
@@ -2367,7 +2346,6 @@ fn a_refused_notice_outlives_the_wait_that_earned_it() {
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "timer:1",
             (false, false, date("2026-11-25")),
             false,
@@ -2380,7 +2358,6 @@ fn a_refused_notice_outlives_the_wait_that_earned_it() {
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "timer:1",
             (false, false, date("2026-11-26")),
             false,
@@ -2417,7 +2394,6 @@ fn a_refused_notice_outlives_the_wait_that_earned_it() {
         peer.finish(&id, "ok", "done", 1, 0.01);
     });
     let mut agent = fixture_agent(client);
-    let mut jobs = ScriptedJobs(Vec::new());
     {
         let mut runner = LaneRunner::new(&mut agent, &agent_settings, &c, &cfg, &clock);
         let report = observe(
@@ -2425,7 +2401,6 @@ fn a_refused_notice_outlives_the_wait_that_earned_it() {
             &c,
             &cfg,
             &clock,
-            &mut jobs,
             "timer:1",
             (false, false, date("2026-11-27")),
             true,

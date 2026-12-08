@@ -135,15 +135,20 @@ fn a_trial_is_reserved_once_per_key_and_counted_against_the_campaign() {
             .unwrap(),
         Reserved::Existing(ref same) if same.id == experiment.id
     ));
-    // A restart after enqueue binds the job once; a stale generation cannot.
+    // The lease holder starts the attempt once; a stale generation cannot.
+    assert!(
+        !store
+            .start_attempt(attempt.id, lease.generation + 1, 4)
+            .unwrap()
+    );
     assert!(
         store
-            .bind_job(attempt.id, "job-1", 1, lease.generation, 4)
+            .start_attempt(attempt.id, lease.generation, 4)
             .unwrap()
     );
     assert!(
         !store
-            .bind_job(attempt.id, "job-1", 1, lease.generation + 1, 4)
+            .start_attempt(attempt.id, lease.generation, 4)
             .unwrap()
     );
     // A preemption keeps the trial and runs a second attempt of the same key.
