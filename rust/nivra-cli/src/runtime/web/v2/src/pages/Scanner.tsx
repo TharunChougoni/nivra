@@ -3,12 +3,7 @@ import { useRead, useRevision } from "../reads";
 import type { ScannerRow } from "../types";
 import { clock, count, numeric } from "../data";
 import { ageLabel } from "../operational";
-import {
-  REFERENCE_STRATEGY_LABELS,
-  SCANNER,
-  SCREEN_LABELS,
-  plain,
-} from "../labels";
+import { SCANNER, SCREEN_LABELS, plain } from "../labels";
 import { BarList } from "../charts/small";
 import { Tabs } from "../ui/controls";
 import { PageHeader } from "../ui/PageHeader";
@@ -220,38 +215,6 @@ export function ScannerPage() {
                         {plain(r.screening_reason, SCREEN_LABELS)}
                       </StatusMark>
                     ),
-                  },
-                  {
-                    key: "strategy",
-                    header: SCANNER.strategy,
-                    hideBelow: "lg",
-                    render: (r) =>
-                      r.strategy_spec_id ? (
-                        <span className="text-text-2">
-                          {plain(
-                            String(r.strategy_spec_id).replaceAll("-", "_"),
-                            REFERENCE_STRATEGY_LABELS,
-                          )}
-                          {r.strategy_spec_version != null && (
-                            <span className="text-text-3">
-                              {" "}
-                              v{r.strategy_spec_version}
-                            </span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="text-text-4">—</span>
-                      ),
-                  },
-                  {
-                    key: "score",
-                    header: SCANNER.score,
-                    numeric: true,
-                    hideBelow: "lg",
-                    render: (r) =>
-                      numeric(r.strategy_score) === null
-                        ? "—"
-                        : Number(r.strategy_score).toFixed(2),
                   },
                 ]}
               />

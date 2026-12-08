@@ -268,8 +268,8 @@ pub(crate) struct Refused {
 /// decision latency models, and the data, engine, risk and fee versions it
 /// binds by digest. Registration stores this beside the report and every
 /// entry read re-derives it, so an entry never states more than its report
-/// proves. Only an executable version is ever derived here: a ranker or a bar
-/// strategy cannot produce an accepted action replay, so it cannot reach paper
+/// proves. Only an executable version is ever derived here: a bar strategy
+/// cannot produce an accepted action replay, so it cannot reach paper
 /// selection through this library.
 pub(crate) fn metadata_of(report: &Value) -> std::result::Result<StrategyMetadata, Reason> {
     let invalid = Reason::ReportInvalid;

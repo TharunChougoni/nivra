@@ -5,9 +5,8 @@ places an order or changes a running session.
 
 A strategy is one of two kinds of script:
 
-- A **ranker** (`ranker_luau_v1`) scores a frozen feature snapshot.
-  `nivra strategy-check` tests one, but nothing runs a ranker in the paper
-  controller: the scanner always uses its built-in ranking.
+- A **bar strategy** (`archive_bars_luau_v1`) sets target holdings on archived
+  bars. It runs in research only.
 - An **action strategy** (`strategy_actions_luau_v1`) returns buys, sells and exit
   revisions. It runs in an after-cost replay, an accepted version is
   registered in the action-strategy library, and when `strategy_execution` is
@@ -16,8 +15,8 @@ A strategy is one of two kinds of script:
 
 | Stage | What runs today | Where |
 | --- | --- | --- |
-| Write | The research lane writes `strategies/<name>/draft.luau` or a `scratch/<name>.luau` ranker in the workspace | [Workspace](#workspace) |
-| Test | The research lane checks a script with `nivra strategy-check` | [Rankers](#rankers) |
+| Write | The research lane writes `strategies/<name>/draft.luau` in the workspace | [Workspace](#workspace) |
+| Test | The research lane checks a script with `nivra strategy-check` | [Check a strategy](#check-a-strategy) |
 | Backtest | An action strategy trades a recorded quote tape, or archived bars, after costs | [Action strategies](#action-strategies) |
 | Accept | An accepted replay registers the action strategy with no operator step | [Acceptance and the library](#acceptance-and-the-library) |
 | Analyse | Pre-registered analyses run in a contained worker | [Registered research jobs](#registered-research-jobs) |
@@ -48,7 +47,7 @@ rewrites `README.md`, a map of the tree, each time it opens the workspace.
 | `journal/<date>/` | `review.md` and `after-close.md` for that session | host |
 | `skills-proposed/<name>/SKILL.md` | Learned procedures waiting for review | research |
 | `skills/` | Reviewed procedures | host |
-| `scratch/` | Probes and rankers (`scratch/<name>.luau`) | research |
+| `scratch/` | Probes (`scratch/<name>.luau`) | research |
 | `tools/` | Virtual environments, packages and clones for exploration | research |
 
 The "written by" column is a convention for the research lane, which has a
@@ -419,34 +418,7 @@ its static review, and the tool returns `library: { status, strategy_id }`.
 The desk lane can then select it for the options sleeve. See
 [who enters option positions](AGENT.md#who-enters-option-positions).
 
-## Rankers
-
-A ranker (`ranker_luau_v1`) is a Luau script that defines `score(snapshot)` and
-returns a table mapping instrument keys to finite numeric scores. `snapshot` is
-frozen and carries:
-
-- `snapshot.abi`: `"ranker_luau_v1"`
-- `snapshot.rows`: array of `{ key = "<instrument_key>", features = { ... } }`
-- `snapshot.features`: map from instrument key to its feature table
-- `snapshot.params`: optional parameter table (omitted when none is supplied)
-
-The output keys must be a subset of the input instrument keys, and each value
-must be a finite number. A higher score ranks higher. To reject an instrument,
-leave it out. An empty table is valid.
-
-Feature names are the core scanner features: `price`, `move_bps`,
-`absolute_move_bps`, `market_relative_bps`, `absolute_market_relative_bps`,
-`traded_value`, `circuit_distance_bps`, `volatility_bps`, `range_position`,
-`best_bid`, `best_ask`, `best_bid_qty`, `best_ask_qty`, `spread_fraction`,
-`book_imbalance`, `session_vwap`, `minutes_since_open` and `rel_volume_tod`. A
-feature with no evidence is absent, never zero. Price features are exact
-prices inside core and widen to the nearest `f64` only when they enter this
-feature map, so the mapping is the one place a strategy sees a float.
-
-The key `params` is reserved in feature inputs. When present, it populates
-`snapshot.params`, not an instrument row.
-
-### Sandbox and action worker
+## Sandbox and action worker
 
 Strategy and bar workers run in hardened worker processes over
 length-prefixed binary frames. Before reading the first frame a worker drops
@@ -482,12 +454,6 @@ compile in the same sandboxed VM, run its top level within its limits, define
 verdict is cached in library entries (`entry_version: 3`) bound to the exact
 `source_sha256`, `runner_sha256` and `review_policy_sha256`, and verified again
 before replay and execution.
-
-### Test a ranker
-
-Test a Luau ranker locally with `nivra strategy-check --source scratch/<name>.luau --kind ranker`.
-The check runs the ranker in process under the same Luau VM limits. No paper
-path runs a ranker.
 
 Every session, the research lane also gets one `after_close` turn after the
 review (see [AGENT](AGENT.md#triggers)). It writes or revises strategies from
@@ -624,7 +590,7 @@ same observation, VM and planner checks as a paper call, for 40 cash scans, or
 for 200 option scans when the params file says `"sleeve":"options"`. A bar
 strategy reads 400 daily batches, or 1,500 minute batches when the file says
 `"unit":"minute"`. `--params` names the parameter file, which is
-`<name>.params.json` beside the source when absent. `--kind action|bar|ranker`
+`<name>.params.json` beside the source when absent. `--kind action|bar`
 overrides the kind that the entrypoint implies.
 
 It prints one JSON object. `status` is `ok` with what the script did, or `failed`
@@ -1153,11 +1119,11 @@ entry never states more than its report proves:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | What the version is: `executable` here. A ranker scores prospects and a bar strategy runs on archived bars; neither can produce an accepted action replay, so neither can register, and a hand-written entry of another kind fails the read |
+| `kind` | What the version is: `executable` here. A bar strategy runs on archived bars and cannot produce an accepted action replay, so it cannot register, and a hand-written entry of another kind fails the read |
 | `mandate` | What it trades: the long-only NSE cash mandate (`cash_equity`), evidenced by the report's own fill ledger |
 | `signal_horizon` | When a signal must execute: on the receipt it observed (`observed_receipt`, what the paper controller runs) or up to a bounded `decision_latency_ms` after the observation froze (`delayed_receipt`) |
 | `versions` | The digests the evidence binds: the action ABI, the tape manifest and event stream (`data`), the engine fingerprint, the frozen risk policy digest (`null` is the legacy uncapped gate), and the fee schedule digest |
-| `modes` | Where the version may run: `research` (replays, diagnostics, the sandbox), `shadow` (a forward window beside the paper book) and `paper` (the paper book). Exactly what the kind authorizes; a ranker's `paper` ranks only, and only an executable version's `paper` places orders |
+| `modes` | Where the version may run: `research` (replays, diagnostics, the sandbox), `shadow` (a forward window beside the paper book) and `paper` (the paper book). Exactly what the kind authorizes; only an executable version's `paper` places orders |
 
 The modes record eligibility. The control log determines what runs.
 Registering the same source and `params` again returns the current

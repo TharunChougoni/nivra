@@ -250,5 +250,5 @@ order's fixed charge and rounding residue.
 
 ## Research
 
-See [research](RESEARCH.md) for the sandboxed workspace, rankers, action
+See [research](RESEARCH.md) for the sandboxed workspace, action
 strategies, after-cost replay, acceptance, registration and research jobs.

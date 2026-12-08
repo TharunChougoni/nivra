@@ -626,7 +626,7 @@ A breach latches the book into `REDUCING`. Only the reviewed
 Remove `research_env`, `strategy_review`, `python_path`, `bwrap_path`, `env_dir`,
 and `env_sha256` from installed planner configs (including nested `workspace`
 and `sandbox` blocks), and set `candidate_compute.strategy.abi` to
-`strategy_actions_luau_v1`. Strategies, bar backtests and rankers now run in
+`strategy_actions_luau_v1`. Strategies and bar backtests now run in
 the embedded Luau VM with deterministic static checks (`luau_static_check`), so
 those Python-era keys are refused on load.
 

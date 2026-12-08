@@ -12,7 +12,6 @@ import type {
   SeriesKind,
   SeriesCoverage,
   StreamEvent,
-  StrategyReference,
   SelectionRecord,
   Instrument,
 } from "./types";
@@ -411,78 +410,6 @@ export function linkedFills(
     (row) =>
       row.instrument?.key === instrumentKey &&
       String(row.decision_id) === String(decisionId),
-  );
-}
-const strategyFields: (keyof ScannerRow)[] = [
-  "strategy_spec_id",
-  "strategy_spec_version",
-  "strategy_spec_hash",
-  "strategy_scan_id",
-  "strategy_score",
-];
-export function strategyLinks(rows?: ScannerRow[] | null) {
-  return (Array.isArray(rows) ? rows : []).filter((row) =>
-    strategyFields.some(
-      (field) => row?.[field] !== null && row?.[field] !== undefined,
-    ),
-  );
-}
-// One row per recorded strategy identity. Prospects are the only v1 projection
-// that carries these fields; library snapshots and switch history do not exist
-// in this projection and are never reconstructed from these references.
-export function strategyReferences(rows?: ScannerRow[] | null) {
-  const references = new Map<string, StrategyReference>();
-  for (const row of strategyLinks(rows)) {
-    const key = [
-      row.strategy_spec_id,
-      row.strategy_spec_version,
-      row.strategy_spec_hash,
-      row.strategy_scan_id,
-    ].join("|");
-    const existing = references.get(key);
-    if (existing) {
-      existing.instruments.push(row.instrument_key);
-      if (row.strategy_score !== null && row.strategy_score !== undefined)
-        existing.scores.push(row.strategy_score);
-      continue;
-    }
-    references.set(key, {
-      key,
-      strategy_spec_id: row.strategy_spec_id ?? null,
-      strategy_spec_version: row.strategy_spec_version ?? null,
-      strategy_spec_hash: row.strategy_spec_hash ?? null,
-      strategy_scan_id: row.strategy_scan_id ?? null,
-      strategy_score: row.strategy_score ?? null,
-      scores:
-        row.strategy_score === null || row.strategy_score === undefined
-          ? []
-          : [row.strategy_score],
-      instruments: [row.instrument_key],
-    });
-  }
-  return [...references.values()].map((reference) => {
-    const scores = [
-      ...new Map(reference.scores.map((v) => [String(v), v])).values(),
-    ];
-    return {
-      ...reference,
-      // A grouped scan can carry a different recorded score per instrument.
-      // Expose one value only when every row agrees; otherwise keep the list.
-      strategy_score: scores.length === 1 ? scores[0] : null,
-      scores,
-    };
-  });
-}
-export function strategyLinkFor(
-  rows?: ScannerRow[] | null,
-  instrumentKey?: string | null,
-) {
-  if (!instrumentKey) return null;
-  return (
-    (Array.isArray(rows) ? rows : []).find(
-      (row) =>
-        row.instrument_key === instrumentKey && strategyLinks([row]).length,
-    ) || null
   );
 }
 export function observation(row?: ScannerRow | null) {

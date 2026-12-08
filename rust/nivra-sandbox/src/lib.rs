@@ -22,7 +22,7 @@ pub struct ScorerSandboxConfig {
     #[serde(default, skip_serializing_if = "is_false")]
     pub network: bool,
 }
-/// The containment limits for any payload: rankers and action strategies alike.
+/// The containment limits for any payload.
 pub type SandboxConfig = ScorerSandboxConfig;
 
 fn is_false(value: &bool) -> bool {

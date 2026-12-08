@@ -371,13 +371,6 @@ export interface MockData {
   archive: SessionRecord[];
   candidates: ResearchCandidate[];
   alerts: Alert[];
-  strategies: {
-    id: string;
-    version: number;
-    hash: string;
-    scan: string;
-    symbols: string[];
-  }[];
   example: ReplayExample;
 }
 
@@ -1422,22 +1415,6 @@ export function createMockData(
       execution_authority: false,
     },
   ];
-  const strategies = [
-    {
-      id: "opening-range-breakout",
-      version: 3,
-      hash: sha(11),
-      scan: "scan-0931",
-      symbols: ["RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN", "LT"],
-    },
-    {
-      id: "vwap-reclaim",
-      version: 1,
-      hash: sha(12),
-      scan: "scan-1305",
-      symbols: ["TCS", "BHARTIARTL", "TATASTEEL"],
-    },
-  ];
   const example: ReplayExample = {
     label: "Synthetic example · two instruments, six quotes",
     manifest: {
@@ -1467,7 +1444,6 @@ export function createMockData(
     archive,
     candidates,
     alerts,
-    strategies,
     example,
   });
   void byKey;
@@ -1723,12 +1699,9 @@ function scannerAt(
 ): ScannerResponse {
   const env = envelopeFor(data, now);
   const lookback = now - 15 * MINUTE_MS;
-  const strategyFor = (symbol: string) =>
-    data.strategies.find((s) => s.symbols.includes(symbol));
   const prospects: ScannerRow[] = data.equities.map((e, i) => {
     const price = quoteAt(data, e.key, now);
     const prev = quoteAt(data, e.key, Math.max(data.openMs, lookback));
-    const s = strategyFor(e.symbol);
     return {
       instrument_key: e.key,
       symbol: e.symbol,
@@ -1741,15 +1714,6 @@ function scannerAt(
       sample_count: 40 + ((i * 13) % 31),
       sample_change_bps: d2(((price - prev) / prev) * 10_000),
       screening_reason: i < 9 ? "fresh" : "fresh_low_liquidity",
-      ...(s
-        ? {
-            strategy_spec_id: s.id,
-            strategy_spec_version: s.version,
-            strategy_spec_hash: s.hash,
-            strategy_scan_id: s.scan,
-            strategy_score: d2(0.55 + ((i * 7) % 40) / 100),
-          }
-        : {}),
     };
   });
   const extra: ScannerRow[] = [

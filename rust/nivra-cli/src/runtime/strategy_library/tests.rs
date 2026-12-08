@@ -988,13 +988,13 @@ fn an_entry_records_metadata_its_report_proves() {
         }
     );
     // Hand-edited metadata no longer matches the report, so the entry fails
-    // the read: a ranker or a paper-stripped version cannot be written in.
+    // the read: a bar or a paper-stripped version cannot be written in.
     let path = dir
         .path()
         .join("strategy-library/entries")
         .join(format!("{}.json", delayed.entry.strategy_id));
     let mut entry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    entry["metadata"]["kind"] = json!("ranker");
+    entry["metadata"]["kind"] = json!("bar");
     fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
     assert!(library.get(&delayed.entry.strategy_id).is_err());
     entry["metadata"]["kind"] = json!("executable");

@@ -446,9 +446,15 @@
   `nivra planner register-ranker`, the hidden `nivra ranker-worker`, the
   `strategy-library.sqlite` ranker library and selector, the shadow scorer,
   the scanner prefilter, live ranking and the `workspace_run` and
-  `workspace_install` tools. The scanner always uses its built-in ranking;
-  `nivra strategy-check --kind ranker` still checks a ranker in process. The
+  `workspace_install` tools. The scanner always uses its built-in ranking. The
   fallback market regime uses the default regime thresholds.
+- The `ranker_luau_v1` contract: `nivra strategy-check --kind ranker`, the
+  Luau ranker VM and the `ranker` strategy kind. Nothing ran a ranker after the
+  shadow scorer went. A library entry whose metadata says `"kind": "ranker"` now
+  fails the read, as a hand-edited kind already did. No upgrade step.
+- The dashboard's strategy and score columns on the Scanner page and the
+  "Strategies the scanner used" table on the Strategies page. No scanner row
+  carries a strategy any more.
 
 - The legacy option gate replay (`nivra_research::option_replay`), the
   research tool `option_compare`, the `option_ranking_proposal` research turn

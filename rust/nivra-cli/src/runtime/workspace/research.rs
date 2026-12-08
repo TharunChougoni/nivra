@@ -46,7 +46,7 @@ sandbox without the network or anything installed here. Leave the paths marked
 | `journal/<date>/` | Review, after-close report and lane summaries for one session | host |
 | `skills-proposed/<name>/SKILL.md` | Learned procedures waiting for review | research |
 | `skills/` | Reviewed procedures | host |
-| `scratch/` | Probes and rankers (`scratch/<name>.luau`) | research |
+| `scratch/` | Probes (`scratch/<name>.luau`) | research |
 | `tools/` | Virtual environments, packages and clones for exploration | research |
 
 Experiments, verdicts and findings live in `../research.sqlite`; edits to a

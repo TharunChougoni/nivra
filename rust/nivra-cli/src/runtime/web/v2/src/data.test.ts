@@ -18,8 +18,6 @@ import {
   reconcileSeries,
   route,
   sessions,
-  strategyLinkFor,
-  strategyReferences,
 } from "./data";
 test("financial unknowns and holdings cannot manufacture zero or flat-book returns", () => {
   assert.equal(finance({}).equity, null);
@@ -366,32 +364,6 @@ test("instrument classes and links use only fields recorded by projections", () 
   assert.deepEqual(linkedFills(fills, undefined, "A"), []);
   assert.deepEqual(linkedFills(fills, "d1", undefined), []);
   assert.equal(linkedFills(null, "d1", "A"), null);
-  const scanner = [
-    {
-      instrument_key: "A",
-      strategy_spec_id: "champion",
-      strategy_spec_version: 2,
-      strategy_spec_hash: "hash",
-      strategy_scan_id: "scan",
-      strategy_score: 0.5,
-    },
-    {
-      instrument_key: "B",
-      strategy_spec_id: "champion",
-      strategy_spec_version: 2,
-      strategy_spec_hash: "hash",
-      strategy_scan_id: "scan",
-      strategy_score: 0.7,
-    },
-    { instrument_key: "C" },
-  ];
-  const references = strategyReferences(scanner);
-  assert.equal(references.length, 1);
-  assert.deepEqual(references[0].instruments, ["A", "B"]);
-  assert.deepEqual(references[0].scores, [0.5, 0.7]);
-  assert.equal(references[0].strategy_score, null);
-  assert.equal(strategyLinkFor(scanner, "A")!.strategy_scan_id, "scan");
-  assert.equal(strategyLinkFor(scanner, "C"), null);
 });
 test("a partial price batch merges per instrument and reads price_kind from the frame", () => {
   const first = mergePriceBatch(

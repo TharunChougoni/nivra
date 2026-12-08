@@ -2,8 +2,7 @@
 //! may trade, when its signals execute, the versions its accepted evidence
 //! bound, and where it may run.
 //!
-//! Rankers score prospects and never trade; bar strategies run on archived
-//! bars in research; an executable version is an accepted `strategy_actions_luau_v1`
+//! Bar strategies run on archived bars in research; an executable version is an accepted `strategy_actions_luau_v1`
 //! replay and is the only kind whose paper deployment places orders. The
 //! metadata is a property of the version itself. Whether a version runs is
 //! the control log's choice: eligibility here never says "runs now".
@@ -26,8 +25,6 @@ pub const MAX_DECISION_LATENCY_MS: i64 = 60_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrategyKind {
-    /// Scores scanner prospects. Ranks only; never buys, sells, sizes or exits.
-    Ranker,
     /// Runs on archived bars. The paper controller has no bar feed, so a bar
     /// strategy never deploys past research.
     Bar,
@@ -41,7 +38,7 @@ impl StrategyKind {
     /// recorded modes must be exactly these; nothing else grants a mode.
     pub fn modes(self) -> BTreeSet<DeploymentMode> {
         match self {
-            Self::Ranker | Self::Executable => [
+            Self::Executable => [
                 DeploymentMode::Research,
                 DeploymentMode::Shadow,
                 DeploymentMode::Paper,
@@ -61,8 +58,7 @@ pub enum DeploymentMode {
     Research,
     /// A forward window beside the paper book.
     Shadow,
-    /// The paper book. For a ranker this is ranking only; a ranker never
-    /// places orders. Only an executable version's `Paper` places orders.
+    /// The paper book. Only an executable version's `Paper` places orders.
     Paper,
 }
 
@@ -184,7 +180,7 @@ mod tests {
     #[test]
     fn permissions_come_from_the_kind_alone() {
         assert_eq!(
-            StrategyKind::Ranker.modes(),
+            StrategyKind::Executable.modes(),
             [
                 DeploymentMode::Research,
                 DeploymentMode::Shadow,
@@ -197,10 +193,6 @@ mod tests {
             StrategyKind::Bar.modes(),
             [DeploymentMode::Research].into_iter().collect()
         );
-        assert_eq!(
-            StrategyKind::Executable.modes(),
-            StrategyKind::Ranker.modes()
-        );
         let metadata = metadata();
         assert!(metadata.authorizes(DeploymentMode::Paper));
         let mut edited = metadata.clone();
@@ -211,11 +203,12 @@ mod tests {
 
     #[test]
     fn only_a_trading_kind_carries_a_mandate() {
-        let mut ranker = metadata();
-        ranker.kind = StrategyKind::Ranker;
-        assert_eq!(ranker.validate(), Err("strategy_metadata_invalid"));
-        ranker.mandate = None;
-        assert_eq!(ranker.validate(), Ok(()));
+        let mut bar = metadata();
+        bar.kind = StrategyKind::Bar;
+        bar.modes = StrategyKind::Bar.modes();
+        assert_eq!(bar.validate(), Err("strategy_metadata_invalid"));
+        bar.mandate = None;
+        assert_eq!(bar.validate(), Ok(()));
         assert_eq!(metadata().validate(), Ok(()));
         let mut bare = metadata();
         bare.mandate = None;

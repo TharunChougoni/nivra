@@ -1,22 +1,22 @@
 ---
 name: strategy-abi
-description: How to write Nivra Luau scripts for strategy_actions_luau_v1, archive_bars_luau_v1, and ranker_luau_v1 (schemas, nivra.* helpers, Luau pitfalls, strategy-check verification, and acceptance bars).
+description: How to write Nivra Luau scripts for strategy_actions_luau_v1 and archive_bars_luau_v1 (schemas, nivra.* helpers, Luau pitfalls, strategy-check verification, and acceptance bars).
 ---
 
-# Nivra Luau Strategy & Ranker ABIs
+# Nivra Luau Strategy ABIs
 
-Your research shell (`bash`) has network access and any packages you install for data exploration. Submitted strategies and rankers have neither: they execute in an embedded, deterministic Luau VM (`mlua`) with no files, no network, no clock, and no randomness. Keep submitted scripts self-contained and pass calibrated constants via params.
+Your research shell (`bash`) has network access and any packages you install for data exploration. Submitted strategies have neither: they execute in an embedded, deterministic Luau VM (`mlua`) with no files, no network, no clock, and no randomness. Keep submitted scripts self-contained and pass calibrated constants via params.
 
 ## Sandbox Rules & Luau Pitfalls
 
 Available standard libraries: `table`, `string`, `math`, `utf8`, `bit32`, `buffer`, `vector`, plus the frozen `nivra` global table.
 Removed/unavailable: `os`, `io`, `package`, `require`, `dofile`, `loadfile`, `loadstring`, `print`, `debug`, `collectgarbage`, `gcinfo`, `getfenv`, `setfenv`, `newproxy`, `math.random`, `math.randomseed`.
-Limits: source <= 256 KiB; heap 16 MiB (action/ranker) or 128 MiB (bar); bounded instruction ticks and wall deadline per call.
+Limits: source <= 256 KiB; heap 16 MiB (action) or 128 MiB (bar); bounded instruction ticks and wall deadline per call.
 
 Watch out for these Luau traps:
 - **1-based arrays**: indices start at `1` (`obs.prospects[1]`, `bars.id[1]`, `ring:get(1)` is oldest). Returned arrays must be gapless `1..n`.
 - **`0` and `""` are truthy**: only `false` and `nil` are falsy. Never write `if x then` to check whether a number is non-zero or a string is non-empty — write `if x ~= 0 then` or `if x > 0 then`.
-- **Strict read-only `__index`**: host record tables (`obs`, `obs.book`, `obs.sizing`, `obs.costs`, `obs.params`, `obs.options`, `bars`, `execution`, `nivra`, `snapshot`) are frozen with a strict metatable that throws `unknown field: <name>` on any unknown key typo, and writes fail. Use `rawget(params, "opt_key")` for optional params and `table.clone(t)` if you need a mutable copy.
+- **Strict read-only `__index`**: host record tables (`obs`, `obs.book`, `obs.sizing`, `obs.costs`, `obs.params`, `obs.options`, `bars`, `execution`, `nivra`) are frozen with a strict metatable that throws `unknown field: <name>` on any unknown key typo, and writes fail. Use `rawget(params, "opt_key")` for optional params and `table.clone(t)` if you need a mutable copy.
 - **`false` vs `nil` for optional fields**: in strict record tables, absent optional values are `false` (not `nil`) so reading them never throws an unknown-field error (e.g., `q.bid_paise`, `obs.options`, `execution`, `bars.open_paise`). Check `if q.bid_paise then` or `if q.bid_paise ~= false then`. In dynamic maps (`obs.quotes`, `obs.positions`, `obs.instruments`, `prospect.features`, `execution.held`, `execution.entry_paise`), missing keys return `nil`.
 - **`pairs()` order is unspecified**: never rely on `pairs()` order when choosing or breaking ties. Always iterate with `for _, k in ipairs(nivra.sorted_keys(t)) do` (numbers ascending, then strings by byte).
 - **`table.sort` is unstable**: always provide a deterministic tie-breaker (e.g., `if a.score ~= b.score then return a.score > b.score end; return a.key < b.key`).
@@ -198,15 +198,6 @@ end
 
 ---
 
-## 3. Rankers (`ranker_luau_v1`)
-
-Define `function score(snapshot)`.
-
-- `snapshot`: strict read-only table `{ at_ms, rows }` where `snapshot.rows` maps instrument keys (e.g., `"NSE_EQ|..."`) to feature tables (`snake_case` finite numbers).
-- **Return**: a non-empty table mapping instrument keys from `snapshot.rows` to finite numeric scores.
-
----
-
 ## Fast Verification (`nivra strategy-check`)
 
 Before spending a backtest trial, verify syntax, sandbox rules, types, and contract compliance locally with `bash`:
@@ -215,7 +206,7 @@ Before spending a backtest trial, verify syntax, sandbox rules, types, and contr
 nivra strategy-check --source strategies/<name>/draft.luau --params strategies/<name>/draft.json --kind action
 ```
 
-- `--kind`: `action`, `bar`, or `ranker` (inferred from entrypoint if omitted).
+- `--kind`: `action` or `bar` (inferred from entrypoint if omitted).
 - `--params`: optional; defaults to `<source>.params.json` beside the source if present, else `{}`.
 - Runs the script in the exact embedded Luau sandbox on a synthetic market/fixture and reports contract errors (`syntax_error`, `entrypoint_missing`, `runtime_error`, `output_invalid`, `action_price_tick`, `action_stop_required`, `action_strategy_buy_units`) with line numbers in milliseconds. A pass verifies contract compliance, never profitability.
 

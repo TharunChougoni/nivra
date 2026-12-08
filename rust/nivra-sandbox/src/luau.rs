@@ -1,4 +1,4 @@
-//! A bounded Luau VM for strategy and ranker scripts.
+//! A bounded Luau VM for strategy scripts.
 //!
 //! A script gets the pure parts of the standard library and the frozen
 //! `nivra` helpers. It has no clock, files, modules, coroutines, output or
@@ -17,7 +17,6 @@
 pub mod action;
 pub mod bar;
 mod prelude;
-pub mod ranker;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -35,7 +34,6 @@ use std::{
 };
 
 pub const ACTION_MEMORY_LIMIT: usize = 16 * 1024 * 1024;
-pub const RANKER_MEMORY_LIMIT: usize = 16 * 1024 * 1024;
 pub const BAR_MEMORY_LIMIT: usize = 128 * 1024 * 1024;
 
 /// Names the script in error positions, as in `strategy:12:`.

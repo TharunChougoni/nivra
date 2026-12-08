@@ -534,14 +534,7 @@ export interface PlansResponse extends Envelope {
   execution?: Execution[] | null;
   note?: string;
 }
-export interface StrategyFields {
-  strategy_spec_id?: string | null;
-  strategy_spec_version?: string | number | null;
-  strategy_spec_hash?: string | null;
-  strategy_scan_id?: string | null;
-  strategy_score?: Decimal | null;
-}
-export interface ScannerRow extends StrategyFields {
+export interface ScannerRow {
   kind?: string | null;
   instrument?: Instrument;
   segment?: string | null;
@@ -1049,11 +1042,6 @@ export interface ProjectionSource {
   plansState?: LoadState;
   scanner?: ScannerResponse | null;
   sessions?: SessionsResponse | SessionRecord[] | null;
-}
-export interface StrategyReference extends StrategyFields {
-  key: string;
-  instruments: (string | undefined)[];
-  scores: Decimal[];
 }
 export interface AgentUsage {
   input?: number;

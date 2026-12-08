@@ -26,7 +26,7 @@ target/debug/nivra-tools golden-check
 npm test --prefix rust/nivra-cli/src/runtime/web/v2
 ```
 
-Strategies and rankers run in the embedded Luau VM, so the test suite needs no
+Strategies run in the embedded Luau VM, so the test suite needs no
 external Python or bubblewrap installation. [Testing](TESTING.md) has the test rules.
 
 If you changed files under `agent/`, also run the pi agent gate:

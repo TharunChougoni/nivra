@@ -9,7 +9,6 @@ import type {
   ShadowOutcome,
   StrategyAction,
   StrategyExecution,
-  StrategyReference,
 } from "../types";
 import {
   amount,
@@ -19,7 +18,6 @@ import {
   datetime,
   numeric,
   strategyIdentity,
-  strategyReferences,
 } from "../data";
 import { instrumentIndex } from "../model";
 import type { InstrumentRecord } from "../model";
@@ -618,7 +616,6 @@ export function StrategiesPage() {
   );
   const library = state.summary?.research_library;
   const scanRows = state.scanner?.items ?? null;
-  const references = useMemo(() => strategyReferences(scanRows), [scanRows]);
   const index = useMemo(
     () =>
       instrumentIndex({ fills: state.fills?.items ?? null, scanner: scanRows }),
@@ -831,63 +828,6 @@ export function StrategiesPage() {
                 {STRATEGIES.libraryTruncated}
               </p>
             )}
-          </Panel>
-        </Rise>
-        <Rise className="xl:col-span-12">
-          <Panel fill title={STRATEGIES.references} flush>
-            <Table<StrategyReference>
-              caption={STRATEGIES.references}
-              rows={references}
-              rowKey={(r) => r.key}
-              empty={<Empty title={STRATEGIES.referencesEmpty} />}
-              columns={[
-                {
-                  key: "spec",
-                  header: STRATEGIES.spec,
-                  render: (r) => (
-                    <span className="text-text">
-                      {plain(
-                        String(r.strategy_spec_id ?? "").replaceAll("-", "_"),
-                        REFERENCE_STRATEGY_LABELS,
-                      )}
-                      {r.strategy_spec_version != null && (
-                        <span className="text-text-3">
-                          {" "}
-                          v{r.strategy_spec_version}
-                        </span>
-                      )}
-                    </span>
-                  ),
-                },
-                {
-                  key: "scan",
-                  header: STRATEGIES.scan,
-                  hideBelow: "sm",
-                  render: (r) => (
-                    <span className="font-mono text-caption text-text-2">
-                      {r.strategy_scan_id ?? "—"}
-                    </span>
-                  ),
-                },
-                {
-                  key: "score",
-                  header: STRATEGIES.score,
-                  numeric: true,
-                  render: (r) =>
-                    r.strategy_score != null
-                      ? Number(r.strategy_score).toFixed(2)
-                      : r.scores.length
-                        ? STRATEGIES.scoresVary
-                        : "—",
-                },
-                {
-                  key: "n",
-                  header: STRATEGIES.instruments,
-                  numeric: true,
-                  render: (r) => count(r.instruments.length),
-                },
-              ]}
-            />
           </Panel>
         </Rise>
       </div>

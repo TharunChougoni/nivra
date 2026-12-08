@@ -1181,8 +1181,6 @@ export const SCANNER = {
   samples: "Samples",
   age: "Age",
   screen: "Screen",
-  strategy: "Strategy",
-  score: "Score",
   lastSeen: "Last seen",
   diagnostic: "Detail",
   watchHint: "Choose a row to chart it on the overview.",
@@ -1325,14 +1323,6 @@ export const STRATEGIES = {
   source: "Source",
   result: "Result",
   session: "Session",
-  references: "Strategies the scanner used",
-  referencesEmpty: "No scanner rows carry a strategy.",
-  spec: "Strategy",
-  version: "Version",
-  scan: "Scan",
-  score: "Score",
-  instruments: "Instruments",
-  scoresVary: "varies",
   left: (n: number | null | undefined, of: number | null | undefined) =>
     n == null
       ? "Not reported"

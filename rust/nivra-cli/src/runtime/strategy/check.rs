@@ -28,7 +28,6 @@ use nivra_sandbox::{
             BAR_ENTRYPOINT, BarDetail, BarExecution, BarPosition, BarSplit, BarVm, BarWorkerBatch,
             BarWorkerInit,
         },
-        ranker::{RANKER_ABI, RANKER_ENTRYPOINT, RankerRow, RankerSnapshot, RankerVm},
     },
 };
 use serde_json::{Value, json};
@@ -36,7 +35,6 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Duration,
 };
 
 /// The shipped fee schedule and sizing policies.
@@ -71,7 +69,6 @@ const CONTRACT_REFUSALS: [&str; 13] = [
 pub(crate) enum Kind {
     Action,
     Bar,
-    Ranker,
 }
 
 #[derive(clap::Args)]
@@ -215,7 +212,6 @@ fn check(source: &str, declared: &Declared, kind: Option<Kind>) -> Checked {
         Kind::Action if declared.file["sleeve"] == "options" => options(source, &declared.params),
         Kind::Action => cash(source, &declared.params),
         Kind::Bar => bars(source, declared),
-        Kind::Ranker => ranker(source, &declared.params),
     }
 }
 
@@ -230,7 +226,6 @@ fn kind_of(source: &str) -> std::result::Result<Kind, Broken> {
     let defined: Vec<Kind> = [
         (ACTION_ENTRYPOINT, Kind::Action),
         (BAR_ENTRYPOINT, Kind::Bar),
-        (RANKER_ENTRYPOINT, Kind::Ranker),
     ]
     .into_iter()
     .filter(|(name, _)| vm.has_function(name))
@@ -240,10 +235,7 @@ fn kind_of(source: &str) -> std::result::Result<Kind, Broken> {
         [kind] => Ok(kind),
         _ => Err(Broken::new(
             "entrypoint_missing",
-            format!(
-                "define one of {ACTION_ENTRYPOINT}, {BAR_ENTRYPOINT} and {RANKER_ENTRYPOINT}, \
-                 or name the --kind"
-            ),
+            format!("define one of {ACTION_ENTRYPOINT} and {BAR_ENTRYPOINT}, or name the --kind"),
         )),
     }
 }
@@ -657,40 +649,6 @@ fn bars(source: &str, declared: &Declared) -> Checked {
     }))
 }
 
-// ---- Rankers ----
-
-/// One snapshot under `ranker_luau_v1`: 12 synthetic names from falling to rising.
-fn ranker(source: &str, params: &Value) -> Checked {
-    const NAMES: i64 = 12;
-    let mut vm = RankerVm::load(
-        source,
-        &params.to_string(),
-        Duration::from_millis(SandboxConfig::default().wall_ms),
-    )?;
-    let rows = (0..NAMES)
-        .map(|n| {
-            let strength = n as f64 / (NAMES - 1) as f64 * 2.0 - 1.0;
-            let row_features = features(10_000 + 5_000 * n, strength, 60)
-                .into_iter()
-                .map(|(feature, value)| (feature.as_str().to_owned(), value))
-                .collect();
-            RankerRow {
-                key: format!("NSE_EQ|CHECK{n:02}"),
-                features: row_features,
-            }
-        })
-        .collect();
-    let scores = vm.score(&RankerSnapshot { rows })?;
-    if scores.is_empty() {
-        return Err(Broken::new("output_invalid", "no name was scored"));
-    }
-    Ok(json!({
-        "kind": "ranker",
-        "abi": RANKER_ABI,
-        "scored": scores.len(),
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,33 +682,6 @@ mod tests {
             );
             assert!(report[traded].as_u64() > Some(0), "{report}");
         }
-        let ranker_report = run(
-            r#"function score(snapshot)
-                assert(snapshot.abi == "ranker_luau_v1")
-                assert(snapshot.features["NSE_EQ|MISSING"] == nil)
-                local out = {}
-                for _, row in snapshot.rows do
-                    if row.features.move_bps and row.features.move_bps > 0 then
-                        out[row.key] = row.features.move_bps * (rawget(snapshot.params, "scale") or 1)
-                    end
-                end
-                return out
-            end"#,
-            json!({"params": {"scale": 2}}),
-            Some(Kind::Ranker),
-        );
-        assert_eq!(
-            (
-                &ranker_report["status"],
-                &ranker_report["kind"],
-                &ranker_report["abi"],
-            ),
-            (&json!("ok"), &json!("ranker"), &json!(RANKER_ABI))
-        );
-        assert!(
-            ranker_report["scored"].as_u64() > Some(0),
-            "{ranker_report}"
-        );
 
         let buy = |price: &str, exit: &str| {
             format!(
@@ -792,18 +723,6 @@ mod tests {
                 "output_invalid",
                 json!(null),
                 "must be finite",
-            ),
-            (
-                "function score(s) return { ['NSE_EQ|X'] = 1 } end".into(),
-                "output_invalid",
-                json!(null),
-                "not in snapshot.rows",
-            ),
-            (
-                "function score(s) return {} end".into(),
-                "output_invalid",
-                json!(null),
-                "no name was scored",
             ),
         ] {
             let report = run(&source, json!({}), None);
