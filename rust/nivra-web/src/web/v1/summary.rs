@@ -287,6 +287,10 @@ pub(crate) fn update_prepared_summary(
     replace_prepared_summary(view, revisions(view, root))
 }
 
+pub fn refresh_prepared_summary(view: &serde_json::Value, root: Option<&Path>) {
+    let _ = update_prepared_summary(view, root);
+}
+
 /// A view waiting for the summary publisher thread. A shared view is read
 /// when the publisher reaches it, so the controller never copies it.
 struct SummaryJob {
@@ -370,7 +374,7 @@ fn start_publisher() -> bool {
 /// Hands the loop's view to the publisher thread, which redacts, hashes and
 /// compresses it and announces it when [`PublishGate`] fires. The controller
 /// thread only swaps the view into the slot.
-pub(crate) fn publish_summary(view: serde_json::Value, root: Option<&Path>) {
+pub fn publish_summary(view: serde_json::Value, root: Option<&Path>) {
     publish_job(SummaryJob {
         view: Arc::new(Mutex::new(view)),
         root: root.map(Path::to_path_buf),
@@ -379,7 +383,7 @@ pub(crate) fn publish_summary(view: serde_json::Value, root: Option<&Path>) {
 
 /// [`publish_summary`] for the controller's shared view: the publisher reads
 /// the view itself, after the controller has moved on.
-pub(crate) fn publish_shared_summary(view: &Arc<Mutex<serde_json::Value>>, root: Option<&Path>) {
+pub fn publish_shared_summary(view: &Arc<Mutex<serde_json::Value>>, root: Option<&Path>) {
     publish_job(SummaryJob {
         view: Arc::clone(view),
         root: root.map(Path::to_path_buf),
@@ -427,7 +431,7 @@ fn replace_prepared_summary(
 ) -> Arc<PreparedSummary> {
     let mut body = build_summary_envelope(view);
     body["revisions"] = revisions.clone();
-    let body = super::super::super::transcript::redact(&body);
+    let body = crate::transcript::redact(&body);
     let text = body.to_string();
     let etag = format!("\"{}\"", &digest(text.as_bytes())[..16]);
     let gz = super::super::gzip(text.as_bytes(), 1);

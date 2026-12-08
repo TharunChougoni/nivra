@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust/nivra-core", "rust/nivra-engine", "rust/nivra-cli", "rust/nivra-store", "rust/nivra-tools", "rust/nivra-research", "rust/nivra-luau"]
+members = ["rust/nivra-core", "rust/nivra-store", "rust/nivra-luau", "rust/nivra-research", "rust/nivra-web", "rust/nivra-engine", "rust/nivra-cli", "rust/nivra-tools"]
 resolver = "2"
 
 [workspace.package]

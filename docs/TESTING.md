@@ -30,8 +30,8 @@ The React tests run under Node 24 with jsdom, the Node test runner and
 `tsc --noEmit`. They need no browser:
 
 ```sh
-npm ci --prefix rust/nivra-engine/src/runtime/web/v2
-npm test --prefix rust/nivra-engine/src/runtime/web/v2
+npm ci --prefix rust/nivra-web/src/web/v2
+npm test --prefix rust/nivra-web/src/web/v2
 ```
 
 `npm test` typechecks, runs the suite and checks that the committed bundle

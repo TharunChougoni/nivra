@@ -12,7 +12,7 @@ mod ops;
 mod research;
 mod revision;
 mod selection;
-mod series;
+pub mod series;
 mod stream;
 mod summary;
 mod transcript;
@@ -29,7 +29,7 @@ pub(crate) use stream::{PriceBatches, poll_events, start_sse, wants_sse};
 #[cfg(test)]
 pub(crate) use summary::reset_prepared_summary;
 use summary::*;
-pub(crate) use summary::{publish_shared_summary, publish_summary, update_prepared_summary};
+pub use summary::{publish_shared_summary, publish_summary, refresh_prepared_summary};
 
 pub(crate) fn error(code: &'static str, reason: &str) -> Response {
     response(
@@ -77,7 +77,7 @@ pub(crate) fn dispatch(
 }
 
 fn json_reply(head: &str, body: serde_json::Value) -> Response {
-    let body = super::super::transcript::redact(&body);
+    let body = crate::transcript::redact(&body);
     let text = body.to_string();
     let etag = format!("\"{}\"", &digest(text.as_bytes())[..16]);
     tagged_reply(head, text, etag)
@@ -85,7 +85,7 @@ fn json_reply(head: &str, body: serde_json::Value) -> Response {
 /// Like [`json_reply`], but the ETag covers `content`: the body without the
 /// fields a repeat read may move while it means the same thing.
 fn content_reply(head: &str, body: serde_json::Value, content: &serde_json::Value) -> Response {
-    let text = super::super::transcript::redact(&body).to_string();
+    let text = crate::transcript::redact(&body).to_string();
     let etag = format!("\"{}\"", &digest(content.to_string().as_bytes())[..16]);
     tagged_reply(head, text, etag)
 }

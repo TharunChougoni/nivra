@@ -1,11 +1,20 @@
 //! Same-origin authenticated projections and stateless offline research only.
 //! Backtests never open host paths, journals, credentials or trading controls.
-use super::*;
+use crate::dashboard_host::DashboardPublicHost;
+use crate::settings::DashboardSettings;
+use crate::{LIVE_ENABLED, Result, digest, millis};
+use serde::Deserialize;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
 mod router;
 mod series;
 mod v1;
 use nivra_core::feature_store::FeatureStore;
-pub(crate) use series::{EquityCheckpoint, EquitySeries};
+pub use series::{EquityCheckpoint, EquitySeries};
 use std::{
     borrow::Cow,
     io::{Read, Write},
@@ -17,7 +26,8 @@ use std::{
     },
     time::Instant,
 };
-pub(crate) use v1::{publish_shared_summary, publish_summary, update_prepared_summary};
+pub use v1::series::ArchiveConnector;
+pub use v1::{publish_shared_summary, publish_summary, refresh_prepared_summary};
 const MAX_BODY: usize = 12 * 1024 * 1024;
 struct Asset {
     bytes: &'static [u8],
@@ -241,12 +251,12 @@ fn research_available(v: &serde_json::Value) -> bool {
 /// holds a clone and moves it when it adopts the next dated session, so the
 /// routes follow a rollover without a restart.
 #[derive(Clone)]
-pub(crate) struct SessionRoot(Arc<RwLock<PathBuf>>);
+pub struct SessionRoot(Arc<RwLock<PathBuf>>);
 impl SessionRoot {
-    pub(crate) fn new(directory: PathBuf) -> Self {
+    pub fn new(directory: PathBuf) -> Self {
         Self(Arc::new(RwLock::new(directory)))
     }
-    pub(crate) fn set(&self, directory: PathBuf) {
+    pub fn set(&self, directory: PathBuf) {
         *self
             .0
             .write()
@@ -269,7 +279,7 @@ fn refusal_reply((code, reason, retry_after): Refusal) -> Response {
 impl Ctx {
     /// Every request state the workers share, with the optional projections
     /// absent. Chain the `with_*` methods to attach them.
-    pub(crate) fn new(
+    pub fn new(
         token: String,
         public_host: Option<DashboardPublicHost>,
         view: Arc<Mutex<serde_json::Value>>,
@@ -291,23 +301,23 @@ impl Ctx {
             event_feed: None,
         }
     }
-    pub(crate) fn with_session_root(mut self, session_root: SessionRoot) -> Self {
+    pub fn with_session_root(mut self, session_root: SessionRoot) -> Self {
         self.session_root = Some(session_root);
         self
     }
-    pub(crate) fn with_series(
+    pub fn with_series(
         mut self,
         features: Arc<Mutex<FeatureStore>>,
         equity: Arc<Mutex<EquitySeries>>,
-        instrument_catalog: Arc<Mutex<Option<crate::runtime::instrument_display::Catalog>>>,
+        instrument_catalog: Arc<Mutex<Option<crate::instrument_catalog::Catalog>>>,
     ) -> Self {
         self.features = Some(features);
         self.equity = Some(equity);
         self.instrument_catalog = Some(instrument_catalog);
         self
     }
-    pub(crate) fn with_archive(mut self, archive: Option<MarketArchiveSettings>) -> Self {
-        self.archive = archive.map(|settings| Arc::new(v1::ArchiveReader::new(settings)));
+    pub fn with_archive(mut self, archive: Option<ArchiveConnector>) -> Self {
+        self.archive = archive.map(|connect| Arc::new(v1::ArchiveReader::new(connect)));
         self
     }
     fn public_host(&self) -> Option<&str> {
@@ -486,7 +496,7 @@ pub fn start(ctx: Ctx) -> Result<()> {
 }
 /// What every request needs: credentials, limits and the live projections.
 #[derive(Clone)]
-pub(crate) struct Ctx {
+pub struct Ctx {
     token: String,
     public_host: Option<DashboardPublicHost>,
     view: Arc<Mutex<serde_json::Value>>,
@@ -494,7 +504,7 @@ pub(crate) struct Ctx {
     session_root: Option<SessionRoot>,
     features: Option<Arc<Mutex<FeatureStore>>>,
     equity: Option<Arc<Mutex<EquitySeries>>>,
-    instrument_catalog: Option<Arc<Mutex<Option<crate::runtime::instrument_display::Catalog>>>>,
+    instrument_catalog: Option<Arc<Mutex<Option<crate::instrument_catalog::Catalog>>>>,
     archive: Option<Arc<v1::ArchiveReader>>,
     streams: Arc<AtomicUsize>,
     price_batches: Arc<v1::PriceBatches>,
@@ -917,7 +927,7 @@ mod tests {
     #[test]
     fn v1_health_reports_release_updater_and_auth_boundaries() {
         let v = view();
-        v.lock().unwrap()["as_of_ms"] = serde_json::json!(crate::runtime::millis());
+        v.lock().unwrap()["as_of_ms"] = serde_json::json!(crate::millis());
         for status in ["scanning", "stopped", "halted"] {
             v.lock().unwrap()["status"] = serde_json::json!(status);
             let reply = dispatch(&head("GET /api/v1/health", ""), b"", "fixture", &v, None);

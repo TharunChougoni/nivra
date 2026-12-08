@@ -2,9 +2,38 @@
 use serde::Serialize;
 use serde_json::Value;
 
+pub fn secret_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "authorization"
+            | "token"
+            | "access_token"
+            | "refresh_token"
+            | "credentials"
+            | "apitoken"
+            | "accesstoken"
+            | "refreshtoken"
+            | "idtoken"
+            | "id_token"
+            | "client_secret"
+            | "private_key"
+            | "authorization_header"
+            | "auth_state"
+            | "api_key"
+            | "apikey"
+            | "api-key"
+            | "x-api-key"
+            | "secret"
+            | "password"
+            | "cookie"
+            | "set-cookie"
+            | ".env"
+    )
+}
+
 // Unlike the legacy history projection, transcripts retain non-secret account
 // and input fields. Credential keys share the same denylist at write/read time.
-pub(super) fn redact(value: &Value) -> Value {
+pub fn redact(value: &Value) -> Value {
     redact_with_findings(value).0
 }
 
@@ -43,7 +72,7 @@ fn find_marker(text: &str, marker: &str) -> Option<usize> {
 /// without the secret: the pattern class, the field path, the string's
 /// length and the match offset in bytes. Never the matched text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(super) struct Finding {
+pub struct Finding {
     pub class: &'static str,
     pub field: String,
     pub length: usize,
@@ -52,7 +81,7 @@ pub(super) struct Finding {
 }
 
 #[derive(Debug, Default, Serialize)]
-pub(super) struct Findings {
+pub struct Findings {
     pub count: usize,
     pub matches: Vec<Finding>,
 }
@@ -67,7 +96,7 @@ impl Findings {
 }
 
 /// `redact`, plus where each pattern matched.
-pub(super) fn redact_with_findings(value: &Value) -> (Value, Findings) {
+pub fn redact_with_findings(value: &Value) -> (Value, Findings) {
     let mut value = value.clone();
     let mut findings = Findings::default();
     redact_in_place(&mut value, "$", &mut findings);
@@ -106,7 +135,7 @@ fn credential_assignment(text: &str) -> Option<usize> {
             .next()
             .unwrap_or_default()
             .trim_start_matches('-');
-        if super::model_history::secret_key(key) {
+        if secret_key(key) {
             return Some(end - 1);
         }
     }
@@ -116,7 +145,7 @@ fn redact_in_place(value: &mut Value, path: &str, findings: &mut Findings) {
     match value {
         Value::Object(fields) => {
             fields.retain(|key, value| {
-                let secret = super::model_history::secret_key(key);
+                let secret = secret_key(key);
                 if secret {
                     findings.push(Finding {
                         class: "secret_key_field",

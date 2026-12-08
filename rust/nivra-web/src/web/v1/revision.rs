@@ -3,6 +3,7 @@
 //! leaves every revision unchanged and clients skip the refetch.
 use super::*;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 struct HashWriter(Sha256);
 impl std::io::Write for HashWriter {

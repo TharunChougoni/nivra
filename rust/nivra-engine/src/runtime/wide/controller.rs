@@ -686,7 +686,11 @@ impl Controller {
                     Arc::clone(&equity_series),
                     Arc::clone(&instrument_catalog),
                 )
-                .with_archive(c.market_archive.clone()),
+                .with_archive(c.market_archive.clone().map(|settings| {
+                    let connect: web::ArchiveConnector =
+                        Arc::new(move || market_archive::connect(&settings));
+                    connect
+                })),
             )?;
         }
         let stopping = Arc::new(AtomicBool::new(false));

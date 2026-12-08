@@ -7,14 +7,14 @@ use std::collections::VecDeque;
 /// `stale_marks` counts held marks that were already older than the executable
 /// bound. Old rows without freshness metadata carry no count.
 #[derive(Clone, Copy)]
-pub(crate) struct EquityCheckpoint<'a> {
-    pub(crate) at: i64,
-    pub(crate) cash: &'a str,
-    pub(crate) equity: &'a str,
-    pub(crate) stale_marks: Option<usize>,
+pub struct EquityCheckpoint<'a> {
+    pub at: i64,
+    pub cash: &'a str,
+    pub equity: &'a str,
+    pub stale_marks: Option<usize>,
 }
 
-pub(crate) struct EquitySeries {
+pub struct EquitySeries {
     points: VecDeque<Value>,
     last_at: i64,
     interval_ms: i64,
@@ -22,7 +22,7 @@ pub(crate) struct EquitySeries {
 }
 
 impl EquitySeries {
-    pub(crate) fn new(interval_ms: u64, max_points: usize) -> Self {
+    pub fn new(interval_ms: u64, max_points: usize) -> Self {
         Self {
             points: VecDeque::new(),
             last_at: 0,
@@ -31,7 +31,7 @@ impl EquitySeries {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.points.clear();
         self.last_at = 0;
     }
@@ -40,7 +40,7 @@ impl EquitySeries {
     /// tail; an older one is ignored and never rewrites earlier observations.
     /// True when the tail changed, so the caller can record the same checkpoint
     /// in the book.
-    pub(crate) fn observe(&mut self, checkpoint: EquityCheckpoint<'_>) -> bool {
+    pub fn observe(&mut self, checkpoint: EquityCheckpoint<'_>) -> bool {
         let EquityCheckpoint {
             at,
             cash,
@@ -79,7 +79,7 @@ impl EquitySeries {
         true
     }
 
-    pub(crate) fn points(&self, from: Option<i64>, to: Option<i64>, limit: usize) -> Vec<Value> {
+    pub fn points(&self, from: Option<i64>, to: Option<i64>, limit: usize) -> Vec<Value> {
         let mut rows = self
             .points
             .iter()
@@ -95,7 +95,7 @@ impl EquitySeries {
         rows
     }
 
-    pub(crate) fn last_at(&self) -> Option<i64> {
+    pub fn last_at(&self) -> Option<i64> {
         self.points.back().and_then(|point| point["at"].as_i64())
     }
 }

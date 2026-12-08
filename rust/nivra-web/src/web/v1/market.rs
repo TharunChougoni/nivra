@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::instrument_display::Row;
+use crate::instrument_catalog::Row;
 
 pub(crate) fn scanner(
     head: &str,
@@ -94,7 +94,7 @@ pub(crate) fn instruments(
     head: &str,
     query: router::Query,
     view: &Arc<Mutex<serde_json::Value>>,
-    catalog: Option<&Arc<Mutex<Option<crate::runtime::instrument_display::Catalog>>>>,
+    catalog: Option<&Arc<Mutex<Option<crate::instrument_catalog::Catalog>>>>,
 ) -> Response {
     let limit = match page_limit(&query, "limit", 100, 500) {
         Ok(limit) => limit,
@@ -215,7 +215,7 @@ pub(crate) fn instrument_chain(
     head: &str,
     query: router::Query,
     view: &Arc<Mutex<serde_json::Value>>,
-    catalog: Option<&Arc<Mutex<Option<crate::runtime::instrument_display::Catalog>>>>,
+    catalog: Option<&Arc<Mutex<Option<crate::instrument_catalog::Catalog>>>>,
 ) -> Response {
     let limit = match page_limit(&query, "limit", 100, 500) {
         Ok(value) => value,

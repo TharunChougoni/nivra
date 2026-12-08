@@ -32,7 +32,13 @@ pub fn entry(token_file: &Path, config: Option<&Path>) -> ExitCode {
             .unwrap_or_default();
         let public_host = configured_public_host(config.as_ref());
 
-        let archive = config.as_ref().and_then(|c| c.market_archive.clone());
+        let archive = config.as_ref().and_then(|c| {
+            c.market_archive.clone().map(|settings| {
+                let connect: web::ArchiveConnector =
+                    Arc::new(move || market_archive::connect(&settings));
+                connect
+            })
+        });
 
         web::start(
             web::Ctx::new(token.trim().to_owned(), public_host, view.clone(), settings)
@@ -48,7 +54,7 @@ pub fn entry(token_file: &Path, config: Option<&Path>) -> ExitCode {
                     if let Ok(mut value) = view.lock() {
                         *value = next.clone();
                     }
-                    web::update_prepared_summary(&next, None);
+                    web::refresh_prepared_summary(&next, None);
                 }
             })
     })();

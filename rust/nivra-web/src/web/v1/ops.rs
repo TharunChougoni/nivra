@@ -13,7 +13,7 @@ pub(crate) fn meta(
     let body = serde_json::json!({
         "v":1,"version":env!("CARGO_PKG_VERSION"),"mode":if live {"live"} else {"paper"},
         "paper_only":view["paper_only"].as_bool().unwrap_or(!live),"live_enabled":live,
-        "broker":{"data":"upstox","orders":order_authority(live)},"account":view["account"].as_str().map(|alias| super::super::super::transcript::redact(&serde_json::json!(alias))),
+        "broker":{"data":"upstox","orders":order_authority(live)},"account":view["account"].as_str().map(|alias| crate::transcript::redact(&serde_json::json!(alias))),
         "capabilities":["summary","portfolio","fills","plans","scanner","instruments","sessions","health","alerts","series","agent","agent_transcript","selection","events","backtest"],
         "archive_configured":archive.is_some(),
         "limits":{"sse_max_streams":settings.sse_max_streams,"sse_heartbeat_ms":settings.sse_heartbeat_ms,"longpoll_hold_ms":settings.longpoll_hold_ms,"blob_slice_max_bytes":settings.blob_slice_max_bytes,"transcript_max_bytes":settings.transcript_max_bytes,"transcript_text_max_bytes":settings.transcript_text_max_bytes,"transcript_args_max_bytes":settings.transcript_args_max_bytes,"series_max_points":settings.series_max_points,"series_max_range_ms":settings.series_max_range_ms,"archive_minute_max_range_ms":series::ARCHIVE_MINUTE_MAX_RANGE_MS,"archive_daily_max_range_ms":series::ARCHIVE_DAILY_MAX_RANGE_MS,"equity_max_points":settings.equity_max_points,"equity_sample_interval_ms":settings.equity_sample_interval_ms,"price_batch_instruments":settings.price_batch_instruments,"price_batch_interval_ms":settings.price_batch_interval_ms}
@@ -103,9 +103,8 @@ pub(super) fn health_body(view: &serde_json::Value, now_ms: i64) -> serde_json::
     let alerts = derived_alerts(view);
     let mut body = envelope(view);
     body["status"] = view["status"].clone();
-    body["controller_liveness"] = serde_json::json!(
-        crate::runtime::operational_health::controller_liveness(view, now_ms)
-    );
+    body["controller_liveness"] =
+        serde_json::json!(crate::operational_health::controller_liveness(view, now_ms));
     if let Some(operational) = view.get("operational_health") {
         body["operational_health"] = operational.clone();
     }

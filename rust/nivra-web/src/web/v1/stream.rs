@@ -113,7 +113,7 @@ pub(crate) fn poll_source(
     if data["unavailable"] == true {
         return error("503 Service Unavailable", "events_unavailable");
     }
-    let body = super::super::super::transcript::redact(
+    let body = crate::transcript::redact(
         &serde_json::json!({"v":1,"events":data["events"],"next":data["next"],"gap":data["gap"],"epoch":data["epoch"]}),
     );
     response("200 OK", "application/json", body.to_string())
@@ -161,7 +161,7 @@ pub(crate) fn sse_frame(event: &serde_json::Value, epoch: &serde_json::Value) ->
     } else {
         let mut body = event.clone();
         body["epoch"] = epoch.clone();
-        super::super::super::transcript::redact(&body)
+        crate::transcript::redact(&body)
     };
     Some(format!("id: {seq}\nevent: {kind}\ndata: {body}\n\n").into_bytes())
 }

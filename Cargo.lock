@@ -1018,6 +1018,7 @@ dependencies = [
  "nivra-luau",
  "nivra-research",
  "nivra-store",
+ "nivra-web",
  "prost",
  "rusqlite",
  "rustix",
@@ -1088,6 +1089,23 @@ dependencies = [
  "nivra-luau",
  "nivra-research",
  "nivra-store",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "nivra-web"
+version = "0.28.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "libc",
+ "nivra-core",
+ "nivra-store",
+ "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

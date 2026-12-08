@@ -1,5 +1,6 @@
 use super::*;
-use crate::runtime::instrument_display::Catalog;
+use crate::instrument_catalog::Catalog;
+use std::fs;
 #[test]
 fn meta_is_authenticated_conditional_and_only_projects_explicit_identity() {
     for (portfolio, severity, classification) in [
@@ -220,6 +221,9 @@ fn meta_is_authenticated_conditional_and_only_projects_explicit_identity() {
     later["portfolio"]["fills"] = serde_json::json!([{"fee":"1.00"}]);
     let mut between = later.clone();
     between["portfolio"]["fills"] = serde_json::json!([{"fee":"1.00"}, {"fee":"2.00"}]);
+    let _feed_guard = crate::event_feed::TEST_FEED_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let after = revisions(&later, None);
     let cursor = crate::event_feed::snapshot(0)["next"].as_u64().unwrap();
     publish_summary(later.clone(), None);
@@ -498,10 +502,10 @@ fn series_projects_receipt_bars_and_equity_without_volume() {
     let mut zip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     std::io::Write::write_all(&mut zip, &serde_json::to_vec(&raw).unwrap()).unwrap();
     let bytes = zip.finish().unwrap();
-    let hash = crate::runtime::digest(&bytes);
+    let hash = crate::digest(&bytes);
     let cash = catalog.lock().unwrap().as_ref().unwrap().cash.clone();
-    let settings = crate::runtime::instrument_display::Settings::default();
-    let display = crate::runtime::instrument_display::project(
+    let settings = crate::instrument_catalog::Settings::default();
+    let display = crate::instrument_catalog::project(
         &bytes,
         &settings,
         &cash,
@@ -510,13 +514,11 @@ fn series_projects_receipt_bars_and_equity_without_volume() {
         "fixture_complete_bod",
     )
     .unwrap();
-    let reason = |bytes: &[u8], settings: &crate::runtime::instrument_display::Settings| {
-        let hash = crate::runtime::digest(bytes);
-        crate::runtime::instrument_display::project(
-            bytes, settings, &cash, 123456, &hash, "fixture",
-        )
-        .err()
-        .map(|error| error.to_string())
+    let reason = |bytes: &[u8], settings: &crate::instrument_catalog::Settings| {
+        let hash = crate::digest(bytes);
+        crate::instrument_catalog::project(bytes, settings, &cash, 123456, &hash, "fixture")
+            .err()
+            .map(|error| error.to_string())
     };
     let gzip = |text: &[u8]| {
         let mut zip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -551,7 +553,7 @@ fn series_projects_receipt_bars_and_equity_without_volume() {
         "instrument_display_gzip_invalid"
     );
     assert!(
-        crate::runtime::instrument_display::project(
+        crate::instrument_catalog::project(
             &bytes,
             &settings,
             &cash,
@@ -561,7 +563,6 @@ fn series_projects_receipt_bars_and_equity_without_volume() {
         )
         .is_err()
     );
-    crate::runtime::instrument_display::storage_fixture(&bytes, &cash);
     catalog.lock().unwrap().as_mut().unwrap().display = Some(Ok(display));
     let body: serde_json::Value =
         serde_json::from_slice(&send("/api/v1/instruments?scope=all&kind=index").body).unwrap();
@@ -777,7 +778,7 @@ fn loop_view(at: i64, generation: u64) -> serde_json::Value {
     serde_json::json!({
         "paper_only":true,"live_enabled":false,"account":"fixture","authorized_session":"2026-11-25",
         "status":"strategy_execution_active","as_of_ms":at,
-        "controller_heartbeat":crate::runtime::operational_health::heartbeat(at, 500, generation),
+        "controller_heartbeat":crate::operational_health::heartbeat(at, 500, generation),
         "operational_health":{"version":2,"captured_at_ms":at,"calendar":{"covered":true,"days_remaining":30},
             "alert_transport":{"status":"available","last_accepted_at_ms":null,
                 "retained_window":{"start_ms":at - 3_600_000,"end_ms":at,"rows_in_window":0}}},
@@ -1422,7 +1423,7 @@ fn archive_series_enforces_bounds_and_reports_unavailable_state() {
         "paper_only":true,"live_enabled":false,"account":"fixture-alias",
         "authorized_session":"2026-10-29","as_of_ms":1_760_000_000_000i64
     })));
-    let send = |path: &str, archive: Option<MarketArchiveSettings>| {
+    let send = |path: &str, archive: Option<ArchiveConnector>| {
         Ctx::new(
             "fixture".into(),
             None,
@@ -1502,11 +1503,7 @@ fn archive_series_enforces_bounds_and_reports_unavailable_state() {
         assert_eq!(body["execution_authority"], false);
     }
 
-    let unreachable = MarketArchiveSettings {
-        url: "postgresql://test@127.0.0.1:1/archive".into(),
-        password_file: PathBuf::from("/nonexistent-archive-password"),
-        retention: Default::default(),
-    };
+    let unreachable: ArchiveConnector = Arc::new(|| Err("archive_password_file_invalid".into()));
     let reply = send(
         "/api/v1/series?kind=archive-minute-bar&instrument=NSE_EQ%7CINE00U801010&from=1000&to=86400000",
         Some(unreachable),
@@ -1521,15 +1518,20 @@ fn archive_series_enforces_bounds_and_reports_unavailable_state() {
 
 #[test]
 #[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
-fn archive_series_reads_five_day_minute_chart_under_200ms() -> crate::runtime::Result<()> {
+fn archive_series_reads_five_day_minute_chart_under_200ms() -> crate::Result<()> {
     use nivra_store::market_archive::{
         CandleBar, CandleBatch, CandleUnit, QuoteBatch, QuoteObservation, QuotePurpose, Receipt,
         init, write_candles, write_quotes,
     };
 
-    let tmp = tempfile::tempdir()?;
-    let settings = crate::runtime::market_archive::test_settings(tmp.path())?;
-    let mut db = crate::runtime::market_archive::connect(&settings)?;
+    let url =
+        std::env::var("NIVRA_ARCHIVE_TEST_URL").map_err(|_| "NIVRA_ARCHIVE_TEST_URL_required")?;
+    let password = std::env::var("NIVRA_ARCHIVE_TEST_PASSWORD").unwrap_or_default();
+    let connect_url = url.clone();
+    let connect_password = password.clone();
+    let connector: ArchiveConnector =
+        Arc::new(move || nivra_store::market_archive::connect(&connect_url, &connect_password));
+    let mut db = (connector)()?;
     init(&mut db)?;
 
     let nonce = millis();
@@ -1619,7 +1621,7 @@ fn archive_series_reads_five_day_minute_chart_under_200ms() -> crate::runtime::R
         view.clone(),
         DashboardSettings::default(),
     )
-    .with_archive(Some(settings));
+    .with_archive(Some(connector));
     let request = |path: &str| {
         ctx.respond(
             &format!(
@@ -1933,7 +1935,7 @@ fn risk_projection_feeds_summary_book_ops_revisions_and_alerts() {
     };
 
     let fragment: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../../packaging/rust/risk.fragment.json"
+        "../../../../../packaging/rust/risk.fragment.json"
     ))
     .unwrap();
     let mut policy: RiskPolicy = serde_json::from_value(fragment["risk"].clone()).unwrap();
@@ -1945,7 +1947,42 @@ fn risk_projection_feeds_summary_book_ops_revisions_and_alerts() {
     let at = chrono::DateTime::parse_from_rfc3339("2026-10-29T09:15:00+05:30")
         .unwrap()
         .timestamp_millis();
-    let mut p = crate::runtime::tests::test_portfolio();
+    let mut p = Portfolio::new();
+    p.costs = Some(
+        serde_json::from_str(include_str!(
+            "../../../../../fixtures/test-legacy-paper-costs.json"
+        ))
+        .unwrap(),
+    );
+    let roomy = |capital: &str| {
+        serde_json::json!({
+            "capital": capital,
+            "risk_per_trade_bps": 10000,
+            "max_position_bps": 10000,
+            "max_positions": 20,
+            "min_order_rupees": "0"
+        })
+    };
+    let sleeves: nivra_core::sleeve::SleeveConfigs =
+        serde_json::from_value(serde_json::json!({"cash": roomy("5000"), "options": roomy("0")}))
+            .unwrap();
+    p.sizing = Some(sleeves.policies());
+    let risk_status = |p: &Portfolio, now: i64| -> serde_json::Value {
+        let mode = p.risk_mode().as_str();
+        let Some(report) = p.risk_snapshot(now).unwrap().or(p.risk_report) else {
+            return serde_json::json!({"enabled": false, "mode": mode});
+        };
+        serde_json::json!({
+            "enabled": true,
+            "mode": report.mode.as_str(),
+            "coverage": report.coverage.as_str(),
+            "baseline": report.baseline,
+            "high_water": report.high_water,
+            "daily_loss": report.daily_loss,
+            "drawdown": report.drawdown,
+            "latch": report.latch,
+        })
+    };
     let eq_key = "NSE_EQ|INE000000001";
     let inst = Instrument {
         etf: false,
@@ -1981,7 +2018,7 @@ fn risk_projection_feeds_summary_book_ops_revisions_and_alerts() {
         .unwrap()
         .is_ok()
     );
-    let active_risk = crate::runtime::wide::controller::view::risk_status(&p, at + 500).unwrap();
+    let active_risk = risk_status(&p, at + 500);
     assert_eq!(active_risk["enabled"], true);
     assert_eq!(active_risk["mode"], "active");
     assert_eq!(active_risk["coverage"], "complete");
@@ -1990,8 +2027,7 @@ fn risk_projection_feeds_summary_book_ops_revisions_and_alerts() {
     assert!(active_risk["latch"].is_null());
 
     // Advancing past the 2 s quote bound degrades coverage without altering mode or fabricating a latch.
-    let degraded_risk =
-        crate::runtime::wide::controller::view::risk_status(&p, at + 2_500).unwrap();
+    let degraded_risk = risk_status(&p, at + 2_500);
     assert_eq!(degraded_risk["mode"], "active");
     assert_eq!(degraded_risk["coverage"], "degraded");
     assert_eq!(degraded_risk["daily_loss"], "26.01");
@@ -2015,7 +2051,7 @@ fn risk_projection_feeds_summary_book_ops_revisions_and_alerts() {
         )]),
     )
     .unwrap();
-    let reducing_risk = crate::runtime::wide::controller::view::risk_status(&p, at + 700).unwrap();
+    let reducing_risk = risk_status(&p, at + 700);
     assert_eq!(reducing_risk["enabled"], true);
     assert_eq!(reducing_risk["mode"], "reducing");
     assert_eq!(reducing_risk["coverage"], "complete");

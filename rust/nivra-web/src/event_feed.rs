@@ -98,11 +98,15 @@ fn snapshot_from(ring: &Mutex<Ring>, after: u64) -> Value {
     json!({"epoch":epoch,"events":events,"next":next,"oldest":oldest,"gap":after>next||(after>0&&after+1<oldest),"dropped":dropped,"partial_output_is_unvalidated":true})
 }
 #[cfg(test)]
+pub(crate) static TEST_FEED_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn waiting_releases_the_ring_and_wakes_on_a_summary_change() {
+        let _guard = TEST_FEED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let before = snapshot(0)["next"].as_u64().unwrap();
         let waiter = std::thread::spawn(move || {
             wait_after(before, std::time::Duration::from_secs(5));

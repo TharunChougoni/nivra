@@ -10,6 +10,7 @@ nivra-core = { path = "../nivra-core" }
 nivra-luau = { path = "../nivra-luau" }
 nivra-research = { path = "../nivra-research" }
 nivra-store = { path = "../nivra-store" }
+nivra-web = { path = "../nivra-web" }
 chrono.workspace = true
 clap.workspace = true
 csv = "1"

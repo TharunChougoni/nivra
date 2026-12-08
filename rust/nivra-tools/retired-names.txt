@@ -15,8 +15,8 @@
 1	luna	rust/nivra-engine/src/runtime/harness/call_time_tool_tests.rs
 1	luna	rust/nivra-core/src/strategy.rs
 5	luna	rust/nivra-tools/src/retired.rs
-1	option_lanes	rust/nivra-engine/src/runtime/web/v1/tests.rs
-1	option_lanes	rust/nivra-engine/src/runtime/web/v2/src/labels.ts
+1	option_lanes	rust/nivra-web/src/web/v1/tests.rs
+1	option_lanes	rust/nivra-web/src/web/v2/src/labels.ts
 11	option_lanes	rust/nivra-tools/src/retired.rs
 1	orchestrator	rust/nivra-engine/src/runtime/harness.rs
 2	orchestrator	rust/nivra-engine/src/runtime/options/mod.rs
@@ -44,7 +44,7 @@
 1	supervisor	rust/nivra-cli/src/update/tests.rs
 4	supervisor	rust/nivra-tools/src/retired.rs
 1	wake	rust/nivra-engine/src/alert.rs
-1	wake	rust/nivra-engine/src/event_feed.rs
+1	wake	rust/nivra-web/src/event_feed.rs
 2	wake	rust/nivra-engine/src/runtime/discovery/settings.rs
 3	wake	rust/nivra-core/src/strategy.rs
 7	wake	rust/nivra-tools/src/retired.rs

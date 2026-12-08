@@ -6,24 +6,26 @@ use nivra_store::market_archive::{
 pub(crate) const ARCHIVE_MINUTE_MAX_RANGE_MS: i64 = 14 * 86_400_000;
 pub(crate) const ARCHIVE_DAILY_MAX_RANGE_MS: i64 = 366 * 86_400_000;
 
+pub type ArchiveConnector = Arc<dyn Fn() -> crate::Result<ArchiveClient> + Send + Sync>;
+
 /// Lazily opened single-connection archive reader used only on dashboard worker threads.
 pub(crate) struct ArchiveReader {
-    settings: MarketArchiveSettings,
+    connect: ArchiveConnector,
     client: Mutex<Option<ArchiveClient>>,
 }
 
 impl ArchiveReader {
-    pub(crate) fn new(settings: MarketArchiveSettings) -> Self {
+    pub(crate) fn new(connect: ArchiveConnector) -> Self {
         Self {
-            settings,
+            connect,
             client: Mutex::new(None),
         }
     }
 
     pub(crate) fn with_client<T>(
         &self,
-        mut f: impl FnMut(&mut ArchiveClient) -> crate::runtime::Result<T>,
-    ) -> crate::runtime::Result<T> {
+        mut f: impl FnMut(&mut ArchiveClient) -> crate::Result<T>,
+    ) -> crate::Result<T> {
         let mut guard = self
             .client
             .lock()
@@ -32,7 +34,7 @@ impl ArchiveReader {
             *guard = None;
         }
         if guard.is_none() {
-            *guard = Some(crate::runtime::market_archive::connect(&self.settings)?);
+            *guard = Some((self.connect)()?);
         }
         let result = {
             let client = guard.as_mut().expect("archive client");
@@ -46,7 +48,7 @@ impl ArchiveReader {
                     return Err(first_err);
                 }
                 *guard = None;
-                let mut reconnected = crate::runtime::market_archive::connect(&self.settings)?;
+                let mut reconnected = (self.connect)()?;
                 match f(&mut reconnected) {
                     Ok(value) => {
                         *guard = Some(reconnected);
@@ -93,11 +95,19 @@ pub(crate) fn series_gap(from_ms: i64, to_ms: i64, observed: bool) -> serde_json
         "minutes":((to_ms.saturating_sub(from_ms) / 60_000) + 1)
     })
 }
-fn paise_text(paise: i64) -> crate::runtime::Result<String> {
-    Ok(format!(
-        "{}",
-        crate::runtime::market_archive::from_paise(paise)?
-    ))
+fn paise_text(paise: i64) -> crate::Result<String> {
+    let negative = paise < 0;
+    let abs = paise.unsigned_abs();
+    let rupees = abs / 100;
+    let frac = abs % 100;
+    let text = if negative {
+        format!("-{rupees}.{frac:02}")
+    } else {
+        format!("{rupees}.{frac:02}")
+    };
+    Ok(nivra_core::finance::Amount::parse(&text)
+        .map_err(|_| "archive_price_invalid")?
+        .to_string())
 }
 fn archive_series(
     head: &str,

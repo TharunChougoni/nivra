@@ -2,11 +2,11 @@
 use super::journal;
 use super::ops::{AGENT_FILES, AGENT_JOURNAL_MAX_BYTES};
 use super::*;
-use crate::runtime::strategy_rotation::selection::SelectionRecord;
 use nivra_core::sleeve::Sleeve;
 use serde_json::{Value, json};
 
 const MAX_HISTORY: usize = 100;
+const MAX_RECORD_BYTES: u64 = 1_048_576;
 
 fn selection_row(line: Value) -> Value {
     if line["event"] != "selection" {
@@ -15,7 +15,28 @@ fn selection_row(line: Value) -> Value {
     line["record"].clone()
 }
 
-fn latest(root: &Path) -> std::result::Result<Vec<SelectionRecord>, &'static str> {
+fn read_selection_record(
+    sessions: &Path,
+    sleeve: Sleeve,
+) -> std::result::Result<Option<Value>, &'static str> {
+    let path = sessions
+        .join("strategy-rotation")
+        .join("selection")
+        .join(format!("{}.json", sleeve.as_str()));
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("selection_unreadable"),
+    }
+    let bytes = crate::read_bounded(&path, MAX_RECORD_BYTES).map_err(|_| "selection_unreadable")?;
+    let record: Value = serde_json::from_slice(&bytes).map_err(|_| "selection_unreadable")?;
+    if record["sleeve"].as_str() != Some(sleeve.as_str()) {
+        return Err("selection_unreadable");
+    }
+    Ok(Some(record))
+}
+
+fn latest(root: &Path) -> std::result::Result<Vec<Value>, &'static str> {
     let Some(sessions) = root.parent() else {
         return Ok(Vec::new());
     };
@@ -25,11 +46,13 @@ fn latest(root: &Path) -> std::result::Result<Vec<SelectionRecord>, &'static str
         .and_then(|name| name.parse().ok());
     let mut records = Vec::new();
     for sleeve in Sleeve::ALL {
-        if let Some(record) =
-            SelectionRecord::read_at(sessions, sleeve).map_err(|_| "selection_unreadable")?
-            && session.is_none_or(|date| date == record.session)
-        {
-            records.push(record);
+        if let Some(record) = read_selection_record(sessions, sleeve)? {
+            let record_session = record["session"]
+                .as_str()
+                .and_then(|s| s.parse::<chrono::NaiveDate>().ok());
+            if session.is_none_or(|date| record_session == Some(date)) {
+                records.push(record);
+            }
         }
     }
     Ok(records)
