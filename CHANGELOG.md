@@ -410,6 +410,14 @@
 
 ### Removed
 
+- The dead legacy `redecision` / `planner_plan` model-led execution path
+  (`redecision.rs`, `wide/projection.rs`, `planner_plan` polling,
+  `planner_action` / `planner_refusal` / `authority_refusal` recording, and the
+  `model_plan_ready` / `model_plan_unavailable_no_trades` entry statuses).
+  `/api/v1/summary` now reports `strategy_execution_active` or
+  `strategy_execution_off` for `entry_status` (and `no_strategy_run_here` when a
+  funded sleeve has no active strategy run). Existing `paper.sqlite` books
+  with old `planner_*` tables continue to open cleanly without migration.
 - The desk tools `strategy_compare` and `strategy_comparison`, the
   `agent_strategy_select_comparison_pending` refusal and the
   `comparison_override` field of `strategy_select`. The per-session hold file

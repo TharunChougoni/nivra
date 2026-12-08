@@ -150,35 +150,3 @@ impl fmt::Display for IdleStatus {
         f.write_str(self.as_str())
     }
 }
-
-/// Shared vocabulary for `planner_event_log.state` and `planner_attempt_log.state`.
-///
-/// Events start pending or reserved. A reserved event settles to the same
-/// terminal as its attempt: planned or failed. Attempts add `interrupted` on
-/// process restart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlannerLogPhase {
-    Pending,
-    Reserved,
-    Planned,
-    Failed,
-    Interrupted,
-}
-
-impl PlannerLogPhase {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Reserved => "reserved",
-            Self::Planned => "planned",
-            Self::Failed => "failed",
-            Self::Interrupted => "interrupted",
-        }
-    }
-}
-
-impl fmt::Display for PlannerLogPhase {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}

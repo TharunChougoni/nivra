@@ -27,10 +27,9 @@ fn archived_requests(c: &Config, label: &str) -> usize {
 #[test]
 fn operator_stop_persists_before_its_request_is_consumed() {
     let d = tempfile::tempdir().unwrap();
-    let (c, cfg) = super::super::super::decision::decision_fixture_config(d.path());
+    let (c, _) = super::super::super::decision::decision_fixture_config(d.path());
     let mut db = open_book(&c).unwrap();
     let mut p = load_wide(&mut db, &c).unwrap();
-    redecision::initialize(&mut db, &c, &p, Some(&cfg), start()).unwrap();
     shutdown::write_request(&c, start()).unwrap();
     let path = shutdown::request_path(&c).unwrap();
 
@@ -78,10 +77,9 @@ fn operator_stop_persists_before_its_request_is_consumed() {
 #[test]
 fn interrupted_shutdown_request_stops_the_book_at_the_next_start() {
     let d = tempfile::tempdir().unwrap();
-    let (c, cfg) = super::super::super::decision::decision_fixture_config(d.path());
+    let (c, _) = super::super::super::decision::decision_fixture_config(d.path());
     let mut db = open_book(&c).unwrap();
     let mut p = load_wide(&mut db, &c).unwrap();
-    redecision::initialize(&mut db, &c, &p, Some(&cfg), start()).unwrap();
 
     // A normal start with no request leaves the book trading.
     super::super::controller::recover_interrupted_stop(&mut db, &c, &mut p, start()).unwrap();
@@ -139,10 +137,9 @@ fn service_shutdown_leaves_a_newer_stop_request_pending() {
 #[test]
 fn service_shutdown_continues_and_only_a_request_stops_the_book() {
     let d = tempfile::tempdir().unwrap();
-    let (c, cfg) = super::super::super::decision::decision_fixture_config(d.path());
+    let (c, _) = super::super::super::decision::decision_fixture_config(d.path());
     let mut db = open_book(&c).unwrap();
     let mut p = load_wide(&mut db, &c).unwrap();
-    redecision::initialize(&mut db, &c, &p, Some(&cfg), start()).unwrap();
 
     // A plain SIGTERM (restart, updater, host stop) is a service shutdown:
     // nothing sticks and the book stays open.
@@ -160,8 +157,6 @@ fn service_shutdown_continues_and_only_a_request_stops_the_book() {
     let restarted = load_wide(&mut db, &c).unwrap();
     assert!(!restarted.stopped && stopped_restart_warning(&restarted).is_none());
     assert_eq!(rollover::current(&c).unwrap().session, c.session);
-    redecision::initialize(&mut db, &c, &restarted, Some(&cfg), start() + 2).unwrap();
-    assert!(!redecision::blocked(&db, &c).unwrap());
 
     // A service shutdown leaves ignored requests for the next operator command.
     let mut foreign_session = c.clone();

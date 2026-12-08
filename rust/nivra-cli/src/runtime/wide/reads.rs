@@ -173,7 +173,6 @@ pub(super) enum QuoteReadTarget<'a> {
     Held {
         depth_sink: Option<&'a mut Scanner>,
     },
-    Plan,
     Options {
         scan: &'a mut Scanner,
         spot: Option<super::super::options::SpotQuote>,
@@ -224,7 +223,6 @@ pub(super) fn record_read_failure(
     db: &mut Connection,
     c: &Config,
     p: &mut Portfolio,
-    supervised: bool,
     trading: bool,
 ) -> Result<String> {
     match error {
@@ -232,17 +230,11 @@ pub(super) fn record_read_failure(
         // leaves the cash book alone: no quote it would have carried can fill.
         QuoteReadError::Transport(reason) if !trading => Ok(reason),
         QuoteReadError::Transport(reason) => {
-            if supervised {
-                block_read_failure(db, c, p, &reason);
-            }
             p.health = "read_unavailable_no_financial_action".into();
             persist(db, c, p, millis(), None, None, "read_unavailable")?;
             Ok(reason)
         }
         QuoteReadError::Invalid { receipt, reason } => {
-            if supervised {
-                block_data_failure(db, c, p);
-            }
             persist(db, c, p, millis(), Some(receipt), None, reason)?;
             Ok(reason.into())
         }
@@ -411,7 +403,6 @@ pub(super) fn apply_executable_quotes(
     mut target: QuoteReadTarget<'_>,
     shadow: Option<&strategy_run::shadow::ShadowSlot>,
     writer: Option<&super::super::market_archive::capture::Writer>,
-    buy_gate: Option<&'static str>,
 ) -> Result<ReadOutcome> {
     let FetchedQuoteRows {
         requested,
@@ -444,9 +435,6 @@ pub(super) fn apply_executable_quotes(
                     receipt,
                     crate::runtime::market_archive::options::gap("option_duplicate_quote"),
                 );
-            }
-            if event_config.is_some() {
-                block_data_failure(db, c, p);
             }
             persist(db, c, p, millis(), Some(receipt), None, "duplicate_quote")?;
             return Ok(ReadOutcome::failed("duplicate_quote"));
@@ -547,57 +535,20 @@ pub(super) fn apply_executable_quotes(
             update_regime_references(scan, &rows, receipt, event_config);
             Some((scan, false))
         }
-        QuoteReadTarget::Held { depth_sink: None }
-        | QuoteReadTarget::Plan
-        | QuoteReadTarget::Shadow => None,
+        QuoteReadTarget::Held { depth_sink: None } | QuoteReadTarget::Shadow => None,
     };
     let archive=serde_json::json!({"source":"upstox-readonly-v1","purpose":purpose,"requested_ms":requested,"received_ms":receipt,"body":raw}).to_string();
-    let policy = event_config
-        .and_then(|cfg| cfg.discovery.as_ref())
-        .and_then(|d| d.screens.clone())
-        .unwrap_or_else(nivra_core::execution::ScreenPolicy::recommended);
-    let allowed_buys = instruments
-        .iter()
-        .filter(|instrument| {
-            // Cash liquidity/circuit screens never apply to option premiums.
-            // An option buy is screened only by a fresh executable receipt.
-            if nivra_core::market::Segment::from_key(&instrument.key)
-                == Some(nivra_core::market::Segment::NseFo)
-            {
-                return quotes.get(&instrument.key).is_some_and(|quote| {
-                    quote.fresh(millis(), nivra_core::market::MAX_FINANCIAL_AGE_MS)
-                        && quote.ask >= quote.bid
-                });
-            }
-            quotes
-                .get(&instrument.key)
-                .zip(
-                    rows.values()
-                        .find(|row| row["instrument_token"] == instrument.key),
-                )
-                .is_some_and(|(quote, row)| {
-                    Scanner::market_allows_with_policy(millis(), instrument, quote, row, &policy)
-                })
-        })
-        .map(|i| i.key.clone())
-        .collect::<BTreeSet<_>>();
     let evidence = stage_quote(writer, purpose, receipt, &archive);
-    let buys = if evidence.archive_failure().is_some() {
-        // The evidence the screen would rely on is not durable. Protection and
-        // sells below still run; no buy may take new risk on this receipt.
-        BuyPolicy::Refuse("archive_unavailable")
-    } else {
-        buy_gate.map_or(BuyPolicy::Screen(Some(&allowed_buys)), BuyPolicy::Refuse)
-    };
     let remaining_quotes = commit_quotes_screened(
         db,
         c,
         p,
-        &quotes,
-        receipt,
-        &evidence,
+        QuoteReceipt {
+            quotes: &quotes,
+            at: receipt,
+            evidence: &evidence,
+        },
         millis,
-        buys,
         held_positions,
     )?;
     if let Some((scan, attach)) = cache {
@@ -613,22 +564,6 @@ pub(super) fn apply_executable_quotes(
                 sync_remaining_depth(current, remaining);
             }
         }
-    }
-    if !event_config.is_some_and(planner::PlannerConfig::uses_pi_paper)
-        && let Ok(binding) = book_binding(c)
-    {
-        for review in &p.exit_reviews {
-            let _ = redecision::enqueue_exit_review(
-                db,
-                &binding,
-                &review.instrument_key,
-                &review.reason,
-                review.at_ms,
-            );
-        }
-    }
-    if !p.halted && event_config.is_some() && redecision::check_existing_authority(db, c).is_err() {
-        planner_incident(db, c, p, millis())?;
     }
     if let Some(receipt) = quotes
         .values()

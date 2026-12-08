@@ -113,16 +113,12 @@ fn resume_clears_operator_stop_with_audit_when_flat() {
     );
     assert!(resume(&c, true).is_err());
     assert!(resume(&c, false).is_err());
-    // A planner-only halt can be rebound, but recovery itself never resumes.
-    // Recovery success is owner-only; the legacy Decide path is refused in
-    // production and covered by the explicit gate cases.
+    // A planner-only halt can be cleared, but recovery itself never resumes.
     drop(db);
-    let (c, cfg) = super::super::super::decision::decision_fixture_config(d.path());
+    let (c, _) = super::super::super::decision::decision_fixture_config(d.path());
     let mut db = open_book(&c).unwrap();
     let mut p = load_wide(&mut db, &c).unwrap();
     assert!(p.model_led);
-    redecision::initialize(&mut db, &c, &p, Some(&cfg), start()).unwrap();
-    redecision::block(&mut db, &c, "planner_event_configuration_changed").unwrap();
     p.halted = true;
     p.health = "planner_authority_invalid_recovery_required".into();
     persist(
@@ -135,227 +131,13 @@ fn resume_clears_operator_stop_with_audit_when_flat() {
         "planner_authority_invalid",
     )
     .unwrap();
-    let attempts_before: i64 = db
-        .query_row("SELECT count(*) FROM planner_attempt_log", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .unwrap();
     drop(db);
     assert!(planner_recover(&c, false).is_err());
     planner_recover(&c, true).unwrap();
     let mut db = open_book(&c).unwrap();
     let recovered = load_wide(&mut db, &c).unwrap();
     assert!(recovered.stopped && !recovered.halted);
-    assert!(!redecision::blocked(&db, &c).unwrap());
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM planner_attempt_log", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .unwrap(),
-        attempts_before
-    );
-
-    // A stopped data block has no automatic recovery, but explicit review
-    // can recover after input validation; failure preserves state and charges.
-    redecision::block(&mut db, &c, "planner_data_failed_no_replay").unwrap();
-    let before: String = db
-        .query_row(
-            "SELECT body FROM planner_event_control WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
     drop(db);
-    assert_eq!(
-        planner_recover_checked(&c, true, false, |_, _, _| Err(
-            "planner_recover_no_eligible_input".into()
-        ))
-        .unwrap_err()
-        .to_string(),
-        "planner_recover_no_eligible_input"
-    );
-    let db = open_book(&c).unwrap();
-    assert_eq!(
-        db.query_row(
-            "SELECT body FROM planner_event_control WHERE id=1",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        before
-    );
-    drop(db);
-    let checked = std::cell::Cell::new(false);
-    planner_recover_checked(&c, true, false, |_, _, _| {
-        checked.set(true);
-        Ok(())
-    })
-    .unwrap();
-    assert!(checked.get());
-    let mut db = open_book(&c).unwrap();
-    assert!(!redecision::blocked(&db, &c).unwrap());
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM planner_attempt_log", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .unwrap(),
-        attempts_before
-    );
-    assert!(load_wide(&mut db, &c).unwrap().stopped);
-    let clean_control: String = db
-        .query_row(
-            "SELECT body FROM planner_event_control WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    redecision::block(&mut db, &c, "attempt_interrupted_no_replay").unwrap();
-    drop(db);
-    assert_eq!(
-        planner_recover_checked(&c, true, false, |_, _, _| panic!(
-            "must not validate an ambiguous block"
-        ))
-        .unwrap_err()
-        .to_string(),
-        "planner_recover_stopped_block_not_eligible"
-    );
-    let mut db = open_book(&c).unwrap();
-    // Restore only this injected ambiguous fixture before the next scenario.
-    db.execute(
-        "UPDATE planner_event_control SET body=? WHERE id=1",
-        [&clean_control],
-    )
-    .unwrap();
-    redecision::block(&mut db, &c, "planner_event_configuration_changed").unwrap();
-    drop(db);
-    planner_recover_checked(&c, true, false, |_, _, _| Ok(())).unwrap();
-
-    // A flat zero-fill book is recoverable only while its original planner
-    // authority journal exists and is bound to this book.
-    let missing_dir = tempfile::tempdir().unwrap();
-    let mut missing = super::super::super::tests::config(missing_dir.path());
-    let missing_config = missing_dir.path().join("planner.json");
-    fs::write(&missing_config, serde_json::to_vec(&cfg).unwrap()).unwrap();
-    missing.planner_config = Some(missing_config);
-    let mut missing_db = open_book(&missing).unwrap();
-    let mut missing_p = load_wide(&mut missing_db, &missing).unwrap();
-    redecision::initialize(&mut missing_db, &missing, &missing_p, Some(&cfg), start()).unwrap();
-    redecision::block(
-        &mut missing_db,
-        &missing,
-        "planner_event_configuration_changed",
-    )
-    .unwrap();
-    missing_p.halted = true;
-    missing_p.health = "planner_authority_invalid_recovery_required".into();
-    persist(
-        &mut missing_db,
-        &missing,
-        &missing_p,
-        start(),
-        None,
-        None,
-        "planner_authority_invalid",
-    )
-    .unwrap();
-    drop(missing_db);
-    let missing_db = Connection::open(missing.directory.join("paper.sqlite")).unwrap();
-    missing_db
-            .execute_batch(
-                "DROP TABLE planner_event_control; DELETE FROM ticks WHERE event='event_planner_authority';",
-            )
-            .unwrap();
-    let missing_state_before: String = missing_db
-        .query_row("SELECT body FROM state WHERE id=1", [], |r| r.get(0))
-        .unwrap();
-    drop(missing_db);
-    assert_eq!(
-        planner_recover(&missing, true).unwrap_err().to_string(),
-        "planner_recover_authority_missing"
-    );
-    let missing_db = Connection::open(missing.directory.join("paper.sqlite")).unwrap();
-    let missing_state_after: String = missing_db
-        .query_row("SELECT body FROM state WHERE id=1", [], |r| r.get(0))
-        .unwrap();
-    let control_exists: bool = missing_db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='planner_event_control')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-    assert_eq!(missing_state_after, missing_state_before);
-    assert!(!control_exists);
-    drop(missing_db);
-
-    // A present but mismatched control binding also refuses without
-    // changing either financial state or the corrupt control evidence.
-    let corrupt_dir = tempfile::tempdir().unwrap();
-    let mut corrupt = super::super::super::tests::config(corrupt_dir.path());
-    let corrupt_config = corrupt_dir.path().join("planner.json");
-    fs::write(&corrupt_config, serde_json::to_vec(&cfg).unwrap()).unwrap();
-    corrupt.planner_config = Some(corrupt_config);
-    let mut corrupt_db = open_book(&corrupt).unwrap();
-    let mut corrupt_p = load_wide(&mut corrupt_db, &corrupt).unwrap();
-    redecision::initialize(&mut corrupt_db, &corrupt, &corrupt_p, Some(&cfg), start()).unwrap();
-    redecision::block(
-        &mut corrupt_db,
-        &corrupt,
-        "planner_event_configuration_changed",
-    )
-    .unwrap();
-    corrupt_p.halted = true;
-    corrupt_p.health = "planner_authority_invalid_recovery_required".into();
-    persist(
-        &mut corrupt_db,
-        &corrupt,
-        &corrupt_p,
-        start(),
-        None,
-        None,
-        "planner_authority_invalid",
-    )
-    .unwrap();
-    let mut control: serde_json::Value = corrupt_db
-        .query_row(
-            "SELECT body FROM planner_event_control WHERE id=1",
-            [],
-            |r| {
-                let body: String = r.get(0)?;
-                Ok(serde_json::from_str(&body).unwrap())
-            },
-        )
-        .unwrap();
-    control["binding"] = serde_json::json!("mismatched-book-binding");
-    let corrupt_control_before = serde_json::to_string(&control).unwrap();
-    corrupt_db
-        .execute(
-            "UPDATE planner_event_control SET body=? WHERE id=1",
-            [&corrupt_control_before],
-        )
-        .unwrap();
-    let corrupt_state_before: String = corrupt_db
-        .query_row("SELECT body FROM state WHERE id=1", [], |r| r.get(0))
-        .unwrap();
-    drop(corrupt_db);
-    assert_eq!(
-        planner_recover(&corrupt, true).unwrap_err().to_string(),
-        "planner_event_binding_changed"
-    );
-    let corrupt_db = Connection::open(corrupt.directory.join("paper.sqlite")).unwrap();
-    let corrupt_state_after: String = corrupt_db
-        .query_row("SELECT body FROM state WHERE id=1", [], |r| r.get(0))
-        .unwrap();
-    let corrupt_control_after: String = corrupt_db
-        .query_row(
-            "SELECT body FROM planner_event_control WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(corrupt_state_after, corrupt_state_before);
-    assert_eq!(corrupt_control_after, corrupt_control_before);
-    drop(corrupt_db);
 
     // A risk halt is never recovered by the planner path.
     let mut db = open_book(&c).unwrap();
@@ -461,28 +243,9 @@ fn resume_resolves_active_session_book_and_keeps_safety_checks() {
     )
     .unwrap();
     let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"desk":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
-    redecision::initialize(&mut db, &active, &book, Some(&cfg), start()).unwrap();
-    let authority: String = db
-        .query_row(
-            "SELECT body FROM planner_event_control WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
     drop(db);
     resume(&legacy, true).unwrap();
-    let mut db = open_book(&active).unwrap();
-    let unchanged: String = db
-        .query_row(
-            "SELECT body FROM planner_event_control WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(authority, unchanged);
-    let resumed = load_wide(&mut db, &active).unwrap();
-    redecision::initialize(&mut db, &active, &resumed, Some(&cfg), start()).unwrap();
-    assert!(!redecision::blocked(&db, &active).unwrap());
+    let db = open_book(&active).unwrap();
     let audits: i64 = db
         .query_row(
             "SELECT count(*) FROM ticks WHERE event='operator_model_led_enabled_v1'",
@@ -517,11 +280,9 @@ fn resume_resolves_active_session_book_and_keeps_safety_checks() {
     let mut db = open_book(&active_config).unwrap();
     let applied = load_wide(&mut db, &active_config).unwrap();
     assert!(applied.stopped && applied.model_led && !applied.halted);
-    redecision::initialize(&mut db, &active_config, &applied, Some(&edited), start()).unwrap();
-    assert!(!redecision::blocked(&db, &active_config).unwrap());
     assert_eq!(
         db.query_row(
-            "SELECT count(*) FROM ticks WHERE event='operator_planner_config_applied'",
+            "SELECT count(*) FROM ticks WHERE event='operator_config_apply_confirmed_paper_review'",
             [],
             |r| r.get::<_, i64>(0)
         )
@@ -549,10 +310,6 @@ fn resume_resolves_active_session_book_and_keeps_safety_checks() {
     drop(db);
     edited.tools.max_instrument_keys -= 1;
     fs::write(&planner_path, serde_json::to_vec(&edited).unwrap()).unwrap();
-    assert_eq!(
-        failure_code(resume(&legacy, true).unwrap_err().as_ref()),
-        "resume_planner_config_not_applied"
-    );
     config_apply(&legacy, true).unwrap();
     let mut db = open_book(&active_config).unwrap();
     let carried = load_wide(&mut db, &active_config).unwrap();
@@ -586,8 +343,6 @@ fn resume_resolves_active_session_book_and_keeps_safety_checks() {
     let mut db = open_book(&active_config).unwrap();
     let disabled = load_wide(&mut db, &active_config).unwrap();
     assert!(!disabled.model_led);
-    redecision::initialize(&mut db, &active_config, &disabled, Some(&edited), start()).unwrap();
-    assert!(!redecision::blocked(&db, &active_config).unwrap());
     let mut halted = applied.clone();
     halted.halted = true;
     halted.health = "risk_halt".into();
@@ -776,7 +531,6 @@ fn risk_policy_attaches_new_adopted_and_reconfigured_books_and_respects_closed_s
         "operator_stopped",
     )
     .unwrap();
-    redecision::initialize(&mut run_db, &run_c, &traded, Some(&cfg), stop_at).unwrap();
     drop(run_db);
 
     // Tight 100 bps (1% ~ ₹98) daily loss limit: if RiskState::new were mistakenly used,

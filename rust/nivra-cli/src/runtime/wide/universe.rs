@@ -42,25 +42,6 @@ impl Universe {
         }
     }
 
-    /// A frozen universe whose dated master a test can drive directly.
-    #[cfg(test)]
-    pub(in crate::runtime::wide) fn test_fixture_with_authority(
-        session: NaiveDate,
-        instruments: Vec<Instrument>,
-        authority: SessionMaster,
-        received_ms: i64,
-    ) -> Self {
-        Self {
-            authority: Some(authority),
-            ..Self::test_fixture(session, instruments, received_ms)
-        }
-    }
-
-    /// The session's dated instrument master, when one was recorded.
-    pub(super) fn authority(&self) -> Option<&SessionMaster> {
-        self.authority.as_ref()
-    }
-
     pub(super) fn dashboard_projection(&self) -> serde_json::Value {
         let items = self
             .instruments
@@ -475,7 +456,10 @@ mod tests {
             1,
             "the suspended key never enters the tradeable universe"
         );
-        let authority = u.authority().expect("the universe records its master");
+        let authority = u
+            .authority
+            .as_ref()
+            .expect("the universe records its master");
         assert_eq!(authority.session(), c.session);
         assert_eq!(authority.len(), 2);
         assert_eq!(

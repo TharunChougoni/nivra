@@ -74,13 +74,6 @@ impl Controller {
         );
         if !self.p.halted && self.universe.is_some() {
             include(
-                self.history_admitted()
-                    && self.read_failures.trading().is_none()
-                    && !self.quote_reads.pending(ReadKind::Plan),
-                self.last_plan_read,
-                QUOTE_POLL_MS,
-            );
-            include(
                 !self.quote_reads.pending(ReadKind::Scanner {
                     metadata_only: false,
                 }),
@@ -143,7 +136,6 @@ impl Controller {
     pub(super) fn trade_session(
         &mut self,
         t: Now,
-        history_admitted: bool,
         events: &Events,
         maintenance: bool,
     ) -> Result<()> {
@@ -182,9 +174,6 @@ impl Controller {
         let ranking_window = discovery
             .and_then(|d| d.ranking_window_ms)
             .unwrap_or(super::super::super::discovery::DEFAULT_RANKING_WINDOW_MS);
-        let freshness = discovery
-            .and_then(|d| d.quote_freshness_ms)
-            .unwrap_or(super::super::super::discovery::MAX_QUOTE_FRESHNESS_MS);
         let rank_due = now - self.last_rank >= self.rank_interval();
         let promotion_due = self.strategy_promotion_at(now).is_some_and(|at| now >= at);
         let mut feed_fallback = self.feed_health["fallback"] != false;
@@ -205,7 +194,6 @@ impl Controller {
             );
             (feed_fallback, _) = self.poll_feed(&u, now, feed_settings.as_ref())?;
         }
-        self.plan_read(history_admitted, now)?;
         if now - self.last_scan >= self.scan_interval()
             && m < self.config.execution.session_end_minute
         {
@@ -236,9 +224,6 @@ impl Controller {
             } else if !self.tape.is_empty() {
                 self.tape_gap(now, "feed_fallback", 0)?;
             }
-        }
-        if maintenance || events.contains(ControllerEvent::Quotes) {
-            self.clear_read_block(freshness)?;
         }
         Ok(())
     }
@@ -469,86 +454,6 @@ impl Controller {
                     slot.receipt_gap();
                 }
                 self.last_shadow_read = now;
-            }
-        }
-        Ok(())
-    }
-
-    pub(in crate::runtime::wide) fn plan_read(
-        &mut self,
-        history_admitted: bool,
-        now: i64,
-    ) -> Result<()> {
-        let c = &self.config;
-        if history_admitted
-            && self.read_failures.trading().is_none()
-            && !self.p.halted
-            && now - self.last_plan_read >= QUOTE_POLL_MS
-            && !self.quote_reads.pending(ReadKind::Plan)
-        {
-            self.last_plan_read = now;
-            let Some(plan) = redecision::active_plan(&self.db, c)? else {
-                return Ok(());
-            };
-            let decision = plan["decision_id"]
-                .as_str()
-                .ok_or("planner_saved_plan_invalid")?
-                .to_owned();
-            let actions: Vec<planner::Verdict> = serde_json::from_value(plan["verdicts"].clone())?;
-            let mut pending = Vec::new();
-            for a in actions {
-                let done: bool = self.db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM planner_action WHERE decision=? AND idx=?)",
-                    rusqlite::params![decision, a.index as i64],
-                    |r| r.get(0),
-                )?;
-                if !done {
-                    pending.push(a);
-                }
-            }
-            // A saved action trades only on the session's dated master. A
-            // suspended key, a key with no terms, or a plan sized on another
-            // day's tick is refused by name here, before a quote is read.
-            ensure_actions(&self.db)?;
-            let authority = self.universe.as_deref().and_then(Universe::authority);
-            let mut actionable = Vec::new();
-            for verdict in pending {
-                let Some(action) = &verdict.action else {
-                    actionable.push(verdict);
-                    continue;
-                };
-                let refusal = crate::runtime::wide::authority_refusal(
-                    authority,
-                    c.session,
-                    &plan,
-                    &action.instrument_key,
-                );
-                let Some(code) = refusal else {
-                    actionable.push(verdict);
-                    continue;
-                };
-                self.db.execute(
-                    "INSERT INTO planner_action VALUES(?,?,?)",
-                    rusqlite::params![decision, verdict.index as i64, code],
-                )?;
-                self.db.execute(
-                    "INSERT INTO planner_refusal VALUES(?,?,?)",
-                    rusqlite::params![decision, verdict.index as i64, code],
-                )?;
-            }
-            let actions = actionable;
-            let planned: Vec<_> = self
-                .tradable
-                .iter()
-                .filter(|i| {
-                    actions
-                        .iter()
-                        .any(|v| v.action.as_ref().is_some_and(|a| a.instrument_key == i.key))
-                })
-                .cloned()
-                .collect();
-            if !planned.is_empty() {
-                self.quote_reads.request(ReadKind::Plan, planned)?;
             }
         }
         Ok(())
@@ -830,22 +735,5 @@ impl Controller {
     pub(super) fn tape_gap(&mut self, now: i64, reason: &str, dropped: usize) -> Result<()> {
         let body = serde_json::json!({"reason":reason,"watched":self.tape.len(),"dropped":dropped});
         self.persist_book(now, None, Some(&body.to_string()), QUOTE_TAPE_GAP_EVENT)
-    }
-
-    pub(super) fn clear_read_block(&mut self, freshness: i64) -> Result<()> {
-        let now = millis();
-        let fresh = self.last_fresh_receipt.is_some_and(|at| {
-            now.checked_sub(at)
-                .is_some_and(|age| (0..=freshness).contains(&age))
-        });
-        if fresh
-            && self.read_failures.trading().is_none()
-            && !self.p.stopped
-            && !self.p.halted
-            && !self.p.closed
-        {
-            redecision::clear_transient_read_block(&mut self.db, &self.config)?;
-        }
-        Ok(())
     }
 }

@@ -642,22 +642,24 @@ fn archive_capture_replays_the_same_session_as_sqlite() -> Result<()> {
                     &mut old_book,
                     &legacy,
                     &mut legacy_p,
-                    &BTreeMap::new(),
-                    received,
-                    &QuoteEvidence::recorded(raw.clone()),
+                    QuoteReceipt {
+                        quotes: &BTreeMap::new(),
+                        at: received,
+                        evidence: &QuoteEvidence::recorded(raw.clone()),
+                    },
                     || last,
-                    BuyPolicy::Screen(None),
                     false,
                 )?;
                 commit_quotes_screened(
                     &mut new_book,
                     &archived,
                     &mut archived_p,
-                    &BTreeMap::new(),
-                    received,
-                    &evidence,
+                    QuoteReceipt {
+                        quotes: &BTreeMap::new(),
+                        at: received,
+                        evidence: &evidence,
+                    },
                     || last,
-                    BuyPolicy::Screen(None),
                     false,
                 )?;
             }

@@ -4,11 +4,10 @@ use crate::runtime::wide::controller::{
     quotes::{Completed, ReadKind, Request},
     session_minute_ms,
 };
-use nivra_core::instruments::{SessionMaster, Terms};
 use std::os::unix::fs::PermissionsExt;
 
-fn setup_controller_config(dir: &Path) -> (Config, planner::PlannerConfig) {
-    let (mut c, cfg) = super::super::super::decision::decision_fixture_config(dir);
+fn setup_controller_config(dir: &Path) -> Config {
+    let (mut c, _) = super::super::super::decision::decision_fixture_config(dir);
     let now = millis();
     let today = local(now).date_naive();
     c.session = today;
@@ -27,53 +26,13 @@ fn setup_controller_config(dir: &Path) -> (Config, planner::PlannerConfig) {
     fs::write(&dash_token, "0123456789abcdef0123456789abcdef\n").unwrap();
     fs::set_permissions(&dash_token, fs::Permissions::from_mode(0o600)).unwrap();
     c.dashboard_token_file = dash_token;
-    (c, cfg)
+    c
 }
 
-fn activate_plan(db: &Connection, plan: &serde_json::Value) {
-    let mut plan = plan.clone();
-    let id = plan["decision_id"].as_str().unwrap().to_owned();
-    let attempt = format!("fixture-attempt-{id}");
-    plan["decision_owner"] = serde_json::json!("pi");
-    plan["attempt_id"] = serde_json::json!(attempt);
-    let cash = nivra_store::sleeve_writer::read(db, nivra_core::sleeve::Sleeve::Cash).unwrap();
-    plan["sleeve_writers"] = serde_json::json!({"cash": cash});
-    let body = plan.to_string();
-    db.execute(
-        "INSERT INTO planner_plan VALUES(?,?)",
-        rusqlite::params![id, body],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO planner_attempt_log VALUES(?,?,'{}','planned',?)",
-        rusqlite::params![
-            attempt,
-            format!("fixture-event-{id}"),
-            serde_json::json!({"decision_id":id,"plan_sha256":digest(body.as_bytes())}).to_string()
-        ],
-    )
-    .unwrap();
-    let control: String = db
-        .query_row(
-            "SELECT body FROM planner_event_control WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let mut control: serde_json::Value = serde_json::from_str(&control).unwrap();
-    control["active"] = plan["decision_id"].clone();
-    db.execute(
-        "UPDATE planner_event_control SET body=? WHERE id=1",
-        [control.to_string()],
-    )
-    .unwrap();
-}
-
-fn seed_open_position(c: &Config, cfg: &planner::PlannerConfig, inst: &Instrument, at: i64) {
+fn seed_open_position(c: &Config, inst: &Instrument, at: i64) {
     let mut db = open_book(c).unwrap();
     ensure_actions(&db).unwrap();
     let mut p = load_wide(&mut db, c).unwrap();
-    redecision::initialize(&mut db, c, &p, Some(cfg), at).unwrap();
     let q = quote(at, 100);
     p.execute_plan(
         at,
@@ -130,46 +89,6 @@ fn held_read(inst: &Instrument, bid: f64, ask: f64, receipt: i64) -> Completed {
     }
 }
 
-fn plan_read(inst: &Instrument, bid: f64, ask: f64, receipt: i64) -> Completed {
-    Completed {
-        request: Request {
-            kind: ReadKind::Plan,
-            instruments: vec![inst.clone()],
-        },
-        rows: Ok(FetchedQuoteRows::from_raw(
-            receipt - 1,
-            receipt,
-            quote_body_json(inst, bid, ask, receipt),
-        )),
-    }
-}
-
-fn buy_plan(c: &Config, candidate: &Instrument, held: &Instrument) -> serde_json::Value {
-    let input = serde_json::json!({"allowlist": [held, candidate]});
-    serde_json::json!({
-        "decision_id": "plan-buy-during-degraded-run",
-        "session_binding": book_binding(c).unwrap(),
-        "input_hash": digest(&serde_json::to_vec(&input).unwrap()),
-        "input": input,
-        "fake": false,
-        "dry_run": false,
-        "valid_until_ms": millis() + 60_000,
-        "verdicts": [{
-            "index": 0,
-            "units": 2,
-            "reason": "",
-            "action": {
-                "side": "buy",
-                "instrument_key": candidate.key,
-                "units": 2,
-                "max_price": "101",
-                "rationale": "fixture",
-                "exit_intent": {"stop": "95", "target": "110"}
-            }
-        }]
-    })
-}
-
 /// Fill the real spool past its 64 MiB page bound with valid envelopes. The
 /// writer's first queued receipt is valid, so its worker keeps it while the
 /// archive is unreachable and cannot free pages for the next stage.
@@ -216,20 +135,14 @@ fn fill_spool(path: &Path, inst: &Instrument, receipt: i64) {
 /// T1.6: when the spool fills while Postgres is down, a fresh held-position
 /// protective exit still runs, durably, with the original receipt time. The
 /// book records an explicit gap instead of a reference it cannot honour, and
-/// a saved buy plan is refused.
+/// new buys are gated.
 #[test]
 fn controller_protects_and_refuses_new_buys_when_archive_spool_fills() {
     let d = tempfile::tempdir().unwrap();
-    let (c, cfg) = setup_controller_config(d.path());
+    let c = setup_controller_config(d.path());
     let held = instrument(1);
-    let candidate = instrument(2);
     let seed_at = millis() - 10_000;
-    seed_open_position(&c, &cfg, &held, seed_at);
-
-    let db = open_book(&c).unwrap();
-    ensure_actions(&db).unwrap();
-    activate_plan(&db, &buy_plan(&c, &candidate, &held));
-    drop(db);
+    seed_open_position(&c, &held, seed_at);
 
     fill_spool(&c.directory.join("archive-spool.sqlite"), &held, seed_at);
 
@@ -286,24 +199,8 @@ fn controller_protects_and_refuses_new_buys_when_archive_spool_fills() {
     assert!(durable.positions.is_empty());
     assert_eq!(durable.fills.len(), 2);
 
-    // A saved plan buy cannot take new risk while its evidence is missing.
-    let buy_receipt = millis();
-    controller
-        .commit_read(plan_read(&candidate, 100.0, 100.1, buy_receipt))
-        .unwrap();
-    assert!(
-        controller.p.positions.is_empty(),
-        "new buy must be blocked without archived evidence"
-    );
-    let verdict: String = controller
-        .db
-        .query_row(
-            "SELECT verdict FROM planner_action WHERE decision='plan-buy-during-degraded-run' AND idx=0",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(verdict, "archive_unavailable");
+    // No strategy buy can take new risk while its evidence is missing.
+    assert_eq!(controller.buy_gate(), Some("archive_unavailable"));
 
     controller.stop_archive().unwrap();
 }
@@ -313,15 +210,10 @@ fn controller_protects_and_refuses_new_buys_when_archive_spool_fills() {
 #[test]
 fn controller_starts_and_protects_when_archive_spool_fails_at_startup() {
     let d = tempfile::tempdir().unwrap();
-    let (c, cfg) = setup_controller_config(d.path());
+    let c = setup_controller_config(d.path());
     let held = instrument(1);
-    let candidate = instrument(2);
     let seed_at = millis() - 10_000;
-    seed_open_position(&c, &cfg, &held, seed_at);
-    let db = open_book(&c).unwrap();
-    ensure_actions(&db).unwrap();
-    activate_plan(&db, &buy_plan(&c, &candidate, &held));
-    drop(db);
+    seed_open_position(&c, &held, seed_at);
 
     // A directory where the spool file belongs makes Writer::start fail.
     fs::create_dir_all(c.directory.join("archive-spool.sqlite")).unwrap();
@@ -347,19 +239,7 @@ fn controller_starts_and_protects_when_archive_spool_fails_at_startup() {
         .unwrap();
     assert_eq!(gap_receipt, Some(receipt));
 
-    controller
-        .commit_read(plan_read(&candidate, 100.0, 100.1, millis()))
-        .unwrap();
-    assert!(controller.p.positions.is_empty());
-    let verdict: String = controller
-        .db
-        .query_row(
-            "SELECT verdict FROM planner_action WHERE decision='plan-buy-during-degraded-run' AND idx=0",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(verdict, "archive_unavailable");
+    assert_eq!(controller.buy_gate(), Some("archive_unavailable"));
 }
 
 /// T1.6: the gap the controller raised ends when the spool can be opened
@@ -367,10 +247,10 @@ fn controller_starts_and_protects_when_archive_spool_fails_at_startup() {
 #[test]
 fn controller_ends_the_archive_gap_when_the_spool_returns() {
     let d = tempfile::tempdir().unwrap();
-    let (c, cfg) = setup_controller_config(d.path());
+    let c = setup_controller_config(d.path());
     let held = instrument(1);
     let seed_at = millis() - 10_000;
-    seed_open_position(&c, &cfg, &held, seed_at);
+    seed_open_position(&c, &held, seed_at);
     let spool = c.directory.join("archive-spool.sqlite");
     fs::create_dir_all(&spool).unwrap();
 
@@ -441,7 +321,7 @@ fn controller_ends_the_archive_gap_when_the_spool_returns() {
 /// A controller whose session is a fixed trading date, so a preparation pass
 /// can be driven without the wall clock deciding whether the exchange is open.
 fn fixed_session_controller(dir: &Path, at: i64) -> Config {
-    let (mut c, _) = setup_controller_config(dir);
+    let mut c = setup_controller_config(dir);
     let day = local(at).date_naive();
     c.session = day;
     c.previous_session = day.pred_opt().unwrap();
@@ -621,109 +501,4 @@ fn a_daily_volume_read_never_waits_on_the_controller_thread() {
         "a volume load is not a coverage recheck"
     );
     controller.stop_archive().unwrap();
-}
-
-/// #76: a saved action trades only on the session's dated instrument master.
-/// A key the master lists as suspended, and a plan sized on another day's
-/// tick, are refused by name in the lane turn, before a quote is read; today's
-/// date, tick, lot and suspension stay the only authority.
-#[test]
-fn a_plan_action_outside_the_dated_master_is_refused_by_name() {
-    let d = tempfile::tempdir().unwrap();
-    let (c, cfg) = setup_controller_config(d.path());
-    let held = instrument(1);
-    let candidate = instrument(2);
-    let seed_at = millis() - 10_000;
-    seed_open_position(&c, &cfg, &held, seed_at);
-    let db = open_book(&c).unwrap();
-    ensure_actions(&db).unwrap();
-    let mut plan = buy_plan(&c, &candidate, &held);
-    activate_plan(&db, &plan);
-    drop(db);
-
-    let mut controller = Controller::start_for_test(&c).unwrap();
-    let master = |terms: Vec<(&Instrument, Terms)>| {
-        SessionMaster::new(
-            c.session,
-            "nse_cm_security+upstox_bod+upstox_suspended",
-            "fixture",
-            millis(),
-            terms
-                .into_iter()
-                .map(|(instrument, terms)| (instrument.key.clone(), terms))
-                .collect(),
-        )
-    };
-    let at = millis();
-    // The session's master lists the candidate as suspended. It is not in the
-    // tradeable universe, so no quote exists; the lane must name the reason.
-    controller.admit_universe_for_test(universe::Universe::test_fixture_with_authority(
-        c.session,
-        Vec::new(),
-        master(vec![(&candidate, Terms::new(candidate.tick, 1, true))]),
-        at,
-    ));
-    controller.plan_read(true, at).unwrap();
-    let verdict: String = controller
-        .db
-        .query_row(
-            "SELECT verdict FROM planner_action WHERE decision='plan-buy-during-degraded-run' AND idx=0",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(verdict, nivra_core::instruments::SUSPENDED);
-    let refusal: String = controller
-        .db
-        .query_row(
-            "SELECT reason FROM planner_refusal WHERE decision='plan-buy-during-degraded-run' AND idx=0",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(refusal, nivra_core::instruments::SUSPENDED);
-
-    // A plan sized on the previous day's tick cannot trade today: the master
-    // records a different tick for the same key.
-    plan["decision_id"] = serde_json::json!("plan-tick-from-another-day");
-    let stale = plan["input"]["allowlist"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|row| row["key"] == candidate.key)
-        .unwrap();
-    stale["tick"] = serde_json::json!("0.10");
-    plan["input_hash"] = serde_json::json!(digest(&serde_json::to_vec(&plan["input"]).unwrap()));
-    activate_plan(&controller.db, &plan);
-    controller.admit_universe_for_test(universe::Universe::test_fixture_with_authority(
-        c.session,
-        vec![candidate.clone()],
-        master(vec![(&candidate, Terms::new(candidate.tick, 1, false))]),
-        at,
-    ));
-    controller.plan_read(true, at + 2_001).unwrap();
-    let stale_tick: String = controller
-        .db
-        .query_row(
-            "SELECT verdict FROM planner_action WHERE decision='plan-tick-from-another-day' AND idx=0",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(stale_tick, "instrument_tick_authority_changed");
-
-    // An F&O key is authorised by the dated option catalogue, not the cash
-    // master, so the cash date never refuses an option.
-    let mut option_plan = plan.clone();
-    option_plan["input"] = serde_json::json!({"allowlist": []});
-    let master_terms = master(vec![(&candidate, Terms::new(candidate.tick, 1, false))]);
-    assert_eq!(
-        crate::runtime::wide::authority_refusal(
-            Some(&master_terms),
-            c.session,
-            &option_plan,
-            "NSE_FO|NIFTY26OCT26000CE",
-        ),
-        None
-    );
 }

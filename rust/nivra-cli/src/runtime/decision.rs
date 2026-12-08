@@ -1,33 +1,9 @@
-//! Plan supersession and after-cost activity figures.
+//! After-cost activity figures.
 use super::*;
 use nivra_core::execution::Portfolio;
 use nivra_core::finance::{Amount, Price};
 use serde_json::Value;
 use std::collections::BTreeMap;
-
-pub(crate) fn supersede_plan_actions(
-    db: &Connection,
-    c: &Config,
-    id: &str,
-    reason: &str,
-) -> Result<()> {
-    let raw: String = db.query_row("SELECT body FROM planner_plan WHERE id=?", [id], |r| {
-        r.get(0)
-    })?;
-    let plan: Value = serde_json::from_str(&raw)?;
-    planner::validate_saved(c, &plan)?;
-    if plan["decision_id"] != id {
-        return Err("owner_plan_identity_invalid".into());
-    }
-    let verdicts: Vec<planner::Verdict> = serde_json::from_value(plan["verdicts"].clone())?;
-    for verdict in verdicts.into_iter().filter(|v| v.action.is_some()) {
-        db.execute(
-            "INSERT OR IGNORE INTO planner_action VALUES(?,?,?)",
-            rusqlite::params![id, verdict.index as i64, reason],
-        )?;
-    }
-    Ok(())
-}
 
 pub(crate) fn activity_analytics(c: &Config, portfolio: &Portfolio) -> Result<Value> {
     let session = c.session.to_string();

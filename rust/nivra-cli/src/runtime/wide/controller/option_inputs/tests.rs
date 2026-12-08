@@ -158,7 +158,6 @@ fn a_pushed_chain_receipt_calls_the_options_strategy_that_owns_the_sleeve() {
         &json!({"enabled":true,"state":"blocked","options":options}),
         &json!({"enabled":false}),
         "waiting",
-        None,
     )
     .unwrap();
     assert_eq!(rows[0]["entries"]["status"], "standing_down");

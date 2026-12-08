@@ -180,22 +180,20 @@ options". Each row also answers who may open new risk there and what it holds:
 
 - `entries` says whether any writer may open new risk in that sleeve
   (`status` is `active` or `standing_down`). `reason` is the host's own code
-  when it stands down: a book halt, an operator stop, an active risk latch, a
-  planning turn, or a ready plan that names no instrument in that sleeve.
-  `writers` lists the entry paths that may write it now: a `strategy_run` with
-  its `strategy_id` and `basis` (the run's id is the accepted version), or a
-  `model_plan` with the `decision_id` the host executes. A model buy must name
-  the sleeve and match its persisted writer and generation. The separately
-  displayed `assignment` identifies the registered writer and generation even
-  while entries are paused.
+  when it stands down: a book halt, an operator stop, an active risk latch,
+  `no_strategy_run_here` when strategy execution is on but no run holds the
+  sleeve, or `strategy_execution_off`. `writers` lists the entry paths that
+  may write it now: a `strategy_run` with its `strategy_id` and `basis` (the
+  run's id is the accepted version). The separately displayed `assignment`
+  identifies the registered writer and generation even while entries are
+  paused.
 - `risk` repeats the book's risk `mode` and any `latch`. The latch's
   `sleeve_loss` names the sleeve that tripped it.
 - `evidence` gives the sleeve's held-mark age: `oldest_mark_age_ms` is null
   when it holds nothing, `stale_marks` counts marks outside the executable
   bound, and `max_age_ms` is that bound.
 - `inherited_positions` counts held lots whose opening run is not the sleeve's
-  current strategy run. It is null when no strategy run writes the sleeve,
-  because a model plan is not a version.
+  current strategy run. It is null when no strategy run writes the sleeve.
 
 `GET /api/v1/portfolio` gives each held lot in `positions` an `origin`: the run
 that opened it, read from the position or its opening fill. A lot that the

@@ -235,50 +235,23 @@ impl Controller {
     }
 
     pub(super) fn refresh_planner_status(&mut self) -> Result<()> {
-        let c = &self.config;
-        let execution = match execution_projection(&self.db) {
-            Ok(rows) => rows,
-            Err(_) => {
-                planner_incident(&mut self.db, c, &mut self.p, millis())?;
-                Vec::new()
-            }
-        };
-        if let Some(events) = match redecision::status(&self.db, c) {
-            Ok(status) => status,
-            Err(_) => {
-                self.event_config = None;
-                self.event_config_reason = Some("planner_authority_invalid");
-                planner_incident(&mut self.db, c, &mut self.p, millis())?;
-                Some(serde_json::json!({"status":"planner_authority_invalid_recovery_required"}))
-            }
-        } {
-            self.planner_status = events;
-        }
-        self.planner_status["execution"] = serde_json::json!(execution);
         self.planner_status["nifty_options"] = self.option_status.clone();
         self.planner_status["authority"] = serde_json::json!("pi");
-        self.planner_status["calls_used"] = serde_json::to_value(self.reads.spend.read(c))?;
+        self.planner_status["calls_used"] =
+            serde_json::to_value(self.reads.spend.read(&self.config))?;
         Ok(())
     }
 
+    /// The book-wide entry gate. Only registered strategy runs open risk.
     pub(super) fn entry_status(&self) -> &'static str {
-        let c = &self.config;
         if self.p.halted {
             "risk_halted_protective_exits_only"
         } else if self.p.stopped {
             "operator_stopped"
-        } else if self.planner_status["pending_attempt"].is_string() {
-            "planning_no_new_entries"
-        } else if redecision::active_plan(&self.db, c)
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            "model_plan_ready"
-        } else if self.planner_status["status"].as_str() == Some(planner::NO_DECISION_WORK) {
-            planner::NO_DECISION_WORK
+        } else if self.strategy.is_some() || self.option_strategy.is_some() {
+            "strategy_execution_active"
         } else {
-            "model_plan_unavailable_no_trades"
+            "strategy_execution_off"
         }
     }
 
@@ -397,7 +370,7 @@ impl Controller {
         {
             eprintln!("{error}");
         }
-        let initialization = serde_json::json!({"stage":if self.p.halted {"halted_requires_review"} else if !history_admitted {"waiting_for_history"} else if self.planner_status["pending_attempt"].is_string() {"pi_decision_in_progress"} else if entry_status=="model_plan_ready" {"model_initialized"} else {"waiting_for_initial_or_next_model_plan"},"paper_only":true,"financial_execution_requires_accepted_plan":true});
+        let initialization = serde_json::json!({"stage":if self.p.halted {"halted_requires_review"} else if !history_admitted {"waiting_for_history"} else {entry_status},"paper_only":true});
         let updater_status = crate::update::dashboard_status();
         let owner_activity = if self.event_config.is_some() {
             super::super::super::decision::activity_analytics(c, &self.p).ok()
@@ -433,7 +406,6 @@ impl Controller {
         };
         strategy_execution["options"] = options;
         let risk = risk_status(&self.p, completed_at_ms)?;
-        let plan = redecision::active_plan(&self.db, c)?;
         let sleeves = sleeves::rows(
             &self.db,
             &self.p,
@@ -441,7 +413,6 @@ impl Controller {
             &strategy_execution,
             &risk,
             entry_status,
-            plan.as_ref(),
         )?;
         let mut v_json = serde_json::json!({"research_library":research_library,"instrument_display":self.display_catalog_status,"paper_only":true,"live_enabled":LIVE_ENABLED,"account":c.account,"authorized_session":c.session,"next_session_config":c.next_sessions(day)?,"policy":self.p.policy,"model_led":self.p.model_led,"strategy_decision":rollover::published_decision(c),"status":status,"as_of_ms":completed_at_ms,"universe_size":self.universe.as_ref().map(|u|u.instruments.len()),"universe_exclusions":self.universe.as_ref().map(|u|&u.exclusions),"security_ready":self.universe.is_some(),"scanned_count":scanned_count,"pending_count":self.universe.as_ref().map(|u|u.instruments.len().saturating_sub(scanned_count as usize)),"market_feed":self.feed_health,"oldest_scan_age_ms":oldest,"screen_reasons":reasons,"discovery":discovery_status,"ranking":self.scan.ranking.iter().take(10).collect::<Vec<_>>(),"capital":self.p.allocation()?,"sleeves":sleeves,"planner":self.planner_status,"nifty_options":self.option_status,"research_tasks":self.research_tasks_status,"activity_attribution":owner_activity,"retention":self.retention_status,"readiness":self.readiness_status,"history_preparation":self.history_status,"model_initialization":initialization,"model_status":"model-led","entry_status":entry_status,"realised_net_pnl_by_fill":self.p.realised_net_pnl(),"portfolio":self.p,"read_failure_reason":self.read_failures.trading(),"read_failures":self.read_failures.by_lane(),"market_archive":self.archive_status(),"fee_policy":format!("SIMULATION_ONLY: {}", serde_json::to_string(&self.p.costs.clone().ok_or("paper_costs_required")?)?),"updater":updater_status});
         if let Some(agent) = &self.agent {
@@ -549,11 +520,11 @@ mod tests {
             agent: None,
         };
         let mut throttle = PublishThrottle::default();
-        assert!(throttle.due(10_000, state("model_plan_ready", 0)));
-        assert!(!throttle.due(10_400, state("model_plan_ready", 0)));
+        assert!(throttle.due(10_000, state("strategy_execution_active", 0)));
+        assert!(!throttle.due(10_400, state("strategy_execution_active", 0)));
         // A fill is shown at once, and restarts the second.
-        assert!(throttle.due(10_500, state("model_plan_ready", 1)));
-        assert!(!throttle.due(11_400, state("model_plan_ready", 1)));
+        assert!(throttle.due(10_500, state("strategy_execution_active", 1)));
+        assert!(!throttle.due(11_400, state("strategy_execution_active", 1)));
         assert!(throttle.due(11_450, state("operator_stopped", 1)));
         assert!(throttle.due(12_450, state("operator_stopped", 1)));
     }

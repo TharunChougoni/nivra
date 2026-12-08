@@ -33,7 +33,7 @@ fn default_discovery_blocks_do_not_change_policy_bytes() {
     assert!(bytes.contains("feature_store"));
 }
 use super::*;
-use nivra_core::decision::{Intent, Proposer, validate_actions};
+use nivra_core::decision::{Intent, Proposer, Verdict, validate_actions};
 use nivra_core::execution::ExitIntent;
 
 /// The verdicts on a plan document's actions, as a saved plan carries them.

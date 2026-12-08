@@ -48,13 +48,11 @@ pub(super) fn check_boundaries() {
     let d = tempfile::tempdir().unwrap();
     let mut c = super::tests::config(d.path());
     c.sessions_root = Some(d.path().join("sessions"));
-    let cfg: planner::PlannerConfig = serde_json::from_value(serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":"/usr/bin/node","entry":"/opt/nivra/agent/dist/src/main.js","agent_dir":"/var/lib/nivra/pi","lanes":{"desk":{"model":{"provider":"openai-codex","id":"gpt-6.1-sol"},"daily_calls":10,"daily_cost_usd":10.0,"turn_timeout_ms":10000,"max_tool_calls":40}}}})).unwrap();
     let now = DateTime::parse_from_rfc3339("2026-10-16T16:00:00+05:30")
         .unwrap()
         .timestamp_millis();
     let mut db = open_book(&c).unwrap();
     let mut p = Portfolio::with_capital(c.allocation().unwrap());
-    redecision::initialize(&mut db, &c, &p, Some(&cfg), now - 60_000).unwrap();
     p.closed = true;
     p.health = "closed".into();
     p.reconcile().unwrap();
@@ -68,8 +66,7 @@ pub(super) fn check_boundaries() {
     fs::write(c.directory.join("report.json"), &report).unwrap();
     fs::write(c.directory.join("review.json"), serde_json::to_vec(&json!({"session":c.session,"closed":true,"halted":false,"open_unresolved":0,"state_hash":digest(sealed_body.as_bytes()),"report_hash":digest(&report)})).unwrap()).unwrap();
     assert!(closed_sealed(&c, &p));
-    // Neither initialization nor incident handling may mutate this sealed book.
-    assert!(!redecision::initialize(&mut db, &c, &p, Some(&cfg), now).unwrap());
+    // Incident handling may not mutate this sealed book.
     wide::check_closed_incident_guard(&mut db, &c, &mut p, now);
     // A changed report, open book or live flag breaks the seal.
     let mut open = p.clone();
