@@ -1,10 +1,10 @@
 //! One spread's run over one session at a time. The book is the options
 //! sleeve's cash and its open lots; the clock is every minute with a bar.
+use super::Policy;
 use super::{
     DrawdownEpisode, Metrics, Result, STRIKES_NEAR, Settings, Spread, TICK_PAISE, Trade,
     YearMetrics, ceil_div,
 };
-use crate::option_replay::Policy;
 use chrono::{Datelike, NaiveDate};
 use nivra_core::{
     finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},

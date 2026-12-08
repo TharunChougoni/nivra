@@ -69,10 +69,6 @@ test("research shows the loop, its turns, record, workspace and trigger journal"
   await mountWorkspace({ hash: "#/research" });
   await screen.findByRole("heading", { level: 1, name: "Research" });
   await waitFor(() => assert.match(text(), /Waiting for the session to close/));
-  assert.match(
-    text(),
-    /Kept 128 of 412 option chain checks; 284 were left out so the replay stays bounded/,
-  );
   assert.match(text(), /17 \/ 40/);
   await waitFor(() =>
     assert.match(text(), /Depth filter halves false breakouts/),
@@ -85,7 +81,7 @@ test("research shows the loop, its turns, record, workspace and trigger journal"
   assert.doesNotMatch(record.textContent ?? "", /Vwap reversion/);
   // The lineage view traces one idea to its status: campaign trials and
   // holdout metadata, the graded qualifying trial with its frozen digests,
-  // attempts, registration, shadow and selection, and the diagnostic
+  // attempts and selection, and the diagnostic
   // comparisons beside them.
   const lineage = record.textContent ?? "";
   assert.match(lineage, /cash-bars-2026/);
@@ -97,9 +93,6 @@ test("research shows the loop, its turns, record, workspace and trigger journal"
   assert.match(lineage, /Qualifying/);
   assert.match(lineage, /Trial #2/);
   assert.match(lineage, /Strategy replay env invalid/);
-  assert.match(lineage, /Registration/);
-  assert.match(lineage, /Completed/);
-  assert.match(lineage, /Collecting evidence/);
   assert.match(lineage, /Incumbent/);
   assert.match(lineage, /Diagnostic comparisons/);
   assert.match(lineage, /Diagnostic/);

@@ -107,26 +107,6 @@ CREATE TABLE IF NOT EXISTS cell(
   incumbent_experiment_id INTEGER NOT NULL REFERENCES experiment(id),
   PRIMARY KEY(campaign_id, segment, family, regime)
 );
-CREATE TABLE IF NOT EXISTS promotion(
-  id INTEGER PRIMARY KEY,
-  candidate_experiment_id INTEGER NOT NULL REFERENCES experiment(id),
-  replay_report_blob TEXT NOT NULL,
-  forward_report_blob TEXT,
-  policy_version TEXT NOT NULL,
-  library_id TEXT,
-  state TEXT NOT NULL CHECK(state IN ('pending','completed','refused')),
-  created_at_ms INTEGER NOT NULL,
-  UNIQUE(candidate_experiment_id, policy_version, replay_report_blob, forward_report_blob)
-);
-CREATE TABLE IF NOT EXISTS shadow(
-  id INTEGER PRIMARY KEY,
-  promotion_id INTEGER NOT NULL REFERENCES promotion(id),
-  session TEXT NOT NULL,
-  ledger_blob TEXT,
-  coverage_bps INTEGER,
-  state TEXT NOT NULL,
-  UNIQUE(promotion_id, session)
-);
 CREATE TABLE IF NOT EXISTS lease(
   name TEXT PRIMARY KEY,
   owner TEXT NOT NULL,
@@ -157,46 +137,11 @@ CREATE TABLE IF NOT EXISTS loop_state(
   body TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS option_research_stage(
-  session TEXT PRIMARY KEY,
-  checked_ms INTEGER NOT NULL,
-  proposed_ms INTEGER,
-  cohort_digest TEXT,
-  body TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS option_research_comparison(
-  session TEXT NOT NULL REFERENCES option_research_stage(session),
-  ranking TEXT NOT NULL,
-  hypothesis TEXT NOT NULL,
-  body TEXT,
-  PRIMARY KEY(session, ranking)
-);
-
 CREATE TABLE IF NOT EXISTS holdout_report(
   campaign_id INTEGER PRIMARY KEY REFERENCES campaign(id),
   verdict TEXT NOT NULL CHECK(verdict IN ('keep','reject','inconclusive')),
   report_blob TEXT
 );
-
-CREATE TABLE IF NOT EXISTS handoff(
-  id INTEGER PRIMARY KEY,
-  event_id TEXT NOT NULL UNIQUE,
-  from_role TEXT NOT NULL CHECK(from_role IN ('researcher','reviewer','portfolio')),
-  to_role TEXT NOT NULL CHECK(to_role IN ('researcher','reviewer','portfolio')),
-  mandate TEXT NOT NULL,
-  campaign_id INTEGER REFERENCES campaign(id),
-  source_digest TEXT,
-  params_digest TEXT,
-  evidence_from TEXT,
-  evidence_to TEXT,
-  decision_cutoff_ms INTEGER NOT NULL,
-  verdict TEXT,
-  run_generation INTEGER NOT NULL,
-  expires_at_ms INTEGER,
-  reason TEXT NOT NULL,
-  created_at_ms INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS handoff_role_time ON handoff(to_role, created_at_ms DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS replay_exposure(
   from_day TEXT NOT NULL,
@@ -211,8 +156,8 @@ CREATE TABLE IF NOT EXISTS quote_draft(
   frozen_at_ms INTEGER NOT NULL
 );
 
--- Independent evidence for any reviewed library entry. A promotion links to
--- one experiment, but a paper library entry need not belong to a campaign.
+-- Independent forward evidence for any reviewed library entry, which need not
+-- belong to a campaign.
 CREATE TABLE IF NOT EXISTS strategy_shadow_window(
   id INTEGER PRIMARY KEY,
   strategy_id TEXT NOT NULL UNIQUE,

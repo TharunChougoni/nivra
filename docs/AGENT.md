@@ -20,7 +20,7 @@ keep their stops, targets and expiry handling ([DIRECTION](DIRECTION.md)).
 | Lane | Role | Owns | Ends each turn with |
 | --- | --- | --- | --- |
 | `desk` | `portfolio` | Strategy supervision on the cash and options sleeves: the pre-open choice, the open and pre-close reviews, `regime_changed`, `strategy_health`, `quiet` | `strategy_select` for cash (never null while cash fallbacks are configured) |
-| `research` | `researcher` | Requests, `strategy_search`, after-close, agenda, drift and the research loop | A short report and workspace files |
+| `research` | `researcher` | Requests, `strategy_search`, after-close, agenda and the research loop | A short report and workspace files |
 | `review` | `reviewer` | Once, after the session seal | Memory carried into the next session |
 
 Each line of `turns.ndjson` and each turn in `/api/v1/agent` carries the lane and
@@ -286,7 +286,7 @@ A restarted controller reads this session's `triggers.ndjson` back before its
 first scan. A once-a-session trigger that already fired (`pre_open`, `open`,
 `pre_close`, `strategy_search`, `seal`, `after_close`) stays spent, the
 `regime_changed` and per-reason `strategy_health` cooldowns run from the
-original firing, and reported drift stays reported. A trigger that fired but
+original firing. A trigger that fired but
 was never dispatched or skipped is queued again with its original time. A turn
 that was running when the controller stopped counts as taken. A journal that
 cannot be read writes `trigger_restore_failed` to `diagnostics.ndjson` and the

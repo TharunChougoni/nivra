@@ -168,22 +168,3 @@ and the staging and commit numbers measure nothing.
 TMPDIR=/var/tmp target/release/nivra-tools live-sim --json /var/tmp/live-sim.json
 ```
 
-
-The ignored option archive fixture measures table and index growth and
-exercises the options stage from TimescaleDB through the stored comparison.
-Run it against the disposable archive and print its measurements.
-
-```sh
-NIVRA_ARCHIVE_TEST_URL=postgresql://postgres:test@127.0.0.1:55432/postgres \
-  TMPDIR=/tmp cargo test -p nivra-cli --locked option_stage_compares -- --ignored --nocapture
-```
-
-The option shadow fixture runs `nivra archive option-shadow` against a
-disposable TimescaleDB. It compares the shadow with standalone replay at
-the same watermarks and checks restart, partial exits, expiry settlement,
-coverage gaps, and changed evidence.
-
-```sh
-NIVRA_ARCHIVE_TEST_URL=postgresql://postgres:test@127.0.0.1:55432/postgres \
-  cargo test -p nivra-cli --locked --test option_shadow_cli -- --ignored
-```

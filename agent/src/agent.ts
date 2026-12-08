@@ -87,7 +87,7 @@ const LANE_PLAYBOOKS: Record<Lane, readonly string[]> = {
     "strategy_health",
     "quiet",
   ],
-  research: ["request", "after_close", "agenda", "drift", "strategy_search"],
+  research: ["request", "after_close", "agenda", "strategy_search"],
   review: ["seal"],
 };
 

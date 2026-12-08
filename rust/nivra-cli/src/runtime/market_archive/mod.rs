@@ -108,52 +108,6 @@ pub(crate) enum Command {
         #[arg(long)]
         session: chrono::NaiveDate,
     },
-    /// Audit pre-ranking eligibility and executable exit coverage across option expiries.
-    OptionEligibility {
-        #[command(flatten)]
-        options: Options,
-        #[arg(long = "session", required = true)]
-        sessions: Vec<chrono::NaiveDate>,
-    },
-    /// Replay a pinned Nifty weekly option rule against the frozen gate and cash over full-session archive tapes.
-    OptionReplay {
-        #[command(flatten)]
-        options: Options,
-        #[arg(long = "session", required = true)]
-        sessions: Vec<chrono::NaiveDate>,
-        /// Optional frozen watermark per session as YYYY-MM-DD=ID.
-        #[arg(long = "watermark")]
-        watermarks: Vec<String>,
-        /// Simulated decision latency in milliseconds for entry revalidation.
-        #[arg(long, default_value_t = 0)]
-        decision_latency_ms: i64,
-        /// Maximum archived option evidence events per session.
-        #[arg(
-            long,
-            default_value_t = nivra_store::market_archive::options::DEFAULT_MAX_TAPE_EVENTS
-        )]
-        max_events: usize,
-        /// Maximum decoded option observations per session.
-        #[arg(
-            long,
-            default_value_t = nivra_store::market_archive::options::DEFAULT_MAX_TAPE_OBSERVATIONS
-        )]
-        max_observations: usize,
-    },
-    /// Advance a virtual option shadow with one closed archive session.
-    OptionShadow {
-        #[command(flatten)]
-        options: Options,
-        /// Close date in IST.
-        #[arg(long)]
-        session: chrono::NaiveDate,
-        /// Archive evidence ID for the close. Defaults to the visible session tail.
-        #[arg(long)]
-        watermark: Option<i64>,
-        /// Checkpoint path. Reuse it for each later session.
-        #[arg(long)]
-        state: PathBuf,
-    },
     /// Load legacy history receipts and HTTP 400 exclusions.
     ImportHistory {
         #[command(flatten)]
@@ -365,75 +319,6 @@ fn run(command: Command) -> Result<()> {
                 )?,)?
             );
         }
-        Command::OptionEligibility {
-            options,
-            mut sessions,
-        } => {
-            use nivra_research::option_replay::coverage::read_and_assess;
-
-            refuse_controller_cgroup()?;
-            sessions.sort_unstable();
-            sessions.dedup();
-            let config = read_config(&options.config)?;
-            let (policy, mandate) = option_replay_inputs(&config)?;
-            let report =
-                read_and_assess(&mut open(&config)?, &policy, &mandate, &sessions, &|| false)?;
-            println!("{}", serde_json::to_string(&report)?);
-        }
-        Command::OptionReplay {
-            options,
-            mut sessions,
-            watermarks,
-            decision_latency_ms,
-            max_events,
-            max_observations,
-        } => {
-            use nivra_research::option_replay::session::{PinnedRuleConfig, read_and_replay};
-            use nivra_store::market_archive::options::OptionTapeBounds;
-
-            refuse_controller_cgroup()?;
-            if decision_latency_ms < 0 {
-                return Err("option_replay_latency_invalid".into());
-            }
-            sessions.sort_unstable();
-            sessions.dedup();
-            let pinned_watermarks = parse_watermarks(&watermarks, &sessions)?;
-            let bounds = OptionTapeBounds {
-                max_events,
-                max_observations,
-            };
-            bounds.validate()?;
-            let config = read_config(&options.config)?;
-            let policy = option_session_policy(&config)?;
-            let rule = PinnedRuleConfig {
-                decision_latency_ms,
-                ..PinnedRuleConfig::default()
-            };
-            let (report, _db) = read_and_replay(
-                open(&config)?,
-                &policy,
-                &rule,
-                &sessions,
-                &pinned_watermarks,
-                bounds,
-                &|| false,
-            )?;
-            println!("{}", serde_json::to_string(&report)?);
-        }
-        Command::OptionShadow {
-            options,
-            session,
-            watermark,
-            state,
-        } => {
-            refuse_controller_cgroup()?;
-            super::options::shadow::run(
-                &read_config(&options.config)?,
-                &state,
-                session,
-                watermark,
-            )?;
-        }
         Command::ImportHistory { options, directory } => {
             let mut db = connect_from_config(&options.config)?;
             let summary = history::import(&mut db, &directory)?;
@@ -477,59 +362,6 @@ fn run(command: Command) -> Result<()> {
         }
     }
     Ok(())
-}
-
-pub(super) fn option_session_policy(
-    config: &Config,
-) -> Result<nivra_research::option_replay::session::SessionPolicy> {
-    let (replay, mandate) = option_replay_inputs(config)?;
-    Ok(nivra_research::option_replay::session::SessionPolicy {
-        expiry_cutoff_minute: replay.session_end_minute.saturating_sub(30),
-        replay,
-        mandate,
-    })
-}
-
-fn option_replay_inputs(
-    config: &Config,
-) -> Result<(
-    nivra_research::option_replay::Policy,
-    nivra_research::option_replay::coverage::MandateSpec,
-)> {
-    use nivra_research::option_replay::coverage::MandateSpec;
-
-    config.nifty_options.validate()?;
-    let policy = super::autoresearch::option_replay_policy(config)?;
-    let mandate = MandateSpec {
-        underlying_key: config.nifty_options.underlying_key.clone(),
-        underlying_symbol: config.nifty_options.underlying_symbol.clone(),
-        require_weekly: true,
-    };
-    Ok((policy, mandate))
-}
-
-fn parse_watermarks(
-    raw: &[String],
-    sessions: &[chrono::NaiveDate],
-) -> Result<std::collections::BTreeMap<chrono::NaiveDate, i64>> {
-    let mut map = std::collections::BTreeMap::new();
-    for item in raw {
-        let (date, id) = item
-            .split_once('=')
-            .ok_or("option_replay_watermark_invalid")?;
-        let date: chrono::NaiveDate = date
-            .parse()
-            .map_err(|_| "option_replay_watermark_invalid")?;
-        let id: i64 = id
-            .parse()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or("option_replay_watermark_invalid")?;
-        if !sessions.contains(&date) || map.insert(date, id).is_some() {
-            return Err("option_replay_watermark_invalid".into());
-        }
-    }
-    Ok(map)
 }
 
 pub(crate) fn entry(command: Command) -> ExitCode {

@@ -83,7 +83,7 @@ fn params(source: &Path, path: Option<&Path>) -> Result<Value> {
 
 fn request(args: &Args) -> Result<Request> {
     let config = read_config(&args.config)?;
-    let mut policy = super::super::autoresearch::option_replay_policy(&config)?;
+    let mut policy = super::super::autoresearch::option_policy(&config)?;
     if let Some(capital) = &args.capital {
         policy.capital = Amount::parse(capital).map_err(|_| "option_backtest_capital_invalid")?;
     }

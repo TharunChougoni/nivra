@@ -185,9 +185,6 @@ pub(super) fn submit(
     preempted: &dyn Fn() -> bool,
 ) -> Result<Value> {
     let stage = Stage::parse(&args.stage).ok_or("research_memory_args_invalid")?;
-    if stage == Stage::OptionReplay {
-        return Err("option_compare_required".into());
-    }
     let campaign = store
         .campaign(&settings.campaign.name)?
         .filter(|campaign| campaign.status == "active")
@@ -212,7 +209,6 @@ pub(super) fn submit(
     let params_blob = store.put_object(&canonical(&params)?)?;
     let mut exposure = None;
     let (manifest, runner, abi) = match stage {
-        Stage::OptionReplay => unreachable!("option rankings use option_compare"),
         Stage::Bars => {
             if store.holdout(campaign.id)?.is_some() {
                 return Ok(json!({"status":"not_dispatched","reason":"research_finalist_frozen"}));
@@ -482,7 +478,6 @@ pub(super) fn submit(
     };
     mirror_experiment(c, cfg, store, experiment.id)?;
     match stage {
-        Stage::OptionReplay => unreachable!("option rankings use option_compare"),
         // A goal turn waits for its verdict, so the job runs inside the call.
         Stage::Bars if grant.kind == super::TurnKind::Goal => {
             let end = run_bar(c, cfg, store, &experiment, preempted)?;

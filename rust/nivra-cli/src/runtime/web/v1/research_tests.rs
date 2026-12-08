@@ -195,14 +195,6 @@ fn research_route_serves_research_turns_the_trigger_journal_and_the_record() {
         )
         .unwrap();
     drop(store);
-    let db = rusqlite::Connection::open(research.join("research.sqlite")).unwrap();
-    db.execute(
-        "INSERT INTO promotion(candidate_experiment_id,replay_report_blob,policy_version,library_id,state,created_at_ms)
-         VALUES(?1,'report','p1','lib-breakout-v1','completed',5)",
-        [experiment.id],
-    )
-    .unwrap();
-    drop(db);
     let jobs = dir.path().join("strategy-comparison-jobs");
     std::fs::create_dir_all(&jobs).unwrap();
     let comparison = |id: &str, at_ms: i64| {
@@ -259,11 +251,6 @@ fn research_route_serves_research_turns_the_trigger_journal_and_the_record() {
     assert_eq!(
         experiments[0]["attempts"],
         json!([{ "attempt_no": 1, "state": "succeeded", "failure": null }]),
-    );
-    assert_eq!(
-        lineage["registrations"],
-        json!([{ "experiment_id": experiment.id, "library_id": "lib-breakout-v1",
-                "state": "completed" }]),
     );
     let shadow = lineage["shadow"].as_array().unwrap();
     assert_eq!(shadow.len(), 1);

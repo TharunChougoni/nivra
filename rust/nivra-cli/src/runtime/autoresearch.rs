@@ -15,7 +15,7 @@ pub(crate) mod coordinator;
 pub(crate) mod jobs;
 mod minute;
 mod options;
-pub(super) use options::policy as option_replay_policy;
+pub(super) use options::policy as option_policy;
 mod qualification;
 mod settings;
 mod skills;
@@ -109,8 +109,6 @@ pub(crate) fn close_delay_wait(
 pub(crate) enum TurnKind {
     /// Record one idea, write one strategy, submit it.
     Proposal,
-    /// Compare one proposed option ranking with the frozen gate.
-    OptionProposal,
     /// Read one verdict, record findings, repair an invalid source once.
     Interpretation,
     /// Approve or reject learned skill drafts. Runs on the review lane.
@@ -131,7 +129,6 @@ impl TurnKind {
                 ("idea_record", Some("idea_record")),
                 ("backtest", Some("experiment_submit")),
             ],
-            Self::OptionProposal => &[("option_compare", Some("option_compare"))],
             Self::Interpretation => &[
                 ("research_history", Some("research_history")),
                 ("shadow_status", Some("shadow_status")),
@@ -150,7 +147,6 @@ impl TurnKind {
                 ("backtest", Some("experiment_submit")),
                 ("option_backtest", Some("option_backtest")),
                 ("minute_backtest", Some("minute_backtest")),
-                ("option_compare", Some("option_compare")),
                 ("search", Some("web_search")),
                 ("fetch", Some("web_fetch")),
             ],
@@ -230,13 +226,6 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             ]),
         ),
         function(
-            "option_compare",
-            "Record a falsifiable F&O ranking hypothesis and compare it with the frozen gate on the latest sealed option cohort. Reports hypothetical research only. If option tape is unavailable, the hypothesis is recorded and no performance is scored.",
-            json!({"ranking":{"type":"string","enum":["gate","tightest_spread","lowest_cost","deepest_touch"]},
-                "hypothesis":text(500)}),
-            json!(["ranking", "hypothesis"]),
-        ),
-        function(
             "option_backtest",
             "Run a self-contained Luau options strategy (strategy_actions_luau_v1) over a frozen research_history Nifty options minute release (nifty_options_minute: 2021-05-24..2026-07-02, or nifty_options_minute_2017: 2017-01-16..2020-12-31). Evaluates both normal_spread and double_spread in parallel with modeled NSE_FO costs and options-sleeve capital, returning metrics (net_pnl, return_bps, max_drawdown_bps, trades, wins, losses, fees, rejections, sessions). Research only; never places orders.",
             json!({
@@ -303,7 +292,6 @@ pub(crate) enum MemoryOp {
     Idea(IdeaArgs),
     Finding(FindingArgs),
     Submit(SubmitArgs),
-    OptionCompare(options::CompareArgs),
     OptionBacktest(options::BacktestArgs),
     MinuteBacktest(minute::Args),
 }
@@ -422,13 +410,6 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
                 return Err(invalid());
             }
             MemoryOp::Finding(a)
-        }
-        "option_compare" => {
-            let args: options::CompareArgs = serde_json::from_value(args).map_err(|_| invalid())?;
-            if !text_ok(&args.hypothesis, 500) {
-                return Err(invalid());
-            }
-            MemoryOp::OptionCompare(args)
         }
         "option_backtest" => {
             let args: options::BacktestArgs =
@@ -586,12 +567,6 @@ pub(crate) fn execute(
                 now,
             })?;
             Ok(json!({"finding_id":finding.id,"evidence_digest":finding.evidence_digest}))
-        }
-        MemoryOp::OptionCompare(args) => {
-            if preempted() {
-                return Err("decision_preempted".into());
-            }
-            options::compare(c, &store, &args, now, preempted)
         }
         MemoryOp::OptionBacktest(args) => {
             if preempted() {

@@ -16,7 +16,6 @@ fn quiet_equity_follows_trade_activity() {
         desk_budget_left: true,
         research_budget_left: true,
         requests_queued: 0,
-        rankers: &[],
         after_close_due: false,
         review_running: false,
         strategy_supervision: true,
@@ -51,14 +50,8 @@ fn quiet_equity_follows_trade_activity() {
 }
 
 #[test]
-fn drift_seal_and_after_close_research_fire_once_after_the_review() {
+fn seal_and_after_close_research_fire_once_after_the_review() {
     let mut engine = TriggerEngine::new(TriggerSettings::default());
-    let rankers = [RankerStats {
-        name: "test-ranker".into(),
-        live_hit_rate: 0.3,
-        backtest_hit_rate: 0.6,
-        samples: 20,
-    }];
     let mut observation = Observation {
         now: 20_000,
         minute: 930,
@@ -68,7 +61,6 @@ fn drift_seal_and_after_close_research_fire_once_after_the_review() {
         desk_budget_left: true,
         research_budget_left: true,
         requests_queued: 0,
-        rankers: &rankers,
         after_close_due: true,
         review_running: false,
         strategy_supervision: false,
@@ -78,13 +70,8 @@ fn drift_seal_and_after_close_research_fire_once_after_the_review() {
     };
     // The after-close research turn waits while the review is queued or runs.
     let fired = engine.observe(&observation);
-    assert_eq!(kinds(&fired), [TriggerKind::Drift, TriggerKind::Seal]);
-    assert_eq!(
-        fired[0].instrument_key.as_deref(),
-        Some("ranker:test-ranker")
-    );
+    assert_eq!(kinds(&fired), [TriggerKind::Seal]);
     assert!(engine.observe(&observation).is_empty());
-    assert_eq!(engine.next().unwrap().0, Lane::Research);
     assert_eq!(engine.next().unwrap().0, Lane::Review);
     observation.review_running = true;
     assert!(engine.observe(&observation).is_empty());
@@ -112,7 +99,6 @@ fn drift_seal_and_after_close_research_fire_once_after_the_review() {
 
     // A failed review leaves no agenda; research still runs after the close.
     let mut engine = TriggerEngine::new(TriggerSettings::default());
-    observation.rankers = &[];
     assert_eq!(kinds(&engine.observe(&observation)), [TriggerKind::Seal]);
     assert_eq!(engine.next().unwrap().0, Lane::Review);
     assert_eq!(
@@ -133,7 +119,6 @@ fn an_active_strategy_triggers_only_for_supervision() {
         desk_budget_left: true,
         research_budget_left: false,
         requests_queued: 0,
-        rankers: &[],
         after_close_due: false,
         review_running: false,
         strategy_supervision: true,
@@ -204,7 +189,6 @@ fn the_strategy_is_chosen_before_the_open_and_research_searches_when_none_is_acc
                 desk_budget_left: true,
                 research_budget_left: true,
                 requests_queued: 0,
-                rankers: &[],
                 after_close_due: false,
                 review_running: false,
                 strategy_supervision: true,
@@ -328,7 +312,6 @@ fn strategy_health_reasons_have_independent_cooldowns_and_ignore_the_model_budge
             desk_budget_left: desk_spent < 1.0,
             research_budget_left: false,
             requests_queued: 0,
-            rankers: &[],
             after_close_due: false,
             review_running: false,
             strategy_supervision: true,
@@ -404,7 +387,6 @@ fn each_trigger_kind_runs_on_the_lane_that_owns_its_work() {
             (AfterClose, Lane::Research),
             (Quiet, Lane::Desk),
             (Agenda, Lane::Research),
-            (Drift, Lane::Research),
             (StrategySearch, Lane::Research),
             (Seal, Lane::Review),
         ]
@@ -423,7 +405,6 @@ fn desk_turns_wait_for_strategy_execution() {
         desk_budget_left: true,
         research_budget_left: true,
         requests_queued: 0,
-        rankers: &[],
         after_close_due: false,
         review_running: false,
         strategy_supervision: false,

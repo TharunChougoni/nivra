@@ -1006,22 +1006,16 @@ the row, so its verdict is `escalate: false` with the reason `no_model_screen`.
 Rows from older builds hold the gate model's verdict and ranked prospects, or no
 verdict when its turn failed.
 
-The research replay reads a bounded gate cohort, not every gate row. It keeps
-one observation per holding window, samples at most 128 evenly from the first
-signal to the last, and reports the dropped count with the cohort. Only the
-chosen bodies are read, so the read follows the cap and not the session's
-signal count.
-
 The controller puts structured evidence on a bounded queue. The existing
 archive worker encodes it and writes one row per poll, with one observation
 per requested contract inside the row. Failed option reads and queue overflow
-leave gap records. A process crash can lose queued option evidence. The
-research stage requires a continuous poll window around each simulated trade.
+leave gap records. A process crash can lose queued option evidence.
 
 Run `nivra archive option-coverage --config PAPER_CONFIG --session YYYY-MM-DD`
 to see master, poll, quote, missing touch, gate, and gap counts. Option evidence
-uses the archive's `option_evidence` table. See the replay policy in
-[Research](RESEARCH.md#compare-option-prospect-rankings).
+uses the archive's `option_evidence` table. Research backtests options on
+minute history instead; see
+[Research](RESEARCH.md#backtest-an-option-strategy-on-minute-history).
 
 ## Measure recorded spreads
 

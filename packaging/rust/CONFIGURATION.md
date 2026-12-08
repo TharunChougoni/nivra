@@ -58,7 +58,6 @@ Trigger thresholds are optional and live under `agent.triggers`:
 | `desk.strategy_health` | defaults below | Strategy health thresholds |
 | `research.request_ttl_ms` | 7200000 | A research request expires after this long |
 | `research.max_open_requests` | 4 | Open research requests at most (1 to 32) |
-| `research.drift_threshold`, `research.drift_min_samples` | 0.15, 20 | Ranker hit-rate drift that starts a `drift` turn |
 | `review.seal` | true | Run the review after the seal |
 | `fo.*` | see below | Option chain signals the host archives |
 

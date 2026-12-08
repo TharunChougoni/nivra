@@ -2562,13 +2562,6 @@ function researchLoopAt(
     reason: "waiting_for_seal",
     tape_state: "using_previous_tape",
     tape_session: "2026-11-20",
-    options: {
-      status: "ready",
-      observations: 128,
-      cohort_observations: 128,
-      cohort_dropped: 284,
-      cohort_cap: 128,
-    },
     next_step_ms: data.closeMs + 1_800_000,
     last_step_ms: now - 2_400_000,
     budget: {
@@ -3179,13 +3172,6 @@ export function researchAt(data: MockData, now: number): ResearchResponse {
           manifest_sha256: hex(rng(17), 64),
           evaluator_sha256: hex(rng(18), 64),
           attempts: [{ attempt_no: 1, state: "succeeded", failure: null }],
-        },
-      ],
-      registrations: [
-        {
-          experiment_id: 3,
-          library_id: "strat-orb-v1-7c4d5e6f",
-          state: "completed",
         },
       ],
       shadow: [

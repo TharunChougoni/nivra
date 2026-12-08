@@ -2,8 +2,7 @@
 //! Campaigns come with their trial use and holdout **metadata** only — the
 //! sealed report never leaves the store. Experiments come with their attempts
 //! and the digests that pin the frozen source, params, tape manifest and
-//! evaluator; promotions name the registrations, shadow windows the forward
-//! evidence, cells the selections.
+//! evaluator; shadow windows carry the forward evidence, cells the selections.
 use super::*;
 use chrono::NaiveDate;
 use nivra_core::autoresearch::{Regime, Stage};
@@ -73,14 +72,6 @@ pub struct ExperimentLineage {
     pub attempts: Vec<AttemptSummary>,
 }
 
-/// A promotion: the registration an accepted experiment earned.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Registration {
-    pub experiment_id: i64,
-    pub library_id: Option<String>,
-    pub state: String,
-}
-
 /// A shadow window: the forward evidence one registered strategy is collecting.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ShadowEntry {
@@ -106,7 +97,6 @@ pub struct Incumbent {
 pub struct Lineage {
     pub campaigns: Vec<CampaignLineage>,
     pub experiments: Vec<ExperimentLineage>,
-    pub registrations: Vec<Registration>,
     pub shadow: Vec<ShadowEntry>,
     pub incumbents: Vec<Incumbent>,
 }
@@ -125,14 +115,12 @@ fn parse_date(text: &str) -> Result<NaiveDate> {
 impl Store {
     /// The lineage of the newest `ideas`: their campaigns with trial use and
     /// holdout metadata, their experiments with attempts and frozen digests,
-    /// the registrations those experiments earned, the shadow windows, and
-    /// the incumbent cells. Holdout metadata never carries the report.
+    /// the shadow windows, and the incumbent cells. Holdout metadata never carries the report.
     pub fn lineage(&self, ideas: &[i64]) -> Result<Lineage> {
         let ideas: Vec<i64> = ideas.iter().copied().take(MAX_IDEAS).collect();
         let mut lineage = Lineage::default();
         self.campaign_lineage(&mut lineage.campaigns)?;
-        let experiments = self.experiment_lineage(&ideas, &mut lineage.experiments)?;
-        self.registrations(&experiments, &mut lineage.registrations)?;
+        self.experiment_lineage(&ideas, &mut lineage.experiments)?;
         self.shadow_lineage(&mut lineage.shadow)?;
         self.incumbents(&lineage.campaigns, &mut lineage.incumbents)?;
         Ok(lineage)
@@ -187,14 +175,9 @@ impl Store {
 
     /// The experiments of `ideas`, newest four per idea, with attempts and the
     /// digests that pin the frozen source, params, tape manifest and evaluator.
-    /// Returns the experiment ids the caller can follow to promotions.
-    fn experiment_lineage(
-        &self,
-        ideas: &[i64],
-        out: &mut Vec<ExperimentLineage>,
-    ) -> Result<Vec<i64>> {
+    fn experiment_lineage(&self, ideas: &[i64], out: &mut Vec<ExperimentLineage>) -> Result<()> {
         if ideas.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let ids = placeholders(ideas.len());
         let mut statement = self.db.prepare(&format!(
@@ -256,7 +239,7 @@ impl Store {
             });
         }
         out.sort_by_key(|e| (std::cmp::Reverse(e.idea_id), std::cmp::Reverse(e.id)));
-        Ok(out.iter().map(|e| e.id).collect())
+        Ok(())
     }
 
     /// The newest attempts of one experiment, oldest first.
@@ -278,27 +261,6 @@ impl Store {
         let mut attempts: Vec<AttemptSummary> = rows.collect::<rusqlite::Result<_>>()?;
         attempts.reverse();
         Ok(attempts)
-    }
-
-    /// The registrations the experiments' promotions recorded.
-    fn registrations(&self, experiments: &[i64], out: &mut Vec<Registration>) -> Result<()> {
-        if experiments.is_empty() {
-            return Ok(());
-        }
-        let ids = placeholders(experiments.len());
-        let mut statement = self.db.prepare(&format!(
-            "SELECT candidate_experiment_id,library_id,state FROM promotion
-             WHERE candidate_experiment_id IN ({ids}) ORDER BY candidate_experiment_id"
-        ))?;
-        let rows = statement.query_map(rusqlite::params_from_iter(experiments), |row| {
-            Ok(Registration {
-                experiment_id: row.get(0)?,
-                library_id: row.get(1)?,
-                state: row.get(2)?,
-            })
-        })?;
-        *out = rows.collect::<rusqlite::Result<_>>()?;
-        Ok(())
     }
 
     /// The shadow windows with their sessions, newest window first.

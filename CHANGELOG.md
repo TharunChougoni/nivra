@@ -431,8 +431,34 @@
   three retired keys from the host paper config and check it with
   `nivra planner config-check`.
 
+- The legacy option gate replay (`nivra_research::option_replay`), the
+  research tool `option_compare`, the `option_ranking_proposal` research turn
+  and the `option_replay` experiment stage. The commands
+  `nivra archive option-eligibility`, `option-replay` and `option-shadow` go
+  with it; `option_backtest` over `research_history` option minutes replaces
+  them. `/api/v1/summary` `research_loop` no longer carries `options`, and the
+  dashboard no longer shows the option cohort cap note.
+- The never-written `research.sqlite` tables `handoff`, `promotion`, `shadow`,
+  `option_research_stage` and `option_research_comparison`. A fresh record no
+  longer creates them; an existing record keeps them, unread. The research
+  lineage drops `registrations`, which only the `promotion` table fed, and the
+  dashboard drops the registration and shadow rows of a lineage trial.
+- The `drift` trigger and its `drift` playbook, which nothing could fire, and
+  the trigger keys `agent.triggers.research.drift_threshold` and
+  `drift_min_samples`.
+
 ### Upgrade
 
+1. Remove `agent.triggers.research.drift_threshold` and
+   `agent.triggers.research.drift_min_samples` from the paper planner config if
+   it sets them; they are now refused as unknown keys. Check with
+   `nivra planner config-check` and apply with `config-apply`. Drop any timer
+   or script that runs `nivra archive option-shadow`, `option-replay` or
+   `option-eligibility`, and delete its checkpoint file. Optionally drop the
+   unread tables: `sqlite3 <sessions_root>/research/research.sqlite 'DROP TABLE
+   IF EXISTS option_research_comparison; DROP TABLE IF EXISTS
+   option_research_stage; DROP TABLE IF EXISTS shadow; DROP TABLE IF EXISTS
+   promotion; DROP TABLE IF EXISTS handoff;'` with the controller stopped.
 1. The host's comparisons need
    `research_tools.candidate_compute.strategy.enabled`, which the retired
    desk tools needed too; check it is on in the paper planner config. Comparison

@@ -18,7 +18,6 @@ mod engine;
 #[cfg(test)]
 mod tests;
 
-use crate::option_replay::Policy;
 use chrono::NaiveDate;
 use nivra_core::hash::sha256_hex as sha256;
 use nivra_core::{
@@ -112,6 +111,31 @@ pub struct Settings {
     pub spread: Spread,
     pub spread_model: Option<SpreadModel>,
     pub budget: ActionBudget,
+}
+
+/// The options sleeve's cost stack, sizing, capital and trading window.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub fees: CostStack,
+    pub sizing: SizingPolicy,
+    pub capital: Amount,
+    pub session_start_minute: u32,
+    pub session_end_minute: u32,
+}
+
+impl Policy {
+    pub fn validate(&self) -> Result<()> {
+        self.fees.validate()?;
+        self.sizing.validate()?;
+        if self.capital <= Amount::ZERO {
+            return Err("option_sleeve_capital_required".into());
+        }
+        if self.session_start_minute >= self.session_end_minute || self.session_end_minute > 1440 {
+            return Err("option_backtest_session_invalid".into());
+        }
+        Ok(())
+    }
 }
 
 /// The strategy as shipped: its Luau source and its parameter object.

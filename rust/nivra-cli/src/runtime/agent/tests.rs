@@ -342,9 +342,6 @@ fn args(name: &str) -> Value {
         "idea_record" => json!({"family":"breakout","regime":"trend","mechanism":"volume breakout",
             "hypothesis":"Breakouts on volume continue","falsifier":"No gain over cash","comparator":"cash",
             "parent_experiment_id":null}),
-        "option_compare" => {
-            json!({"ranking":"gate","hypothesis":"The frozen gate reproduces the control."})
-        }
         "option_backtest" => {
             json!({"source_path":"strategies/cand-1/draft.luau","params":"{}","release":"nifty_options_minute","from":null,"to":null,"spread_bps":10})
         }
@@ -2157,43 +2154,12 @@ fn a_book_whose_sleeve_sums_overflow_fails_the_brief_instead_of_dropping_sleeves
 
 #[test]
 fn the_three_lanes_map_to_the_canonical_roles() {
-    use nivra_store::research_memory::{ModelRole, NewHandoff, Store};
-
     assert_eq!(
-        Lane::ALL.map(|lane| (lane.as_str(), lane.model_role())),
+        Lane::ALL.map(|lane| (lane.as_str(), lane.role())),
         [
-            ("desk", ModelRole::Portfolio),
-            ("research", ModelRole::Researcher),
-            ("review", ModelRole::Reviewer),
+            ("desk", "portfolio"),
+            ("research", "researcher"),
+            ("review", "reviewer"),
         ]
     );
-
-    let dir = tempfile::tempdir().unwrap();
-    let c = crate::runtime::tests::config(dir.path());
-    let root = crate::runtime::rollover::root(&c).unwrap().join("research");
-    let store = Store::open(&root).unwrap();
-    store
-        .record_handoff(&NewHandoff {
-            event_id: "evt-brief-rebuild".into(),
-            from_role: ModelRole::Reviewer,
-            to_role: ModelRole::Portfolio,
-            mandate: "cash_equity".into(),
-            campaign_id: None,
-            source_digest: Some("c".repeat(64)),
-            params_digest: Some("d".repeat(64)),
-            evidence_from: Some("2026-11-01".into()),
-            evidence_to: Some("2026-11-15".into()),
-            decision_cutoff_ms: 1_700_000_000_000,
-            verdict: Some("approved".into()),
-            run_generation: 2,
-            expires_at_ms: Some(1_700_000_090_000),
-            reason: "rebuilt after compaction".into(),
-            created_at_ms: 1_700_000_000_010,
-        })
-        .unwrap()
-        .unwrap();
-    let rebuilt = lanes::rebuild_handoff_brief(&c, Lane::Desk).unwrap();
-    assert_eq!(rebuilt["role"], "portfolio");
-    assert_eq!(rebuilt["handoff"]["event_id"], "evt-brief-rebuild");
-    assert_eq!(rebuilt["handoff"]["run_generation"], 2);
 }

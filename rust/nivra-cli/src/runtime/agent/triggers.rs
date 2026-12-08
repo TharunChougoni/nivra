@@ -84,9 +84,6 @@ impl Default for DeskTriggers {
 pub(crate) struct ResearchTriggers {
     pub request_ttl_ms: i64,
     pub max_open_requests: usize,
-    /// Absolute gap between a ranker's live and backtest hit rate.
-    pub drift_threshold: f64,
-    pub drift_min_samples: u32,
 }
 
 impl Default for ResearchTriggers {
@@ -94,8 +91,6 @@ impl Default for ResearchTriggers {
         Self {
             request_ttl_ms: 2 * 3_600_000,
             max_open_requests: 4,
-            drift_threshold: 0.15,
-            drift_min_samples: 20,
         }
     }
 }
@@ -123,9 +118,6 @@ impl TriggerSettings {
             && (60_000..=86_400_000).contains(&e.quiet_ms)
             && (60_000..=86_400_000).contains(&r.request_ttl_ms)
             && (1..=32).contains(&r.max_open_requests)
-            && r.drift_threshold.is_finite()
-            && (0.0..=1.0).contains(&r.drift_threshold)
-            && r.drift_min_samples > 0
             && self.fo.validate()
             && e.strategy_health.validate()
     }
@@ -146,7 +138,6 @@ pub(crate) enum TriggerKind {
     AfterClose,
     Quiet,
     Agenda,
-    Drift,
     /// No accepted strategy can run today: replay references over recent
     /// sessions and register what passes.
     StrategySearch,
@@ -155,7 +146,7 @@ pub(crate) enum TriggerKind {
 
 impl TriggerKind {
     #[cfg(test)]
-    pub(crate) const ALL: [TriggerKind; 10] = [
+    pub(crate) const ALL: [TriggerKind; 9] = [
         Self::Schedule,
         Self::PreOpen,
         Self::StrategyHealth,
@@ -163,7 +154,6 @@ impl TriggerKind {
         Self::AfterClose,
         Self::Quiet,
         Self::Agenda,
-        Self::Drift,
         Self::StrategySearch,
         Self::Seal,
     ];
@@ -233,21 +223,6 @@ pub(crate) struct Ranked {
     pub score: f64,
 }
 
-/// A live ranker's realised and backtested hit rate, for the drift trigger.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct RankerStats {
-    pub name: String,
-    pub live_hit_rate: f64,
-    pub backtest_hit_rate: f64,
-    pub samples: u32,
-}
-
-/// The promoted rankers in live use. Rankers arrive in Phase 4; until then the
-/// built-in ranking has no backtest to drift from and the registry is empty.
-pub(crate) fn ranker_registry() -> Vec<RankerStats> {
-    Vec::new()
-}
-
 /// One scan cycle as the engine sees it.
 pub(crate) struct Observation<'a> {
     pub now: i64,
@@ -260,7 +235,6 @@ pub(crate) struct Observation<'a> {
     pub desk_budget_left: bool,
     pub research_budget_left: bool,
     pub requests_queued: usize,
-    pub rankers: &'a [RankerStats],
     /// A research lane is configured and this session's after-close turn has
     /// not been claimed on disk.
     pub after_close_due: bool,
@@ -287,7 +261,6 @@ pub(crate) struct TriggerEngine {
     quiet_at: Option<i64>,
     regime_seen: Option<String>,
     regime_cooldown_until: Option<i64>,
-    drifted: BTreeSet<String>,
     pre_open: bool,
     strategy_search: bool,
     health_cooldown_until: BTreeMap<String, i64>,
@@ -327,7 +300,6 @@ impl TriggerEngine {
         if o.requests_queued > 0 && !self.queued(TriggerKind::Request) {
             fired.push(Trigger::new(TriggerKind::Request, "lane_request", o.now));
         }
-        self.drift(o, &mut fired);
         if o.phase == Phase::Sealed && self.settings.review.seal && !self.sealed {
             self.sealed = true;
             fired.push(Trigger::new(TriggerKind::Seal, "session_sealed", o.now));
@@ -355,8 +327,7 @@ impl TriggerEngine {
 
     /// Rebuild what a restarted controller must not repeat from the
     /// session's journal: the once-a-session triggers stay spent, the regime
-    /// and health cooldowns run from when they fired, and reported drift stays
-    /// reported. A trigger that fired but no turn took or skipped waits again,
+    /// and health cooldowns run from when they fired. A trigger that fired but no turn took or skipped waits again,
     /// in the order it fired.
     pub(crate) fn restore(&mut self, fired: Vec<Trigger>, mut taken: Vec<Trigger>) {
         for trigger in fired {
@@ -396,15 +367,6 @@ impl TriggerEngine {
             (TriggerKind::StrategySearch, _) => self.strategy_search = true,
             (TriggerKind::Seal, _) => self.sealed = true,
             (TriggerKind::AfterClose, _) => self.after_close = true,
-            (TriggerKind::Drift, _) => {
-                if let Some(name) = trigger
-                    .instrument_key
-                    .as_deref()
-                    .and_then(|key| key.strip_prefix("ranker:"))
-                {
-                    self.drifted.insert(name.to_owned());
-                }
-            }
             _ => {}
         }
     }
@@ -552,22 +514,6 @@ impl TriggerEngine {
         {
             self.quiet_at = Some(o.now);
             fired.push(Trigger::new(TriggerKind::Quiet, "no_trade_activity", o.now));
-        }
-    }
-
-    fn drift(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        let r = &self.settings.research;
-        for ranker in o.rankers {
-            let gap = ranker.live_hit_rate - ranker.backtest_hit_rate;
-            if ranker.samples >= r.drift_min_samples
-                && gap.abs() >= r.drift_threshold
-                && self.drifted.insert(ranker.name.clone())
-            {
-                let mut trigger = Trigger::new(TriggerKind::Drift, "hit_rate_drift", o.now);
-                trigger.instrument_key = Some(format!("ranker:{}", ranker.name));
-                trigger.score = Some(gap);
-                fired.push(trigger);
-            }
         }
     }
 }

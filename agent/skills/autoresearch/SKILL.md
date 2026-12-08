@@ -29,7 +29,7 @@ autonomous hill-climbing session** across **three tracks: daily Indian
 equities, Nifty options and one-minute intraday equities**. The host gives you
 up to a 5-hour window, all research tools (`research_history`, `idea_record`,
 `finding_record`, `backtest`, `option_backtest`, `minute_backtest`,
-`shadow_status`, `option_compare`, plus `search`/`fetch` when configured) and
+`shadow_status`, plus `search`/`fetch` when configured) and
 full shell tools (`bash` with `nivra`, `curl`, `python3`, `numpy`, `pandas`,
 `scipy`, `sqlite3`).
 

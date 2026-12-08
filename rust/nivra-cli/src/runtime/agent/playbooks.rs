@@ -180,20 +180,6 @@ playbook!(
     ]
 );
 playbook!(
-    DRIFT,
-    "drift",
-    Research,
-    Report,
-    REPORT,
-    [
-        "research_history",
-        "backtest",
-        "backtest_result",
-        "bash",
-        "finding_record"
-    ]
-);
-playbook!(
     STRATEGY_SEARCH,
     "strategy_search",
     Research,
@@ -231,7 +217,6 @@ pub(crate) const fn playbook(kind: TriggerKind) -> &'static Playbook {
         TriggerKind::AfterClose => &AFTER_CLOSE,
         TriggerKind::Quiet => &QUIET,
         TriggerKind::Agenda => &AGENDA,
-        TriggerKind::Drift => &DRIFT,
         TriggerKind::StrategySearch => &STRATEGY_SEARCH,
         TriggerKind::Seal => &SEAL,
     }

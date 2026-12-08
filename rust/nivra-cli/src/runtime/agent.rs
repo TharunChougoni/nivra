@@ -48,12 +48,11 @@ impl Lane {
 
     /// The canonical role (`portfolio`, `researcher` or `reviewer`) journalled
     /// beside the lane name.
-    pub(crate) const fn model_role(self) -> nivra_store::research_memory::ModelRole {
-        use nivra_store::research_memory::ModelRole;
+    pub(crate) const fn role(self) -> &'static str {
         match self {
-            Lane::Desk => ModelRole::Portfolio,
-            Lane::Research => ModelRole::Researcher,
-            Lane::Review => ModelRole::Reviewer,
+            Lane::Desk => "portfolio",
+            Lane::Research => "researcher",
+            Lane::Review => "reviewer",
         }
     }
 }

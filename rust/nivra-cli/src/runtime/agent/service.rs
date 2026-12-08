@@ -6,9 +6,7 @@ use super::client::{Agent, AgentClient};
 use super::lanes::{self, LaneRunner, TurnContext};
 use super::protocol::{TurnStatus, Usage};
 use super::requests::Requests;
-use super::triggers::{
-    Observation, Phase, Ranked, Trigger, TriggerEngine, TriggerKind, ranker_registry,
-};
+use super::triggers::{Observation, Phase, Ranked, Trigger, TriggerEngine, TriggerKind};
 use super::{AgentMode, AgentSettings, Lane};
 use crate::runtime::market_archive::options::OptionWriter;
 use crate::runtime::options::{SpotQuote, chain, signal};
@@ -504,7 +502,6 @@ impl LaneService {
             0
         };
         let supervision = self.reads.supervision.read(c, cycle.cfg);
-        let rankers = ranker_registry();
         let fired = self.engine.observe(&Observation {
             now: cycle.now,
             minute: cycle.minute,
@@ -515,7 +512,6 @@ impl LaneService {
                 && self.fraction(Lane::Desk, &spent) < 1.0,
             research_budget_left: research && self.fraction(Lane::Research, &spent) < 1.0,
             requests_queued: requests,
-            rankers: &rankers,
             after_close_due: research
                 && phase == Phase::Sealed
                 && !lanes::root(c).join(lanes::AFTER_CLOSE_MARKER).exists(),

@@ -3,7 +3,6 @@ import type {
   LineageAttempt,
   LineageCampaign,
   LineageExperiment,
-  LineageShadow,
   ResearchFinding,
   ResearchIdea,
   ResearchResponse,
@@ -14,7 +13,6 @@ import {
   RESEARCH,
   RESEARCH_LOOP_LABELS,
   REFERENCE_STRATEGY_LABELS,
-  SHADOW_LABELS,
   plain,
 } from "../../labels";
 import { Hash } from "../../ui/controls";
@@ -79,14 +77,6 @@ function ExperimentChain({
   research: ResearchResponse;
 }) {
   const lineage = research.lineage;
-  const registration = (lineage?.registrations ?? []).find(
-    (r) => r.experiment_id === experiment.id,
-  );
-  const shadow: LineageShadow | undefined = registration?.library_id
-    ? (lineage?.shadow ?? []).find(
-        (s) => s.strategy_id === registration.library_id,
-      )
-    : undefined;
   const incumbent = (lineage?.incumbents ?? []).find(
     (i) => i.incumbent_experiment_id === experiment.id,
   );
@@ -157,52 +147,6 @@ function ExperimentChain({
               </StatusMark>
             ) : (
               <StatusMark status="pending">{plain(null)}</StatusMark>
-            ),
-          },
-          {
-            label: RESEARCH.registration,
-            value: registration ? (
-              <span className="flex flex-wrap items-center justify-end gap-2">
-                <StatusMark
-                  status={
-                    registration.state === "completed"
-                      ? "ok"
-                      : registration.state === "refused"
-                        ? "fault"
-                        : "pending"
-                  }
-                >
-                  {plain(registration.state, LINEAGE_LABELS)}
-                </StatusMark>
-                <Hash value={registration.library_id} />
-              </span>
-            ) : (
-              <span className="text-text-4">{RESEARCH.noRegistrations}</span>
-            ),
-          },
-          {
-            label: RESEARCH.shadow,
-            value: shadow ? (
-              <span className="flex flex-wrap items-center justify-end gap-2">
-                <StatusMark
-                  status={
-                    shadow.state === "completed"
-                      ? "ok"
-                      : shadow.state === "inconclusive"
-                        ? "fault"
-                        : "pending"
-                  }
-                >
-                  {plain(shadow.state, SHADOW_LABELS)}
-                </StatusMark>
-                <span className="num text-caption text-text-3">
-                  {count(shadow.sessions?.length)}{" "}
-                  {RESEARCH.shadowSessions.toLowerCase()} ·{" "}
-                  {RESEARCH.shadowUntil} {datetime(shadow.end_ms)}
-                </span>
-              </span>
-            ) : (
-              <span className="text-text-4">{RESEARCH.nothingYet}</span>
             ),
           },
           {

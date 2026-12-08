@@ -194,8 +194,6 @@ export const TRIGGER_LABELS: Record<string, string> = {
   adverse_move: "adverse move",
   quiet: "Quiet",
   strategy_search_done: "research finished a strategy search",
-  drift: "Drift",
-  hit_rate_drift: "hit rate drifting",
   seal: "Close",
   session_sealed: "session sealed",
   request: "Request",
@@ -1290,9 +1288,6 @@ export const STRATEGIES = {
   monthsCovered: (months: number) =>
     `The archive covers ${months} of 11 months`,
   tape: "Tape",
-  optionsReplay: "Options replay",
-  optionsCohortCapped: (kept: number, dropped: number) =>
-    `Kept ${kept} of ${kept + dropped} option chain checks; ${dropped} were left out so the replay stays bounded.`,
   nextStep: "Next step",
   nextWork: "Next work",
   loopAfterClose: (minutes: number) => {
@@ -1602,9 +1597,6 @@ export const RESEARCH = {
   frozen: "Frozen tape",
   evaluator: "Evaluator",
   review: "Review",
-  registered: "Registered",
-  registration: "Registration",
-  shadow: "Shadow",
   selection: "Selection",
   incumbent: "Incumbent",
   nothingYet: "Nothing yet",
@@ -1615,13 +1607,10 @@ export const RESEARCH = {
   holdoutWindow: (from: string, to: string) => `${from} to ${to}`,
   holdoutSealed:
     "These dates are sealed: research and comparisons cannot read them.",
-  shadowSessions: "Sessions",
-  shadowUntil: "Until",
   comparisons: "Diagnostic comparisons",
   comparisonsHint:
     "How the strategies the book could run today compare on tape it already traded. Metadata only.",
   noComparisons: "No comparisons yet.",
-  noRegistrations: "Not registered yet",
   workspace: "Workspace",
   workspaceHint:
     "Notes, strategy documents and records the research lane keeps. Read only.",

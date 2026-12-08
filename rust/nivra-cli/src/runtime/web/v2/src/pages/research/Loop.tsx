@@ -90,8 +90,6 @@ export function ResearchLoop({
     c = loop.campaign,
     latest = loop.latest,
     latestOutcome = latest ? experimentOutcome(latest) : null;
-  const cohortKept = loop.options?.cohort_observations ?? 0,
-    cohortDropped = loop.options?.cohort_dropped ?? 0;
   const detail = loop.reason_detail ? reasonDetail(loop.reason_detail) : null;
   const delay = loop.close_delay_minutes ?? 0;
   const waitingForDelay = loop.reason === "waiting_for_close_delay";
@@ -114,11 +112,6 @@ export function ResearchLoop({
         {waitingForDelay && delay > 0 && (
           <p className="text-dense text-text-3">
             {STRATEGIES.loopAfterClose(delay)}
-          </p>
-        )}
-        {cohortDropped > 0 && (
-          <p className="text-dense text-text-3">
-            {STRATEGIES.optionsCohortCapped(cohortKept, cohortDropped)}
           </p>
         )}
         <Facts

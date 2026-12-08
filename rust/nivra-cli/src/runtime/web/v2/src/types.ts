@@ -352,13 +352,6 @@ export interface ResearchLoopStatus {
     idea?: { family?: string; hypothesis?: string } | null;
   } | null;
   incumbents?: number;
-  options?: {
-    status?: string | null;
-    observations?: number | null;
-    cohort_observations?: number | null;
-    cohort_dropped?: number | null;
-    cohort_cap?: number | null;
-  } | null;
 }
 export type RevisionName =
   | "portfolio"
@@ -1318,12 +1311,6 @@ export interface LineageExperiment {
   evaluator_sha256?: string | null;
   attempts?: LineageAttempt[];
 }
-/** The registration an accepted experiment earned. */
-export interface LineageRegistration {
-  experiment_id?: number;
-  library_id?: string | null;
-  state?: string;
-}
 /** The forward evidence one registered strategy is collecting. */
 export interface LineageShadow {
   strategy_id?: string;
@@ -1351,7 +1338,6 @@ export interface LineageComparison {
 export interface ResearchLineage extends Availability {
   campaigns?: LineageCampaign[];
   experiments?: LineageExperiment[];
-  registrations?: LineageRegistration[];
   shadow?: LineageShadow[];
   incumbents?: LineageIncumbent[];
   comparisons?: LineageComparison[];
