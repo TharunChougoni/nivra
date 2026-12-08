@@ -187,6 +187,3 @@ pub(crate) fn executable(scan: &Scanner, key: &str, now: i64) -> Option<Quote> {
         })
         .cloned()
 }
-
-#[cfg(test)]
-mod tests;

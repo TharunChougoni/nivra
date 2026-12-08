@@ -357,27 +357,6 @@ pub(crate) struct Accepted<'a> {
     pub metadata: StrategyMetadata,
 }
 
-/// Grade stored report bytes. The host grades the tree it encoded with
-/// [`accept_parsed`]; tests and the bench grade bytes they read.
-#[cfg(test)]
-pub(crate) fn accept<'a>(
-    report: &'a [u8],
-    report_sha256: &str,
-    source: &'a [u8],
-    thresholds: &Thresholds,
-) -> Result<Accepted<'a>, Refused> {
-    let refused = |reason: Reason| Refused {
-        reasons: vec![reason],
-        figures: Value::Null,
-    };
-    if digest(report) != report_sha256 {
-        return Err(refused(Reason::ReportHashMismatch));
-    }
-    let value: Value =
-        serde_json::from_slice(report).map_err(|_| refused(Reason::ReportInvalid))?;
-    grade(report, &value, report_sha256, source, thresholds)
-}
-
 /// [`accept`] for a caller that made `report` from `value` with the canonical
 /// encoding, so the bytes are not parsed again.
 pub(crate) fn accept_parsed<'a>(

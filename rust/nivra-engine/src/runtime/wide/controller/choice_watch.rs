@@ -17,12 +17,12 @@ use std::{
 
 /// Atomically published controls, cash entries and options entries can come
 /// from a desk lane turn or an operator command in a separate process.
-pub(super) struct ChoiceWatch {
+pub(crate) struct ChoiceWatch {
     _stop: UnixStream,
 }
 
 impl ChoiceWatch {
-    pub(super) fn start(root: &Path, notify: Notify) -> Result<Self> {
+    pub(crate) fn start(root: &Path, notify: Notify) -> Result<Self> {
         let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
         let entries = |name: &str| -> Result<_> {
             let dir = root.join(name);
@@ -92,6 +92,3 @@ impl ChoiceWatch {
         Ok(Self { _stop: stop })
     }
 }
-
-#[cfg(test)]
-mod tests;

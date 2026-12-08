@@ -346,24 +346,6 @@ pub(crate) fn archive_window_tape(
     )
 }
 
-#[cfg(test)]
-pub(crate) fn archive_window_tape_with_universe(
-    c: &Config,
-    window: &ArchiveWindow,
-    capital: Amount,
-    limits: TapeLimits,
-    instruments: &[Instrument],
-) -> std::result::Result<(Option<ArchiveTape>, ArchiveWindowReport), ArchiveTapeError> {
-    archive_window_tape_with(
-        c,
-        window,
-        capital,
-        limits,
-        |_, _| Ok(instruments.to_vec()),
-        |_, universe, _| Ok((universe.keys().cloned().collect(), None)),
-    )
-}
-
 fn archive_window_tape_with(
     c: &Config,
     window: &ArchiveWindow,
@@ -701,12 +683,6 @@ impl ArchiveTape {
             }
         })
     }
-
-    /// Whether a replay reads the events the measuring pass kept.
-    #[cfg(test)]
-    pub(crate) fn held(&self) -> bool {
-        self.held.is_some()
-    }
 }
 
 /// One pass over a tape: the measured events, or a new archive read.
@@ -996,52 +972,5 @@ impl CheckedRow {
             ),
             key: row.key,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nivra_store::market_archive::ReplayQuoteFields;
-
-    #[test]
-    fn pushed_quote_without_prior_circuit_band_keeps_zero_instead_of_failing() {
-        let row = ReplayQuote {
-            receipt_ms: 1_796_631_000_000,
-            receipt_id: 1,
-            key: "NSE_EQ|INE002A01018".into(),
-            source_ms: 1_796_630_999_500,
-            screening: false,
-            pushed: true,
-            bid: 10_000,
-            ask: 10_005,
-            bid_qty: 100,
-            ask_qty: 100,
-            volume: 1_000,
-            lower_circuit: None,
-            upper_circuit: None,
-            open_interest: None,
-            deeper_bids: Vec::new(),
-            fields: ReplayQuoteFields {
-                session_vwap: None,
-                total_buy_qty: None,
-                total_sell_qty: None,
-            },
-            receipt_sha256: [0; 32],
-        };
-        let instrument = Instrument {
-            key: row.key.clone(),
-            symbol: "RELIANCE".into(),
-            series: "EQ".into(),
-            etf: false,
-            tick: Price::try_from(Amount::from_paise(5)).unwrap(),
-        };
-
-        let obs = check_observation(&row, &instrument, (0, 0), &[])
-            .expect("missing circuit band must not fail corporate-action adjustment")
-            .expect("valid pushed quote must produce an observation")
-            .observation(row, "deadbeef");
-        assert_eq!(obs.lower_circuit_limit, Amount::ZERO);
-        assert_eq!(obs.upper_circuit_limit, Amount::ZERO);
     }
 }

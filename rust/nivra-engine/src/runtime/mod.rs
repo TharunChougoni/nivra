@@ -614,7 +614,4 @@ fn run(path: &Path, probe: bool) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod remaining_settings_contract;
+mod e2e_tests;

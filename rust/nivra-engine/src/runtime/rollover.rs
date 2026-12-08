@@ -1160,14 +1160,6 @@ pub(super) fn market_closed(path: &Path, now: i64) -> Result<bool> {
         .is_open(nivra_core::time::Timestamp::from_epoch_millis(now)?)?)
 }
 
-/// Flat admission plus the calendar-closed carried rule. Kept for the
-/// behavioral admission tests; activation uses [`update_book`] directly.
-#[cfg(test)]
-pub(super) fn update_safe(path: &Path, now: i64) -> Result<bool> {
-    let book = update_book(path)?;
-    Ok(book.flat_safe || (book.carried_safe && market_closed(path, now)?))
-}
-
 /// Operator-stopped deployment admission: a stopped, non-halted book. Carried
 /// holdings are allowed because the book is preserved byte-for-byte and the
 /// controller stays stopped until an explicit resume.
@@ -1186,6 +1178,3 @@ pub(super) fn stopped_book_safe(path: &Path) -> Result<bool> {
 mod fresh;
 pub use fresh::open_fresh_entry;
 pub(super) use fresh::pending_for as pending_fresh_book;
-
-#[cfg(test)]
-mod tests;

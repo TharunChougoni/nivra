@@ -18,17 +18,6 @@ pub(crate) enum Terminal {
     Memory,
 }
 
-impl Terminal {
-    /// The tool that ends the turn, when one does.
-    #[cfg(test)]
-    pub(crate) const fn tool(self) -> Option<&'static str> {
-        match self {
-            Self::StrategySelect => Some("strategy_select"),
-            Self::Report | Self::Memory => None,
-        }
-    }
-}
-
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct Playbook {
     pub name: &'static str,
@@ -249,70 +238,4 @@ pub(crate) fn for_turn(lane: Lane, triggers: &[Trigger]) -> Vec<&'static Playboo
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime::agent::tools::{NATIVE_TOOLS, TOOLS};
-
-    fn lane_has(lane: Lane, name: &str) -> bool {
-        (lane == Lane::Research && NATIVE_TOOLS.contains(&name))
-            || TOOLS
-                .iter()
-                .any(|tool| tool.name == name && tool.lanes.contains(&lane))
-    }
-
-    #[test]
-    fn every_trigger_kind_has_a_playbook_its_lane_can_follow() {
-        let extras = [
-            &STRATEGY_HEALTH_LOSING,
-            &STRATEGY_HEALTH_REFUSALS,
-            &STRATEGY_HEALTH_IDLE,
-            &STRATEGY_HEALTH_FAILING,
-        ];
-        for book in TriggerKind::ALL.map(playbook).into_iter().chain(extras) {
-            let text = book.text.trim();
-            assert!(text.len() > 80, "{} has no text", book.name);
-            for section in ["Goal:", "Check:", "Finish:"] {
-                assert!(text.contains(section), "{} lacks {section}", book.name);
-            }
-            for tool in book.tools {
-                assert!(lane_has(book.lane, tool), "{} names {tool}", book.name);
-            }
-            if let Some(tool) = book.terminal.tool() {
-                assert!(book.tools.contains(&tool), "{} omits {tool}", book.name);
-                assert!(text.contains(tool), "{} never says {tool}", book.name);
-            }
-        }
-    }
-
-    #[test]
-    fn each_lane_ends_its_turns_with_its_own_call() {
-        let expect = |lane| match lane {
-            Lane::Desk => Terminal::StrategySelect,
-            Lane::Research => Terminal::Report,
-            Lane::Review => Terminal::Memory,
-        };
-        for kind in TriggerKind::ALL {
-            let book = playbook(kind);
-            assert_eq!(book.terminal, expect(book.lane), "{kind:?}");
-        }
-    }
-
-    #[test]
-    fn a_turn_carries_each_playbook_of_its_lane_once() {
-        let t = |kind| Trigger::new(kind, "r", 1);
-        let batch = [
-            t(TriggerKind::Schedule),
-            t(TriggerKind::Quiet),
-            t(TriggerKind::Schedule),
-        ];
-        let names: Vec<_> = for_turn(Lane::Desk, &batch)
-            .iter()
-            .map(|b| b.name)
-            .collect();
-        assert_eq!(names, ["schedule", "quiet"]);
-        assert!(for_turn(Lane::Research, &[t(TriggerKind::Schedule)]).is_empty());
-    }
 }

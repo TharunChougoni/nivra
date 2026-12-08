@@ -66,19 +66,3 @@ pub fn entry(token_file: &Path, config: Option<&Path>) -> ExitCode {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn loaded_config_supplies_only_its_exact_public_host() {
-        let mut c = super::super::tests::config(Path::new("fixture"));
-        assert!(configured_public_host(None).is_none());
-        assert!(configured_public_host(Some(&c)).is_none());
-        c.dashboard_public_host = Some("dashboard.example.test".to_owned().try_into().unwrap());
-        assert_eq!(
-            configured_public_host(Some(&c)).unwrap().as_str(),
-            "dashboard.example.test"
-        );
-    }
-}

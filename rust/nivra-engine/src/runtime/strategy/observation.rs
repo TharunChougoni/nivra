@@ -56,11 +56,6 @@ fn paise(amount: Amount, round: Round) -> Result<i64> {
     })
 }
 
-#[cfg(test)]
-fn text_paise(text: &str, round: Round) -> Result<i64> {
-    paise(Amount::parse(text)?, round)
-}
-
 fn book(
     portfolio: &Portfolio,
     sleeve: Sleeve,
@@ -320,23 +315,5 @@ impl<'a> Observation<'a> {
     /// The only instruments the call's actions may name.
     pub(crate) fn instruments(&self) -> Vec<Instrument> {
         self.instruments.values().copied().cloned().collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_fraction_of_a_paisa_never_flatters_the_strategy() {
-        let whole = |text: &str| {
-            [Round::Down, Round::Nearest, Round::Up].map(|round| text_paise(text, round).unwrap())
-        };
-        assert_eq!(whole("12.34"), [1_234; 3]);
-        assert_eq!(whole("12.344"), [1_234, 1_234, 1_235]);
-        assert_eq!(whole("12.345"), [1_234, 1_235, 1_235]);
-        assert_eq!(whole("-12.344"), [-1_235, -1_234, -1_234]);
-        assert_eq!(whole("-12.345"), [-1_235, -1_235, -1_234]);
-        assert_eq!(whole("-0.001"), [-1, 0, 0]);
     }
 }

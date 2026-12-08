@@ -53,17 +53,6 @@ impl OptionWriter {
     pub(super) fn stop(&mut self) {
         self.notify.take();
     }
-
-    /// A writer whose queue the test reads, with no archive behind it.
-    #[cfg(test)]
-    pub(in crate::runtime) fn fixture() -> (Self, impl FnMut() -> Option<(i64, OptionEvidence)>) {
-        let (writer, queue) = OptionQueue::channel(mpsc::sync_channel(1).0);
-        let read = move || {
-            let event = queue.receive.try_recv().ok()?;
-            Some((event.at_ms, event.evidence))
-        };
-        (writer, read)
-    }
 }
 
 pub(super) struct OptionQueue {

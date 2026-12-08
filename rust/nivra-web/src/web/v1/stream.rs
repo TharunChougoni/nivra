@@ -4,29 +4,19 @@ use std::collections::BTreeMap;
 #[derive(Clone)]
 pub(crate) enum EventSource {
     Global,
-    #[cfg(test)]
-    Test(Arc<TestFeed>),
 }
 impl EventSource {
     pub(crate) fn from_ctx(_ctx: &Ctx) -> Self {
-        #[cfg(test)]
-        if let Some(feed) = &_ctx.event_feed {
-            return Self::Test(feed.clone());
-        }
         Self::Global
     }
     pub(crate) fn snapshot(&self, after: u64) -> serde_json::Value {
         match self {
             Self::Global => crate::event_feed::snapshot(after),
-            #[cfg(test)]
-            Self::Test(feed) => feed.snapshot(after),
         }
     }
     pub(crate) fn wait(&self, after: u64, timeout: Duration) {
         match self {
             Self::Global => crate::event_feed::wait_after(after, timeout),
-            #[cfg(test)]
-            Self::Test(feed) => feed.wait(after, timeout),
         }
     }
 }
@@ -423,32 +413,4 @@ pub(crate) fn start_sse(
         })
         .map_err(|_| ("503 Service Unavailable", "stream_unavailable", None))?;
     Ok(())
-}
-
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct TestFeed {
-    state: Mutex<(u64, Vec<serde_json::Value>)>,
-    changed: std::sync::Condvar,
-}
-#[cfg(test)]
-impl TestFeed {
-    pub(crate) fn publish(&self, mut event: serde_json::Value) {
-        let mut state = self.state.lock().unwrap();
-        state.0 += 1;
-        event["seq"] = serde_json::json!(state.0);
-        state.1.push(event);
-        drop(state);
-        self.changed.notify_all();
-    }
-    pub(crate) fn snapshot(&self, after: u64) -> serde_json::Value {
-        let state = self.state.lock().unwrap();
-        serde_json::json!({"events":state.1.iter().filter(|v|v["seq"].as_u64().unwrap()>after).collect::<Vec<_>>(),"next":state.0,"gap":false,"epoch":"fixture"})
-    }
-    pub(crate) fn wait(&self, after: u64, timeout: Duration) {
-        let state = self.state.lock().unwrap();
-        let _ = self
-            .changed
-            .wait_timeout_while(state, timeout, |state| state.0 == after);
-    }
 }

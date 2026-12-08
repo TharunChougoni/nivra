@@ -18,10 +18,8 @@ mod options;
 pub(super) use options::policy as option_policy;
 mod qualification;
 mod settings;
-mod skills;
-mod stall;
-#[cfg(test)]
-mod tests;
+pub(crate) mod skills;
+pub(crate) mod stall;
 
 pub(crate) use coordinator::{StatusReader, Step, StepReport, step};
 pub(crate) use settings::AutoresearchSettings;

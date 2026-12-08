@@ -15,7 +15,7 @@ pub(crate) mod protocol;
 mod requests;
 pub(crate) mod service;
 mod tools;
-mod triggers;
+pub(crate) mod triggers;
 pub mod turn_cli;
 
 pub(crate) use brief::RegimeFacts;
@@ -37,8 +37,6 @@ pub enum Lane {
 }
 
 impl Lane {
-    #[cfg(test)]
-    pub(crate) const ALL: [Lane; 3] = [Lane::Desk, Lane::Research, Lane::Review];
     pub const fn as_str(self) -> &'static str {
         match self {
             Lane::Desk => "desk",
@@ -207,8 +205,3 @@ impl AgentSettings {
             .ok_or_else(|| "agent_lane_not_configured".into())
     }
 }
-
-#[cfg(test)]
-mod decision_journal_tests;
-#[cfg(test)]
-pub(crate) mod tests;

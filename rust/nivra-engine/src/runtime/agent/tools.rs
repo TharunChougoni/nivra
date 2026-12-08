@@ -12,10 +12,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// pi's coding tools on the research lane, as `agent/src/protocol.ts` names them.
-#[cfg(test)]
-pub(crate) const NATIVE_TOOLS: [&str; 7] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-
 const E: Lane = Lane::Desk;
 const R: Lane = Lane::Research;
 const V: Lane = Lane::Review;
@@ -337,33 +333,5 @@ impl ToolHost for LaneHost<'_> {
         if let Some(record) = self.on_usage.as_mut() {
             record(usage);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_reason_is_clipped_on_a_character_boundary_and_marked() {
-        assert_eq!(clip_reason("short and kept"), "short and kept");
-        let exact = "é".repeat(REASON_CHARS);
-        assert_eq!(clip_reason(&exact), exact);
-        let long = format!("{} {}", "₹".repeat(REASON_CHARS), "tail");
-        let clipped = clip_reason(&long);
-        assert_eq!(clipped.chars().count(), REASON_CHARS);
-        assert!(clipped.ends_with("…[clipped]"), "{clipped}");
-        assert!(clipped.starts_with("₹₹₹"));
-        // The published schema admits the long reason so pi forwards it.
-        let schema = strategy_select_definition();
-        assert_eq!(
-            schema["parameters"]["properties"]["reason"]["maxLength"],
-            REASON_SCHEMA_CHARS
-        );
-        assert_eq!(
-            crate::runtime::autoresearch::skill_verdict_definition()["parameters"]["properties"]["reason"]
-                ["maxLength"],
-            REASON_SCHEMA_CHARS
-        );
     }
 }

@@ -394,16 +394,6 @@ impl Worker {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn state(&self) -> &WorkerState {
-        &self.state
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pid(&self) -> Option<i32> {
-        Some(self.process.as_ref()?.pgid.load(Ordering::Acquire))
-    }
-
     pub(crate) fn error(&self) -> &str {
         &self.error
     }
@@ -658,12 +648,6 @@ impl Worker {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_call_finished(&mut self, now_ms: i64) -> bool {
-        self.drain_events(now_ms);
-        self.pending_reply.is_some() || !matches!(self.state, WorkerState::Busy { .. })
-    }
-
     /// Non-blocking poll for ready or reply events. Returns `Some(...)` if an
     /// active in-flight call finished on this poll.
     pub(crate) fn poll(&mut self, now_ms: i64) -> Option<WorkerReply> {
@@ -736,39 +720,6 @@ impl Worker {
                 self.record_failure("strategy_worker_busy", now_ms);
                 Err("strategy_worker_busy")
             }
-        }
-    }
-
-    /// Block until a starting worker is ready or has failed.
-    #[cfg(test)]
-    pub(crate) fn wait_ready(&mut self, now_ms: i64) -> Result<(), &'static str> {
-        while !self.ensure_ready(now_ms)? {
-            if matches!(self.state, WorkerState::Busy { .. }) {
-                return Err("strategy_worker_busy");
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        Ok(())
-    }
-
-    /// Run one encoded observation to its reply.
-    #[cfg(test)]
-    pub(crate) fn call_sync(&mut self, frame: Vec<u8>, now_ms: i64) -> WorkerReply {
-        let submitted = self
-            .wait_ready(now_ms)
-            .and_then(|()| self.submit(frame, now_ms));
-        if let Err(reason) = submitted {
-            return WorkerReply {
-                seq: 0,
-                received_at_ms: None,
-                outcome: Err(reason),
-            };
-        }
-        loop {
-            if let Some(reply) = self.poll(now_ms) {
-                return reply;
-            }
-            thread::sleep(Duration::from_millis(1));
         }
     }
 

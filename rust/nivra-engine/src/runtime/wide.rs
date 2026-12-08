@@ -8,17 +8,13 @@ use nivra_core::finance::{Amount, Price};
 use std::collections::{BTreeMap, BTreeSet};
 pub(crate) mod alerts;
 pub(in crate::runtime) mod controller;
-mod equity;
+pub(crate) mod equity;
 pub(super) use controller::run;
 mod operator;
-#[cfg(test)]
-use operator::resume_preflight;
 pub(super) use operator::{
     config_apply, planner_recover, planner_recover_protection_only, resume, risk_reset, stop,
 };
 mod reads;
-#[cfg(test)]
-use reads::*;
 mod shutdown;
 pub(in crate::runtime) mod strategy_run;
 mod tape;
@@ -616,31 +612,6 @@ impl QuoteEvidence {
     }
 }
 
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)] // Explicit transaction inputs, including the injectable post-lock clock.
-pub(super) fn commit_quotes(
-    db: &mut Connection,
-    c: &Config,
-    p: &mut Portfolio,
-    quotes: &BTreeMap<String, Quote>,
-    receipt: i64,
-    raw: &str,
-    clock: impl FnOnce() -> i64,
-) -> Result<()> {
-    commit_quotes_screened(
-        db,
-        c,
-        p,
-        QuoteReceipt {
-            quotes,
-            at: receipt,
-            evidence: &QuoteEvidence::recorded(raw.to_owned()),
-        },
-        clock,
-        false,
-    )?;
-    Ok(())
-}
 /// One quote response as the book commits it: its quotes, receipt time and
 /// archive evidence.
 struct QuoteReceipt<'a> {
@@ -691,25 +662,6 @@ fn commit_quotes_screened(
     tx.commit()?;
     *p = next;
     Ok(remaining_quotes)
-}
-#[cfg(test)]
-pub(super) fn check_closed_incident_guard(
-    db: &mut Connection,
-    c: &Config,
-    p: &mut Portfolio,
-    now: i64,
-) {
-    let original = p.clone();
-    let ticks: i64 = db
-        .query_row("SELECT count(*) FROM ticks", [], |r| r.get(0))
-        .unwrap();
-    planner_incident(db, c, p, now, "pi_paper_service_unavailable").unwrap();
-    assert_eq!(*p, original);
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM ticks", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        ticks
-    );
 }
 
 /// The paper policy or its agent could not attach: halt the open book for a
@@ -841,10 +793,6 @@ pub(crate) fn recent_refusals(db: &Connection, limit: usize) -> Result<Vec<serde
         .collect()
 }
 mod history;
-#[cfg(test)]
-pub(super) use history::{
-    HISTORY_ATTEMPT_RECOVERED, HISTORY_RECOVERY_RECEIPT_KIND, history_recovery_receipt_path,
-};
 pub(super) use history::{
     HistoryAttempts, history_attempt_window, history_recover, late_preparation_due,
 };
@@ -992,5 +940,3 @@ pub(super) fn prepare_history_instruments(c: &Config) -> Result<Vec<Instrument>>
     let client = data::Client::new(&c.market_data_transport)?;
     Ok(universe::prepare(&client, c)?.instruments)
 }
-#[cfg(test)]
-mod tests;

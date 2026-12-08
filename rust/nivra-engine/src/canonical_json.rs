@@ -28,17 +28,3 @@ fn reject_non_integer_numbers(value: &Value) -> Result<(), String> {
         _ => Ok(()),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    #[test]
-    fn sorts_keys_and_refuses_floats() {
-        assert_eq!(
-            super::bytes(&json!({"b":1,"a":{"d":[2,1],"c":"x"}})).unwrap(),
-            br#"{"a":{"c":"x","d":[2,1]},"b":1}"#
-        );
-        assert!(super::bytes(&json!({"a":1.5})).is_err());
-    }
-}

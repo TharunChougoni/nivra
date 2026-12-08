@@ -207,6 +207,3 @@ pub fn replay_entry(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

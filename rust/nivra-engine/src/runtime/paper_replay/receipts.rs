@@ -815,19 +815,3 @@ pub(crate) fn candidate_quotes(
         "interpolated":false
     }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replay_accepts_a_large_envelope_of_a_bounded_provider_body() {
-        // Escaping the original JSON when it is nested in the receipt adds bytes.
-        let body = json!({"status":"success","data":{},"padding":"\"".repeat(700_000)}).to_string();
-        let envelope =
-            json!({"received_ms":1000,"purpose":"scanner_metadata","body":body}).to_string();
-        assert!(body.len() < 2_000_000 && envelope.len() > 2_000_000);
-        let quote = archived_receipt(&BTreeMap::new(), 1001, Some(1000), &envelope, 1001).unwrap();
-        assert_eq!(quote.receipt_ms, 1000);
-    }
-}

@@ -602,19 +602,19 @@ fn failure_category(status: i64) -> &'static str {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Payload {
+pub(crate) struct Payload {
     source: String,
     event: String,
-    severity: String,
+    pub(crate) severity: String,
     session: Option<chrono::NaiveDate>,
     at: String,
     version: String,
     summary: String,
     details: Value,
-    dedupe_key: String,
+    pub(crate) dedupe_key: String,
 }
 impl Payload {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         self.source == "nivra"
             && Event::from_recorded_name(&self.event)
                 .is_some_and(|recorded| recorded.as_str() == self.event)
@@ -624,7 +624,11 @@ impl Payload {
     }
 }
 impl Payload {
-    fn new(event: Event, session: Option<chrono::NaiveDate>, mut details: Value) -> Self {
+    pub(crate) fn new(
+        event: Event,
+        session: Option<chrono::NaiveDate>,
+        mut details: Value,
+    ) -> Self {
         // A loop stall is one incident for the whole uninterrupted wait, named
         // by the night it began. The current session changes nightly, so it must
         // not split that incident into a new notice every night.
@@ -1424,6 +1428,3 @@ pub fn entry(config: Option<&Path>, test: bool, event: Option<Event>) -> ExitCod
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

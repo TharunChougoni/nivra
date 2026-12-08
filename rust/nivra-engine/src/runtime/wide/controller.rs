@@ -9,7 +9,7 @@ use crate::runtime::{
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-mod choice_watch;
+pub(crate) mod choice_watch;
 mod close;
 mod dispatch;
 mod health;
@@ -21,9 +21,6 @@ mod sleeves;
 mod strategy_inputs;
 mod trading;
 pub(in crate::runtime) mod view;
-
-#[cfg(test)]
-pub(super) use close::report_body;
 
 /// Explicit research-context availability, independent of the research worker
 /// status. A missing session end is reported as unavailable, never replaced by
@@ -598,11 +595,6 @@ impl Controller {
         Self::start_with_dashboard(c, true)
     }
 
-    #[cfg(test)]
-    pub(super) fn start_for_test(c: &Config) -> Result<Self> {
-        Self::start_with_dashboard(c, false)
-    }
-
     fn start_with_dashboard(c: &Config, bind_dashboard: bool) -> Result<Self> {
         c.archive_settings()?;
         let _daily_lock = rollover::controller_lock(c)?;
@@ -834,28 +826,6 @@ impl Controller {
             controller.archive_retry_at = millis().saturating_add(ARCHIVE_RESTART_MS);
         }
         Ok(controller)
-    }
-
-    /// Admit a frozen universe without the network, so a test can drive a
-    /// preparation pass the way a running controller does.
-    #[cfg(test)]
-    pub(super) fn admit_universe_for_test(&mut self, universe: Universe) {
-        self.tradable = universe.instruments.clone();
-        self.tradable_by_key = instrument_index(&self.tradable);
-        self.universe = Some(Rc::new(universe));
-    }
-
-    /// Whether the daily-volume read landed, and the ranking inputs it fed.
-    #[cfg(test)]
-    pub(super) fn volume_history_for_test(&self) -> (bool, Vec<Option<f64>>) {
-        (
-            self.volume_history_loaded,
-            self.scan
-                .samples
-                .values()
-                .map(|s| s.avg_daily_volume)
-                .collect(),
-        )
     }
 
     /// Feed this pass to the pi lanes. A lane failure is reported and never

@@ -229,6 +229,3 @@ pub(crate) fn observation(
         verdict: Some(json!({"escalate":false,"reason":"no_model_screen","prospects":[]})),
     }
 }
-
-#[cfg(test)]
-mod tests;

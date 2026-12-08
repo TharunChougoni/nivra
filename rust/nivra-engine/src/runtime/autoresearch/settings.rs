@@ -251,17 +251,3 @@ impl AutoresearchSettings {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paper_holdout_defaults_to_future_months_and_accepts_selection_window() {
-        let default: AutoresearchSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(default.paper_holdout, PaperHoldoutMode::FutureMonths);
-        let fast: AutoresearchSettings =
-            serde_json::from_str(r#"{"paper_holdout":"selection_window"}"#).unwrap();
-        assert_eq!(fast.paper_holdout, PaperHoldoutMode::SelectionWindow);
-    }
-}

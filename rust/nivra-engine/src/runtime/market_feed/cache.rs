@@ -405,14 +405,14 @@ pub(super) struct FullMix {
 }
 
 #[derive(Default)]
-pub(super) struct Cache {
+pub(crate) struct Cache {
     /// Socket A: the cash universe and index keys, LTPC only.
-    pub ltpc: Socket,
+    pub(super) ltpc: Socket,
     /// Socket B: held, shortlist, option chain and families, Full only.
-    pub full: Socket,
+    pub(super) full: Socket,
     /// Why socket B does not run; `None` while it runs.
     pub full_off: Option<&'static str>,
-    pub mix: FullMix,
+    pub(super) mix: FullMix,
     pub held: BTreeSet<String>,
     /// Shortlist keys socket B currently carries. Kept separate from
     /// `strategy_keys` so carried shortlist names skip the REST depth read even
@@ -446,7 +446,7 @@ impl Cache {
         (archive.pending.into_iter().collect(), archive.dropped)
     }
 
-    pub fn socket(&mut self, mode: SocketMode) -> &mut Socket {
+    pub(super) fn socket(&mut self, mode: SocketMode) -> &mut Socket {
         match mode {
             SocketMode::Ltpc => &mut self.ltpc,
             SocketMode::Full => &mut self.full,

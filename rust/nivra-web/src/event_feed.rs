@@ -99,27 +99,3 @@ fn snapshot_from(ring: &Mutex<Ring>, after: u64) -> Value {
 }
 #[cfg(test)]
 pub(crate) static TEST_FEED_LOCK: Mutex<()> = Mutex::new(());
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn waiting_releases_the_ring_and_wakes_on_a_summary_change() {
-        let _guard = TEST_FEED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let before = snapshot(0)["next"].as_u64().unwrap();
-        let waiter = std::thread::spawn(move || {
-            wait_after(before, std::time::Duration::from_secs(5));
-            snapshot(before)
-        });
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        summary_changed("\"0123456789abcdef\"", &json!({"fills":"0011223344556677"}));
-        summary_changed("not-an-etag", &json!({}));
-        let seen = waiter.join().unwrap();
-        let events = seen["events"].as_array().unwrap();
-        assert!(events.iter().any(
-            |e| e["kind"] == "summary_changed" && e["revisions"]["fills"] == "0011223344556677"
-        ));
-        assert!(events.iter().all(|e| e["etag"] != "not-an-etag"));
-    }
-}

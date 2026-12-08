@@ -8,8 +8,6 @@ use crate::runtime::strategy_library::Author;
 use nivra_core::finance::Amount;
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(test)]
-mod action_bench;
 mod archive_bars;
 pub(crate) mod comparison;
 mod recent_archive;
@@ -21,8 +19,6 @@ pub(crate) use archive_bars::{
 pub(crate) use comparison::Plan;
 pub(crate) use recent_archive::{RECENT_ARCHIVE_DATASET_ID, RecentArchiveWindow};
 pub(crate) use replay_jobs::{comparison_evidence, is_replay_job};
-#[cfg(test)]
-pub(crate) use strategy_replay::split_report;
 pub(crate) use strategy_replay::{ReplayGate, strategy_backtest};
 
 fn deserialize_params<'de, D>(deserializer: D) -> std::result::Result<Value, D::Error>

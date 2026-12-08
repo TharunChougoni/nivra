@@ -301,6 +301,3 @@ impl Library {
             .then_some("strategy_review_unsafe"))
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

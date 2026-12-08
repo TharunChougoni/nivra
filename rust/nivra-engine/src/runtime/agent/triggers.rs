@@ -145,19 +145,6 @@ pub(crate) enum TriggerKind {
 }
 
 impl TriggerKind {
-    #[cfg(test)]
-    pub(crate) const ALL: [TriggerKind; 9] = [
-        Self::Schedule,
-        Self::PreOpen,
-        Self::StrategyHealth,
-        Self::Request,
-        Self::AfterClose,
-        Self::Quiet,
-        Self::Agenda,
-        Self::StrategySearch,
-        Self::Seal,
-    ];
-
     pub(crate) const fn lane(self) -> Lane {
         super::playbooks::playbook(self).lane
     }
@@ -517,6 +504,3 @@ impl TriggerEngine {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

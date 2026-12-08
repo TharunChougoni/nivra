@@ -5,16 +5,16 @@
 //! socket, so one mode per socket gets that mode's individual limit.
 pub(super) mod archive;
 mod cache;
+pub(crate) use cache::Cache;
 pub(super) mod families;
 mod link;
 mod network;
 mod settings;
 pub(super) mod sim;
-mod wire;
+pub(crate) mod wire;
 
 use super::subscription_plan::{FullDemand, SocketMode, changes, full_plan};
 use super::*;
-use cache::Cache;
 pub(super) use cache::DepthUpdates;
 use families::Families;
 use link::{ConnectionPermit, Dynamic, Link, Wanted};
@@ -595,6 +595,3 @@ pub(super) fn observe_depth(
     sample.open_interest = point.open_interest;
     Ok(true)
 }
-
-#[cfg(test)]
-mod tests;

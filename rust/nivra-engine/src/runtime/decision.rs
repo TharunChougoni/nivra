@@ -182,8 +182,3 @@ pub(crate) fn activity_analytics(c: &Config, portfolio: &Portfolio) -> Result<Va
     }
     .to_json())
 }
-
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-pub(crate) use tests::decision_fixture_config;

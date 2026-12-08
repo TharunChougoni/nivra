@@ -419,7 +419,7 @@ impl StrategyRun {
         self.host.peak_rss_kib()
     }
 
-    pub(super) fn desired_id(&self) -> Option<&str> {
+    pub(crate) fn desired_id(&self) -> Option<&str> {
         self.active.as_ref().map(|active| active.run_id.as_str())
     }
 
@@ -603,29 +603,6 @@ impl StrategyRun {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn settle_startup(
-        &mut self,
-        db: &Connection,
-        c: &Config,
-        now: i64,
-    ) -> Result<Option<usize>> {
-        let top_n = self.ready(db, c, now)?;
-        if self.host.desired_starting() {
-            let _ = self.host.wait_live_ready(now);
-            self.prune_known();
-            if top_n.is_none() {
-                return self.ready(db, c, now);
-            }
-        }
-        Ok(top_n)
-    }
-
-    #[cfg(test)]
-    pub(super) fn host(&self) -> &StrategyHost {
-        &self.host
-    }
-
     /// Submit `frozen` non-blockingly to the live worker. Call [`Self::ready`] first.
     pub(in crate::runtime) fn start(
         &mut self,
@@ -704,19 +681,6 @@ impl StrategyRun {
         self.calls += 1;
         self.last_call_at_ms = Some(frozen.at_ms);
         self.in_flight = Some(flight);
-    }
-
-    #[cfg(test)]
-    pub(super) fn wait(&mut self) {
-        while let Some(flight) = &self.in_flight {
-            if flight.immediate_error.is_some()
-                || flight.activation_generation != self.host.activation_generation()
-                || self.host.is_call_finished(&flight.worker_key, i64::MAX)
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
     }
 
     /// Apply a finished call. `clock` is sampled after the book transaction

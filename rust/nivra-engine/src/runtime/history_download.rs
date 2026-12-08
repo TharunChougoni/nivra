@@ -445,6 +445,3 @@ pub fn entry(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

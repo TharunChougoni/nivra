@@ -22,8 +22,6 @@ use ops::*;
 use revision::*;
 pub(crate) use series::ArchiveReader;
 use series::*;
-#[cfg(test)]
-pub(crate) use stream::TestFeed;
 use stream::*;
 pub(crate) use stream::{PriceBatches, poll_events, start_sse, wants_sse};
 #[cfg(test)]
@@ -162,12 +160,3 @@ fn page_offset(query: &router::Query, key: &str) -> std::result::Result<usize, &
         Some(_) => Err("page_cursor_invalid"),
     }
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod event_tests;
-
-#[cfg(test)]
-mod research_tests;

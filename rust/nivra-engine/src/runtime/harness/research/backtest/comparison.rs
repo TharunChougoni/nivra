@@ -822,6 +822,3 @@ fn measure(receipts: (i64, i64), plan: &Plan) -> std::result::Result<Window, &'s
         to_ms,
     })
 }
-
-#[cfg(test)]
-mod tests;

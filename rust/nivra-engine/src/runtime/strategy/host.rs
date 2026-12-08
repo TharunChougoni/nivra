@@ -2,8 +2,6 @@
 //! (`WorkerKey = (source_sha256, params_sha256)`), running one live worker with
 //! non-blocking hot swap and activation generation tracking, plus one
 //! independent shadow slot.
-#[cfg(test)]
-use super::worker::WorkerState;
 use super::worker::{Worker, WorkerConfig, WorkerKey};
 use crate::runtime::{controller_events::Notify, wide::strategy_run::shadow::ShadowSlot};
 use nivra_core::replay::digest;
@@ -56,15 +54,6 @@ impl StrategyHost {
 
     pub(crate) fn desired_key(&self) -> Option<&WorkerKey> {
         self.desired_live.as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn desired_starting(&self) -> bool {
-        self.desired_live.as_ref().is_some_and(|key| {
-            self.workers
-                .get(key)
-                .is_some_and(|w| matches!(w.state(), WorkerState::Starting))
-        })
     }
 
     fn current(&self) -> Option<&Worker> {
@@ -292,14 +281,6 @@ impl StrategyHost {
         Ok((self.activation_generation, seq))
     }
 
-    /// Poll a specific live worker call non-blockingly.
-    #[cfg(test)]
-    pub(crate) fn is_call_finished(&mut self, key: &WorkerKey, now_ms: i64) -> bool {
-        self.workers
-            .get_mut(key)
-            .is_none_or(|worker| worker.is_call_finished(now_ms))
-    }
-
     pub(crate) fn poll_call(
         &mut self,
         key: &WorkerKey,
@@ -312,25 +293,5 @@ impl StrategyHost {
             reply.outcome = Err("strategy_output_invalid");
         }
         Some(reply)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn wait_live_ready(&mut self, now_ms: i64) -> Result<(), &'static str> {
-        if let Some(desired) = self.desired_live.clone()
-            && let Some(worker) = self.workers.get_mut(&desired)
-        {
-            worker.wait_ready(now_ms)?;
-            if self.live.as_ref() != Some(&desired) {
-                let previous = self.live.replace(desired.clone());
-                self.activation_generation = self.activation_generation.wrapping_add(1);
-                if let Some(old) = previous
-                    && old != desired
-                {
-                    self.retiring
-                        .insert(old, now_ms.saturating_add(RETIRE_GRACE_MS));
-                }
-            }
-        }
-        Ok(())
     }
 }

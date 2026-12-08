@@ -12,7 +12,7 @@ use std::time::Duration;
 /// Every bar experiment of a campaign is scored on exactly these inputs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::runtime::autoresearch) struct BarManifest {
+pub(crate) struct BarManifest {
     pub protocol: u32,
     pub abi: String,
     pub window: BarWindow,
@@ -39,7 +39,7 @@ pub(in crate::runtime::autoresearch) fn complete_month_end(to: NaiveDate) -> Opt
 }
 
 /// The bar manifest a campaign ending on `to` freezes.
-pub(in crate::runtime::autoresearch) fn campaign_manifest(
+pub(crate) fn campaign_manifest(
     c: &Config,
     cfg: &PlannerConfig,
     settings: &AutoresearchSettings,
@@ -256,7 +256,7 @@ fn universe_limitation(release: Option<&ReleaseRef>) -> String {
 /// special session is a real session, so it is accepted when archived and not
 /// required when absent; a vendor gap on a Sunday must not stall the loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::runtime::autoresearch) struct CoverageGap {
+pub(crate) struct CoverageGap {
     pub expected_months: usize,
     pub months: usize,
     pub missing: Vec<NaiveDate>,
@@ -289,7 +289,7 @@ impl std::error::Error for CoverageGap {}
 /// Compare the archive's daily-bar dates with the calendar the campaign froze.
 /// `None` means the window is complete; `Some` names the days that differ so a
 /// waiting loop reports them by date instead of a bare boolean.
-pub(in crate::runtime::autoresearch) fn coverage(
+pub(crate) fn coverage(
     c: &Config,
     manifest: &BarManifest,
     snapshot: &BarSnapshot,
@@ -341,7 +341,7 @@ pub(in crate::runtime::autoresearch) fn coverage(
 }
 
 /// How long one snapshot read of a campaign window may take.
-pub(in crate::runtime::autoresearch) const SNAPSHOT_BUDGET: Duration = Duration::from_secs(20);
+pub(crate) const SNAPSHOT_BUDGET: Duration = Duration::from_secs(20);
 
 /// The snapshot a new bar submission scores against. A research history
 /// release pinned by its checksum cannot change, so only its metadata is
@@ -371,7 +371,7 @@ pub(in crate::runtime::autoresearch) fn current_snapshot(
 /// The window's snapshot from its one source. A research history release
 /// comes back pinned to the manifest the read used, so a campaign that named
 /// only the dataset freezes the release that was active.
-pub(in crate::runtime::autoresearch) fn read_snapshot(
+pub(crate) fn read_snapshot(
     c: &Config,
     release: Option<&ReleaseRef>,
     window: &BarWindow,

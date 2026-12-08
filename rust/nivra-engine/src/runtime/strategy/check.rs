@@ -75,13 +75,13 @@ pub(crate) enum Kind {
 pub struct Args {
     /// The `.luau` strategy.
     #[arg(long)]
-    source: PathBuf,
+    pub(crate) source: PathBuf,
     /// Its parameters; the `.params.json` file beside the source when absent.
     #[arg(long)]
-    params: Option<PathBuf>,
+    pub(crate) params: Option<PathBuf>,
     /// What the strategy is; its entrypoint says so when absent.
     #[arg(long, value_enum)]
-    kind: Option<Kind>,
+    pub(crate) kind: Option<Kind>,
 }
 
 /// What a script that passed did, or where it broke its contract.
@@ -647,90 +647,4 @@ fn bars(source: &str, declared: &Declared) -> Checked {
         "batches": times.len(),
         "targets": targets,
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime::strategy_library::reference;
-
-    #[test]
-    fn strategy_check_passes_shipped_strategies_and_names_what_a_broken_one_did() {
-        let file = |path: &str| {
-            let found = reference::FILES.iter().find(|(name, _)| *name == path);
-            std::str::from_utf8(found.unwrap().1).unwrap()
-        };
-        let run = |source: &str, file: Value, kind| {
-            let params = file.get("params").cloned().unwrap_or_else(|| json!({}));
-            let outcome = check(source, &Declared { params, file }, kind);
-            report(Path::new("s.luau"), source, &outcome)
-        };
-        // A script reads each feature by the name the archive records.
-        for feature in features(10_000, 0.5, 60).keys() {
-            assert_eq!(json!(feature), feature.as_str());
-        }
-        for (name, kind, traded) in [
-            ("order_book_imbalance", "action", "actions"),
-            ("nifty_option_orb_vwap", "action", "actions"),
-            ("minute_opening_range_breakout", "bar", "targets"),
-        ] {
-            let params = serde_json::from_str(file(&format!("{name}.params.json"))).unwrap();
-            let report = run(file(&format!("{name}.luau")), params, None);
-            assert_eq!(
-                (&report["status"], &report["kind"]),
-                (&json!("ok"), &json!(kind))
-            );
-            assert!(report[traded].as_u64() > Some(0), "{report}");
-        }
-
-        let buy = |price: &str, exit: &str| {
-            format!(
-                "function on_observation(obs) for _, p in obs.prospects do
-                    local ask = obs.quotes[p.key].ask_paise
-                    return {{ {{ instrument_key = p.key, side = 'buy', rationale = '',
-                        max_price_paise = {price}, exit_intent = {{ {exit} }} }} }}
-                end return {{}} end"
-            )
-        };
-        for (source, code, location, message) in [
-            (
-                "function on_observation(obs)\nreturn obs.qoutes end".to_owned(),
-                "runtime_error",
-                json!("s.luau:2"),
-                "unknown field: qoutes",
-            ),
-            (
-                "local x =\n".into(),
-                "syntax_error",
-                json!("s.luau:2"),
-                "Expected identifier",
-            ),
-            ("x = 1".into(), "entrypoint_missing", json!(null), "on_bars"),
-            (
-                buy("ask + 1", "stop_paise = ask - 100"),
-                "action_price_tick",
-                json!(null),
-                "refused action 1",
-            ),
-            (
-                buy("ask", ""),
-                "action_stop_required",
-                json!(null),
-                "call 1",
-            ),
-            (
-                buy("0 / 0", "stop_paise = 5"),
-                "output_invalid",
-                json!(null),
-                "must be finite",
-            ),
-        ] {
-            let report = run(&source, json!({}), None);
-            assert_eq!(report["status"], "failed", "{source}");
-            assert_eq!(report["code"], code, "{report}");
-            assert_eq!(report["location"], location, "{report}");
-            let said = report["message"].as_str().unwrap();
-            assert!(said.contains(message), "{report}");
-        }
-    }
 }

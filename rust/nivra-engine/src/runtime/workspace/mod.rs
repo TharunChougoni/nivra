@@ -244,43 +244,6 @@ impl WorkspaceRoot {
     }
 }
 
-/// The root a scope resolves to for the test config, whose sessions root
-/// is `<book>/sessions`.
-#[cfg(test)]
-pub(crate) fn test_root(
-    book: &Path,
-    settings: &WorkspaceSettings,
-    scope: WorkspaceScope,
-) -> WorkspaceRoot {
-    match scope {
-        WorkspaceScope::Decision => WorkspaceRoot::book(book, settings).unwrap(),
-        WorkspaceScope::Research | WorkspaceScope::ResearchSandbox => test_research_root(book, &[]),
-    }
-}
-
-/// The research root of the test config with these fallbacks configured.
-#[cfg(test)]
-pub(crate) fn test_research_root(book: &Path, fallback: &[&str]) -> WorkspaceRoot {
-    let base = book.join("sessions").join("research");
-    WorkspaceRoot {
-        root: base.join("workspace"),
-        base,
-        research: true,
-        fallback: fallback.iter().map(|name| (*name).to_owned()).collect(),
-        skills: None,
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn execute_scoped(
-    book: &Path,
-    settings: &WorkspaceSettings,
-    scope: WorkspaceScope,
-    op: WorkspaceOp,
-) -> Result<Value> {
-    execute_in_root(&test_root(book, settings, scope), settings, scope, op)
-}
-
 pub(crate) fn execute_in_root(
     root: &WorkspaceRoot,
     settings: &WorkspaceSettings,
@@ -736,6 +699,3 @@ fn current_uid() -> u32 {
         .map(|metadata| metadata.uid())
         .unwrap_or(u32::MAX)
 }
-
-#[cfg(test)]
-mod tests;

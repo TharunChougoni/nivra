@@ -36,7 +36,7 @@ fn schema(db: &Connection) -> Result<()> {
 }
 
 /// Record one checkpoint on the series and, when the tail changed, in the book.
-pub(super) fn sample(
+pub(crate) fn sample(
     db: &Connection,
     session: NaiveDate,
     series: &mut EquitySeries,
@@ -63,7 +63,7 @@ pub(super) fn sample(
 }
 
 /// Replay this session's recorded checkpoints into a fresh series.
-pub(super) fn restore(
+pub(crate) fn restore(
     db: &Connection,
     session: NaiveDate,
     series: &mut EquitySeries,

@@ -510,6 +510,3 @@ pub fn entry(cmd: Command) -> ExitCode {
         }
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

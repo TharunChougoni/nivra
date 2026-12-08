@@ -560,6 +560,3 @@ pub(crate) fn context(
         ]
     })
 }
-
-#[cfg(test)]
-mod tests;

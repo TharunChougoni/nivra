@@ -17,13 +17,10 @@ use std::path::Component;
 
 mod bars;
 mod quotes;
+pub(super) use bars::{BarManifest, CoverageGap, complete_month_end, ensure_campaign};
+pub(crate) use bars::{SNAPSHOT_BUDGET, read_snapshot};
 #[cfg(test)]
-pub(super) use bars::campaign_manifest;
-#[cfg(test)]
-pub(super) use bars::coverage;
-pub(super) use bars::{
-    BarManifest, CoverageGap, SNAPSHOT_BUDGET, complete_month_end, ensure_campaign, read_snapshot,
-};
+pub(crate) use bars::{campaign_manifest, coverage};
 use quotes::{QuoteManifest, Translation, run_quote};
 
 /// Canonical JSON for hashing: keys sorted, compact. Floats are kept as the
@@ -35,7 +32,7 @@ fn canonical(value: &Value) -> Result<Vec<u8>> {
 }
 
 /// The candidate compute limits every loop evaluation runs under.
-pub(super) fn candidate_settings(cfg: &PlannerConfig) -> Result<CandidateComputeSettings> {
+pub(crate) fn candidate_settings(cfg: &PlannerConfig) -> Result<CandidateComputeSettings> {
     cfg.research_tools
         .as_ref()
         .ok_or("autoresearch_research_tools_missing")?

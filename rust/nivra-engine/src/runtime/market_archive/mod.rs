@@ -7,13 +7,9 @@ use std::{
 };
 
 mod book;
-#[cfg(test)]
-pub(super) use book::import as import_book;
 pub(super) mod capture;
 pub(super) mod corporate;
 mod history;
-#[cfg(test)]
-pub(super) use history::{ImportSummary, import};
 mod maintenance;
 mod nse_actions;
 pub mod option_backtest;
@@ -21,8 +17,6 @@ pub mod option_backtest;
 pub(super) mod normalize;
 pub(super) mod options;
 mod spreads;
-#[cfg(test)]
-mod tests;
 mod universes;
 
 #[derive(Args)]
@@ -386,100 +380,4 @@ pub fn entry(command: Command) -> ExitCode {
 pub(crate) fn from_paise(paise: i64) -> Result<nivra_core::finance::Amount> {
     use nivra_core::finance::Amount;
     Ok(Amount::from_integer(paise).checked_div(Amount::from_integer(100))?)
-}
-
-/// Re-create an older schema in an isolated archive test database.
-#[cfg(test)]
-pub(crate) fn restore_legacy_schema(db: &mut ArchiveClient, version: i32) -> Result<()> {
-    let mut tx = db.transaction()?;
-    // Schema 7 stores the session VWAP in whole paise. Restore the
-    // `double precision` column this version carried, so `archive init` has
-    // to convert it. A compressed chunk is decompressed first: TimescaleDB
-    // cannot retype a column inside one.
-    if version >= 4 {
-        let tables: &[&str] = if version >= 5 {
-            &["quote_obs", "feed_obs"]
-        } else {
-            &["quote_obs"]
-        };
-        for table in tables {
-            tx.batch_execute(&format!(
-                "SELECT decompress_chunk(chunk, true) FROM show_chunks('{table}') chunk;
-                 ALTER TABLE {table}
-                     ALTER COLUMN session_vwap TYPE double precision
-                     USING session_vwap::double precision / 100;
-                 ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {table}_session_vwap_check"
-            ))?;
-        }
-    }
-    if version <= 4 {
-        tx.batch_execute(
-            "DROP TABLE feed_obs;
-             DROP TABLE corporate_actions;
-             ALTER TABLE receipts DROP CONSTRAINT receipts_kind_check;
-             ALTER TABLE receipts ADD CONSTRAINT receipts_kind_check
-                 CHECK (kind IN (1, 2, 3))",
-        )?;
-    }
-    if version <= 3 {
-        tx.batch_execute(
-            "DROP TABLE quote_replay_backfill;
-             ALTER TABLE quote_obs DROP COLUMN session_vwap, DROP COLUMN total_buy_qty,
-                                   DROP COLUMN total_sell_qty;
-             DROP FUNCTION market_archive_guard_quote_mutation() CASCADE;
-             CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON quote_obs
-                 FOR EACH ROW EXECUTE FUNCTION market_archive_reject_mutation()",
-        )?;
-    }
-    if version <= 2 {
-        tx.batch_execute("DROP TABLE session_universes")?;
-    }
-    if version == 1 {
-        tx.batch_execute("DROP TABLE option_evidence")?;
-    }
-    tx.execute("UPDATE schema_version SET version = $1", &[&version])?;
-    tx.commit()?;
-    Ok(())
-}
-
-/// Settings for a new, empty database on the disposable TimescaleDB that
-/// `NIVRA_ARCHIVE_TEST_URL` names, so ignored tests never see each other's rows.
-#[cfg(test)]
-pub(crate) fn test_settings(dir: &Path) -> Result<MarketArchiveSettings> {
-    use std::{
-        io::Write,
-        os::unix::fs::OpenOptionsExt,
-        sync::atomic::{AtomicU32, Ordering},
-        time::{SystemTime, UNIX_EPOCH},
-    };
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let url = std::env::var("NIVRA_ARCHIVE_TEST_URL")?;
-    let (scheme, rest) = url.split_once("://").ok_or("fixture_url")?;
-    let (auth, location) = rest.rsplit_once('@').ok_or("fixture_url")?;
-    let (user, password) = auth.split_once(':').ok_or("fixture_url")?;
-    let host = location.split_once('/').map_or(location, |(host, _)| host);
-    let database = format!(
-        "nivra_test_{}_{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed),
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros()
-    );
-    let mut admin =
-        market_archive::connect(&format!("{scheme}://{user}@{host}/postgres"), password)?;
-    // CREATE DATABASE waits for a checkpoint, which can outlast the 3 s client
-    // timeout, and it cannot share a multi-statement batch.
-    admin.batch_execute("SET statement_timeout = 0")?;
-    admin.batch_execute(&format!("CREATE DATABASE {database}"))?;
-    let password_file = dir.join("archive-password");
-    std::fs::OpenOptions::new()
-        .create_new(true)
-        .mode(0o600)
-        .write(true)
-        .open(&password_file)?
-        .write_all(password.as_bytes())?;
-    Ok(MarketArchiveSettings {
-        url: format!("{scheme}://{user}@{host}/{database}"),
-        password_file,
-        retention: Default::default(),
-    })
 }

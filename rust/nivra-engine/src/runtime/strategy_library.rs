@@ -1036,6 +1036,3 @@ pub fn entry(config: &Path, command: Command) -> ExitCode {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

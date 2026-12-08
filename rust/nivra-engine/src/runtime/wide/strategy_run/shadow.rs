@@ -33,11 +33,6 @@ fn cash_view(p: &Portfolio) -> Option<SleeveView> {
 }
 
 impl StrategyRun {
-    #[cfg(test)]
-    pub(in crate::runtime::wide) fn host_shadow_fixture(&mut self, slot: shadow::ShadowSlot) {
-        self.host.shadow = Some(slot);
-    }
-
     pub(in crate::runtime::wide) fn start_shadow(&mut self, setup: shadow::Setup) -> Result<()> {
         let slot = ShadowSlot::start(setup)?;
         slot.permit_worker(true);
@@ -313,16 +308,6 @@ impl ShadowSlot {
             }
             self.shared.missed_scans.fetch_add(1, Relaxed);
         }
-    }
-
-    #[cfg(test)]
-    pub(in crate::runtime::wide) fn ready(&self) -> bool {
-        self.shared.worker_ready.load(Relaxed)
-    }
-
-    #[cfg(test)]
-    pub(in crate::runtime::wide) fn busy(&self) -> bool {
-        self.shared.observation_pending.load(Relaxed)
     }
 
     fn close(&mut self, close: Close) {

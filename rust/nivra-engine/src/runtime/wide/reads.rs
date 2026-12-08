@@ -132,22 +132,6 @@ impl ReadOutcome {
     }
 }
 
-#[cfg(test)]
-impl FetchedQuoteRows {
-    pub(in crate::runtime::wide) fn from_raw(requested: i64, receipt: i64, raw: String) -> Self {
-        let mut body: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        let serde_json::Value::Object(rows) = body["data"].take() else {
-            panic!("invalid fixture quote data");
-        };
-        Self {
-            requested,
-            receipt,
-            raw,
-            rows,
-        }
-    }
-}
-
 /// Commit the receipt bytes to the archive before the ledger can publish a
 /// reference. A failure is explicit evidence debt: the caller records a gap at
 /// the original receipt time instead of a reference it cannot honour.

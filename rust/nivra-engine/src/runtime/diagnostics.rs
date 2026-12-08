@@ -90,36 +90,3 @@ fn write(directory: &Path, at_ms: i64, event: &str, detail: Value) -> std::io::R
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diagnostics_are_redacted_appended_and_capped_once() {
-        let dir = tempfile::tempdir().unwrap();
-        note(
-            dir.path(),
-            1,
-            "failure",
-            json!({"reason":"feed_down","token":"abc","detail":"Bearer xyz"}),
-        );
-        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
-        let line: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-        assert_eq!(
-            line,
-            json!({"at_ms":1,"event":"failure","reason":"feed_down","detail":"[redacted]"})
-        );
-        let filler = "x".repeat(10_000);
-        for at in 0..120 {
-            note(dir.path(), at, "health", json!({"health":filler}));
-        }
-        let text = std::fs::read(dir.path().join(FILE)).unwrap();
-        assert!(text.len() as u64 <= MAX_BYTES + CAPPED.len() as u64);
-        assert!(text.ends_with(CAPPED));
-        assert_eq!(
-            text.windows(CAPPED.len()).filter(|w| *w == CAPPED).count(),
-            1
-        );
-    }
-}

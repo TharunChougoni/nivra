@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod address;
+pub(crate) mod address;
 
 /// Size bound of the session's tool-call record.
 pub(crate) const LOG_MAX_BYTES: u64 = 1_048_576;
@@ -1128,6 +1128,3 @@ fn append_log(dir: &Path, entry: &LogEntry<'_>) {
     };
     let _ = file.write_all(&line);
 }
-
-#[cfg(test)]
-mod tests;

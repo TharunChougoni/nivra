@@ -172,7 +172,7 @@ fn retain(dir: &Path, keep: impl Fn(&str, &fs::Metadata) -> bool) -> Result<()> 
 
 /// Make `skills/` hold exactly the approved revisions: a directory per skill
 /// with its `SKILL.md` and nothing else.
-pub(super) fn materialize(workspace: &Path, store: &Store) -> Result<usize> {
+pub(crate) fn materialize(workspace: &Path, store: &Store) -> Result<usize> {
     let skills = workspace.join("skills");
     if fs::symlink_metadata(&skills).is_ok_and(|meta| !meta.is_dir()) {
         return Err("workspace_symlink".into());

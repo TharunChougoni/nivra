@@ -24,24 +24,24 @@ fn parse_f64_price(value: f64) -> Option<Price> {
 // Wire tags copied from the adjacent reviewed provider proto. Unknown fields
 // are skipped. A feed key is the identity; the wire carries no stock symbol.
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Ltpc {
+pub(crate) struct Ltpc {
     #[prost(double, tag = "1")]
-    pub(super) ltp: f64,
+    pub(crate) ltp: f64,
     #[prost(int64, tag = "2")]
-    pub(super) ltt: i64,
+    pub(crate) ltt: i64,
     #[prost(int64, tag = "3")]
-    pub(super) ltq: i64,
+    pub(crate) ltq: i64,
     #[prost(double, tag = "4")]
-    pub(super) cp: f64,
+    pub(crate) cp: f64,
 }
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Feed {
+pub(crate) struct Feed {
     #[prost(oneof = "FeedKind", tags = "1, 2, 3")]
-    pub(super) kind: Option<FeedKind>,
+    pub(crate) kind: Option<FeedKind>,
 }
 
 #[derive(Clone, PartialEq, prost::Oneof)]
-pub(super) enum FeedKind {
+pub(crate) enum FeedKind {
     #[prost(message, tag = "1")]
     Ltpc(Ltpc),
     #[prost(message, tag = "2")]
@@ -51,38 +51,38 @@ pub(super) enum FeedKind {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct FullFeed {
+pub(crate) struct FullFeed {
     // IndexFullFeed (tag 2) carries no executable depth.
     #[prost(message, optional, tag = "1")]
-    pub(super) market: Option<MarketFullFeed>,
+    pub(crate) market: Option<MarketFullFeed>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct MarketFullFeed {
+pub(crate) struct MarketFullFeed {
     #[prost(message, optional, tag = "1")]
-    pub(super) ltpc: Option<Ltpc>,
+    pub(crate) ltpc: Option<Ltpc>,
     #[prost(message, optional, tag = "2")]
-    pub(super) levels: Option<MarketLevel>,
+    pub(crate) levels: Option<MarketLevel>,
     #[prost(double, tag = "5")]
-    pub(super) atp: f64,
+    pub(crate) atp: f64,
     #[prost(int64, tag = "6")]
-    pub(super) vtt: i64,
+    pub(crate) vtt: i64,
     #[prost(double, tag = "7")]
-    pub(super) oi: f64,
+    pub(crate) oi: f64,
     #[prost(double, tag = "9")]
-    pub(super) tbq: f64,
+    pub(crate) tbq: f64,
     #[prost(double, tag = "10")]
-    pub(super) tsq: f64,
+    pub(crate) tsq: f64,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct MarketLevel {
+pub(crate) struct MarketLevel {
     #[prost(message, repeated, tag = "1")]
-    pub(super) levels: Vec<BookLevel>,
+    pub(crate) levels: Vec<BookLevel>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct FirstLevel {
+pub(crate) struct FirstLevel {
     #[prost(message, optional, tag = "1")]
     ltpc: Option<Ltpc>,
     #[prost(message, optional, tag = "2")]
@@ -94,15 +94,15 @@ pub(super) struct FirstLevel {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct BookLevel {
+pub(crate) struct BookLevel {
     #[prost(int64, tag = "1")]
-    pub(super) bid_units: i64,
+    pub(crate) bid_units: i64,
     #[prost(double, tag = "2")]
-    pub(super) bid: f64,
+    pub(crate) bid: f64,
     #[prost(int64, tag = "3")]
-    pub(super) ask_units: i64,
+    pub(crate) ask_units: i64,
     #[prost(double, tag = "4")]
-    pub(super) ask: f64,
+    pub(crate) ask: f64,
 }
 
 impl BookLevel {
@@ -133,23 +133,23 @@ impl BookLevel {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct Response {
+pub(crate) struct Response {
     #[prost(int32, tag = "1")]
-    pub(super) kind: i32,
+    pub(crate) kind: i32,
     #[prost(btree_map = "string, message", tag = "2")]
-    pub(super) feeds: BTreeMap<String, Feed>,
+    pub(crate) feeds: BTreeMap<String, Feed>,
     #[prost(int64, tag = "3")]
-    pub(super) current_ts: i64,
+    pub(crate) current_ts: i64,
     /// The provider's own view of each segment. Carried as a raw code so an
     /// unknown one is reported as unknown, never as the default enum variant.
     #[prost(message, optional, tag = "4")]
-    pub(super) market_info: Option<MarketInfo>,
+    pub(crate) market_info: Option<MarketInfo>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub(super) struct MarketInfo {
+pub(crate) struct MarketInfo {
     #[prost(btree_map = "string, int32", tag = "1")]
-    pub(super) segment_status: BTreeMap<String, i32>,
+    pub(crate) segment_status: BTreeMap<String, i32>,
 }
 
 /// The continuous-session phases the provider reports per segment. A phase is
@@ -231,18 +231,18 @@ impl Point {
 }
 /// Decoded frame: accepted points plus instruments skipped for an invalid LTPC.
 /// One bad instrument (e.g. no trade yet at the open) never rejects the frame.
-pub(super) struct Decoded {
-    pub(super) points: BTreeMap<String, Point>,
-    pub(super) invalid: u64,
+pub(crate) struct Decoded {
+    pub(crate) points: BTreeMap<String, Point>,
+    pub(crate) invalid: u64,
     /// The segment phases this frame reported. A data frame usually carries
     /// none; a market-info frame carries only these.
-    pub(super) market_status: Option<MarketStatus>,
+    pub(crate) market_status: Option<MarketStatus>,
 }
 impl Decoded {
     /// Stamp the frame's arrival order on every clock it carries. Both clocks
     /// have millisecond resolution, so two frames can share them, and the
     /// sequence is what keeps their updates apart.
-    pub(super) fn sequenced(mut self, sequence: u64) -> Self {
+    pub(crate) fn sequenced(mut self, sequence: u64) -> Self {
         for point in self.points.values_mut() {
             point.sequence = sequence;
             if let Some(depth) = &mut point.depth {
@@ -252,7 +252,7 @@ impl Decoded {
         self
     }
 }
-pub(super) fn decode(
+pub(crate) fn decode(
     bytes: &[u8],
     receipt: i64,
     skew_ms: i64,
@@ -414,83 +414,4 @@ pub(super) fn decode(
         invalid,
         market_status,
     })
-}
-
-#[cfg(test)]
-pub(in crate::runtime) mod tests {
-    use super::*;
-
-    /// A decoded Full frame for one option: 119.95 x 120.05, 650 x 325 units,
-    /// open interest 4,250,000, source one millisecond before `receipt`.
-    pub(in crate::runtime) fn option_point(receipt: i64) -> Point {
-        let key = "NSE_FO|26000CE";
-        decode(
-            &option_frame(key, receipt - 1, 119.95, 120.05),
-            receipt,
-            0,
-            &BTreeSet::from([key.to_owned()]),
-        )
-        .unwrap()
-        .points
-        .remove(key)
-        .unwrap()
-    }
-
-    /// One Full frame for a single option touch, at an explicit source time.
-    pub(in crate::runtime) fn option_frame(key: &str, source: i64, bid: f64, ask: f64) -> Vec<u8> {
-        Response {
-            kind: 1,
-            current_ts: source,
-            feeds: BTreeMap::from([(
-                key.to_owned(),
-                Feed {
-                    kind: Some(FeedKind::Full(FullFeed {
-                        market: Some(MarketFullFeed {
-                            ltpc: Some(Ltpc {
-                                ltp: 120.0,
-                                ltt: source - 10,
-                                ltq: 65,
-                                cp: 110.0,
-                            }),
-                            levels: Some(MarketLevel {
-                                levels: vec![BookLevel {
-                                    bid_units: 650,
-                                    bid,
-                                    ask_units: 325,
-                                    ask,
-                                }],
-                            }),
-                            atp: 118.0,
-                            vtt: 1_000_000,
-                            oi: 4_250_000.0,
-                            tbq: 10_000.0,
-                            tsq: 8_000.0,
-                        }),
-                    })),
-                },
-            )]),
-            market_info: None,
-        }
-        .encode_to_vec()
-    }
-
-    #[test]
-    fn a_pushed_option_frame_carries_its_open_interest_to_the_sample() {
-        let key = "NSE_FO|26000CE";
-        let point = option_point(1_001);
-        assert_eq!(point.open_interest, Some(4_250_000));
-        let instrument = nivra_core::execution::Instrument {
-            etf: false,
-            key: key.into(),
-            symbol: "NIFTY 26000 CE".into(),
-            series: "CE".into(),
-            tick: Price::parse("0.05").unwrap(),
-        };
-        let mut sample = nivra_core::execution::Sample::default();
-        assert!(super::super::observe_depth(&mut sample, &instrument, &point).unwrap());
-        assert_eq!(sample.open_interest, Some(4_250_000));
-        let quote = sample.executable.unwrap();
-        assert_eq!((quote.bid_units, quote.ask_units), (650, 325));
-        assert_eq!((quote.source, quote.receipt), (1_000, 1_001));
-    }
 }

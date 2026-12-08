@@ -1,0 +1,696 @@
+//! Vertical E2E tests for the read-only authenticated dashboard HTTP/SSE server,
+//! v1 API projections, secret redaction, workspace jail, and React v2 bundle.
+
+use super::*;
+use crate::instrument_catalog::{Catalog, Settings as CatalogSettings, project};
+use nivra_core::{
+    execution::{ExitIntent, Instrument, Portfolio, Quote},
+    feature_store::{FeatureStore, FeatureStoreSettings},
+    finance::Price,
+    risk::RiskPolicy,
+    time::ExchangeDate,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+fn req(line: &str, headers: &str) -> String {
+    format!(
+        "{line} HTTP/1.1\r\nHost: 127.0.0.1:8771\r\nAuthorization: Bearer fixture\r\n{headers}\r\n"
+    )
+}
+
+fn send_tcp(addr: std::net::SocketAddr, raw: &[u8]) -> String {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream.write_all(raw).unwrap();
+    let mut out = Vec::new();
+    let _ = stream.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn spawn_test_server(ctx: Ctx) -> std::net::SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let sender = worker_pool(Arc::new(ctx)).unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            enqueue(&sender, stream);
+        }
+    });
+    addr
+}
+
+#[test]
+fn e2e_assets_auth_host_origin_and_tcp_server() {
+    let view = Arc::new(Mutex::new(json!({
+        "mode": "paper",
+        "paper_only": true,
+        "live_enabled": false,
+        "status": "scanning",
+        "as_of_ms": millis(),
+        "account": "fixture-account",
+        "token": "secret-should-be-redacted"
+    })));
+    let public = DashboardPublicHost::try_from("dashboard.example.test".to_owned()).unwrap();
+    let ctx = Ctx::new(
+        "fixture".into(),
+        Some(public),
+        Arc::clone(&view),
+        DashboardSettings {
+            workers: 2,
+            queue: 4,
+            ..DashboardSettings::default()
+        },
+    );
+    let addr = spawn_test_server(ctx.clone());
+
+    // 1. Static v2 bundle serves with ETag/304, gzip, and matches SOURCES.md hashes.
+    let page = ctx.respond(
+        "GET / HTTP/1.1\r\nHost: dashboard.example.test\r\n\r\n",
+        b"",
+    );
+    assert_eq!(page.code, "200 OK");
+    let etag = page.etag.clone().expect("asset etag");
+    let cached = ctx.respond(
+        &format!("GET / HTTP/1.1\r\nHost: dashboard.example.test\r\nIf-None-Match: {etag}\r\n\r\n"),
+        b"",
+    );
+    assert_eq!(cached.code, "304 Not Modified");
+    assert!(cached.body.is_empty());
+
+    let gz_js = ctx.respond(
+        "GET /app.js HTTP/1.1\r\nHost: 127.0.0.1:8771\r\nAccept-Encoding: gzip\r\n\r\n",
+        b"",
+    );
+    assert_eq!(gz_js.code, "200 OK");
+    assert_eq!(gz_js.encoding, Some("gzip"));
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(gz_js.body.as_slice())
+        .read_to_end(&mut decoded)
+        .unwrap();
+    assert_eq!(
+        decoded,
+        V2.iter().find(|(name, _, _)| *name == "app.js").unwrap().2
+    );
+
+    let sources = std::str::from_utf8(
+        V2.iter()
+            .find(|(name, _, _)| *name == "SOURCES.md")
+            .unwrap()
+            .2,
+    )
+    .unwrap();
+    for line in sources.lines() {
+        let cols: Vec<_> = line.split('|').map(str::trim).collect();
+        if cols.len() < 7
+            || cols[1].is_empty()
+            || cols[1] == "package"
+            || cols[1].chars().all(|c| c == '-' || c == ':')
+        {
+            continue;
+        }
+        let bytes = V2
+            .iter()
+            .find(|(name, _, _)| *name == cols[3])
+            .unwrap_or_else(|| panic!("missing {}", cols[3]))
+            .2;
+        assert_eq!(digest(bytes), cols[5], "{}", cols[3]);
+    }
+    for (name, _, bytes) in V2 {
+        if !name.starts_with("vendor/") && name.ends_with(".js") {
+            assert!(!std::str::from_utf8(bytes).unwrap().contains("eval("));
+        }
+    }
+
+    // 2. Host/Origin/Bearer auth fail closed over real TCP.
+    let bad_host = send_tcp(
+        addr,
+        b"GET /api/v1/health HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer fixture\r\n\r\n",
+    );
+    assert!(bad_host.starts_with("HTTP/1.1 403 Forbidden"));
+
+    let bad_token = send_tcp(
+        addr,
+        b"GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:8771\r\nAuthorization: Bearer wrong\r\n\r\n",
+    );
+    assert!(bad_token.starts_with("HTTP/1.1 401 Unauthorized"));
+
+    let bad_origin = send_tcp(
+        addr,
+        b"POST /api/v1/backtest HTTP/1.1\r\nHost: dashboard.example.test\r\nOrigin: https://evil.example\r\nAuthorization: Bearer fixture\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    assert!(
+        bad_origin.starts_with("HTTP/1.1 403 Forbidden")
+            || bad_origin.starts_with("HTTP/1.1 409 Conflict")
+    );
+
+    let ambiguous = send_tcp(
+        addr,
+        b"POST /api/v1/backtest HTTP/1.1\r\nHost: 127.0.0.1:8771\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\nbody",
+    );
+    assert!(ambiguous.starts_with("HTTP/1.1 400 Bad Request"));
+
+    // 3. Valid authenticated health check over real TCP returns v1 release + updater fields.
+    let ok = send_tcp(
+        addr,
+        b"GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:8771\r\nAuthorization: Bearer fixture\r\n\r\n",
+    );
+    assert!(ok.starts_with("HTTP/1.1 200 OK"));
+    let (_, body_str) = ok.split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(body_str).unwrap();
+    assert_eq!(body["v"], 1);
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["live_enabled"], false);
+    assert!(body.as_object().unwrap().contains_key("updater"));
+}
+
+#[test]
+fn e2e_v1_projections_risk_catalog_and_redaction() {
+    let _feed_guard = crate::event_feed::TEST_FEED_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    v1::reset_prepared_summary();
+
+    // Build a real Portfolio with RiskPolicy and trigger a daily loss reducing latch.
+    let fragment: Value = serde_json::from_str(include_str!(
+        "../../../../packaging/rust/risk.fragment.json"
+    ))
+    .unwrap();
+    let mut policy: RiskPolicy = serde_json::from_value(fragment["risk"].clone()).unwrap();
+    policy.daily_loss_bps = 200;
+    policy.sleeve_loss_bps = 1000;
+    policy.drawdown_bps = 1000;
+
+    let session = ExchangeDate::parse("2026-10-29").unwrap();
+    let at = chrono::DateTime::parse_from_rfc3339("2026-10-29T09:15:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let mut p = Portfolio::new();
+    p.costs = Some(
+        serde_json::from_str(include_str!(
+            "../../../../fixtures/test-legacy-paper-costs.json"
+        ))
+        .unwrap(),
+    );
+    let roomy = |capital: &str| {
+        json!({
+            "capital": capital, "risk_per_trade_bps": 10000,
+            "max_position_bps": 10000, "max_positions": 20, "min_order_rupees": "0"
+        })
+    };
+    let sleeves: nivra_core::sleeve::SleeveConfigs =
+        serde_json::from_value(json!({"cash": roomy("5000"), "options": roomy("0")})).unwrap();
+    p.sizing = Some(sleeves.policies());
+    p.attach_risk(policy, session).unwrap();
+
+    let eq_key = "NSE_EQ|INE000000001";
+    let inst = Instrument {
+        etf: false,
+        key: eq_key.into(),
+        symbol: "SYN".into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+    };
+    assert!(
+        p.execute_plan(
+            at,
+            &inst,
+            &Quote {
+                bid: Price::parse("100").unwrap(),
+                ask: Price::parse("100").unwrap(),
+                bid_units: 100,
+                deeper_bids: Vec::new(),
+                ask_units: 100,
+                source: at,
+                receipt: at,
+            },
+            true,
+            10,
+            Price::parse("101").unwrap(),
+            ExitIntent {
+                stop: Some(Price::parse("70").unwrap()),
+                target: None,
+                time: None,
+            },
+            "risk-v1",
+        )
+        .unwrap()
+        .is_ok()
+    );
+    p.protect(
+        at + 600,
+        &std::collections::BTreeMap::from([(
+            eq_key.into(),
+            Quote {
+                bid: Price::parse("70").unwrap(),
+                ask: Price::parse("70").unwrap(),
+                bid_units: 100,
+                deeper_bids: Vec::new(),
+                ask_units: 100,
+                source: at + 600,
+                receipt: at + 600,
+            },
+        )]),
+    )
+    .unwrap();
+    let report = p.risk_snapshot(at + 700).unwrap().unwrap();
+    let risk = json!({
+        "enabled": true,
+        "mode": report.mode.as_str(),
+        "coverage": report.coverage.as_str(),
+        "baseline": report.baseline,
+        "high_water": report.high_water,
+        "daily_loss": report.daily_loss,
+        "drawdown": report.drawdown,
+        "latch": report.latch,
+    });
+    assert_eq!(risk["mode"], "reducing");
+    assert_eq!(risk["latch"]["reason"], "daily_loss");
+
+    // Project a real gzipped BOD instrument catalog.
+    let cash_catalog = json!({
+        "session": "2026-10-29",
+        "source_hashes": {"upstox_nse_bod_sha256": "abc"},
+        "items": [{
+            "instrument_key": eq_key, "symbol": "SYN", "tick": "0.05", "tick_unit": "INR"
+        }]
+    });
+    let raw_bod = json!([
+        {"instrument_key": eq_key, "segment": "NSE_EQ", "exchange": "NSE", "trading_symbol": "SYN", "instrument_type": "EQ", "lot_size": 1, "tick_size": 5},
+        {"instrument_key": "NSE_FO|SYN26NOVFUT", "segment": "NSE_FO", "exchange": "NSE", "trading_symbol": "SYN26NOVFUT", "instrument_type": "FUT", "lot_size": 50, "tick_size": 5}
+    ]);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&serde_json::to_vec(&raw_bod).unwrap())
+        .unwrap();
+    let gz_bytes = gz.finish().unwrap();
+    let bod_hash = digest(&gz_bytes);
+    let display = project(
+        &gz_bytes,
+        &CatalogSettings::default(),
+        &cash_catalog,
+        at,
+        &bod_hash,
+        "fixture_bod",
+    )
+    .unwrap();
+    let mut catalog = Catalog::new(cash_catalog);
+    catalog.display = Some(Ok(display));
+
+    let view = Arc::new(Mutex::new(json!({
+        "paper_only": true,
+        "live_enabled": false,
+        "account": "Bearer leak-should-redact",
+        "authorized_session": "2026-10-29",
+        "status": "scanning",
+        "as_of_ms": at + 700,
+        "controller_heartbeat": crate::operational_health::heartbeat(at + 700, 500, 1),
+        "capital": p.allocation().unwrap(),
+        "sleeves": p.sleeve_views().unwrap(),
+        "portfolio": p,
+        "risk": risk,
+        "discovery": {
+            "fresh_count": 1, "stale_count": 0, "unseen_count": 0,
+            "eligible_count": 1, "presented_count": 1,
+            "prospects": [{"instrument_key": eq_key, "symbol": "SYN"}],
+            "unavailable": [], "screen_reasons": {}
+        },
+        "universe_size": 1
+    })));
+    let ctx = Ctx::new(
+        "fixture".into(),
+        None,
+        Arc::clone(&view),
+        DashboardSettings::default(),
+    )
+    .with_series(
+        Arc::new(Mutex::new(
+            FeatureStore::new(FeatureStoreSettings::default()).unwrap(),
+        )),
+        Arc::new(Mutex::new(EquitySeries::new(15_000, 16))),
+        Arc::new(Mutex::new(Some(catalog))),
+    );
+
+    // Check every core v1 route & secret redaction.
+    for (route, expected_key) in [
+        ("/api/v1/meta", "capabilities"),
+        ("/api/v1/summary", "risk"),
+        ("/api/v1/portfolio", "risk"),
+        ("/api/v1/fills", "items"),
+        ("/api/v1/scanner?segment=prospects", "items"),
+        ("/api/v1/instruments?scope=all&kind=future", "items"),
+        ("/api/v1/sessions", "items"),
+        ("/api/v1/alerts", "items"),
+    ] {
+        let reply = ctx.respond(&req(&format!("GET {route}"), ""), b"");
+        assert_eq!(reply.code, "200 OK", "route {route}");
+        let text = String::from_utf8(reply.body).unwrap();
+        assert!(
+            !text.contains("leak-should-redact"),
+            "secret leaked on {route}"
+        );
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert!(
+            body.get(expected_key).is_some(),
+            "missing {expected_key} on {route}"
+        );
+    }
+
+    // Verify summary publisher + event_feed notification.
+    let cursor = crate::event_feed::snapshot(0)["next"].as_u64().unwrap();
+    publish_summary(view.lock().unwrap().clone(), None);
+    let mut seen_event = false;
+    for _ in 0..40 {
+        let snap = crate::event_feed::snapshot(cursor);
+        if !snap["events"].as_array().unwrap().is_empty() {
+            seen_event = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        seen_event,
+        "publish_summary should announce summary_changed"
+    );
+    v1::reset_prepared_summary();
+}
+
+#[test]
+fn e2e_series_equity_and_archive_bounds() {
+    let at = 1_761_729_300_000_i64;
+    let mut equity = EquitySeries::new(15_000, 16);
+    assert!(equity.observe(EquityCheckpoint {
+        at,
+        cash: "10000",
+        equity: "10050",
+        stale_marks: Some(0),
+    }));
+    assert!(!equity.observe(EquityCheckpoint {
+        at: at + 5_000,
+        cash: "10000",
+        equity: "10060",
+        stale_marks: Some(0),
+    }));
+    assert!(equity.observe(EquityCheckpoint {
+        at: at + 20_000,
+        cash: "10000",
+        equity: "10120",
+        stale_marks: Some(1),
+    }));
+
+    let mut store = FeatureStore::new(FeatureStoreSettings::default()).unwrap();
+    store.reset_for_session(chrono::NaiveDate::from_ymd_opt(2025, 10, 29).unwrap());
+    store.observe("NSE_EQ|INE000000001", 100.0, at).unwrap();
+    store
+        .observe("NSE_EQ|INE000000001", 102.5, at + 60_000)
+        .unwrap();
+
+    let view = Arc::new(Mutex::new(json!({
+        "paper_only": true, "live_enabled": false, "as_of_ms": at + 60_000
+    })));
+    let unreachable: ArchiveConnector = Arc::new(|| Err("archive_password_file_invalid".into()));
+    let ctx = Ctx::new("fixture".into(), None, view, DashboardSettings::default())
+        .with_series(
+            Arc::new(Mutex::new(store)),
+            Arc::new(Mutex::new(equity)),
+            Arc::new(Mutex::new(None)),
+        )
+        .with_archive(Some(unreachable));
+
+    let eq_reply = ctx.respond(
+        &req(
+            &format!(
+                "GET /api/v1/series?kind=account-equity&from={at}&to={}",
+                at + 60_000
+            ),
+            "",
+        ),
+        b"",
+    );
+    assert_eq!(eq_reply.code, "200 OK");
+    let eq_body: Value = serde_json::from_slice(&eq_reply.body).unwrap();
+    assert_eq!(eq_body["points"].as_array().unwrap().len(), 2);
+
+    let bar_reply = ctx.respond(
+        &req(
+            &format!(
+                "GET /api/v1/series?kind=receipt-minute-bar&instrument=NSE_EQ%7CINE000000001&from={at}&to={}",
+                at + 120_000
+            ),
+            "",
+        ),
+        b"",
+    );
+    assert_eq!(bar_reply.code, "200 OK");
+    let bar_body: Value = serde_json::from_slice(&bar_reply.body).unwrap();
+    assert_eq!(bar_body["points"].as_array().unwrap().len(), 2);
+
+    // Unreachable archive returns honest unavailable payload (never 500 or fabricated points).
+    let arc_reply = ctx.respond(
+        &req(
+            "GET /api/v1/series?kind=archive-minute-bar&instrument=NSE_EQ%7CINE000000001&from=1000&to=86400000",
+            "",
+        ),
+        b"",
+    );
+    assert_eq!(arc_reply.code, "200 OK");
+    let arc_body: Value = serde_json::from_slice(&arc_reply.body).unwrap();
+    assert_eq!(arc_body["unavailable"], true);
+    assert_eq!(arc_body["reason"], "archive_unavailable");
+    assert_eq!(arc_body["points"], json!([]));
+}
+
+#[test]
+fn e2e_agent_selection_research_workspace_jail_and_rollover() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sessions = tmp.path();
+    let day1 = sessions.join("2026-10-29");
+    let day2 = sessions.join("2026-10-30");
+    let agent_dir = day1.join("model/agent");
+    fs::create_dir_all(&agent_dir).unwrap();
+    fs::create_dir_all(day2.join("model/agent")).unwrap();
+
+    // Write agent turns + triggers + selection record.
+    fs::write(
+        agent_dir.join("turns.ndjson"),
+        format!(
+            "{}\n",
+            json!({
+                "turn_id": "t-1", "lane": "desk", "trigger": "open", "status": "ok",
+                "started_ms": 1000, "finished_ms": 2000, "token": "sk-secret-token-value-1234567890"
+            })
+        ),
+    )
+    .unwrap();
+    fs::write(
+        agent_dir.join("triggers.ndjson"),
+        format!(
+            "{}\n",
+            json!({"event": "selection", "at_ms": 1500, "record": {"sleeve": "cash", "session": "2026-10-29", "decision": "keep"}})
+        ),
+    )
+    .unwrap();
+    let sel_dir = sessions.join("strategy-rotation/selection");
+    fs::create_dir_all(&sel_dir).unwrap();
+    fs::write(
+        sel_dir.join("cash.json"),
+        serde_json::to_vec(&json!({
+            "sleeve": "cash", "session": "2026-10-29", "decision": "keep", "authority": "host"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Populate research workspace + an external symlink escape attempt.
+    let ws = sessions.join("research/workspace");
+    fs::create_dir_all(&ws).unwrap();
+    fs::write(ws.join("notes.md"), "# Research Notes\n").unwrap();
+    let outside = sessions.join("outside-secret.txt");
+    fs::write(&outside, "top-secret").unwrap();
+    std::os::unix::fs::symlink(&outside, ws.join("escape.txt")).unwrap();
+
+    let session_root = SessionRoot::new(day1.clone());
+    let view = Arc::new(Mutex::new(json!({
+        "paper_only": true, "live_enabled": false, "as_of_ms": millis()
+    })));
+    let ctx = Ctx::new("fixture".into(), None, view, DashboardSettings::default())
+        .with_session_root(session_root.clone());
+
+    let agent = ctx.respond(&req("GET /api/v1/agent", ""), b"");
+    assert_eq!(agent.code, "200 OK");
+    let agent_text = String::from_utf8(agent.body).unwrap();
+    assert!(!agent_text.contains("sk-secret-token-value-1234567890"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&agent_text).unwrap()["turns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let sel = ctx.respond(&req("GET /api/v1/selection", ""), b"");
+    assert_eq!(sel.code, "200 OK");
+    let sel_body: Value = serde_json::from_slice(&sel.body).unwrap();
+    assert_eq!(sel_body["latest"].as_array().unwrap().len(), 1);
+
+    let note = ctx.respond(&req("GET /api/v1/research/files?path=notes.md", ""), b"");
+    assert_eq!(note.code, "200 OK");
+    assert!(String::from_utf8_lossy(&note.body).contains("Research Notes"));
+
+    // Symlink escape and parent traversal must fail closed.
+    let escape = ctx.respond(&req("GET /api/v1/research/files?path=escape.txt", ""), b"");
+    assert_ne!(escape.code, "200 OK");
+    let traversal = ctx.respond(
+        &req("GET /api/v1/research/files?path=../outside-secret.txt", ""),
+        b"",
+    );
+    assert_ne!(traversal.code, "200 OK");
+
+    // Moving SessionRoot follows rollover to day2 without server restart.
+    session_root.set(day2);
+    let after_roll = ctx.respond(&req("GET /api/v1/agent", ""), b"");
+    assert_eq!(after_roll.code, "200 OK");
+    let after_body: Value = serde_json::from_slice(&after_roll.body).unwrap();
+    assert!(after_body["turns"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn e2e_events_longpoll_and_sse_stream() {
+    let _feed_guard = crate::event_feed::TEST_FEED_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let view = Arc::new(Mutex::new(json!({
+        "paper_only": true, "live_enabled": false, "as_of_ms": millis()
+    })));
+    let ctx = Ctx::new(
+        "fixture".into(),
+        None,
+        view,
+        DashboardSettings {
+            sse_max_streams: 2,
+            sse_heartbeat_ms: 1_000,
+            longpoll_hold_ms: 1_000,
+            ..DashboardSettings::default()
+        },
+    );
+    let addr = spawn_test_server(ctx);
+
+    let before = crate::event_feed::snapshot(0)["next"].as_u64().unwrap();
+    let poll_thread = thread::spawn(move || {
+        send_tcp(
+            addr,
+            format!(
+                "GET /api/v1/events?after={before} HTTP/1.1\r\nHost: 127.0.0.1:8771\r\nAuthorization: Bearer fixture\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+    });
+    thread::sleep(Duration::from_millis(30));
+    crate::event_feed::summary_changed(
+        "\"0123456789abcdef\"",
+        &json!({"fills": "0011223344556677"}),
+    );
+    crate::event_feed::summary_changed("not-an-etag", &json!({}));
+
+    let raw = poll_thread.join().unwrap();
+    assert!(raw.starts_with("HTTP/1.1 200 OK"));
+    let (_, body_str) = raw.split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(body_str).unwrap();
+    let events = body["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| {
+        e["kind"] == "summary_changed" && e["revisions"]["fills"] == "0011223344556677"
+    }));
+    assert!(events.iter().all(|e| e["etag"] != "not-an-etag"));
+
+    // Verify SSE endpoint upgrades with text/event-stream and streams an event.
+    let mut sse = TcpStream::connect(addr).unwrap();
+    sse.set_read_timeout(Some(Duration::from_millis(1500)))
+        .unwrap();
+    sse.write_all(
+        format!(
+            "GET /api/v1/events?after={before} HTTP/1.1\r\nHost: 127.0.0.1:8771\r\nAccept: text/event-stream\r\nAuthorization: Bearer fixture\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut chunk = String::new();
+    let mut buf = [0u8; 2048];
+    for _ in 0..4 {
+        let n = sse.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        chunk.push_str(&String::from_utf8_lossy(&buf[..n]));
+        if chunk.contains("event: summary_changed") {
+            break;
+        }
+    }
+    assert!(chunk.contains("text/event-stream"), "{chunk}");
+    assert!(chunk.contains("event: summary_changed"), "{chunk}");
+}
+
+#[test]
+fn e2e_stateless_offline_backtest_route() {
+    let example = nivra_core::replay::example();
+    let body = serde_json::to_vec(&json!({
+        "manifest": serde_json::to_string(&example["manifest"]).unwrap(),
+        "events": example["events"].as_str().unwrap()
+    }))
+    .unwrap();
+    let post_headers = format!(
+        "Content-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+
+    // Paper mode refuses research compute with 409 Conflict.
+    let paper_view = Arc::new(Mutex::new(json!({"mode": "paper", "as_of_ms": millis()})));
+    let denied = dispatch(
+        &req(
+            "POST /api/v1/backtest",
+            &format!("Origin: http://127.0.0.1:8771\r\n{post_headers}"),
+        ),
+        &body,
+        "fixture",
+        &paper_view,
+        None,
+    );
+    assert_eq!(denied.code, "409 Conflict");
+
+    // Research mode runs nivra_core::replay::evaluate and refuses cross-origin.
+    let research_view = Arc::new(Mutex::new(
+        json!({"mode": "research", "as_of_ms": millis()}),
+    ));
+    let cross = dispatch(
+        &req(
+            "POST /api/v1/backtest",
+            &format!("Origin: https://evil.example\r\n{post_headers}"),
+        ),
+        &body,
+        "fixture",
+        &research_view,
+        None,
+    );
+    assert_eq!(cross.code, "403 Forbidden");
+
+    let ok = dispatch(
+        &req(
+            "POST /api/v1/backtest",
+            &format!("Origin: http://127.0.0.1:8771\r\n{post_headers}"),
+        ),
+        &body,
+        "fixture",
+        &research_view,
+        None,
+    );
+    assert_eq!(ok.code, "200 OK");
+    let report: Value = serde_json::from_slice(&ok.body).unwrap();
+    assert!(report.get("manifest_hash").is_some(), "{report}");
+    assert_eq!(report["report"]["promotion_authorized"], false, "{report}");
+}

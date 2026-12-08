@@ -503,29 +503,3 @@ pub(in crate::runtime) fn risk_status(p: &Portfolio, now: i64) -> Result<serde_j
         "latch": report.latch,
     }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_steady_view_publishes_once_a_second_and_a_transition_at_once() {
-        let state = |status: &str, fills| Transition {
-            status: status.into(),
-            flags: [false; 3],
-            fills,
-            positions: 0,
-            read_failures: BTreeMap::new(),
-            archive_degraded: false,
-            agent: None,
-        };
-        let mut throttle = PublishThrottle::default();
-        assert!(throttle.due(10_000, state("strategy_execution_active", 0)));
-        assert!(!throttle.due(10_400, state("strategy_execution_active", 0)));
-        // A fill is shown at once, and restarts the second.
-        assert!(throttle.due(10_500, state("strategy_execution_active", 1)));
-        assert!(!throttle.due(11_400, state("strategy_execution_active", 1)));
-        assert!(throttle.due(11_450, state("operator_stopped", 1)));
-        assert!(throttle.due(12_450, state("operator_stopped", 1)));
-    }
-}

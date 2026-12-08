@@ -50,11 +50,6 @@ pub(crate) struct GrantedTools {
     pub research_request: bool,
 }
 
-#[cfg(test)]
-mod call_time_tool_tests;
-#[cfg(test)]
-mod lane_tool_tests;
-
 /// Everything a call-time data tool reads besides its own arguments.
 pub(crate) struct ToolScope<'a> {
     pub c: &'a Config,
