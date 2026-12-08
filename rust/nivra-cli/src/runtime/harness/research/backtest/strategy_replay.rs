@@ -20,6 +20,9 @@ pub(crate) struct ReplayGate<'a> {
     pub worker: &'a strategy::WorkerConfig,
     pub slot: &'a AdvisoryLock,
     pub parity: Option<replay::TranslationParity>,
+    /// Receives the stored report's bytes when the replay completes, so the
+    /// caller files them without reading the report back.
+    pub report: &'a mut Option<Vec<u8>>,
 }
 
 /// `backtest` over a quote tape: replay the source as a
@@ -251,44 +254,40 @@ pub(crate) fn strategy_backtest(
         to_ms: Some(segment.to_ms),
         ..parameters.clone()
     };
-    // The parent comparator shares the candidate's graded pass: one read of the
-    // tape, and both strategies finish together, so the comparison is atomic.
-    let parent = gate.as_ref().and_then(|gate| gate.parent);
-    let parent_report;
-    let (mut report, in_sample) = match &split {
-        Some(split) => {
-            let in_sample = match pass(&segment, &windowed(&split.in_sample), &tape, None) {
-                Pass::Report(report) => report,
-                Pass::Answer(answer) => return Ok(answer),
-            };
-            let compared = match compared_pass(
-                &segment,
-                &windowed(&split.holdout),
-                parent,
-                &tape,
-                gate.as_mut().and_then(|g| g.parity.as_mut()),
-            ) {
-                Pass::Report(compared) => compared,
-                Pass::Answer(answer) => return Ok(answer),
-            };
-            parent_report = compared.parent;
-            (compared.candidate, Some(in_sample))
+    // The in-sample run and the parent comparator share the graded pass: one
+    // read of the tape, every run finishes together, and each starts from its
+    // own empty book, so the split stays isolated and the comparison atomic.
+    let (graded, in_sample) = match &split {
+        Some(split) => (windowed(&split.holdout), Some(windowed(&split.in_sample))),
+        None => (parameters.clone(), None),
+    };
+    let compared = match segment.compare(
+        &graded,
+        in_sample.as_ref(),
+        gate.as_ref().and_then(|gate| gate.parent),
+        &tape,
+        gate.as_mut().and_then(|g| g.parity.as_mut()),
+    ) {
+        Ok(Ok(compared)) => compared,
+        // No report is kept for a partial replay.
+        Ok(Err(stopped)) => {
+            return Ok(stopped_replay(
+                stopped.reason,
+                stopped.strategy_calls,
+                stopped.last_at_ms,
+            ));
         }
-        None => {
-            let compared = match compared_pass(
-                &segment,
-                &parameters,
-                parent,
-                &tape,
-                gate.as_mut().and_then(|g| g.parity.as_mut()),
-            ) {
-                Pass::Report(compared) => compared,
-                Pass::Answer(answer) => return Ok(answer),
-            };
-            parent_report = compared.parent;
-            (compared.candidate, None)
+        Err(error) => {
+            return Ok(not_dispatched(&crate::runtime::failure_code(
+                error.as_ref(),
+            )));
         }
     };
+    let ComparedPass {
+        candidate: mut report,
+        in_sample,
+        parent: parent_report,
+    } = compared;
     let qualification = if let Some(gate) = &gate {
         let summary = &report["summary"];
         let net: Amount = serde_json::from_value(summary["net_pnl"].clone())?;
@@ -386,17 +385,23 @@ pub(crate) fn strategy_backtest(
     let report_sha256 = digest(&bytes);
     // Content-addressed: an existing file already holds these exact bytes.
     let name = format!("{report_sha256}.json");
-    strategy_library::write_new(&directory, &name, &bytes)?;
-    // Acceptance reads the stored bytes, so a damaged file cannot register.
-    let stored = crate::read_bounded(&directory.join(&name), 32 * 1024 * 1024)
-        .map_err(|_| "strategy_replay_report_unreadable")?;
+    // A file that already held this name must hold these bytes, so a damaged
+    // file cannot register; a new one holds the bytes just written.
+    if !strategy_library::write_new(&directory, &name, &bytes)? {
+        let stored = crate::read_bounded(&directory.join(&name), 32 * 1024 * 1024)
+            .map_err(|_| "strategy_replay_report_unreadable")?;
+        if stored != bytes {
+            return Err("strategy_replay_report_unreadable".into());
+        }
+    }
     let thresholds_used = cfg.strategy_acceptance.clone().unwrap_or_default();
     // A gate reason is final; otherwise the stored report is graded against the
-    // thresholds on its held-out part.
+    // thresholds on its held-out part, from the tree its bytes were made of.
     let graded: std::result::Result<acceptance::Accepted, Value> = match qualification {
         Some(reason) => Err(json!({"verdict":"rejected","reasons":[reason]})),
-        None => match acceptance::accept(
-            &stored,
+        None => match acceptance::accept_parsed(
+            &bytes,
+            &report,
             &report_sha256,
             args.source.as_bytes(),
             &thresholds_used,
@@ -433,6 +438,9 @@ pub(crate) fn strategy_backtest(
         Ok(accepted) => register_accepted(c, &accepted, author, now),
         Err(refusal) => refusal,
     };
+    if let Some(gate) = gate {
+        *gate.report = Some(bytes);
+    }
     Ok(json!({
         "status":"completed",
         "abi":strategy::ABI,
@@ -445,6 +453,7 @@ pub(crate) fn strategy_backtest(
         "tape":report["tape"],
         "holdout":report["holdout"],
         "in_sample":report["in_sample"],
+        "qualification":report["qualification"],
         "action_outcomes":report["action_outcomes"],
         "strategy_failures":report["strategy_failures"],
         "trades":report["trades"].as_array().map(|t| t.iter().take(50).collect::<Vec<_>>()),
@@ -496,63 +505,17 @@ fn stopped_replay(reason: &str, strategy_calls: usize, last_at_ms: Option<i64>) 
     })
 }
 
-/// A pass that produced a result, or the answer `backtest` gives instead of one
-/// when it stopped on budget or could not read its tape.
-enum Pass<T> {
-    Report(T),
-    Answer(Value),
-}
-
-fn pass(
-    segment: &SegmentRun<'_>,
-    parameters: &replay::Parameters,
-    tape: &Tape,
-    parity: Option<&mut replay::TranslationParity>,
-) -> Pass<Value> {
-    match segment.replay(parameters, tape, parity) {
-        Ok(Ok(report)) => Pass::Report(report),
-        // No report is kept for a partial replay.
-        Ok(Err(stopped)) => Pass::Answer(stopped_replay(
-            stopped.reason,
-            stopped.strategy_calls,
-            stopped.last_at_ms,
-        )),
-        Err(error) => Pass::Answer(not_dispatched(&crate::runtime::failure_code(
-            error.as_ref(),
-        ))),
-    }
-}
-
-/// One read of the tape that graded the candidate and, when the gate names one,
-/// its parent comparator.
+/// One read of the tape that graded the candidate and, when asked, its
+/// in-sample run and its parent comparator.
 struct ComparedPass {
     candidate: Value,
+    in_sample: Option<Value>,
     parent: Option<Value>,
 }
 
-fn compared_pass(
-    segment: &SegmentRun<'_>,
-    parameters: &replay::Parameters,
-    parent: Option<(&[u8], &Value)>,
-    tape: &Tape,
-    parity: Option<&mut replay::TranslationParity>,
-) -> Pass<ComparedPass> {
-    match segment.compare(parameters, parent, tape, parity) {
-        Ok(Ok(compared)) => Pass::Report(compared),
-        Ok(Err(stopped)) => Pass::Answer(stopped_replay(
-            stopped.reason,
-            stopped.strategy_calls,
-            stopped.last_at_ms,
-        )),
-        Err(error) => Pass::Answer(not_dispatched(&crate::runtime::failure_code(
-            error.as_ref(),
-        ))),
-    }
-}
-
-/// One replay pass over a tape: a whole window, or one part of a split window.
-/// Each pass starts with the sleeve's capital and an empty portfolio, so the
-/// held-out part cannot inherit an in-sample position.
+/// One replay pass over a tape for every run a backtest grades. Each run starts
+/// with the sleeve's capital and an empty portfolio, so the held-out part
+/// cannot inherit an in-sample position.
 struct SegmentRun<'a> {
     worker: &'a strategy::WorkerConfig,
     source: &'a [u8],
@@ -561,45 +524,37 @@ struct SegmentRun<'a> {
 }
 
 impl SegmentRun<'_> {
-    fn replay(
-        &self,
-        parameters: &replay::Parameters,
-        tape: &Tape,
-        parity: Option<&mut replay::TranslationParity>,
-    ) -> Result<std::result::Result<Value, replay::Stopped>> {
-        replay::run_with_parity(
-            self.worker,
-            self.source,
-            parameters,
-            self.manifest,
-            tape.events()?,
-            self.stop,
-            parity,
-        )
-    }
-
-    /// Grade the candidate and, when the gate names one, its parent comparator
-    /// over one read of the tape. Both start from the sleeve's capital and an
-    /// empty book, so neither inherits the other's positions.
+    /// Grade the candidate and, when asked, its in-sample run and the gate's
+    /// parent comparator over one read of the tape. Each starts from the
+    /// sleeve's capital and an empty book, so none inherits another's
+    /// positions.
     fn compare(
         &self,
-        parameters: &replay::Parameters,
+        graded: &replay::Parameters,
+        in_sample: Option<&replay::Parameters>,
         parent: Option<(&[u8], &Value)>,
         tape: &Tape,
         parity: Option<&mut replay::TranslationParity>,
     ) -> Result<std::result::Result<ComparedPass, replay::Stopped>> {
-        let mut candidates: Vec<replay::Candidate<'_>> = Vec::with_capacity(2);
+        let mut candidates: Vec<replay::Candidate<'_>> = Vec::with_capacity(3);
         candidates.push(replay::Candidate {
             source: self.source,
-            parameters: parameters.clone(),
+            parameters: graded.clone(),
             parity,
         });
+        if let Some(parameters) = in_sample {
+            candidates.push(replay::Candidate {
+                source: self.source,
+                parameters: parameters.clone(),
+                parity: None,
+            });
+        }
         if let Some((source, params)) = parent {
             candidates.push(replay::Candidate {
                 source,
                 parameters: replay::Parameters {
                     params: params.clone(),
-                    ..parameters.clone()
+                    ..graded.clone()
                 },
                 parity: None,
             });
@@ -615,18 +570,22 @@ impl SegmentRun<'_> {
             return Ok(Err(stopped));
         }
         let mut outcomes = compared.outcomes.into_iter();
-        let candidate = match outcomes.next() {
-            Some(replay::CandidateOutcome::Report(report)) => report,
-            Some(replay::CandidateOutcome::Failed(reason)) => return Err(reason.into()),
-            None => return Err("strategy_replay_candidate_missing".into()),
+        let mut report = || match outcomes.next() {
+            Some(replay::CandidateOutcome::Report(report)) => Ok(report),
+            Some(replay::CandidateOutcome::Failed(reason)) => Err(reason),
+            None => Err("strategy_replay_candidate_missing".into()),
         };
+        let candidate = report()?;
+        // The in-sample run is part of the candidate's own grade.
+        let in_sample = in_sample.map(|_| report()).transpose()?;
         // A parent that refused or failed is missing evidence, not an error in
         // the candidate's own grade.
-        let parent = match outcomes.next() {
-            Some(replay::CandidateOutcome::Report(report)) => Some(report),
-            _ => None,
-        };
-        Ok(Ok(ComparedPass { candidate, parent }))
+        let parent = parent.and_then(|_| report().ok());
+        Ok(Ok(ComparedPass {
+            candidate,
+            in_sample,
+            parent,
+        }))
     }
 }
 

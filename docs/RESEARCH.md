@@ -803,9 +803,11 @@ running with `strategy_replay_tape_receipt_limit` or
 `tape.limits` give the exact size and bound. `max_tape_bytes` bounds a
 book-journal tape in memory and the events an archive tape keeps from that
 measuring pass. A window whose measured events fit it replays them without
-reading the archive again, including for its holdout and parent passes. A
-larger window streams one event at a time on every pass, so it is bounded by
-its receipt and observation counts instead. A window
+reading the archive again. A larger window streams one event at a time, so it
+is bounded by its receipt and observation counts instead: once its events pass
+`max_tape_bytes`, the measuring pass stops building them and only counts them,
+and the replay's single pass streams on the connection that measured it. A
+window
 with no prepared daily bars before it cannot rank a universe and refuses with
 `candidate_archive_replay_universe_unavailable`.
 
@@ -1181,10 +1183,11 @@ is the IST midnight of the first held-out session. Nothing in `backtest` lets a
 caller choose the split, and a report whose split does not match the rule over
 its own dates is refused (`holdout_split_invalid`).
 
-Each part is a separate replay over the same tape, and each starts with the
-sleeve's capital and an empty portfolio, so a position cannot straddle the
-boundary. A replay therefore reads its tape twice and `max_wall_ms` covers
-both passes. A position the in-sample pass still holds at the boundary is
+Each part is a separate run in one pass over the tape, beside the parent
+comparator, and each starts with the sleeve's capital and an empty portfolio,
+so a position cannot straddle the boundary. A replay therefore reads its tape
+once and `max_wall_ms` covers every run. A position the in-sample run still
+holds at the boundary is
 closed by its protective or time exit on a later receipt, exactly as the paper
 controller would; the held-out pass never sees that position.
 

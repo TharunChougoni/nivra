@@ -132,6 +132,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
         as_of_receipt_id: Some(manifest.receipt_id),
         archive_bars: None,
     };
+    let mut report = None;
     let value = harness::strategy_backtest(
         &book,
         cfg,
@@ -150,6 +151,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
             worker: &manifest.worker,
             slot: &slot,
             parity,
+            report: &mut report,
         }),
         None,
     )?;
@@ -175,21 +177,8 @@ pub(in crate::runtime::autoresearch) fn run_quote(
             value,
         ));
     }
-    let sha = value["report_sha256"]
-        .as_str()
-        .filter(|sha| nivra_core::hash::is_sha256_hex(sha))
-        .ok_or("strategy_replay_report_unreadable")?;
-    let bytes = crate::read_bounded(
-        &book
-            .directory
-            .join("model/strategy-replays")
-            .join(format!("{sha}.json")),
-        32 * 1024 * 1024,
-    )
-    .map_err(|_| "strategy_replay_report_unreadable")?;
-    if digest(&bytes) != sha {
-        return Err("strategy_replay_report_unreadable".into());
-    }
+    // The replay hands back the bytes it stored and graded.
+    let bytes = report.ok_or("strategy_replay_report_unreadable")?;
     #[derive(Deserialize)]
     struct Summary {
         net_pnl: Amount,
@@ -226,7 +215,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
         } else {
             "quote_replay_rejected"
         },
-        delta: serde_json::from_slice::<Value>(&bytes)?["qualification"]["paired_net_pnl"]
+        delta: value["qualification"]["paired_net_pnl"]
             .as_str()
             .map(Amount::parse)
             .transpose()?
