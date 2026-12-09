@@ -68,8 +68,8 @@ impl LaneService {
         let mut choice = strategy_rotation::choose(&book, &library, Proposer::Host { losing });
         if !matches!(choice.decision, Decision::Switch { .. })
             && (losing || after_close)
-            && book.wants_comparison()
-            && self.queue_comparison(cycle, running)?
+            && book.wants_comparison(losing)
+            && self.queue_comparison(cycle, running, losing)?
         {
             book.evidence = strategy_rotation::latest_comparison(c);
             choice = strategy_rotation::choose(&book, &library, Proposer::Host { losing });
@@ -77,14 +77,20 @@ impl LaneService {
         self.apply_rotation(cycle, &book, &library, &policy, running, choice)
     }
 
-    /// Queue the host's comparison for `running`, at most once per session
-    /// and incumbent in this process, and say whether one was asked for.
-    fn queue_comparison(&mut self, cycle: &Cycle<'_>, running: &str) -> Result<bool> {
-        let asked = (cycle.c.session, running.to_owned());
-        if self.comparison_asked.as_ref() == Some(&asked) {
+    /// Queue the host's comparison for `running`. While the incumbent keeps
+    /// losing intraday, refreshes once every `INTRADAY_COMPARISON_REFRESH_MS`
+    /// instead of pinning the whole session to the first morning comparison.
+    fn queue_comparison(&mut self, cycle: &Cycle<'_>, running: &str, losing: bool) -> Result<bool> {
+        if let Some((asked_session, asked_running, asked_at)) = self.comparison_asked.as_ref()
+            && *asked_session == cycle.c.session
+            && asked_running == running
+            && (!losing
+                || cycle.now.saturating_sub(*asked_at)
+                    < strategy_rotation::INTRADAY_COMPARISON_REFRESH_MS)
+        {
             return Ok(false);
         }
-        self.comparison_asked = Some(asked);
+        self.comparison_asked = Some((cycle.c.session, running.to_owned(), cycle.now));
         let answer = crate::runtime::harness::research::queue_comparison(
             cycle.c,
             cycle.cfg,

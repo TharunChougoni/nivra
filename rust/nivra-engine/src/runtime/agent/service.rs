@@ -184,7 +184,7 @@ pub(crate) struct LaneService {
     /// Why the chain could not be built, journalled once per change.
     chain_failure: Option<String>,
     /// The session and incumbent the host last queued a comparison for.
-    comparison_asked: Option<(chrono::NaiveDate, String)>,
+    comparison_asked: Option<(chrono::NaiveDate, String, i64)>,
     /// This process claimed the after-close marker, so a requeued batch may
     /// still run its turn.
     after_close_claimed: bool,
@@ -532,11 +532,13 @@ impl LaneService {
             )?;
         }
         self.rotate(cycle, db, phase, &fired, supervision.active_id.as_deref())?;
-        // A running research or review turn yields to a waiting desk turn
-        // that can run.
+        // A running research or review turn yields only to an urgent waiting
+        // desk turn (e.g. losing/failing health, pre-open, pre-close), so
+        // low-priority refusal/idle/quiet triggers do not abort research
+        // requests mid-flight.
         let desk_due = self.settings.lanes.contains_key(&Lane::Desk)
             && self.fraction(Lane::Desk, &spent) < 1.0
-            && self.engine.waiting(Lane::Desk);
+            && self.engine.urgent_waiting(Lane::Desk);
         if self
             .busy
             .is_some_and(|lane| matches!(lane, Lane::Research | Lane::Review))

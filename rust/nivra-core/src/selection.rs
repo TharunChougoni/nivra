@@ -208,7 +208,12 @@ impl SelectionPolicy {
         }
         let incumbent_stressed = self.stressed_net(incumbent.net_pnl, incumbent.fees)?;
         let challenger_stressed = self.stressed_net(challenger.net_pnl, challenger.fees)?;
-        if challenger_stressed <= incumbent_stressed || challenger_stressed <= Amount::ZERO {
+        // When the incumbent is already losing intraday, a challenger that
+        // strictly beats it even under stressed fees may replace it without
+        // needing positive absolute net on a red session.
+        if challenger_stressed <= incumbent_stressed
+            || (!filter.incumbent_losing && challenger_stressed <= Amount::ZERO)
+        {
             return Err("selection_failed_stressed_costs");
         }
         Ok(())
@@ -682,6 +687,40 @@ mod tests {
         let high_fee = metrics("accepted:fees", 500, 1_200);
         assert_eq!(
             policy.evaluate_switch(&filter(), &inc, &high_fee),
+            Err("selection_failed_stressed_costs")
+        );
+
+        // When an incumbent is losing intraday on a red tape, a strictly less-bad
+        // challenger that clears margin + switch cost and beats the incumbent
+        // under stressed costs is allowed even if its absolute stressed net is <= 0.
+        let mut losing_f = filter();
+        losing_f.session_boundary = false;
+        losing_f.incumbent_losing = true;
+        losing_f.capital = Amount::from_integer(10_000);
+        let bleeding = LegMetrics {
+            common_dates: 1,
+            worst_drawdown: Amount::from_integer(120),
+            worst_session_pnl: Some(Amount::from_integer(-120)),
+            turnover: Amount::from_integer(20_000),
+            ..metrics("fallback:bollinger_reversion", -120, 20)
+        };
+        let less_bad = LegMetrics {
+            common_dates: 1,
+            worst_drawdown: Amount::from_integer(75),
+            worst_session_pnl: Some(Amount::from_integer(-40)),
+            turnover: Amount::from_integer(17_000),
+            ..metrics("fallback:vwap_trend", -40, 16)
+        };
+        assert_eq!(
+            policy.evaluate_switch(&losing_f, &bleeding, &less_bad),
+            Ok(())
+        );
+        // At a non-losing session boundary, a negative stressed challenger is still refused.
+        let mut boundary_f = losing_f.clone();
+        boundary_f.session_boundary = true;
+        boundary_f.incumbent_losing = false;
+        assert_eq!(
+            policy.evaluate_switch(&boundary_f, &bleeding, &less_bad),
             Err("selection_failed_stressed_costs")
         );
     }

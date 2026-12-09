@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Overnight autoresearch budget clamp for non-goal turns.** `gated_turn` now clamps upfront call and USD reservations to the day's remaining allowance for every `TurnKind` (including `SkillReview`), instead of only `TurnKind::Goal`, preventing `day_usd_exhausted` stalls whenever `turn.usd == day.usd` after any prior spend.
+- **Intraday losing-incumbent rotation.** When an incumbent is losing intraday, `SelectionPolicy::evaluate_switch` no longer rejects a strictly less-losing challenger on `challenger_stressed <= 0` when it clears margin + switch cost and beats the incumbent under stressed costs; `strategy_rotation` refreshes finished intraday comparisons every 30 minutes while losing instead of reusing the first morning snapshot all day.
+- **Desk preemption of intraday research turns.** Non-urgent desk triggers (`refusals`, `idle`, `quiet`, `open`, `regime_changed`) no longer preempt an in-flight research or review turn; urgent triggers (`losing`, `failing`, `fallback_while_eligible`, `pre_open`, `pre_close`) still preempt immediately.
+- **Upstox half-hour REST read quota pacing.** Raised quiet held-position REST protection poll cadence from `1.0 s / 1.2 s lead` to `2.5 s / 1.8 s lead` and silent option-strike REST backfill while socket B is live from `5 s` to `15 s`, keeping combined market-hour REST reads well below the 1,800/30 min shared cap.
+
 ## 0.29.0 — 2026-12-08
 
 ### Fixed

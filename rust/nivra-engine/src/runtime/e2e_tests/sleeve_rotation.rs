@@ -101,7 +101,8 @@ fn e2e_cash_losing_fallback_intraday_rotation_and_selection_record() {
         risk_capacity_ok: true,
         capital: Amount::from_integer(100_000),
     };
-    assert!(!book.wants_comparison());
+    assert!(!book.wants_comparison(true));
+    assert!(!book.wants_comparison(false));
     let host = strategy_rotation::choose(&book, &library, Proposer::Host { losing: true });
     assert_eq!(host.proposal, Step::Rotate("fallback:calm".into()));
     assert_eq!(
@@ -153,6 +154,32 @@ fn e2e_cash_losing_fallback_intraday_rotation_and_selection_record() {
         },
     );
     assert!(matches!(desk.decision, Decision::Switch { ref to, .. } if to == "fallback:calm"));
+
+    // 4. Stale intraday comparison refreshes when the incumbent keeps losing,
+    //    but fresh comparisons and non-losing scans do not spam replays.
+    let fresh_evidence = Evidence::Finished {
+        incumbent: "accepted-x".into(),
+        policy_sha256: "fixture".into(),
+        result: json!({
+            "data": { "cutoff_ms": 1_000_000 },
+            "window": { "from_day": "2026-12-01", "to_day": "2026-12-01" },
+            "legs": [{ "tape": { "dates": ["2026-12-01"] } }]
+        }),
+    };
+    let book_fresh = Book {
+        now_ms: 1_000_000 + strategy_rotation::INTRADAY_COMPARISON_REFRESH_MS - 1,
+        evidence: fresh_evidence.clone(),
+        ..book_with_evidence
+    };
+    assert!(!book_fresh.wants_comparison(true));
+    assert!(!book_fresh.wants_comparison(false));
+    let book_stale = Book {
+        now_ms: 1_000_000 + strategy_rotation::INTRADAY_COMPARISON_REFRESH_MS,
+        evidence: fresh_evidence,
+        ..book_fresh
+    };
+    assert!(book_stale.wants_comparison(true));
+    assert!(!book_stale.wants_comparison(false));
 }
 
 #[test]

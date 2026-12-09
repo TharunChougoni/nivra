@@ -64,6 +64,38 @@ fn e2e_autoresearch_goal_defaults_store_lifecycle_and_skill_materialization() {
     std::fs::create_dir_all(&ws).unwrap();
     assert_eq!(skills::materialize(&ws, &store).unwrap(), 0);
     autoresearch::restore_skills(&c, &ws).unwrap();
+
+    // Upfront turn reservation clamps to remaining daily allowance for ALL turn
+    // kinds (including SkillReview) when turn.usd == day.usd and prior spend > 0,
+    // while still refusing once the day is genuinely exhausted.
+    let limits = nivra_core::autoresearch::DayLimits {
+        variants: 500,
+        turns: 500,
+        calls: 10_000,
+        usd_micros: 50_000_000,
+    };
+    let partial = nivra_core::autoresearch::DaySpend {
+        variants: 0,
+        turns: 7,
+        calls: 101,
+        usd_micros: 146_196,
+    };
+    let (calls, usd) =
+        autoresearch::coordinator::clamp_turn_reservation(5_000, 50.0, &partial, &limits);
+    assert_eq!(calls, 5_000);
+    assert_eq!(usd, 50_000_000 - 146_196);
+    assert_eq!(limits.turn_refusal(&partial, calls, usd), None);
+
+    let exhausted = nivra_core::autoresearch::DaySpend {
+        usd_micros: 50_000_000,
+        ..partial
+    };
+    let (ecalls, eusd) =
+        autoresearch::coordinator::clamp_turn_reservation(5_000, 50.0, &exhausted, &limits);
+    assert_eq!(
+        limits.turn_refusal(&exhausted, ecalls, eusd),
+        Some("day_usd_exhausted")
+    );
 }
 
 #[test]

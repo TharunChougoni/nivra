@@ -6,13 +6,17 @@ use crate::runtime::controller_events::{Event as ControllerEvent, Events};
 
 const QUOTE_POLL_MS: i64 = 2000;
 /// Minimum interval between proactive REST protection reads for quiet holdings.
-const HELD_POLL_MS: i64 = 1000;
+/// At 2.5 s (<=720 reads/30 min) held protection leaves ample headroom inside
+/// Upstox's 1,800 reads/30 min shared cap for scanner, depth and options.
+const HELD_POLL_MS: i64 = 2500;
 /// Proactively refresh a held position over REST once its last mark or pushed
 /// quote reaches this age, before it crosses `MAX_FINANCIAL_AGE_MS` (2000 ms).
-const HELD_REFRESH_LEAD_MS: i64 = 1200;
-/// The Nifty chain read. Every REST read shares 1,800 reads per 30 minutes;
-/// at 5 s the chain, scanner, depth and one held option stay under it.
+const HELD_REFRESH_LEAD_MS: i64 = 1800;
+/// The Nifty chain read when socket B is unavailable (<=360 reads/30 min).
 const OPTION_CHAIN_POLL_MS: i64 = 5000;
+/// The Nifty chain backfill read while socket B is live and only silent
+/// far-OTM strikes need REST coverage (<=120 reads/30 min).
+const OPTION_CHAIN_SILENT_POLL_MS: i64 = 15_000;
 
 impl Controller {
     pub(super) fn feed_settings(&self) -> Option<&market_feed::Settings> {
@@ -70,7 +74,7 @@ impl Controller {
         include(
             !self.p.positions.is_empty() && !self.quote_reads.pending(ReadKind::Held),
             self.last_protection_read,
-            QUOTE_POLL_MS,
+            HELD_POLL_MS,
         );
         if !self.p.halted && self.universe.is_some() {
             include(
@@ -80,12 +84,17 @@ impl Controller {
                 self.last_scan,
                 self.scan_interval(),
             );
+            let option_poll_ms = if self.feed_full_live {
+                OPTION_CHAIN_SILENT_POLL_MS
+            } else {
+                OPTION_CHAIN_POLL_MS
+            };
             include(
                 !self.option_instruments.is_empty()
                     && (!self.feed_full_live || !self.feed_chain_silent.is_empty())
                     && !self.quote_reads.pending(ReadKind::Options),
                 self.last_option_read,
-                OPTION_CHAIN_POLL_MS,
+                option_poll_ms,
             );
             include(true, self.last_rank, self.rank_interval());
             if let Some(promotion_at) = self.strategy_promotion_at(now) {
@@ -507,8 +516,13 @@ impl Controller {
             })
             .cloned()
             .collect::<Vec<_>>();
+        let poll_ms = if self.feed_full_live {
+            OPTION_CHAIN_SILENT_POLL_MS
+        } else {
+            OPTION_CHAIN_POLL_MS
+        };
         if !keys.is_empty()
-            && now - self.last_option_read >= OPTION_CHAIN_POLL_MS
+            && now - self.last_option_read >= poll_ms
             && !self.quote_reads.pending(ReadKind::Options)
         {
             self.quote_reads.request(ReadKind::Options, keys)?;

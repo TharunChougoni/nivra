@@ -74,14 +74,27 @@ fn e2e_lane_queue_idempotency_claim_and_complete_in_research_sqlite() {
     let reloaded = lane_queue::load(&db, &first.message.id).unwrap().unwrap();
     assert_eq!(reloaded.state, MessageState::Done);
 
-    // 3. Playbooks cover desk, research, and review lanes.
-    let trigger = crate::runtime::agent::triggers::Trigger::new(
-        crate::runtime::agent::triggers::TriggerKind::PreOpen,
-        "pre_open",
-        now,
-    );
+    // 3. Playbooks cover desk, research, and review lanes, and only urgent
+    //    desk triggers preempt an in-flight research turn.
+    use crate::runtime::agent::triggers::{Trigger, TriggerEngine, TriggerKind};
+    let trigger = Trigger::new(TriggerKind::PreOpen, "pre_open", now);
     assert!(!playbooks::for_trigger(&trigger).text.is_empty());
-    let _ = Lane::Desk;
+    let mut engine = TriggerEngine::default();
+    for (kind, reason) in [
+        (TriggerKind::StrategyHealth, "refusals"),
+        (TriggerKind::StrategyHealth, "idle"),
+        (TriggerKind::Quiet, "no_trade_activity"),
+        (TriggerKind::Schedule, "open"),
+        (TriggerKind::Schedule, "regime_changed"),
+    ] {
+        engine.push(Trigger::new(kind, reason, now));
+    }
+    assert!(!engine.urgent_waiting(Lane::Desk));
+    engine.push(Trigger::new(TriggerKind::StrategyHealth, "losing", now));
+    assert!(engine.urgent_waiting(Lane::Desk));
+    let (next_lane, batch) = engine.next().unwrap();
+    assert_eq!(next_lane, Lane::Desk);
+    assert_eq!(batch.len(), 6);
 }
 
 #[test]

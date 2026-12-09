@@ -593,6 +593,24 @@ fn plan(
     }
 }
 
+/// Clamp a turn's upfront reservation to the day's remaining allowance so a
+/// configured per-turn cap equal to the daily cap never blocks later turns
+/// (such as `SkillReview`) while budget remains. Still reserves at least 1
+/// call / 1 microdollar so an exhausted day is refused by `turn_refusal`.
+pub(crate) fn clamp_turn_reservation(
+    plan_calls: u64,
+    plan_cost_usd: f64,
+    spent: &nivra_core::autoresearch::DaySpend,
+    limits: &nivra_core::autoresearch::DayLimits,
+) -> (u64, i64) {
+    let rem_calls = limits.calls.saturating_sub(spent.calls);
+    let rem_usd = limits.usd_micros.saturating_sub(spent.usd_micros);
+    (
+        plan_calls.min(rem_calls).max(1),
+        usd_micros(plan_cost_usd).min(rem_usd).max(1),
+    )
+}
+
 /// Reserve the turn's worst case against today's ceilings, run it, then
 /// settle the reservation to what the provider reported, once. `Ok(Err)` means
 /// the model did no work, so the caller keeps its item for a later turn.
@@ -618,16 +636,8 @@ fn gated_turn(
     let day = ist_date(now);
     let limits = settings.day_limits();
     let spent = store.day_spend(day)?;
-    let (reserve_calls, reserved) = if plan.kind == TurnKind::Goal {
-        let rem_calls = limits.calls.saturating_sub(spent.calls);
-        let rem_usd = limits.usd_micros.saturating_sub(spent.usd_micros);
-        (
-            plan.calls.min(rem_calls).max(1),
-            usd_micros(plan.cost_usd).min(rem_usd).max(1),
-        )
-    } else {
-        (plan.calls, usd_micros(plan.cost_usd))
-    };
+    let (reserve_calls, reserved) =
+        clamp_turn_reservation(plan.calls, plan.cost_usd, &spent, &limits);
     if let Err(reason) = store.reserve_turn(&key, day, reserve_calls, reserved, &limits, now)? {
         return Ok(Err(reason));
     }

@@ -170,6 +170,22 @@ impl Trigger {
             observed_ms,
         }
     }
+
+    /// Whether this trigger should preempt an in-flight research/review turn.
+    /// Non-urgent desk triggers (`refusals`, `idle`, `quiet`, `open`,
+    /// `regime_changed`) still run first once the running turn finishes,
+    /// without aborting a research request mid-flight.
+    pub(crate) fn preempts_background(&self) -> bool {
+        matches!(
+            (self.kind, self.reason.as_str()),
+            (TriggerKind::PreOpen, _)
+                | (TriggerKind::Schedule, "pre_close")
+                | (
+                    TriggerKind::StrategyHealth,
+                    "failing" | "losing" | "fallback_while_eligible"
+                )
+        )
+    }
 }
 
 /// Where the session is. `Sealed` follows the close once the day is reported.
@@ -373,11 +389,12 @@ impl TriggerEngine {
             .is_some_and(|queue| queue.iter().any(|trigger| trigger.kind == kind))
     }
 
-    /// A trigger is waiting for this lane.
-    pub(crate) fn waiting(&self, lane: Lane) -> bool {
+    /// An urgent trigger is waiting for this lane that justifies preempting a
+    /// running research or review turn.
+    pub(crate) fn urgent_waiting(&self, lane: Lane) -> bool {
         self.pending
             .get(&lane)
-            .is_some_and(|queue| !queue.is_empty())
+            .is_some_and(|queue| queue.iter().any(Trigger::preempts_background))
     }
 
     /// The next lane to run and every trigger merged into its turn: desk

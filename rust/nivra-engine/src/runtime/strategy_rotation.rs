@@ -50,6 +50,10 @@ pub(crate) enum Evidence {
 /// The visible reason a cash switch went ahead without a usable comparison.
 pub(crate) const COMPARISON_UNAVAILABLE_FALLBACK: &str = "comparison_unavailable_fallback";
 
+/// Minimum age before a losing session refreshes its finished comparison on
+/// newer tape instead of re-evaluating a stale morning snapshot all day.
+pub(crate) const INTRADAY_COMPARISON_REFRESH_MS: i64 = 30 * 60_000;
+
 /// Whether a cash switch to `target` may skip the comparison: the target is a
 /// configured fallback or a stand-down, a strategy runs, no usable comparison
 /// speaks to it, and either the strategy lost this session or the comparison
@@ -184,17 +188,25 @@ impl Book {
 
     /// Whether a fresh host comparison could answer for the running strategy:
     /// none ran this session, or the latest was frozen for another incumbent
-    /// or policy, or does not cover the session. A refused one is not asked
-    /// again: the host would only be refused again.
-    pub(crate) fn wants_comparison(&self) -> bool {
+    /// or policy, or does not cover the session, or the incumbent is still
+    /// losing and the latest finished comparison is older than
+    /// [`INTRADAY_COMPARISON_REFRESH_MS`]. A refused one is not asked again:
+    /// the host would only be refused again.
+    pub(crate) fn wants_comparison(&self, losing: bool) -> bool {
         self.running.is_some()
-            && match self.evidence {
+            && match &self.evidence {
                 Evidence::Pending(_) | Evidence::Refused(_) => false,
-                Evidence::None | Evidence::Finished { .. } => self.evidence.unavailable(
-                    self.running.as_deref(),
-                    self.session,
-                    &self.comparison_policy,
-                ),
+                Evidence::None => true,
+                Evidence::Finished { result, .. } => {
+                    self.evidence.unavailable(
+                        self.running.as_deref(),
+                        self.session,
+                        &self.comparison_policy,
+                    ) || (losing
+                        && result["data"]["cutoff_ms"].as_i64().is_some_and(|at| {
+                            self.now_ms.saturating_sub(at) >= INTRADAY_COMPARISON_REFRESH_MS
+                        }))
+                }
             }
     }
 }
