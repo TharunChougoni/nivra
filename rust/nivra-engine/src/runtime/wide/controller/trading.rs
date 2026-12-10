@@ -142,6 +142,38 @@ impl Controller {
         Ok(())
     }
 
+    /// The fast trading path: held protection and pushed depth first, then
+    /// strategy replies, completed reads and a due observation. It never
+    /// waits on the universe rank (`observe_cache` and `rank` on the
+    /// `tick_ms` cadence) and costs little when nothing arrived, so the
+    /// controller runs it again between the slow phases of a pass: a pushed
+    /// frame for a held, shortlisted or chain key reaches its strategy within
+    /// one phase instead of one whole pass.
+    pub(super) fn fast_trade(&mut self, now: i64, events: &Events) -> Result<()> {
+        self.service_strategy_reply(now, events.contains(ControllerEvent::Choice))?;
+        self.commit_market_reads()?;
+        // A feed state change may move socket demand: the rank pass
+        // reconciles it before anything observes.
+        if self.p.halted || self.universe.is_none() || events.contains(ControllerEvent::FeedState) {
+            return Ok(());
+        }
+        if let Some(run) = self.strategy.as_ref()
+            && !self.strategy_inputs.selected_for(run.desired_id())
+        {
+            self.reconcile_strategy_inputs(now, false)?;
+        }
+        self.observe_strategy()?;
+        self.observe_options()
+    }
+
+    /// Run [`Self::fast_trade`] between slow phases while the session trades.
+    pub(super) fn drain_pushed(&mut self) -> Result<()> {
+        if self.active && !self.p.closed {
+            self.fast_trade(millis(), &Events::default())?;
+        }
+        Ok(())
+    }
+
     pub(super) fn trade_session(
         &mut self,
         t: Now,
@@ -149,24 +181,13 @@ impl Controller {
         maintenance: bool,
     ) -> Result<()> {
         let Now { now, m, .. } = t;
-        self.service_strategy_reply(now, events.contains(ControllerEvent::Choice))?;
-        self.commit_market_reads()?;
+        self.fast_trade(now, events)?;
         if self.p.halted {
             return Ok(());
         }
         let Some(u) = self.universe.clone() else {
             return Ok(());
         };
-        // Handle a changed choice and dispatch before scheduled ranking.
-        if !events.contains(ControllerEvent::FeedState)
-            && let Some(run) = self.strategy.as_ref()
-        {
-            if !self.strategy_inputs.selected_for(run.desired_id()) {
-                self.reconcile_strategy_inputs(now, false)?;
-            }
-            self.observe_strategy()?;
-            self.observe_options()?;
-        }
         let feed_settings = self.feed_settings().cloned();
         let discovery = self
             .event_config
@@ -220,8 +241,9 @@ impl Controller {
             self.last_rank = now;
         }
         self.reconcile_strategy_inputs(now, rank_due)?;
-        self.observe_strategy()?;
-        self.observe_options()?;
+        // Frames pushed while the universe was ranked are committed now,
+        // after protection, not on the next pass.
+        self.fast_trade(millis(), &Events::default())?;
         if let Some(settings) = feed_settings.as_ref()
             && self.depth_rest_wanted()
             && now - self.last_depth >= settings.depth_poll_ms

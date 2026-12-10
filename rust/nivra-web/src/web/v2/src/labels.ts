@@ -438,6 +438,12 @@ export const SELECTION_REASON_LABELS: Record<string, string> = {
   selection_without_comparison:
     "No finished comparison governed this switch.",
   selection_initial: "The sleeve selected its first eligible strategy.",
+  selection_accepted_over_fallback:
+    "An accepted options strategy replaced the fallback at the session boundary.",
+  options_losing_fallback:
+    "The options strategy lost this session, so the fallback took the sleeve.",
+  selection_cooldown_active:
+    "The sleeve switched recently, so it waits out the cooldown.",
   comparison_required: "A completed comparison is required to replace the incumbent.",
   selection_evidence_after_cutoff:
     "The comparison used evidence after the decision cutoff.",

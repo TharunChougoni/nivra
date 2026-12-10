@@ -369,7 +369,7 @@ planner files use the defaults with their current policy hash.
 | `min_calls` | 5 | Minimum completed calls for the failure check (1 to 20) |
 | `failure_rate_pct` | 50 | Percentage of completed calls that failed |
 | `min_actions` | 5 | Minimum evaluated actions for the refusal check |
-| `refusal_rate_pct` | 50 | Percentage of evaluated actions that were refused |
+| `refusal_rate_pct` | 50 | Percentage of evaluated actions that were refused. Capacity refusals of a deployed sleeve are not counted |
 | `cooldown_ms` | 900000 | Minimum time between triggers for the same reason |
 
 Use `strategy-health.fragment.json` as a reference. Merge custom values

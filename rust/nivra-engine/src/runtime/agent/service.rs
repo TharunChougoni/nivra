@@ -185,6 +185,9 @@ pub(crate) struct LaneService {
     chain_failure: Option<String>,
     /// The session and incumbent the host last queued a comparison for.
     comparison_asked: Option<(chrono::NaiveDate, String, i64)>,
+    /// When the host last checked the options sleeve's running version for a
+    /// session loss.
+    options_rotation_at: i64,
     /// This process claimed the after-close marker, so a requeued batch may
     /// still run its turn.
     after_close_claimed: bool,
@@ -421,6 +424,7 @@ impl LaneService {
             option_signals: signal::SignalState::default(),
             chain_failure: None,
             comparison_asked: None,
+            options_rotation_at: 0,
             after_close_claimed: false,
             loop_next_ms: 0,
             loop_status: (i64::MIN, Value::Null),
@@ -532,6 +536,7 @@ impl LaneService {
             )?;
         }
         self.rotate(cycle, db, phase, &fired, supervision.active_id.as_deref())?;
+        self.rotate_options(cycle, db, phase)?;
         // A running research or review turn yields only to an urgent waiting
         // desk turn (e.g. losing/failing health, pre-open, pre-close), so
         // low-priority refusal/idle/quiet triggers do not abort research

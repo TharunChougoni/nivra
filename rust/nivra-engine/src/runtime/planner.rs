@@ -199,6 +199,17 @@ pub(super) fn policy_bytes(cfg: &PlannerConfig) -> Result<Vec<u8>> {
     cfg.autoresearch = None;
     Ok(serde_json::to_vec(&cfg)?)
 }
+/// The settings a strategy choice depends on: what may run and the worker
+/// deadline, the exit policy and the risk gates. Research, acceptance,
+/// autoresearch, agent and dashboard settings stay out, so editing them keeps
+/// the lane's accepted choice running.
+fn choice_policy_bytes(cfg: &PlannerConfig) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&json!({
+        "strategy_execution": cfg.strategy_execution,
+        "exit_policy": cfg.exit_policy,
+        "risk": cfg.risk,
+    }))?)
+}
 impl PlannerConfig {
     pub(crate) fn effective_strategy_worker(&self) -> super::strategy::WorkerConfig {
         let mut cfg = super::strategy::WorkerConfig::default();
@@ -220,7 +231,7 @@ impl PlannerConfig {
     pub(crate) fn runs_options(&self, c: &Config) -> bool {
         c.nifty_options.enabled && self.runs_sleeve(Sleeve::Options)
     }
-    /// The cash fallbacks and the policy digest that strategy choices are
+    /// The cash fallbacks and the execution digest that strategy choices are
     /// bound to.
     pub(crate) fn strategy_policy(&self) -> Result<super::strategy_library::choice::ChoicePolicy> {
         self.sleeve_policy(Sleeve::Cash)
@@ -232,7 +243,7 @@ impl PlannerConfig {
         Ok(super::strategy_library::choice::ChoicePolicy {
             sleeve,
             fallback: self.sleeve_fallback(sleeve).to_vec(),
-            policy_sha256: digest(&policy_bytes(self)?),
+            policy_sha256: digest(&choice_policy_bytes(self)?),
         })
     }
     /// The configured cash fallbacks, best first; empty when execution is off.

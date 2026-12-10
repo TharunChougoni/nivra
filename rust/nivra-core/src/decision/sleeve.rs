@@ -151,6 +151,24 @@ pub struct ActionResult {
     pub gate_at_ms: Option<i64>,
 }
 
+impl ActionResult {
+    /// A buy refused only because the sleeve has no room for it: every slot
+    /// is taken, the cash left cannot pay for a minimum order, or the risk
+    /// budget is spent. A full sleeve refuses these on every call until an
+    /// exit frees room, so they say nothing about the strategy.
+    pub fn capacity_refusal(&self) -> bool {
+        self.side == Some("buy")
+            && matches!(
+                self.outcome.as_str(),
+                "sleeve_positions_full"
+                    | "sleeve_cash_insufficient"
+                    | "size_below_min_order"
+                    | "sizing_policy_exceeded"
+                    | "insufficient_cash"
+            )
+    }
+}
+
 fn side_name(side: &PlanSide) -> &'static str {
     match side {
         PlanSide::Buy => "buy",
@@ -188,6 +206,10 @@ fn apply_actions(
     buy_gate: Option<&'static str>,
 ) -> Result<Vec<ActionResult>> {
     let keys: Vec<Option<String>> = actions.iter().map(|intent| intent.key.clone()).collect();
+    let sides: Vec<Option<&'static str>> = actions
+        .iter()
+        .map(|intent| intent.side().map(side_name))
+        .collect();
     let verdicts = validate_actions(
         actions,
         portfolio,
@@ -221,7 +243,7 @@ fn apply_actions(
             results.push(ActionResult {
                 index: verdict.index,
                 key,
-                side: None,
+                side: sides[verdict.index],
                 units: 0,
                 outcome: verdict.reason,
                 max_price: None,

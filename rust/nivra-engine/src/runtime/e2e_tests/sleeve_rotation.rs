@@ -3,7 +3,13 @@ use crate::runtime::{
     controller_events::{Event as ControllerEvent, Inbox},
     decision_journal::StrategySessionResult,
     harness::research::backtest::comparison::{self, Data, LegOutcome, Plan},
-    strategy_library::{Control, ControlRecord, Library, choice::ChoicePolicy, options},
+    planner::{PlannerConfig, StrategyExecution},
+    strategy_library::{
+        Control, ControlRecord, Library,
+        acceptance::Thresholds,
+        choice::{self, ChoicePolicy},
+        options,
+    },
     strategy_rotation::{
         self, Book, COMPARISON_UNAVAILABLE_FALLBACK, Evidence, Proposer, Step,
         selection::{Decision, SelectionRecord},
@@ -59,6 +65,52 @@ fn e2e_library_lock_and_choice_watch_cover_cash_and_options() {
         inbox
             .wait(Duration::from_secs(1))
             .contains(ControllerEvent::Choice)
+    );
+
+    // A lane choice binds to the execution settings only: editing acceptance
+    // or autoresearch keeps the options choice; an exit policy edit drops it
+    // back to the first configured fallback.
+    let cfg = |exit_policy| PlannerConfig {
+        strategy_execution: Some(StrategyExecution {
+            enabled: true,
+            options_fallback: vec![
+                "nifty_option_orb_vwap".into(),
+                "nifty_option_momentum_pullback".into(),
+            ],
+            ..Default::default()
+        }),
+        exit_policy,
+        ..Default::default()
+    };
+    let running = |cfg: &PlannerConfig| {
+        choice::choose(&library, &cfg.sleeve_policy(Sleeve::Options).unwrap())
+            .unwrap()
+            .running
+            .map(|running| running.run_id())
+    };
+    let chosen = "fallback:nifty_option_momentum_pullback";
+    library
+        .select_by_lane(
+            Some(chosen),
+            &cfg(None).sleeve_policy(Sleeve::Options).unwrap(),
+            "e2e",
+            None,
+            3,
+        )
+        .unwrap();
+    assert_eq!(running(&cfg(None)).as_deref(), Some(chosen));
+    let research_edit = PlannerConfig {
+        strategy_acceptance: Some(Thresholds {
+            min_trades: 99,
+            ..Default::default()
+        }),
+        autoresearch: Some(Default::default()),
+        ..cfg(None)
+    };
+    assert_eq!(running(&research_edit).as_deref(), Some(chosen));
+    assert_eq!(
+        running(&cfg(Some(ExitPolicy::default()))).as_deref(),
+        Some("fallback:nifty_option_orb_vwap")
     );
 }
 

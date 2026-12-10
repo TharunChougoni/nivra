@@ -122,6 +122,17 @@ one scan share a desk turn.
 - `failing` means at least half the last 20 completed calls failed, with at
   least five completed calls. `refusals` means at least half the actions in
   those calls were refused, with at least five actions evaluated.
+- A deployed sleeve is one that holds positions and has no room for another
+  buy: every `max_positions` slot is taken, or its spendable cash is below
+  `min_order_rupees`. While the sleeve is deployed, buys refused for
+  capacity (`sleeve_positions_full`, `sleeve_cash_insufficient`,
+  `size_below_min_order`, `sizing_policy_exceeded`, `insufficient_cash`) are
+  counted as `capacity_refusals`. They are not counted toward `refusals` or
+  `idle`. The book journals each one once per strategy, instrument and code
+  until an exit frees room. Sells, exits and every other refusal, such as
+  `stale_position_mark`, `stale_quote` or a risk refusal, are journaled and
+  counted on every call. An empty sleeve that cannot buy keeps its refusals
+  visible.
 - `fallback_while_eligible` means a reviewed version meets current build
   requirements while the executor is on fallback or blocked. A deliberate
   lane stand-down does not trigger this reason.
@@ -200,9 +211,28 @@ as `strategies.host_selection`, and the dashboard reads these records through
 The selector only accepts comparison evidence that was available at the cutoff,
 keeps the incumbent on a tie or partial evidence, stands the sleeve down when
 no eligible incumbent or challenger can take new risk, and never overrides an
-owner pin. Cash is the only sleeve so far. Before this selector is promoted
+owner pin. Before this selector is promoted
 over the loss rule, its policy is frozen and compared walk-forward against
 today's rotation with a fixed incumbent and cash.
+
+### Options rotation
+
+Options have no comparison replays, so the host rotates the options sleeve by
+a smaller rule that never claims a proven winner:
+
+- An accepted options version that ran and lost this session leaves for the
+  first configured `options_fallback` during the session. The host checks at
+  most once a minute, and the record carries `options_losing_fallback`.
+- A running options fallback yields to the newest runnable accepted options
+  version at a session boundary. It does so only when the book can take risk
+  and the sleeve did not switch within the selection policy's cooldown (two
+  trading sessions). The record carries `selection_accepted_over_fallback`.
+  A version that lost this morning therefore does not return that evening.
+
+A lane stand-down or an empty sleeve stays with the lane. Each switch is a
+`lane_select` without a turn ID, a `rotation` line with `"sleeve":"options"`
+in `triggers.ndjson`, and the record
+`<sessions_root>/strategy-rotation/selection/options.json`.
 
 ### Compare the cash strategies
 

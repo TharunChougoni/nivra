@@ -147,8 +147,8 @@ pub(crate) enum Control {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
-        /// The planner policy digest the choice was made under. A choice
-        /// counts only under the same policy.
+        /// The execution digest ([`choice::ChoicePolicy`]) the choice was
+        /// made under. A choice counts only under the same digest.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         policy_sha256: Option<String>,
     },

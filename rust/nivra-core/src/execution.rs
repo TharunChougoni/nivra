@@ -866,6 +866,17 @@ impl Portfolio {
             .filter(|key| Sleeve::of_key(key) == sleeve)
             .count()
     }
+    /// The sleeve holds positions and has no room for another buy: every
+    /// slot is taken, or its spendable cash is below the minimum order.
+    pub fn sleeve_deployed(&self, sleeve: Sleeve, now: i64) -> Result<bool> {
+        let open = self.sleeve_positions(sleeve);
+        let Some(policy) = self.sizing.as_ref().and_then(|sizing| sizing.get(sleeve)) else {
+            return Ok(false);
+        };
+        Ok(open > 0
+            && (open >= usize::try_from(policy.max_positions)?
+                || self.sleeve_spendable_cash(sleeve, now)? < policy.min_order_rupees))
+    }
     /// Every sleeve's capital, cash, marked equity and P&L, for reports.
     pub fn sleeve_views(&self) -> Result<Vec<crate::sleeve::SleeveView>> {
         Sleeve::ALL

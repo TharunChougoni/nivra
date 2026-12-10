@@ -52,6 +52,12 @@ pub struct Intent {
     action: Option<Action>,
 }
 
+impl Intent {
+    pub(super) fn side(&self) -> Option<&PlanSide> {
+        self.action.as_ref().map(|action| &action.side)
+    }
+}
+
 impl From<Value> for Intent {
     fn from(value: Value) -> Self {
         Self {

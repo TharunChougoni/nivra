@@ -368,7 +368,14 @@ A pushed Full touch is an executable quote. It feeds:
   the REST read, because only that read may flatten it.
 - **Strategy observations.** Shortlist receipts reach the strategy inputs as
   they arrive. A shortlist name socket B carries is not read by REST: its
-  depth is the pushed frame, with that frame's own receipt.
+  depth is the pushed frame, with that frame's own receipt. Pushed held,
+  shortlist and chain depth does not wait for the `tick_ms` universe rank.
+  The controller commits it, after held protection, at the start of each
+  pass. It does so again after the rank and between the slow maintenance
+  phases (preparation, readiness, the agent tick). A frame that arrives
+  during the rank therefore reaches its strategy when the rank ends, not on the
+  next pass. The 2 s rank still scores the whole universe and nominates the
+  shortlist.
 - **Replay evidence.** A watched research-tape name's frames are archived as
   shortlist evidence, so the after-close replay reads the same pushed depth
   the strategy saw.

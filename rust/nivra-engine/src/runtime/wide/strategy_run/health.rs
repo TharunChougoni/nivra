@@ -30,6 +30,10 @@ pub(crate) struct StrategyHealth {
     pub failed_calls: u64,
     pub recent_actions: u64,
     pub refusals_by_code: BTreeMap<String, u64>,
+    /// Buys refused only because the deployed sleeve had no room. They are
+    /// not counted in `recent_actions` or `refusals_by_code`: a full sleeve
+    /// is not a strategy fault and must not trigger a refusal review.
+    pub capacity_refusals: u64,
     pub session_net_pnl: Option<Amount>,
     pub session_net_pnl_bps: Option<f64>,
     pub cash_drawdown_bps: Option<f64>,
@@ -47,21 +51,31 @@ pub(super) enum CallOutcome {
     Returned {
         applied: u64,
         refusals: BTreeMap<String, u64>,
+        capacity: u64,
     },
 }
 
 impl CallOutcome {
-    pub(super) fn returned(results: Vec<ActionResult>) -> Self {
+    /// `deployed`: the sleeve had no room after the call, so its capacity
+    /// refusals are counted apart from the strategy's own refusals.
+    pub(super) fn returned(results: Vec<ActionResult>, deployed: bool) -> Self {
         let mut applied = 0;
+        let mut capacity = 0;
         let mut refusals = BTreeMap::new();
         for result in results {
             if matches!(result.outcome.as_str(), "filled" | "exit_revised") {
                 applied += 1;
+            } else if deployed && result.capacity_refusal() {
+                capacity += 1;
             } else {
                 *refusals.entry(result.outcome).or_default() += 1;
             }
         }
-        Self::Returned { applied, refusals }
+        Self::Returned {
+            applied,
+            refusals,
+            capacity,
+        }
     }
 }
 
@@ -105,9 +119,13 @@ impl Tracker {
     }
 
     pub(super) fn completed(&mut self, outcome: CallOutcome) {
-        if let CallOutcome::Returned { applied, .. } = &outcome {
+        if let CallOutcome::Returned {
+            applied, capacity, ..
+        } = &outcome
+        {
             self.applied_actions += applied;
-            if *applied > 0 {
+            // A strategy whose buys a full sleeve refused is not idle.
+            if *applied > 0 || *capacity > 0 {
                 self.prospects = None;
             }
         }
@@ -145,7 +163,12 @@ impl Tracker {
         for call in &self.calls {
             match call {
                 CallOutcome::Failed => health.failed_calls += 1,
-                CallOutcome::Returned { applied, refusals } => {
+                CallOutcome::Returned {
+                    applied,
+                    refusals,
+                    capacity,
+                } => {
+                    health.capacity_refusals += capacity;
                     health.recent_actions += applied;
                     for (code, count) in refusals {
                         health.recent_actions += count;

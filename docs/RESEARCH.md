@@ -1140,9 +1140,11 @@ acceptance. A reacceptance on the current build can replace an older
 acceptance under the same ID. Each read verifies the hashes and metadata. The active
 version is the pinned one when it is eligible, else the desk lane's last
 `lane_select` choice (which may be `null` to stand down), else the newest
-eligible one. Each `lane_select` records the planner policy digest it was
-made under and counts only under that policy, so applying a new planner policy
-clears an earlier lane choice or stand-down. Owner pins, rollbacks and
+eligible one. Each `lane_select` records the digest of the execution
+settings it was made under (`strategy_execution`, `exit_policy` and `risk`)
+and counts only under those settings. Changing one of them clears an earlier
+lane choice or stand-down; editing research, acceptance, autoresearch or agent
+settings keeps it. Owner pins, rollbacks and
 disables always override lane selections. To pin, disable or roll back a version, see
 [operations](OPERATIONS.md#manage-action-strategies).
 

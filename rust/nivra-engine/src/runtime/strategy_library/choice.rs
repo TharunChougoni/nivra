@@ -79,7 +79,9 @@ pub(crate) fn accepted_top_n(report: &Value) -> Result<usize> {
 }
 
 /// What the planner policy says about strategy choice: the configured
-/// fallbacks, and the planner policy hash that each lane choice is bound to.
+/// fallbacks, and the digest of the execution settings (strategy execution,
+/// exit policy, risk) that each lane choice is bound to. Research and
+/// acceptance edits leave the digest, and so the choice, unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChoicePolicy {
     pub sleeve: Sleeve,

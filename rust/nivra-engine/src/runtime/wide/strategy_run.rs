@@ -34,7 +34,7 @@ mod latency;
 use health::{CallOutcome, HealthRun, Tracker};
 pub(crate) use health::{HealthBasis, StrategyHealth};
 pub(crate) mod shadow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// How often the library is read again, so a pin, disable or new entry takes
 /// effect without a restart.
@@ -300,6 +300,10 @@ pub(in crate::runtime) struct StrategyRun {
     shadow_baseline: Option<shadow::LiveBaseline>,
     /// Buffered no-op call timings flushed with the next book transaction or batch.
     pending_timings: VecDeque<latency::Timing>,
+    /// Capacity refusals journaled while the sleeve stays deployed, as
+    /// `(strategy, instrument, code)`. Each is written once; repeats wait
+    /// until an exit frees room.
+    capacity_logged: BTreeSet<(String, String, String)>,
 }
 
 impl StrategyRun {
@@ -333,6 +337,7 @@ impl StrategyRun {
             last_call_at_ms: None,
             shadow_baseline: None,
             pending_timings: VecDeque::new(),
+            capacity_logged: BTreeSet::new(),
         }
     }
 
@@ -717,7 +722,8 @@ impl StrategyRun {
                 self.push_pending_timing(db, flight.timing)?;
                 self.last_failure = None;
                 if self.desired_id() == Some(flight.strategy_id.as_str()) {
-                    self.health.completed(CallOutcome::returned(Vec::new()));
+                    self.health
+                        .completed(CallOutcome::returned(Vec::new(), false));
                 }
             }
             Ok(actions) => {
@@ -733,10 +739,11 @@ impl StrategyRun {
                     actions,
                     clock,
                 ) {
-                    Ok(Some(results)) => {
+                    Ok(Some((results, deployed))) => {
                         self.pending_timings.clear();
                         self.last_failure = None;
-                        self.health.completed(CallOutcome::returned(results));
+                        self.health
+                            .completed(CallOutcome::returned(results, deployed));
                     }
                     Ok(None) => {}
                     Err(error) => self.record_failed_call(
@@ -933,13 +940,17 @@ impl StrategyRun {
         })
     }
 
+    /// Apply one call's actions in a book transaction. Returns the results
+    /// and whether the sleeve is deployed after them (see
+    /// [`Portfolio::sleeve_deployed`]): its capacity refusals are then
+    /// journaled once each and kept out of the health refusal rate.
     fn apply_cycle(
-        &self,
+        &mut self,
         book: StrategyBook<'_>,
         flight: &mut InFlight,
         actions: Vec<Value>,
         clock: &dyn Fn() -> i64,
-    ) -> Result<Option<Vec<ActionResult>>> {
+    ) -> Result<Option<(Vec<ActionResult>, bool)>> {
         let StrategyBook {
             db,
             c,
@@ -997,6 +1008,12 @@ impl StrategyRun {
         let results = outcome.actions;
         let next = outcome.book;
         let remaining = outcome.quotes;
+        let deployed = next.sleeve_deployed(sleeve, now)?;
+        let mut capacity_logged = if deployed {
+            self.capacity_logged.clone()
+        } else {
+            BTreeSet::new()
+        };
         {
             let mut insert_action = match tx.prepare(INSERT_ACTION_SQL) {
                 Ok(stmt) => stmt,
@@ -1006,17 +1023,17 @@ impl StrategyRun {
                 }
                 Err(error) => return Err(error.into()),
             };
-            for ActionResult {
-                index,
-                key,
-                side,
-                units,
-                outcome,
-                max_price,
-                refused,
-                gate_at_ms,
-            } in &results
-            {
+            for result in &results {
+                let ActionResult {
+                    index,
+                    key,
+                    side,
+                    units,
+                    outcome,
+                    max_price,
+                    refused,
+                    gate_at_ms,
+                } = result;
                 if let Some((quote, decided_at_ms)) = key
                     .as_ref()
                     .and_then(|key| remaining.get(key))
@@ -1027,6 +1044,16 @@ impl StrategyRun {
                         quote: quote.into(),
                         decided_at_ms,
                     });
+                }
+                if deployed
+                    && result.capacity_refusal()
+                    && !capacity_logged.insert((
+                        strategy_id.clone(),
+                        key.clone().unwrap_or_default(),
+                        outcome.clone(),
+                    ))
+                {
+                    continue;
                 }
                 let at = gate_at_ms.unwrap_or(now);
                 insert_action.execute(rusqlite::params![
@@ -1089,7 +1116,8 @@ impl StrategyRun {
             }
         }
         *p = next;
-        Ok(Some(results))
+        self.capacity_logged = capacity_logged;
+        Ok(Some((results, deployed)))
     }
 }
 

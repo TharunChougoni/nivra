@@ -97,6 +97,7 @@ impl Controller {
                 self.prepare_universe(t)?;
                 self.prepare_options(t)?;
                 timer.phase("prepare");
+                self.drain_pushed()?;
             }
             timer.finish();
             return Ok(Flow::Continue);
@@ -128,9 +129,13 @@ impl Controller {
         self.prepare_universe(t)?;
         self.prepare_options(t)?;
         timer.phase("prepare");
+        // Slow phases follow; between them the fast path commits pushed
+        // depth and calls strategies (see `fast_trade`).
+        self.drain_pushed()?;
         self.prepare_history(t)?;
         self.check_readiness(t);
         timer.phase("history_and_readiness");
+        self.drain_pushed()?;
         let mut status = if self.universe.is_some() {
             "sleeping_until_configured_session"
         } else {
@@ -158,6 +163,7 @@ impl Controller {
             history_admitted && self.universe.is_some() && self.read_failures.trading().is_none(),
         );
         timer.phase("agent");
+        self.drain_pushed()?;
         if t.day > self.config.session {
             let advance = self.rollover(t)?;
             timer.phase("rollover");

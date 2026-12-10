@@ -78,6 +78,54 @@ fn a_cash_buy_cannot_spend_the_options_sleeve() {
     assert_eq!(p.sleeve_equity(Sleeve::Cash).unwrap(), a("5000"));
     assert_eq!(p.allocation().unwrap(), a("10000"));
     p.reconcile().unwrap();
+
+    // The cash sleeve now holds one position with no cash for a minimum
+    // order: it is deployed, and its buy capacity refusals are noise. The
+    // empty options sleeve is not deployed whatever it refuses.
+    let sizing = |max_positions: u32, min_order: &str| {
+        serde_json::from_value::<nivra_core::sleeve::SleeveConfigs>(serde_json::json!({
+            "cash": {"capital":"5000","risk_per_trade_bps":100,"max_position_bps":10000,
+                     "max_positions":max_positions,"min_order_rupees":min_order},
+            "options": {"capital":"5000","risk_per_trade_bps":100,"max_position_bps":10000,
+                        "max_positions":1,"min_order_rupees":"200"}
+        }))
+        .unwrap()
+        .policies()
+    };
+    p.sizing = Some(sizing(3, "200"));
+    assert!(p.sleeve_deployed(Sleeve::Cash, AT).unwrap());
+    assert!(!p.sleeve_deployed(Sleeve::Options, AT).unwrap());
+    p.sizing = Some(sizing(3, "0"));
+    assert!(!p.sleeve_deployed(Sleeve::Cash, AT).unwrap());
+    p.sizing = Some(sizing(1, "0"));
+    assert!(p.sleeve_deployed(Sleeve::Cash, AT).unwrap());
+    let result = |side, outcome: &str| nivra_core::decision::ActionResult {
+        index: 0,
+        key: Some(i.key.clone()),
+        side,
+        units: 0,
+        outcome: outcome.into(),
+        max_price: None,
+        refused: None,
+        gate_at_ms: None,
+    };
+    for code in [
+        "sleeve_positions_full",
+        "sleeve_cash_insufficient",
+        "size_below_min_order",
+        "sizing_policy_exceeded",
+        "insufficient_cash",
+    ] {
+        assert!(result(Some("buy"), code).capacity_refusal(), "{code}");
+        assert!(
+            !result(Some("revise_exit"), code).capacity_refusal(),
+            "{code}"
+        );
+    }
+    for code in ["stale_position_mark", "stale_quote", "risk_order_notional"] {
+        assert!(!result(Some("buy"), code).capacity_refusal(), "{code}");
+    }
+    assert!(!result(Some("sell"), "no_held_units").capacity_refusal());
 }
 
 #[test]
