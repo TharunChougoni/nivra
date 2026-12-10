@@ -155,3 +155,60 @@ fn the_option_premium_stack_keeps_its_documented_derivation() {
         m("39.83")
     );
 }
+
+#[test]
+fn mis_and_cnc_settle_to_contract_note_paise() {
+    let costs = shipped();
+    let settle = |side, intraday: &str, delivery: &str| {
+        costs
+            .settle(CostOrder {
+                side,
+                class: CostClass::Equity,
+                intraday: m(intraday),
+                delivery: m(delivery),
+            })
+            .unwrap()
+    };
+    // MIS buy: no STT (the fixture omits `intraday_buy_bps`, which is zero on
+    // NSE) and no DP charge; MIS sell: 2.5 bps STT, rounded to 3 rupees, and
+    // no DP charge.
+    assert_eq!(settle(Side::Buy, "10000", "0"), 69);
+    assert_eq!(settle(Side::Sell, "10000", "0"), 339);
+    // CNC: 10 bps STT both sides, and the 15.93 DP charge on the sale.
+    assert_eq!(settle(Side::Buy, "0", "10000"), 1069);
+    assert_eq!(settle(Side::Sell, "0", "10000"), 2632);
+    // An omitted intraday buy rate stays omitted when the stack is written
+    // back, so existing fee digests do not move; a declared one is charged.
+    let text = serde_json::to_string(&costs).unwrap();
+    assert!(!text.contains("intraday_buy_bps"));
+    let mut taxed = costs.clone();
+    taxed
+        .stt
+        .get_mut(&CostClass::Equity)
+        .unwrap()
+        .intraday_buy_bps = m("2.5");
+    assert!(
+        serde_json::to_string(&taxed)
+            .unwrap()
+            .contains("intraday_buy_bps")
+    );
+    let order = CostOrder {
+        side: Side::Buy,
+        class: CostClass::Equity,
+        intraday: m("10000"),
+        delivery: Money::ZERO,
+    };
+    assert_eq!(taxed.settle(order).unwrap(), 369);
+    // Without an order rounding step the exact charge rounds to the nearest
+    // paisa, halves upward.
+    let mut exact = costs.clone();
+    exact.rounding_increment = None;
+    assert_eq!(exact.charge(order).unwrap(), m("0.68586"));
+    assert_eq!(exact.settle(order).unwrap(), 69);
+    taxed
+        .stt
+        .get_mut(&CostClass::Equity)
+        .unwrap()
+        .intraday_buy_bps = m("10001");
+    assert_eq!(taxed.validate(), Err(FinancialError::InvalidCostRate));
+}

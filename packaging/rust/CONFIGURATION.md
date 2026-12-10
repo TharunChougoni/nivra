@@ -157,7 +157,7 @@ defaults, which are the same blocks as `paper-current.example.json`.
 | `stamp_duty_buy_bps` | Stamp duty, buy side only |
 | `gst_bps` | GST on brokerage, exchange and SEBI (`1800` = 18%) |
 | `dp_charge_per_sell` | Depository charge, once per delivered sale order |
-| `stt` | STT bps per class (`equity`, `etf`, `option`): `delivery_buy_bps`, `delivery_sell_bps`, `intraday_sell_bps`. A purchase always pays the delivery rate |
+| `stt` | STT bps per class (`equity`, `etf`, `option`): `delivery_buy_bps`, `delivery_sell_bps`, `intraday_sell_bps` and optional `intraday_buy_bps` (default `0`, the NSE rate). An MIS purchase pays `intraday_buy_bps`; every other purchase pays the delivery rate |
 | `stt_rounding` | `nearest_rupee` (STT rule 4, half upward) or `exact` |
 | `slippage_bps` | Adverse slippage per side, below 10000 |
 | `rounding_increment` | Upward rounding step for the order charge; `null` is exact |

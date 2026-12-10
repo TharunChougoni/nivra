@@ -40,9 +40,10 @@ pub enum FinancialError {
     CostClassMissing,
 }
 
-impl fmt::Display for FinancialError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl FinancialError {
+    /// The snake_case failure code.
+    pub fn code(self) -> &'static str {
+        match self {
             Self::InvalidDecimal => "invalid_decimal_input",
             Self::DecimalRange => "exact_decimal_range_exceeded",
             Self::NegativeMoney => "money_must_be_nonnegative",
@@ -59,7 +60,13 @@ impl fmt::Display for FinancialError {
             Self::OptionFreezeQuantity => "option_freeze_quantity",
             Self::InvalidCostRate => "invalid_cost_rate",
             Self::CostClassMissing => "cost_class_missing",
-        })
+        }
+    }
+}
+
+impl fmt::Display for FinancialError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
     }
 }
 
@@ -282,6 +289,24 @@ impl Money {
     pub fn amount(self) -> Amount {
         self.0
     }
+
+    pub fn is_zero(&self) -> bool {
+        self.0 == Amount::ZERO
+    }
+
+    /// Whole paise, or `None` when the amount has a fraction of a paisa or
+    /// does not fit an `i64`.
+    pub fn to_paise(self) -> Option<i64> {
+        let (paise, unit, _) = aligned_coefficients(self.0.0, Decimal::new(1, 2)).ok()?;
+        if paise % unit != 0 {
+            return None;
+        }
+        i64::try_from(paise / unit).ok()
+    }
+
+    pub fn from_paise(paise: i64) -> Result<Self, FinancialError> {
+        Self::try_from(Amount::from_paise(paise))
+    }
 }
 
 impl TryFrom<Amount> for Money {
@@ -450,20 +475,25 @@ pub enum CostClass {
 
 /// One class's STT in basis points, by how the trade settles. Indian cash
 /// equity charges a delivery purchase and sale, and a sale without delivery at
-/// the lower non-delivery rate. A purchase is always charged the delivery rate:
-/// the book cannot know the holding period when it fills.
+/// the lower non-delivery rate. A purchase declared intraday (an MIS order)
+/// pays `intraday_buy_bps`, which is zero on NSE; a schedule that omits it
+/// charges nothing on intraday purchases. Any other purchase pays the
+/// delivery rate.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SttRates {
     pub delivery_buy_bps: Money,
     pub delivery_sell_bps: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub intraday_buy_bps: Money,
     pub intraday_sell_bps: Money,
 }
 
 impl SttRates {
-    fn for_side(&self, buy: bool, intraday: bool) -> Money {
+    pub fn for_side(&self, buy: bool, intraday: bool) -> Money {
         match (buy, intraday) {
-            (true, _) => self.delivery_buy_bps,
+            (true, true) => self.intraday_buy_bps,
+            (true, false) => self.delivery_buy_bps,
             (false, true) => self.intraday_sell_bps,
             (false, false) => self.delivery_sell_bps,
         }
@@ -473,6 +503,7 @@ impl SttRates {
         [
             self.delivery_buy_bps,
             self.delivery_sell_bps,
+            self.intraday_buy_bps,
             self.intraday_sell_bps,
         ]
         .into_iter()
@@ -659,6 +690,18 @@ impl CostStack {
             None => total,
         };
         Money::try_from(Amount(total))
+    }
+
+    /// The order charge in whole paise: [`Self::charge`] rounded to the
+    /// nearest paisa, halves upward, as a contract note prints it. Live
+    /// fills, the paper book and backtests settle fees through this one
+    /// function.
+    pub fn settle(&self, order: CostOrder) -> Result<i64, FinancialError> {
+        let charge = self.charge(order)?;
+        let paisa = Decimal::new(1, 2);
+        Money::try_from(Amount(round_nearest(charge.0.0, paisa)?))?
+            .to_paise()
+            .ok_or(FinancialError::DecimalRange)
     }
 
     /// The turnover-dependent part of the charge, exact and before the

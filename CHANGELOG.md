@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **v2 paper ledger core (Stage 1A).** `nivra_core::book` holds the pure multi-sleeve ledger: `SleeveId` (`options`, `cash_intraday`, `cash_swing`), `Product` (`mis`, `cnc`, `nrml`), lots keyed by `(Product, symbol)` per sleeve so MIS and CNC lots of one symbol never mix, settled and buy-only cash buckets, scoped `RiskLatch`es that block purchases only (a swing daily-loss latch is refused with `swing_daily_loss_latch_forbidden`), the options `SlotSchedule` (09:20–10:30, 10:45–13:00, 13:15–14:55; flatten 10:45, 13:15, 15:15) and `OptionsAuthority` (active, handoff, idle, stuck), position events (MIS→CNC conversion, split, bonus, dividend, expiry settlement) and `reconcile_from_logs`, which replays fills, events and session starts and demands the same cash entries, cash and lots to the paisa.
+- **`paper.sqlite` v2 store.** `nivra_store::book_store::BookStore` persists that ledger in `STRICT` tables (`book`, `sleeve_config`, `sessions`, `cost_stacks`, `fills`, `position_events`, `cash_ledger`, `positions`, `sleeve_cash`, `risk_latch`, `sleeve_authority`, `swing_orders`, `latency`, `rollovers`) with WAL, `synchronous=FULL` and foreign keys. Each fill, event and rollover is one `IMMEDIATE` transaction; fills are idempotent per `order_id` and cost stacks are interned by SHA-256. `reconcile_full` proves the materialized views equal their logs, `rollover` is idempotent per session and `snapshot_to` archives with `VACUUM INTO`. The engine does not use it yet; Stage 1B cuts over and removes the legacy book.
+- **MIS buy STT and paise settlement.** `SttRates` takes an optional `intraday_buy_bps` (default `0`, the NSE rate), charged on intraday (MIS) purchases; existing cost files load unchanged and keep their digests. `CostStack::settle` returns an order's charge in whole paise, rounded to the nearest paisa with halves upward, so the paper book and backtests settle fees through one function.
+
 ### Fixed
 
 - **Overnight autoresearch budget clamp for non-goal turns.** `gated_turn` now clamps upfront call and USD reservations to the day's remaining allowance for every `TurnKind` (including `SkillReview`), instead of only `TurnKind::Goal`, preventing `day_usd_exhausted` stalls whenever `turn.usd == day.usd` after any prior spend.

@@ -1,5 +1,6 @@
 //! Persistent paper-research results, journals, grants and diagnostics.
 
+pub mod book_store;
 pub mod history_pacing;
 pub mod journal;
 pub mod market_archive;
