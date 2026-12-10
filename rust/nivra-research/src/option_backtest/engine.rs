@@ -564,15 +564,24 @@ impl Run {
         }
         self.year()?.sessions += 1;
         let mut day = Day::default();
-        let start = i64::from(policy.session_start_minute);
-        let end = i64::from(policy.session_end_minute);
+        let start = i64::from(
+            policy
+                .slot
+                .map_or(policy.session_start_minute, |s| s.entry_from),
+        );
+        let end = i64::from(
+            policy
+                .slot
+                .map_or(policy.session_end_minute, |s| s.flatten_at),
+        );
         for minute in &s.minutes {
-            self.fill_entries(s, minute, &mut day)?;
-            self.protect(s, minute, &mut day)?;
+            let clock = ist_minute(minute.at);
+            self.fill_entries(s, minute, &mut day, policy, clock)?;
+            self.protect(s, minute, &mut day, policy, clock)?;
             self.mark_drawdown(&day)?;
-            let clock = i64::from(ist_minute(minute.at));
-            if minute.spot && (start..end).contains(&clock) {
-                self.observe(s, minute, &mut day, policy)?;
+            let clock_i64 = i64::from(clock);
+            if minute.spot && (start..end).contains(&clock_i64) {
+                self.observe(s, minute, &mut day, policy, clock)?;
             }
         }
         for _ in day.entries.drain(..) {
@@ -597,7 +606,14 @@ impl Run {
     }
 
     /// Fill the entries decided one minute ago at this minute's opens.
-    fn fill_entries(&mut self, s: &Session, minute: &Minute, day: &mut Day) -> Result<()> {
+    fn fill_entries(
+        &mut self,
+        s: &Session,
+        minute: &Minute,
+        day: &mut Day,
+        policy: &Policy,
+        clock: u32,
+    ) -> Result<()> {
         let due: Vec<_> = {
             let (due, later) = std::mem::take(&mut day.entries)
                 .into_iter()
@@ -606,6 +622,12 @@ impl Run {
             due
         };
         for entry in due {
+            if let Some(slot) = policy.slot
+                && !(slot.entry_from..slot.entry_until).contains(&clock)
+            {
+                self.reject("options_slot_closed");
+                continue;
+            }
             let Some(bar) = s
                 .bar(minute, entry.contract)
                 .filter(|_| entry.fill_at == minute.at)
@@ -659,9 +681,17 @@ impl Run {
         Ok(())
     }
 
-    /// Strategy sells, then time exits at the open, then the stop before the
-    /// target inside the bar, then the mark.
-    fn protect(&mut self, s: &Session, minute: &Minute, day: &mut Day) -> Result<()> {
+    /// Strategy sells, then slot-end flattens, then time exits at the open,
+    /// then the stop before the target inside the bar, then the mark.
+    fn protect(
+        &mut self,
+        s: &Session,
+        minute: &Minute,
+        day: &mut Day,
+        policy: &Policy,
+        clock: u32,
+    ) -> Result<()> {
+        let slot_flatten = policy.slot.is_some_and(|slot| clock >= slot.flatten_at);
         let held: Vec<_> = day.held.keys().copied().collect();
         for contract in held {
             let Some(bar) = s.bar(minute, contract) else {
@@ -673,6 +703,10 @@ impl Run {
             if let Some(i) = day.exits.iter().position(|&c| c == contract) {
                 day.exits.swap_remove(i);
                 self.exit(s, day, contract, minute.at, sell(bar.open), "strategy_sell")?;
+                continue;
+            }
+            if slot_flatten {
+                self.exit(s, day, contract, minute.at, sell(bar.open), "slot_end")?;
                 continue;
             }
             if h.exit.time_ms.is_some_and(|time| time <= minute.at) {
@@ -762,6 +796,7 @@ impl Run {
         minute: &Minute,
         day: &mut Day,
         policy: &Policy,
+        clock: u32,
     ) -> Result<()> {
         // The last instant of the minute: live, that bar is still forming and
         // spot is its latest tick, so the minute's own bar is the forming bar.
@@ -941,6 +976,12 @@ impl Run {
             match action.side {
                 ActionSide::Buy => {
                     self.metrics.buy_signals += 1;
+                    if let Some(slot) = policy.slot
+                        && !(slot.entry_from..slot.entry_until).contains(&clock)
+                    {
+                        self.reject("options_slot_closed");
+                        continue;
+                    }
                     let (_, ask, depth) = depth[&contract];
                     let seen = Seen {
                         contract,

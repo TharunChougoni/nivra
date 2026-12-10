@@ -143,6 +143,8 @@ pub(crate) enum Control {
     LaneSelect {
         #[serde(default = "cash_sleeve", skip_serializing_if = "is_cash_sleeve")]
         sleeve: SleeveId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<nivra_core::book::SessionSlot>,
         strategy_id: Option<String>,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +165,7 @@ impl ControlRecord {
     fn lane_selection(&self) -> Option<LaneSelection> {
         let Control::LaneSelect {
             sleeve,
+            slot,
             strategy_id,
             reason,
             turn_id,
@@ -173,6 +176,7 @@ impl ControlRecord {
         };
         Some(LaneSelection {
             sleeve: *sleeve,
+            slot: *slot,
             strategy_id: strategy_id.clone(),
             reason: reason.clone(),
             at_ms: self.at_ms,
@@ -185,6 +189,8 @@ impl ControlRecord {
 pub(crate) struct LaneSelection {
     #[serde(default = "cash_sleeve", skip_serializing_if = "is_cash_sleeve")]
     pub sleeve: SleeveId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<nivra_core::book::SessionSlot>,
     pub strategy_id: Option<String>,
     pub reason: String,
     pub at_ms: i64,
@@ -259,11 +265,13 @@ impl Resolved {
     }
 }
 
-/// The lane's latest choice for `sleeve`. With `policy`, a choice made under
-/// another planner policy (or none recorded) is ignored.
+/// The lane's latest choice for `sleeve` (and `slot` when given). With
+/// `policy`, a choice made under another planner policy (or none recorded) is
+/// ignored.
 fn latest_choice(
     controls: &[ControlRecord],
     sleeve: SleeveId,
+    slot: Option<nivra_core::book::SessionSlot>,
     policy: Option<&str>,
 ) -> Option<LaneSelection> {
     controls
@@ -272,6 +280,7 @@ fn latest_choice(
         .filter_map(ControlRecord::lane_selection)
         .find(|choice| {
             choice.sleeve == sleeve
+                && choice.slot == slot
                 && policy.is_none_or(|policy| choice.policy_sha256.as_deref() == Some(policy))
         })
 }
@@ -287,7 +296,7 @@ pub(crate) fn resolve(
     entries.sort_by(|a, b| {
         (a.registered_at_ms, &a.strategy_id).cmp(&(b.registered_at_ms, &b.strategy_id))
     });
-    let lane_selection = latest_choice(controls, SleeveId::CashIntraday, policy);
+    let lane_selection = latest_choice(controls, SleeveId::CashIntraday, None, policy);
     let (mut disabled, mut pinned) = (BTreeSet::new(), None);
     for record in controls {
         match &record.control {
@@ -732,7 +741,12 @@ impl Library {
         Ok(match policy.sleeve {
             SleeveId::CashIntraday => resolve(self.entries()?, &self.controls()?, digest),
             SleeveId::Options => Resolved {
-                lane_selection: latest_choice(&self.controls()?, SleeveId::Options, digest),
+                lane_selection: latest_choice(
+                    &self.controls()?,
+                    SleeveId::Options,
+                    policy.slot,
+                    digest,
+                ),
                 ..Resolved::default()
             },
             SleeveId::CashSwing => Resolved::default(),
@@ -784,7 +798,7 @@ impl Library {
                 Some(id.to_owned())
             }
             Some(id) if policy.sleeve == SleeveId::Options => {
-                Some(self.runnable_options(id)??.strategy_id)
+                Some(self.runnable_options(id, policy.slot)??.strategy_id)
             }
             Some(id) => {
                 let full = find(&resolved, id)?;
@@ -827,6 +841,7 @@ impl Library {
             at_ms: now,
             control: Control::LaneSelect {
                 sleeve: policy.sleeve,
+                slot: policy.slot,
                 strategy_id: checked.strategy_id,
                 reason: reason.to_owned(),
                 turn_id: turn_id.map(str::to_owned),

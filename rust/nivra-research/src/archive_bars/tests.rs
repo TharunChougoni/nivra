@@ -91,6 +91,7 @@ fn fixture_request(batches: &[(i64, Vec<Bar>)], keys: &[String]) -> Request {
         sandbox: SandboxConfig::default(),
         release: None,
         spread_model: None,
+        sale_credit_bps: Some(10_000),
         archive_url: "postgresql://unused@127.0.0.1/unused".into(),
         archive_password_file: "/unused".into(),
     }

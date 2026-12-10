@@ -4,7 +4,7 @@
 //! the allocation ledger and the fills its own orders recorded, so cash keeps
 //! a single owner and `Portfolio::reconcile` can check the split. `size`
 //! turns a sleeve's state and its configured policy into whole lots.
-use crate::book::SleeveId;
+use crate::book::{SleeveId, SlotSchedule};
 use crate::execution::{Portfolio, Result};
 use crate::finance::{Amount, CostKind, CostOrder, CostStack, Money, Price, Side};
 use serde::{Deserialize, Serialize};
@@ -122,8 +122,8 @@ impl SleevePolicies {
 }
 
 /// The options sleeve and the shared shape of every sleeve's limits: its
-/// capital, sizing policy, session loss limit and drawdown limit, both in
-/// basis points of the sleeve's own equity.
+/// capital, sizing policy, session loss limit, drawdown limit (both in basis
+/// points of the sleeve's own equity) and session slot schedule.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SleeveConfig {
@@ -131,6 +131,8 @@ pub struct SleeveConfig {
     pub sizing: SizingPolicy,
     pub loss_bps: u32,
     pub drawdown_bps: u32,
+    #[serde(default)]
+    pub slot_schedule: SlotSchedule,
 }
 
 /// The cash intraday sleeve: MIS entries that stop at `entry_cutoff_minute`

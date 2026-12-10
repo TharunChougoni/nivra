@@ -295,6 +295,18 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
         source: at,
         receipt: at,
     };
+    // Advance options authority to Active(Open) in BookStore before opening the lot.
+    {
+        let schedule = rc.sleeves.options.slot_schedule;
+        let tx = rdb
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let change =
+            nivra_store::book_store::advance_options_tx(&tx, &schedule, 9 * 60 + 20, base_ms)
+                .unwrap();
+        tx.commit().unwrap();
+        rp.options_authority = Some(change.after);
+    }
     rp.execute_plan(
         base_ms,
         &opt,
@@ -333,11 +345,18 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
         .collect();
     assert_eq!(latch_scopes, vec![("options".into(), "daily_loss".into())]);
 
-    // Reload from paper.sqlite v2: Options buy refused, CashIntraday buy fills,
-    // Options sell still fills.
+    // Reload from paper.sqlite v2: Options buy refused by daily-loss latch,
+    // CashIntraday buy fills, Options sell still fills.
     let mut reloaded = crate::runtime::wide::stored_portfolio(&rdb, &rc)
         .unwrap()
         .unwrap();
+    assert_eq!(
+        reloaded.options_authority,
+        Some(nivra_core::book::OptionsAuthority::Active {
+            slot: nivra_core::book::SessionSlot::Open,
+            generation: 1,
+        })
+    );
     reloaded.options = rp.options.clone();
     let mut risk_policy = rp.risk_policy.clone().unwrap();
     risk_policy.sleeves = rc.sleeves.limits();
@@ -417,6 +436,130 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
     )
     .unwrap();
     crate::runtime::book_db::reconcile(&rdb).unwrap();
+
+    // Options session slot authority end-to-end: Idle refuses buys, Active(Open)
+    // tags slot on fill/position, Manage blocks entries without forced exit,
+    // Handoff at flatten_at forces ExitReason::SlotEnd via protect(), and flat
+    // during Midday advances to Active(Midday).
+    let slot_dir = dir.path().join("options_slots");
+    std::fs::create_dir_all(&slot_dir).unwrap();
+    let mut sc = rc.clone();
+    sc.directory = slot_dir.clone();
+    sc.sessions_root = Some(slot_dir.clone());
+    let at_hm = |h: u32, m: u32| {
+        chrono::DateTime::parse_from_rfc3339(&format!("2026-11-25T{h:02}:{m:02}:00+05:30"))
+            .unwrap()
+            .timestamp_millis()
+    };
+    let mut sdb = open_book(&sc).unwrap();
+    let mut sp = crate::runtime::wide::load_wide(&mut sdb, &sc).unwrap();
+    sp.options = rp.options.clone();
+    sp.options_authority = Some(nivra_core::book::OptionsAuthority::START);
+    persist(&mut sdb, &sc, &sp, at_hm(9, 15), None, None, "slot_open").unwrap();
+    let schedule = sc.sleeves.options.slot_schedule;
+    let buy_opt =
+        |book: &mut Portfolio, at: i64, id: &str| -> std::result::Result<(), &'static str> {
+            book.execute_plan(
+                at,
+                &opt,
+                &q_at(at, "100.00", "100.05"),
+                nivra_core::execution::PlanOrder {
+                    sleeve: SleeveId::Options,
+                    buy: true,
+                    units: 65,
+                    max_price: Price::parse("101.00").unwrap(),
+                    exit: nivra_core::execution::ExitIntent {
+                        stop: Some(Price::parse("70.00").unwrap()),
+                        target: None,
+                        time: None,
+                    },
+                    decision: id,
+                },
+            )
+            .unwrap()
+            .map_err(|r| r.code())
+        };
+    // 09:16 (Idle): refused with options_slot_closed.
+    assert_eq!(
+        buy_opt(&mut sp, at_hm(9, 16), "slot-idle").unwrap_err(),
+        "options_slot_closed"
+    );
+    // 09:25 -> Active(Open): buy fills and records slot=Open.
+    let advance = |db: &mut rusqlite::Connection, book: &mut Portfolio, h: u32, m: u32| {
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let change =
+            nivra_store::book_store::advance_options_tx(&tx, &schedule, h * 60 + m, at_hm(h, m))
+                .unwrap();
+        tx.commit().unwrap();
+        book.options_authority = Some(change.after);
+        change.after
+    };
+    assert_eq!(
+        advance(&mut sdb, &mut sp, 9, 25),
+        nivra_core::book::OptionsAuthority::Active {
+            slot: nivra_core::book::SessionSlot::Open,
+            generation: 1
+        }
+    );
+    buy_opt(&mut sp, at_hm(9, 25), "slot-open-buy").unwrap();
+    assert_eq!(
+        sp.positions[&opt.key].slot,
+        Some(nivra_core::book::SessionSlot::Open)
+    );
+    persist(&mut sdb, &sc, &sp, at_hm(9, 25), None, None, "slot_buy").unwrap();
+    // 10:35 (Manage(Open)): stays Active, blocks new entries, does not force-exit.
+    assert_eq!(
+        advance(&mut sdb, &mut sp, 10, 35),
+        nivra_core::book::OptionsAuthority::Active {
+            slot: nivra_core::book::SessionSlot::Open,
+            generation: 1
+        }
+    );
+    assert_eq!(
+        buy_opt(&mut sp, at_hm(10, 35), "slot-manage").unwrap_err(),
+        "options_slot_closed"
+    );
+    sp.protect(
+        at_hm(10, 35),
+        &BTreeMap::from([(opt.key.clone(), q_at(at_hm(10, 35), "100.00", "100.05"))]),
+    )
+    .unwrap();
+    assert!(sp.positions.contains_key(&opt.key));
+    // 10:45 (flatten_at): enters Handoff, blocks buys with options_slot_handoff,
+    // and protect() force-exits with ExitReason::SlotEnd.
+    assert!(matches!(
+        advance(&mut sdb, &mut sp, 10, 45),
+        nivra_core::book::OptionsAuthority::Handoff {
+            from: nivra_core::book::SessionSlot::Open,
+            ..
+        }
+    ));
+    assert_eq!(
+        buy_opt(&mut sp, at_hm(10, 45), "slot-handoff").unwrap_err(),
+        "options_slot_handoff"
+    );
+    sp.protect(
+        at_hm(10, 45),
+        &BTreeMap::from([(opt.key.clone(), q_at(at_hm(10, 45), "100.00", "100.05"))]),
+    )
+    .unwrap();
+    assert!(!sp.positions.contains_key(&opt.key));
+    assert_eq!(
+        sp.fills.last().unwrap().exit_reason,
+        Some(nivra_core::execution::ExitReason::SlotEnd)
+    );
+    persist(&mut sdb, &sc, &sp, at_hm(10, 45), None, None, "slot_exit").unwrap();
+    // Now flat at 10:46 -> immediately grants Active(Midday), generation 2.
+    assert_eq!(
+        advance(&mut sdb, &mut sp, 10, 46),
+        nivra_core::book::OptionsAuthority::Active {
+            slot: nivra_core::book::SessionSlot::Midday,
+            generation: 2
+        }
+    );
+    crate::runtime::book_db::reconcile(&sdb).unwrap();
 
     // CashSwing daily-loss latch is rejected by BookStore / RiskLatch.
     assert_eq!(

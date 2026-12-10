@@ -112,6 +112,35 @@ fn e2e_library_lock_and_choice_watch_cover_cash_and_options() {
         running(&cfg(Some(ExitPolicy::default()))).as_deref(),
         Some("fallback:nifty_option_orb_vwap")
     );
+
+    // Per-slot options choices stay isolated across open / midday / afternoon.
+    let open_pol = cfg(None)
+        .sleeve_policy(SleeveId::Options)
+        .unwrap()
+        .with_slot(Some(nivra_core::book::SessionSlot::Open));
+    let midday_pol = cfg(None)
+        .sleeve_policy(SleeveId::Options)
+        .unwrap()
+        .with_slot(Some(nivra_core::book::SessionSlot::Midday));
+    library
+        .select_by_lane(Some(chosen), &open_pol, "open slot pick", None, 4)
+        .unwrap();
+    assert_eq!(
+        choice::choose(&library, &open_pol)
+            .unwrap()
+            .running
+            .map(|r| r.run_id())
+            .as_deref(),
+        Some(chosen)
+    );
+    assert_eq!(
+        choice::choose(&library, &midday_pol)
+            .unwrap()
+            .running
+            .map(|r| r.run_id())
+            .as_deref(),
+        Some("fallback:nifty_option_orb_vwap")
+    );
 }
 
 #[test]

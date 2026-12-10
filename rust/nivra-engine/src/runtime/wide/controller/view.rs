@@ -423,6 +423,7 @@ impl Controller {
             v_json["research_loop"] = agent.research_loop_status();
         }
         v_json["strategy_execution"] = strategy_execution;
+        v_json["options_authority"] = self.options_authority_status();
         v_json["risk"] = risk;
         v_json["position_origins"] = serde_json::json!(
             self.p

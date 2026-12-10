@@ -39,6 +39,8 @@ pub use worker::{BarWorkerProcess, MAX_BAR_WORKERS, StrategyFailure, WorkerUsage
 
 pub const ABI: &str = "archive_bars_luau_v1";
 pub const EVIDENCE: &str = "bar_level";
+/// Default same-day CNC delivery sale credit in basis points (80% per NSE T+1).
+pub const DEFAULT_CNC_SALE_CREDIT_BPS: u32 = 8_000;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Serialize, Deserialize)]
@@ -62,6 +64,11 @@ pub struct Request {
     /// `costs.slippage_bps`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spread_model: Option<SpreadModel>,
+    /// Share of delivery CNC sell proceeds spendable on the same session, in
+    /// basis points. Defaults to 8000 (80%) for daily bars and 10000 for
+    /// minute bars; the remainder settles on the next session date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sale_credit_bps: Option<u32>,
     pub archive_url: String,
     pub archive_password_file: PathBuf,
 }
@@ -135,6 +142,16 @@ impl Request {
                 .spread_model
                 .as_ref()
                 .is_none_or(|model| model.validate().is_ok())
+            && self
+                .sale_credit_bps
+                .is_none_or(|bps| (1..=10_000).contains(&bps))
+    }
+
+    pub fn effective_sale_credit_bps(&self) -> u32 {
+        self.sale_credit_bps.unwrap_or(match self.window.unit {
+            BarUnit::Day => DEFAULT_CNC_SALE_CREDIT_BPS,
+            BarUnit::Minute => 10_000,
+        })
     }
 
     fn split(&self, at: i64) -> Option<Split> {
@@ -201,6 +218,7 @@ struct Report<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     spread_model_caveat: Option<&'a str>,
     capital: Amount,
+    sale_credit_bps: u32,
     costs: &'a CostStack,
     #[serde(flatten)]
     outcome: &'a Outcome,
@@ -251,6 +269,7 @@ fn build_report(
         spread_model_sessions: request.spread_model.as_ref().map(|m| m.sessions.as_slice()),
         spread_model_caveat: request.spread_model.as_ref().map(|m| m.caveat.as_str()),
         capital: request.capital,
+        sale_credit_bps: request.effective_sale_credit_bps(),
         costs: &request.costs,
         outcome,
     })?)

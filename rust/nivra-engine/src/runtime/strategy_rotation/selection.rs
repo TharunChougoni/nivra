@@ -23,7 +23,7 @@
 use super::{Evidence, Step};
 use crate::runtime::{Config, Result};
 use chrono::{NaiveDate, Timelike};
-use nivra_core::book::SleeveId;
+use nivra_core::book::{SessionSlot, SleeveId};
 use nivra_core::finance::Amount;
 use nivra_core::selection::{LegMetrics, PolicyFilterInput, SelectionPolicy, sleeve_mandate};
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,9 @@ pub(crate) enum Decision {
 pub(crate) struct SelectionRecord {
     /// The sleeve this selection governs.
     pub sleeve: SleeveId,
+    /// Optional options session slot (`open`, `midday`, `afternoon`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<SessionSlot>,
     /// The authority that proposed: `host` rotation or an equity `lane` turn.
     pub authority: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -349,6 +352,7 @@ impl SelectionRecord {
         };
         Self {
             sleeve: selection.sleeve,
+            slot: None,
             authority: selection.authority.to_owned(),
             turn_id: selection.turn_id.map(str::to_owned),
             session: selection.session,
@@ -386,20 +390,37 @@ impl SelectionRecord {
         }
     }
 
-    fn path(sessions: &Path, sleeve: SleeveId) -> PathBuf {
+    fn path(sessions: &Path, sleeve: SleeveId, slot: Option<SessionSlot>) -> PathBuf {
+        let name = match slot {
+            Some(slot) => format!("{}-{}.json", sleeve.as_str(), slot.as_str()),
+            None => format!("{}.json", sleeve.as_str()),
+        };
         sessions
             .join("strategy-rotation")
             .join("selection")
-            .join(format!("{}.json", sleeve.as_str()))
+            .join(name)
     }
 
     /// The sleeve's latest selection record, if one was recorded.
     pub(crate) fn read(c: &Config, sleeve: SleeveId) -> Result<Option<Self>> {
-        Self::read_at(&crate::runtime::rollover::root(c)?, sleeve)
+        Self::read_slot(c, sleeve, None)
     }
 
-    pub(crate) fn read_at(sessions: &Path, sleeve: SleeveId) -> Result<Option<Self>> {
-        let path = Self::path(sessions, sleeve);
+    /// One `(sleeve, slot)`'s latest selection record, if recorded.
+    pub(crate) fn read_slot(
+        c: &Config,
+        sleeve: SleeveId,
+        slot: Option<SessionSlot>,
+    ) -> Result<Option<Self>> {
+        Self::read_at_slot(&crate::runtime::rollover::root(c)?, sleeve, slot)
+    }
+
+    pub(crate) fn read_at_slot(
+        sessions: &Path,
+        sleeve: SleeveId,
+        slot: Option<SessionSlot>,
+    ) -> Result<Option<Self>> {
+        let path = Self::path(sessions, sleeve, slot);
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -408,7 +429,7 @@ impl SelectionRecord {
         let bytes = crate::read_bounded(&path, MAX_RECORD_BYTES)
             .map_err(|_| "strategy_selection_unreadable")?;
         let record: Self = serde_json::from_slice(&bytes)?;
-        if record.sleeve != sleeve {
+        if record.sleeve != sleeve || record.slot != slot {
             return Err("strategy_selection_sleeve_mismatch".into());
         }
         Ok(Some(record))
@@ -419,7 +440,7 @@ impl SelectionRecord {
     /// record again.
     pub(crate) fn write(c: &Config, record: &Self) -> Result<bool> {
         let _update = UPDATES.lock().map_err(|_| "strategy_selection_lock")?;
-        if Self::read(c, record.sleeve)?.is_some_and(|prior| {
+        if Self::read_slot(c, record.sleeve, record.slot)?.is_some_and(|prior| {
             prior.session == record.session
                 && prior.authority == record.authority
                 && prior.turn_id == record.turn_id
@@ -429,7 +450,11 @@ impl SelectionRecord {
         }) {
             return Ok(false);
         }
-        let path = Self::path(&crate::runtime::rollover::root(c)?, record.sleeve);
+        let path = Self::path(
+            &crate::runtime::rollover::root(c)?,
+            record.sleeve,
+            record.slot,
+        );
         let directory = path.parent().ok_or("strategy_selection_path_invalid")?;
         std::fs::DirBuilder::new()
             .recursive(true)

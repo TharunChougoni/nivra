@@ -185,6 +185,7 @@ fn translation_probes_accept_only_a_strategy_that_lives_on_closes()
             },
             release: None,
             spread_model: None,
+            sale_credit_bps: None,
             archive_url,
             archive_password_file: "/unused".into(),
         };

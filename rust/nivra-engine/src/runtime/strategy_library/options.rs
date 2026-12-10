@@ -16,12 +16,13 @@ use super::{
     strategy_id, write_new,
 };
 use crate::runtime::Result;
+use nivra_core::book::SessionSlot;
 use nivra_research::option_backtest::{Metrics, Report};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 
-const OPTIONS_ENTRY_VERSION: u32 = 1;
+const OPTIONS_ENTRY_VERSION: u32 = 2;
 /// The directory each accepted options version is published in.
 pub(crate) const ENTRIES: &str = "options-entries";
 
@@ -83,11 +84,13 @@ fn spread_reasons(m: &Metrics) -> Vec<String> {
     reasons
 }
 
-/// One accepted options version.
+/// One accepted options version, bound to the session slot its backtest proved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OptionsEntry {
     pub entry_version: u32,
+    /// The session slot (`open`, `midday`, `afternoon`) this entry passed for.
+    pub slot: SessionSlot,
     /// The same id a cash version of this source and params would carry.
     pub strategy_id: String,
     pub source_sha256: String,
@@ -114,6 +117,7 @@ pub(crate) fn metrics(m: &Metrics) -> Result<Value> {
 fn summary(report: &Report) -> Result<Value> {
     Ok(json!({
         "release": report.release,
+        "slot": report.slot,
         "from": report.from,
         "to": report.to,
         "capital": report.capital,
@@ -123,9 +127,20 @@ fn summary(report: &Report) -> Result<Value> {
     }))
 }
 
+fn entry_file_name(slot: SessionSlot, id: &str) -> String {
+    format!("{}-{id}.json", slot.as_str())
+}
+
+fn parse_entry_file_name(name: &str) -> Option<(SessionSlot, &str)> {
+    let stem = name.strip_suffix(".json")?;
+    let (slot, id) = stem.split_once('-')?;
+    let slot = slot.parse::<SessionSlot>().ok()?;
+    Some((slot, id))
+}
+
 impl Library {
-    /// Register an options backtest that passed the gate. A repeat of the
-    /// same source and params keeps the first entry.
+    /// Register an options backtest that passed the gate for its session slot.
+    /// A repeat of the same slot, source and params keeps the first entry.
     pub(crate) fn register_options(
         &self,
         source: &[u8],
@@ -137,13 +152,14 @@ impl Library {
         if !option_backtest_accepted(report).passed {
             return Err("option_backtest_not_accepted".into());
         }
+        let slot = report.slot.ok_or("option_backtest_slot_required")?.slot;
         let source_sha256 = digest(source);
         let review =
             review::review_source(source, self.cached_review(&source_sha256).as_ref(), now)
                 .map_err(|_| "strategy_review_unsafe")?;
         let id = strategy_id(&source_sha256, params)?;
         let _lock = self.lock_library()?;
-        if let Some(entry) = self.options_entry(&id)? {
+        if let Some(entry) = self.options_entry_for_slot(slot, &id)? {
             return Ok((entry, RegistrationStatus::AlreadyRegistered));
         }
         let report_bytes = artifact_bytes(report)?;
@@ -161,6 +177,7 @@ impl Library {
         self.save_review(&review)?;
         let entry = OptionsEntry {
             entry_version: OPTIONS_ENTRY_VERSION,
+            slot,
             strategy_id: id.clone(),
             source_sha256,
             params: params.clone(),
@@ -173,11 +190,11 @@ impl Library {
         // The entry is the commit point: its source and report exist first.
         let created = write_new(
             &self.dir(ENTRIES)?,
-            &format!("{id}.json"),
+            &entry_file_name(slot, &id),
             &artifact_bytes(&entry)?,
         )?;
         let entry = self
-            .options_entry(&id)?
+            .options_entry_for_slot(slot, &id)?
             .ok_or("strategy_library_entry_invalid")?;
         let status = if created {
             RegistrationStatus::Registered
@@ -187,12 +204,16 @@ impl Library {
         Ok((entry, status))
     }
 
-    /// Read and verify one options entry against its source and report.
-    pub(crate) fn options_entry(&self, id: &str) -> Result<Option<OptionsEntry>> {
+    /// Read and verify one slot-bound options entry against its source and report.
+    pub(crate) fn options_entry_for_slot(
+        &self,
+        slot: SessionSlot,
+        id: &str,
+    ) -> Result<Option<OptionsEntry>> {
         if !nivra_core::hash::is_sha256_hex(id) {
             return Err("strategy_id_invalid".into());
         }
-        let path = self.root.join(ENTRIES).join(format!("{id}.json"));
+        let path = self.root.join(ENTRIES).join(entry_file_name(slot, id));
         if !path.exists() {
             return Ok(None);
         }
@@ -210,6 +231,7 @@ impl Library {
         )
         .is_ok_and(|bytes| digest(&bytes) == entry.report_sha256);
         if entry.entry_version != OPTIONS_ENTRY_VERSION
+            || entry.slot != slot
             || entry.strategy_id != id
             || strategy_id(&entry.source_sha256, &entry.params)? != id
             || digest(&self.source_bytes(&entry.source_sha256)?) != entry.source_sha256
@@ -222,7 +244,8 @@ impl Library {
         Ok(Some(entry))
     }
 
-    /// Every options entry, oldest registration first. An invalid one fails
+    /// Every slot-bound options entry, oldest registration first. Pre-slot v1
+    /// files without a `<slot>-` prefix are ignored; an invalid v2 entry fails
     /// the read.
     pub(crate) fn options_entries(&self) -> Result<Vec<OptionsEntry>> {
         let dir = self.root.join(ENTRIES);
@@ -236,25 +259,38 @@ impl Library {
             if name.starts_with('.') {
                 continue;
             }
-            let id = name
-                .strip_suffix(".json")
-                .ok_or("strategy_library_entry_invalid")?;
+            let Some((slot, id)) = parse_entry_file_name(name) else {
+                // Pre-slot v1 entries (`<sha>.json`) lost acceptance when
+                // SessionSlot joined acceptance identity; ignore them cleanly.
+                continue;
+            };
             entries.push(
-                self.options_entry(id)?
+                self.options_entry_for_slot(slot, id)?
                     .ok_or("strategy_library_entry_invalid")?,
             );
         }
         entries.sort_by(|a, b| {
-            (a.registered_at_ms, &a.strategy_id).cmp(&(b.registered_at_ms, &b.strategy_id))
+            (a.registered_at_ms, a.slot.as_str(), &a.strategy_id).cmp(&(
+                b.registered_at_ms,
+                b.slot.as_str(),
+                &b.strategy_id,
+            ))
         });
         Ok(entries)
     }
 
-    /// The options entries the lane may select now, newest first.
-    pub(crate) fn selectable_options(&self) -> Result<Vec<OptionsEntry>> {
+    /// The options entries the lane may select now, newest first. When `slot`
+    /// is given, only entries proved for that session slot are returned.
+    pub(crate) fn selectable_options(
+        &self,
+        slot: Option<SessionSlot>,
+    ) -> Result<Vec<OptionsEntry>> {
         let disabled = resolve(Vec::new(), &self.controls()?, None).disabled;
         let mut selectable = Vec::new();
         for entry in self.options_entries()?.into_iter().rev() {
+            if slot.is_some_and(|want| entry.slot != want) {
+                continue;
+            }
             if !disabled.contains(&entry.strategy_id) && self.options_refusal(&entry)?.is_none() {
                 selectable.push(entry);
             }
@@ -263,17 +299,21 @@ impl Library {
     }
 
     /// The options entry `id` (or a unique prefix of eight or more
-    /// characters) names, when it can run here: not disabled and still
-    /// passing the current review. The inner error is the refusal code.
+    /// characters) names for `slot` (or any slot when `None`), when it can run
+    /// here: not disabled and still passing the current review. The inner
+    /// error is the refusal code.
     pub(crate) fn runnable_options(
         &self,
         id: &str,
+        slot: Option<SessionSlot>,
     ) -> Result<std::result::Result<OptionsEntry, &'static str>> {
         if id.len() < 8 {
             return Ok(Err("strategy_id_invalid"));
         }
         let entries = self.options_entries()?;
-        let mut found = entries.iter().filter(|e| e.strategy_id.starts_with(id));
+        let mut found = entries
+            .iter()
+            .filter(|e| slot.is_none_or(|want| e.slot == want) && e.strategy_id.starts_with(id));
         let entry = match (found.next(), found.next()) {
             (Some(entry), None) => entry.clone(),
             (None, _) => return Ok(Err("strategy_not_found")),

@@ -1163,18 +1163,47 @@ impl Controller {
     }
 
     /// Advance the options sleeve authority in `sleeve_authority` atomically
-    /// with `BookStore`.
+    /// with `BookStore`, syncing `Portfolio::options_authority` and updating
+    /// the options `StrategyRun` slot only when flat on a new `Active` grant.
+    /// No-op ticks avoid opening a SQLite transaction.
     pub(super) fn advance_options_authority(&mut self, minute: u32, now: i64) -> Result<()> {
         if !self.config.nifty_options.enabled || self.p.closed {
             return Ok(());
         }
-        let schedule = nivra_core::book::SlotSchedule::NSE;
+        let schedule = self.config.sleeves.options.slot_schedule;
+        let flat = !self
+            .p
+            .positions
+            .values()
+            .any(|position| position.sleeve == SleeveId::Options);
+        if let Some(current) = self.p.options_authority
+            && current.advance(&schedule, minute, now, flat) == current
+        {
+            return Ok(());
+        }
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        nivra_store::book_store::advance_options_tx(&tx, &schedule, minute, now)
+        let change = nivra_store::book_store::advance_options_tx(&tx, &schedule, minute, now)
             .map_err(|e| Fail::new(e.0))?;
         tx.commit()?;
+        self.p.options_authority = Some(change.after);
+        if let nivra_core::book::OptionsAuthority::Active { slot, .. } = change.after
+            && let Some(run) = self.runs.get_mut(&SleeveId::Options)
+        {
+            run.set_policy_slot(Some(slot));
+        }
+        if change.became_stuck() {
+            diagnostics::note(
+                &self.config.directory,
+                now,
+                "options_slot_stuck",
+                serde_json::json!({
+                    "minute": minute,
+                    "generation": change.after.generation(),
+                }),
+            );
+        }
         Ok(())
     }
 

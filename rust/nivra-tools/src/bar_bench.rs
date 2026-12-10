@@ -181,6 +181,7 @@ fn request(options: &Options, costs: &CostStack, params: Value) -> Result<Reques
         },
         release: None,
         spread_model: None,
+        sale_credit_bps: None,
         archive_url: options.archive_url.clone(),
         archive_password_file: options.password_file.clone(),
     };

@@ -389,7 +389,9 @@ fn rollover_settles_once_applies_actions_and_snapshots() {
         Err(Error("rollover_options_open"))
     );
     // Past the cutoff the open option is stuck, and the sleeve latches.
-    let change = store.advance_options(&schedule, 15 * 60 + 15, 17).unwrap();
+    let change = store
+        .advance_options(&schedule, schedule.cutoff(), 17)
+        .unwrap();
     assert!(change.became_stuck());
     assert_eq!(
         store.rollover(day(1), day(2), &split, 20),

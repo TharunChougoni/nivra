@@ -397,7 +397,7 @@ fn options_facts(
             Err(_) => (None, Some("strategy_library_unavailable"), None),
         };
     let eligible = library
-        .selectable_options()
+        .selectable_options(None)
         .unwrap_or_default()
         .into_iter()
         .map(|entry| {
@@ -409,6 +409,7 @@ fn options_facts(
                 })
             };
             serde_json::json!({
+                "slot": entry.slot,
                 "strategy_id": entry.strategy_id,
                 "registered_at_ms": entry.registered_at_ms,
                 "sessions_run": entry.summary["sessions"]["run"],

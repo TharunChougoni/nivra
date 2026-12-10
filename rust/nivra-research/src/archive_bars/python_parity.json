@@ -227,16 +227,6 @@
       "fee": "43.86"
      },
      {
-      "key": "NSE_EQ|PARITY-3",
-      "signal_bar_ms": 1711391400000,
-      "fill_bar_ms": 1711477800000,
-      "side": "buy",
-      "units": 67,
-      "open_paise": 27752,
-      "price": "277.66",
-      "fee": "43.86"
-     },
-     {
       "key": "NSE_EQ|PARITY-5",
       "signal_bar_ms": 1711391400000,
       "fill_bar_ms": 1711477800000,
@@ -245,6 +235,16 @@
       "open_paise": 43228,
       "price": "432.06",
       "fee": "59.23"
+     },
+     {
+      "key": "NSE_EQ|PARITY-3",
+      "signal_bar_ms": 1711391400000,
+      "fill_bar_ms": 1711477800000,
+      "side": "buy",
+      "units": 67,
+      "open_paise": 27752,
+      "price": "277.66",
+      "fee": "43.86"
      },
      {
       "key": "NSE_EQ|PARITY-3",
@@ -1240,6 +1240,16 @@
      "fee": "39.61"
     },
     {
+     "key": "NSE_EQ|PARITY-7",
+     "signal_bar_ms": 1709145000000,
+     "fill_bar_ms": 1709231400000,
+     "side": "sell",
+     "units": 25,
+     "open_paise": 55465,
+     "price": "554.37",
+     "fee": "54.05"
+    },
+    {
      "key": "NSE_EQ|PARITY-1",
      "signal_bar_ms": 1709058600000,
      "fill_bar_ms": 1709231400000,
@@ -1258,16 +1268,6 @@
      "open_paise": 59338,
      "price": "593.68",
      "fee": "43.89"
-    },
-    {
-     "key": "NSE_EQ|PARITY-7",
-     "signal_bar_ms": 1709145000000,
-     "fill_bar_ms": 1709231400000,
-     "side": "sell",
-     "units": 25,
-     "open_paise": 55465,
-     "price": "554.37",
-     "fee": "54.05"
     },
     {
      "key": "NSE_EQ|PARITY-1",

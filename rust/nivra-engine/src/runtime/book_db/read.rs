@@ -204,7 +204,8 @@ pub(crate) fn load_bound(db: &Connection) -> Result<Option<(String, Portfolio)>>
         let mut stmt = db.prepare(
             "SELECT instrument_key, sleeve, product, instrument_symbol, instrument_series,
                     instrument_tick, instrument_etf, units, entry, mark, marked_at,
-                    exit_intent_json, exit_trigger, decision_id, strategy_origin, contract_json
+                    exit_intent_json, exit_trigger, decision_id, strategy_origin, contract_json,
+                    slot
              FROM book_position_meta ORDER BY instrument_key",
         )?;
         let mut rows = stmt.query([])?;
@@ -232,6 +233,10 @@ pub(crate) fn load_bound(db: &Connection) -> Result<Option<(String, Portfolio)>>
                 .get::<_, Option<String>>(15)?
                 .map(|s| serde_json::from_str(&s))
                 .transpose()?;
+            let slot = row
+                .get::<_, Option<String>>(16)?
+                .map(|s| s.parse().map_err(|_| "book_store_row_invalid"))
+                .transpose()?;
             positions.insert(
                 key.clone(),
                 Position {
@@ -253,6 +258,7 @@ pub(crate) fn load_bound(db: &Connection) -> Result<Option<(String, Portfolio)>>
                     decision_id: row.get(13)?,
                     strategy_origin: row.get(14)?,
                     contract,
+                    slot,
                 },
             );
         }
@@ -286,7 +292,7 @@ pub(crate) fn load_bound(db: &Connection) -> Result<Option<(String, Portfolio)>>
             "SELECT at_ms, instrument_key, instrument_symbol, instrument_series,
                     instrument_tick, instrument_etf, sleeve, product, units, buy, price,
                     fee, fee_capped, sweep_json, exit_reason, expected_price, quote_source,
-                    quote_receipt, slippage_bps, decision_id, cost_stack, intraday_units
+                    quote_receipt, slippage_bps, decision_id, cost_stack, intraday_units, slot
              FROM book_fill_meta ORDER BY idx",
         )?;
         let mut rows = stmt.query([])?;
@@ -323,6 +329,10 @@ pub(crate) fn load_bound(db: &Connection) -> Result<Option<(String, Portfolio)>>
                 .transpose()?;
             let cost_sha: String = row.get(20)?;
             let costs = get_cost(&cost_sha)?;
+            let slot = row
+                .get::<_, Option<String>>(22)?
+                .map(|s| s.parse().map_err(|_| "book_store_row_invalid"))
+                .transpose()?;
             fills.push(Fill {
                 at: row.get(0)?,
                 instrument: Instrument {
@@ -347,6 +357,7 @@ pub(crate) fn load_bound(db: &Connection) -> Result<Option<(String, Portfolio)>>
                 decision_id: row.get(19)?,
                 costs,
                 intraday_units: u64::try_from(row.get::<_, i64>(21)?)?,
+                slot,
             });
         }
     }
@@ -434,6 +445,7 @@ pub(crate) fn load_bound(db: &Connection) -> Result<Option<(String, Portfolio)>>
     portfolio.conversions = conversions;
     portfolio.health = health;
     portfolio.risk = risk;
+    portfolio.options_authority = Some(book_state.authority());
     Ok(Some((binding, portfolio)))
 }
 

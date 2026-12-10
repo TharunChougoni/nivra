@@ -1,5 +1,5 @@
 //! Shared dated simulation engine for paper and chronological replay.
-use crate::book::{Product, SleeveId};
+use crate::book::{OptionsAuthority, Product, SessionSlot, SleeveId, SlotSchedule};
 use crate::finance::{
     Amount, CostClass, CostKind, CostOrder, CostStack, FeeSchedule, Money, Price, Side,
 };
@@ -370,6 +370,8 @@ pub enum ExitReason {
     MisSquareOff,
     /// An MIS lot carried as CNC, sold at the next session's first fresh bid.
     ConversionUnwind,
+    /// An options lot sold when its session slot reaches flatten_at / handoff.
+    SlotEnd,
 }
 
 impl ExitReason {
@@ -383,6 +385,7 @@ impl ExitReason {
             Self::Expiry => "expiry",
             Self::MisSquareOff => "mis_square_off",
             Self::ConversionUnwind => "conversion_unwind",
+            Self::SlotEnd => "slot_end",
         }
     }
 }
@@ -415,6 +418,9 @@ pub struct Position {
     /// a legacy option lot that never recorded one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract: Option<OptionContract>,
+    /// The options session slot that opened this lot, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<SessionSlot>,
 }
 impl Position {
     /// A quote may move this mark or trigger protection only when it is not
@@ -488,6 +494,9 @@ pub struct Fill {
     /// same session, whose proceeds settle at once.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub intraday_units: u64,
+    /// The options session slot active when this fill executed, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<SessionSlot>,
 }
 
 /// A long option that reached expiry is cash-settled at the recorded contract's
@@ -566,6 +575,13 @@ pub struct Portfolio {
     /// sleeve, from the paper config.
     #[serde(skip)]
     pub mis: MisWindow,
+    /// Runtime-only options session slot schedule from the paper config.
+    #[serde(skip)]
+    pub slot_schedule: SlotSchedule,
+    /// Runtime-only options slot authority, synced with `BookStore` when
+    /// options slots are active. `None` leaves legacy unit tests unrestricted.
+    #[serde(skip)]
+    pub options_authority: Option<OptionsAuthority>,
     /// Runtime-only risk policy. `None` is the legacy gate with no risk limits,
     /// which is what a historical replay declares when it names none. A policy
     /// is always attached with [`Portfolio::attach_risk`], which also opens
@@ -736,6 +752,8 @@ impl Portfolio {
             options: None,
             sizing: None,
             mis: MisWindow::NSE,
+            slot_schedule: SlotSchedule::NSE,
+            options_authority: None,
             risk_policy: None,
             risk: None,
             risk_report: None,
@@ -1344,6 +1362,12 @@ impl Portfolio {
         if product.is_intraday_buy() {
             fill.intraday_units = units;
         }
+        let slot = if sleeve == SleeveId::Options {
+            self.options_authority.and_then(|auth| auth.slot())
+        } else {
+            None
+        };
+        fill.slot = slot;
         fill.charge_alone()?;
         let cash = self
             .cash
@@ -1386,6 +1410,7 @@ impl Portfolio {
                 decision_id: None,
                 strategy_origin: None,
                 contract,
+                slot,
             }
         };
         self.cash = cash;
@@ -1430,14 +1455,23 @@ impl Portfolio {
         let policy = self.settings.exit_policy.clone();
         let at_minute = minute(now)?;
         for (key, p) in positions {
-            // The cash intraday sleeve's session rules come before any plan:
-            // an MIS lot squares off, and a lot carried as CNC unwinds.
+            // The cash intraday and options sleeves' session rules come before
+            // any plan: MIS squares off at 15:15, carried CNC unwinds at open,
+            // and options in handoff/stuck flatten at slot end.
             let session_exit = match p.product {
                 Product::Mis if at_minute >= self.mis.square_off_minute => {
                     Some(ExitReason::MisSquareOff)
                 }
                 Product::Cnc if p.sleeve == SleeveId::CashIntraday => {
                     Some(ExitReason::ConversionUnwind)
+                }
+                Product::Nrml
+                    if p.sleeve == SleeveId::Options
+                        && self
+                            .options_authority
+                            .is_some_and(|auth| auth.exit_due().is_some()) =>
+                {
+                    Some(ExitReason::SlotEnd)
                 }
                 _ => None,
             };
@@ -1784,6 +1818,24 @@ impl Portfolio {
             };
             return refuse(MisEntryCutoffReached, facts);
         }
+        if buy
+            && sleeve == SleeveId::Options
+            && let Some(auth) = self.options_authority
+            && auth.may_enter(&self.slot_schedule, at_minute).is_none()
+        {
+            let reason = match auth {
+                OptionsAuthority::Stuck { .. } => OptionsSlotStuck,
+                OptionsAuthority::Handoff { .. } => OptionsSlotHandoff,
+                OptionsAuthority::Active { .. } | OptionsAuthority::Idle { .. } => {
+                    OptionsSlotClosed
+                }
+            };
+            let facts = RefusalFacts {
+                minute: Some(at_minute),
+                ..units_only
+            };
+            return refuse(reason, facts);
+        }
         // Option execution gate: buys require the fresh bounded catalog, while
         // sells of a held lot may use the contract the entry recorded before a
         // catalog exists. Units must be a lot multiple, and no order may hold
@@ -2012,6 +2064,10 @@ impl Portfolio {
             || self.closed
             || at_minute >= self.settings.legacy_entry_cutoff_minute
             || (sleeve == SleeveId::CashIntraday && at_minute >= self.mis.entry_cutoff_minute)
+            || (sleeve == SleeveId::Options
+                && self
+                    .options_authority
+                    .is_some_and(|auth| auth.may_enter(&self.slot_schedule, at_minute).is_none()))
             || self.positions.contains_key(&i.key)
             || q.ask < q.bid
             || !q.fresh(now, MAX_FINANCIAL_AGE_MS)
@@ -2075,6 +2131,12 @@ pub enum Refusal {
     HeldProductMismatch,
     /// A cash intraday (MIS) buy at or after the MIS entry cutoff.
     MisEntryCutoffReached,
+    /// An options buy outside an active session slot's entry window.
+    OptionsSlotClosed,
+    /// An options buy while the previous session slot is flattening.
+    OptionsSlotHandoff,
+    /// An options buy while a stuck options position holds the sleeve.
+    OptionsSlotStuck,
     /// The paper risk gate refused the order: a reducing latch, an exposure
     /// cap, a rate window or no equity to measure. Carries the exact code.
     RiskExposure(crate::risk::RiskRefusal),
@@ -2200,6 +2262,18 @@ impl Refusal {
             Self::MisEntryCutoffReached => (
                 "mis_entry_cutoff_reached",
                 "intraday entries stop at the MIS entry cutoff",
+            ),
+            Self::OptionsSlotClosed => (
+                "options_slot_closed",
+                "options entries are closed outside an active slot entry window",
+            ),
+            Self::OptionsSlotHandoff => (
+                "options_slot_handoff",
+                "options entries wait while the previous slot flattens",
+            ),
+            Self::OptionsSlotStuck => (
+                "options_slot_stuck",
+                "options entries are blocked while an options position is stuck",
             ),
             Self::RiskExposure(refusal) => {
                 (refusal.code(), "the paper risk limit refused the order")
@@ -2766,6 +2840,7 @@ mod execution_settings_tests {
                 decision_id: Some("d1".into()),
                 strategy_origin: None,
                 contract: None,
+                slot: None,
             },
         );
         let quotes = BTreeMap::from([(instrument.key.clone(), quote("120"))]);
@@ -2802,6 +2877,7 @@ mod execution_settings_tests {
                     decision_id: None,
                     strategy_origin: None,
                     contract: None,
+                    slot: None,
                 },
             );
             assert!(
@@ -3177,6 +3253,7 @@ mod stale_mark_scope_tests {
             decision_id: None,
             strategy_origin: None,
             contract: None,
+            slot: None,
         };
         let cash = Instrument {
             etf: false,

@@ -44,9 +44,13 @@ const fn hm(hour: u32, minute: u32) -> u32 {
     hour * 60 + minute
 }
 
+/// Minutes after the final slot's `flatten_at` before an unclosed options lot
+/// is declared stuck (15:15 -> 15:25 IST on the default NSE schedule).
+const STUCK_GRACE_MINUTES: u32 = 10;
+
 impl SlotSchedule {
     /// The NSE default: 09:20–10:30, 10:45–13:00, 13:15–14:55, flattening at
-    /// 10:45, 13:15 and 15:15.
+    /// 10:45, 13:15 and 15:15, with stuck cutoff at 15:25.
     pub const NSE: Self = Self([
         SlotWindow {
             slot: SessionSlot::Open,
@@ -92,9 +96,22 @@ impl SlotSchedule {
         &self.0
     }
 
-    /// The last flatten time: an options position still open then is stuck.
+    /// The configured window for one session slot.
+    pub fn window(&self, slot: SessionSlot) -> SlotWindow {
+        match slot {
+            SessionSlot::Open => self.0[0],
+            SessionSlot::Midday => self.0[1],
+            SessionSlot::Afternoon => self.0[2],
+        }
+    }
+
+    /// The session cutoff: an options position still open here after the final
+    /// flatten window is declared stuck.
     pub fn cutoff(&self) -> u32 {
-        self.0[2].flatten_at
+        self.0[2]
+            .flatten_at
+            .saturating_add(STUCK_GRACE_MINUTES)
+            .min(hm(24, 0))
     }
 
     pub fn at(&self, minute: u32) -> SlotPhase {
@@ -230,8 +247,11 @@ impl OptionsAuthority {
     }
 
     /// The next authority at `minute`, given whether the options sleeve is
-    /// flat. A new slot is granted only when flat, and only the slot whose
-    /// entry window contains `minute`; never the "next" slot by order.
+    /// flat. During `Manage(slot)` (`entry_until..flatten_at`) an open lot
+    /// keeps its slot active for stops/targets while `may_enter` blocks new
+    /// entries; at `flatten_at` an open lot moves to `Handoff` (`SlotEnd`
+    /// forced exit). A new slot is granted only when flat, and only the slot
+    /// whose entry window contains `minute`; never the "next" slot by order.
     pub fn advance(self, schedule: &SlotSchedule, minute: u32, now_ms: i64, flat: bool) -> Self {
         let generation = self.generation();
         if matches!(self, Self::Stuck { .. }) {
@@ -245,6 +265,11 @@ impl OptionsAuthority {
         }
         match self {
             Self::Active { slot, .. } if schedule.at(minute) == SlotPhase::Entry(slot) => self,
+            Self::Active { slot, .. }
+                if !flat && schedule.at(minute) == SlotPhase::Manage(slot) =>
+            {
+                self
+            }
             Self::Active { slot, .. } if !flat => Self::Handoff {
                 from: slot,
                 since_ms: now_ms,

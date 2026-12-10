@@ -134,6 +134,11 @@ fn strategy_select_definition() -> Value {
                     "enum":["cash","options"],
                     "description":"The sleeve this choice is for. Omitted means cash."
                 },
+                "slot":{
+                    "type":["string","null"],
+                    "enum":["open","midday","afternoon",null],
+                    "description":"For sleeve=options: the session slot (open, midday, or afternoon) this choice applies to. Omit or null for cash."
+                },
                 "strategy_id":{
                     "type":["string","null"],
                     "maxLength":64,
@@ -193,9 +198,9 @@ pub(crate) struct LaneHost<'a> {
     pub lane: Lane,
     pub clock: &'a (dyn Fn() -> i64 + Send + Sync),
     pub bridge: Bridge<'a>,
-    /// The desk lane's last `strategy_select` this turn for each sleeve,
+    /// The desk lane's last `strategy_select` this turn for each `(sleeve, slot)`,
     /// applied when the turn completes ok.
-    pub selections: BTreeMap<SleeveId, Selection>,
+    pub selections: BTreeMap<(SleeveId, Option<nivra_core::book::SessionSlot>), Selection>,
     /// The research-loop step an autonomous turn serves; it replaces the
     /// lane's tool table with the step's own.
     pub autonomous: Option<TurnKind>,
@@ -214,6 +219,7 @@ impl LaneHost<'_> {
         #[serde(deny_unknown_fields)]
         struct Args {
             sleeve: Option<SleeveId>,
+            slot: Option<nivra_core::book::SessionSlot>,
             strategy_id: Option<String>,
             reason: String,
         }
@@ -241,11 +247,15 @@ impl LaneHost<'_> {
             other => other,
         };
         let sleeve = parsed.sleeve.unwrap_or(SleeveId::CashIntraday);
+        if sleeve != SleeveId::Options && parsed.slot.is_some() {
+            return Err("agent_strategy_select_slot_options_only".into());
+        }
         let policy = self
             .bridge
             .cfg
             .sleeve_policy(sleeve)
-            .map_err(|e| failure_reason(e.as_ref()))?;
+            .map_err(|e| failure_reason(e.as_ref()))?
+            .with_slot(parsed.slot);
         match sleeve {
             // Some cash strategy always runs while fallbacks are configured.
             SleeveId::CashIntraday if target.is_none() && !policy.fallback.is_empty() => {
@@ -278,11 +288,12 @@ impl LaneHost<'_> {
             reason: clip_reason(reason),
             previous: previous.clone(),
         };
-        self.selections.insert(sleeve, intent);
+        self.selections.insert((sleeve, parsed.slot), intent);
         Ok(json!({
             "status": "recorded",
             "applies": "when_this_turn_completes_ok",
             "sleeve": sleeve,
+            "slot": parsed.slot,
             "selected": checked.strategy_id,
             "active_now": previous,
             "owner_pinned": pinned,

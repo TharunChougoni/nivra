@@ -17,7 +17,7 @@ fn ledger_exit_reason(reason: Option<ExitReason>) -> LedgerExitReason {
     match reason {
         Some(ExitReason::Stop | ExitReason::Backstop) => LedgerExitReason::Stop,
         Some(ExitReason::Target) => LedgerExitReason::Target,
-        Some(ExitReason::Time) => LedgerExitReason::SlotEnd,
+        Some(ExitReason::Time | ExitReason::SlotEnd) => LedgerExitReason::SlotEnd,
         Some(ExitReason::MisSquareOff) => LedgerExitReason::MisSquareOff,
         Some(ExitReason::ConversionUnwind) => LedgerExitReason::ConversionUnwind,
         Some(ExitReason::Expiry) => LedgerExitReason::ExpirySettle,
@@ -166,10 +166,10 @@ pub(crate) fn save_tx(
                         instrument_series, instrument_tick, instrument_etf, sleeve, product,
                         units, buy, price, fee, fee_capped, sweep_json, exit_reason,
                         expected_price, quote_source, quote_receipt, slippage_bps,
-                        decision_id, cost_stack, intraday_units
+                        decision_id, cost_stack, intraday_units, slot
                      ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                        ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                        ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
                      )",
                     params![
                         idx as i64,
@@ -196,6 +196,7 @@ pub(crate) fn save_tx(
                         fill.decision_id,
                         cost_sha,
                         i64::try_from(fill.intraday_units)?,
+                        fill.slot.map(nivra_core::book::SessionSlot::as_str),
                     ],
                 )?;
             }
@@ -337,9 +338,10 @@ pub(crate) fn save_tx(
             "INSERT INTO book_position_meta (
                 instrument_key, sleeve, product, instrument_symbol, instrument_series,
                 instrument_tick, instrument_etf, units, entry, mark, marked_at,
-                exit_intent_json, exit_trigger, decision_id, strategy_origin, contract_json
+                exit_intent_json, exit_trigger, decision_id, strategy_origin, contract_json,
+                slot
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
              )",
             params![
                 key,
@@ -358,6 +360,7 @@ pub(crate) fn save_tx(
                 pos.decision_id,
                 pos.strategy_origin,
                 contract_json,
+                pos.slot.map(nivra_core::book::SessionSlot::as_str),
             ],
         )?;
         if let Ok(paise) = price_to_paise(pos.mark)

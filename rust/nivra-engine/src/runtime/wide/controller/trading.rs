@@ -138,6 +138,8 @@ impl Controller {
                 buy_gate,
             )?;
         }
+        let minute = nivra_core::time::ist_minute(now);
+        self.advance_options_authority(minute, now)?;
         Ok(())
     }
 

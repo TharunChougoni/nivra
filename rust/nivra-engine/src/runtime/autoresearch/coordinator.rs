@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 const REVIEW_TASK: &str = "Review each learned skill draft below for the research lane. Approve a reproducible procedure supported by findings from at least two distinct experiments that uses only research tools. Reject a performance claim dressed as a procedure, a draft that conflicts with recorded evidence, or one that asks for tools research does not have. Call skill_verdict once per draft with its name and digest.";
-const GOAL_TASK: &str = "You are running in ambitious continuous goal-driven hill-climbing mode across daily equities, Nifty options and one-minute intraday equities. Follow the autoresearch skill. Do NOT stop early after a few winners — use the full overnight window and trial budget to push every leaderboard as high as possible. Actively search the web (via `bash` with `curl`/`python3`, or `search`/`fetch` if present) for novel quantitative papers, arXiv q-fin ideas, Quantpedia/GitHub strategies, and Indian NSE/Nifty microstructure & options mechanisms, and synthesize genuinely new Luau strategies from what you find. Run THREE tracks in alternation: (1) Equity Daily (`archive_bars_luau_v1` via `backtest`, stage `bars`, inline 10-year `nse_daily` folds; use its `yearly` and `worst_drawdown` diagnostics to aim each mutation at the weakest years), (2) Nifty Options Intraday (`strategy_actions_luau_v1` via `option_backtest` on `nifty_options_minute` 2021-2026 and out-of-sample `nifty_options_minute_2017` 2017-2020, requiring positive after-cost P&L on BOTH `normal_spread` and `double_spread`), and (3) Intraday Equity 1m (`archive_bars_luau_v1` via `minute_backtest` over at most 90 days of one-minute bars for the most liquid NSE_EQ keys; a screen that spends no trial). Verify every draft with `nivra strategy-check`, record hypotheses (`idea_record`) and learnings (`finding_record`), maintain `notes/hillclimb-leaderboard.md`, hill-climb your strongest champions with targeted single-mechanism mutations, and pivot to fresh web-inspired families whenever a branch plateaus.";
+const GOAL_TASK: &str = "You are running in ambitious continuous goal-driven hill-climbing mode across three isolated sleeves at 0 brokerage with statutory NSE taxes: (1) Nifty Options 3-Slot Intraday (`strategy_actions_luau_v1` via `option_backtest` on `nifty_options_minute` 2021-2026 and out-of-sample `nifty_options_minute_2017` 2017-2020, explicitly targeting ALL THREE session slots: `open` 09:20-10:30 flatten 10:45, `midday` 10:45-13:00 flatten 13:15, and `afternoon` 13:15-14:55 flatten 15:15, requiring positive after-cost P&L on BOTH `normal_spread` and `double_spread`), (2) Cash Intraday 1m MIS (`archive_bars_luau_v1` via `minute_backtest` over up to 90 days of one-minute NSE_EQ bars, 0 buy STT, 2.5 bps sell STT, Rs 0 DP), and (3) Cash Swing CNC Daily (`archive_bars_luau_v1` via `backtest`, stage `bars`, 10-year `nse_daily` folds under 80% same-day CNC sale credit and sells-first ordering; use `yearly` and `worst_drawdown` diagnostics to aim each mutation at the weakest years). Prioritize filling any Options session slot with 0 accepted strategies first, then hill-climb every track using the full overnight window and trial budget. Actively search the web for novel quantitative papers, arXiv q-fin ideas, Quantpedia/GitHub strategies, and NSE/Nifty microstructure mechanisms. Verify every draft with `nivra strategy-check`, record hypotheses (`idea_record`) and learnings (`finding_record`), maintain `notes/hillclimb-leaderboard.md`, and pivot to fresh families whenever a branch plateaus.";
 /// Maximum trading sessions before `last_sealed` to fall back when the latest
 /// sealed session's daily bars are not archived yet.
 pub(crate) const MAX_TAPE_LOOKBACK_SESSIONS: usize = 5;
@@ -808,11 +808,34 @@ fn goal_brief(
         },
     });
     if c.nifty_options.enabled {
+        let schedule = c.sleeves.options.slot_schedule;
+        let library = crate::runtime::strategy_library::root(c)
+            .ok()
+            .map(crate::runtime::strategy_library::Library::at);
+        let mut slot_coverage = serde_json::Map::new();
+        for s in nivra_core::book::SessionSlot::ALL {
+            let w = schedule.window(s);
+            let accepted = library
+                .as_ref()
+                .and_then(|lib| lib.selectable_options(Some(s)).ok())
+                .map_or(0, |entries| entries.len());
+            slot_coverage.insert(
+                s.as_str().to_owned(),
+                json!({
+                    "entry_from": w.entry_from,
+                    "entry_until": w.entry_until,
+                    "flatten_at": w.flatten_at,
+                    "accepted_strategies": accepted,
+                }),
+            );
+        }
         brief["options_backtest"] = json!({
             "enabled": true,
             "tool": "option_backtest",
             "abi": "strategy_actions_luau_v1",
-            "acceptance": "sessions.run >= 200; on both normal_spread and double_spread: net_pnl > 0, trades >= 20, no strategy_failures, max_drawdown_bps <= 3000. The response's acceptance names each failed rule; a pass registers the strategy for the Desk's options strategy_select.",
+            "capital_rupees": c.sleeves.options.capital,
+            "slots": slot_coverage,
+            "acceptance": "Pass `slot` (`open`, `midday`, or `afternoon`). Gate: sessions.run >= 200; on both normal_spread and double_spread: net_pnl > 0, trades >= 20, no strategy_failures, max_drawdown_bps <= 3000. A pass registers the strategy for that slot.",
             "releases": [
                 {"name": "nifty_options_minute", "range": "2021-05-24..2026-07-02", "sessions": 1938},
                 {"name": "nifty_options_minute_2017", "range": "2017-01-16..2020-12-31", "sessions": 349}
@@ -823,6 +846,12 @@ fn goal_brief(
             ]
         });
     }
+    brief["sleeves"] = json!({
+        "options_capital_rupees": c.sleeves.options.capital,
+        "cash_intraday_capital_rupees": c.sleeves.cash_intraday.capital,
+        "cash_swing_capital_rupees": c.sleeves.cash_swing.capital,
+        "daily_bar_rules": "sells_first; 80% same-day CNC sale credit settling next session",
+    });
     Ok(brief)
 }
 

@@ -528,6 +528,9 @@ pub(crate) fn build_summary_envelope(view: &serde_json::Value) -> serde_json::Va
     if let Some(strategy) = view.get("strategy_execution") {
         body["strategy_execution"] = strategy.clone();
     }
+    if let Some(authority) = view.get("options_authority").filter(|v| !v.is_null()) {
+        body["options_authority"] = authority.clone();
+    }
     if let Some(risk) = view.get("risk").filter(|value| !value.is_null()) {
         body["risk"] = risk.clone();
     }

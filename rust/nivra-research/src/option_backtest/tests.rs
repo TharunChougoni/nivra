@@ -146,6 +146,7 @@ fn request(capital: i64) -> Request {
                 capital: Amount::from_integer(capital),
                 session_start_minute: OPEN_MINUTE as u32,
                 session_end_minute: 930,
+                slot: None,
             },
             spread: Spread::Paise(10),
             spread_model: None,
@@ -336,6 +337,7 @@ fn shipped_policy() -> Policy {
         capital: sleeve.capital,
         session_start_minute: 555,
         session_end_minute: 930,
+        slot: None,
     }
 }
 
@@ -489,4 +491,52 @@ fn yearly_split_and_worst_drawdown_episode_follow_the_sessions() {
     let json = serde_json::to_value(m).unwrap();
     assert_eq!(json["yearly"][1]["year"], 2026);
     assert_eq!(json["worst_drawdown"]["trough_session"], "2026-01-05");
+
+    // Slot window enforcement: entries only in entry_from..entry_until,
+    // forced slot_end flatten at flatten_at before the stop fires.
+    let mut slotted = request(100_000);
+    let slot_window = nivra_core::book::SlotWindow {
+        slot: nivra_core::book::SessionSlot::Open,
+        entry_from: OPEN_MINUTE as u32 + 5,
+        entry_until: OPEN_MINUTE as u32 + 7,
+        flatten_at: OPEN_MINUTE as u32 + 8,
+    };
+    slotted.settings.policy.slot = Some(slot_window);
+    // Keep stop/target far so flatten_at triggers slot_end.
+    slotted.strategy.params["stop_paise"] = serde_json::json!(1_000);
+    slotted.strategy.params["target_paise"] = serde_json::json!(90_000);
+    let release = PinnedRelease {
+        name: "synthetic_options".into(),
+        manifest_sha256: SHA.into(),
+    };
+    let slot_report = replay(
+        &slotted,
+        release.clone(),
+        SessionCounts::default(),
+        [Ok(session("2026-01-05", 10_000))],
+    )
+    .unwrap();
+    assert_eq!(slot_report.slot, Some(slot_window));
+    assert_eq!(slot_report.normal_spread.trades, 1);
+    assert_eq!(
+        slot_report.normal_spread.trade_log[0].exit_reason,
+        "slot_end"
+    );
+
+    // Buy minute outside entry_from..entry_until produces zero trades.
+    let mut outside = slotted;
+    outside.settings.policy.slot = Some(nivra_core::book::SlotWindow {
+        slot: nivra_core::book::SessionSlot::Midday,
+        entry_from: OPEN_MINUTE as u32 + 12,
+        entry_until: OPEN_MINUTE as u32 + 15,
+        flatten_at: OPEN_MINUTE as u32 + 16,
+    });
+    let outside_report = replay(
+        &outside,
+        release,
+        SessionCounts::default(),
+        [Ok(session("2026-01-05", 10_000))],
+    )
+    .unwrap();
+    assert_eq!(outside_report.normal_spread.trades, 0);
 }

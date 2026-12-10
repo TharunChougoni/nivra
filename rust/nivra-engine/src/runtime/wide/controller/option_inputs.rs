@@ -5,7 +5,7 @@ use crate::runtime::options::{
     chain,
     strategy_view::{OptionView, STRIKES_NEAR},
 };
-use nivra_core::book::SleeveId;
+use nivra_core::book::{OptionsAuthority, SessionSlot, SleeveId};
 use serde_json::{Value, json};
 
 /// The options executor for a policy that names an options reference, on a
@@ -108,6 +108,13 @@ impl Controller {
         if self.p.halted || self.p.stopped || self.p.closed {
             return Ok(());
         }
+        // Only an Active slot calls its strategy; Handoff and Stuck flatten
+        // deterministically via protect() without calling the retired strategy.
+        if let Some(auth) = self.p.options_authority
+            && !matches!(auth, OptionsAuthority::Active { .. })
+        {
+            return Ok(());
+        }
         let Some(run) = self.runs.get_mut(&SleeveId::Options) else {
             return Ok(());
         };
@@ -135,6 +142,8 @@ impl Controller {
 
     /// The options executor's block of `strategy_execution`.
     pub(super) fn option_strategy_status(&mut self) -> Result<Value> {
+        let authority = self.p.options_authority.map(authority_json);
+        let slots = self.option_slots_status();
         let Some(run) = self.runs.get(&SleeveId::Options) else {
             let configured = self
                 .event_config
@@ -143,12 +152,78 @@ impl Controller {
             return Ok(json!({
                 "enabled": false,
                 "reason": configured.then_some("nifty_options_disabled"),
+                "authority": authority,
+                "slots": slots,
             }));
         };
         let mut status = run.status(&self.db, &self.p);
         self.refresh_spot()?;
         status["coverage"] = self.option_coverage(millis());
+        status["authority"] = authority.unwrap_or(Value::Null);
+        status["slots"] = slots;
         Ok(status)
+    }
+
+    pub(super) fn options_authority_status(&self) -> Value {
+        let authority = self
+            .p
+            .options_authority
+            .map(authority_json)
+            .unwrap_or(Value::Null);
+        json!({
+            "authority": authority,
+            "slots": self.option_slots_status(),
+        })
+    }
+
+    fn option_slots_status(&self) -> Value {
+        let schedule = self.config.sleeves.options.slot_schedule;
+        let library = crate::runtime::strategy_library::root(&self.config)
+            .ok()
+            .map(crate::runtime::strategy_library::Library::at);
+        let base_policy = self
+            .event_config
+            .as_ref()
+            .and_then(|cfg| cfg.sleeve_policy(SleeveId::Options).ok());
+        let mut out = serde_json::Map::new();
+        for slot in SessionSlot::ALL {
+            let window = schedule.window(slot);
+            let choice = library
+                .as_ref()
+                .zip(base_policy.as_ref())
+                .and_then(|(lib, pol)| {
+                    crate::runtime::strategy_library::choice::choose(
+                        lib,
+                        &pol.with_slot(Some(slot)),
+                    )
+                    .ok()
+                });
+            let (strategy_id, basis, reason) = match choice {
+                Some(choice) => (
+                    choice.running.as_ref().map(|r| r.run_id()),
+                    choice.running.as_ref().map(|r| r.basis()),
+                    choice.reason,
+                ),
+                None => (None, None, None),
+            };
+            let accepted_count = library
+                .as_ref()
+                .and_then(|lib| lib.selectable_options(Some(slot)).ok())
+                .map_or(0, |v| v.len());
+            out.insert(
+                slot.as_str().to_owned(),
+                json!({
+                    "entry_from": window.entry_from,
+                    "entry_until": window.entry_until,
+                    "flatten_at": window.flatten_at,
+                    "strategy_id": strategy_id,
+                    "basis": basis,
+                    "reason": reason,
+                    "accepted_count": accepted_count,
+                }),
+            );
+        }
+        Value::Object(out)
     }
 
     /// Whether the strategy has anything to act on, and why not.
@@ -187,4 +262,13 @@ impl Controller {
             "entries_today": view.entries_today,
         })
     }
+}
+
+fn authority_json(authority: OptionsAuthority) -> Value {
+    json!({
+        "state": authority.state_name(),
+        "slot": authority.slot().map(SessionSlot::as_str),
+        "generation": authority.generation(),
+        "since_ms": authority.since_ms(),
+    })
 }

@@ -120,21 +120,34 @@ impl<'a> Simulation<'a> {
             .spread_model
             .as_ref()
             .map(|model| (model, SpreadScale::Normal));
+        let sale_credit_bps = request.effective_sale_credit_bps();
         let stress = match &request.spread_model {
-            Some(model) => Some(Book::new_with_spread(
+            Some(model) => Some(Book::new_with_policy(
                 request.capital,
                 &request.costs,
                 Some((model, SpreadScale::Double)),
+                sale_credit_bps,
             )),
-            None => boundaries.map(|_| Book::new(request.capital, adverse)),
+            None => boundaries
+                .map(|_| Book::new_with_policy(request.capital, adverse, None, sale_credit_bps)),
         };
         Self {
             request,
             boundaries,
             embargoed: qualification
                 .map_or_else(BTreeSet::new, |q| q.embargoed_dates(&request.splits)),
-            training: Book::new_with_spread(request.capital, &request.costs, normal_spread),
-            test: Book::new_with_spread(request.capital, &request.costs, normal_spread),
+            training: Book::new_with_policy(
+                request.capital,
+                &request.costs,
+                normal_spread,
+                sale_credit_bps,
+            ),
+            test: Book::new_with_policy(
+                request.capital,
+                &request.costs,
+                normal_spread,
+                sale_credit_bps,
+            ),
             stress,
             stress_folds: Vec::new(),
             book_resets: Vec::new(),

@@ -162,6 +162,7 @@ without all three sleeves is invalid.
 | `drawdown_bps` | 1 to 10000 | Marked drawdown below the sleeve's high-water mark that latches the sleeve |
 | `entry_cutoff_minute` | IST minute, default `905` (15:05) | `cash_intraday` only: buys at or after it are refused with `mis_entry_cutoff_reached` |
 | `square_off_minute` | IST minute, default `915` (15:15) | `cash_intraday` only: open MIS lots sell at the first fresh bid at or after it |
+| `slot_schedule` | 3 non-overlapping `{slot, entry_from, entry_until, flatten_at}` windows (default NSE: `open` 560–630/645, `midday` 645–780/795, `afternoon` 795–895/915) | `options` only: entries run in `entry_from..entry_until`, open lots ride stops/targets through `flatten_at`, then hand off (`slot_end`) before the next slot starts (stuck cutoff 10 min after `afternoon.flatten_at`) |
 
 `cash_swing` has no `loss_bps`: a swing sleeve holds across sessions, so one
 bad day must not stop it buying. Setting `loss_bps` there fails the config

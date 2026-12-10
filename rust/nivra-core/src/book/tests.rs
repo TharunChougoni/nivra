@@ -167,7 +167,8 @@ fn slot_schedule_parses_sorted_windows_only() {
     assert_eq!(at(10, 45), SlotPhase::Entry(SessionSlot::Midday));
     assert_eq!(at(14, 55), SlotPhase::Manage(SessionSlot::Afternoon));
     assert_eq!(at(15, 15), SlotPhase::Closed);
-    assert_eq!(nse.cutoff(), 15 * 60 + 15);
+    assert_eq!(nse.cutoff(), 15 * 60 + 25);
+    assert_eq!(nse.window(SessionSlot::Midday).entry_from, 10 * 60 + 45);
     let text = serde_json::to_string(&nse).unwrap();
     assert_eq!(serde_json::from_str::<SlotSchedule>(&text).unwrap(), nse);
     let mut windows = *nse.windows();
@@ -217,21 +218,26 @@ fn options_authority_hands_off_jumps_to_the_live_slot_and_latches_when_stuck() {
         rs(120),
     );
     state.apply_fill(&buy, &costs).unwrap();
-    // Entry window over, still open: hand off, no entries, exit at slot end.
+    // Manage window (10:30..10:45): no new entries, stops/targets still manage without forced flatten.
     state.advance_options(&nse, min(10, 30), 2).unwrap();
+    assert_eq!(state.authority(), open);
+    assert_eq!(open.may_enter(&nse, min(10, 31)), None);
+    assert_eq!(open.exit_due(), None);
+    // Flatten time reached (10:45), still open: hand off, no entries, forced exit at slot end.
+    state.advance_options(&nse, min(10, 45), 3).unwrap();
     let handoff = state.authority();
     assert_eq!(
         handoff,
         OptionsAuthority::Handoff {
             from: SessionSlot::Open,
-            since_ms: 2,
+            since_ms: 3,
             generation: 1
         }
     );
-    assert_eq!(handoff.may_enter(&nse, min(10, 31)), None);
+    assert_eq!(handoff.may_enter(&nse, min(10, 46)), None);
     assert_eq!(handoff.exit_due(), Some(ExitReason::SlotEnd));
     // Still open into midday's window: no grant while a lot is open.
-    state.advance_options(&nse, min(11, 0), 3).unwrap();
+    state.advance_options(&nse, min(11, 0), 4).unwrap();
     assert_eq!(state.authority(), handoff);
     let exit = Fill {
         order_id: "o2".into(),
@@ -243,7 +249,7 @@ fn options_authority_hands_off_jumps_to_the_live_slot_and_latches_when_stuck() {
     };
     state.apply_fill(&exit, &costs).unwrap();
     // Flat at 11:00: the grant goes to the slot whose window holds now.
-    state.advance_options(&nse, min(11, 0), 4).unwrap();
+    state.advance_options(&nse, min(11, 0), 5).unwrap();
     assert_eq!(
         state.authority(),
         OptionsAuthority::Active {
@@ -252,9 +258,9 @@ fn options_authority_hands_off_jumps_to_the_live_slot_and_latches_when_stuck() {
         }
     );
     // Flat in a manage window: idle, keeping the generation.
-    state.advance_options(&nse, min(13, 5), 5).unwrap();
+    state.advance_options(&nse, min(13, 5), 6).unwrap();
     assert_eq!(state.authority(), OptionsAuthority::Idle { generation: 2 });
-    state.advance_options(&nse, min(13, 15), 6).unwrap();
+    state.advance_options(&nse, min(13, 15), 7).unwrap();
     state
         .apply_fill(
             &Fill {
@@ -264,22 +270,35 @@ fn options_authority_hands_off_jumps_to_the_live_slot_and_latches_when_stuck() {
             &costs,
         )
         .unwrap();
-    state.advance_options(&nse, min(14, 55), 7).unwrap();
+    // Afternoon manage window (14:55..15:15): stays Active with may_enter=None, exit_due=None.
+    state.advance_options(&nse, min(14, 55), 8).unwrap();
+    assert_eq!(
+        state.authority(),
+        OptionsAuthority::Active {
+            slot: SessionSlot::Afternoon,
+            generation: 3
+        }
+    );
+    // Afternoon flatten_at (15:15): enters Handoff so protect() force-exits before cutoff (15:25).
+    state.advance_options(&nse, min(15, 15), 9).unwrap();
     assert!(matches!(
         state.authority(),
-        OptionsAuthority::Handoff { .. }
+        OptionsAuthority::Handoff {
+            from: SessionSlot::Afternoon,
+            ..
+        }
     ));
     assert_eq!(
         state.rollover_ready(),
         Err(BookError("rollover_options_open"))
     );
-    // Open at the cutoff: terminal stuck, and the options sleeve latches.
-    let change = state.advance_options(&nse, min(15, 15), 8).unwrap();
+    // Open at the session cutoff (15:25): terminal stuck, and the options sleeve latches.
+    let change = state.advance_options(&nse, min(15, 25), 10).unwrap();
     assert!(change.became_stuck());
     assert_eq!(
         state.authority(),
         OptionsAuthority::Stuck {
-            since_ms: 8,
+            since_ms: 10,
             generation: 3
         }
     );
@@ -288,11 +307,11 @@ fn options_authority_hands_off_jumps_to_the_live_slot_and_latches_when_stuck() {
         Err("sleeve_risk_latched")
     );
     assert_eq!(state.risk().can_buy(SleeveId::CashSwing, day(1)), Ok(()));
-    state.advance_options(&nse, min(9, 30), 9).unwrap();
+    state.advance_options(&nse, min(9, 30), 11).unwrap();
     assert_eq!(
         state.authority(),
         OptionsAuthority::Stuck {
-            since_ms: 8,
+            since_ms: 10,
             generation: 3
         }
     );
@@ -302,7 +321,7 @@ fn options_authority_hands_off_jumps_to_the_live_slot_and_latches_when_stuck() {
     for authority in [
         handoff,
         OptionsAuthority::Stuck {
-            since_ms: 8,
+            since_ms: 10,
             generation: 3,
         },
         open,

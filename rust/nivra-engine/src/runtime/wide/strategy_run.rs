@@ -410,6 +410,17 @@ impl StrategyRun {
             .map_or(until_refresh, |d| d.min(until_refresh))
     }
 
+    pub(in crate::runtime) fn set_policy_slot(
+        &mut self,
+        slot: Option<nivra_core::book::SessionSlot>,
+    ) {
+        if self.policy.slot != slot {
+            self.policy.slot = slot;
+            self.resolved_at = None;
+            self.choice_revision = None;
+        }
+    }
+
     pub(in crate::runtime) fn has_call(&self) -> bool {
         self.in_flight.is_some()
     }

@@ -21,6 +21,7 @@ mod tests;
 use chrono::NaiveDate;
 use nivra_core::hash::sha256_hex as sha256;
 use nivra_core::{
+    book::SlotWindow,
     finance::{Amount, CostStack},
     sleeve::SizingPolicy,
     spread::{SpreadModel, SpreadScale},
@@ -122,6 +123,10 @@ pub struct Policy {
     pub capital: Amount,
     pub session_start_minute: u32,
     pub session_end_minute: u32,
+    /// Optional options session slot window: entries in `entry_from..entry_until`,
+    /// stops/targets through `flatten_at`, and forced `slot_end` exit at `flatten_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<SlotWindow>,
 }
 
 impl Policy {
@@ -133,6 +138,13 @@ impl Policy {
         }
         if self.session_start_minute >= self.session_end_minute || self.session_end_minute > 1440 {
             return Err("option_backtest_session_invalid".into());
+        }
+        if let Some(slot) = self.slot
+            && !(slot.entry_from < slot.entry_until
+                && slot.entry_until <= slot.flatten_at
+                && slot.flatten_at <= 1440)
+        {
+            return Err("slot_window_invalid".into());
         }
         Ok(())
     }
@@ -310,6 +322,8 @@ pub struct Report {
     pub from: NaiveDate,
     pub to: NaiveDate,
     pub strategy: StrategyIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<SlotWindow>,
     pub capital: Amount,
     pub sizing: SizingPolicy,
     pub fees: CostStack,
@@ -501,6 +515,7 @@ pub fn replay(
         from: request.from,
         to: request.to,
         strategy: request.identity()?,
+        slot: settings.policy.slot,
         capital: settings.policy.capital,
         sizing: settings.policy.sizing.clone(),
         fees: settings.policy.fees.clone(),

@@ -17,7 +17,7 @@ use super::options::OptionsEntry;
 use super::reference::{self, FALLBACK_PREFIX, ReferenceAction};
 use super::{Entry, Library, Resolved, build_mismatch};
 use crate::runtime::Result;
-use nivra_core::book::SleeveId;
+use nivra_core::book::{SessionSlot, SleeveId};
 use serde_json::Value;
 
 /// What runs and on what authority.
@@ -85,14 +85,26 @@ pub(crate) fn accepted_top_n(report: &Value) -> Result<usize> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChoicePolicy {
     pub sleeve: SleeveId,
+    /// Options session slot this choice applies to (`None` for non-options
+    /// sleeves or unslotted lookups).
+    pub slot: Option<SessionSlot>,
     pub fallback: Vec<String>,
     pub policy_sha256: String,
+}
+
+impl ChoicePolicy {
+    pub(crate) fn with_slot(&self, slot: Option<SessionSlot>) -> Self {
+        let mut next = self.clone();
+        next.slot = slot;
+        next
+    }
 }
 
 impl Default for ChoicePolicy {
     fn default() -> Self {
         Self {
             sleeve: SleeveId::CashIntraday,
+            slot: None,
             fallback: Vec::new(),
             policy_sha256: String::new(),
         }
@@ -159,7 +171,7 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
         let stood_down = lane_choice == Some(None);
         let mut blocked = None;
         if let Some(id) = lane_choice.flatten().filter(|id| !is_fallback(id)) {
-            match library.runnable_options(id) {
+            match library.runnable_options(id, policy.slot) {
                 Ok(Ok(entry)) => {
                     return Ok(Choice {
                         resolved,

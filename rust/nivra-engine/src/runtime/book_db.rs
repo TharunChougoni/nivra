@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS book_fill_meta (
     slippage_bps TEXT,
     decision_id TEXT,
     cost_stack TEXT NOT NULL REFERENCES cost_stacks (sha256),
-    intraday_units INTEGER NOT NULL CHECK (intraday_units >= 0)
+    intraday_units INTEGER NOT NULL CHECK (intraday_units >= 0),
+    slot TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS book_position_meta (
@@ -109,7 +110,8 @@ CREATE TABLE IF NOT EXISTS book_position_meta (
     exit_trigger TEXT,
     decision_id TEXT,
     strategy_origin TEXT,
-    contract_json TEXT
+    contract_json TEXT,
+    slot TEXT
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS book_settlement_meta (
@@ -311,6 +313,7 @@ pub(super) fn parse_exit_reason(text: &str) -> Result<ExitReason> {
         "expiry" => Ok(ExitReason::Expiry),
         "mis_square_off" => Ok(ExitReason::MisSquareOff),
         "conversion_unwind" => Ok(ExitReason::ConversionUnwind),
+        "slot_end" => Ok(ExitReason::SlotEnd),
         _ => Err("book_store_row_invalid".into()),
     }
 }

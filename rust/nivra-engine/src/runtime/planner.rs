@@ -238,6 +238,7 @@ impl PlannerConfig {
     ) -> Result<super::strategy_library::choice::ChoicePolicy> {
         Ok(super::strategy_library::choice::ChoicePolicy {
             sleeve,
+            slot: None,
             fallback: self.sleeve_fallback(sleeve).to_vec(),
             policy_sha256: digest(&choice_policy_bytes(self)?),
         })

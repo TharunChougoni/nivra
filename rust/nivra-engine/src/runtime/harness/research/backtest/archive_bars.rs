@@ -174,6 +174,7 @@ pub(crate) fn bar_request(
         sandbox: candidate.sandbox.clone(),
         release: None,
         spread_model: None,
+        sale_credit_bps: None,
         archive_url: archive.url.clone(),
         archive_password_file: archive.password_file.clone(),
     };

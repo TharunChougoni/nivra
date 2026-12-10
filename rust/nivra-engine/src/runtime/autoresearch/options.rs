@@ -4,7 +4,7 @@ use crate::runtime::{
     strategy_library::{self, Library, options as library_options},
 };
 use chrono::NaiveDate;
-use nivra_core::market::Segment;
+use nivra_core::{book::SessionSlot, market::Segment};
 use nivra_research::option_backtest::{
     self, Policy, Request as BacktestRequest, Settings as BacktestSettings, Spread, Strategy,
 };
@@ -18,12 +18,13 @@ pub(crate) struct BacktestArgs {
     pub source_path: String,
     pub params: String,
     pub release: String,
+    pub slot: SessionSlot,
     pub from: Option<String>,
     pub to: Option<String>,
     pub spread_bps: Option<u32>,
 }
 
-pub(in crate::runtime) fn policy(c: &Config) -> Result<Policy> {
+pub(in crate::runtime) fn policy(c: &Config, slot: Option<SessionSlot>) -> Result<Policy> {
     if c.sleeves.options.capital <= nivra_core::finance::Amount::ZERO {
         return Err("option_sleeve_capital_required".into());
     }
@@ -37,6 +38,7 @@ pub(in crate::runtime) fn policy(c: &Config) -> Result<Policy> {
         capital: c.sleeves.options.capital,
         session_start_minute: c.execution.session_start_minute,
         session_end_minute: c.execution.session_end_minute,
+        slot: slot.map(|s| c.sleeves.options.slot_schedule.window(s)),
     })
 }
 
@@ -102,7 +104,7 @@ pub(super) fn backtest(
         to,
         strategy: Strategy { params, source },
         settings: BacktestSettings {
-            policy: policy(c)?,
+            policy: policy(c, Some(args.slot))?,
             spread: Spread::Bps(spread_bps),
             spread_model: None,
             budget: crate::runtime::strategy::worker::WorkerConfig::default().budget(),
@@ -137,8 +139,8 @@ pub(super) fn backtest(
             author,
             now,
         )?;
-        json!({"status": status, "strategy_id": entry.strategy_id,
-            "select_with": {"sleeve": "options", "strategy_id": entry.strategy_id}})
+        json!({"status": status, "slot": entry.slot, "strategy_id": entry.strategy_id,
+            "select_with": {"sleeve": "options", "slot": entry.slot, "strategy_id": entry.strategy_id}})
     } else {
         Value::Null
     };
@@ -148,6 +150,7 @@ pub(super) fn backtest(
         "execution_authorized": false,
         "source_path": args.source_path,
         "release": report.release,
+        "slot": report.slot,
         "strategy": report.strategy,
         "capital": report.capital,
         "sessions": report.sessions,

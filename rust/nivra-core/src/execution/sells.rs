@@ -42,6 +42,7 @@ impl Fill {
             decision_id: None,
             exit_reason: None,
             costs,
+            slot: None,
         })
     }
 
@@ -414,6 +415,7 @@ impl SellSweep {
             )?;
             fill.exit_reason = reason;
             fill.decision_id = decision.map(str::to_owned);
+            fill.slot = held.slot;
             fills.push(fill);
             remaining -= units;
         }

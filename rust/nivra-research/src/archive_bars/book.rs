@@ -94,11 +94,17 @@ pub struct Trace {
 pub(super) struct Book<'a> {
     costs: &'a CostStack,
     spread: Option<(&'a SpreadModel, SpreadScale)>,
+    sale_credit_bps: u32,
     capital: Amount,
     /// Marked equity at the start of this reporting interval. It equals
     /// `capital` at a split start and the carried equity at a fold boundary.
     opening_equity: Amount,
+    /// Spendable cash: settled cash plus same-day CNC buy-only sale credit.
     cash: Amount,
+    /// Delivery CNC sale holdback (e.g., 20%) waiting to settle on the next
+    /// session date. Included in equity/NAV but not spendable until settled.
+    unsettled_proceeds: Amount,
+    unsettled_day: Option<chrono::NaiveDate>,
     peak_equity: Amount,
     pending: BTreeMap<usize, Pending>,
     held: BTreeMap<usize, Position>,
@@ -136,21 +142,26 @@ fn inr(paise: i64) -> Result<Amount> {
 }
 
 impl<'a> Book<'a> {
+    #[cfg(test)]
     pub(super) fn new(capital: Amount, costs: &'a CostStack) -> Self {
-        Self::new_with_spread(capital, costs, None)
+        Self::new_with_policy(capital, costs, None, DEFAULT_CNC_SALE_CREDIT_BPS)
     }
 
-    pub(super) fn new_with_spread(
+    pub(super) fn new_with_policy(
         capital: Amount,
         costs: &'a CostStack,
         spread: Option<(&'a SpreadModel, SpreadScale)>,
+        sale_credit_bps: u32,
     ) -> Self {
         Self {
             costs,
             spread,
+            sale_credit_bps,
             capital,
             opening_equity: capital,
             cash: capital,
+            unsettled_proceeds: Amount::ZERO,
+            unsettled_day: None,
             peak_equity: capital,
             pending: BTreeMap::new(),
             held: BTreeMap::new(),
@@ -191,9 +202,19 @@ impl<'a> Book<'a> {
     }
 
     fn equity(&self) -> Result<Amount> {
-        self.held.values().try_fold(self.cash, |value, p| {
+        let total_cash = self.cash.checked_add(self.unsettled_proceeds)?;
+        self.held.values().try_fold(total_cash, |value, p| {
             Ok(value.checked_add(inr(p.mark)?.checked_mul(Amount::from_unsigned(p.units))?)?)
         })
+    }
+
+    fn settle_if_due(&mut self, day: chrono::NaiveDate) -> Result<()> {
+        if self.unsettled_day.is_some_and(|sold| day > sold) {
+            self.cash = self.cash.checked_add(self.unsettled_proceeds)?;
+            self.unsettled_proceeds = Amount::ZERO;
+            self.unsettled_day = None;
+        }
+        Ok(())
     }
 
     fn fill(&mut self, key: &str, bar: &Bar, at: i64, order: Pending) -> Result<()> {
@@ -254,10 +275,13 @@ impl<'a> Book<'a> {
         };
         let price = Price::try_from(price)?;
         let notional = Money::try_from(price.amount().checked_mul(Amount::from_unsigned(units))?)?;
-        let cost_order = if !buy
-            && self.held.get(&bar.instrument).is_some_and(|position| {
-                nivra_core::time::ist_date(position.fill_bar_ms) == nivra_core::time::ist_date(at)
-            }) {
+        let day = nivra_core::time::ist_date_opt(at).ok_or("archive_bars_time_invalid")?;
+        let same_day = !buy
+            && self
+                .held
+                .get(&bar.instrument)
+                .is_some_and(|position| nivra_core::time::ist_date(position.fill_bar_ms) == day);
+        let cost_order = if same_day {
             CostOrder {
                 side: Side::Sell,
                 class: CostClass::Equity,
@@ -267,7 +291,8 @@ impl<'a> Book<'a> {
         } else {
             CostOrder::delivery(side, CostClass::Equity, notional)
         };
-        let fee = self.costs.charge(cost_order)?;
+        let fee_paise = self.costs.settle(cost_order)?;
+        let fee = Money::try_from(Amount::from_paise(fee_paise))?;
         if buy {
             let paid = notional.amount().checked_add(fee.amount())?;
             if paid > self.cash {
@@ -290,7 +315,18 @@ impl<'a> Book<'a> {
             );
         } else {
             let proceeds = notional.amount().checked_sub(fee.amount())?;
-            if self.cash.checked_add(proceeds)? < Amount::ZERO {
+            let (credit, holdback) =
+                if same_day || self.sale_credit_bps >= 10_000 || proceeds <= Amount::ZERO {
+                    (proceeds, Amount::ZERO)
+                } else {
+                    let proceeds_paise =
+                        i64::try_from(proceeds.checked_floor_ratio(Amount::from_paise(1))?)?;
+                    let credit_paise =
+                        (proceeds_paise.saturating_mul(i64::from(self.sale_credit_bps))) / 10_000;
+                    let credit = Amount::from_paise(credit_paise);
+                    (credit, proceeds.checked_sub(credit)?)
+                };
+            if self.cash.checked_add(credit)? < Amount::ZERO {
                 self.summary.rejected_signals += 1;
                 return Ok(());
             }
@@ -298,7 +334,11 @@ impl<'a> Book<'a> {
                 .held
                 .remove(&bar.instrument)
                 .ok_or("archive_bars_position_missing")?;
-            self.cash = self.cash.checked_add(proceeds)?;
+            self.cash = self.cash.checked_add(credit)?;
+            if holdback > Amount::ZERO {
+                self.unsettled_proceeds = self.unsettled_proceeds.checked_add(holdback)?;
+                self.unsettled_day = Some(day);
+            }
             self.summary.closed_trades += 1;
             self.total_closed_trades += 1;
             self.summary.realized_net_pnl = self
@@ -352,21 +392,34 @@ impl<'a> Book<'a> {
         }) {
             return Err(market_archive::ZERO_PRICE_BAR.into());
         }
+        let day = nivra_core::time::ist_date_opt(at).ok_or("archive_bars_time_invalid")?;
+        self.settle_if_due(day)?;
         if self.summary.batches == 0 {
             self.summary.first_bar_ms = at;
         }
         self.summary.batches += 1;
         self.summary.bars += bars.len();
         self.summary.last_bar_ms = at;
+        // Execute pending sells before pending buys so freed sale credit funds
+        // same-session purchases regardless of instrument key order.
+        let mut pending_buys = Vec::new();
         for bar in bars {
             if let Some(order) = self.pending.remove(&bar.instrument) {
-                self.fill(&keys[bar.instrument], bar, at, order)?;
+                if order.units == 0 {
+                    self.fill(&keys[bar.instrument], bar, at, order)?;
+                } else {
+                    pending_buys.push((bar, order));
+                }
             }
+        }
+        for (bar, order) in pending_buys {
+            self.fill(&keys[bar.instrument], bar, at, order)?;
+        }
+        for bar in bars {
             if let Some(position) = self.held.get_mut(&bar.instrument) {
                 position.mark = bar.close;
             }
         }
-        let day = nivra_core::time::ist_date_opt(at).ok_or("archive_bars_time_invalid")?;
         let equity = self.equity()?;
         let bps = |amount: Amount| -> Result<i64> {
             let value = amount
@@ -379,10 +432,11 @@ impl<'a> Book<'a> {
             self.summary
                 .max_drawdown_bps
                 .max(bps(self.peak_equity.checked_sub(equity)?)?);
+        let total_cash = self.cash.checked_add(self.unsettled_proceeds)?;
         self.summary.peak_exposure_bps = self
             .summary
             .peak_exposure_bps
-            .max(bps(equity.checked_sub(self.cash)?)?);
+            .max(bps(equity.checked_sub(total_cash)?)?);
         match self.trace.daily_equity.last_mut() {
             Some((last, value)) if *last == day => *value = equity,
             _ => self.trace.daily_equity.push((day, equity)),
@@ -416,9 +470,12 @@ impl<'a> Book<'a> {
     /// starts, so its P&L is the equity change over its own dates.
     pub(super) fn carry(&mut self) -> Result<Book<'a>> {
         let opening_equity = self.equity()?;
-        let mut next = Book::new_with_spread(self.capital, self.costs, self.spread);
+        let mut next =
+            Book::new_with_policy(self.capital, self.costs, self.spread, self.sale_credit_bps);
         next.opening_equity = opening_equity;
         next.cash = self.cash;
+        next.unsettled_proceeds = self.unsettled_proceeds;
+        next.unsettled_day = self.unsettled_day;
         next.peak_equity = self.peak_equity;
         next.pending = self.pending.clone();
         next.held = self
@@ -691,6 +748,73 @@ mod tests {
             "delivery fees={}",
             deliv.fees
         );
+
+        // Sells execute before buys regardless of instrument order, delivery
+        // sells credit 80% spendable on the same session while keeping NAV
+        // unbroken, and the 20% holdback settles on the next session date.
+        let day3_open =
+            chrono::DateTime::parse_from_rfc3339("2026-12-12T09:16:00+05:30")?.timestamp_millis();
+        let zero_costs: CostStack = serde_json::from_value(json!({
+            "brokerage_per_order": "0",
+            "brokerage_bps": "0",
+            "exchange_bps": "0",
+            "sebi_bps": "0",
+            "stamp_duty_buy_bps": "0",
+            "gst_bps": "0",
+            "dp_charge_per_sell": "0",
+            "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_sell_bps": "0"}},
+            "stt_rounding": "exact",
+            "slippage_bps": "0",
+            "rounding_increment": "0.01"
+        }))?;
+        let pair_keys = ["NSE_EQ|AAA".to_owned(), "NSE_EQ|ZZZ".to_owned()];
+        let bar_a = Bar {
+            instrument: 0,
+            open: 10_000,
+            high: 10_000,
+            low: 10_000,
+            close: 10_000,
+            volume: 1000,
+        };
+        let bar_z = Bar {
+            instrument: 1,
+            open: 10_000,
+            high: 10_000,
+            low: 10_000,
+            close: 10_000,
+            volume: 1000,
+        };
+        let mut cnc = Book::new(Amount::from_integer(10_000), &zero_costs);
+        // Day 1: spend ~₹10,000 buying instrument 1 (ZZZ, 99 units @ ₹100.01 = ₹9,900.99; cash left = ₹99.01).
+        cnc.on_open(day1_open, &pair_keys, &[bar_a, bar_z])?;
+        cnc.orders(day1_open, &[bar_a, bar_z], vec![(1, 99)])?;
+        cnc.on_open(day1_mid, &pair_keys, &[bar_a, bar_z])?;
+        assert!(cnc.held.contains_key(&1));
+        // Day 2: order buy on instrument 0 (AAA, 70 units ~₹7,000.70) AND sell on instrument 1 (ZZZ).
+        // AAA sorts BEFORE ZZZ, so this buy ONLY fills if sells execute before buys.
+        // 80% of ZZZ sale (~₹7,919.20) + ₹99.01 = ~₹8,018.21 >= ₹7,000.70, while 90 units (~₹9,000.90) would fail.
+        cnc.orders(day1_mid, &[bar_a, bar_z], vec![(0, 70), (1, 0)])?;
+        cnc.on_open(day2_open, &pair_keys, &[bar_a, bar_z])?;
+        assert!(
+            cnc.held.contains_key(&0) && !cnc.held.contains_key(&1),
+            "sells must run before buys so freed 80% credit funds AAA"
+        );
+        assert!(
+            cnc.unsettled_proceeds > Amount::from_integer(1900),
+            "20% holdback must remain unsettled on day 2: {}",
+            cnc.unsettled_proceeds
+        );
+        // NAV/equity includes unsettled proceeds so drawdown never spikes by 20%.
+        assert!(
+            cnc.summary.max_drawdown_bps < 50,
+            "unsettled proceeds must not create fake drawdown: {} bps",
+            cnc.summary.max_drawdown_bps
+        );
+        let cash_day2 = cnc.cash;
+        // Day 3: holdback settles into spendable cash.
+        cnc.on_open(day3_open, &pair_keys, &[bar_a, bar_z])?;
+        assert_eq!(cnc.unsettled_proceeds, Amount::ZERO);
+        assert!(cnc.cash > cash_day2.checked_add(Amount::from_integer(1900))?);
         Ok(())
     }
 }

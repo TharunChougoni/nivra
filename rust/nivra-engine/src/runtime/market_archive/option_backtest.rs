@@ -52,6 +52,9 @@ pub struct Args {
     /// Options sleeve capital in rupees instead of the config's; the report names it.
     #[arg(long)]
     capital: Option<String>,
+    /// Options session slot window (`open`, `midday`, or `afternoon`).
+    #[arg(long)]
+    slot: Option<String>,
     /// New report file; an existing file is never replaced.
     #[arg(long)]
     output: PathBuf,
@@ -83,7 +86,15 @@ fn params(source: &Path, path: Option<&Path>) -> Result<Value> {
 
 fn request(args: &Args) -> Result<Request> {
     let config = read_config(&args.config)?;
-    let mut policy = super::super::autoresearch::option_policy(&config)?;
+    let slot = args
+        .slot
+        .as_deref()
+        .map(|s| {
+            s.parse::<nivra_core::book::SessionSlot>()
+                .map_err(|_| "option_backtest_slot_invalid")
+        })
+        .transpose()?;
+    let mut policy = super::super::autoresearch::option_policy(&config, slot)?;
     if let Some(capital) = &args.capital {
         policy.capital = Amount::parse(capital).map_err(|_| "option_backtest_capital_invalid")?;
     }

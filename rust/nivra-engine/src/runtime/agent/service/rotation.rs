@@ -84,11 +84,11 @@ impl LaneService {
         self.apply_rotation(cycle, &book, &library, &policy, running, choice)
     }
 
-    /// Rotate the options sleeve by [`SelectionPolicy::options_rotation`]:
-    /// a running accepted version that lost this session leaves for the
-    /// first fallback, checked at most once a minute; a running fallback
-    /// yields to the newest accepted version once per session boundary. A
-    /// stand-down or an empty sleeve is the lane's call, never the host's.
+    /// Rotate each options session slot (`open`, `midday`, `afternoon`) by
+    /// [`SelectionPolicy::options_rotation`]: a running accepted version that
+    /// lost this session leaves for the first fallback, checked at most once a
+    /// minute; a running fallback yields to the newest accepted version for
+    /// that slot once per session boundary.
     pub(super) fn rotate_options(
         &mut self,
         cycle: &Cycle<'_>,
@@ -100,135 +100,145 @@ impl LaneService {
             return Ok(());
         }
         let session_boundary = !phase.trading();
-        let prior = SelectionRecord::read(c, SleeveId::Options)?;
-        let boundary_due = session_boundary
-            && prior
-                .as_ref()
-                .is_none_or(|record| record.next_review <= c.session);
         let loss_due = phase.trading()
             && cycle.now.saturating_sub(self.options_rotation_at) >= OPTIONS_LOSS_CHECK_MS;
-        if !boundary_due && !loss_due {
-            return Ok(());
-        }
-        let policy = cycle.cfg.sleeve_policy(SleeveId::Options)?;
+        let base_policy = cycle.cfg.sleeve_policy(SleeveId::Options)?;
         let library = Library::at(strategy_library::root(c)?);
-        let Some(running) = choice::choose(&library, &policy)?.running else {
-            return Ok(());
-        };
-        let running_accepted = matches!(running, Running::OptionsAccepted(_));
-        if !boundary_due && !running_accepted {
-            return Ok(());
-        }
-        self.options_rotation_at = cycle.now;
-        let running = running.run_id();
-        let running_lost = running_accepted
-            && crate::runtime::decision_journal::strategy_results(
-                db,
-                c,
-                cycle.portfolio,
-                Some(&running),
-                cycle.now,
-            )?
-            .iter()
-            .any(|result| result.strategy_id == running && result.lost_this_session);
-        let accepted: Vec<String> = library
-            .selectable_options()?
-            .into_iter()
-            .map(|entry| entry.strategy_id)
-            .collect();
-        let fallbacks: Vec<String> = policy
-            .fallback
-            .iter()
-            .map(|name| format!("{FALLBACK_PREFIX}{name}"))
-            .collect();
-        let selection_policy = SelectionPolicy::frozen();
-        let last_switch_session = prior.as_ref().and_then(|record| record.last_switch_session);
-        let decision = selection_policy.options_rotation(&OptionsRotation {
-            session: c.session,
-            running: Some(&running),
-            running_accepted,
-            running_lost,
-            accepted: &accepted,
-            fallbacks: &fallbacks,
-            session_boundary,
-            risk_capacity_ok: !(cycle.portfolio.halted || cycle.portfolio.stopped)
-                && c.sleeves.options.capital > nivra_core::finance::Amount::ZERO,
-            last_switch_session,
-        });
-        let mut record = SelectionRecord {
-            sleeve: SleeveId::Options,
-            authority: "host".into(),
-            turn_id: None,
-            session: c.session,
-            cutoff_ms: cycle.now,
-            incumbent: Some(running.clone()),
-            incumbent_eligible: true,
-            challenger: decision.as_ref().ok().map(|(to, _)| to.clone()),
-            window: None,
-            comparable: None,
-            cash_baseline: json!({"new_risk":"none","net_pnl_after_costs":"0"}),
-            decision: match &decision {
-                Ok((to, reason)) => Decision::Switch {
-                    to: to.clone(),
-                    reason: (*reason).into(),
-                },
-                Err(reason) => Decision::Keep {
-                    reason: (*reason).into(),
-                    awaiting: Vec::new(),
-                },
-            },
-            evidence: None,
-            owner_pinned: false,
-            policy_sha256: Some(selection_policy.sha256()),
-            last_switch_session: if decision.is_ok() {
-                Some(c.session)
-            } else {
-                last_switch_session
-            },
-            next_review: if session_boundary {
-                c.session.succ_opt().unwrap_or(c.session)
-            } else {
-                c.session
-            },
-            at_ms: cycle.now,
-        };
-        let Ok((to, reason)) = decision else {
-            // An intraday keep is the steady state: only a boundary review
-            // is recorded, so it advances `next_review`.
-            if boundary_due {
-                record_selection(c, &record)?;
+        let mut checked = false;
+        for slot in nivra_core::book::SessionSlot::ALL {
+            let prior = SelectionRecord::read_slot(c, SleeveId::Options, Some(slot))?;
+            let boundary_due = session_boundary
+                && prior
+                    .as_ref()
+                    .is_none_or(|record| record.next_review <= c.session);
+            if !boundary_due && !loss_due {
+                continue;
             }
-            return Ok(());
-        };
-        let text = format!("host options rotation: {running} to {to} ({reason})");
-        match library.select_by_lane(Some(&to), &policy, &text, None, cycle.now) {
-            Ok(resolved) => {
-                record_selection(c, &record)?;
-                append(
+            let policy = base_policy.with_slot(Some(slot));
+            let Some(running) = choice::choose(&library, &policy)?.running else {
+                continue;
+            };
+            let running_accepted = matches!(running, Running::OptionsAccepted(_));
+            if !boundary_due && !running_accepted {
+                continue;
+            }
+            checked = true;
+            let running = running.run_id();
+            let running_lost = running_accepted
+                && crate::runtime::decision_journal::strategy_results(
+                    db,
                     c,
-                    "triggers.ndjson",
-                    &json!({"event":"rotation","lane":Lane::Desk,"sleeve":SleeveId::Options,
-                        "at_ms":cycle.now,"from":running,"to":to,"reason":text,
-                        "active":resolved.lane_selection.and_then(|s| s.strategy_id)}),
-                )
-            }
-            Err(error) => {
-                let code = crate::runtime::failure_code(error.as_ref());
-                record.decision = Decision::Keep {
-                    reason: code.to_owned(),
-                    awaiting: Vec::new(),
-                };
-                record.challenger = None;
-                record.last_switch_session = last_switch_session;
-                record_selection(c, &record)?;
-                append(
-                    c,
-                    "triggers.ndjson",
-                    &json!({"event":"rotation_refused","lane":Lane::Desk,"sleeve":SleeveId::Options,
-                        "at_ms":cycle.now,"from":running,"to":to,"error":code}),
-                )
+                    cycle.portfolio,
+                    Some(&running),
+                    cycle.now,
+                )?
+                .iter()
+                .any(|result| result.strategy_id == running && result.lost_this_session);
+            let accepted: Vec<String> = library
+                .selectable_options(Some(slot))?
+                .into_iter()
+                .map(|entry| entry.strategy_id)
+                .collect();
+            let fallbacks: Vec<String> = policy
+                .fallback
+                .iter()
+                .map(|name| format!("{FALLBACK_PREFIX}{name}"))
+                .collect();
+            let selection_policy = SelectionPolicy::frozen();
+            let last_switch_session = prior.as_ref().and_then(|record| record.last_switch_session);
+            let decision = selection_policy.options_rotation(&OptionsRotation {
+                session: c.session,
+                running: Some(&running),
+                running_accepted,
+                running_lost,
+                accepted: &accepted,
+                fallbacks: &fallbacks,
+                session_boundary,
+                risk_capacity_ok: !(cycle.portfolio.halted || cycle.portfolio.stopped)
+                    && c.sleeves.options.capital > nivra_core::finance::Amount::ZERO,
+                last_switch_session,
+            });
+            let mut record = SelectionRecord {
+                sleeve: SleeveId::Options,
+                slot: Some(slot),
+                authority: "host".into(),
+                turn_id: None,
+                session: c.session,
+                cutoff_ms: cycle.now,
+                incumbent: Some(running.clone()),
+                incumbent_eligible: true,
+                challenger: decision.as_ref().ok().map(|(to, _)| to.clone()),
+                window: None,
+                comparable: None,
+                cash_baseline: json!({"new_risk":"none","net_pnl_after_costs":"0"}),
+                decision: match &decision {
+                    Ok((to, reason)) => Decision::Switch {
+                        to: to.clone(),
+                        reason: (*reason).into(),
+                    },
+                    Err(reason) => Decision::Keep {
+                        reason: (*reason).into(),
+                        awaiting: Vec::new(),
+                    },
+                },
+                evidence: None,
+                owner_pinned: false,
+                policy_sha256: Some(selection_policy.sha256()),
+                last_switch_session: if decision.is_ok() {
+                    Some(c.session)
+                } else {
+                    last_switch_session
+                },
+                next_review: if session_boundary {
+                    c.session.succ_opt().unwrap_or(c.session)
+                } else {
+                    c.session
+                },
+                at_ms: cycle.now,
+            };
+            let Ok((to, reason)) = decision else {
+                if boundary_due {
+                    record_selection(c, &record)?;
+                }
+                continue;
+            };
+            let text = format!(
+                "host options rotation ({}): {running} to {to} ({reason})",
+                slot.as_str()
+            );
+            match library.select_by_lane(Some(&to), &policy, &text, None, cycle.now) {
+                Ok(resolved) => {
+                    record_selection(c, &record)?;
+                    append(
+                        c,
+                        "triggers.ndjson",
+                        &json!({"event":"rotation","lane":Lane::Desk,"sleeve":SleeveId::Options,
+                            "slot":slot,"at_ms":cycle.now,"from":running,"to":to,"reason":text,
+                            "active":resolved.lane_selection.and_then(|s| s.strategy_id)}),
+                    )?;
+                }
+                Err(error) => {
+                    let code = crate::runtime::failure_code(error.as_ref());
+                    record.decision = Decision::Keep {
+                        reason: code.to_owned(),
+                        awaiting: Vec::new(),
+                    };
+                    record.challenger = None;
+                    record.last_switch_session = last_switch_session;
+                    record_selection(c, &record)?;
+                    append(
+                        c,
+                        "triggers.ndjson",
+                        &json!({"event":"rotation_refused","lane":Lane::Desk,"sleeve":SleeveId::Options,
+                            "slot":slot,"at_ms":cycle.now,"from":running,"to":to,"error":code}),
+                    )?;
+                }
             }
         }
+        if checked {
+            self.options_rotation_at = cycle.now;
+        }
+        Ok(())
     }
 
     /// Queue the host's comparison for `running`. While the incumbent keeps

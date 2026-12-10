@@ -332,6 +332,7 @@ fn model_id(model: &ModelSpec) -> String {
 fn apply_options_selection(
     c: &Config,
     cfg: &PlannerConfig,
+    slot: Option<nivra_core::book::SessionSlot>,
     selection: &Selection,
     turn_id: &str,
     now: i64,
@@ -339,7 +340,7 @@ fn apply_options_selection(
     crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?)
         .select_by_lane(
             selection.strategy_id.as_deref(),
-            &cfg.sleeve_policy(SleeveId::Options)?,
+            &cfg.sleeve_policy(SleeveId::Options)?.with_slot(slot),
             &selection.reason,
             Some(turn_id),
             now,
@@ -739,14 +740,14 @@ impl<'a> LaneRunner<'a> {
         let turn_status = outcome.status;
         let applied = selections
             .into_iter()
-            .map(|(sleeve, selection)| {
+            .map(|((sleeve, slot), selection)| {
                 let strategy_id = selection.strategy_id.clone();
                 let previous = selection.previous.clone();
                 if turn_status != TurnStatus::Ok {
                     return (
                         sleeve,
                         json!({
-                            "status":"discarded","strategy_id":strategy_id,"previous":previous,
+                            "status":"discarded","slot":slot,"strategy_id":strategy_id,"previous":previous,
                             "turn_status":turn_status,"reason":"turn_not_ok"
                         }),
                     );
@@ -762,13 +763,13 @@ impl<'a> LaneRunner<'a> {
                         cutoff.unwrap_or(now),
                     ),
                     SleeveId::Options => {
-                        apply_options_selection(self.c, self.cfg, &selection, &id, now)
+                        apply_options_selection(self.c, self.cfg, slot, &selection, &id, now)
                     }
                     SleeveId::CashSwing => Err("agent_strategy_select_swing_not_running".into()),
                 };
                 let line = match result {
                     Ok(resolved) => json!({
-                        "status":"applied","strategy_id":strategy_id,"previous":previous,
+                        "status":"applied","slot":slot,"strategy_id":strategy_id,"previous":previous,
                         "active":match sleeve {
                             SleeveId::CashIntraday => &resolved.active,
                             SleeveId::Options | SleeveId::CashSwing => &strategy_id,
@@ -780,7 +781,7 @@ impl<'a> LaneRunner<'a> {
                         outcome.status = TurnStatus::Error;
                         outcome.error = Some("agent_strategy_select_apply_failed".into());
                         json!({
-                            "status":"failed","strategy_id":strategy_id,"previous":previous,
+                            "status":"failed","slot":slot,"strategy_id":strategy_id,"previous":previous,
                             "error":code,"turn_error":"agent_strategy_select_apply_failed"
                         })
                     }

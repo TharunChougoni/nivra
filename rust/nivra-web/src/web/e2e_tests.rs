@@ -323,6 +323,10 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
             "stages": {"fast_trade": {"samples": 3, "p50_us": 63, "p95_us": 1023, "p99_us": 1023, "max_us": 1023}},
             "db_size_bytes": 4096
         },
+        "options_authority": {
+            "authority": {"state": "active", "slot": "open", "generation": 1, "since_ms": null},
+            "slots": {"open": {"entry_from": 560, "entry_until": 630, "flatten_at": 645, "accepted_count": 0}}
+        },
         "capital": p.allocation().unwrap(),
         "sleeves": p.sleeve_views().unwrap(),
         "portfolio": p,
@@ -380,6 +384,10 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
     assert_eq!(
         body["controller_latency"],
         view.lock().unwrap()["controller_latency"]
+    );
+    assert_eq!(
+        body["options_authority"],
+        view.lock().unwrap()["options_authority"]
     );
 
     // Verify summary publisher + event_feed notification.

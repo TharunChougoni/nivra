@@ -90,7 +90,12 @@
         "min_order_rupees": "200"
       },
       "loss_bps": 2000,
-      "drawdown_bps": 3000
+      "drawdown_bps": 3000,
+      "slot_schedule": [
+        {"slot": "open", "entry_from": 560, "entry_until": 630, "flatten_at": 645},
+        {"slot": "midday", "entry_from": 645, "entry_until": 780, "flatten_at": 795},
+        {"slot": "afternoon", "entry_from": 795, "entry_until": 895, "flatten_at": 915}
+      ]
     },
     "cash_intraday": {
       "capital": "10000",
