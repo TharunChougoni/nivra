@@ -7,6 +7,7 @@ pub mod hash;
 pub mod historical;
 pub mod instruments;
 pub mod intraday;
+pub mod latency;
 pub mod market;
 pub mod native;
 pub mod quant;

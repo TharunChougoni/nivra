@@ -1,21 +1,23 @@
 //! Deadlines, session phases, and reply dispatch.
+use super::latency::Stage;
 use super::*;
+use std::time::Instant;
 
 /// A phase or pass slower than this is recorded as `pass_slow`, so a
 /// watchdog restart has the phase that stalled in the diagnostics.
-const SLOW_PASS_MS: i64 = 10_000;
+const SLOW_PASS: Duration = Duration::from_secs(10);
 
 /// Times one controller pass phase by phase.
 struct PassTimer<'a> {
     directory: &'a std::path::Path,
-    started: i64,
-    phase_started: i64,
+    started: Instant,
+    phase_started: Instant,
     reported: bool,
 }
 
 impl<'a> PassTimer<'a> {
     fn start(directory: &'a std::path::Path) -> Self {
-        let now = millis();
+        let now = Instant::now();
         Self {
             directory,
             started: now,
@@ -24,31 +26,32 @@ impl<'a> PassTimer<'a> {
         }
     }
 
-    /// Close the phase that just ran; record it when it was slow.
-    fn phase(&mut self, phase: &str) {
-        let now = millis();
-        let ms = now - std::mem::replace(&mut self.phase_started, now);
-        if ms > SLOW_PASS_MS {
+    /// Close the phase that just ran and return its duration; record it in
+    /// the diagnostics when it was slow.
+    fn phase(&mut self, phase: &str) -> Duration {
+        let now = Instant::now();
+        let elapsed = now - std::mem::replace(&mut self.phase_started, now);
+        if elapsed > SLOW_PASS {
             self.reported = true;
             diagnostics::note(
                 self.directory,
-                now,
+                millis(),
                 "pass_slow",
-                serde_json::json!({"phase":phase,"ms":ms}),
+                serde_json::json!({"phase":phase,"ms":elapsed.as_millis()}),
             );
         }
+        elapsed
     }
 
     /// Record a slow pass whose phases were each fast enough.
     fn finish(self) {
-        let now = millis();
-        let ms = now - self.started;
-        if ms > SLOW_PASS_MS && !self.reported {
+        let elapsed = self.started.elapsed();
+        if elapsed > SLOW_PASS && !self.reported {
             diagnostics::note(
                 self.directory,
-                now,
+                millis(),
                 "pass_slow",
-                serde_json::json!({"phase":"pass","ms":ms}),
+                serde_json::json!({"phase":"pass","ms":elapsed.as_millis()}),
             );
         }
     }
@@ -91,12 +94,14 @@ impl Controller {
         if !maintenance {
             if self.active {
                 self.trade_session(t, events, false)?;
-                timer.phase("trade_session");
+                let elapsed = timer.phase("trade_session");
+                self.latency.record(Stage::TradeSession, elapsed);
             }
             if prepared {
                 self.prepare_universe(t)?;
                 self.prepare_options(t)?;
-                timer.phase("prepare");
+                let elapsed = timer.phase("prepare");
+                self.latency.record(Stage::Prepare, elapsed);
                 self.drain_pushed()?;
             }
             timer.finish();
@@ -113,7 +118,8 @@ impl Controller {
         timer.phase("session_state");
         if active {
             self.trade_session(t, events, true)?;
-            timer.phase("trade_session");
+            let elapsed = timer.phase("trade_session");
+            self.latency.record(Stage::TradeSession, elapsed);
         }
         self.record_archive_gaps(now)?;
         timer.phase("archive_gaps");
@@ -128,13 +134,15 @@ impl Controller {
         }
         self.prepare_universe(t)?;
         self.prepare_options(t)?;
-        timer.phase("prepare");
+        let elapsed = timer.phase("prepare");
+        self.latency.record(Stage::Prepare, elapsed);
         // Slow phases follow; between them the fast path commits pushed
         // depth and calls strategies (see `fast_trade`).
         self.drain_pushed()?;
         self.prepare_history(t)?;
         self.check_readiness(t);
-        timer.phase("history_and_readiness");
+        let elapsed = timer.phase("history_and_readiness");
+        self.latency.record(Stage::HistoryAndReadiness, elapsed);
         self.drain_pushed()?;
         let mut status = if self.universe.is_some() {
             "sleeping_until_configured_session"
@@ -162,8 +170,11 @@ impl Controller {
                 && self.read_failures.trading().is_none(),
             history_admitted && self.universe.is_some() && self.read_failures.trading().is_none(),
         );
-        timer.phase("agent");
+        let elapsed = timer.phase("agent");
+        self.latency.record(Stage::Agent, elapsed);
         self.drain_pushed()?;
+        // Outside every ledger write, and before a rollover moves the book.
+        self.flush_latency(millis(), false);
         if t.day > self.config.session {
             let advance = self.rollover(t)?;
             timer.phase("rollover");
@@ -187,7 +198,8 @@ impl Controller {
             history_admitted,
             research_context_unavailable,
         )?;
-        timer.phase("publish");
+        let elapsed = timer.phase("publish");
+        self.latency.record(Stage::Publish, elapsed);
         timer.finish();
         self.next_maintenance = [
             millis().saturating_add(interval_ms as i64),

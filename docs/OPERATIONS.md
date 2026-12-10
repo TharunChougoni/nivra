@@ -671,6 +671,43 @@ refused an action and which numbers it compared.
 `nivra agent-turn --config PAPER_CONFIG --lane desk --dry` prints the
 current brief and tools without calling a model.
 
+## Read controller latency
+
+The controller times its pass phases in microseconds and keeps one log2
+histogram per stage. Bucket 0 holds 0 µs and bucket `n` holds
+`2^(n-1)..2^n` µs; bucket 24 holds everything from about 8.4 s up. Once a
+minute, on rollover and on a clean stop, it adds the new counts to the book's
+`latency` table in a transaction of its own, never inside a fill or ledger
+write. The table holds at most 25 rows per stage, so it does not grow with
+time. A failed write prints `controller_latency_flush_failed` to the service
+journal and the counts wait for the next minute.
+
+`/api/v1/summary` shows the readout as `controller_latency`:
+
+- `stages.<stage>` has `samples`, `p50_us`, `p95_us`, `p99_us` and `max_us`
+  for every sample the open book holds. Each latency is the upper bound of
+  its bucket, so it is at most twice the true value.
+- `db_size_bytes` is the size of `paper.sqlite`, not counting its WAL.
+
+| Stage | What it times |
+| --- | --- |
+| `fast_trade` | One fast trading path: pushed depth, held protection, strategy replies and a due observation |
+| `trade_session` | The whole in-session trading phase of a pass, `fast_trade` included |
+| `rank` | One universe rank on the rank worker |
+| `prepare` | Universe and option chain preparation |
+| `history_and_readiness` | History preparation and the readiness check |
+| `agent` | Feeding the pass to the pi lanes |
+| `persist_book` | One write of the paper book |
+| `publish` | Building and publishing the dashboard view |
+
+The universe rank runs on its own `universe-rank` thread. The controller
+hands it a copy of the scanner on the `tick_ms` cadence and keeps protecting
+positions and committing pushed depth while it ranks. A rank request the
+worker has not started is replaced by the next one, so ranks never queue;
+`discovery.rank_requests_coalesced` on the dashboard counts the replaced
+requests. The finished rank updates the shortlist and the Full socket's
+demand on the next pass.
+
 ## Reconstruct a closed day
 
 The service journal can rotate before a closed day is reviewed. Each session

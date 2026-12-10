@@ -109,3 +109,135 @@ fn e2e_archive_spool_stages_quotes_durably_when_archive_offline() {
     assert!(session_dir.join("archive-spool.sqlite").is_file());
     drop(writer);
 }
+
+/// The universe rank on its worker: the same projection, shortlist and
+/// ranking as an inline rank over 2,774 names; stale requests coalesce and
+/// the newest wins; each result signals the controller; a drop mid-rank joins
+/// the thread.
+#[test]
+fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
+    use crate::runtime::controller_events::{Event, Inbox};
+    use crate::runtime::discovery;
+    use crate::runtime::wide::controller::rank_worker::{RankRequest, RankWorker};
+    use nivra_core::execution::{Instrument, MarketFields, Sample, Scanner};
+    use nivra_core::finance::{Amount, Price};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let now = 1_761_729_300_000_i64;
+    let instruments = (0..2774)
+        .map(|n| Instrument {
+            key: format!("NSE_EQ|INE{n:09}"),
+            symbol: format!("SYN{n}"),
+            series: "EQ".into(),
+            tick: Price::parse("0.05").unwrap(),
+            etf: false,
+        })
+        .collect::<Vec<_>>();
+    let mut scan = Scanner::default();
+    for (n, instrument) in instruments.iter().enumerate() {
+        let price = |rupees: usize| Price::parse(&format!("{rupees}.05")).unwrap();
+        let current = price(100 + n % 97);
+        scan.samples.insert(
+            instrument.key.clone(),
+            Sample {
+                seen: now - 500,
+                last: now - 500,
+                source: Some(now - 500),
+                current: Some(current),
+                history: vec![price(100 + n % 89), current],
+                reason: "eligible_no_signal".into(),
+                market_fields: Some(MarketFields {
+                    session_vwap: None,
+                    best_bid: None,
+                    best_bid_qty: None,
+                    best_ask: None,
+                    best_ask_qty: None,
+                    total_buy_quantity: None,
+                    total_sell_quantity: None,
+                    lower_circuit_limit: Amount::parse("50").unwrap(),
+                    upper_circuit_limit: Amount::parse("400").unwrap(),
+                    volume: 1_000_000,
+                }),
+                ..Sample::default()
+            },
+        );
+    }
+    let universe = Arc::new(
+        serde_json::from_value::<crate::runtime::wide::universe::Universe>(serde_json::json!({
+            "instruments": instruments, "exclusions": {}, "file_date": "2026-10-16",
+            "session": "2026-10-16", "security_sha256": "", "broker_sha256": "",
+            "suspended_sha256": "", "received_ms": 0
+        }))
+        .unwrap(),
+    );
+    let settings: discovery::Settings =
+        serde_json::from_value(serde_json::json!({"max_scan_age_ms": 60_000, "max_prospects": 20}))
+            .unwrap();
+    let inline = discovery::project(&scan, &universe.instruments, &settings, now);
+    assert_eq!(discovery::candidates(&inline).len(), 20, "a full shortlist");
+
+    let inbox = Inbox::new();
+    let worker = RankWorker::start(inbox.notify()).unwrap();
+    // Snapshots are taken first, so the three requests land back to back
+    // while the first rank still runs.
+    let requests = (1..=3)
+        .map(|epoch| RankRequest {
+            epoch,
+            scan: scan.clone(),
+            universe: Arc::clone(&universe),
+            settings: settings.clone(),
+            now,
+        })
+        .collect::<Vec<_>>();
+    for request in requests {
+        worker.request(request);
+    }
+    assert!(worker.busy(), "a request never waits for the rank");
+    loop {
+        let events = inbox.wait(Duration::from_secs(60));
+        assert!(
+            events.contains(Event::Rank),
+            "each rank signals the controller"
+        );
+        if !worker.busy() {
+            break;
+        }
+    }
+    assert!(
+        worker.coalesced() >= 1,
+        "a request not yet started is replaced"
+    );
+    let result = worker.take().expect("the newest rank");
+    assert_eq!(result.epoch, 3, "the newest request wins");
+    assert!(worker.take().is_none(), "a result is read once");
+    assert_eq!(result.projection, inline);
+    assert_eq!(result.candidates, discovery::candidates(&inline));
+    let keys = |ranking: &[crate::runtime::agent::Ranked]| {
+        ranking
+            .iter()
+            .map(|row| row.instrument_key.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        keys(&result.ranking),
+        keys(&crate::runtime::agent::service::ranking(&inline))
+    );
+    assert_eq!(result.instruments_scanned, 2774);
+
+    // Dropped mid-rank: the thread finishes that rank, exits and is joined.
+    worker.request(RankRequest {
+        epoch: 4,
+        scan,
+        universe,
+        settings,
+        now,
+    });
+    drop(worker);
+    let rank_threads = std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .filter(|name| name.trim() == "universe-rank")
+        .count();
+    assert_eq!(rank_threads, 0, "no rank thread outlives its worker");
+}

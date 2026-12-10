@@ -196,6 +196,8 @@ impl Controller {
     /// per-session loop state.
     pub(super) fn adopt(&mut self, next: Config, now: i64) -> Result<()> {
         self.stop_archive()?;
+        // The old book keeps its own latency; the new one resumes its own.
+        self.flush_latency(now, true);
         fs2::FileExt::unlock(&*self.lock)?;
         self.lock = AdvisoryLock::new(
             fs::OpenOptions::new()
@@ -207,6 +209,7 @@ impl Controller {
         );
         self.lock.try_lock_exclusive()?;
         self.db = open_book(&next)?;
+        self.latency = super::latency::ControllerLatency::load(&self.db, now)?;
         ensure_actions(&self.db)?;
         book_db::reconcile(&self.db)?;
         self.p = load_wide(&mut self.db, &next)?;
@@ -273,6 +276,8 @@ impl Controller {
         self.last_protection_read = 0;
         self.last_shadow_read = 0;
         self.last_rank = 0;
+        self.rank_epoch = self.rank_epoch.wrapping_add(1);
+        self.discovery_projection = None;
         self.last_depth = 0;
         self.retry = 0;
         self.last_scan = 0;

@@ -14,6 +14,7 @@ pub(crate) enum Event {
     Quotes = 8,
     FeedState = 16,
     Preparation = 32,
+    Rank = 64,
 }
 
 #[derive(Default)]

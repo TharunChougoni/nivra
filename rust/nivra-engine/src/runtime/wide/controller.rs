@@ -7,7 +7,6 @@ use crate::runtime::{
     systemd::LoopNotify,
 };
 pub(super) use nivra_core::book::SleeveId;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) mod choice_watch;
@@ -15,9 +14,11 @@ mod close;
 mod dispatch;
 mod health;
 mod intraday_restore;
+pub(in crate::runtime) mod latency;
 mod option_inputs;
 mod prepare;
 pub(super) mod quotes;
+pub(in crate::runtime) mod rank_worker;
 mod sleeves;
 mod strategy_inputs;
 mod trading;
@@ -116,6 +117,13 @@ pub(super) struct Now {
 /// of their acquisition order so they drop like the former loop locals: workers
 /// and the alert sender first, then the book, then the session and root locks.
 pub(super) struct Controller {
+    /// The universe rank thread; it reads snapshots and owns nothing.
+    rank_worker: rank_worker::RankWorker,
+    /// Bumped when the book is replaced, so a rank in flight for the old book
+    /// is dropped instead of applied.
+    rank_epoch: u64,
+    /// Per-stage pass latency, flushed to the book once a minute.
+    latency: latency::ControllerLatency,
     pending_universe: Option<prepare::Preparation<Universe>>,
     pending_options: Option<prepare::Preparation<options::OptionUniverse>>,
     /// The archive coverage read, off this thread so a slow archive can never
@@ -205,7 +213,7 @@ pub(super) struct Controller {
     tradable: Vec<Instrument>,
     tradable_by_key: BTreeMap<String, usize>,
     /// Shared so one pass's session phases can read it beside `&mut self`.
-    universe: Option<Rc<Universe>>,
+    universe: Option<Arc<Universe>>,
     stopping: Arc<AtomicBool>,
     display_catalog_status: serde_json::Value,
     display_catalog_started: AtomicBool,
@@ -630,10 +638,12 @@ impl Controller {
         );
         let choice_watch = watch_strategy_choices(c, !runs.is_empty(), events.notify());
         let quote_reads = quotes::QuoteReads::start(c, events.notify())?;
+        let rank_worker = rank_worker::RankWorker::start(events.notify())?;
         if !p.closed {
             p.risk_evaluate(millis())?;
         }
         persist(&mut db, c, &p, millis(), None, None, "wide_reconciled")?;
+        let latency = latency::ControllerLatency::load(&db, millis())?;
         let token = dashboard_token(c)?;
         let view = Arc::new(Mutex::new(serde_json::json!({"status":"starting"})));
         let mut evidence = SessionEvidence::load(&db, c, event_config.as_ref())?;
@@ -685,7 +695,7 @@ impl Controller {
         signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stopping))?;
         signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stopping))?;
         let universe = if c.directory.join("wide-universe.json").exists() {
-            Some(Rc::new(universe::cached(c)?))
+            Some(Arc::new(universe::cached(c)?))
         } else {
             None
         };
@@ -717,6 +727,9 @@ impl Controller {
             writer.offer_universe(u.session, u.instruments.clone());
         }
         let mut controller = Self {
+            rank_worker,
+            rank_epoch: 0,
+            latency,
             pending_universe: None,
             pending_options: None,
             pending_coverage: None,
@@ -833,7 +846,8 @@ impl Controller {
             .discovery
             .as_ref()
             .map_or(0, |settings| settings.max_scan_age_ms);
-        let ranking = if t.now.saturating_sub(self.last_rank).max(0) <= rank_max_age {
+        let ranked_at = self.discovery_projection.as_ref().map_or(0, |(at, _)| *at);
+        let ranking = if t.now.saturating_sub(ranked_at).max(0) <= rank_max_age {
             self.live_ranking.as_slice()
         } else {
             &[]
@@ -1123,6 +1137,7 @@ impl Controller {
         event: &str,
     ) -> Result<()> {
         let binding = self.binding()?;
+        let started = std::time::Instant::now();
         persist_bound(
             &mut self.db,
             &binding,
@@ -1133,6 +1148,8 @@ impl Controller {
             raw,
             event,
         )?;
+        self.latency
+            .record(latency::Stage::PersistBook, started.elapsed());
         self.last_book_write = at;
         Ok(())
     }
@@ -1161,6 +1178,23 @@ impl Controller {
         Ok(())
     }
 
+    /// Add the pass latency counts to the book once a minute, or now when
+    /// `force` is set. Telemetry: a failed write is reported and the counts
+    /// wait for the next flush.
+    pub(super) fn flush_latency(&mut self, now: i64, force: bool) {
+        let flushed = if force {
+            self.latency.flush(&mut self.db, now)
+        } else {
+            self.latency.flush_due(&mut self.db, now)
+        };
+        if let Err(error) = flushed {
+            eprintln!(
+                "controller_latency_flush_failed reason={}",
+                failure_code(error.as_ref())
+            );
+        }
+    }
+
     /// Write the scanner once [`SCANNER_CHECKPOINT_MS`] has passed since the
     /// last write.
     pub(super) fn checkpoint_scanner_due(&mut self, now: i64) -> Result<()> {
@@ -1175,6 +1209,7 @@ impl Controller {
     /// Cancel workers, then settle the book for an operator or service stop.
     fn stop(mut self, now: i64) -> Result<()> {
         self.stop_archive()?;
+        self.flush_latency(now, true);
         for run in self.runs.values_mut() {
             run.retire_call(&self.db, now)?;
         }

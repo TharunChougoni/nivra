@@ -130,7 +130,7 @@ impl Controller {
                         &self.instrument_catalog,
                         &self.display_catalog_started,
                     );
-                    self.universe = Some(Rc::new(prepared));
+                    self.universe = Some(Arc::new(prepared));
                     self.volume_history_loaded = false;
                 }
                 Err(reason) => eprintln!("universe_prepare_failed reason={reason}"),

@@ -1,7 +1,9 @@
 //! In-session market reads, scanning, ranking and depth reads.
 use super::*;
 
+use super::latency::Stage;
 use super::quotes::ReadKind;
+use super::rank_worker::{RankRequest, RankResult};
 use crate::runtime::controller_events::{Event as ControllerEvent, Events};
 
 const QUOTE_POLL_MS: i64 = 2000;
@@ -141,12 +143,19 @@ impl Controller {
 
     /// The fast trading path: held protection and pushed depth first, then
     /// strategy replies, completed reads and a due observation. It never
-    /// waits on the universe rank (`observe_cache` and `rank` on the
-    /// `tick_ms` cadence) and costs little when nothing arrived, so the
-    /// controller runs it again between the slow phases of a pass: a pushed
-    /// frame for a held, shortlisted or chain key reaches its strategy within
-    /// one phase instead of one whole pass.
+    /// waits on the universe rank, which runs on its own worker, and costs
+    /// little when nothing arrived, so the controller runs it again between
+    /// the slow phases of a pass: a pushed frame for a held, shortlisted or
+    /// chain key reaches its strategy within one phase instead of one whole
+    /// pass.
     pub(super) fn fast_trade(&mut self, now: i64, events: &Events) -> Result<()> {
+        let started = std::time::Instant::now();
+        let traded = self.fast_trade_once(now, events);
+        self.latency.record(Stage::FastTrade, started.elapsed());
+        traded
+    }
+
+    fn fast_trade_once(&mut self, now: i64, events: &Events) -> Result<()> {
         self.service_strategy_reply(now, events.contains(ControllerEvent::Choice))?;
         self.commit_market_reads()?;
         // A feed state change may move socket demand: the rank pass
@@ -234,13 +243,19 @@ impl Controller {
             )?;
         }
         self.option_depth_read(now)?;
+        let mut ranked = false;
         if rank_due {
-            self.rank(&u, now)?;
+            ranked = self.request_rank(&u, now)?;
             self.last_rank = now;
         }
-        self.reconcile_strategy_inputs(now, rank_due)?;
-        // Frames pushed while the universe was ranked are committed now,
-        // after protection, not on the next pass.
+        // The worker's rank lands on whichever pass follows it, usually the
+        // one its `Rank` event starts.
+        if let Some(result) = self.rank_worker.take() {
+            ranked |= self.apply_rank(result, now)?;
+        }
+        self.reconcile_strategy_inputs(now, ranked)?;
+        // Frames pushed during the slow phases are committed now, after
+        // protection, not on the next pass.
         self.fast_trade(millis(), &Events::default())?;
         if let Some(settings) = feed_settings.as_ref()
             && self.depth_rest_wanted()
@@ -596,70 +611,91 @@ impl Controller {
         );
     }
 
-    /// Rank the entire dated universe before truncating prospects.
-    fn rank(&mut self, u: &Universe, now: i64) -> Result<()> {
-        let c = &self.config;
-        let discovery = self
+    /// Hand the universe rank to its worker with a snapshot of the scanner.
+    /// Without discovery settings the twenty-name prospect pick runs here.
+    /// Returns whether the shortlist candidates changed on this thread.
+    fn request_rank(&mut self, u: &Arc<Universe>, now: i64) -> Result<bool> {
+        let Some(settings) = self
             .event_config
             .as_ref()
-            .and_then(|cfg| cfg.discovery.as_ref());
-        let scan_started = std::time::Instant::now();
-        if let Some(settings) = discovery {
-            let rank_now = millis();
-            let projection = super::super::super::discovery::project(
-                &self.scan,
-                &u.instruments,
-                settings,
-                rank_now,
-            );
-            if let Some(agent) = self.agent.as_ref() {
-                self.live_ranking = super::super::super::agent::service::ranking(&projection);
-                self.tape.observe(now, &self.live_ranking, agent.top_k());
+            .and_then(|cfg| cfg.discovery.as_ref())
+        else {
+            if !self.runs.contains_key(&SleeveId::CashIntraday) {
+                return Ok(false);
             }
-            let fresh_count = projection["fresh_count"].as_u64().unwrap_or(0);
-            let fraction = settings
-                .market_feed
-                .as_ref()
-                .map(|s| s.fresh_drop_alert_fraction)
-                .unwrap_or_else(|| market_feed::Settings::default().fresh_drop_alert_fraction);
-            if scanner_fresh_drop_feed_ready(&self.feed_health)
-                && let Some(previous) = self.previous_fresh_count
-                && scanner_fresh_drop(previous, fresh_count, fraction)
-            {
-                fresh_drop_alert(
-                    c,
-                    &self.alerts,
-                    &self.feed_health,
-                    previous,
-                    &projection,
-                    fresh_count,
-                );
-            }
-            // A fallback projection must not seed the next live baseline.
-            // The first established stream projection only seeds it;
-            // drops compare consecutive live projections.
-            self.previous_fresh_count =
-                scanner_fresh_drop_feed_ready(&self.feed_health).then_some(fresh_count);
-            self.scan_telemetry = serde_json::json!({
-                "scan_latency_ms":scan_started.elapsed().as_secs_f64() * 1000.0,
-                "instruments_scanned":u.instruments.len(),
-                "eligible":projection["eligible_count"],
-                "stale":projection["stale_count"]
-            });
-            self.depth_candidates = super::super::super::discovery::candidates(&projection);
-            self.discovery_projection = Some((rank_now, projection));
-        }
-        let ranked = discovery.is_some();
-        if !ranked && self.runs.contains_key(&SleeveId::CashIntraday) {
+            let started = std::time::Instant::now();
             self.depth_candidates = crate::runtime::strategy::prospects(&self.scan, now, 20)?
                 .into_iter()
                 .map(|prospect| (prospect.key, Some(prospect.score)))
                 .collect();
+            self.latency.record(Stage::Rank, started.elapsed());
+            return Ok(true);
+        };
+        self.rank_worker.request(RankRequest {
+            epoch: self.rank_epoch,
+            scan: self.scan.clone(),
+            universe: Arc::clone(u),
+            settings: settings.clone(),
+            now: millis(),
+        });
+        Ok(false)
+    }
+
+    /// Apply a finished rank: the agent ranking and research tape, the
+    /// fresh-count alert, the shortlist candidates and the dashboard
+    /// projection. A rank made for an earlier book, or after discovery was
+    /// switched off, is dropped. Returns whether it was applied.
+    fn apply_rank(&mut self, result: RankResult, now: i64) -> Result<bool> {
+        self.latency.record(Stage::Rank, result.elapsed);
+        let Some(settings) = self
+            .event_config
+            .as_ref()
+            .and_then(|cfg| cfg.discovery.as_ref())
+            .filter(|_| result.epoch == self.rank_epoch)
+        else {
+            return Ok(false);
+        };
+        let c = &self.config;
+        let projection = result.projection;
+        if let Some(agent) = self.agent.as_ref() {
+            self.live_ranking = result.ranking;
+            self.tape.observe(now, &self.live_ranking, agent.top_k());
         }
-        if ranked {
-            self.checkpoint_scanner_due(now)?;
+        let fresh_count = projection["fresh_count"].as_u64().unwrap_or(0);
+        let fraction = settings
+            .market_feed
+            .as_ref()
+            .map(|s| s.fresh_drop_alert_fraction)
+            .unwrap_or_else(|| market_feed::Settings::default().fresh_drop_alert_fraction);
+        if scanner_fresh_drop_feed_ready(&self.feed_health)
+            && let Some(previous) = self.previous_fresh_count
+            && scanner_fresh_drop(previous, fresh_count, fraction)
+        {
+            fresh_drop_alert(
+                c,
+                &self.alerts,
+                &self.feed_health,
+                previous,
+                &projection,
+                fresh_count,
+            );
         }
-        Ok(())
+        // A fallback projection must not seed the next live baseline.
+        // The first established stream projection only seeds it;
+        // drops compare consecutive live projections.
+        self.previous_fresh_count =
+            scanner_fresh_drop_feed_ready(&self.feed_health).then_some(fresh_count);
+        self.scan_telemetry = serde_json::json!({
+            "scan_latency_ms":result.elapsed.as_secs_f64() * 1000.0,
+            "instruments_scanned":result.instruments_scanned,
+            "eligible":projection["eligible_count"],
+            "stale":projection["stale_count"],
+            "rank_requests_coalesced":self.rank_worker.coalesced(),
+        });
+        self.depth_candidates = result.candidates;
+        self.discovery_projection = Some((result.ranked_at, projection));
+        self.checkpoint_scanner_due(now)?;
+        Ok(true)
     }
 
     /// Order-book depth for the keys no socket carries. Socket B streams Full

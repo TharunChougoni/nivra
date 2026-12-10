@@ -318,6 +318,11 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
         "status": "scanning",
         "as_of_ms": at + 700,
         "controller_heartbeat": crate::operational_health::heartbeat(at + 700, 500, 1),
+        "controller_latency": {
+            "unit": "log2_us_bucket_upper_bound",
+            "stages": {"fast_trade": {"samples": 3, "p50_us": 63, "p95_us": 1023, "p99_us": 1023, "max_us": 1023}},
+            "db_size_bytes": 4096
+        },
         "capital": p.allocation().unwrap(),
         "sleeves": p.sleeve_views().unwrap(),
         "portfolio": p,
@@ -368,6 +373,14 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
             "missing {expected_key} on {route}"
         );
     }
+
+    // The summary carries the controller's latency readout verbatim.
+    let reply = ctx.respond(&req("GET /api/v1/summary", ""), b"");
+    let body: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(
+        body["controller_latency"],
+        view.lock().unwrap()["controller_latency"]
+    );
 
     // Verify summary publisher + event_feed notification.
     let cursor = crate::event_feed::snapshot(0)["next"].as_u64().unwrap();

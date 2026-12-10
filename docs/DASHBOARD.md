@@ -150,7 +150,7 @@ All routes live in `rust/nivra-web/src/web/` and return JSON with
 | Route | Returns |
 |---|---|
 | `GET /api/v1/meta` | Version, paper or live mode, account alias, broker roles, dashboard limits and capability names. |
-| `GET /api/v1/summary` | Session phase, identities, readiness, equity, `valuation`, cash, `sleeves`, counts, feed and alerts, plus `revisions`. Built once per trading loop. |
+| `GET /api/v1/summary` | Session phase, identities, readiness, equity, `valuation`, cash, `sleeves`, counts, feed and alerts, `controller_latency` (see [controller latency](OPERATIONS.md#read-controller-latency)), plus `revisions`. Built once per trading loop. |
 | `GET /api/v1/portfolio` | Cash, capital, the allocation ledger, `sleeves`, marks, positions, fees and book state. |
 | `GET /api/v1/fills` | Simulated fills, newest first. |
 | `GET /api/v1/plans?date=` | Recorded plan actions, execution verdicts and planner status for the loaded session. |

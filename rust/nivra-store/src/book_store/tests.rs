@@ -255,22 +255,45 @@ fn events_marks_latency_and_swing_plans_persist() {
         (10, 10, Some(marks[0].mark))
     );
     assert_eq!(store.reconcile_full(), Ok(()), "marks are not ledger state");
+    use nivra_core::latency::{Histogram, Summary, bucket};
     assert_eq!(
         (
-            latency_bucket(0),
-            latency_bucket(1),
-            latency_bucket(1023),
-            latency_bucket(1024)
+            bucket(0),
+            bucket(1),
+            bucket(1023),
+            bucket(1024),
+            bucket(u64::MAX)
         ),
-        (0, 1, 10, 11)
+        (0, 1, 10, 11, 24),
+        "log2 µs buckets; the top bucket is open-ended"
     );
-    let counts = BTreeMap::from([(latency_bucket(700), 2), (latency_bucket(3), 1)]);
+    let mut pass = Histogram::default();
+    for micros in [3, 700, 700] {
+        pass.record(micros);
+    }
+    // Two flushes add up; a reload reads the same histogram back.
+    let counts = pass.buckets().collect::<BTreeMap<_, _>>();
     store.record_latency_buckets("fill", &counts).unwrap();
     store.record_latency_buckets("fill", &counts).unwrap();
+    let stored = store.latency("fill").unwrap();
+    assert_eq!(stored, BTreeMap::from([(2, 2), (10, 4)]));
+    let mut reloaded = Histogram::from_buckets(stored);
+    for _ in 0..94 {
+        reloaded.record(40);
+    }
+    reloaded.record(9_000_000_000);
+    // 101 samples: 2 at 3 µs, 94 at 40 µs, 4 at 700 µs, 1 above the top bucket.
     assert_eq!(
-        store.latency("fill").unwrap(),
-        BTreeMap::from([(2, 2), (10, 4)])
+        reloaded.summary(),
+        Summary {
+            samples: 101,
+            p50_us: Some(63),
+            p95_us: Some(63),
+            p99_us: Some(1023),
+            max_us: Some((1 << 24) - 1),
+        }
     );
+    assert_eq!(Histogram::default().summary().p99_us, None);
     let plan = SwingPlan {
         plan_id: "p1".into(),
         symbol: "INFY".into(),

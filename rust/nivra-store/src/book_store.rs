@@ -107,12 +107,6 @@ pub struct MarkUpdate {
     pub mark: Mark,
 }
 
-/// The log2 microsecond bucket of a latency: 0 for 0 µs, then `n` for
-/// `2^(n-1)..2^n` µs.
-pub fn latency_bucket(micros: u64) -> u8 {
-    (u64::BITS - micros.leading_zeros()) as u8
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -251,44 +245,21 @@ impl BookStore {
         Ok(marked)
     }
 
-    /// Add latency counts per log2 µs bucket for one stage. This is
-    /// telemetry, written outside every ledger transaction.
+    /// Add latency counts per log2 µs bucket (`nivra_core::latency`) for one
+    /// stage. This is telemetry, written outside every ledger transaction.
     pub fn record_latency_buckets(
         &mut self,
         stage: &str,
         counts: &BTreeMap<u8, u64>,
     ) -> Result<()> {
         let tx = self.db.transaction()?;
-        {
-            let mut upsert = tx.prepare(
-                "INSERT INTO latency (stage, bucket, count) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (stage, bucket) DO UPDATE SET count = count + ?3",
-            )?;
-            for (bucket, count) in counts {
-                upsert.execute(params![stage, bucket, signed(*count)?])?;
-            }
-        }
+        record_latency_tx(&tx, stage, counts)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn latency(&self, stage: &str) -> Result<BTreeMap<u8, u64>> {
-        let mut statement = self
-            .db
-            .prepare("SELECT bucket, count FROM latency WHERE stage = ?1")?;
-        let counts = statement
-            .query_map([stage], |row| {
-                Ok((row.get::<_, u8>(0)?, row.get::<_, i64>(1)?))
-            })?
-            .map(|row| {
-                let (bucket, count) = row?;
-                Ok((
-                    bucket,
-                    u64::try_from(count).map_err(|_| Error("book_store_row_invalid"))?,
-                ))
-            })
-            .collect::<Result<_>>()?;
-        Ok(counts)
+        latency_connection(&self.db, stage)
     }
 
     /// Insert a pending plan, or revise one that is still pending.
@@ -666,6 +637,37 @@ pub fn checkpoint_marks_tx(tx: &Connection, marks: &[MarkUpdate]) -> Result<usiz
         ])?;
     }
     Ok(marked)
+}
+
+/// Add latency counts per log2 µs bucket for one stage inside an active
+/// transaction. Callers keep it out of every ledger transaction.
+pub fn record_latency_tx(tx: &Connection, stage: &str, counts: &BTreeMap<u8, u64>) -> Result<()> {
+    let mut upsert = tx.prepare(
+        "INSERT INTO latency (stage, bucket, count) VALUES (?1, ?2, ?3)
+         ON CONFLICT (stage, bucket) DO UPDATE SET count = count + ?3",
+    )?;
+    for (bucket, count) in counts {
+        upsert.execute(params![stage, bucket, signed(*count)?])?;
+    }
+    Ok(())
+}
+
+/// The recorded latency counts per bucket for one stage.
+pub fn latency_connection(db: &Connection, stage: &str) -> Result<BTreeMap<u8, u64>> {
+    let mut statement = db.prepare("SELECT bucket, count FROM latency WHERE stage = ?1")?;
+    let counts = statement
+        .query_map([stage], |row| {
+            Ok((row.get::<_, u8>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .map(|row| {
+            let (bucket, count) = row?;
+            Ok((
+                bucket,
+                u64::try_from(count).map_err(|_| Error("book_store_row_invalid"))?,
+            ))
+        })
+        .collect::<Result<_>>()?;
+    Ok(counts)
 }
 
 /// Replay every log from opening capital on `db` and prove the cash ledger,

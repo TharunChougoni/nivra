@@ -255,9 +255,10 @@ impl Controller {
         }
     }
 
-    /// The scanner projection for the dashboard. The last rank pass's
-    /// projection is reused while it is no older than one rank interval; a
-    /// quiet ranker gets a fresh projection, so ages never freeze.
+    /// The scanner projection for the dashboard. The last rank's projection
+    /// is reused while a newer rank is on the worker or it is no older than
+    /// two rank intervals (the worker may land a pass late); only a quiet
+    /// ranker gets a fresh projection here, so ages never freeze.
     pub(super) fn discovery_status(&self) -> Option<serde_json::Value> {
         let settings = self
             .event_config
@@ -267,7 +268,9 @@ impl Controller {
         let now = millis();
         let mut discovery_status = match &self.discovery_projection {
             Some((at, projection))
-                if (0..=self.rank_interval()).contains(&now.saturating_sub(*at)) =>
+                if self.rank_worker.busy()
+                    || (0..=self.rank_interval().saturating_mul(2))
+                        .contains(&now.saturating_sub(*at)) =>
             {
                 Some(projection.clone())
             }
@@ -442,6 +445,10 @@ impl Controller {
             self.loop_generation,
         );
         v_json["operational_health"] = self.operational_health(day, completed_at_ms)?;
+        let db_size_bytes = fs::metadata(self.config.directory.join("paper.sqlite"))
+            .ok()
+            .map(|meta| meta.len());
+        v_json["controller_latency"] = self.latency.view(db_size_bytes);
         let c = &self.config;
         if c.index_feeds.enabled || self.derivatives_context.is_some() {
             // Additive, non-tradeable index context; cash fields stay unchanged.

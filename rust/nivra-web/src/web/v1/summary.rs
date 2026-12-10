@@ -522,6 +522,9 @@ pub(crate) fn build_summary_envelope(view: &serde_json::Value) -> serde_json::Va
     if let Some(operational) = view.get("operational_health") {
         body["operational_health"] = operational.clone();
     }
+    if let Some(latency) = view.get("controller_latency") {
+        body["controller_latency"] = latency.clone();
+    }
     if let Some(strategy) = view.get("strategy_execution") {
         body["strategy_execution"] = strategy.clone();
     }

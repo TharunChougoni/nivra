@@ -75,12 +75,12 @@ impl Inputs {
             .map_or(now, |at| at.saturating_add(REFRESH_MS))
     }
 
-    fn refresh_due(&self, now: i64, active: bool, rank_due: bool) -> bool {
+    fn refresh_due(&self, now: i64, active: bool, ranked: bool) -> bool {
         self.refreshed_at.is_none()
             || if active {
                 now >= self.next_refresh(now)
             } else {
-                rank_due
+                ranked
             }
     }
 
@@ -172,7 +172,7 @@ impl Controller {
     pub(in crate::runtime::wide) fn reconcile_strategy_inputs(
         &mut self,
         now: i64,
-        rank_due: bool,
+        ranked: bool,
     ) -> Result<()> {
         let inputs = &mut self.strategy_inputs;
         let runs_options = self.runs.contains_key(&SleeveId::Options);
@@ -196,7 +196,7 @@ impl Controller {
         if !switched
             && !held_changed
             && !shadow_changed
-            && !inputs.refresh_due(now, id.is_some(), rank_due)
+            && !inputs.refresh_due(now, id.is_some(), ranked)
         {
             return Ok(());
         }
