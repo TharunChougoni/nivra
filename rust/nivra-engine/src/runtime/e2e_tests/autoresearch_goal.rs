@@ -96,6 +96,47 @@ fn e2e_autoresearch_goal_defaults_store_lifecycle_and_skill_materialization() {
         limits.turn_refusal(&exhausted, ecalls, eusd),
         Some("day_usd_exhausted")
     );
+
+    // RecentArchiveWindow::after must skip replay_exposed dates rather than
+    // permanently deadlocking a frozen quote_draft whose first post-freeze day
+    // was exposed by Desk or a morning research replay.
+    let mut replay_cfg = config(dir.path());
+    replay_cfg.session = date("2026-12-14");
+    let strategy: crate::runtime::harness::research::CandidateStrategySettings =
+        serde_json::from_value(json!({
+            "enabled": true,
+            "abi": "strategy_actions_luau_v1",
+            "recent_archive_sessions": 3
+        }))
+        .unwrap();
+    store
+        .record_replay_exposure(date("2026-12-09"), date("2026-12-09"))
+        .unwrap();
+    let is_blocked = |day: NaiveDate| Ok(store.replay_exposed(day, day)?);
+    // Only two unexposed days (Dec 10, Dec 11) exist by Dec 11 evening.
+    let before = crate::runtime::harness::research::RecentArchiveWindow::after(
+        &replay_cfg,
+        &strategy,
+        date("2026-12-08"),
+        ist("2026-12-11", 23, 0),
+        &is_blocked,
+    )
+    .unwrap();
+    assert!(before.is_none());
+    // Once Dec 14 seals, the window advances past exposed Dec 09 to Dec 10..14.
+    let after = crate::runtime::harness::research::RecentArchiveWindow::after(
+        &replay_cfg,
+        &strategy,
+        date("2026-12-08"),
+        ist("2026-12-14", 23, 0),
+        &is_blocked,
+    )
+    .unwrap()
+    .expect("unexposed post-freeze window");
+    assert_eq!(
+        after.sessions,
+        vec![date("2026-12-10"), date("2026-12-11"), date("2026-12-14")]
+    );
 }
 
 #[test]

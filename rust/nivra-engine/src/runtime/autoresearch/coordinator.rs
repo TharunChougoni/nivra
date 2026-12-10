@@ -798,7 +798,7 @@ fn goal_brief(
                 0
             }).saturating_sub(trials)},
         "instructions":if confirmed.is_some() {
-            "Confirmation is complete. Record a translation idea with the confirmed bar experiment as its parent, submit an action ABI source with stage quote_replay, and wait for unseen tape if needed."
+            "Daily bar confirmation is complete (`stage: bars` is frozen for this campaign). Submit a `strategy_actions_luau_v1` translation of the confirmed finalist with `stage: quote_replay` (record a new `idea_id` whenever you change source or params — `quote_draft_frozen` only locks edits to the same `idea_id`). While waiting for a fresh held-out quote session, continue climbing `option_backtest` (passing strategies auto-register into the options library) and `minute_backtest`."
         } else { GOAL_TASK },
         "goal":{
             "objective":settings.goal.objective,

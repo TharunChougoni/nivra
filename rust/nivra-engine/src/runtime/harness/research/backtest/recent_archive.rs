@@ -57,12 +57,17 @@ impl RecentArchiveWindow {
         Err("candidate_recent_archive_sessions_unavailable")
     }
 
-    /// First complete exchange sessions after an executable was frozen.
+    /// First complete exchange sessions after an executable was frozen, skipping
+    /// any day rejected by `is_blocked` so an already-exposed or sealed session
+    /// cannot deadlock a frozen draft permanently. Because a replay spans one
+    /// contiguous `[first_day open, last_day close]` interval, any blocked day
+    /// resets the run and starts looking after it.
     pub(crate) fn after(
         c: &Config,
         settings: &CandidateStrategySettings,
         frozen: NaiveDate,
         now: i64,
+        is_blocked: &dyn Fn(NaiveDate) -> Result<bool>,
     ) -> Result<Option<Self>> {
         let today = nivra_core::time::ist_date(now);
         let through = today.min(c.session);
@@ -84,6 +89,11 @@ impl RecentArchiveWindow {
             if close > now {
                 break;
             }
+            if is_blocked(day)? {
+                sessions.clear();
+                first = None;
+                continue;
+            }
             let (first_day, from) = *first.get_or_insert((day, epoch(day, open)?));
             if (day - first_day).num_days() >= settings.max_archive_window_days {
                 return Err("candidate_archive_window_invalid".into());
@@ -101,7 +111,7 @@ impl RecentArchiveWindow {
         Ok(None)
     }
 
-    pub(super) fn session_bounds(&self) -> (NaiveDate, NaiveDate) {
+    pub(crate) fn session_bounds(&self) -> (NaiveDate, NaiveDate) {
         (self.sessions[0], self.sessions[self.sessions.len() - 1])
     }
 }

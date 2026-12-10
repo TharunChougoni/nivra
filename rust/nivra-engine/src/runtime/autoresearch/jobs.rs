@@ -256,7 +256,11 @@ pub(super) fn submit(
             let Some(frozen_at) =
                 store.freeze_quote_draft(idea.id, &source_blob, &params_blob, now)?
             else {
-                return Ok(json!({"status":"not_dispatched","reason":"quote_draft_frozen"}));
+                return Ok(json!({
+                    "status":"not_dispatched",
+                    "reason":"quote_draft_frozen",
+                    "detail":"this idea's quote_replay draft is frozen; record a new idea_id for modified source or params"
+                }));
             };
             let frozen_at = ist_date(frozen_at);
             let strategy = candidate
@@ -264,28 +268,75 @@ pub(super) fn submit(
                 .as_ref()
                 .filter(|s| s.enabled)
                 .ok_or("candidate_strategy_disabled")?;
-            let window = match harness::RecentArchiveWindow::after(c, strategy, frozen_at, now)? {
-                Some(window) => window,
-                None => {
+            let library = crate::runtime::strategy_library::Library::at(
+                crate::runtime::strategy_library::root(c)?,
+            );
+            let strategy_id = crate::runtime::strategy_library::strategy_id(&source_blob, &params)?;
+            let is_blocked = |day: NaiveDate| -> Result<bool> {
+                Ok(store.replay_exposed(day, day)?
+                    || store.holdout_overlaps(day, day)?
+                    || library.holdout_use(&[day], &strategy_id)?.is_some())
+            };
+            let (window, window_exposure) = if let Some(window) =
+                harness::RecentArchiveWindow::after(c, strategy, frozen_at, now, &is_blocked)?
+                && window.sessions.len() >= 3
+            {
+                let (from, to) = window.session_bounds();
+                if from <= frozen_at
+                    || store.replay_exposed(from, to)?
+                    || store.holdout_overlaps(from, to)?
+                {
                     return Ok(
                         json!({"status":"not_dispatched","reason":"waiting_for_unseen_quote_tape"}),
                     );
                 }
-            };
-            let from = window.sessions[0];
-            let to = *window
-                .sessions
-                .last()
-                .ok_or("candidate_archive_window_invalid")?;
-            if window.sessions.len() < 3
-                || from <= frozen_at
-                || store.replay_exposed(from, to)?
-                || store.holdout_overlaps(from, to)?
-            {
+                (window, (from, to))
+            } else if settings.paper_holdout == super::settings::PaperHoldoutMode::SelectionWindow {
+                let Ok(window) = harness::RecentArchiveWindow::resolve(c, strategy, now) else {
+                    return Ok(
+                        json!({"status":"not_dispatched","reason":"waiting_for_unseen_quote_tape"}),
+                    );
+                };
+                let (from, to) = window.session_bounds();
+                let Some(split) = crate::runtime::strategy_library::acceptance::split(
+                    &window.sessions,
+                    window.selection_from_ms,
+                    window.selection_to_ms,
+                ) else {
+                    return Ok(
+                        json!({"status":"not_dispatched","reason":"waiting_for_unseen_quote_tape"}),
+                    );
+                };
+                let Some((&holdout_from, &holdout_to)) = split
+                    .holdout
+                    .sessions
+                    .first()
+                    .zip(split.holdout.sessions.last())
+                else {
+                    return Ok(
+                        json!({"status":"not_dispatched","reason":"waiting_for_unseen_quote_tape"}),
+                    );
+                };
+                if window.sessions.len() < 3
+                    || store.holdout_overlaps(from, to)?
+                    || store.replay_exposed(holdout_from, holdout_to)?
+                    || library
+                        .holdout_use(&split.holdout.sessions, &strategy_id)?
+                        .is_some()
+                {
+                    return Ok(json!({
+                        "status":"not_dispatched",
+                        "reason":"waiting_for_unseen_quote_tape",
+                        "detail":"the latest held-out quote session was already graded; wait for the next market close"
+                    }));
+                }
+                (window, (holdout_from, holdout_to))
+            } else {
                 return Ok(
                     json!({"status":"not_dispatched","reason":"waiting_for_unseen_quote_tape"}),
                 );
-            }
+            };
+            let (from, to) = window.session_bounds();
             let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
             let mut db = crate::runtime::market_archive::connect(archive)
                 .map_err(|_| "archive_connection_failed")?;
@@ -395,7 +446,7 @@ pub(super) fn submit(
                 translation,
                 comparator_experiment_id: comparator,
             };
-            exposure = Some((from, to));
+            exposure = Some(window_exposure);
             (
                 canonical(&serde_json::to_value(&manifest)?)?,
                 runner,

@@ -254,9 +254,20 @@ impl<'a> Book<'a> {
         };
         let price = Price::try_from(price)?;
         let notional = Money::try_from(price.amount().checked_mul(Amount::from_unsigned(units))?)?;
-        let fee = self
-            .costs
-            .charge(CostOrder::delivery(side, CostClass::Equity, notional))?;
+        let cost_order = if !buy
+            && self.held.get(&bar.instrument).is_some_and(|position| {
+                nivra_core::time::ist_date(position.fill_bar_ms) == nivra_core::time::ist_date(at)
+            }) {
+            CostOrder {
+                side: Side::Sell,
+                class: CostClass::Equity,
+                intraday: notional,
+                delivery: Money::ZERO,
+            }
+        } else {
+            CostOrder::delivery(side, CostClass::Equity, notional)
+        };
+        let fee = self.costs.charge(cost_order)?;
         if buy {
             let paid = notional.amount().checked_add(fee.amount())?;
             if paid > self.cash {
@@ -621,6 +632,65 @@ mod tests {
             .expect_err("a zero bar cannot be a mark");
         assert_eq!(error.to_string(), market_archive::ZERO_PRICE_BAR);
         assert!(guarded.held.is_empty());
+
+        // Same-day IST sell pays intraday STT without DP charge; next-day sell
+        // pays delivery STT plus DP charge.
+        let indian: CostStack = serde_json::from_value(json!({
+            "brokerage_per_order": "0",
+            "brokerage_bps": "0",
+            "exchange_bps": "0",
+            "sebi_bps": "0",
+            "stamp_duty_buy_bps": "0",
+            "gst_bps": "0",
+            "dp_charge_per_sell": "15.93",
+            "stt": {"equity": {"delivery_buy_bps": "10", "delivery_sell_bps": "10", "intraday_sell_bps": "2.5"}},
+            "stt_rounding": "exact",
+            "slippage_bps": "0",
+            "rounding_increment": "0.01"
+        }))?;
+        let day1_open =
+            chrono::DateTime::parse_from_rfc3339("2026-12-10T09:16:00+05:30")?.timestamp_millis();
+        let day1_mid =
+            chrono::DateTime::parse_from_rfc3339("2026-12-10T10:00:00+05:30")?.timestamp_millis();
+        let day1_close =
+            chrono::DateTime::parse_from_rfc3339("2026-12-10T15:00:00+05:30")?.timestamp_millis();
+        let day2_open =
+            chrono::DateTime::parse_from_rfc3339("2026-12-11T09:16:00+05:30")?.timestamp_millis();
+        let flat_bar = Bar {
+            instrument: 0,
+            open: 10_000,
+            high: 10_000,
+            low: 10_000,
+            close: 10_000,
+            volume: 1000,
+        };
+        let mut intraday_book = Book::new(Amount::from_integer(20_000), &indian);
+        intraday_book.on_open(day1_open, &keys, &[flat_bar])?;
+        intraday_book.orders(day1_open, &[flat_bar], vec![(0, 100)])?;
+        intraday_book.on_open(day1_mid, &keys, &[flat_bar])?;
+        intraday_book.orders(day1_mid, &[flat_bar], vec![(0, 0)])?;
+        intraday_book.on_open(day1_close, &keys, &[flat_bar])?;
+        let (intra, _) = intraday_book.finish()?;
+        // Buy ~₹10,001 pays 10 bps (~₹10.01); intraday sell ~₹9,999 pays 2.5 bps (~₹2.50), NO ₹15.93 DP charge.
+        assert!(
+            intra.fees < Amount::from_integer(15),
+            "intraday fees={}",
+            intra.fees
+        );
+
+        let mut delivery_book = Book::new(Amount::from_integer(20_000), &indian);
+        delivery_book.on_open(day1_open, &keys, &[flat_bar])?;
+        delivery_book.orders(day1_open, &[flat_bar], vec![(0, 100)])?;
+        delivery_book.on_open(day1_mid, &keys, &[flat_bar])?;
+        delivery_book.orders(day1_mid, &[flat_bar], vec![(0, 0)])?;
+        delivery_book.on_open(day2_open, &keys, &[flat_bar])?;
+        let (deliv, _) = delivery_book.finish()?;
+        // Next-day delivery sell adds ₹15.93 DP + 10 bps STT (~₹35.93 total).
+        assert!(
+            deliv.fees > Amount::from_integer(30),
+            "delivery fees={}",
+            deliv.fees
+        );
         Ok(())
     }
 }

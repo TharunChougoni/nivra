@@ -425,7 +425,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `skill_review` | `true` | | Review learned skill drafts with a review-lane turn |
 | `forward_sessions_paper` | 1 | 1 to 60 | Exchange sessions in a paper forward test. The result is advisory. |
 | `forward_sessions_live` | 10 | 1 to 60 | Documented live forward window. The paper controller uses `forward_sessions_paper`. |
-| `paper_holdout` | `future_months` | `future_months` or `selection_window` | Paper-only finalist confirmation window. `future_months` waits two future calendar months after the freeze month; `selection_window` confirms immediately on the campaign's reserved `selection_months` window so winners can translate to `quote_replay` and enter shadow without a two-month wait. |
+| `paper_holdout` | `future_months` | `future_months` or `selection_window` | Paper-only finalist confirmation window. `future_months` waits two future calendar months after the freeze month and three unexposed post-freeze sessions for `quote_replay`; `selection_window` confirms immediately on the campaign's reserved `selection_months` window and lets `quote_replay` grade on the latest three sealed sessions whenever the held-out third is unseen, so winners can translate and enter shadow without a calendar deadlock. |
 
 Window and source are frozen into the campaign when it starts. Change
 `campaign.name` with them, or the loop keeps the existing campaign. Ten years of
