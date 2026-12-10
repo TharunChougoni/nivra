@@ -384,6 +384,20 @@ impl<'a> Book<'a> {
         })
     }
 
+    pub(super) fn pending_targets(&self) -> Vec<(usize, u64)> {
+        self.pending
+            .iter()
+            .map(|(&instrument, pending)| (instrument, pending.units))
+            .collect()
+    }
+
+    pub(super) fn held_units(&self) -> BTreeMap<String, u64> {
+        self.held
+            .values()
+            .map(|position| (position.key.clone(), position.units))
+            .collect()
+    }
+
     pub(super) fn on_open(&mut self, at: i64, keys: &[String], bars: &[Bar]) -> Result<()> {
         if bars.iter().any(|bar| {
             [bar.open, bar.high, bar.low, bar.close]

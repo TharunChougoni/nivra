@@ -3,7 +3,9 @@
 use super::{parse_exit_reason, reconcile};
 use crate::runtime::{Fail, Result};
 use nivra_core::book::{LatchKind, Product, SleeveId};
-use nivra_core::execution::{Conversion, Fill, Instrument, OptionSettlement, Portfolio, Position};
+use nivra_core::execution::{
+    Conversion, CorporateAdjustment, Fill, Instrument, OptionSettlement, Portfolio, Position,
+};
 use nivra_core::finance::{Amount, CostStack, Price};
 use nivra_core::intraday::Clock;
 use nivra_core::risk::{Equity, RiskLatch, RiskReason, RiskState};
@@ -430,6 +432,36 @@ pub(crate) fn load_bound(db: &Connection) -> Result<Option<(String, Portfolio)>>
         }
     }
 
+    let mut corporate_adjustments = Vec::new();
+    {
+        let mut stmt = db.prepare(
+            "SELECT at_ms, action_id, instrument_key, sleeve, product, units_before,
+                    units_after, entry_after, cash_delta, note
+             FROM book_corporate_meta ORDER BY idx",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            corporate_adjustments.push(CorporateAdjustment {
+                at: row.get(0)?,
+                action_id: row.get(1)?,
+                instrument_key: row.get(2)?,
+                sleeve: row
+                    .get::<_, String>(3)?
+                    .parse()
+                    .map_err(|_| "book_store_row_invalid")?,
+                product: row
+                    .get::<_, String>(4)?
+                    .parse()
+                    .map_err(|_| "book_store_row_invalid")?,
+                units_before: u64::try_from(row.get::<_, i64>(5)?)?,
+                units_after: u64::try_from(row.get::<_, i64>(6)?)?,
+                entry_after: Price::parse(&row.get::<_, String>(7)?)?,
+                cash_delta: Amount::parse(&row.get::<_, String>(8)?)?,
+                note: row.get(9)?,
+            });
+        }
+    }
+
     let mut portfolio = Portfolio::with_allocations(allocations);
     portfolio.policy = policy;
     portfolio.costs = costs;
@@ -443,6 +475,7 @@ pub(crate) fn load_bound(db: &Connection) -> Result<Option<(String, Portfolio)>>
     portfolio.fills = fills;
     portfolio.settlements = settlements;
     portfolio.conversions = conversions;
+    portfolio.corporate_adjustments = corporate_adjustments;
     portfolio.health = health;
     portfolio.risk = risk;
     portfolio.options_authority = Some(book_state.authority());

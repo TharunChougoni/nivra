@@ -249,10 +249,13 @@ fn a_delivered_sale_pays_delivery_stt_and_settles_in_a_later_session() {
     assert_eq!(sale.intraday_units, 0);
     assert_eq!(sale.fee, a("16.99"));
 
-    // The book's ledger holds the proceeds; only the settled part is spendable.
+    // The book's ledger holds the proceeds; cash_swing credits 80% of CNC
+    // delivery sale proceeds as same-day BuyOnly cash and holds 20% until D+1.
     // The buy fills at the ask plus 5 bps, rounded up to the tick: 100.05.
     let spent_by_buy = a("1001.58");
     let net_proceeds = a("1082.01");
+    let same_day_credit = a("865.60");
+    let spendable_today = a("8998.42").checked_add(same_day_credit).unwrap();
     assert_eq!(
         book.sleeve_cash(SleeveId::CashSwing).unwrap(),
         a("10000")
@@ -264,17 +267,18 @@ fn a_delivered_sale_pays_delivery_stt_and_settles_in_a_later_session() {
     assert_eq!(
         book.sleeve_spendable_cash(SleeveId::CashSwing, sale_at)
             .unwrap(),
-        a("8998.42")
+        spendable_today
     );
     assert_eq!(
         book.sleeve_unsettled_cash(SleeveId::CashSwing, sale_at)
             .unwrap(),
-        net_proceeds
+        net_proceeds.checked_sub(same_day_credit).unwrap()
     );
 
-    // 82 units at 110 costs 9,020 plus its fee: more than the settled cash and
-    // less than the ledger's cash once the sale settles.
-    let units = 82;
+    // 90 units at 110.05 costs 9,904.50 plus its fee: more than today's
+    // settled + 80% BuyOnly cash (9,864.02), and less than full cash once
+    // the remaining 20% settles on D+1 (10,080.43).
+    let units = 90;
     let refusal = book
         .execute_plan(
             sale_at + 60_000,
@@ -292,7 +296,7 @@ fn a_delivered_sale_pays_delivery_stt_and_settles_in_a_later_session() {
         .unwrap()
         .unwrap_err();
     assert_eq!(refusal.code(), Refusal::InsufficientCash.code());
-    assert_eq!(refusal.facts.cash.as_deref(), Some("8998.42"));
+    assert_eq!(refusal.facts.cash.as_deref(), Some("9864.02"));
 
     // The next session spends it.
     let next = sale_at + DAY_MS;

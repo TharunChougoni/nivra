@@ -84,6 +84,54 @@ impl Sweep {
     }
 }
 
+/// One nightly/pre-open `cash_swing` rebalance plan replay from the TimescaleDB
+/// daily bar archive. Runs on a background thread so Postgres I/O never blocks
+/// the trading controller.
+pub(in crate::runtime::wide) struct SwingPlanJob(
+    Receiver<std::result::Result<nivra_core::book::SwingRebalancePlan, String>>,
+);
+
+impl SwingPlanJob {
+    fn spawn(
+        c: Config,
+        entry: crate::runtime::strategy_library::SwingEntry,
+        plan_date: NaiveDate,
+        basis_date: NaiveDate,
+        live_holdings: BTreeMap<String, u64>,
+        notify: Notify,
+    ) -> Result<Self> {
+        let (tx, rx) = sync_channel(1);
+        thread::Builder::new()
+            .name("swing-plan".into())
+            .spawn(move || {
+                let result = crate::runtime::swing::generate_plan_from_archive(
+                    &c,
+                    &entry,
+                    plan_date,
+                    basis_date,
+                    &live_holdings,
+                )
+                .map_err(|error| failure_code(error.as_ref()));
+                if tx.send(result).is_ok() {
+                    notify.signal(ControllerEvent::Preparation);
+                }
+            })?;
+        Ok(Self(rx))
+    }
+
+    fn take(
+        pending: &mut Option<Self>,
+    ) -> Option<std::result::Result<nivra_core::book::SwingRebalancePlan, String>> {
+        let result = match pending.as_ref()?.0.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("swing_plan_worker_exited".into()),
+        };
+        *pending = None;
+        Some(result)
+    }
+}
+
 impl Controller {
     /// A service stop waits briefly for the cancelled preparation so its attempt
     /// is recorded failed, and retryable in the window, instead of left
@@ -438,5 +486,103 @@ impl Controller {
 
     pub(super) fn history_admitted(&self) -> bool {
         history_admitted(&self.config, &self.history_status)
+    }
+
+    /// Generate and store the `cash_swing` opening rebalance plan for `c.session`
+    /// once the active `archive_bars_luau_v1` swing strategy is resolved and
+    /// official daily bars through the prior trading session exist in the archive.
+    pub(super) fn prepare_swing_plan(&mut self, t: Now) -> Result<()> {
+        let Now { now, day, m } = t;
+        if let Some(result) = SwingPlanJob::take(&mut self.pending_swing_plan) {
+            self.swing_plan_retry_at = now + 60_000;
+            match result {
+                Ok(plan) => match crate::runtime::swing::store_plan(&mut self.db, &plan, now) {
+                    Ok(_) => {
+                        if self.swing_plan_done_for == Some(plan.plan_date) {
+                            self.swing_plan_done_for = None;
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "swing_plan_store_failed reason={}",
+                            failure_code(error.as_ref())
+                        );
+                    }
+                },
+                Err(reason) => {
+                    eprintln!("swing_plan_generate_failed reason={reason}");
+                }
+            }
+        }
+        let c = &self.config;
+        if self.pending_swing_plan.is_some()
+            || now < self.swing_plan_retry_at
+            || day != c.session
+            || m >= c.sleeves.cash_swing.open_until_minute
+            || self.p.closed
+            || self.p.stopped
+            || c.market_archive.is_none()
+        {
+            return Ok(());
+        }
+        if crate::runtime::swing::summary(&self.db, c.session)?["status"] != "none" {
+            return Ok(());
+        }
+        let Some(cfg) = self.event_config.as_ref() else {
+            return Ok(());
+        };
+        let Ok(policy) = cfg.sleeve_policy(SleeveId::CashSwing) else {
+            return Ok(());
+        };
+        let Ok(root) = crate::runtime::strategy_library::root(c) else {
+            return Ok(());
+        };
+        let library = crate::runtime::strategy_library::Library::at(root);
+        let Ok(resolved) = crate::runtime::strategy_library::choice::choose(&library, &policy)
+        else {
+            return Ok(());
+        };
+        let Some(crate::runtime::strategy_library::choice::Running::SwingAccepted(entry)) =
+            resolved.running
+        else {
+            return Ok(());
+        };
+        let Ok(calendar) = c.calendar_at(c.session) else {
+            return Ok(());
+        };
+        let mut cursor = c.session;
+        let mut basis_date = None;
+        for _ in 0..15 {
+            let Some(prev) = cursor.pred_opt() else {
+                break;
+            };
+            cursor = prev;
+            let Ok(ex_date) = nivra_core::time::ExchangeDate::from_date(prev) else {
+                break;
+            };
+            if calendar.hours(ex_date).ok().flatten().is_some() {
+                basis_date = Some(prev);
+                break;
+            }
+        }
+        let Some(basis_date) = basis_date else {
+            return Ok(());
+        };
+        let live_holdings: BTreeMap<String, u64> = self
+            .p
+            .positions
+            .iter()
+            .filter(|(_, pos)| pos.sleeve == SleeveId::CashSwing && pos.units > 0)
+            .map(|(k, pos)| (k.clone(), pos.units))
+            .collect();
+        self.pending_swing_plan = Some(SwingPlanJob::spawn(
+            c.clone(),
+            *entry,
+            c.session,
+            basis_date,
+            live_holdings,
+            self.events.notify(),
+        )?);
+        Ok(())
     }
 }

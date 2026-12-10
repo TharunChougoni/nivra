@@ -348,6 +348,7 @@ fn attach_runtime_policies(c: &Config, p: &mut Portfolio) -> Result<()> {
     p.sizing = Some(c.sleeves.policies());
     p.mis = c.sleeves.mis_window();
     p.slot_schedule = c.sleeves.options.slot_schedule;
+    p.swing_sale_credit_bps = c.sleeves.cash_swing.sale_credit_bps;
     p.costs = Some(cash);
     let needs_schedule = c.nifty_options.enabled
         || !c.paper_costs_by_segment.is_empty()

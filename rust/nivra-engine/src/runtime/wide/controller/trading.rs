@@ -190,6 +190,26 @@ impl Controller {
     ) -> Result<()> {
         let Now { now, m, .. } = t;
         self.advance_options_authority(m, now)?;
+        if self.swing_plan_done_for != Some(self.config.session)
+            && self.config.sleeves.cash_swing.capital > nivra_core::finance::Amount::ZERO
+            && !self.p.halted
+            && !self.p.stopped
+            && !self.p.closed
+        {
+            let outcome = crate::runtime::swing::execute_open(
+                &mut self.db,
+                &self.config,
+                &mut self.p,
+                &self.scan,
+                &self.tradable_by_key,
+                &self.tradable,
+                now,
+                &mut crate::runtime::swing::persist_swing_fill,
+            )?;
+            if outcome.complete {
+                self.swing_plan_done_for = Some(self.config.session);
+            }
+        }
         self.fast_trade(now, events)?;
         if self.p.halted {
             return Ok(());

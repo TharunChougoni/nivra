@@ -424,6 +424,10 @@ impl Controller {
         }
         v_json["strategy_execution"] = strategy_execution;
         v_json["options_authority"] = self.options_authority_status();
+        v_json["swing_plan"] = crate::runtime::swing::summary(&self.db, self.config.session)
+            .unwrap_or_else(
+                |_| serde_json::json!({"plan_date": self.config.session, "present": false}),
+            );
         v_json["risk"] = risk;
         v_json["position_origins"] = serde_json::json!(
             self.p

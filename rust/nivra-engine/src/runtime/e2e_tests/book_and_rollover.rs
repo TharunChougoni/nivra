@@ -33,7 +33,7 @@ fn e2e_config_schema_book_controls_and_writer_fencing() {
     assert!(planner.enabled && planner.risk.is_some());
     assert_eq!(
         baseline.allocation().unwrap(),
-        nivra_core::execution::a("25000")
+        nivra_core::execution::a("175000")
     );
     let mis = baseline.sleeves.mis_window();
     assert_eq!((mis.entry_cutoff_minute, mis.square_off_minute), (905, 915));
@@ -450,4 +450,444 @@ fn e2e_alert_outbox_payload_dedupe_and_secret_boundary() {
     );
     alerts.finish();
     assert!(crate::alert::deliver_due(None).is_ok());
+}
+
+#[test]
+fn e2e_cash_swing_rebalance_plan_open_execution_and_corporate_actions() {
+    use chrono::NaiveDate;
+    use nivra_core::book::{
+        SleeveId, SwingRebalanceOrder, SwingRebalancePlan, SwingRebalanceState,
+    };
+    use nivra_core::corporate::{ActionKind, ShareRatio};
+    use nivra_core::execution::{Instrument, Quote};
+    use nivra_core::finance::{Amount, CostStack, Price, Side};
+    use nivra_core::time::ist_midnight_ms;
+    use nivra_research::archive_bars::plan::{SwingPlanInput, replay_swing_plan_from_batches};
+    use nivra_store::market_archive::{Bar, RecordedCorporateAction};
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let costs_doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../packaging/rust/paper-costs.fragment.json"
+    ))
+    .unwrap();
+    let cash_costs: CostStack = serde_json::from_value(costs_doc["paper_costs"].clone()).unwrap();
+
+    // 1. Register an archive_bars_luau_v1 swing strategy in strategy_library/swing-entries
+    //    and verify unified ChoicePolicy selection on SleeveId::CashSwing.
+    let swing_source = r#"
+function on_bars(at_ms, split, bars, execution, params, state)
+    state.calls = (state.calls or 0) + 1
+    local out = {}
+    if state.calls == 1 then
+        table.insert(out, { id = 1, units = 50 })
+    elseif state.calls == 2 then
+        table.insert(out, { id = 1, units = 0 })
+        table.insert(out, { id = 2, units = 30 })
+    end
+    return out
+end
+"#;
+    let params = json!({"lookback": 1});
+    let anchor = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let basis = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let plan_date = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+    let library =
+        crate::runtime::strategy_library::Library::at(dir.path().join("strategy-library"));
+    let author = crate::runtime::strategy_library::Author {
+        lane: "research".into(),
+        model: None,
+        model_revision: None,
+        turn_id: None,
+        session: Some(basis),
+    };
+    let (entry, status) = library
+        .register_swing(
+            swing_source.as_bytes(),
+            &params,
+            anchor,
+            br#"{"ok":true}"#,
+            json!({"net_pnl": "1200"}),
+            author,
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(
+        status,
+        crate::runtime::strategy_library::RegistrationStatus::Registered
+    );
+    let swing_policy = crate::runtime::strategy_library::choice::ChoicePolicy {
+        sleeve: SleeveId::CashSwing,
+        slot: None,
+        fallback: Vec::new(),
+        policy_sha256: "swing-e2e-policy".into(),
+    };
+    library
+        .select_by_lane(
+            Some(&entry.strategy_id),
+            &swing_policy,
+            "promote swing",
+            None,
+            2_000,
+        )
+        .unwrap();
+    let chosen = crate::runtime::strategy_library::choice::choose(&library, &swing_policy).unwrap();
+    assert_eq!(
+        chosen.running.as_ref().map(|r| r.run_id()).as_deref(),
+        Some(entry.strategy_id.as_str())
+    );
+
+    // 2. Nightly SwingRebalancePlan replay: fails closed if basis_date bars are missing,
+    //    succeeds when complete, orders sells before buys, and reports tracking diffs.
+    let keys = vec!["NSE_EQ|SWING_A".to_owned(), "NSE_EQ|SWING_B".to_owned()];
+    let bar = |instrument, price| Bar {
+        instrument,
+        open: price,
+        high: price,
+        low: price,
+        close: price,
+        volume: 100_000,
+    };
+    let d1_ms = ist_midnight_ms(anchor) + 15 * 3_600_000;
+    let d2_ms = ist_midnight_ms(basis) + 15 * 3_600_000;
+    let live_holdings = BTreeMap::from([("NSE_EQ|SWING_A".to_owned(), 40_u64)]);
+    let plan_input = SwingPlanInput {
+        plan_date,
+        anchor_date: anchor,
+        basis_date: basis,
+        strategy_id: &entry.strategy_id,
+        source: swing_source,
+        params: &params,
+        capital: Amount::from_integer(150_000),
+        costs: &cash_costs,
+        sale_credit_bps: 8_000,
+        wall_ms: 5_000,
+        live_holdings: &live_holdings,
+    };
+    // Missing basis_date batch fails closed.
+    let incomplete = replay_swing_plan_from_batches(
+        &plan_input,
+        &keys,
+        &[(d1_ms, vec![bar(0, 100_000), bar(1, 100_000)])],
+    );
+    assert_eq!(
+        incomplete.unwrap_err().to_string(),
+        "swing_plan_bars_incomplete"
+    );
+    // Complete bars through basis_date emit sell SWING_A before buy SWING_B + tracking diff (40 vs 50).
+    let plan = replay_swing_plan_from_batches(
+        &plan_input,
+        &keys,
+        &[
+            (d1_ms, vec![bar(0, 100_000), bar(1, 100_000)]),
+            (d2_ms, vec![bar(0, 100_000), bar(1, 100_000)]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(plan.orders.len(), 2);
+    assert_eq!(plan.orders[0].side, Side::Sell);
+    assert_eq!(plan.orders[0].symbol, "NSE_EQ|SWING_A");
+    assert_eq!(plan.orders[1].side, Side::Buy);
+    assert_eq!(plan.orders[1].symbol, "NSE_EQ|SWING_B");
+    assert_eq!(plan.tracking_diffs.len(), 1);
+    assert_eq!(
+        (
+            plan.tracking_diffs[0].live_units,
+            plan.tracking_diffs[0].replay_units
+        ),
+        (40, 50)
+    );
+
+    // 3. Idempotent 09:15-09:45 open execution: sells first (80% BuyOnly credit
+    //    scoped strictly to cash_swing), buys second, shortfall/circuit/window abandonments.
+    let book_dir = dir.path().join("swing_book");
+    std::fs::create_dir_all(&book_dir).unwrap();
+    let mut c = config(&book_dir);
+    c.session = basis;
+    c.paper_costs = Some(cash_costs.clone());
+    c.sleeves = serde_json::from_value(json!({
+        "options": {
+            "capital": "30000",
+            "sizing": {"risk_per_trade_bps": 2000, "max_position_bps": 10000, "max_positions": 1, "min_order_rupees": "200"},
+            "loss_bps": 1000,
+            "drawdown_bps": 3000
+        },
+        "cash_intraday": {
+            "capital": "20000",
+            "sizing": {"risk_per_trade_bps": 50, "max_position_bps": 4000, "max_positions": 3, "min_order_rupees": "200"},
+            "loss_bps": 1000,
+            "drawdown_bps": 2000
+        },
+        "cash_swing": {
+            "capital": "150000",
+            "sizing": {"risk_per_trade_bps": 10000, "max_position_bps": 10000, "max_positions": 6, "min_order_rupees": "200"},
+            "drawdown_bps": 2000,
+            "sale_credit_bps": 8000,
+            "max_shortfall_bps": 150,
+            "open_from_minute": 555,
+            "open_until_minute": 585
+        }
+    }))
+    .unwrap();
+    let inst = |key: &str, sym: &str| Instrument {
+        key: key.into(),
+        symbol: sym.into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+        etf: false,
+    };
+    let inst_a = inst("NSE_EQ|SWING_A", "SWING_A");
+    let inst_b = inst("NSE_EQ|SWING_B", "SWING_B");
+    let inst_c = inst("NSE_EQ|SWING_C", "SWING_C");
+    let inst_d = inst("NSE_EQ|SWING_D", "SWING_D");
+    let inst_e = inst("NSE_EQ|SWING_E", "SWING_E");
+    let tradable = vec![
+        inst_a.clone(),
+        inst_b.clone(),
+        inst_c.clone(),
+        inst_d.clone(),
+        inst_e.clone(),
+    ];
+    let tradable_by_key: BTreeMap<String, usize> = tradable
+        .iter()
+        .enumerate()
+        .map(|(i, ins)| (ins.key.clone(), i))
+        .collect();
+    let mk_quote = |at: i64, bid: &str, ask: &str, bid_units: u64, ask_units: u64| Quote {
+        bid: Price::parse(bid).unwrap(),
+        ask: Price::parse(ask).unwrap(),
+        bid_units,
+        deeper_bids: Vec::new(),
+        ask_units,
+        source: at,
+        receipt: at,
+    };
+
+    let mut db = open_book(&c).unwrap();
+    let mut p = crate::runtime::wide::load_wide(&mut db, &c).unwrap();
+    // Buy 100 units of SWING_A @ ₹1,000 on `basis` (spends ~₹1,00,100 of ₹1,50,000 -> ~₹49,900 left).
+    let d2_open = ist_midnight_ms(basis) + 9 * 3_600_000 + 20 * 60_000;
+    p.execute_plan(
+        d2_open,
+        &inst_a,
+        &mk_quote(d2_open, "999.95", "1000.00", 500, 500),
+        nivra_core::execution::PlanOrder {
+            sleeve: SleeveId::CashSwing,
+            buy: true,
+            units: 100,
+            max_price: Price::parse("1001.00").unwrap(),
+            exit: nivra_core::execution::ExitIntent::default(),
+            decision: "day2-seed",
+        },
+    )
+    .unwrap()
+    .unwrap();
+    persist(&mut db, &c, &p, d2_open, None, None, "swing_seed").unwrap();
+
+    // Advance to plan_date (D+1): test plan with sell SWING_A (frees 80% = ~₹80,000 -> total spendable ~₹1,29,800),
+    // buy SWING_B (₹1,00,000 — ONLY affordable thanks to sells-first + 80% BuyOnly credit!),
+    // buy SWING_C (excessive shortfall -> abandoned_shortfall),
+    // buy SWING_D (upper circuit ask_units=0 -> abandoned_circuit),
+    // buy SWING_E (no quote until 09:45 -> abandoned_window).
+    c.session = plan_date;
+    let exec_plan = SwingRebalancePlan {
+        plan_date,
+        basis_date: basis,
+        strategy_id: entry.strategy_id.clone(),
+        bars_digest: plan.bars_digest.clone(),
+        plan_digest: "e2e-swing-plan-digest".into(),
+        orders: vec![
+            SwingRebalanceOrder {
+                symbol: inst_a.key.clone(),
+                side: Side::Sell,
+                units: 100,
+                reference_paise: 100_000,
+            },
+            SwingRebalanceOrder {
+                symbol: inst_b.key.clone(),
+                side: Side::Buy,
+                units: 100,
+                reference_paise: 100_000,
+            },
+            SwingRebalanceOrder {
+                symbol: inst_c.key.clone(),
+                side: Side::Buy,
+                units: 10,
+                reference_paise: 100_000,
+            },
+            SwingRebalanceOrder {
+                symbol: inst_d.key.clone(),
+                side: Side::Buy,
+                units: 10,
+                reference_paise: 100_000,
+            },
+            SwingRebalanceOrder {
+                symbol: inst_e.key.clone(),
+                side: Side::Buy,
+                units: 10,
+                reference_paise: 100_000,
+            },
+        ],
+        replay_holdings: plan.replay_holdings.clone(),
+        tracking_diffs: Vec::new(),
+    };
+    let d3_0916 = ist_midnight_ms(plan_date) + 9 * 3_600_000 + 16 * 60_000;
+    assert!(crate::runtime::swing::store_plan(&mut db, &exec_plan, d3_0916).unwrap());
+    assert!(!crate::runtime::swing::store_plan(&mut db, &exec_plan, d3_0916).unwrap());
+    let mut conflicting = exec_plan.clone();
+    conflicting.plan_digest = "different-digest".into();
+    assert_eq!(
+        crate::runtime::swing::store_plan(&mut db, &conflicting, d3_0916)
+            .unwrap_err()
+            .to_string(),
+        "swing_plan_conflict"
+    );
+
+    let mut scan = nivra_core::execution::Scanner::default();
+    scan.samples
+        .entry(inst_a.key.clone())
+        .or_default()
+        .executable = Some(mk_quote(d3_0916, "1000.00", "1000.05", 500, 500));
+    scan.samples
+        .entry(inst_b.key.clone())
+        .or_default()
+        .executable = Some(mk_quote(d3_0916, "999.95", "1000.00", 500, 500));
+    // SWING_C gaps up +3% (300 bps > 150 bps max_shortfall_bps).
+    scan.samples
+        .entry(inst_c.key.clone())
+        .or_default()
+        .executable = Some(mk_quote(d3_0916, "1029.95", "1030.00", 500, 500));
+    // SWING_D upper circuit: ask_units = 0.
+    scan.samples
+        .entry(inst_d.key.clone())
+        .or_default()
+        .executable = Some(mk_quote(d3_0916, "1000.00", "1000.00", 500, 0));
+
+    let out1 = crate::runtime::swing::execute_open(
+        &mut db,
+        &c,
+        &mut p,
+        &scan,
+        &tradable_by_key,
+        &tradable,
+        d3_0916,
+        &mut crate::runtime::swing::persist_swing_fill,
+    )
+    .unwrap();
+    assert!(out1.changed && !out1.complete);
+    assert!(!p.positions.contains_key(&inst_a.key));
+    assert_eq!(p.positions[&inst_b.key].units, 100);
+    // CashIntraday & Options cash untouched by CashSwing 80% credit!
+    assert_eq!(
+        p.sleeve_spendable_cash(SleeveId::CashIntraday, d3_0916)
+            .unwrap(),
+        Amount::from_integer(20_000)
+    );
+    assert_eq!(
+        p.sleeve_spendable_cash(SleeveId::Options, d3_0916).unwrap(),
+        Amount::from_integer(30_000)
+    );
+    // At 09:45, remaining SWING_E abandons cleanly as abandoned_window.
+    let d3_0945 = ist_midnight_ms(plan_date) + 9 * 3_600_000 + 45 * 60_000;
+    let out2 = crate::runtime::swing::execute_open(
+        &mut db,
+        &c,
+        &mut p,
+        &scan,
+        &tradable_by_key,
+        &tradable,
+        d3_0945,
+        &mut crate::runtime::swing::persist_swing_fill,
+    )
+    .unwrap();
+    assert!(out2.changed && out2.complete);
+    let summary = crate::runtime::swing::summary(&db, plan_date).unwrap();
+    assert_eq!(summary["filled"], 2);
+    assert_eq!(summary["abandoned_shortfall"], 1);
+    assert_eq!(summary["abandoned_circuit"], 1);
+    assert_eq!(summary["abandoned_window"], 1);
+    assert_eq!(summary["pending"], 0);
+    let orders = crate::runtime::swing::load_orders(&db, plan_date).unwrap();
+    assert_eq!(
+        orders
+            .iter()
+            .find(|r| r.order.symbol == inst_c.key)
+            .unwrap()
+            .state,
+        SwingRebalanceState::AbandonedShortfall
+    );
+
+    // 4. Rollover corporate actions on held CNC lot SWING_B (Split 1:2, Bonus 2:1, ex-date Dividend ₹5):
+    //    100 units -> 200 (split) -> 300 (bonus), entry divided proportionally, ₹1,500 dividend credited.
+    let d4 = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+    let d4_open = ist_midnight_ms(d4) + 9 * 3_600_000;
+    let cash_before_div = p.cash;
+    let actions = vec![
+        RecordedCorporateAction {
+            instrument_key: inst_b.key.clone(),
+            ex_date: d4,
+            kind: ActionKind::Split,
+            ratio: Some(ShareRatio {
+                before: 1,
+                after: 2,
+            }),
+            amount_paise: None,
+            source: "nse".into(),
+            payload_sha256: "split-1".into(),
+        },
+        RecordedCorporateAction {
+            instrument_key: inst_b.key.clone(),
+            ex_date: d4,
+            kind: ActionKind::Bonus,
+            ratio: Some(ShareRatio {
+                before: 2,
+                after: 3,
+            }),
+            amount_paise: None,
+            source: "nse".into(),
+            payload_sha256: "bonus-1".into(),
+        },
+        RecordedCorporateAction {
+            instrument_key: inst_b.key.clone(),
+            ex_date: d4,
+            kind: ActionKind::Dividend,
+            ratio: None,
+            amount_paise: Some(500),
+            source: "nse".into(),
+            payload_sha256: "div-1".into(),
+        },
+    ];
+    let applied =
+        crate::runtime::swing::apply_corporate_actions_for_session(&mut p, d4, &actions, d4_open)
+            .unwrap();
+    assert_eq!(applied, 3);
+    assert_eq!(p.positions[&inst_b.key].units, 300);
+    assert_eq!(
+        p.cash,
+        cash_before_div
+            .checked_add(Amount::from_integer(1500))
+            .unwrap()
+    );
+    assert_eq!(
+        p.corporate_adjustments.last().unwrap().note,
+        "paper_simplification:ex_date_credit"
+    );
+    // Persist corporate adjustments to paper.sqlite v2, reload and verify reconcile_full!
+    c.session = d4;
+    persist(
+        &mut db,
+        &c,
+        &p,
+        d4_open,
+        None,
+        None,
+        "swing_corporate_actions",
+    )
+    .unwrap();
+    crate::runtime::book_db::reconcile(&db).unwrap();
+    let reloaded = crate::runtime::wide::stored_portfolio(&db, &c)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded.positions[&inst_b.key].units, 300);
+    assert_eq!(reloaded.corporate_adjustments.len(), 3);
 }

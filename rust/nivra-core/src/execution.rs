@@ -372,6 +372,8 @@ pub enum ExitReason {
     ConversionUnwind,
     /// An options lot sold when its session slot reaches flatten_at / handoff.
     SlotEnd,
+    /// A CNC swing lot exited by the nightly rebalance plan at the open.
+    SwingExit,
 }
 
 impl ExitReason {
@@ -386,6 +388,7 @@ impl ExitReason {
             Self::MisSquareOff => "mis_square_off",
             Self::ConversionUnwind => "conversion_unwind",
             Self::SlotEnd => "slot_end",
+            Self::SwingExit => "swing_exit",
         }
     }
 }
@@ -546,6 +549,24 @@ pub struct Conversion {
     pub units: u64,
 }
 
+/// One corporate action applied to a held CNC lot at session rollover
+/// (`Split`, `Bonus`, or ex-date `Dividend` labeled as a paper simplification).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CorporateAdjustment {
+    pub at: i64,
+    pub action_id: String,
+    pub instrument_key: String,
+    pub sleeve: SleeveId,
+    pub product: Product,
+    pub units_before: u64,
+    pub units_after: u64,
+    pub entry_after: Price,
+    pub cash_delta: Amount,
+    /// Explicit label (`paper_simplification:ex_date_credit` for dividends).
+    pub note: String,
+}
+
 /// One lot as `Portfolio::reconcile` replays it.
 #[derive(Clone, Debug, PartialEq)]
 struct Held {
@@ -582,6 +603,10 @@ pub struct Portfolio {
     /// options slots are active. `None` leaves legacy unit tests unrestricted.
     #[serde(skip)]
     pub options_authority: Option<OptionsAuthority>,
+    /// Runtime-only same-day CNC sale credit in bps for `cash_swing`
+    /// (default 8000 = 80%; remainder settles on D+1).
+    #[serde(skip)]
+    pub swing_sale_credit_bps: u32,
     /// Runtime-only risk policy. `None` is the legacy gate with no risk limits,
     /// which is what a historical replay declares when it names none. A policy
     /// is always attached with [`Portfolio::attach_risk`], which also opens
@@ -619,6 +644,10 @@ pub struct Portfolio {
     /// Append-only, and always after the fills that opened their lots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conversions: Vec<Conversion>,
+    /// Corporate actions (`Split`, `Bonus`, ex-date `Dividend`) applied to held
+    /// CNC lots at rollover. Append-only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corporate_adjustments: Vec<CorporateAdjustment>,
     pub health: String,
     /// Set by `protect` for target/time/stop review events. Not financial state.
     #[serde(skip)]
@@ -754,6 +783,7 @@ impl Portfolio {
             mis: MisWindow::NSE,
             slot_schedule: SlotSchedule::NSE,
             options_authority: None,
+            swing_sale_credit_bps: 8_000,
             risk_policy: None,
             risk: None,
             risk_report: None,
@@ -770,6 +800,7 @@ impl Portfolio {
             fills: vec![],
             settlements: vec![],
             conversions: vec![],
+            corporate_adjustments: vec![],
             health: "waiting".into(),
             exit_reviews: vec![],
             exit_review_at: BTreeMap::new(),
@@ -861,19 +892,29 @@ impl Portfolio {
                 })
             },
         )?;
-        self.settlements
+        let after_settlements = self
+            .settlements
             .iter()
             .filter(|_| sleeve == SleeveId::Options)
-            .try_fold(from_fills, |cash, s| Ok(cash.checked_add(s.cash)?))
+            .try_fold(from_fills, |cash, s| {
+                Ok::<Amount, Box<dyn std::error::Error>>(cash.checked_add(s.cash)?)
+            })?;
+        self.corporate_adjustments
+            .iter()
+            .filter(|adj| adj.sleeve == sleeve)
+            .try_fold(after_settlements, |cash, adj| {
+                Ok(cash.checked_add(adj.cash_delta)?)
+            })
     }
     /// The sleeve's spendable cash: its allocation, every buy and its fee, and
-    /// the net proceeds of sales that have settled. A delivery sale of units
-    /// held from an earlier session settles in a later session, so its proceeds
-    /// are not available to a same-session buy. A same-session sale of units
-    /// bought in that session has already settled.
+    /// the net proceeds of sales that have settled. For `cash_swing`, NSE T+1
+    /// delivery CNC sales credit `swing_sale_credit_bps` (default 80%) on the
+    /// same session as buy-only cash scoped strictly to `cash_swing`, settling
+    /// the remainder on the next session date.
     pub fn sleeve_spendable_cash(&self, sleeve: SleeveId, now: i64) -> Result<Amount> {
         let today = crate::time::Timestamp::from_epoch_millis(now)?.ist_date();
-        self.fills
+        let from_fills = self
+            .fills
             .iter()
             .filter(|fill| fill.sleeve == sleeve)
             .try_fold(self.sleeve_allocation(sleeve)?, |cash, fill| {
@@ -881,14 +922,34 @@ impl Portfolio {
                     .price
                     .amount()
                     .checked_mul(Amount::from_unsigned(fill.units))?;
-                Ok(if fill.buy {
+                Ok::<Amount, Box<dyn std::error::Error>>(if fill.buy {
                     cash.checked_sub(n.checked_add(fill.fee)?)?
-                } else if fill.settled(today)? {
-                    cash.checked_add(n.checked_sub(fill.fee)?)?
                 } else {
-                    cash
+                    let net = n.checked_sub(fill.fee)?;
+                    if fill.settled(today)? {
+                        cash.checked_add(net)?
+                    } else if sleeve == SleeveId::CashSwing
+                        && net > Amount::ZERO
+                        && self.swing_sale_credit_bps > 0
+                    {
+                        let net_paise =
+                            i64::try_from(net.checked_floor_ratio(Amount::from_paise(1))?)?;
+                        let credit_paise = net_paise
+                            .saturating_mul(i64::from(self.swing_sale_credit_bps))
+                            / 10_000;
+                        cash.checked_add(Amount::from_paise(credit_paise))?
+                    } else {
+                        cash
+                    }
                 })
-            })
+            })?;
+        self.corporate_adjustments
+            .iter()
+            .filter(|adj| adj.sleeve == sleeve)
+            .try_fold(
+                from_fills,
+                |cash, adj| Ok(cash.checked_add(adj.cash_delta)?),
+            )
     }
 
     /// Sale proceeds of the sleeve that have not settled at `now`.
@@ -1102,9 +1163,36 @@ impl Portfolio {
                     .enumerate()
                     .map(|(index, conversion)| (conversion.at, 2, index)),
             )
+            .chain(
+                self.corporate_adjustments
+                    .iter()
+                    .enumerate()
+                    .map(|(index, adj)| (adj.at, 3, index)),
+            )
             .collect::<Vec<_>>();
         events.sort_by_key(|(at, kind, _)| (*at, *kind));
         for (_, kind, index) in events {
+            if kind == 3 {
+                let adj = &self.corporate_adjustments[index];
+                let lot = held
+                    .get_mut(&adj.instrument_key)
+                    .ok_or("corporate_adjustment_without_position")?;
+                if lot.sleeve != adj.sleeve
+                    || lot.product != adj.product
+                    || lot.units != adj.units_before
+                    || adj.units_after == 0
+                {
+                    return Err("corporate_adjustment_reconciliation".into());
+                }
+                lot.units = adj.units_after;
+                lot.entry = adj.entry_after;
+                cash = cash.checked_add(adj.cash_delta)?;
+                let sleeve = sleeves
+                    .get_mut(&adj.sleeve)
+                    .ok_or("corporate_adjustment_sleeve_unknown")?;
+                *sleeve = sleeve.checked_add(adj.cash_delta)?;
+                continue;
+            }
             if kind == 2 {
                 let c = &self.conversions[index];
                 let lot = held
@@ -1643,6 +1731,124 @@ impl Portfolio {
         next.reconcile()?;
         *self = next;
         Ok(recorded)
+    }
+
+    /// Apply one official corporate action (`Split`, `Bonus`, or ex-date
+    /// `Dividend`) to any held CNC lot matching `action.event.symbol()`.
+    /// Splits and bonuses scale units and divide entry cost without moving
+    /// cash; dividends credit cash on the ex-date with an explicit
+    /// `paper_simplification:ex_date_credit` label to match back-adjusted bars.
+    pub fn apply_corporate_action(
+        &mut self,
+        now: i64,
+        action: &crate::book::CorporateAction,
+    ) -> Result<Option<CorporateAdjustment>> {
+        use crate::book::PositionEvent;
+        let symbol = action.event.symbol();
+        let Some(existing) = self.positions.get(symbol) else {
+            return Ok(None);
+        };
+        if existing.product != Product::Cnc {
+            return Ok(None);
+        }
+        let mut next = self.clone();
+        let position = next
+            .positions
+            .get_mut(symbol)
+            .ok_or("corporate_adjustment_without_position")?;
+        let units_before = position.units;
+        let (units_after, entry_after, cash_delta, note) = match &action.event {
+            PositionEvent::Split {
+                from_units,
+                to_units,
+                ..
+            } => {
+                if *from_units == 0 || *to_units == 0 {
+                    return Err("corporate_action_invalid".into());
+                }
+                let scaled = u128::from(units_before)
+                    .checked_mul(u128::from(*to_units))
+                    .ok_or("corporate_action_overflow")?;
+                if !scaled.is_multiple_of(u128::from(*from_units)) {
+                    return Err("corporate_action_fractional_units".into());
+                }
+                let new_units = u64::try_from(scaled / u128::from(*from_units))?;
+                let total_cost = position
+                    .entry
+                    .amount()
+                    .checked_mul(Amount::from_unsigned(units_before))?;
+                let new_entry =
+                    Price::try_from(total_cost.checked_div(Amount::from_unsigned(new_units))?)?;
+                (
+                    new_units,
+                    new_entry,
+                    Amount::ZERO,
+                    format!("split:{from_units}:{to_units}"),
+                )
+            }
+            PositionEvent::Bonus { held, bonus, .. } => {
+                if *held == 0 || *bonus == 0 {
+                    return Err("corporate_action_invalid".into());
+                }
+                let added = u128::from(units_before)
+                    .checked_mul(u128::from(*bonus))
+                    .ok_or("corporate_action_overflow")?;
+                if !added.is_multiple_of(u128::from(*held)) {
+                    return Err("corporate_action_fractional_units".into());
+                }
+                let new_units = units_before
+                    .checked_add(u64::try_from(added / u128::from(*held))?)
+                    .ok_or("corporate_action_overflow")?;
+                let total_cost = position
+                    .entry
+                    .amount()
+                    .checked_mul(Amount::from_unsigned(units_before))?;
+                let new_entry =
+                    Price::try_from(total_cost.checked_div(Amount::from_unsigned(new_units))?)?;
+                (
+                    new_units,
+                    new_entry,
+                    Amount::ZERO,
+                    format!("bonus:{held}:{bonus}"),
+                )
+            }
+            PositionEvent::Dividend { per_unit_paise, .. } => {
+                if *per_unit_paise <= 0 {
+                    return Err("corporate_action_invalid".into());
+                }
+                let credit_paise = i64::try_from(
+                    i128::from(units_before)
+                        .checked_mul(i128::from(*per_unit_paise))
+                        .ok_or("corporate_action_overflow")?,
+                )?;
+                (
+                    units_before,
+                    position.entry,
+                    Amount::from_paise(credit_paise),
+                    "paper_simplification:ex_date_credit".into(),
+                )
+            }
+            _ => return Err("corporate_action_invalid".into()),
+        };
+        let adj = CorporateAdjustment {
+            at: now,
+            action_id: action.action_id.clone(),
+            instrument_key: symbol.to_owned(),
+            sleeve: position.sleeve,
+            product: position.product,
+            units_before,
+            units_after,
+            entry_after,
+            cash_delta,
+            note,
+        };
+        position.units = units_after;
+        position.entry = entry_after;
+        next.cash = next.cash.checked_add(cash_delta)?;
+        next.corporate_adjustments.push(adj.clone());
+        next.reconcile()?;
+        *self = next;
+        Ok(Some(adj))
     }
 
     /// FIFO leaves the most recent buy units in the book.

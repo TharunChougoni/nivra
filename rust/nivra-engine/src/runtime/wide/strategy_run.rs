@@ -358,6 +358,11 @@ impl StrategyRun {
                 "strategy_id": e.strategy_id, "basis": "accepted", "author": e.author,
                 "summary": e.summary, "registered_at_ms": e.registered_at_ms,
             }),
+            Running::SwingAccepted(e) => json!({
+                "strategy_id": e.strategy_id, "basis": "accepted", "author": e.author,
+                "anchor_date": e.anchor_date, "summary": e.summary,
+                "registered_at_ms": e.registered_at_ms,
+            }),
             Running::Fallback(reference) => json!({
                 "strategy_id": run_id, "basis": "fallback", "name": reference.name,
                 "source_sha256": digest(reference.source),

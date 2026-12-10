@@ -26,6 +26,7 @@ use std::{
 
 mod book;
 mod diagnostics;
+pub mod plan;
 mod simulation;
 #[cfg(test)]
 mod tests;

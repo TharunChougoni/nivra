@@ -40,6 +40,8 @@ pub(crate) mod choice;
 pub(crate) mod options;
 pub(crate) mod reference;
 pub(crate) mod review;
+pub(crate) mod swing;
+pub(crate) use swing::SwingEntry;
 
 const ENTRY_VERSION: u32 = 3;
 const MAX_ENTRY_BYTES: u64 = 65_536;
@@ -749,7 +751,10 @@ impl Library {
                 ),
                 ..Resolved::default()
             },
-            SleeveId::CashSwing => Resolved::default(),
+            SleeveId::CashSwing => Resolved {
+                lane_selection: latest_choice(&self.controls()?, SleeveId::CashSwing, None, digest),
+                ..Resolved::default()
+            },
         })
     }
 
@@ -799,6 +804,9 @@ impl Library {
             }
             Some(id) if policy.sleeve == SleeveId::Options => {
                 Some(self.runnable_options(id, policy.slot)??.strategy_id)
+            }
+            Some(id) if policy.sleeve == SleeveId::CashSwing => {
+                Some(self.runnable_swing(id)??.strategy_id)
             }
             Some(id) => {
                 let full = find(&resolved, id)?;

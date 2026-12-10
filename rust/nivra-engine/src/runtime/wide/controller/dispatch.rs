@@ -100,6 +100,7 @@ impl Controller {
             if prepared {
                 self.prepare_universe(t)?;
                 self.prepare_options(t)?;
+                self.prepare_swing_plan(t)?;
                 let elapsed = timer.phase("prepare");
                 self.latency.record(Stage::Prepare, elapsed);
                 self.drain_pushed()?;
@@ -134,6 +135,7 @@ impl Controller {
         }
         self.prepare_universe(t)?;
         self.prepare_options(t)?;
+        self.prepare_swing_plan(t)?;
         let elapsed = timer.phase("prepare");
         self.latency.record(Stage::Prepare, elapsed);
         // Slow phases follow; between them the fast path commits pushed

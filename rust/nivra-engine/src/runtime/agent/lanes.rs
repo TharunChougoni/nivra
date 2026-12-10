@@ -765,7 +765,17 @@ impl<'a> LaneRunner<'a> {
                     SleeveId::Options => {
                         apply_options_selection(self.c, self.cfg, slot, &selection, &id, now)
                     }
-                    SleeveId::CashSwing => Err("agent_strategy_select_swing_not_running".into()),
+                    SleeveId::CashSwing => (|| -> Result<_> {
+                        let root = crate::runtime::strategy_library::root(self.c)?;
+                        let policy = self.cfg.sleeve_policy(SleeveId::CashSwing)?;
+                        crate::runtime::strategy_library::Library::at(root).select_by_lane(
+                            selection.strategy_id.as_deref(),
+                            &policy,
+                            &selection.reason,
+                            Some(&id),
+                            now,
+                        )
+                    })(),
                 };
                 let line = match result {
                     Ok(resolved) => json!({

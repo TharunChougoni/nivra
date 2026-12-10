@@ -111,14 +111,18 @@
       "square_off_minute": 915
     },
     "cash_swing": {
-      "capital": "0",
+      "capital": "150000",
       "sizing": {
-        "risk_per_trade_bps": 50,
+        "risk_per_trade_bps": 1000,
         "max_position_bps": 2500,
-        "max_positions": 4,
-        "min_order_rupees": "200"
+        "max_positions": 5,
+        "min_order_rupees": "500"
       },
-      "drawdown_bps": 1500
+      "drawdown_bps": 1500,
+      "sale_credit_bps": 8000,
+      "max_shortfall_bps": 150,
+      "open_from_minute": 555,
+      "open_until_minute": 585
     }
   },
   "paper_costs": {

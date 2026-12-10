@@ -167,6 +167,36 @@ pub struct SwingSleeveConfig {
     pub capital: Amount,
     pub sizing: SizingPolicy,
     pub drawdown_bps: u32,
+    /// Same-day spendable credit on CNC delivery sale proceeds, in bps
+    /// (NSE T+1 default: 8000 = 80%). Remainder settles on D+1.
+    #[serde(default = "default_swing_sale_credit_bps")]
+    pub sale_credit_bps: u32,
+    /// Maximum adverse opening shortfall (in bps vs official open / plan
+    /// reference price) before an opening swing order is abandoned.
+    #[serde(default = "default_swing_max_shortfall_bps")]
+    pub max_shortfall_bps: u32,
+    /// Opening rebalance window start (IST minute since midnight; default 09:15 = 555).
+    #[serde(default = "default_swing_open_from_minute")]
+    pub open_from_minute: u32,
+    /// Opening rebalance window end (IST minute since midnight; default 09:45 = 585).
+    #[serde(default = "default_swing_open_until_minute")]
+    pub open_until_minute: u32,
+}
+
+fn default_swing_sale_credit_bps() -> u32 {
+    8_000
+}
+
+fn default_swing_max_shortfall_bps() -> u32 {
+    150
+}
+
+fn default_swing_open_from_minute() -> u32 {
+    555
+}
+
+fn default_swing_open_until_minute() -> u32 {
+    585
 }
 
 /// When MIS entries stop and when open MIS lots square off, in IST minutes
@@ -288,6 +318,13 @@ impl SleeveConfigs {
             && window.square_off_minute < session_end_minute)
         {
             return Err("mis_window_invalid".into());
+        }
+        if !((1..=10_000).contains(&self.cash_swing.sale_credit_bps)
+            && (1..=5_000).contains(&self.cash_swing.max_shortfall_bps)
+            && self.cash_swing.open_from_minute < self.cash_swing.open_until_minute
+            && self.cash_swing.open_until_minute <= session_end_minute)
+        {
+            return Err("swing_config_invalid".into());
         }
         if self.capital()? <= Amount::ZERO {
             return Err("positive_paper_capital_required".into());

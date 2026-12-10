@@ -15,6 +15,7 @@
 //! stand-down there runs nothing. Paper only.
 use super::options::OptionsEntry;
 use super::reference::{self, FALLBACK_PREFIX, ReferenceAction};
+use super::swing::SwingEntry;
 use super::{Entry, Library, Resolved, build_mismatch};
 use crate::runtime::Result;
 use nivra_core::book::{SessionSlot, SleeveId};
@@ -29,6 +30,8 @@ pub(crate) enum Running {
     },
     /// An accepted options version.
     OptionsAccepted(Box<OptionsEntry>),
+    /// An accepted `archive_bars_luau_v1` CNC swing version.
+    SwingAccepted(Box<SwingEntry>),
     Fallback(ReferenceAction),
 }
 
@@ -38,6 +41,7 @@ impl Running {
         match self {
             Self::Accepted { entry, .. } => entry.strategy_id.clone(),
             Self::OptionsAccepted(entry) => entry.strategy_id.clone(),
+            Self::SwingAccepted(entry) => entry.strategy_id.clone(),
             Self::Fallback(reference) => reference.run_id(),
         }
     }
@@ -45,6 +49,7 @@ impl Running {
         match self {
             Self::Accepted { entry, .. } => &entry.params,
             Self::OptionsAccepted(entry) => &entry.params,
+            Self::SwingAccepted(entry) => &entry.params,
             Self::Fallback(reference) => &reference.params,
         }
     }
@@ -52,7 +57,7 @@ impl Running {
     pub(crate) fn top_n(&self) -> Result<usize> {
         match self {
             Self::Accepted { report, .. } => accepted_top_n(report),
-            Self::OptionsAccepted(_) | Self::Fallback(_) => Ok(20),
+            Self::OptionsAccepted(_) | Self::SwingAccepted(_) | Self::Fallback(_) => Ok(20),
         }
     }
     /// The exact source bytes it runs.
@@ -60,13 +65,14 @@ impl Running {
         match self {
             Self::Accepted { entry, .. } => library.source(entry),
             Self::OptionsAccepted(entry) => library.source_bytes(&entry.source_sha256),
+            Self::SwingAccepted(entry) => library.source_bytes(&entry.source_sha256),
             Self::Fallback(reference) => Ok(reference.source.to_vec()),
         }
     }
     /// `accepted` for a library version, else `fallback`.
     pub(crate) fn basis(&self) -> &'static str {
         match self {
-            Self::Accepted { .. } | Self::OptionsAccepted(_) => "accepted",
+            Self::Accepted { .. } | Self::OptionsAccepted(_) | Self::SwingAccepted(_) => "accepted",
             Self::Fallback(_) => "fallback",
         }
     }
@@ -141,6 +147,7 @@ impl Choice {
         match &self.running {
             Some(Running::Accepted { entry, .. }) => return Some(&entry.strategy_id),
             Some(Running::OptionsAccepted(entry)) => return Some(&entry.strategy_id),
+            Some(Running::SwingAccepted(entry)) => return Some(&entry.strategy_id),
             _ => {}
         }
         self.runnable(library)
@@ -198,6 +205,43 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
                 "strategy_lane_stood_down"
             } else {
                 blocked.unwrap_or("no_active_strategy")
+            }),
+        });
+    }
+    if policy.sleeve == SleeveId::CashSwing {
+        let stood_down = lane_choice == Some(None);
+        if !stood_down && let Some(id) = lane_choice.flatten().filter(|id| !is_fallback(id)) {
+            match library.runnable_swing(id) {
+                Ok(Ok(entry)) => {
+                    return Ok(Choice {
+                        resolved,
+                        running: Some(Running::SwingAccepted(Box::new(entry))),
+                        reason: None,
+                    });
+                }
+                Ok(Err(reason)) => {
+                    return Ok(Choice {
+                        resolved,
+                        running: None,
+                        reason: Some(reason),
+                    });
+                }
+                Err(_) => {
+                    return Ok(Choice {
+                        resolved,
+                        running: None,
+                        reason: Some("strategy_library_unavailable"),
+                    });
+                }
+            }
+        }
+        return Ok(Choice {
+            resolved,
+            running: None,
+            reason: Some(if stood_down {
+                "strategy_lane_stood_down"
+            } else {
+                "no_active_strategy"
             }),
         });
     }

@@ -118,7 +118,7 @@ its own lots, and has its own loss and drawdown limits.
 | --- | --- | --- | --- |
 | `options` | Nifty options from `strategy_execution.options_fallback` | NRML | Today |
 | `cash_intraday` | Cash-equity action strategies | MIS | Today |
-| `cash_swing` | Cash equity held across sessions | CNC | Not yet: keep `capital` at `"0"` until the swing executor ships |
+| `cash_swing` | Cash equity held across sessions (`archive_bars_luau_v1` nightly rebalance) | CNC | Today |
 
 The book's capital is the sum of the three sleeve capitals. There is no
 top-level `capital`; the config refuses one as an unknown field. A config
@@ -163,6 +163,9 @@ without all three sleeves is invalid.
 | `entry_cutoff_minute` | IST minute, default `905` (15:05) | `cash_intraday` only: buys at or after it are refused with `mis_entry_cutoff_reached` |
 | `square_off_minute` | IST minute, default `915` (15:15) | `cash_intraday` only: open MIS lots sell at the first fresh bid at or after it |
 | `slot_schedule` | 3 non-overlapping `{slot, entry_from, entry_until, flatten_at}` windows (default NSE: `open` 560–630/645, `midday` 645–780/795, `afternoon` 795–895/915) | `options` only: entries run in `entry_from..entry_until`, open lots ride stops/targets through `flatten_at`, then hand off (`slot_end`) before the next slot starts (stuck cutoff 10 min after `afternoon.flatten_at`) |
+| `sale_credit_bps` | 1 to 10000, default `8000` (80%) | `cash_swing` only: same-day spendable `BuyOnly` credit on delivery CNC sale proceeds (remainder settles D+1) |
+| `max_shortfall_bps` | 1 to 5000, default `150` | `cash_swing` only: maximum adverse opening shortfall vs plan reference price before abandoning an order as `abandoned_shortfall` |
+| `open_from_minute` / `open_until_minute` | IST minutes, default `555` (09:15) / `585` (09:45) | `cash_swing` only: opening rebalance execution window; orders still pending at `open_until_minute` expire as `abandoned_window` |
 
 `cash_swing` has no `loss_bps`: a swing sleeve holds across sessions, so one
 bad day must not stop it buying. Setting `loss_bps` there fails the config

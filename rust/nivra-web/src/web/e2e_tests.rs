@@ -327,6 +327,12 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
             "authority": {"state": "active", "slot": "open", "generation": 1, "since_ms": null},
             "slots": {"open": {"entry_from": 560, "entry_until": 630, "flatten_at": 645, "accepted_count": 0}}
         },
+        "swing_plan": {
+            "plan_date": "2026-10-29",
+            "present": true,
+            "filled": 2,
+            "pending": 0
+        },
         "capital": p.allocation().unwrap(),
         "sleeves": p.sleeve_views().unwrap(),
         "portfolio": p,
@@ -389,6 +395,7 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
         body["options_authority"],
         view.lock().unwrap()["options_authority"]
     );
+    assert_eq!(body["swing_plan"], view.lock().unwrap()["swing_plan"]);
 
     // Verify summary publisher + event_feed notification.
     let cursor = crate::event_feed::snapshot(0)["next"].as_u64().unwrap();

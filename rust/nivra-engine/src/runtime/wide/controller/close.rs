@@ -213,6 +213,34 @@ impl Controller {
         ensure_actions(&self.db)?;
         book_db::reconcile(&self.db)?;
         self.p = load_wide(&mut self.db, &next)?;
+        // Apply official ex-date corporate actions (Split, Bonus, ex-date Dividend)
+        // to held CNC lots when adopting a new session with archive access.
+        let held_cnc_keys: Vec<String> = self
+            .p
+            .positions
+            .values()
+            .filter(|pos| pos.product == nivra_core::book::Product::Cnc)
+            .map(|pos| pos.instrument.key.clone())
+            .collect();
+        if !held_cnc_keys.is_empty()
+            && let Ok(mut archive_db) = crate::runtime::market_archive::open(&next)
+        {
+            let key_refs: Vec<&str> = held_cnc_keys.iter().map(String::as_str).collect();
+            if let Ok(actions) = nivra_store::market_archive::corporate_actions(
+                &mut archive_db,
+                &key_refs,
+                next.session,
+                next.session,
+            ) {
+                let _ = crate::runtime::swing::apply_corporate_actions_for_session(
+                    &mut self.p,
+                    next.session,
+                    &actions,
+                    now,
+                );
+            }
+        }
+        self.swing_plan_done_for = None;
         if !self.p.closed {
             self.p.risk_evaluate(now)?;
         }
@@ -254,6 +282,8 @@ impl Controller {
         self.pending_options = None;
         self.pending_coverage = None;
         self.coverage_retry_at = 0;
+        self.pending_swing_plan = None;
+        self.swing_plan_retry_at = 0;
         self.tradable.clear();
         self.tradable_by_key.clear();
         if let Ok(mut catalog) = self.instrument_catalog.lock() {

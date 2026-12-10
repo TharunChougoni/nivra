@@ -75,3 +75,37 @@ pub(crate) fn review_source(
         reviewed_at_ms: now_ms,
     })
 }
+
+/// Deterministic Luau static check for `archive_bars_luau_v1` swing strategies:
+/// validates UTF-8, compiles inside the hardened bar sandbox, executes top-level
+/// initialization under budget, and verifies `on_bars` is defined.
+pub(crate) fn review_bar_source(
+    source: &[u8],
+    params_json: &str,
+    cached: Option<&EntryReview>,
+    now_ms: i64,
+) -> std::result::Result<EntryReview, Vec<String>> {
+    let text = std::str::from_utf8(source).map_err(|_| vec!["source_not_utf8".into()])?;
+    nivra_luau::luau::bar::BarVm::new(&nivra_luau::luau::bar::BarWorkerInit {
+        source: text.to_owned(),
+        params_json: params_json.to_owned(),
+        memory_limit: nivra_luau::luau::BAR_MEMORY_LIMIT as u64,
+        wall_ms: 2_000,
+    })
+    .map_err(|e| vec![e.to_string()])?;
+    let source_sha256 = digest(source);
+    if let Some(existing) = cached
+        && existing.is_current(&source_sha256)
+    {
+        return Ok(existing.clone());
+    }
+    Ok(EntryReview {
+        verdict: "safe".into(),
+        model: STATIC_CHECK_MODEL.into(),
+        source_sha256,
+        runner_sha256: runner_sha256(),
+        policy_sha256: review_policy_sha256(),
+        reasons: Vec::new(),
+        reviewed_at_ms: now_ms,
+    })
+}

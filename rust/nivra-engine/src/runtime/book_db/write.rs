@@ -22,7 +22,7 @@ fn ledger_exit_reason(reason: Option<ExitReason>) -> LedgerExitReason {
         Some(ExitReason::ConversionUnwind) => LedgerExitReason::ConversionUnwind,
         Some(ExitReason::Expiry) => LedgerExitReason::ExpirySettle,
         Some(ExitReason::Halt) => LedgerExitReason::Operator,
-        None => LedgerExitReason::SwingExit,
+        Some(ExitReason::SwingExit) | None => LedgerExitReason::SwingExit,
     }
 }
 
@@ -316,6 +316,76 @@ pub(crate) fn save_tx(
                 alloc.amount.to_string(),
                 alloc.at_ms,
                 alloc.reason,
+            ],
+        )?;
+    }
+
+    // 2b. Append any new corporate adjustments into `book_corporate_meta` and `BookStore`.
+    let recorded_corp: usize =
+        tx.query_row("SELECT count(*) FROM book_corporate_meta", [], |r| {
+            Ok(r.get::<_, i64>(0)? as usize)
+        })?;
+    for (idx, adj) in p
+        .corporate_adjustments
+        .iter()
+        .enumerate()
+        .skip(recorded_corp)
+    {
+        let adj_session = ist_day(adj.at)
+            .unwrap_or(current_session)
+            .max(current_session);
+        advance_session_if_needed(tx, &mut current_session, adj_session, adj.at)?;
+        let event = if let Some(rest) = adj.note.strip_prefix("split:") {
+            let (from_s, to_s) = rest.split_once(':').ok_or("corporate_action_invalid")?;
+            PositionEvent::Split {
+                symbol: adj.instrument_key.clone(),
+                from_units: from_s.parse()?,
+                to_units: to_s.parse()?,
+            }
+        } else if let Some(rest) = adj.note.strip_prefix("bonus:") {
+            let (held_s, bonus_s) = rest.split_once(':').ok_or("corporate_action_invalid")?;
+            PositionEvent::Bonus {
+                symbol: adj.instrument_key.clone(),
+                held: held_s.parse()?,
+                bonus: bonus_s.parse()?,
+            }
+        } else {
+            let per_unit = if adj.units_before > 0 {
+                amount_to_paise(adj.cash_delta)? / i64::try_from(adj.units_before)?
+            } else {
+                0
+            };
+            PositionEvent::Dividend {
+                symbol: adj.instrument_key.clone(),
+                per_unit_paise: per_unit,
+                proceeds: Availability::Settled,
+            }
+        };
+        let record = EventRecord {
+            event_id: format!("corp:{idx}:{}", adj.action_id),
+            sleeve: adj.sleeve,
+            session: adj_session,
+            at_ms: adj.at,
+            event,
+        };
+        book_store::record_position_event_tx(tx, &record).map_err(|e| Fail::new(e.0))?;
+        tx.execute(
+            "INSERT INTO book_corporate_meta (
+                idx, at_ms, action_id, instrument_key, sleeve, product,
+                units_before, units_after, entry_after, cash_delta, note
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                idx as i64,
+                adj.at,
+                adj.action_id,
+                adj.instrument_key,
+                adj.sleeve.as_str(),
+                adj.product.as_str(),
+                i64::try_from(adj.units_before)?,
+                i64::try_from(adj.units_after)?,
+                adj.entry_after.amount().to_string(),
+                adj.cash_delta.to_string(),
+                adj.note,
             ],
         )?;
     }

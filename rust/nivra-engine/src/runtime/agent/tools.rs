@@ -131,8 +131,8 @@ fn strategy_select_definition() -> Value {
             "properties":{
                 "sleeve":{
                     "type":"string",
-                    "enum":["cash","options"],
-                    "description":"The sleeve this choice is for. Omitted means cash."
+                    "enum":["cash_intraday","options","cash_swing","cash"],
+                    "description":"The sleeve this choice is for. Omitted means cash_intraday."
                 },
                 "slot":{
                     "type":["string","null"],
@@ -265,9 +265,13 @@ impl LaneHost<'_> {
             SleeveId::Options if !self.bridge.cfg.runs_options(self.bridge.c) => {
                 return Err("agent_strategy_select_options_disabled".into());
             }
-            // The swing sleeve has no strategy executor yet.
-            SleeveId::CashSwing => return Err("agent_strategy_select_swing_not_running".into()),
-            SleeveId::CashIntraday | SleeveId::Options => {}
+            SleeveId::CashSwing
+                if self.bridge.c.sleeves.cash_swing.capital
+                    <= nivra_core::finance::Amount::ZERO =>
+            {
+                return Err("agent_strategy_select_swing_unfunded".into());
+            }
+            SleeveId::CashIntraday | SleeveId::Options | SleeveId::CashSwing => {}
         }
         let root = crate::runtime::strategy_library::root(self.bridge.c)
             .map_err(|_| "strategy_library_unavailable".to_owned())?;

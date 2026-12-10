@@ -30,7 +30,10 @@ pub use slots::{
     AuthorityChange, OptionsAuthority, SessionSlot, SlotPhase, SlotSchedule, SlotWindow,
 };
 pub use state::BookState;
-pub use swing::{SwingOrder, SwingOrderState, SwingPlan};
+pub use swing::{
+    SwingOrder, SwingOrderState, SwingPlan, SwingRebalanceOrder, SwingRebalancePlan,
+    SwingRebalanceState, SwingTrackingDiff, evaluate_swing_shortfall, reconcile_swing_holdings,
+};
 
 /// A bounded snake_case failure code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

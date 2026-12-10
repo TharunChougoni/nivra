@@ -76,7 +76,10 @@ pub(super) fn advance(
         }
     };
     let reopen = match holdout.state.as_str() {
-        "retired" if holdout.verdict.as_deref() == Some("keep") => return Ok("holdout_passed"),
+        "retired" if holdout.verdict.as_deref() == Some("keep") => {
+            register_confirmed_swing_finalist(c, store, campaign, &holdout, None, now);
+            return Ok("holdout_passed");
+        }
         "retired" => return Ok("holdout_finished"),
         "opened" if rerunnable(store, campaign, &holdout, selection_holdout)? => true,
         "opened" => {
@@ -123,13 +126,87 @@ pub(super) fn advance(
         ),
     };
     report["confirmation_mode"] = json!(mode);
-    let evidence = store.put_object(&serde_json::to_vec(&report)?)?;
+    let report_bytes = serde_json::to_vec(&report)?;
+    let evidence = store.put_object(&report_bytes)?;
     store.finish_holdout(campaign.id, verdict, Some(&evidence))?;
+    if verdict == "keep" {
+        register_confirmed_swing_finalist(c, store, campaign, &holdout, Some(&report_bytes), now);
+    }
     Ok(if verdict == "keep" {
         "holdout_passed"
     } else {
         "holdout_finished"
     })
+}
+
+/// Auto-register a confirmed daily `archive_bars_luau_v1` finalist into the
+/// `cash_swing` strategy library so `cash_swing` can execute it directly
+/// without manual `quote_replay` translation.
+fn register_confirmed_swing_finalist(
+    c: &Config,
+    store: &Store,
+    campaign: &Campaign,
+    holdout: &Holdout,
+    report_bytes: Option<&[u8]>,
+    now: i64,
+) {
+    let register = || -> Result<()> {
+        let finalist = store
+            .experiment(holdout.finalist)?
+            .ok_or("research_finalist_unavailable")?;
+        let manifest: BarManifest =
+            serde_json::from_slice(&store.object(&finalist.manifest_blob)?)?;
+        if manifest.window.unit != nivra_store::market_archive::BarUnit::Day {
+            return Ok(());
+        }
+        let source = store.object(&finalist.source_blob)?;
+        let params: Value = serde_json::from_slice(&store.object(&finalist.params_blob)?)?;
+        let owned_report;
+        let report_slice: &[u8] = if let Some(bytes) = report_bytes {
+            bytes
+        } else if let Some(blob) = holdout.evidence.as_deref() {
+            owned_report = store.object(blob)?;
+            &owned_report
+        } else {
+            owned_report = serde_json::to_vec(&json!({
+                "campaign": campaign.name,
+                "experiment_id": finalist.id,
+                "verdict": "keep",
+            }))?;
+            &owned_report
+        };
+        let summary = json!({
+            "campaign": campaign.name,
+            "experiment_id": finalist.id,
+            "net_pnl": finalist.score.as_ref().map(|s| s.net_pnl),
+            "anchor_date": manifest.window.from,
+        });
+        let root = crate::runtime::strategy_library::root(c)?;
+        let library = crate::runtime::strategy_library::Library::at(root);
+        let _ = library.register_swing(
+            &source,
+            &params,
+            manifest.window.from,
+            report_slice,
+            summary,
+            crate::runtime::strategy_library::Author {
+                lane: "autoresearch".into(),
+                model: None,
+                model_revision: None,
+                turn_id: None,
+                session: Some(ist_date(now)),
+            },
+            now,
+        )?;
+        Ok(())
+    };
+    if let Err(error) = register() {
+        eprintln!(
+            "swing_finalist_register_failed campaign={} reason={}",
+            campaign.name,
+            crate::runtime::harness::failure_reason(error.as_ref())
+        );
+    }
 }
 
 /// Whether an opened confirmation may run again: one over the campaign's own

@@ -37,6 +37,7 @@ pub mod strategy;
 pub mod strategy_library;
 mod strategy_rotation;
 pub mod subscription_plan;
+pub(crate) mod swing;
 pub(crate) mod systemd;
 pub(crate) use nivra_web::transcript;
 pub(crate) use nivra_web::web;

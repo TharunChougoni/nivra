@@ -130,6 +130,10 @@ pub(super) struct Controller {
     /// delay a protective exit.
     pub(super) pending_coverage: Option<prepare::Sweep>,
     coverage_retry_at: i64,
+    /// Nightly/pre-open `cash_swing` rebalance plan generation, off this thread
+    /// so archive daily-bar reads never block protective exits.
+    pending_swing_plan: Option<prepare::SwingPlanJob>,
+    swing_plan_retry_at: i64,
     events: Inbox,
     next_maintenance: i64,
     active: bool,
@@ -170,6 +174,9 @@ pub(super) struct Controller {
     last_scan: i64,
     /// When the scanner was last written to the book.
     last_scanner_checkpoint: i64,
+    /// Session date whose `cash_swing` opening rebalance plan is already
+    /// terminal (or absent), so `trade_session` skips SQLite lookups per tick.
+    swing_plan_done_for: Option<NaiveDate>,
     scan: Scanner,
     retry: i64,
     rollover_seen: bool,
@@ -734,6 +741,8 @@ impl Controller {
             pending_options: None,
             pending_coverage: None,
             coverage_retry_at: 0,
+            pending_swing_plan: None,
+            swing_plan_retry_at: 0,
             events,
             next_maintenance: 0,
             active: false,
@@ -768,6 +777,7 @@ impl Controller {
             feed_worker: None,
             last_scan: 0,
             last_scanner_checkpoint: millis(),
+            swing_plan_done_for: None,
             scan,
             retry: 0,
             rollover_seen: false,

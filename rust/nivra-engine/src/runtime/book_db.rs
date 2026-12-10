@@ -147,6 +147,44 @@ CREATE TABLE IF NOT EXISTS book_conversion_meta (
     to_product TEXT NOT NULL CHECK (to_product IN ('mis', 'cnc', 'nrml')),
     units INTEGER NOT NULL CHECK (units > 0)
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS book_corporate_meta (
+    idx INTEGER PRIMARY KEY,
+    at_ms INTEGER NOT NULL,
+    action_id TEXT NOT NULL,
+    instrument_key TEXT NOT NULL,
+    sleeve TEXT NOT NULL CHECK (sleeve IN ('options', 'cash_intraday', 'cash_swing')),
+    product TEXT NOT NULL CHECK (product IN ('mis', 'cnc', 'nrml')),
+    units_before INTEGER NOT NULL CHECK (units_before > 0),
+    units_after INTEGER NOT NULL CHECK (units_after > 0),
+    entry_after TEXT NOT NULL,
+    cash_delta TEXT NOT NULL,
+    note TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS swing_rebalance_plans (
+    plan_date TEXT PRIMARY KEY,
+    basis_date TEXT NOT NULL,
+    strategy_id TEXT NOT NULL,
+    bars_digest TEXT NOT NULL,
+    plan_digest TEXT NOT NULL,
+    tracking_diffs_json TEXT NOT NULL,
+    created_ms INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS swing_rebalance_orders (
+    plan_date TEXT NOT NULL REFERENCES swing_rebalance_plans (plan_date),
+    symbol TEXT NOT NULL CHECK (length(symbol) > 0),
+    side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+    units INTEGER NOT NULL CHECK (units > 0),
+    reference_paise INTEGER NOT NULL CHECK (reference_paise > 0),
+    plan_digest TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'filled', 'abandoned_shortfall', 'abandoned_window', 'abandoned_circuit')),
+    fill_idx INTEGER,
+    shortfall_bps INTEGER,
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (plan_date, symbol)
+) STRICT, WITHOUT ROWID;
 ";
 
 pub(super) fn amount_to_paise(amount: Amount) -> Result<i64> {
@@ -314,6 +352,7 @@ pub(super) fn parse_exit_reason(text: &str) -> Result<ExitReason> {
         "mis_square_off" => Ok(ExitReason::MisSquareOff),
         "conversion_unwind" => Ok(ExitReason::ConversionUnwind),
         "slot_end" => Ok(ExitReason::SlotEnd),
+        "swing_exit" => Ok(ExitReason::SwingExit),
         _ => Err("book_store_row_invalid".into()),
     }
 }
