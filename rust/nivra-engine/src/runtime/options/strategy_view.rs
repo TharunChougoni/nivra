@@ -6,11 +6,11 @@ use super::SpotQuote;
 use super::chain::{self, Chain};
 use crate::runtime::{Result, local, strategy::selection::executable};
 use nivra_core::{
+    book::SleeveId,
     decision::OptionEntryTerms,
     execution::{Portfolio, Scanner},
     feature_store::FeatureStore,
     market::OptionCatalog,
-    sleeve::Sleeve,
 };
 use serde::Serialize;
 
@@ -63,8 +63,7 @@ impl OptionView {
                 && OptionEntryTerms::capture(catalog, &row.instrument_key).is_some()
         });
         let today = portfolio.fills.iter().filter(|fill| {
-            Sleeve::of_key(&fill.instrument.key) == Sleeve::Options
-                && local(fill.at).date_naive() == session
+            fill.sleeve == SleeveId::Options && local(fill.at).date_naive() == session
         });
         Ok(Self {
             chain,

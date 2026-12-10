@@ -2,7 +2,7 @@
 use super::journal;
 use super::ops::{AGENT_FILES, AGENT_JOURNAL_MAX_BYTES};
 use super::*;
-use nivra_core::sleeve::Sleeve;
+use nivra_core::book::SleeveId;
 use serde_json::{Value, json};
 
 const MAX_HISTORY: usize = 100;
@@ -17,7 +17,7 @@ fn selection_row(line: Value) -> Value {
 
 fn read_selection_record(
     sessions: &Path,
-    sleeve: Sleeve,
+    sleeve: SleeveId,
 ) -> std::result::Result<Option<Value>, &'static str> {
     let path = sessions
         .join("strategy-rotation")
@@ -45,7 +45,7 @@ fn latest(root: &Path) -> std::result::Result<Vec<Value>, &'static str> {
         .and_then(|name| name.to_str())
         .and_then(|name| name.parse().ok());
     let mut records = Vec::new();
-    for sleeve in Sleeve::ALL {
+    for sleeve in SleeveId::ALL {
         if let Some(record) = read_selection_record(sessions, sleeve)? {
             let record_session = record["session"]
                 .as_str()

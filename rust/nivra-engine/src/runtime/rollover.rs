@@ -112,8 +112,8 @@ pub(super) fn original_config(c: &Config) -> Result<Config> {
             c.directory.join("paper.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
-        let body: String = db.query_row("SELECT body FROM state WHERE id=1", [], |r| r.get(0))?;
-        let portfolio: Portfolio = serde_json::from_str(&body)?;
+        let (_, portfolio) = super::book_db::load_bound(&db)?
+            .ok_or("paper_cost_transition_requires_closed_healthy_source")?;
         portfolio.reconcile()?;
         if !portfolio.closed
             || portfolio.stopped
@@ -181,10 +181,7 @@ pub(super) fn bound_state(c: &Config) -> Result<(Connection, String)> {
         return Err(Fail::new("rollover_book_identity_mismatch").into());
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let (bound, body): (String, String) =
-        db.query_row("SELECT binding,body FROM state WHERE id=1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
+    let (bound, body) = super::book_db::load_canonical(&db)?;
     if bound != binding {
         return Err(Fail::new("rollover_state_identity_mismatch").into());
     }
@@ -207,10 +204,7 @@ pub(super) fn bound_state_immutable(c: &Config) -> Result<(Connection, String)> 
         return Err(Fail::new("rollover_book_identity_mismatch").into());
     }
     let db = super::open_book_immutable(&path)?;
-    let (bound, body): (String, String) =
-        db.query_row("SELECT binding,body FROM state WHERE id=1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
+    let (bound, body) = super::book_db::load_canonical(&db)?;
     if bound != binding {
         return Err(Fail::new("rollover_state_identity_mismatch").into());
     }
@@ -830,10 +824,10 @@ pub(super) fn advance_pi(c: &Config, now: i64) -> Result<Option<Config>> {
     advance_checked(c, now, true)
 }
 
-fn configured_for_pi(c: &Config, session: NaiveDate) -> bool {
-    c.planner_config
-        .as_deref()
-        .and_then(|path| planner::PlannerConfig::load_for_session(path, session).ok())
+fn configured_for_pi(c: &Config) -> bool {
+    c.planner()
+        .ok()
+        .flatten()
         .is_some_and(|cfg| cfg.uses_pi_paper())
 }
 
@@ -844,8 +838,7 @@ fn advance_checked(c: &Config, now: i64, require_pi: bool) -> Result<Option<Conf
         // successor directory or the current pointer. Read the original policy
         // receipt as well because the selected planner file can change.
         let (db, body) = bound_state(c)?;
-        let target = serde_json::from_value(plan["session"].clone())?;
-        if (require_pi || configured_for_pi(c, c.session)) && !configured_for_pi(c, target) {
+        if require_pi && !configured_for_pi(c) {
             return Err(Fail::new("rollover_pi_paper_config_required").into());
         }
         Some((db, body))

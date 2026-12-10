@@ -363,6 +363,10 @@ impl MarketArchiveSettings {
     }
 }
 
+/// Largest paper config the binary reads: the paper settings and the inline
+/// planner.
+pub const CONFIG_MAX_BYTES: u64 = 262_144;
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -431,8 +435,14 @@ pub struct Config {
     /// Explicit prior config evidence for a closed source session's cost-only rollover.
     #[serde(default, skip_serializing)]
     pub paper_cost_transition: Option<PaperCostTransition>,
+    /// The planner, pi lanes and research policy, inline. Edited with
+    /// `config-apply`; it never enters the book binding.
     #[serde(default, skip_serializing)]
-    pub planner_config: Option<PathBuf>,
+    pub planner: Option<super::planner::PlannerConfig>,
+    /// The file this config was read from, when it was read from one. A lane
+    /// turn re-reads it to refuse a planner that changed under the turn.
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
     #[serde(default, skip_serializing)]
     pub alert_webhook_file: Option<PathBuf>,
     #[serde(default = "default_stale_minutes", skip_serializing)]
@@ -498,9 +508,8 @@ pub struct Config {
     pub read_journal_device: u64,
     pub read_journal_inode: u64,
     pub strategy: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capital: Option<nivra_core::finance::Amount>,
-    /// Capital and sizing policy per sleeve; capitals add up to `capital`.
+    /// Capital, sizing and risk limits per sleeve. The book's capital is
+    /// their sum.
     pub sleeves: nivra_core::sleeve::SleeveConfigs,
 }
 pub(crate) fn default_model_readiness_check_interval_ms() -> i64 {
@@ -580,10 +589,29 @@ impl Config {
         }
         Ok((session, previous))
     }
+    /// Read and parse the paper config at `path`, remembering where it came
+    /// from.
+    pub fn read(path: &Path) -> Result<Self> {
+        let bytes = crate::read_bounded(path, CONFIG_MAX_BYTES).map_err(|_| "config_unreadable")?;
+        let mut c: Self = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        c.source = Some(path.to_owned());
+        Ok(c)
+    }
+
+    /// The inline planner, validated. `None` when the config names none.
+    pub(crate) fn planner(&self) -> Result<Option<super::planner::PlannerConfig>> {
+        if let Some(planner) = &self.planner {
+            planner.validate()?;
+        }
+        Ok(self.planner.clone())
+    }
+
     pub(crate) fn allocation(&self) -> Result<nivra_core::finance::Amount> {
-        self.capital
-            .filter(|v| *v > nivra_core::finance::Amount::ZERO)
-            .ok_or_else(|| Fail::new("positive_paper_capital_required").into())
+        let capital = self.sleeves.capital()?;
+        if capital <= nivra_core::finance::Amount::ZERO {
+            return Err(Fail::new("positive_paper_capital_required").into());
+        }
+        Ok(capital)
     }
     /// Build the per-segment fee lookup. `paper_costs` remains the cash
     /// schedule; `paper_costs_by_segment` only adds non-cash entries.
@@ -644,7 +672,7 @@ impl Config {
             .as_ref()
             .ok_or("paper_costs_required")?
             .validate()?;
-        self.sleeves.validate(self.allocation()?)?;
+        self.sleeves.validate(self.execution.session_end_minute)?;
         if self
             .paper_costs_by_segment
             .contains_key(&nivra_core::market::Segment::NseEq)

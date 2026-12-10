@@ -5,7 +5,7 @@ use crate::runtime::options::{
     chain,
     strategy_view::{OptionView, STRIKES_NEAR},
 };
-use nivra_core::sleeve::Sleeve;
+use nivra_core::book::SleeveId;
 use serde_json::{Value, json};
 
 /// The options executor for a policy that names an options reference, on a
@@ -21,7 +21,7 @@ pub(super) fn runner(
     Ok(Some(super::super::strategy_run::StrategyRun::new(
         crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?),
         cfg.effective_strategy_worker(),
-        cfg.sleeve_policy(Sleeve::Options)?,
+        cfg.sleeve_policy(SleeveId::Options)?,
         Some(notify),
     )))
 }
@@ -80,7 +80,7 @@ impl Controller {
                 self.p.restore_quote_depth(&key, quote);
             }
         }
-        if moved && let Some(run) = &mut self.option_strategy {
+        if moved && let Some(run) = self.runs.get_mut(&SleeveId::Options) {
             run.request_observation();
         }
         Ok(())
@@ -108,7 +108,7 @@ impl Controller {
         if self.p.halted || self.p.stopped || self.p.closed {
             return Ok(());
         }
-        let Some(run) = self.option_strategy.as_mut() else {
+        let Some(run) = self.runs.get_mut(&SleeveId::Options) else {
             return Ok(());
         };
         if run
@@ -126,7 +126,7 @@ impl Controller {
             self.tradable_by_key.get(key).map(|&i| &self.tradable[i])
         });
         if !frozen.quotes.is_empty()
-            && let Some(run) = self.option_strategy.as_mut()
+            && let Some(run) = self.runs.get_mut(&SleeveId::Options)
         {
             run.start(frozen, &self.p, &millis);
         }
@@ -135,11 +135,11 @@ impl Controller {
 
     /// The options executor's block of `strategy_execution`.
     pub(super) fn option_strategy_status(&mut self) -> Result<Value> {
-        let Some(run) = &self.option_strategy else {
+        let Some(run) = self.runs.get(&SleeveId::Options) else {
             let configured = self
                 .event_config
                 .as_ref()
-                .is_some_and(|cfg| cfg.runs_sleeve(Sleeve::Options));
+                .is_some_and(|cfg| cfg.runs_sleeve(SleeveId::Options));
             return Ok(json!({
                 "enabled": false,
                 "reason": configured.then_some("nifty_options_disabled"),

@@ -130,16 +130,10 @@ enum Action {
 }
 
 fn load(args: &Args) -> Result<(Config, PlannerConfig)> {
-    let bytes = crate::read_bounded(&args.config, 16_384).map_err(|_| "config_unreadable")?;
-    let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+    let c = Config::read(&args.config)?;
     c.validate()?;
     let c = rollover::current(&c)?;
-    let cfg = PlannerConfig::load_for_session(
-        c.planner_config
-            .as_deref()
-            .ok_or("planner_config_missing")?,
-        c.session,
-    )?;
+    let cfg = c.planner()?.ok_or("planner_config_missing")?;
     Ok((c, cfg))
 }
 

@@ -1337,7 +1337,7 @@ export function createMockData(
         allocations: [
           {
             at_ms: 0,
-            sleeve: "cash",
+            sleeve: "cash_intraday",
             amount: d2(capital),
             reason: "config_sleeves",
           },
@@ -2344,7 +2344,7 @@ function riskAt(
     high_water: d2(dd.high),
     daily_loss: d2(dailyLoss),
     drawdown: d2(Math.max(0, dd.high - b.equity)),
-    latch: null,
+    latches: [],
   };
 }
 
@@ -2575,7 +2575,7 @@ function portfolioAt(data: MockData, now: number): PortfolioResponse {
   const sleeveRisk = {
     enabled: risk.enabled,
     mode: risk.mode,
-    latch: risk.latch ?? null,
+    latches: risk.latches ?? [],
   };
   const run = strategy.strategy?.strategy_id
     ? [
@@ -2594,7 +2594,7 @@ function portfolioAt(data: MockData, now: number): PortfolioResponse {
     allocations: [
       {
         at_ms: 0,
-        sleeve: "cash",
+        sleeve: "cash_intraday",
         amount: d2(data.capital / 2),
         reason: "config_sleeves",
       },
@@ -2607,7 +2607,7 @@ function portfolioAt(data: MockData, now: number): PortfolioResponse {
     ],
     sleeves: [
       {
-        sleeve: "cash",
+        sleeve: "cash_intraday",
         capital: d2(data.capital / 2),
         cash: d2(b.cash - data.capital / 2),
         equity: d2(b.equity - data.capital / 2),
@@ -2615,7 +2615,7 @@ function portfolioAt(data: MockData, now: number): PortfolioResponse {
         exposure: d2(exposure),
         open_positions: lots.length,
         evidence: {
-          sleeve: "cash",
+          sleeve: "cash_intraday",
           open_positions: lots.length,
           oldest_mark_age_ms: lots.length ? 0 : null,
           stale_marks: 0,
@@ -2924,7 +2924,7 @@ export function selectionAt(
 ): SelectionResponse {
   const at = (minute: number) => data.openMs + minute * 60_000;
   const base = {
-    sleeve: "cash",
+    sleeve: "cash_intraday",
     session: data.session,
     incumbent: "fallback:vwap_trend",
     incumbent_eligible: true,

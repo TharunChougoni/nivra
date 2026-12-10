@@ -24,17 +24,23 @@ pub(super) fn test_costs() -> nivra_core::finance::CostStack {
 }
 
 pub(super) fn test_sleeves(cash: &str, options: &str) -> nivra_core::sleeve::SleeveConfigs {
+    let sizing = serde_json::json!({
+        "risk_per_trade_bps": 10000,
+        "max_position_bps": 10000,
+        "max_positions": 20,
+        "min_order_rupees": "0"
+    });
     let roomy = |capital: &str| {
         serde_json::json!({
-            "capital": capital,
-            "risk_per_trade_bps": 10000,
-            "max_position_bps": 10000,
-            "max_positions": 20,
-            "min_order_rupees": "0"
+            "capital": capital, "sizing": sizing, "loss_bps": 10000, "drawdown_bps": 10000
         })
     };
-    serde_json::from_value(serde_json::json!({"cash": roomy(cash), "options": roomy(options)}))
-        .unwrap()
+    serde_json::from_value(serde_json::json!({
+        "options": roomy(options),
+        "cash_intraday": roomy(cash),
+        "cash_swing": {"capital": "0", "sizing": sizing, "drawdown_bps": 10000}
+    }))
+    .unwrap()
 }
 
 pub(super) fn test_portfolio() -> nivra_core::execution::Portfolio {
@@ -84,7 +90,8 @@ pub(super) fn config(dir: &Path) -> Config {
         history_preparation_failed_retry_ms: 60_000,
         history_preparation_check_interval_ms: 60_000,
         model_readiness_check_interval_ms: default_model_readiness_check_interval_ms(),
-        planner_config: None,
+        planner: None,
+        source: None,
         token_file: dir.join("not-read"),
         dashboard_token_file: dir.join("not-read-dashboard"),
         dashboard_public_host: None,
@@ -93,7 +100,6 @@ pub(super) fn config(dir: &Path) -> Config {
         read_journal_device: 0,
         read_journal_inode: 0,
         strategy: "model_planner_v1".into(),
-        capital: Some(nivra_core::execution::a("5000")),
         sleeves: test_sleeves("5000", "0"),
     }
 }

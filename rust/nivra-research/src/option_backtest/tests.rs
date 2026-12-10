@@ -332,7 +332,7 @@ fn shipped_policy() -> Policy {
         serde_json::from_value(config["sleeves"]["options"].clone()).unwrap();
     Policy {
         fees: serde_json::from_value(config["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap(),
-        sizing: sleeve.policy(),
+        sizing: sleeve.sizing.clone(),
         capital: sleeve.capital,
         session_start_minute: 555,
         session_end_minute: 930,

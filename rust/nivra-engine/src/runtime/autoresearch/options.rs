@@ -33,7 +33,7 @@ pub(in crate::runtime) fn policy(c: &Config) -> Result<Policy> {
             .get(&Segment::NseFo)
             .ok_or("option_costs_unavailable")?
             .clone(),
-        sizing: c.sleeves.options.policy(),
+        sizing: c.sleeves.options.sizing.clone(),
         capital: c.sleeves.options.capital,
         session_start_minute: c.execution.session_start_minute,
         session_end_minute: c.execution.session_end_minute,

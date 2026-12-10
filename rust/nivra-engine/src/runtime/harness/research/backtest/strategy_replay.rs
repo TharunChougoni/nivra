@@ -132,7 +132,7 @@ pub(crate) fn strategy_backtest(
     };
     // A strategy trades the cash sleeve, so it replays with that sleeve's
     // capital and policy.
-    let capital = c.sleeves.cash.capital;
+    let capital = c.sleeves.cash_intraday.capital;
     if capital <= nivra_core::finance::Amount::ZERO {
         return Ok(not_dispatched("cash_sleeve_capital_required"));
     }
@@ -186,10 +186,10 @@ pub(crate) fn strategy_backtest(
         version: 1,
         capital: Some(capital),
         costs: Some(costs),
-        sizing: Some(
-            gate.as_ref()
-                .map_or_else(|| c.sleeves.cash.policy(), |g| g.sizing.clone()),
-        ),
+        sizing: Some(gate.as_ref().map_or_else(
+            || c.sleeves.cash_intraday.sizing.clone(),
+            |g| g.sizing.clone(),
+        )),
         exit_policy: gate
             .as_ref()
             .map_or_else(|| cfg.exit_policy.clone(), |g| g.exit_policy.clone()),

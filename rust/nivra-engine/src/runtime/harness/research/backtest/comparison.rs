@@ -50,8 +50,8 @@ pub(crate) const SEALED: &str = "comparison_window_protected";
 pub(crate) fn policy_sha256(c: &Config, planner_sha256: &str) -> Result<String> {
     Ok(digest(&crate::canonical_json::bytes(&json!({
         "planner_sha256": planner_sha256,
-        "capital": c.sleeves.cash.capital,
-        "sizing": c.sleeves.cash.policy(),
+        "capital": c.sleeves.cash_intraday.capital,
+        "sizing": c.sleeves.cash_intraday.sizing.clone(),
         "costs": c.paper_costs,
         "execution": c.execution,
     }))?))
@@ -572,9 +572,9 @@ pub(crate) fn roster(c: &Config, cfg: &PlannerConfig, data: Data) -> Result<Plan
     let costs = c.paper_costs.clone().ok_or("paper_costs_required")?;
     Ok(Plan {
         legs,
-        capital: c.sleeves.cash.capital,
+        capital: c.sleeves.cash_intraday.capital,
         costs,
-        sizing: c.sleeves.cash.policy(),
+        sizing: c.sleeves.cash_intraday.sizing.clone(),
         exit_policy: cfg.exit_policy.clone(),
         risk_policy: cfg.risk.clone(),
         execution: c.execution.clone(),

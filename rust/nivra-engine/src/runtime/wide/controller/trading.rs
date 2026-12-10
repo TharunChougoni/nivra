@@ -112,9 +112,9 @@ impl Controller {
             }
         }
         let reads = at.map(|at| Duration::from_millis(at.saturating_sub(now).max(0) as u64));
-        let workers = [&self.strategy, &self.option_strategy]
-            .into_iter()
-            .flatten()
+        let workers = self
+            .runs
+            .values()
             .filter(|run| (!self.p.halted && self.universe.is_some()) || run.has_call())
             .map(|run| run.time_until_due(now));
         reads.into_iter().chain(workers).min()
@@ -125,10 +125,7 @@ impl Controller {
         self.commit_protection()?;
         self.protection_read(now)?;
         let buy_gate = self.buy_gate();
-        for run in [&mut self.strategy, &mut self.option_strategy]
-            .into_iter()
-            .flatten()
-        {
+        for run in self.runs.values_mut() {
             run.refresh_choice(&self.db, &self.config, now, changed)?;
             run.poll(
                 &mut self.db,
@@ -157,7 +154,7 @@ impl Controller {
         if self.p.halted || self.universe.is_none() || events.contains(ControllerEvent::FeedState) {
             return Ok(());
         }
-        if let Some(run) = self.strategy.as_ref()
+        if let Some(run) = self.runs.get(&SleeveId::CashIntraday)
             && !self.strategy_inputs.selected_for(run.desired_id())
         {
             self.reconcile_strategy_inputs(now, false)?;
@@ -181,6 +178,7 @@ impl Controller {
         maintenance: bool,
     ) -> Result<()> {
         let Now { now, m, .. } = t;
+        self.advance_options_authority(m, now)?;
         self.fast_trade(now, events)?;
         if self.p.halted {
             return Ok(());
@@ -339,7 +337,7 @@ impl Controller {
                             chain_moved |= market_feed::observe_depth(sample, instrument, point)?;
                         }
                     }
-                    if chain_moved && let Some(run) = &mut self.option_strategy {
+                    if chain_moved && let Some(run) = self.runs.get_mut(&SleeveId::Options) {
                         run.request_observation();
                     }
                     self.derivatives_context = snapshot.derivatives.take();
@@ -460,7 +458,7 @@ impl Controller {
             }
         }
         if now - self.last_shadow_read >= QUOTE_POLL_MS
-            && let Some(run) = &self.strategy
+            && let Some(run) = self.runs.get(&SleeveId::CashIntraday)
             && let Some(slot) = run.shadow_slot()
             && !self.quote_reads.pending(ReadKind::ShadowHeld)
         {
@@ -652,7 +650,7 @@ impl Controller {
             self.discovery_projection = Some((rank_now, projection));
         }
         let ranked = discovery.is_some();
-        if !ranked && self.strategy.is_some() {
+        if !ranked && self.runs.contains_key(&SleeveId::CashIntraday) {
             self.depth_candidates = crate::runtime::strategy::prospects(&self.scan, now, 20)?
                 .into_iter()
                 .map(|prospect| (prospect.key, Some(prospect.score)))

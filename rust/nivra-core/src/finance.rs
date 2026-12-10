@@ -566,15 +566,48 @@ pub struct CostOrder {
     pub delivery: Money,
 }
 
+/// How an order's units settle: inside the session they were bought (an MIS
+/// order, or a sale of units bought this session) or by delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settlement {
+    Intraday,
+    Delivery,
+}
+
+/// The statutory class and settlement one estimate prices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CostKind {
+    pub class: CostClass,
+    pub settlement: Settlement,
+}
+
+impl CostKind {
+    pub fn delivery(class: CostClass) -> Self {
+        Self {
+            class,
+            settlement: Settlement::Delivery,
+        }
+    }
+}
+
 impl CostOrder {
     /// One side of a round-trip estimate: every unit settles as delivery, the
     /// conservative assumption before any fill exists.
     pub fn delivery(side: Side, class: CostClass, turnover: Money) -> Self {
+        Self::of(side, CostKind::delivery(class), turnover)
+    }
+
+    /// One side of an estimate whose whole turnover settles as `kind` says.
+    pub fn of(side: Side, kind: CostKind, turnover: Money) -> Self {
+        let (intraday, delivery) = match kind.settlement {
+            Settlement::Intraday => (turnover, Money::ZERO),
+            Settlement::Delivery => (Money::ZERO, turnover),
+        };
         Self {
             side,
-            class,
-            intraday: Money::ZERO,
-            delivery: turnover,
+            class: kind.class,
+            intraday,
+            delivery,
         }
     }
 
@@ -722,21 +755,21 @@ impl CostStack {
         Money::try_from(Amount(variable))
     }
 
-    /// Turnover plus both sides' charges and the requested slippage legs. The
-    /// round-trip sale is estimated as a delivery sale.
+    /// Turnover plus both sides' charges and the requested slippage legs. Both
+    /// sides settle as `kind` says: an MIS round trip is intraday throughout.
     pub fn cash_requirement(
         &self,
         turnover: Money,
-        class: CostClass,
+        kind: CostKind,
         round_trip: bool,
         slippage_legs: u8,
     ) -> Result<Money, FinancialError> {
         if slippage_legs > 2 {
             return Err(FinancialError::InvalidCostScope);
         }
-        let buy = self.charge(CostOrder::delivery(Side::Buy, class, turnover))?;
+        let buy = self.charge(CostOrder::of(Side::Buy, kind, turnover))?;
         let sell = if round_trip {
-            self.charge(CostOrder::delivery(Side::Sell, class, turnover))?
+            self.charge(CostOrder::of(Side::Sell, kind, turnover))?
         } else {
             Money::ZERO
         };
@@ -760,14 +793,14 @@ impl CostStack {
         turnover_per_lot: Price,
         budget: Amount,
         maximum_lots: i64,
-        class: CostClass,
+        kind: CostKind,
         round_trip: bool,
         slippage_legs: u8,
     ) -> Result<u64, FinancialError> {
         // Validate scope even if no lot is affordable.
-        self.cash_requirement(Money::ZERO, class, round_trip, slippage_legs)?;
+        self.cash_requirement(Money::ZERO, kind, round_trip, slippage_legs)?;
         affordable_lots(turnover_per_lot, budget, maximum_lots, |turnover| {
-            self.cash_requirement(turnover, class, round_trip, slippage_legs)
+            self.cash_requirement(turnover, kind, round_trip, slippage_legs)
         })
     }
 }

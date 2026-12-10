@@ -308,10 +308,7 @@ pub(super) fn checkpoint_scanner(db: &Connection, s: &Scanner) -> Result<()> {
 }
 /// The book's persisted portfolio, reconciled; `None` before the first persist.
 fn load_planner_config(c: &Config) -> Result<Option<planner::PlannerConfig>> {
-    c.planner_config
-        .as_deref()
-        .map(|path| planner::PlannerConfig::load_for_session(path, c.session))
-        .transpose()
+    c.planner()
 }
 
 pub(super) fn attach_risk_policy(
@@ -319,9 +316,10 @@ pub(super) fn attach_risk_policy(
     p: &mut Portfolio,
     cfg: Option<&planner::PlannerConfig>,
 ) -> Result<()> {
-    let Some(policy) = cfg.and_then(|cfg| cfg.risk.clone()) else {
+    let Some(mut policy) = cfg.and_then(|cfg| cfg.risk.clone()) else {
         return Ok(());
     };
+    policy.sleeves = c.sleeves.limits();
     let session = nivra_core::time::ExchangeDate::parse(&c.session.to_string())?;
     if p.closed {
         if p.risk
@@ -348,6 +346,7 @@ fn attach_runtime_policies(c: &Config, p: &mut Portfolio) -> Result<()> {
     let cash = schedule.cash().clone();
     p.settings = c.execution.clone();
     p.sizing = Some(c.sleeves.policies());
+    p.mis = c.sleeves.mis_window();
     p.costs = Some(cash);
     let needs_schedule = c.nifty_options.enabled
         || !c.paper_costs_by_segment.is_empty()
@@ -365,21 +364,16 @@ fn attach_runtime_policies(c: &Config, p: &mut Portfolio) -> Result<()> {
 
 /// Reads only, so a read-only view of the live book can use it.
 pub(super) fn stored_portfolio(db: &Connection, c: &Config) -> Result<Option<Portfolio>> {
-    let record: Option<(String, String)> = db
-        .query_row("SELECT binding,body FROM state WHERE id=1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?;
-    let Some((binding, body)) = record else {
+    let Some((binding, mut p)) = book_db::load_bound(db)? else {
         return Ok(None);
     };
+    book_db::reconcile(db)?;
     if binding != book_binding(c)? {
         if super::cost_policy_only_change(c, db, &binding) {
             return Err("paper_cost_policy_changed".into());
         }
         return Err("state_binding_changed".into());
     }
-    let mut p: Portfolio = serde_json::from_str(&body)?;
     p.settings = c.execution.clone();
     p.sizing = Some(c.sleeves.policies());
     p.reconcile()?;
@@ -396,7 +390,7 @@ pub(super) fn stored_portfolio(db: &Connection, c: &Config) -> Result<Option<Por
 }
 
 pub(super) fn pending_fresh_portfolio(c: &Config, now: i64) -> Result<Portfolio> {
-    c.sleeves.validate(c.allocation()?)?;
+    c.sleeves.validate(c.execution.session_end_minute)?;
     let mut p = Portfolio::with_allocations(c.sleeves.allocations(now));
     attach_runtime_policies(c, &mut p)?;
     let planner_cfg = load_planner_config(c)?;
@@ -455,14 +449,7 @@ fn record_halt_transition(db: &Connection, p: &Portfolio, at: i64) -> Result<()>
     if !p.halted {
         return Ok(());
     }
-    let prior: Option<String> = db
-        .query_row("SELECT body FROM state WHERE id=1", [], |r| r.get(0))
-        .optional()?;
-    let already_halted = prior
-        .as_deref()
-        .map(serde_json::from_str::<Portfolio>)
-        .transpose()?
-        .is_some_and(|p| p.halted);
+    let already_halted = book_db::is_halted(db)?.unwrap_or(false);
     if !already_halted {
         db.execute_batch("CREATE TABLE IF NOT EXISTS paper_halt_history(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,reason TEXT NOT NULL,source TEXT NOT NULL);")?;
         db.execute(
@@ -514,14 +501,16 @@ pub(in crate::runtime) fn persist(
     raw: Option<&str>,
     event: &str,
 ) -> Result<()> {
-    persist_bound(db, &book_binding(c)?, p, at, receipt, raw, event)
+    persist_bound(db, &book_binding(c)?, c, p, at, receipt, raw, event)
 }
 
 /// [`persist`] with the book binding the caller already hashed for this
 /// dated book.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn persist_bound(
     db: &mut Connection,
     binding: &str,
+    c: &Config,
     p: &Portfolio,
     at: i64,
     receipt: Option<i64>,
@@ -529,14 +518,16 @@ pub(super) fn persist_bound(
     event: &str,
 ) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    persist_state(&tx, binding, p, at, receipt, raw, event)?;
+    persist_state(&tx, binding, c, p, at, receipt, raw, event)?;
     tx.commit()?;
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn persist_state(
     tx: &rusqlite::Transaction<'_>,
     binding: &str,
+    c: &Config,
     p: &Portfolio,
     at: i64,
     receipt: Option<i64>,
@@ -549,10 +540,7 @@ fn persist_state(
         "INSERT INTO ticks(at,receipt,body,event) VALUES(?,?,?,?)",
         rusqlite::params![at, receipt, raw, event],
     )?;
-    tx.execute(
-        "INSERT INTO state VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-        rusqlite::params![binding, serde_json::to_string(p)?],
-    )?;
+    book_db::save_tx(tx, binding, c, p, at)?;
     Ok(())
 }
 
@@ -655,10 +643,7 @@ fn commit_quotes_screened(
         "INSERT INTO ticks(at,receipt,body,event) VALUES(?,?,?,?)",
         rusqlite::params![now, receipt, evidence.body(), evidence.event("wide_quotes")],
     )?;
-    tx.execute(
-        "INSERT INTO state VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-        rusqlite::params![book_binding(c)?, serde_json::to_string(&next)?],
-    )?;
+    book_db::save_tx(&tx, &book_binding(c)?, c, &next, now)?;
     tx.commit()?;
     *p = next;
     Ok(remaining_quotes)

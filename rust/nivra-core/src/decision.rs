@@ -9,10 +9,16 @@ use crate::{execution::Quote, market::MAX_FINANCIAL_AGE_MS};
 use std::collections::BTreeMap;
 
 /// Seal the session while retaining positions and their exit policy for carry.
-pub fn close_portfolio(book: &mut crate::execution::Portfolio) -> bool {
+pub fn close_portfolio(
+    book: &mut crate::execution::Portfolio,
+    now: i64,
+) -> crate::execution::Result<bool> {
     if book.closed {
-        return false;
+        return Ok(false);
     }
+    // An MIS lot still open had no fresh bid at the square-off: it is carried
+    // as CNC, never priced, and unwinds at the next session's first bid.
+    book.carry_open_mis(now)?;
     book.closed = true;
     if !book.halted {
         book.health = if book.positions.is_empty() {
@@ -24,7 +30,7 @@ pub fn close_portfolio(book: &mut crate::execution::Portfolio) -> bool {
         }
         .into();
     }
-    true
+    Ok(true)
 }
 
 mod intent;

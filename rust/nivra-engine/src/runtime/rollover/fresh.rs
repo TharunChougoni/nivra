@@ -115,7 +115,7 @@ fn predecessor(root: &Path) -> Result<(NaiveDate, Value)> {
     let db = super::super::open_book_current_read_only(
         &root.join(session.to_string()).join("paper.sqlite"),
     )?;
-    let body: String = db.query_row("SELECT body FROM state WHERE id=1", [], |r| r.get(0))?;
+    let (_, body) = super::super::book_db::load_canonical(&db)?;
     let state: Value = serde_json::from_str(&body)?;
     if state["closed"] != true
         || state["halted"] != false

@@ -43,10 +43,10 @@ fn write_config(
         "read_journal_device": device,
         "read_journal_inode": inode,
         "strategy": "model_planner_v1",
-        "capital": "5000",
         "sleeves": {
-            "cash": {"capital":"5000","risk_per_trade_bps":50,"max_position_bps":4000,"max_positions":3,"min_order_rupees":"200"},
-            "options": {"capital":"0","risk_per_trade_bps":3000,"max_position_bps":10000,"max_positions":1,"min_order_rupees":"200"}
+            "options": {"capital":"0","sizing":{"risk_per_trade_bps":3000,"max_position_bps":10000,"max_positions":1,"min_order_rupees":"200"},"loss_bps":2000,"drawdown_bps":3000},
+            "cash_intraday": {"capital":"5000","sizing":{"risk_per_trade_bps":50,"max_position_bps":4000,"max_positions":3,"min_order_rupees":"200"},"loss_bps":2000,"drawdown_bps":3000},
+            "cash_swing": {"capital":"0","sizing":{"risk_per_trade_bps":50,"max_position_bps":4000,"max_positions":3,"min_order_rupees":"200"},"drawdown_bps":3000}
         },
         "paper_costs": {"brokerage_per_order": "0.01", "brokerage_bps": "0", "exchange_bps": "0", "sebi_bps": "0", "stamp_duty_buy_bps": "0", "gst_bps": "0", "dp_charge_per_sell": "0", "stt": {"equity": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_sell_bps": "0"}, "etf": {"delivery_buy_bps": "0", "delivery_sell_bps": "0", "intraday_sell_bps": "0"}}, "stt_rounding": "exact", "slippage_bps": "5", "rounding_increment": "0.01"},
     });

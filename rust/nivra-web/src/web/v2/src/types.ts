@@ -134,7 +134,7 @@ export interface SleeveView {
   risk?: {
     enabled?: boolean;
     mode?: RiskMode | string;
-    latch?: RiskLatch | null;
+    latches?: RiskLatch[] | null;
   } | null;
   entries?: SleeveEntries | null;
   /** Held lots whose opening run is not the current one; null when no run writes the sleeve. */
@@ -148,8 +148,11 @@ export interface Allocation {
 }
 export type RiskMode = "active" | "reducing" | "halted";
 export type RiskCoverage = "complete" | "degraded";
-export type RiskReason = "daily_loss" | "drawdown" | { sleeve_loss: string };
+export type RiskReason = "daily_loss" | "drawdown";
+/** What a latch covers: the whole book, or one sleeve. */
+export type RiskScope = "book" | { sleeve: string };
 export interface RiskLatch {
+  scope: RiskScope;
   reason: RiskReason;
   at_ms: number;
   loss: Decimal;
@@ -167,7 +170,8 @@ export interface RiskStatus {
   high_water?: Decimal | null;
   daily_loss?: Decimal | null;
   drawdown?: Decimal | null;
-  latch?: RiskLatch | null;
+  /** Every active latch: a book latch pauses every sleeve's entries, a sleeve latch only its own. */
+  latches?: RiskLatch[] | null;
 }
 
 export interface PortfolioResponse extends Envelope {

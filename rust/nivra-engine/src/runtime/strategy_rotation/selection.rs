@@ -23,9 +23,9 @@
 use super::{Evidence, Step};
 use crate::runtime::{Config, Result};
 use chrono::{NaiveDate, Timelike};
+use nivra_core::book::SleeveId;
 use nivra_core::finance::Amount;
 use nivra_core::selection::{LegMetrics, PolicyFilterInput, SelectionPolicy, sleeve_mandate};
-use nivra_core::sleeve::Sleeve;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::fs::DirBuilderExt;
@@ -59,7 +59,7 @@ pub(crate) enum Decision {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SelectionRecord {
     /// The sleeve this selection governs.
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     /// The authority that proposed: `host` rotation or an equity `lane` turn.
     pub authority: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,7 +103,7 @@ pub(crate) struct SelectionRecord {
 
 /// The selector's inputs, frozen at the cutoff.
 pub(crate) struct Selection<'a> {
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     /// `host` rotation or an equity `lane` turn.
     pub authority: &'static str,
     pub turn_id: Option<&'a str>,
@@ -386,7 +386,7 @@ impl SelectionRecord {
         }
     }
 
-    fn path(sessions: &Path, sleeve: Sleeve) -> PathBuf {
+    fn path(sessions: &Path, sleeve: SleeveId) -> PathBuf {
         sessions
             .join("strategy-rotation")
             .join("selection")
@@ -394,11 +394,11 @@ impl SelectionRecord {
     }
 
     /// The sleeve's latest selection record, if one was recorded.
-    pub(crate) fn read(c: &Config, sleeve: Sleeve) -> Result<Option<Self>> {
+    pub(crate) fn read(c: &Config, sleeve: SleeveId) -> Result<Option<Self>> {
         Self::read_at(&crate::runtime::rollover::root(c)?, sleeve)
     }
 
-    pub(crate) fn read_at(sessions: &Path, sleeve: Sleeve) -> Result<Option<Self>> {
+    pub(crate) fn read_at(sessions: &Path, sleeve: SleeveId) -> Result<Option<Self>> {
         let path = Self::path(sessions, sleeve);
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {}

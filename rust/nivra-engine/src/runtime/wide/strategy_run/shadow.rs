@@ -4,9 +4,7 @@
 use super::*;
 use crate::runtime::controller_events::Event;
 use nivra_core::{
-    execution::ExecutionSettings,
-    finance::CostStack,
-    sleeve::{Sleeve, SleeveView},
+    book::SleeveId, execution::ExecutionSettings, finance::CostStack, sleeve::SleeveView,
 };
 use nivra_store::research_memory::{ShadowPlan, ShadowState, Store};
 use std::sync::{
@@ -29,7 +27,7 @@ fn cash_view(p: &Portfolio) -> Option<SleeveView> {
     p.sleeve_views()
         .ok()?
         .into_iter()
-        .find(|v| v.sleeve == Sleeve::Cash)
+        .find(|v| v.sleeve == SleeveId::CashIntraday)
 }
 
 impl StrategyRun {
@@ -66,7 +64,7 @@ impl StrategyRun {
         let live = self.shadow_baseline.as_ref().and_then(|baseline| {
             let cash = cash_view(p)?;
             let cash_fills = p.fills.get(baseline.first_fill..)?.iter()
-                .filter(|fill| Sleeve::of_key(&fill.instrument.key) == Sleeve::Cash);
+                .filter(|fill| fill.sleeve == SleeveId::CashIntraday);
             let mut fills = cash_fills.clone().filter(|fill| {
                 fill.decision_id.as_deref() == Some(baseline.strategy_id.as_str())
             });
@@ -370,7 +368,7 @@ fn pinned(setup: &Setup, store: &Store, library: &Library) -> Result<Option<Shad
             .num_milliseconds();
         let inputs = Policy {
             settings: setup.settings.clone(),
-            capital: setup.config.sleeves.cash.capital,
+            capital: setup.config.sleeves.cash_intraday.capital,
             sizing: setup.config.sleeves.policies(),
             risk_policy: setup.risk_policy.clone(),
             costs: setup
@@ -603,6 +601,12 @@ fn run(
             None
         }
     });
+    let reason = match reason {
+        None => nivra_core::decision::close_portfolio(&mut runner.ledger.book, clock())
+            .err()
+            .map(|_| "strategy_shadow_close_failed"),
+        reason => reason,
+    };
     let status = if reason.is_some() {
         ShadowState::Inconclusive
     } else if runner.plan.sessions.last() == Some(&c.session) {
@@ -610,9 +614,6 @@ fn run(
     } else {
         ShadowState::BetweenSessions
     };
-    if reason.is_none() {
-        nivra_core::decision::close_portfolio(&mut runner.ledger.book);
-    }
     let result = runner.save(
         &mut store,
         c.session,

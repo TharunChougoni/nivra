@@ -9,12 +9,13 @@
 //! same transaction as the fills and position changes.
 
 use super::{ExitIntent, Portfolio, Quote, Result};
+use crate::book::{RiskScope, SleeveId};
 use crate::finance::{Amount, Price};
 use crate::risk::{
     Equity, Revision, RiskAction, RiskBook, RiskMode, RiskPolicy, RiskRefusal, RiskReport,
     RiskState, revision, trailed_stop,
 };
-use crate::sleeve::{Allocation, Sleeve};
+use crate::sleeve::Allocation;
 use crate::time::ExchangeDate;
 use std::collections::BTreeMap;
 
@@ -25,7 +26,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BookEquity {
     pub book: Equity,
-    pub sleeves: BTreeMap<Sleeve, Equity>,
+    pub sleeves: BTreeMap<SleeveId, Equity>,
 }
 
 impl Portfolio {
@@ -34,7 +35,9 @@ impl Portfolio {
     pub fn risk_mode(&self) -> RiskMode {
         RiskMode::of(
             self.halted,
-            self.risk.as_ref().and_then(|state| state.latch.as_ref()),
+            self.risk
+                .as_ref()
+                .map_or(&[], |state| state.latches.as_slice()),
         )
     }
 
@@ -102,7 +105,7 @@ impl Portfolio {
                 realised: self.cash.checked_add(self.exposure()?)?,
                 marked: Some(self.equity()?),
             },
-            sleeves: Sleeve::ALL
+            sleeves: SleeveId::ALL
                 .into_iter()
                 .map(|sleeve| {
                     Ok((
@@ -132,8 +135,12 @@ impl Portfolio {
     }
 
     /// Each sleeve's equity on the same pair as [`Self::risk_equity`].
-    pub fn risk_sleeves(&self, policy: &RiskPolicy, now: i64) -> Result<BTreeMap<Sleeve, Equity>> {
-        Sleeve::ALL
+    pub fn risk_sleeves(
+        &self,
+        policy: &RiskPolicy,
+        now: i64,
+    ) -> Result<BTreeMap<SleeveId, Equity>> {
+        SleeveId::ALL
             .into_iter()
             .map(|sleeve| {
                 let marked = self
@@ -186,12 +193,20 @@ impl Portfolio {
         now: i64,
     ) -> Result<Option<std::result::Result<(), RiskRefusal>>> {
         let Some(policy) = self.risk_policy.as_ref() else {
-            let latched = self
+            let sleeve = match action {
+                RiskAction::Buy { sleeve, .. } | RiskAction::Raise { sleeve, .. } => *sleeve,
+                RiskAction::Tighten | RiskAction::Exit => return Ok(None),
+            };
+            return Ok(self
                 .risk
                 .as_ref()
-                .is_some_and(|state| state.latch.is_some());
-            let raises = matches!(action, RiskAction::Buy { .. } | RiskAction::Raise { .. });
-            return Ok((latched && raises).then_some(Err(RiskRefusal::Reducing)));
+                .and_then(|state| state.blocking(sleeve))
+                .map(|latch| {
+                    Err(match latch.scope {
+                        RiskScope::Book => RiskRefusal::Reducing,
+                        RiskScope::Sleeve(_) => RiskRefusal::SleeveReducing,
+                    })
+                }));
         };
         let state = self.risk.as_ref().ok_or("risk_state_missing")?;
         let book = self.risk_book(policy, now)?;
@@ -228,7 +243,7 @@ impl Portfolio {
     /// fabricating a new latch. Returns `None` when risk is not attached.
     pub fn risk_snapshot(&self, now: i64) -> Result<Option<RiskReport>> {
         let Some(state) = self.risk.as_ref() else {
-            return Ok(self.risk_report.map(|report| RiskReport {
+            return Ok(self.risk_report.clone().map(|report| RiskReport {
                 mode: self.risk_mode(),
                 ..report
             }));
@@ -284,10 +299,10 @@ impl Portfolio {
             .all(|position| fresh_mark(position.marked_at, now, limit_ms))
     }
 
-    fn sleeve_marks_fresh(&self, sleeve: Sleeve, now: i64, limit_ms: i64) -> bool {
+    fn sleeve_marks_fresh(&self, sleeve: SleeveId, now: i64, limit_ms: i64) -> bool {
         self.positions
             .values()
-            .filter(|position| Sleeve::of_key(&position.instrument.key) == sleeve)
+            .filter(|position| position.sleeve == sleeve)
             .all(|position| fresh_mark(position.marked_at, now, limit_ms))
     }
 }
@@ -300,6 +315,7 @@ fn fresh_mark(marked_at: i64, now: i64, limit_ms: i64) -> bool {
 /// The action a revision of a held exit intent commits, or `None` when it
 /// changes neither a stop nor an exit time and so is not an action at all.
 pub(super) fn revision_action<'a>(
+    sleeve: SleeveId,
     key: &'a str,
     previous: &ExitIntent,
     merged: &ExitIntent,
@@ -307,6 +323,7 @@ pub(super) fn revision_action<'a>(
 ) -> Option<RiskAction<'a>> {
     match revision(previous, merged) {
         Revision::Raise => Some(RiskAction::Raise {
+            sleeve,
             key,
             units: 0,
             price: merged.stop.or(previous.stop).unwrap_or(mark),

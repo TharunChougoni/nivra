@@ -24,6 +24,7 @@ import {
   STRATEGY_LABELS,
   instrumentName,
   laneLabel,
+  latchSleeve,
   plain,
   selectionReason,
   sleeveLabel,
@@ -249,13 +250,10 @@ export function OverviewPage() {
                   const writers = entries?.writers ?? [];
                   const standingDown = entries?.status === "standing_down";
                   const risk = s.risk;
-                  const latch = risk?.latch;
                   const mode = risk?.mode;
-                  const latchNames =
-                    latch != null &&
-                    typeof latch.reason === "object" &&
-                    "sleeve_loss" in latch.reason &&
-                    latch.reason.sleeve_loss === s.sleeve;
+                  const latchNames = (risk?.latches ?? []).some(
+                    (latch) => latchSleeve(latch) === s.sleeve,
+                  );
                   const evidence = s.evidence;
                   return (
                     <li key={s.sleeve} className="space-y-2 px-4 py-3">

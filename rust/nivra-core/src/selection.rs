@@ -11,19 +11,19 @@
 //!   improvement margin + switch cost, and post-switch cooldown.
 //! - Tie retains the incumbent. No eligible incumbent stands down to cash
 //!   while existing lots keep their exit protection.
+use crate::book::SleeveId;
 use crate::finance::Amount;
 use crate::market::PaperMandate;
-use crate::sleeve::Sleeve;
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 const BPS_DENOM: i64 = 10_000;
 
 /// The mandate each sleeve authorizes for new risk.
-pub fn sleeve_mandate(sleeve: Sleeve) -> PaperMandate {
+pub fn sleeve_mandate(sleeve: SleeveId) -> PaperMandate {
     match sleeve {
-        Sleeve::Cash => PaperMandate::CashEquity,
-        Sleeve::Options => PaperMandate::NiftyOptionLong,
+        SleeveId::CashIntraday | SleeveId::CashSwing => PaperMandate::CashEquity,
+        SleeveId::Options => PaperMandate::NiftyOptionLong,
     }
 }
 
@@ -311,7 +311,7 @@ fn trading_sessions_between(prev: NaiveDate, session: NaiveDate) -> u32 {
 /// Filter inputs frozen at the decision cutoff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyFilterInput {
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     pub challenger_mandate: Option<PaperMandate>,
     pub current_hashes: bool,
     pub fresh_coverage: bool,
@@ -408,7 +408,7 @@ pub struct WalkForwardReport {
 /// strategy.
 pub fn walk_forward_compare(
     policy: &SelectionPolicy,
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     capital: Amount,
     initial_incumbent: &str,
     sessions: &[WalkForwardSession],
@@ -619,7 +619,7 @@ mod tests {
 
     fn filter() -> PolicyFilterInput {
         PolicyFilterInput {
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             challenger_mandate: Some(PaperMandate::CashEquity),
             current_hashes: true,
             fresh_coverage: true,
@@ -956,9 +956,11 @@ mod tests {
         ];
 
         let report =
-            walk_forward_compare(&policy, Sleeve::Cash, capital, "inc", &sessions).unwrap();
+            walk_forward_compare(&policy, SleeveId::CashIntraday, capital, "inc", &sessions)
+                .unwrap();
         let replay =
-            walk_forward_compare(&policy, Sleeve::Cash, capital, "inc", &sessions).unwrap();
+            walk_forward_compare(&policy, SleeveId::CashIntraday, capital, "inc", &sessions)
+                .unwrap();
         assert_eq!(report, replay, "walk-forward choices must be deterministic");
 
         assert_eq!(report.frozen_selector.switches, 1);

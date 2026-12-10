@@ -51,7 +51,7 @@ fn cash() -> ActionObservation<'static> {
             })
             .to_vec(),
         book: ActionBook {
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             equity_paise: 500_000,
             cash_paise: 485_000,
             open_positions: 1,
@@ -75,7 +75,7 @@ fn cash() -> ActionObservation<'static> {
 fn options() -> ActionObservation<'static> {
     let mut obs = cash();
     obs.prospects.clear();
-    obs.book.sleeve = Sleeve::Options;
+    obs.book.sleeve = SleeveId::Options;
     obs.options = Some(ActionOptionView {
         underlying_key: "NSE_INDEX|Nifty 50",
         spot_paise: 2_600_510,
@@ -154,7 +154,7 @@ fn an_action_script_sees_the_observation_exactly_and_cannot_change_it() {
             assert(obs.costs.slippage_bps == 0.5 and obs.costs.buy_bps == 0)
 
             if calls == 1 then
-                assert(obs.book.sleeve == "cash" and obs.options == false)
+                assert(obs.book.sleeve == "cash_intraday" and obs.options == false)
                 assert(#obs.prospects == 1 and obs.prospects[2] == nil)
                 local p = obs.prospects[1]
                 assert(p.key == "NSE_EQ|A" and p.rank == 1 and p.score == 2.5)

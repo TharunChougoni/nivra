@@ -7,7 +7,7 @@ use crate::runtime::autoresearch::TurnKind;
 use crate::runtime::autoresearch::coordinator::SkillVerdict;
 use crate::runtime::harness::{Bridge, bridge_definitions, failure_reason};
 use crate::runtime::planner::PlannerConfig;
-use nivra_core::sleeve::Sleeve;
+use nivra_core::book::SleeveId;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -195,7 +195,7 @@ pub(crate) struct LaneHost<'a> {
     pub bridge: Bridge<'a>,
     /// The desk lane's last `strategy_select` this turn for each sleeve,
     /// applied when the turn completes ok.
-    pub selections: BTreeMap<Sleeve, Selection>,
+    pub selections: BTreeMap<SleeveId, Selection>,
     /// The research-loop step an autonomous turn serves; it replaces the
     /// lane's tool table with the step's own.
     pub autonomous: Option<TurnKind>,
@@ -213,7 +213,7 @@ impl LaneHost<'_> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Args {
-            sleeve: Option<Sleeve>,
+            sleeve: Option<SleeveId>,
             strategy_id: Option<String>,
             reason: String,
         }
@@ -240,7 +240,7 @@ impl LaneHost<'_> {
             Some(s) if s.eq_ignore_ascii_case("none") => None,
             other => other,
         };
-        let sleeve = parsed.sleeve.unwrap_or(Sleeve::Cash);
+        let sleeve = parsed.sleeve.unwrap_or(SleeveId::CashIntraday);
         let policy = self
             .bridge
             .cfg
@@ -248,14 +248,16 @@ impl LaneHost<'_> {
             .map_err(|e| failure_reason(e.as_ref()))?;
         match sleeve {
             // Some cash strategy always runs while fallbacks are configured.
-            Sleeve::Cash if target.is_none() && !policy.fallback.is_empty() => {
+            SleeveId::CashIntraday if target.is_none() && !policy.fallback.is_empty() => {
                 return Err("agent_strategy_select_fallback_required".into());
             }
             // Without an executor a recorded choice would change nothing.
-            Sleeve::Options if !self.bridge.cfg.runs_options(self.bridge.c) => {
+            SleeveId::Options if !self.bridge.cfg.runs_options(self.bridge.c) => {
                 return Err("agent_strategy_select_options_disabled".into());
             }
-            Sleeve::Cash | Sleeve::Options => {}
+            // The swing sleeve has no strategy executor yet.
+            SleeveId::CashSwing => return Err("agent_strategy_select_swing_not_running".into()),
+            SleeveId::CashIntraday | SleeveId::Options => {}
         }
         let root = crate::runtime::strategy_library::root(self.bridge.c)
             .map_err(|_| "strategy_library_unavailable".to_owned())?;

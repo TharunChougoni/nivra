@@ -9,7 +9,7 @@
 //! need it. A restarted controller with open positions must reach its
 //! deterministic exits; it never waits for a model credential.
 use crate::runtime::agent::AgentSettings;
-use chrono::NaiveDate;
+
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,9 +24,7 @@ struct Paths {
     sessions_root: Option<PathBuf>,
     read_journal: PathBuf,
     #[serde(default)]
-    planner_config: Option<PathBuf>,
-    #[serde(default)]
-    session: Option<NaiveDate>,
+    planner: Option<serde_json::Value>,
 }
 fn absolute(path: &Path) -> Result<PathBuf, &'static str> {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -268,13 +266,10 @@ fn inspect(config: &Path, unit: Option<&Path>) -> Result<Vec<Degraded>, &'static
     // protects open positions at its deterministic exits without any of it, so
     // a missing model, prompt or credential is reported and never fatal.
     let mut degraded = Vec::new();
-    if let Some(planner) = paths.planner_config.as_deref() {
-        let loaded = match paths.session {
-            Some(session) => {
-                crate::runtime::planner::PlannerConfig::load_for_session(planner, session)
-            }
-            None => crate::runtime::planner::PlannerConfig::load(planner),
-        };
+    if let Some(planner) = paths.planner {
+        let loaded = serde_json::from_value::<crate::runtime::planner::PlannerConfig>(planner)
+            .map_err(|_| -> Box<dyn std::error::Error> { "planner_config_invalid".into() })
+            .and_then(|planner| planner.validate().map(|()| planner));
         let planner = match loaded {
             Ok(planner) => Some(planner),
             Err(_) => {
@@ -453,11 +448,13 @@ mod tests {
         fs::write(&runtime, b"runtime-fixture").unwrap();
         fs::write(&input, b"input-fixture").unwrap();
         let sha = nivra_core::hash::sha256_hex;
-        let planner = root.join("planner.json");
+        let with_planner = root.join("config-planner.json");
         let write_planner = |runtime: &Path, runtime_sha: &str| {
             fs::write(
-                &planner,
+                &with_planner,
                 serde_json::to_vec(&serde_json::json!({
+                "directory":root,"sessions_root":root,"read_journal":journal,
+                "planner":{
                     "enabled":false,
                     "research_tools":{
                         "queue":root.join("research.sqlite"),
@@ -473,21 +470,11 @@ mod tests {
                             "limits":{"cpu_millis":1000,"tasks":2,"workspace_bytes":1048576,"file_bytes":65536}
                         }]
                     }
-                }))
+                }}))
                 .unwrap(),
             )
             .unwrap();
         };
-        let with_planner = root.join("config-planner.json");
-        fs::write(
-            &with_planner,
-            serde_json::to_vec(&serde_json::json!({
-                "directory":root,"sessions_root":root,"read_journal":journal,
-                "planner_config":planner.clone(),"session":"2026-10-16"
-            }))
-            .unwrap(),
-        )
-        .unwrap();
         write_planner(&runtime, &sha(b"runtime-fixture"));
         assert_eq!(inspect(&with_planner, Some(&unit)), Ok(vec![]));
         // A stale research input degrades the review lane; it never stops a
@@ -528,7 +515,7 @@ mod tests {
             "printf '%s' \"$4\" > \"$2/query.json\"; cat \"$2/check.json\"\n",
         )
         .unwrap();
-        let planner = root.join("planner.json");
+        let config = root.join("config.json");
         let write_planner = |node: &Path| {
             let lane = serde_json::json!({
                 "model":{"provider":"openai-codex","id":"gpt-6.1-sol"},
@@ -536,22 +523,15 @@ mod tests {
                 "daily_calls":10,"daily_cost_usd":1.0
             });
             fs::write(
-                &planner,
-                serde_json::json!({"enabled":true,"agent":{"mode":"paper","node":node,"entry":entry,
-                    "agent_dir":agent_dir,"lanes":{"desk":lane,"review":lane}}})
+                &config,
+                serde_json::json!({"directory":root,"sessions_root":root,"read_journal":journal,
+                    "planner":{"enabled":true,"agent":{"mode":"paper","node":node,"entry":entry,
+                    "agent_dir":agent_dir,"lanes":{"desk":lane,"review":lane}}}})
                 .to_string(),
             )
             .unwrap();
         };
         write_planner(Path::new("/bin/sh"));
-        let config = root.join("config.json");
-        fs::write(
-            &config,
-            serde_json::json!({"directory":root,"sessions_root":root,"read_journal":journal,
-                "planner_config":planner})
-            .to_string(),
-        )
-        .unwrap();
         let unit = root.join("paper.service");
         let grant = |paths: &[&Path]| {
             let paths: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();

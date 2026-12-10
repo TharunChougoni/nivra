@@ -43,7 +43,7 @@ impl Portfolio {
         let turnover = intrinsic.checked_mul(Amount::from_unsigned(position.units))?;
         let (fee, capped) = settlement_fee(&costs, CostClass::Option, turnover)?;
         let cash = turnover.checked_sub(fee)?;
-        let sleeve = Sleeve::of_key(key);
+        let sleeve = SleeveId::Options;
         let sleeve_cash = self.sleeve_cash(sleeve)?.checked_add(cash)?;
         if sleeve_cash < Amount::ZERO || cash < Amount::ZERO {
             return Err("option_settlement_cash_negative".into());

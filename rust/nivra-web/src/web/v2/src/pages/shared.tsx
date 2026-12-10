@@ -25,7 +25,7 @@ import {
   SEVERITY_LABELS,
   classLabel,
   plain,
-  riskReasonLabel,
+  riskLatchLabel,
 } from "../labels";
 import { Table } from "../ui/Table";
 import type { Column } from "../ui/Table";
@@ -418,15 +418,13 @@ export function RiskPanel({
                 { label: RISK_TEXT.highWater, value: amount(risk.high_water) },
               ]}
             />
-            {risk.latch && (
+            {(risk.latches?.length ?? 0) > 0 && (
               <Facts
-                items={[
-                  {
-                    label: RISK_TEXT.latch,
-                    value: `${riskReasonLabel(risk.latch.reason)} · ${RISK_TEXT.latchDetail(amount(risk.latch.loss), amount(risk.latch.limit))}`,
-                    tone: "loss",
-                  },
-                ]}
+                items={(risk.latches ?? []).map((latch) => ({
+                  label: RISK_TEXT.latch,
+                  value: `${riskLatchLabel(latch)} · ${RISK_TEXT.latchDetail(amount(latch.loss), amount(latch.limit))}`,
+                  tone: "loss" as const,
+                }))}
               />
             )}
             {coverage === "degraded" && (

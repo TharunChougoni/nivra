@@ -6,6 +6,7 @@ use crate::runtime::{
     market_archive::capture,
     systemd::LoopNotify,
 };
+pub(super) use nivra_core::book::SleeveId;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -75,9 +76,9 @@ const COVERAGE_RETRY_MS: i64 = 60_000;
 /// re-reads it; a graceful stop always writes it.
 const SCANNER_CHECKPOINT_MS: i64 = 30_000;
 
-/// Least time between two book writes for marks alone. A fill, exit, halt or
-/// any other change beside the marks is written before the pass moves on.
-pub(super) const MARK_CHECKPOINT_MS: i64 = 15_000;
+/// Least time between two book mark checkpoints when only marks moved. A fill,
+/// exit, halt or any other ledger change is written before the pass moves on.
+pub(super) const MARK_CHECKPOINT_MS: i64 = 30_000;
 
 /// How long a degraded archive waits before it tries to open its spool again.
 /// Protection never waits on this; the gap only records evidence debt.
@@ -222,10 +223,10 @@ pub(super) struct Controller {
     research_worker: harness::ResearchRuntime,
     /// pi lanes, when the planner has an `agent` block.
     agent: Option<super::super::agent::service::LaneService>,
-    /// The strategy executor, when the planner enables `strategy_execution`.
-    strategy: Option<super::strategy_run::StrategyRun>,
-    /// The options sleeve's executor, when `options_fallback` names a strategy.
-    pub(super) option_strategy: Option<super::strategy_run::StrategyRun>,
+    /// One strategy executor per running sleeve: cash intraday when the
+    /// planner enables `strategy_execution`, options when `options_fallback`
+    /// names a strategy. The swing sleeve has no executor yet.
+    pub(super) runs: BTreeMap<SleeveId, super::strategy_run::StrategyRun>,
     /// The built-in ranking the last rank pass produced, best first.
     live_ranking: Vec<super::super::agent::Ranked>,
     /// The discovery projection the last rank pass built, with its clock. The
@@ -449,11 +450,7 @@ fn instrument_index(tradable: &[Instrument]) -> BTreeMap<String, usize> {
 }
 
 fn load_pi_policy(c: &Config) -> Result<planner::PlannerConfig> {
-    let path = c
-        .planner_config
-        .as_deref()
-        .ok_or("pi_paper_planner_required")?;
-    let cfg = planner::PlannerConfig::load_for_session(path, c.session)?;
+    let cfg = c.planner()?.ok_or("pi_paper_planner_required")?;
     if !cfg.uses_pi_paper() {
         return Err("pi_paper_planner_required".into());
     }
@@ -617,6 +614,7 @@ impl Controller {
         let lock = AdvisoryLock::new(lock);
         let mut db = open_book(c)?;
         ensure_actions(&db)?;
+        book_db::reconcile(&db)?;
         let mut p = load_wide(&mut db, c)?;
         if let Some(warning) = stopped_restart_warning(&p) {
             eprintln!("{warning}");
@@ -626,13 +624,11 @@ impl Controller {
         recover_interrupted_stop(&mut db, c, &mut p, millis())?;
         let (event_config, agent, event_config_reason) = attach_policy(&mut db, c, &mut p, policy)?;
         let events = Inbox::new();
-        let strategy = strategy_runner(c, event_config.as_ref(), events.notify())?;
-        let option_strategy = option_inputs::runner(c, event_config.as_ref(), events.notify())?;
-        let choice_watch = watch_strategy_choices(
-            c,
-            strategy.is_some() || option_strategy.is_some(),
-            events.notify(),
+        let runs = sleeve_runs(
+            strategy_runner(c, event_config.as_ref(), events.notify())?,
+            option_inputs::runner(c, event_config.as_ref(), events.notify())?,
         );
+        let choice_watch = watch_strategy_choices(c, !runs.is_empty(), events.notify());
         let quote_reads = quotes::QuoteReads::start(c, events.notify())?;
         if !p.closed {
             p.risk_evaluate(millis())?;
@@ -804,8 +800,7 @@ impl Controller {
             research_worker: harness::ResearchRuntime::default(),
             // The research lane's own slot (#237): never shared with trading turns.
             agent,
-            strategy,
-            option_strategy,
+            runs,
             live_ranking: Vec::new(),
             discovery_projection: None,
             tape: super::tape::TapeWatch::default(),
@@ -878,7 +873,7 @@ impl Controller {
                 minute_count: inputs.minute_count,
             })
         });
-        let strategy_health = self.strategy.as_mut().and_then(|run| {
+        let strategy_health = self.runs.get_mut(&SleeveId::CashIntraday).and_then(|run| {
             let open = session_minute_ms(&self.config, self.config.execution.session_start_minute)?;
             let close = session_end_ms(&self.config)?;
             Some(run.health(&self.p, t.now, open..close))
@@ -1128,8 +1123,41 @@ impl Controller {
         event: &str,
     ) -> Result<()> {
         let binding = self.binding()?;
-        persist_bound(&mut self.db, &binding, &self.p, at, receipt, raw, event)?;
+        persist_bound(
+            &mut self.db,
+            &binding,
+            &self.config,
+            &self.p,
+            at,
+            receipt,
+            raw,
+            event,
+        )?;
         self.last_book_write = at;
+        Ok(())
+    }
+
+    /// Checkpoint open-position marks only, without rewriting ledger logs or
+    /// metadata on mark-only ticks.
+    pub(super) fn checkpoint_marks(&mut self, at: i64) -> Result<()> {
+        book_db::checkpoint_marks(&mut self.db, &self.p)?;
+        self.last_book_write = at;
+        Ok(())
+    }
+
+    /// Advance the options sleeve authority in `sleeve_authority` atomically
+    /// with `BookStore`.
+    pub(super) fn advance_options_authority(&mut self, minute: u32, now: i64) -> Result<()> {
+        if !self.config.nifty_options.enabled || self.p.closed {
+            return Ok(());
+        }
+        let schedule = nivra_core::book::SlotSchedule::NSE;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        nivra_store::book_store::advance_options_tx(&tx, &schedule, minute, now)
+            .map_err(|e| Fail::new(e.0))?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1147,10 +1175,7 @@ impl Controller {
     /// Cancel workers, then settle the book for an operator or service stop.
     fn stop(mut self, now: i64) -> Result<()> {
         self.stop_archive()?;
-        for run in [&mut self.strategy, &mut self.option_strategy]
-            .into_iter()
-            .flatten()
-        {
+        for run in self.runs.values_mut() {
             run.retire_call(&self.db, now)?;
         }
         let mut intent = shutdown::intent(&self.config, now);
@@ -1207,4 +1232,15 @@ fn market_context(
         context["derivatives"] = derivatives.clone();
     }
     context
+}
+
+/// The running executors keyed by the sleeve each trades.
+fn sleeve_runs(
+    cash: Option<super::strategy_run::StrategyRun>,
+    options: Option<super::strategy_run::StrategyRun>,
+) -> BTreeMap<SleeveId, super::strategy_run::StrategyRun> {
+    [(SleeveId::CashIntraday, cash), (SleeveId::Options, options)]
+        .into_iter()
+        .filter_map(|(sleeve, run)| Some((sleeve, run?)))
+        .collect()
 }

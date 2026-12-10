@@ -6,8 +6,8 @@ use super::*;
 use crate::runtime::strategy_library::{choice::Running, reference::FALLBACK_PREFIX};
 use crate::runtime::strategy_rotation::selection::Decision;
 use crate::runtime::strategy_rotation::{Book, Choice, Moment, Proposer, Step};
+use nivra_core::book::SleeveId;
 use nivra_core::selection::{OptionsRotation, SelectionPolicy};
-use nivra_core::sleeve::Sleeve;
 
 /// How often a running accepted options version is checked for a session loss.
 const OPTIONS_LOSS_CHECK_MS: i64 = 60_000;
@@ -31,7 +31,7 @@ impl LaneService {
         let losing = fired.iter().any(|trigger| {
             trigger.kind == TriggerKind::StrategyHealth && trigger.reason == "losing"
         });
-        let record = SelectionRecord::read(c, nivra_core::sleeve::Sleeve::Cash)?;
+        let record = SelectionRecord::read(c, nivra_core::book::SleeveId::CashIntraday)?;
         let boundary_due = session_boundary
             && record
                 .as_ref()
@@ -100,7 +100,7 @@ impl LaneService {
             return Ok(());
         }
         let session_boundary = !phase.trading();
-        let prior = SelectionRecord::read(c, Sleeve::Options)?;
+        let prior = SelectionRecord::read(c, SleeveId::Options)?;
         let boundary_due = session_boundary
             && prior
                 .as_ref()
@@ -110,7 +110,7 @@ impl LaneService {
         if !boundary_due && !loss_due {
             return Ok(());
         }
-        let policy = cycle.cfg.sleeve_policy(Sleeve::Options)?;
+        let policy = cycle.cfg.sleeve_policy(SleeveId::Options)?;
         let library = Library::at(strategy_library::root(c)?);
         let Some(running) = choice::choose(&library, &policy)?.running else {
             return Ok(());
@@ -156,7 +156,7 @@ impl LaneService {
             last_switch_session,
         });
         let mut record = SelectionRecord {
-            sleeve: Sleeve::Options,
+            sleeve: SleeveId::Options,
             authority: "host".into(),
             turn_id: None,
             session: c.session,
@@ -207,7 +207,7 @@ impl LaneService {
                 append(
                     c,
                     "triggers.ndjson",
-                    &json!({"event":"rotation","lane":Lane::Desk,"sleeve":Sleeve::Options,
+                    &json!({"event":"rotation","lane":Lane::Desk,"sleeve":SleeveId::Options,
                         "at_ms":cycle.now,"from":running,"to":to,"reason":text,
                         "active":resolved.lane_selection.and_then(|s| s.strategy_id)}),
                 )
@@ -224,7 +224,7 @@ impl LaneService {
                 append(
                     c,
                     "triggers.ndjson",
-                    &json!({"event":"rotation_refused","lane":Lane::Desk,"sleeve":Sleeve::Options,
+                    &json!({"event":"rotation_refused","lane":Lane::Desk,"sleeve":SleeveId::Options,
                         "at_ms":cycle.now,"from":running,"to":to,"error":code}),
                 )
             }

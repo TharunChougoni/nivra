@@ -39,7 +39,7 @@ pub(crate) struct RecordedDecision {
     pub kind: DecisionKind,
     /// The sleeve a strategy choice was for.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub sleeve: Option<nivra_core::sleeve::Sleeve>,
+    pub sleeve: Option<nivra_core::book::SleeveId>,
     pub at_ms: i64,
     /// The plan's decision id, a strategy id, a fallback run id, or `none` for
     /// a stand-down.

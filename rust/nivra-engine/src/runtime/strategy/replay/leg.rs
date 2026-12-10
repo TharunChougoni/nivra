@@ -11,6 +11,7 @@ use crate::runtime::strategy::{
 };
 use chrono::{NaiveDate, Timelike};
 use nivra_core::{
+    book::SleeveId,
     decision::{CurrentReceipt, Intent, ReceiptPolicy, SleeveDecision, SleeveMaster},
     decision::{ProtectionReceipt, apply_protection_receipt},
     execution::{ExecutionSettings, Instrument, Portfolio, Position, Quote, Scanner},
@@ -18,7 +19,7 @@ use nivra_core::{
     historical::EventKind,
     market::MAX_FINANCIAL_AGE_MS,
     replay::digest,
-    sleeve::{SizingPolicy, Sleeve, SleevePolicies},
+    sleeve::{SizingPolicy, SleevePolicies},
     strategy::Feature,
     time::Timestamp,
 };
@@ -214,7 +215,7 @@ impl<'a> Leg<'a> {
             .clone()
             .unwrap_or_else(SizingPolicy::shipped_cash);
         portfolio.sizing = Some(SleevePolicies::funded(&portfolio, |sleeve| {
-            (sleeve == Sleeve::Cash).then(|| sizing.clone())
+            (sleeve == SleeveId::CashIntraday).then(|| sizing.clone())
         })?);
         portfolio.model_led = true;
         portfolio.settings = shared.execution.clone();
@@ -306,10 +307,14 @@ impl<'a> Leg<'a> {
         {
             self.settle()?;
         }
+        let prev_at = self.last_at_ms;
         self.last_at_ms = now;
         self.event_count += 1;
         self.settle_equity = false;
         if *new_session {
+            if !self.dates.is_empty() && !self.portfolio.closed {
+                nivra_core::decision::close_portfolio(&mut self.portfolio, prev_at)?;
+            }
             self.portfolio.closed = false;
             self.selection.clear();
             self.depth.clear();
@@ -317,7 +322,7 @@ impl<'a> Leg<'a> {
         let time = local(now)?;
         let minute = time.hour() * 60 + time.minute();
         if minute >= self.portfolio.settings.session_end_minute {
-            nivra_core::decision::close_portfolio(&mut self.portfolio);
+            nivra_core::decision::close_portfolio(&mut self.portfolio, now)?;
             return Ok(Step::Advanced);
         }
         let screening = matches!(event.kind, EventKind::Screen);
@@ -495,7 +500,7 @@ impl<'a> Leg<'a> {
         };
         let time = local(gate_at)?;
         if time.hour() * 60 + time.minute() >= self.portfolio.settings.session_end_minute {
-            nivra_core::decision::close_portfolio(&mut self.portfolio);
+            nivra_core::decision::close_portfolio(&mut self.portfolio, gate_at)?;
             return Ok(());
         }
         if let Some(parity) = self.parity.as_deref_mut() {
@@ -513,7 +518,7 @@ impl<'a> Leg<'a> {
                 }
             }
             Ok(actions) => {
-                let master = SleeveMaster::at(Sleeve::Cash, at, &instruments)?;
+                let master = SleeveMaster::at(SleeveId::CashIntraday, at, &instruments)?;
                 let outcome = SleeveDecision {
                     book: std::mem::take(&mut self.portfolio),
                     master,

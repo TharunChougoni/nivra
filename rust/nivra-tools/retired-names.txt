@@ -40,3 +40,5 @@
 2	wake	rust/nivra-engine/src/runtime/discovery/settings.rs
 3	wake	rust/nivra-core/src/strategy.rs
 7	wake	rust/nivra-tools/src/retired.rs
+2	of_key	rust/nivra-tools/src/retired.rs
+2	sleeve_loss_bps	rust/nivra-tools/src/retired.rs

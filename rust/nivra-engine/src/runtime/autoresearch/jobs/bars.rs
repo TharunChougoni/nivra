@@ -65,7 +65,7 @@ pub(crate) fn campaign_manifest(
             .ok_or("autoresearch_campaign_invalid")
     };
     let candidate = candidate_settings(cfg)?;
-    if c.sleeves.cash.capital <= Amount::ZERO {
+    if c.sleeves.cash_intraday.capital <= Amount::ZERO {
         return Err("cash_sleeve_capital_required".into());
     }
     Ok(BarManifest {
@@ -94,7 +94,7 @@ pub(crate) fn campaign_manifest(
         runner_sha256: None,
         embargo_sessions: campaign.embargo_sessions,
         max_drawdown_bps: rule(cfg, settings, Stage::Bars).max_drawdown_bps,
-        capital: c.sleeves.cash.capital,
+        capital: c.sleeves.cash_intraday.capital,
         costs: c.paper_costs.clone().ok_or("paper_costs_required")?,
         comparator: "cash".into(),
         sandbox: candidate.sandbox,

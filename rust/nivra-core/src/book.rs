@@ -62,7 +62,7 @@ macro_rules! named_enum {
         pub enum $name { $($variant),+ }
 
         impl $name {
-            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+            pub const ALL: [$name; [$($name::$variant),+].len()] = [$($name::$variant),+];
 
             pub fn as_str(self) -> &'static str {
                 match self { $($name::$variant => $text),+ }
@@ -141,6 +141,16 @@ impl Product {
     /// intraday for STT.
     pub fn is_intraday_buy(self) -> bool {
         matches!(self, Self::Mis)
+    }
+
+    /// How a round trip of this product settles: MIS inside the session,
+    /// everything else by delivery.
+    pub fn settlement(self) -> crate::finance::Settlement {
+        if self.is_intraday_buy() {
+            crate::finance::Settlement::Intraday
+        } else {
+            crate::finance::Settlement::Delivery
+        }
     }
 }
 

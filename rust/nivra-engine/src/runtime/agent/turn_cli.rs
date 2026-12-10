@@ -9,7 +9,7 @@ use super::service::{LaneBackend, ranking};
 use super::tools::lane_definitions;
 use super::triggers::{Phase, Trigger, TriggerKind};
 use super::{Agent, AgentClient, Lane};
-use crate::runtime::planner::{self, PlannerConfig};
+use crate::runtime::planner;
 use crate::runtime::{Config, Result, millis, minute, rollover, wide};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -49,8 +49,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
     }) {
         return Err("agent_research_question_invalid".into());
     }
-    let bytes = crate::read_bounded(&args.config, 16_384).map_err(|_| "config_unreadable")?;
-    let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+    let c = Config::read(&args.config)?;
     c.validate()?;
     let _lock = if args.dry {
         None
@@ -58,12 +57,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
         Some(rollover::controller_lock(&c)?)
     };
     let c = rollover::current(&c)?;
-    let cfg = PlannerConfig::load_for_session(
-        c.planner_config
-            .as_deref()
-            .ok_or("planner_config_missing")?,
-        c.session,
-    )?;
+    let cfg = c.planner()?.ok_or("planner_config_missing")?;
     let settings = cfg.agent.clone().ok_or("agent_settings_missing")?;
     settings.lane(lane)?;
     let db = crate::runtime::open_book_current_read_only(&c.directory.join("paper.sqlite"))?;

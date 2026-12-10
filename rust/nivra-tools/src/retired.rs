@@ -30,7 +30,7 @@ struct Rule {
     bounded: bool,
 }
 
-const RULES: [Rule; 14] = [
+const RULES: [Rule; 16] = [
     Rule {
         name: "option_lanes",
         needles: &[
@@ -147,6 +147,19 @@ const RULES: [Rule; 14] = [
         bounded: false,
     },
     // The sleeve policy sizes strategy buys; `min_order_rupees` is unrelated.
+    Rule {
+        // A key's segment never decides its sleeve: every lot and fill
+        // records the sleeve that owns it.
+        name: "of_key",
+        needles: &["of_key"],
+        bounded: true,
+    },
+    Rule {
+        // Each sleeve's loss limit is its own `loss_bps` in `sleeves`.
+        name: "sleeve_loss_bps",
+        needles: &["sleeve_loss_bps"],
+        bounded: true,
+    },
     Rule {
         name: "order_rupees",
         needles: &["`order_rupees`", "\"order_rupees\"", "'order_rupees'"],

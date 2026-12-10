@@ -2,6 +2,7 @@
 pub mod activity_attribution;
 pub mod agent;
 pub mod autoresearch;
+pub(crate) mod book_db;
 pub mod closed_incident;
 mod controller_events;
 mod data;
@@ -214,19 +215,15 @@ fn book_binding(c: &Config) -> Result<String> {
 // Recognize only an otherwise identical existing binding with a different
 // recorded cost policy. This is a refusal diagnostic, never a migration.
 fn cost_policy_only_change(c: &Config, db: &Connection, binding: &str) -> bool {
-    let body: String = match db.query_row("SELECT body FROM state WHERE id=1", [], |r| r.get(0)) {
-        Ok(body) => body,
+    let costs = match book_db::read_cash_cost_stack(db) {
+        Ok(costs) => costs,
         Err(_) => return false,
     };
-    let p: nivra_core::execution::Portfolio = match serde_json::from_str(&body) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-    if p.costs == c.paper_costs {
+    if costs == c.paper_costs {
         return false;
     }
     let mut original = c.clone();
-    original.paper_costs = p.costs;
+    original.paper_costs = costs;
     book_binding(&original).is_ok_and(|candidate| candidate == binding)
 }
 fn open_book(c: &Config) -> Result<Connection> {
@@ -251,12 +248,24 @@ fn open_book(c: &Config) -> Result<Connection> {
     } else if path.exists() {
         return Err(Fail::new("unbound_existing_paper_book").into());
     }
-    let db = Connection::open(&path)?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;
-        CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1), binding TEXT NOT NULL, body TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS ticks(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, receipt INTEGER, body TEXT, event TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS ticks_event_receipt_idx ON ticks(event, receipt, id);
-        CREATE INDEX IF NOT EXISTS ticks_event_at_idx ON ticks(event, at, id);")?;
+    if !path.exists() {
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)?;
+    }
+    let mut db = Connection::open(&path)?;
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;",
+    )?;
+    book_db::init_book(&mut db, c, &binding, millis())?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ticks(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, receipt INTEGER, body TEXT, event TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS ticks_event_receipt_idx ON ticks(event, receipt, id);
+         CREATE INDEX IF NOT EXISTS ticks_event_at_idx ON ticks(event, at, id);",
+    )?;
     nivra_store::sleeve_writer::ensure(&db)?;
     if !anchor.exists() {
         let m = fs::metadata(&path)?;
@@ -354,7 +363,8 @@ pub fn entry(path: &Path, probe: bool) -> ExitCode {
                     })
                 );
             } else {
-                if let Ok(bytes) = crate::read_bounded(path, 16384)
+                if let Ok(bytes) =
+                    crate::read_bounded(path, crate::runtime::config::CONFIG_MAX_BYTES)
                     && let Ok(c) = serde_json::from_slice::<Config>(&bytes)
                 {
                     let alerts =
@@ -389,8 +399,7 @@ pub fn entry(path: &Path, probe: bool) -> ExitCode {
 }
 pub fn planner_recover_entry(path: &Path, protection_only: bool, confirm: bool) -> ExitCode {
     let result = (|| -> Result<()> {
-        let bytes = fs::read(path).map_err(|_| "config_unreadable")?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        let c = Config::read(path)?;
         if protection_only {
             wide::planner_recover_protection_only(&c, confirm)
         } else {
@@ -407,8 +416,7 @@ pub fn planner_recover_entry(path: &Path, protection_only: bool, confirm: bool) 
 }
 pub fn config_apply_entry(path: &Path, confirm: bool) -> ExitCode {
     let result = (|| -> Result<()> {
-        let bytes = crate::read_bounded(path, 16384).map_err(|_| "config_unreadable")?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        let c = Config::read(path)?;
         wide::config_apply(&c, confirm)
     })();
     match result {
@@ -421,8 +429,7 @@ pub fn config_apply_entry(path: &Path, confirm: bool) -> ExitCode {
 }
 pub fn risk_reset_entry(path: &Path, confirm: bool) -> ExitCode {
     let result = (|| -> Result<serde_json::Value> {
-        let bytes = crate::read_bounded(path, 16384).map_err(|_| "config_unreadable")?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        let c = Config::read(path)?;
         wide::risk_reset(&c, confirm)
     })();
     match result {
@@ -442,8 +449,7 @@ pub fn history_recover_entry(
     confirm: bool,
 ) -> ExitCode {
     let result = (|| -> Result<serde_json::Value> {
-        let bytes = crate::read_bounded(path, 1_048_576).map_err(|_| "config_unreadable")?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        let c = Config::read(path)?;
         wide::history_recover(
             &c,
             now.map(|v| v.timestamp_millis()).unwrap_or_else(millis),
@@ -466,8 +472,7 @@ pub fn history_recover_entry(
 }
 pub fn dashboard_token_rotate_entry(path: &Path, explicit_token: Option<&str>) -> ExitCode {
     let result = (|| -> Result<PathBuf> {
-        let bytes = crate::read_bounded(path, 16384).map_err(|_| "config_unreadable")?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        let c = Config::read(path)?;
         let token = match explicit_token {
             Some(t) => {
                 let trimmed = t.trim();
@@ -553,8 +558,7 @@ pub fn resume_entry(path: &Path, confirm: bool) -> ExitCode {
 }
 pub fn stop_entry(path: &Path, confirm: bool) -> ExitCode {
     let result = (|| -> Result<serde_json::Value> {
-        let bytes = crate::read_bounded(path, 16384).map_err(|_| "config_unreadable")?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        let c = Config::read(path)?;
         wide::stop(&c, confirm, millis())
     })();
     match result {

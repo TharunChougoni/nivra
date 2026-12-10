@@ -248,7 +248,7 @@ impl Controller {
             "risk_halted_protective_exits_only"
         } else if self.p.stopped {
             "operator_stopped"
-        } else if self.strategy.is_some() || self.option_strategy.is_some() {
+        } else if !self.runs.is_empty() {
             "strategy_execution_active"
         } else {
             "strategy_execution_off"
@@ -392,7 +392,7 @@ impl Controller {
         let research_context_status = research_context_status(research_context_unavailable);
         let options = self.option_strategy_status()?;
         let c = &self.config;
-        let mut strategy_execution = match &self.strategy {
+        let mut strategy_execution = match self.runs.get(&SleeveId::CashIntraday) {
             Some(run) => {
                 let mut status = run.status(&self.db, &self.p);
                 status["coverage"] = self.strategy_inputs.coverage(
@@ -486,7 +486,7 @@ impl Controller {
 
 pub(in crate::runtime) fn risk_status(p: &Portfolio, now: i64) -> Result<serde_json::Value> {
     let mode = p.risk_mode().as_str();
-    let Some(report) = p.risk_snapshot(now)?.or(p.risk_report) else {
+    let Some(report) = p.risk_snapshot(now)?.or_else(|| p.risk_report.clone()) else {
         return Ok(serde_json::json!({
             "enabled": false,
             "mode": mode,
@@ -500,6 +500,6 @@ pub(in crate::runtime) fn risk_status(p: &Portfolio, now: i64) -> Result<serde_j
         "high_water": report.high_water,
         "daily_loss": report.daily_loss,
         "drawdown": report.drawdown,
-        "latch": report.latch,
+        "latches": report.latches,
     }))
 }

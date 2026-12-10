@@ -83,7 +83,12 @@ pub(crate) fn apply_receipt_with_entries(
     if in_session {
         for instrument in entries {
             if let Some(quote) = quotes.get(&instrument.key) {
-                next.enter(receipt.at_ms, instrument, quote)?;
+                next.enter(
+                    receipt.at_ms,
+                    crate::book::SleeveId::CashIntraday,
+                    instrument,
+                    quote,
+                )?;
             }
         }
     }

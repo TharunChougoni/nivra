@@ -397,12 +397,15 @@ test("workspace condition: a halted book outranks research mode, which outranks 
       risk: {
         enabled: true,
         mode: "reducing",
-        latch: {
-          reason: "daily_loss",
-          at_ms: 1000,
-          loss: "1300",
-          limit: "1200",
-        },
+        latches: [
+          {
+            scope: "book",
+            reason: "daily_loss",
+            at_ms: 1000,
+            loss: "1300",
+            limit: "1200",
+          },
+        ],
       },
     }),
     "reducing",
@@ -410,14 +413,14 @@ test("workspace condition: a halted book outranks research mode, which outranks 
   assert.equal(
     at({
       state: { closed: true },
-      risk: { enabled: true, mode: "reducing", latch: null },
+      risk: { enabled: true, mode: "reducing", latches: [] },
     }),
     "closed",
   );
   assert.equal(
     at({
       state: { stopped: false, halted: false },
-      risk: { enabled: true, mode: "halted", latch: null },
+      risk: { enabled: true, mode: "halted", latches: [] },
     }),
     "halted",
   );

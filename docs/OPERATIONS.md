@@ -323,18 +323,20 @@ resumes with its holdings.
 
 ## Change the planner policy
 
-The planner file sets `enabled`, `model_led` and the `agent` block with the pi
-lanes, their models, budgets and timeouts. See [agent](AGENT.md) for the keys.
-Any other key refuses with `planner_config_invalid`.
+The `planner` block of `PAPER_CONFIG` sets `enabled`, `model_led` and the
+`agent` block with the pi lanes, their models, budgets and timeouts. See
+[agent](AGENT.md) for the keys. Any other key refuses with
+`planner_config_invalid`.
 
-1. Write the new policy to a new file. Check it offline. The check calls no
-   model and writes nothing.
+1. Write the new paper config to a new file, keeping a backup of the old one
+   named `*.pre-<reason>`. Check it offline. The check calls no model and
+   writes nothing.
 
 	```sh
-	nivra planner config-check --planner NEW_PLANNER --session SESSION
+	nivra planner config-check --config NEW_PAPER_CONFIG
 	```
 
-2. Point `planner_config` in `PAPER_CONFIG` at the new file.
+2. Move the new file into place as `PAPER_CONFIG`.
 3. Apply it in the way that matches the book.
 
 **Open book.** Stop, apply, then resume:
@@ -360,13 +362,10 @@ When the running controller sees an edited planner or prompt, it suspends the
 planner with `planner_configuration_changed_apply_required`. It does not halt
 the book. Run the open-book sequence.
 
-To schedule a change, add `effective_from` (a date) and `previous_config` (an
-absolute path) to the new file. Sessions before the date use the previous file.
-Run `config-check` for a session on each side of the date.
-
-To switch a lane model, change `provider` and `id` in the lane's `model` block
+A change takes effect when it is applied; there is no dated schedule. To
+switch a lane model, change `provider` and `id` in the lane's `model` block
 and sign in to the provider in the application's pi directory. To roll back,
-point `planner_config` at the previous file. Apply either change as above.
+restore the `*.pre-<reason>` backup. Apply either change as above.
 
 ## Manage action strategies
 

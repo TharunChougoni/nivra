@@ -21,8 +21,7 @@ pub fn scanner_archive_entry(
 ) -> std::process::ExitCode {
     use std::io::Write;
     let export = || -> Result<Value> {
-        let raw = crate::read_bounded(config, 32_768).map_err(|_| "config_unreadable")?;
-        let c: Config = serde_json::from_slice(&raw).map_err(|_| "config_invalid")?;
+        let c = Config::read(config)?;
         c.validate()?;
         let _lock = rollover::controller_lock(&c)?;
         let c = rollover::current(&c)?;

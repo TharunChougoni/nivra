@@ -53,7 +53,7 @@ export function conditionOf(
     return { kind: "research", detached: state.issues };
   if (s?.state?.closed) return { kind: "closed" };
   if (s?.risk?.mode === "reducing")
-    return { kind: "reducing", latch: s.risk.latch ?? null };
+    return { kind: "reducing", latch: s.risk.latches?.[0] ?? null };
   if (state.snapshotState === "unavailable")
     return { kind: "degraded", missing: state.issues };
   return { kind: "nominal" };

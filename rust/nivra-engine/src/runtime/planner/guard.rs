@@ -8,8 +8,8 @@ pub(crate) struct CallGuard<'a> {
 
 impl CallGuard<'_> {
     pub(crate) fn check(&self) -> Result<()> {
-        if let Some(path) = &self.book.planner_config {
-            let current = PlannerConfig::load_for_session(path, self.book.session)?;
+        if let Some(path) = &self.book.source {
+            let current = Config::read(path)?.planner()?.unwrap_or_default();
             if policy_bytes(&current)? != policy_bytes(self.policy)? {
                 return Err("planner_event_configuration_changed".into());
             }

@@ -2,10 +2,11 @@
 //! displayed bid levels is one order, so the fixed per-order charge and the
 //! upward rounding step apply once, to the whole executed turnover.
 
+use nivra_core::book::SleeveId;
 use nivra_core::execution::{BidLevel, ExitIntent, ExitReason, Instrument, Portfolio, Quote};
 use nivra_core::finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side};
 use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract};
-use nivra_core::sleeve::{Allocation, Sleeve};
+use nivra_core::sleeve::Allocation;
 use nivra_core::time::ExchangeDate;
 
 const AT: i64 = 1_795_066_200_000; // 2026-11-19 11:00 IST
@@ -80,11 +81,14 @@ fn cash_book_holding_six() -> (Portfolio, Instrument) {
             ask_units: 10,
             ..q
         },
-        true,
-        6,
-        price("100"),
-        ExitIntent::default(),
-        "entry",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: true,
+            units: 6,
+            max_price: price("100"),
+            exit: ExitIntent::default(),
+            decision: "entry",
+        },
     )
     .unwrap()
     .unwrap();
@@ -100,11 +104,14 @@ fn a_sell_sweep_pays_one_order_fee_on_its_whole_turnover() {
         AT,
         &instrument,
         &sweep,
-        false,
-        5,
-        price("90"),
-        ExitIntent::default(),
-        "exit",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: false,
+            units: 5,
+            max_price: price("90"),
+            exit: ExitIntent::default(),
+            decision: "exit",
+        },
     )
     .unwrap()
     .unwrap();
@@ -171,8 +178,8 @@ fn option_book() -> OptionBook {
         reason: "fixture".into(),
     };
     let mut book = Portfolio::with_allocations(vec![
-        allocation(Sleeve::Cash, "5000"),
-        allocation(Sleeve::Options, "5000"),
+        allocation(SleeveId::CashIntraday, "5000"),
+        allocation(SleeveId::Options, "5000"),
     ]);
     book.costs = Some(costs("20", "0"));
     book.options = Some(
@@ -206,11 +213,14 @@ fn option_book() -> OptionBook {
         AT,
         &instrument,
         &ask,
-        true,
-        130,
-        price("0.05"),
-        ExitIntent::default(),
-        "entry",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::Options,
+            buy: true,
+            units: 130,
+            max_price: price("0.05"),
+            exit: ExitIntent::default(),
+            decision: "entry",
+        },
     )
     .unwrap()
     .unwrap();
@@ -246,7 +256,7 @@ fn an_option_sweep_takes_its_fixed_fee_from_the_whole_order() {
     assert_eq!(charged, a("20"));
     assert!(!fills.iter().any(|fill| fill.fee_capped_at_proceeds));
     assert_eq!(book.cash, a("9976.25"));
-    assert_eq!(book.sleeve_cash(Sleeve::Options).unwrap(), a("4976.25"));
+    assert_eq!(book.sleeve_cash(SleeveId::Options).unwrap(), a("4976.25"));
     book.reconcile().unwrap();
 }
 
@@ -272,7 +282,7 @@ fn a_worthless_option_sweep_returns_nothing_and_charges_no_cash() {
                     .unwrap()
     }));
     assert_eq!(book.cash, before);
-    assert_eq!(book.sleeve_cash(Sleeve::Options).unwrap(), a("4973.50"));
+    assert_eq!(book.sleeve_cash(SleeveId::Options).unwrap(), a("4973.50"));
     book.reconcile().unwrap();
 }
 
@@ -283,11 +293,14 @@ fn persisted_fills_rebuild_the_one_order_fee() {
         AT,
         &instrument,
         &quote(AT, "100", 2, &[("99", 3)]),
-        false,
-        5,
-        price("90"),
-        ExitIntent::default(),
-        "exit",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: false,
+            units: 5,
+            max_price: price("90"),
+            exit: ExitIntent::default(),
+            decision: "exit",
+        },
     )
     .unwrap()
     .unwrap();
@@ -340,11 +353,14 @@ fn a_journal_written_before_sweeps_still_reconciles() {
         AT,
         &instrument,
         &quote(AT, "100", 2, &[("99", 3)]),
-        false,
-        5,
-        price("90"),
-        ExitIntent::default(),
-        "exit",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: false,
+            units: 5,
+            max_price: price("90"),
+            exit: ExitIntent::default(),
+            decision: "exit",
+        },
     )
     .unwrap()
     .unwrap();
@@ -424,13 +440,13 @@ fn held_option_protects_and_closes_without_catalog_using_segment_fees() {
     let mut book = Portfolio::with_allocations(vec![
         Allocation {
             at_ms: 0,
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             amount: a("10000"),
             reason: "fixture".into(),
         },
         Allocation {
             at_ms: 0,
-            sleeve: Sleeve::Options,
+            sleeve: SleeveId::Options,
             amount: a("20000"),
             reason: "fixture".into(),
         },
@@ -461,15 +477,18 @@ fn held_option_protects_and_closes_without_catalog_using_segment_fees() {
         AT,
         &instrument,
         &ask,
-        true,
-        130,
-        price("100.10"),
-        ExitIntent {
-            stop: Some(price("90")),
-            target: Some(price("140")),
-            time: None,
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::Options,
+            buy: true,
+            units: 130,
+            max_price: price("100.10"),
+            exit: ExitIntent {
+                stop: Some(price("90")),
+                target: Some(price("140")),
+                time: None,
+            },
+            decision: "entry",
         },
-        "entry",
     )
     .unwrap()
     .unwrap();
@@ -495,11 +514,14 @@ fn held_option_protects_and_closes_without_catalog_using_segment_fees() {
                 receipt: AT + 500,
                 ..ask
             },
-            true,
-            65,
-            price("100.10"),
-            ExitIntent::default(),
-            "add-on-without-catalog",
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::Options,
+                buy: true,
+                units: 65,
+                max_price: price("100.10"),
+                exit: ExitIntent::default(),
+                decision: "add-on-without-catalog",
+            },
         )
         .unwrap()
         .unwrap_err();
@@ -543,11 +565,14 @@ fn held_option_protects_and_closes_without_catalog_using_segment_fees() {
             partial_at + 100,
             &instrument,
             &quote(partial_at + 100, "85", 65, &[]),
-            false,
-            10,
-            price("80"),
-            ExitIntent::default(),
-            "odd-sell",
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::Options,
+                buy: false,
+                units: 10,
+                max_price: price("80"),
+                exit: ExitIntent::default(),
+                decision: "odd-sell",
+            },
         )
         .unwrap()
         .unwrap_err();

@@ -1,12 +1,12 @@
 //! Capital sleeves and book-aware order sizing.
 //!
 //! One book holds one cash balance. Each sleeve's share of it is derived from
-//! the allocation ledger and the fills of that sleeve's instruments, so cash
-//! keeps a single owner and `Portfolio::reconcile` can check the split.
-//! `size` turns a sleeve's state and its configured policy into whole lots.
+//! the allocation ledger and the fills its own orders recorded, so cash keeps
+//! a single owner and `Portfolio::reconcile` can check the split. `size`
+//! turns a sleeve's state and its configured policy into whole lots.
+use crate::book::SleeveId;
 use crate::execution::{Portfolio, Result};
-use crate::finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side};
-use crate::market::Segment;
+use crate::finance::{Amount, CostKind, CostOrder, CostStack, Money, Price, Side};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -16,47 +16,12 @@ pub use pnl::{session_decision_pnl, session_strategy_pnl};
 pub(crate) const SOURCES: &[&[u8]] =
     &[include_bytes!("sleeve.rs"), include_bytes!("sleeve/pnl.rs")];
 
-/// Where an instrument's capital comes from. `NSE_FO` keys trade from the
-/// options sleeve; every other tradeable key is cash equity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Sleeve {
-    Cash,
-    Options,
-}
-
-impl Sleeve {
-    pub const ALL: [Sleeve; 2] = [Sleeve::Cash, Sleeve::Options];
-
-    pub fn of_key(key: &str) -> Self {
-        match Segment::from_key(key) {
-            Some(Segment::NseFo) => Self::Options,
-            _ => Self::Cash,
-        }
-    }
-
-    /// The only segment a strategy of this sleeve may trade.
-    pub fn segment(self) -> Segment {
-        match self {
-            Self::Cash => Segment::NseEq,
-            Self::Options => Segment::NseFo,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Cash => "cash",
-            Self::Options => "options",
-        }
-    }
-}
-
 /// One entry of the book's allocation ledger. Entries are only appended.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Allocation {
     pub at_ms: i64,
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     pub amount: Amount,
     pub reason: String,
 }
@@ -65,7 +30,7 @@ pub struct Allocation {
 /// allocated capital and `exposure` is the holdings at their entry prices.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct SleeveView {
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     pub capital: Amount,
     pub cash: Amount,
     pub equity: Amount,
@@ -78,7 +43,7 @@ pub struct SleeveView {
 /// age: a sleeve that holds nothing has no valuation to age.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct SleeveEvidence {
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     pub open_positions: usize,
     /// Age of the oldest held mark at the clock the caller sampled.
     pub oldest_mark_age_ms: Option<i64>,
@@ -127,7 +92,7 @@ impl SizingPolicy {
 /// an explicit source named. A sleeve without an entry is unfunded and its
 /// buys are refused: no sleeve is ever sized by another sleeve's policy.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct SleevePolicies(BTreeMap<Sleeve, SizingPolicy>);
+pub struct SleevePolicies(BTreeMap<SleeveId, SizingPolicy>);
 
 impl SleevePolicies {
     /// The policies of the funded sleeves. `explicit` names each funded
@@ -137,10 +102,10 @@ impl SleevePolicies {
     /// inheriting another sleeve's sizing.
     pub fn funded(
         book: &Portfolio,
-        explicit: impl Fn(Sleeve) -> Option<SizingPolicy>,
+        explicit: impl Fn(SleeveId) -> Option<SizingPolicy>,
     ) -> Result<Self> {
         let mut policies = BTreeMap::new();
-        for sleeve in Sleeve::ALL {
+        for sleeve in SleeveId::ALL {
             if book.sleeve_allocation(sleeve)? > Amount::ZERO {
                 let policy = explicit(sleeve).ok_or("sleeve_policy_missing")?;
                 policy.validate()?;
@@ -151,82 +116,214 @@ impl SleevePolicies {
     }
 
     /// A funded sleeve's explicit policy. `None` for an unfunded sleeve.
-    pub fn get(&self, sleeve: Sleeve) -> Option<&SizingPolicy> {
+    pub fn get(&self, sleeve: SleeveId) -> Option<&SizingPolicy> {
         self.0.get(&sleeve)
     }
 }
 
-/// One sleeve in the paper config: its capital and its sizing policy.
+/// The options sleeve and the shared shape of every sleeve's limits: its
+/// capital, sizing policy, session loss limit and drawdown limit, both in
+/// basis points of the sleeve's own equity.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SleeveConfig {
     pub capital: Amount,
-    pub risk_per_trade_bps: u32,
-    pub max_position_bps: u32,
-    pub max_positions: u32,
-    pub min_order_rupees: Amount,
+    pub sizing: SizingPolicy,
+    pub loss_bps: u32,
+    pub drawdown_bps: u32,
 }
 
-impl SleeveConfig {
-    pub fn policy(&self) -> SizingPolicy {
-        SizingPolicy {
-            risk_per_trade_bps: self.risk_per_trade_bps,
-            max_position_bps: self.max_position_bps,
-            max_positions: self.max_positions,
-            min_order_rupees: self.min_order_rupees,
-        }
+/// The cash intraday sleeve: MIS entries that stop at `entry_cutoff_minute`
+/// and square off at `square_off_minute`, both IST minutes since midnight.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct IntradaySleeveConfig {
+    pub capital: Amount,
+    pub sizing: SizingPolicy,
+    pub loss_bps: u32,
+    pub drawdown_bps: u32,
+    #[serde(default = "default_entry_cutoff_minute")]
+    pub entry_cutoff_minute: u32,
+    #[serde(default = "default_square_off_minute")]
+    pub square_off_minute: u32,
+}
+
+fn default_entry_cutoff_minute() -> u32 {
+    MisWindow::NSE.entry_cutoff_minute
+}
+
+fn default_square_off_minute() -> u32 {
+    MisWindow::NSE.square_off_minute
+}
+
+/// The cash swing sleeve. It holds across sessions by design, so it has no
+/// session loss limit: one bad day must not stop it buying. Only its
+/// drawdown limit latches it, and `loss_bps` is not a field it accepts.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SwingSleeveConfig {
+    pub capital: Amount,
+    pub sizing: SizingPolicy,
+    pub drawdown_bps: u32,
+}
+
+/// When MIS entries stop and when open MIS lots square off, in IST minutes
+/// since midnight.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MisWindow {
+    pub entry_cutoff_minute: u32,
+    pub square_off_minute: u32,
+}
+
+impl MisWindow {
+    /// 15:05 and 15:15 IST: ten minutes before the exchange's MIS square-off.
+    pub const NSE: Self = Self {
+        entry_cutoff_minute: 905,
+        square_off_minute: 915,
+    };
+}
+
+impl Default for MisWindow {
+    fn default() -> Self {
+        Self::NSE
     }
 }
 
-/// The paper config's `sleeves`. Their capitals must add up to `capital`.
+/// One sleeve's limits as every consumer reads them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SleeveTerms<'a> {
+    pub capital: Amount,
+    pub sizing: &'a SizingPolicy,
+    /// `None` for the swing sleeve, which has no session loss limit.
+    pub loss_bps: Option<u32>,
+    pub drawdown_bps: u32,
+}
+
+/// Each sleeve's loss and drawdown limits, attached to a book at runtime.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SleeveLimits(pub BTreeMap<SleeveId, (Option<u32>, u32)>);
+
+impl SleeveLimits {
+    pub fn loss_bps(&self, sleeve: SleeveId) -> Option<u32> {
+        self.0.get(&sleeve).and_then(|(loss, _)| *loss)
+    }
+
+    pub fn drawdown_bps(&self, sleeve: SleeveId) -> Option<u32> {
+        self.0.get(&sleeve).map(|(_, drawdown)| *drawdown)
+    }
+}
+
+/// The paper config's `sleeves`: one block per sleeve. The book's capital is
+/// their sum; there is no second capital figure to disagree with it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SleeveConfigs {
-    pub cash: SleeveConfig,
     pub options: SleeveConfig,
+    pub cash_intraday: IntradaySleeveConfig,
+    pub cash_swing: SwingSleeveConfig,
 }
 
 impl SleeveConfigs {
-    pub fn get(&self, sleeve: Sleeve) -> &SleeveConfig {
+    pub fn terms(&self, sleeve: SleeveId) -> SleeveTerms<'_> {
         match sleeve {
-            Sleeve::Cash => &self.cash,
-            Sleeve::Options => &self.options,
+            SleeveId::Options => SleeveTerms {
+                capital: self.options.capital,
+                sizing: &self.options.sizing,
+                loss_bps: Some(self.options.loss_bps),
+                drawdown_bps: self.options.drawdown_bps,
+            },
+            SleeveId::CashIntraday => SleeveTerms {
+                capital: self.cash_intraday.capital,
+                sizing: &self.cash_intraday.sizing,
+                loss_bps: Some(self.cash_intraday.loss_bps),
+                drawdown_bps: self.cash_intraday.drawdown_bps,
+            },
+            SleeveId::CashSwing => SleeveTerms {
+                capital: self.cash_swing.capital,
+                sizing: &self.cash_swing.sizing,
+                loss_bps: None,
+                drawdown_bps: self.cash_swing.drawdown_bps,
+            },
         }
     }
 
-    pub fn validate(&self, capital: Amount) -> Result<()> {
-        let mut total = Amount::ZERO;
-        for sleeve in Sleeve::ALL {
-            let config = self.get(sleeve);
-            config.policy().validate()?;
-            if config.capital < Amount::ZERO {
+    pub fn mis_window(&self) -> MisWindow {
+        MisWindow {
+            entry_cutoff_minute: self.cash_intraday.entry_cutoff_minute,
+            square_off_minute: self.cash_intraday.square_off_minute,
+        }
+    }
+
+    /// The book's capital: the sum of the sleeves.
+    pub fn capital(&self) -> Result<Amount> {
+        SleeveId::ALL.iter().try_fold(Amount::ZERO, |sum, sleeve| {
+            Ok(sum.checked_add(self.terms(*sleeve).capital)?)
+        })
+    }
+
+    /// Every sleeve's policy and limits hold, the MIS window sits inside the
+    /// trading session that ends at `session_end_minute`, and the book holds
+    /// some capital.
+    pub fn validate(&self, session_end_minute: u32) -> Result<()> {
+        for sleeve in SleeveId::ALL {
+            let terms = self.terms(sleeve);
+            terms.sizing.validate()?;
+            if terms.capital < Amount::ZERO {
                 return Err("sleeve_capital_invalid".into());
             }
-            total = total.checked_add(config.capital)?;
+            if terms
+                .loss_bps
+                .into_iter()
+                .chain([terms.drawdown_bps])
+                .any(|bps| !(1..=10_000).contains(&bps))
+            {
+                return Err("sleeve_risk_limit_invalid".into());
+            }
         }
-        if total != capital {
-            return Err("sleeve_capital_sum_mismatch".into());
+        let window = self.mis_window();
+        if !(window.entry_cutoff_minute <= window.square_off_minute
+            && window.square_off_minute < session_end_minute)
+        {
+            return Err("mis_window_invalid".into());
+        }
+        if self.capital()? <= Amount::ZERO {
+            return Err("positive_paper_capital_required".into());
         }
         Ok(())
     }
 
     pub fn policies(&self) -> SleevePolicies {
-        SleevePolicies(BTreeMap::from([
-            (Sleeve::Cash, self.cash.policy()),
-            (Sleeve::Options, self.options.policy()),
-        ]))
+        SleevePolicies(
+            SleeveId::ALL
+                .iter()
+                .map(|sleeve| (*sleeve, self.terms(*sleeve).sizing.clone()))
+                .collect(),
+        )
+    }
+
+    pub fn limits(&self) -> SleeveLimits {
+        SleeveLimits(
+            SleeveId::ALL
+                .iter()
+                .map(|sleeve| {
+                    let terms = self.terms(*sleeve);
+                    (*sleeve, (terms.loss_bps, terms.drawdown_bps))
+                })
+                .collect(),
+        )
     }
 
     /// The opening allocation ledger of a fresh book. A sleeve with no
     /// capital gets no entry.
     pub fn allocations(&self, at_ms: i64) -> Vec<Allocation> {
-        Sleeve::ALL
-            .into_iter()
-            .filter(|sleeve| self.get(*sleeve).capital > Amount::ZERO)
+        SleeveId::ALL
+            .iter()
+            .filter(|sleeve| self.terms(**sleeve).capital > Amount::ZERO)
             .map(|sleeve| Allocation {
                 at_ms,
-                sleeve,
-                amount: self.get(sleeve).capital,
+                sleeve: *sleeve,
+                amount: self.terms(*sleeve).capital,
                 reason: "config_sleeves".into(),
             })
             .collect()
@@ -268,20 +365,17 @@ impl HoldingRisk {
         conviction: Amount,
         stop_fill: Price,
         costs: &CostStack,
-        class: CostClass,
+        kind: CostKind,
     ) -> Result<bool> {
         let budget = bps(equity.max(Amount::ZERO), whole(policy.risk_per_trade_bps))?
             .checked_mul(conviction)?;
         let exit = stop_fill
             .amount()
             .checked_mul(Amount::from_unsigned(self.units))?;
-        // The estimate assumes the exit is a delivery sale: the higher STT.
+        // The exit settles as the lot does: an MIS lot's sale is intraday,
+        // anything else is estimated as a delivery sale, the higher STT.
         let fee = costs
-            .charge(CostOrder::delivery(
-                Side::Sell,
-                class,
-                Money::try_from(exit)?,
-            ))?
+            .charge(CostOrder::of(Side::Sell, kind, Money::try_from(exit)?))?
             .amount();
         Ok(self.cost.checked_sub(exit)?.checked_add(fee)? <= budget)
     }
@@ -304,8 +398,9 @@ pub struct SizingInput<'a> {
     pub ask_units: u64,
     pub lot: u64,
     pub costs: &'a CostStack,
-    /// The statutory class whose STT table applies to this instrument.
-    pub class: CostClass,
+    /// The statutory class whose STT table applies to this instrument, and
+    /// how the lot settles: an MIS lot is intraday on both sides.
+    pub kind: CostKind,
     /// Scales the risk budget, in (0, 1].
     pub conviction: Amount,
 }
@@ -357,9 +452,9 @@ fn fits(
     let notional = input.max_price.amount().checked_mul(n)?;
     let buy_fee = input
         .costs
-        .charge(CostOrder::delivery(
+        .charge(CostOrder::of(
             Side::Buy,
-            input.class,
+            input.kind,
             Money::try_from(notional)?,
         ))?
         .amount();
@@ -373,7 +468,7 @@ fn fits(
                 input.conviction,
                 stop_fill,
                 input.costs,
-                input.class,
+                input.kind,
             )?,
     ))
 }
@@ -449,6 +544,7 @@ pub fn size(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::finance::CostClass;
 
     fn a(s: &str) -> Amount {
         Amount::parse(s).unwrap()
@@ -473,11 +569,11 @@ mod tests {
         let cash = policy();
         let book = Portfolio::with_capital(a("5000"));
         let policies = SleevePolicies::funded(&book, |sleeve| {
-            (sleeve == Sleeve::Cash).then(|| cash.clone())
+            (sleeve == SleeveId::CashIntraday).then(|| cash.clone())
         })
         .unwrap();
-        assert_eq!(policies.get(Sleeve::Cash), Some(&cash));
-        assert_eq!(policies.get(Sleeve::Options), None);
+        assert_eq!(policies.get(SleeveId::CashIntraday), Some(&cash));
+        assert_eq!(policies.get(SleeveId::Options), None);
         assert_eq!(
             SleevePolicies::funded(&book, |_| None)
                 .unwrap_err()
@@ -500,7 +596,7 @@ mod tests {
             ask_units: 1000,
             lot: 1,
             costs,
-            class: CostClass::Equity,
+            kind: CostKind::delivery(CostClass::Equity),
             conviction: a("1"),
         }
     }

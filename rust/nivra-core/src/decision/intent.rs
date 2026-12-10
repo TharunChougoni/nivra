@@ -1,7 +1,8 @@
+use crate::book::{Product, SleeveId};
 use crate::execution::{ExitIntent, Instrument, Portfolio, Result};
-use crate::finance::{Amount, CostOrder, FinancialError, Money, Price, Side};
+use crate::finance::{Amount, CostKind, CostOrder, FinancialError, Money, Price, Side};
 use crate::market::{OptionOrder, PaperMandate, Segment};
-use crate::sleeve::{self, HoldingRisk, SizingInput, Sleeve};
+use crate::sleeve::{self, HoldingRisk, SizingInput};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -67,18 +68,22 @@ impl From<Value> for Intent {
     }
 }
 
-/// Sleeve state a plan's earlier accepted actions have already used.
+/// Sleeve state a plan's earlier accepted actions have already used. Every
+/// action of one plan trades for `sleeve`.
 struct Reserved {
-    cash: BTreeMap<Sleeve, Amount>,
+    sleeve: SleeveId,
+    cash: BTreeMap<SleeveId, Amount>,
     held: BTreeMap<String, ReservedPosition>,
 }
-#[derive(Default)]
 struct ReservedPosition {
+    sleeve: SleeveId,
+    product: Product,
     risk: HoldingRisk,
     exit: ExitIntent,
     exiting: bool,
 }
 pub fn validate_actions(
+    sleeve: SleeveId,
     actions: Vec<Intent>,
     p: &Portfolio,
     instruments: &[Instrument],
@@ -92,7 +97,8 @@ pub fn validate_actions(
     let costs = p.costs.clone().ok_or("paper_costs_required")?;
     costs.validate()?;
     let mut reserved = Reserved {
-        cash: Sleeve::ALL
+        sleeve,
+        cash: SleeveId::ALL
             .into_iter()
             .map(|s| Ok((s, p.sleeve_spendable_cash(s, now)?)))
             .collect::<Result<_>>()?,
@@ -103,6 +109,8 @@ pub fn validate_actions(
                 Ok((
                     k.clone(),
                     ReservedPosition {
+                        sleeve: v.sleeve,
+                        product: v.product,
                         risk: p.holding_risk(v)?,
                         exit: v.exit_intent.clone().unwrap_or_default(),
                         exiting: v.exit_trigger.is_some(),
@@ -155,7 +163,10 @@ pub fn validate_actions(
                         | "action_option_short_open"
                         | "action_option_expiry"
                         | "action_option_freeze"
-                        | "action_price_tick") => code.to_owned(),
+                        | "action_price_tick"
+                        | "action_sleeve_segment"
+                        | "held_by_other_sleeve"
+                        | "held_product_mismatch") => code.to_owned(),
                         _ => "action_arithmetic_invalid".into(),
                     },
                 },
@@ -192,7 +203,20 @@ fn check_action(
         return Err("action_bounds".into());
     }
     let buy = matches!(a.side, PlanSide::Buy);
+    let sleeve = reserved.sleeve;
+    if Segment::from_key(&i.key) != Some(sleeve.segment()) {
+        return Err("action_sleeve_segment".into());
+    }
+    let product = sleeve.entry_product();
     let held = reserved.held.get(&i.key);
+    if let Some(held) = held {
+        if held.sleeve != sleeve {
+            return Err("held_by_other_sleeve".into());
+        }
+        if buy && held.product != product {
+            return Err("held_product_mismatch".into());
+        }
+    }
     let exit = held.map_or_else(
         || a.exit_intent.clone(),
         |held| held.exit.merged(&a.exit_intent),
@@ -214,7 +238,6 @@ fn check_action(
         if let Some((old, stop)) = held.exit.stop.zip(exit.stop)
             && stop < old
         {
-            let sleeve = Sleeve::of_key(&i.key);
             let policy = p
                 .sizing
                 .as_ref()
@@ -229,7 +252,10 @@ fn check_action(
                 Amount::from_integer(1),
                 fill,
                 &costs,
-                i.cost_class(),
+                CostKind {
+                    class: i.cost_class(),
+                    settlement: held.product.settlement(),
+                },
             )? {
                 return Err("sizing_policy_exceeded".into());
             }
@@ -256,7 +282,10 @@ fn check_action(
     if is_fo && option.is_none() {
         return Err("action_option_scope".into());
     }
-    let sleeve = Sleeve::of_key(&i.key);
+    let kind = CostKind {
+        class: i.cost_class(),
+        settlement: product.settlement(),
+    };
     let units = if buy {
         let stop = exit.stop.ok_or("action_stop_required")?;
         if matches!(proposer, Proposer::Strategy) && a.units.is_some() {
@@ -270,8 +299,8 @@ fn check_action(
             .ok_or("action_sleeve_unfunded")?;
         let opened = reserved
             .held
-            .keys()
-            .filter(|key| Sleeve::of_key(key) == sleeve)
+            .values()
+            .filter(|held| held.sleeve == sleeve)
             .count();
         let input = SizingInput {
             sleeve_equity: p.sleeve_equity(sleeve)?,
@@ -288,7 +317,7 @@ fn check_action(
             ask_units: ask_units(&i.key).unwrap_or(u64::MAX),
             lot: option.map_or(1, |contract| contract.lot_size),
             costs: &fees,
-            class: i.cost_class(),
+            kind,
             conviction: a.conviction.unwrap_or(Amount::from_integer(1)),
         };
         sleeve::size(policy, &input, a.units)?.map_err(|refusal| refusal.code())?
@@ -316,16 +345,21 @@ fn check_action(
             .amount()
             .checked_mul(Amount::from_unsigned(units))?;
         let cost = notional.checked_add(
-            fees.charge(CostOrder::delivery(
-                Side::Buy,
-                i.cost_class(),
-                Money::try_from(notional)?,
-            ))?
-            .amount(),
+            fees.charge(CostOrder::of(Side::Buy, kind, Money::try_from(notional)?))?
+                .amount(),
         )?;
         let cash = reserved.cash.get_mut(&sleeve).ok_or("action_sleeve")?;
         *cash = cash.checked_sub(cost)?;
-        let held = reserved.held.entry(i.key.clone()).or_default();
+        let held = reserved
+            .held
+            .entry(i.key.clone())
+            .or_insert_with(|| ReservedPosition {
+                sleeve,
+                product,
+                risk: HoldingRisk::default(),
+                exit: ExitIntent::default(),
+                exiting: false,
+            });
         held.risk = held.risk.add(units, cost)?;
         held.exit = exit;
     } else {

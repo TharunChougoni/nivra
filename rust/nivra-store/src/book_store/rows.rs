@@ -107,7 +107,7 @@ pub(super) fn load(db: &Connection) -> Result<BookState> {
         }
     }
     for sleeve in SleeveId::ALL {
-        sleeves.entry(*sleeve).or_default();
+        sleeves.entry(sleeve).or_default();
     }
     let mut risk = RiskState::default();
     let mut statement =

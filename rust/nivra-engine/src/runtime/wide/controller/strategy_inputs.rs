@@ -160,7 +160,7 @@ impl Inputs {
 
 impl Controller {
     pub(super) fn strategy_promotion_at(&self, now: i64) -> Option<i64> {
-        self.strategy.as_ref()?.desired_id()?;
+        self.runs.get(&SleeveId::CashIntraday)?.desired_id()?;
         Some(self.strategy_inputs.next_refresh(now))
     }
 
@@ -175,7 +175,8 @@ impl Controller {
         rank_due: bool,
     ) -> Result<()> {
         let inputs = &mut self.strategy_inputs;
-        let run = self.strategy.as_mut();
+        let runs_options = self.runs.contains_key(&SleeveId::Options);
+        let run = self.runs.get_mut(&SleeveId::CashIntraday);
         let id = run.as_ref().and_then(|run| run.desired_id());
         let shadow_held: BTreeMap<_, _> = run
             .as_ref()
@@ -256,7 +257,7 @@ impl Controller {
                 tape: self.tape.watched().cloned().collect(),
                 notify_strategy: id.is_some()
                     || run.as_ref().is_some_and(|run| run.shadow_slot().is_some()),
-                notify_chain: if self.option_strategy.is_some() {
+                notify_chain: if runs_options {
                     option_inputs::strategy_keys(&self.p, &self.index_context, &self.config)
                 } else {
                     Vec::new()
@@ -305,7 +306,11 @@ impl Controller {
             self.strategy_inputs.pushed.clear();
         }
         if updates.held_dropped > 0 {
-            if let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot()) {
+            if let Some(slot) = self
+                .runs
+                .get(&SleeveId::CashIntraday)
+                .and_then(|run| run.shadow_slot())
+            {
                 slot.receipt_gap();
             }
             // The queue kept the newest frames; this forces a full held read so
@@ -320,8 +325,8 @@ impl Controller {
             let mut held_samples = BTreeMap::new();
             let mut shadow_receipts = Vec::new();
             let shadowed = self
-                .strategy
-                .as_ref()
+                .runs
+                .get(&SleeveId::CashIntraday)
                 .and_then(|run| run.shadow_slot())
                 .is_some();
             for (key, point) in updates.held {
@@ -375,16 +380,21 @@ impl Controller {
             }
             if let Some(receipt) = newest_held {
                 // A fill, exit, halt or protection change is written before
-                // the pass moves on; marks alone wait for the checkpoint.
+                // the pass moves on; marks alone checkpoint every 30s without
+                // rewriting ledger tables or ticks.
                 let now = millis();
-                if Durable::of(&self.p) != before
-                    || now.saturating_sub(self.last_book_write) >= super::MARK_CHECKPOINT_MS
-                {
+                if Durable::of(&self.p) != before {
                     self.persist_book(now, Some(receipt), None, "pushed_protection")?;
+                } else if now.saturating_sub(self.last_book_write) >= super::MARK_CHECKPOINT_MS {
+                    self.checkpoint_marks(now)?;
                 }
             }
             self.scan.samples.extend(held_samples);
-            if let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot()) {
+            if let Some(slot) = self
+                .runs
+                .get(&SleeveId::CashIntraday)
+                .and_then(|run| run.shadow_slot())
+            {
                 for receipt in shadow_receipts {
                     slot.receipts(receipt);
                 }
@@ -407,7 +417,10 @@ impl Controller {
                 now,
             )?;
             changed |= accepted;
-            if let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot())
+            if let Some(slot) = self
+                .runs
+                .get(&SleeveId::CashIntraday)
+                .and_then(|run| run.shadow_slot())
                 && let Some(quote) = executable(&self.scan, &key, now)
                 && quote.receipt == point.receipt
             {
@@ -423,7 +436,7 @@ impl Controller {
                 self.p.restore_quote_depth(&key, quote);
             }
         }
-        if changed && let Some(run) = &mut self.strategy {
+        if changed && let Some(run) = self.runs.get_mut(&SleeveId::CashIntraday) {
             run.request_observation();
         }
         self.commit_pushed_chain(updates.chain)
@@ -431,7 +444,7 @@ impl Controller {
 
     pub(super) fn observe_strategy(&mut self) -> Result<()> {
         let full = self.full_strategy_depth();
-        let Some(run) = self.strategy.as_mut() else {
+        let Some(run) = self.runs.get_mut(&SleeveId::CashIntraday) else {
             return Ok(());
         };
         if self.p.halted || self.p.stopped || self.p.closed || self.universe.is_none() {

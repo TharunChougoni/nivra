@@ -1,6 +1,7 @@
 use super::*;
+use nivra_core::book::SleeveId;
 use nivra_core::finance::Amount;
-use nivra_core::sleeve::{Sleeve, session_strategy_pnl};
+use nivra_core::sleeve::session_strategy_pnl;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -191,13 +192,13 @@ impl Tracker {
         now: i64,
         health: &mut StrategyHealth,
     ) -> Result<()> {
-        let capital = run.portfolio.sleeve_allocation(Sleeve::Cash)?;
+        let capital = run.portfolio.sleeve_allocation(SleeveId::CashIntraday)?;
         if capital <= Amount::ZERO {
             return Ok(());
         }
         let cash_pnl = run
             .portfolio
-            .sleeve_equity(Sleeve::Cash)?
+            .sleeve_equity(SleeveId::CashIntraday)?
             .checked_sub(capital)?;
         let peak = self
             .peak_cash_pnl
@@ -207,8 +208,12 @@ impl Tracker {
         let Some(active) = run.active else {
             return Ok(());
         };
-        health.session_net_pnl =
-            session_strategy_pnl(run.portfolio, run.session.start, &active.run_id)?;
+        health.session_net_pnl = session_strategy_pnl(
+            run.portfolio,
+            SleeveId::CashIntraday,
+            run.session.start,
+            &active.run_id,
+        )?;
         health.session_net_pnl_bps = health
             .session_net_pnl
             .map(|pnl| bps(pnl, capital))

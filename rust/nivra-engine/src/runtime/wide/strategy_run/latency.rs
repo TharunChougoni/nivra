@@ -25,10 +25,11 @@ const OPTIONS_SQL: SleeveSql = SleeveSql {
 };
 
 /// Each sleeve keeps its own window, so a busy one never evicts the other's.
-fn sql(sleeve: Sleeve) -> &'static SleeveSql {
+fn sql(sleeve: SleeveId) -> &'static SleeveSql {
     match sleeve {
-        Sleeve::Cash => &CASH_SQL,
-        Sleeve::Options => &OPTIONS_SQL,
+        // The swing sleeve runs no strategy yet; its calls would be cash.
+        SleeveId::CashIntraday | SleeveId::CashSwing => &CASH_SQL,
+        SleeveId::Options => &OPTIONS_SQL,
     }
 }
 
@@ -105,7 +106,7 @@ impl Timing {
 /// the batch in one `IMMEDIATE` transaction so all rows commit in a single sync.
 pub(super) fn record_batch(
     db: &Connection,
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     pending: &VecDeque<Timing>,
     current: Option<&Timing>,
 ) -> Result<()> {
@@ -149,7 +150,7 @@ pub(super) fn record_batch(
 /// Record a batch in one `IMMEDIATE` transaction and clear `pending` on success.
 pub(super) fn flush_in_tx(
     db: &Connection,
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     pending: &mut VecDeque<Timing>,
     current: Option<&Timing>,
 ) -> Result<()> {
@@ -185,7 +186,7 @@ fn accumulate(call: &Timing, hops: &mut [(&str, Vec<i64>); 9]) {
 
 pub(super) fn summary(
     db: &Connection,
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     pending: &VecDeque<Timing>,
 ) -> Result<Value> {
     let s = sql(sleeve);

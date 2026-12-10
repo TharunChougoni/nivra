@@ -386,7 +386,7 @@ fn options_facts(
     if !cfg.runs_options(c) {
         return Ok(None);
     }
-    let policy = cfg.sleeve_policy(nivra_core::sleeve::Sleeve::Options)?;
+    let policy = cfg.sleeve_policy(nivra_core::book::SleeveId::Options)?;
     let (active_strategy_id, blocked_reason, lane_selection) =
         match crate::runtime::strategy_library::choice::choose(library, &policy) {
             Ok(choice) => {
@@ -469,7 +469,7 @@ pub(crate) fn strategy_facts(
                 host_selection:
                     crate::runtime::strategy_rotation::selection::SelectionRecord::read(
                         c,
-                        nivra_core::sleeve::Sleeve::Cash,
+                        nivra_core::book::SleeveId::CashIntraday,
                     )?,
                 eligible: Vec::new(),
                 options,
@@ -526,7 +526,7 @@ pub(crate) fn strategy_facts(
         session_results,
         host_selection: crate::runtime::strategy_rotation::selection::SelectionRecord::read(
                     c,
-                    nivra_core::sleeve::Sleeve::Cash,
+                    nivra_core::book::SleeveId::CashIntraday,
                 )?,
         eligible,
         options,

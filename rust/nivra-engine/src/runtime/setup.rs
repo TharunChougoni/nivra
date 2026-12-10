@@ -155,15 +155,11 @@ fn prepare(args: &Args) -> Result<()> {
                 .remove(key);
         }
     }
-    paper["capital"] = json!(capital.to_string());
-    paper["sleeves"]["cash"]["capital"] = json!(args.cash_capital.to_string());
+    paper["sleeves"]["cash_intraday"]["capital"] = json!(args.cash_capital.to_string());
     paper["sleeves"]["options"]["capital"] = json!(args.options_capital.to_string());
     paper["directory"] = json!(state.join(source.session.to_string()));
     paper["sessions_root"] = json!(state.join("sessions"));
-    paper["planner_config"] = json!(config.join("planner.json"));
-    let generated: Config = serde_json::from_value(paper.clone())?;
-    generated.validate()?;
-    let planner = serde_json::to_vec_pretty(&json!({
+    paper["planner"] = json!({
         "enabled": true,
         "model_led": true,
         "agent": agent_settings,
@@ -172,8 +168,10 @@ fn prepare(args: &Args) -> Result<()> {
             "max_prospects": 200,
             "market_feed": {"mode": "ltpc"}
         }
-    }))?;
-    let loaded = planner::PlannerConfig::parse(&planner)?;
+    });
+    let generated: Config = serde_json::from_value(paper.clone())?;
+    generated.validate()?;
+    let loaded = generated.planner()?.ok_or("setup_planner_missing")?;
 
     // Exclusive creation: failures retain prepared artifacts, never replace/retry them.
     fs::DirBuilder::new().mode(0o700).create(&config)?;
@@ -184,7 +182,6 @@ fn prepare(args: &Args) -> Result<()> {
     fs::DirBuilder::new()
         .mode(0o700)
         .create(state.join("sessions"))?;
-    write_new(&config.join("planner.json"), &planner)?;
     write_new(
         &config.join("paper.json"),
         &serde_json::to_vec_pretty(&paper)?,

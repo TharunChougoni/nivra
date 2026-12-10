@@ -1,6 +1,6 @@
 //! Entry authority, risk and holdings for the Overview sleeve rows.
 use super::*;
-use nivra_core::sleeve::Sleeve;
+use nivra_core::book::SleeveId;
 use nivra_store::sleeve_writer::{self, Assignment};
 use serde_json::{Value, json};
 
@@ -40,8 +40,9 @@ pub(in crate::runtime::wide) fn rows(
     let mut rows = Vec::new();
     for view in p.sleeve_views()? {
         let run = strategy_run_writer(match view.sleeve {
-            Sleeve::Cash => strategy,
-            Sleeve::Options => &strategy["options"],
+            SleeveId::CashIntraday => strategy,
+            SleeveId::Options => &strategy["options"],
+            SleeveId::CashSwing => &strategy["cash_swing"],
         });
         let receipt = sleeve_writer::read(db, view.sleeve)?;
         let owner = receipt.as_ref().and_then(Assignment::writer);
@@ -54,6 +55,22 @@ pub(in crate::runtime::wide) fn rows(
             "standing_down"
         };
         let inherited = run.map(|run| inherited_positions(p, view.sleeve, &run.id));
+        // A sleeve row shows the latches that pause its own entries: book
+        // latches and its own, never another sleeve's.
+        let latches: Vec<Value> = risk["latches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|latch| {
+                latch["scope"] == "book" || latch["scope"]["sleeve"] == view.sleeve.as_str()
+            })
+            .cloned()
+            .collect();
+        let mode = if risk["mode"] == "reducing" && latches.is_empty() {
+            json!("active")
+        } else {
+            risk["mode"].clone()
+        };
         rows.push(json!({
             "sleeve": view.sleeve,
             "capital": view.capital,
@@ -63,7 +80,7 @@ pub(in crate::runtime::wide) fn rows(
             "exposure": view.exposure,
             "open_positions": view.open_positions,
             "evidence": p.sleeve_evidence(view.sleeve, now),
-            "risk": {"enabled": risk["enabled"], "mode": risk["mode"], "latch": risk["latch"]},
+            "risk": {"enabled": risk["enabled"], "mode": mode, "latches": latches},
             "entries": {"status": status, "reason": blocked, "assignment": receipt,
                 "writers": writer.into_iter().collect::<Vec<_>>()},
             "inherited_positions": inherited,
@@ -130,10 +147,10 @@ fn blocking_reason(
 }
 
 /// Held lots whose opening run is not `run`.
-fn inherited_positions(p: &Portfolio, sleeve: Sleeve, run: &str) -> usize {
+fn inherited_positions(p: &Portfolio, sleeve: SleeveId, run: &str) -> usize {
     p.positions
         .values()
-        .filter(|position| Sleeve::of_key(&position.instrument.key) == sleeve)
+        .filter(|position| position.sleeve == sleeve)
         .filter(|position| {
             nivra_core::decision::position_origin(p, position).is_some_and(|origin| origin != run)
         })

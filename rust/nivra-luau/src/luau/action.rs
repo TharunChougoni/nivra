@@ -15,7 +15,7 @@ use super::{
 };
 use input::Input;
 use mlua::{Function, Table, Value};
-use nivra_core::{quant::OptionKind, sleeve::Sleeve};
+use nivra_core::{book::SleeveId, quant::OptionKind};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
@@ -93,7 +93,7 @@ pub struct ActionInstrument<'a> {
 /// The sleeve a strategy trades from, as one call sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActionBook {
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     pub equity_paise: i64,
     pub cash_paise: i64,
     pub open_positions: u64,

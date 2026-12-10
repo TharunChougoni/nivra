@@ -29,12 +29,8 @@ pub(in crate::runtime) fn import(
     } else {
         TransactionBehavior::Deferred
     })?;
-    let (binding, state): (String, String) =
-        tx.query_row("SELECT binding, body FROM state WHERE id=1", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
-    let portfolio: nivra_core::execution::Portfolio = serde_json::from_str(&state)?;
-    if !portfolio.closed {
+    let (binding, closed) = crate::runtime::book_db::read_binding_and_closed(&tx)?;
+    if !closed {
         return Err("archive_import_requires_closed_book".into());
     }
     let universe_path = directory.join("wide-universe.json");

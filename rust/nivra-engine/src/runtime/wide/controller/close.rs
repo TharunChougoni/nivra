@@ -10,16 +10,16 @@ impl Controller {
         if !(day > c.session || (day == c.session && m >= c.execution.session_end_minute)) {
             return Ok(None);
         }
-        if let Some(run) = &mut self.strategy {
+        if let Some(run) = self.runs.get_mut(&SleeveId::CashIntraday) {
             run.finish_shadow(&self.db, &self.p);
             run.retire_call(&self.db, now)?;
         }
-        if let Some(run) = &mut self.option_strategy {
+        if let Some(run) = self.runs.get_mut(&SleeveId::Options) {
             run.retire_call(&self.db, now)?;
         }
         self.settle_expiry(day, now)?;
         let c = &self.config;
-        if nivra_core::decision::close_portfolio(&mut self.p) {
+        if nivra_core::decision::close_portfolio(&mut self.p, now)? {
             persist(&mut self.db, c, &self.p, now, None, None, "post_close")?;
             self.retention_status = match super::super::super::retention::run(c, day, true) {
                 Ok(summary) => {
@@ -208,6 +208,7 @@ impl Controller {
         self.lock.try_lock_exclusive()?;
         self.db = open_book(&next)?;
         ensure_actions(&self.db)?;
+        book_db::reconcile(&self.db)?;
         self.p = load_wide(&mut self.db, &next)?;
         if !self.p.closed {
             self.p.risk_evaluate(now)?;
@@ -278,7 +279,7 @@ impl Controller {
         self.reported = false;
         self.read_failures.clear();
         self.planner_status = serde_json::json!({"status":"disabled_no_plan"});
-        self.research_tasks_status = if self.config.planner_config.is_some() {
+        self.research_tasks_status = if self.config.planner.is_some() {
             serde_json::json!({
                 "status":"unavailable",
                 "reason":"planner_config_unavailable",
@@ -297,21 +298,20 @@ impl Controller {
         self.event_config = event_config;
         self.agent = agent;
         // A call still running for the previous book is dropped with it.
-        self.strategy = strategy_runner(
-            &self.config,
-            self.event_config.as_ref(),
-            self.events.notify(),
-        )?;
-        self.option_strategy = option_inputs::runner(
-            &self.config,
-            self.event_config.as_ref(),
-            self.events.notify(),
-        )?;
-        self._choice_watch = watch_strategy_choices(
-            &self.config,
-            self.strategy.is_some() || self.option_strategy.is_some(),
-            self.events.notify(),
+        self.runs = sleeve_runs(
+            strategy_runner(
+                &self.config,
+                self.event_config.as_ref(),
+                self.events.notify(),
+            )?,
+            option_inputs::runner(
+                &self.config,
+                self.event_config.as_ref(),
+                self.events.notify(),
+            )?,
         );
+        self._choice_watch =
+            watch_strategy_choices(&self.config, !self.runs.is_empty(), self.events.notify());
         self.event_config_reason = event_config_reason;
         let mut evidence =
             SessionEvidence::load(&self.db, &self.config, self.event_config.as_ref())?;

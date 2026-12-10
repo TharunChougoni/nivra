@@ -21,10 +21,10 @@ use crate::runtime::strategy_library::{
     choice::{self, ChoicePolicy, Running},
     reference,
 };
+use nivra_core::book::SleeveId;
 use nivra_core::decision::{
     CurrentReceipt, Intent, ReceiptPolicy, SleeveDecision, SleeveMaster, StrategyCommitId,
 };
-use nivra_core::sleeve::Sleeve;
 use nivra_store::sleeve_writer::{self, Assignment};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,8 +47,6 @@ const ACTION_TABLE: &str = "CREATE TABLE IF NOT EXISTS strategy_action(id INTEGE
 const INSERT_ACTION_SQL: &str = "INSERT INTO strategy_action(at,observed_at,strategy_id,idx,instrument_key,side,units,outcome) VALUES(?,?,?,?,?,?,?,?)";
 const INSERT_TICKS_SQL: &str =
     "INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'strategy_actions')";
-const UPSERT_STATE_SQL: &str =
-    "INSERT INTO state VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body";
 
 fn is_missing_table(error: &rusqlite::Error) -> bool {
     matches!(error, rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.contains("no such table"))
@@ -176,9 +174,9 @@ impl Frozen {
         };
         let held = p
             .positions
-            .keys()
-            .map(String::as_str)
-            .filter(|key| Sleeve::of_key(key) == Sleeve::Options);
+            .values()
+            .filter(|position| position.sleeve == SleeveId::Options)
+            .map(|position| position.instrument.key.as_str());
         Self {
             at_ms: now,
             cutoff: 0,
@@ -931,7 +929,10 @@ impl StrategyRun {
                 .map(|rows| rows.into_iter()
                     .filter(|r| r["source"]["kind"] == "strategy"
                         && r["action"]["instrument_key"].as_str()
-                            .is_some_and(|key| Sleeve::of_key(key) == self.policy.sleeve))
+                            .is_some_and(|key| {
+                                nivra_core::market::Segment::from_key(key)
+                                    == Some(self.policy.sleeve.segment())
+                            }))
                     .take(RECENT)
                     .collect::<Vec<_>>())
                 .unwrap_or_default(),
@@ -1094,10 +1095,7 @@ impl StrategyRun {
                 .to_string()
             ],
         )?;
-        tx.execute(
-            UPSERT_STATE_SQL,
-            rusqlite::params![book_binding(c)?, serde_json::to_string(&next)?],
-        )?;
+        book_db::save_tx(&tx, &book_binding(c)?, c, &next, now)?;
         flight.timing.outcome = "actions_evaluated".into();
         latency::record_batch(
             &tx,
@@ -1127,7 +1125,7 @@ impl StrategyRun {
 /// run id names the sleeve.
 pub(super) fn recent_actions(
     db: &Connection,
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     accepted_options: &[String],
 ) -> Result<Vec<Value>> {
     let present: bool = db.query_row(
@@ -1141,12 +1139,12 @@ pub(super) fn recent_actions(
     let mut rows = db.prepare(
         "SELECT at,observed_at,strategy_id,idx,instrument_key,side,units,outcome FROM strategy_action WHERE (strategy_id IN (SELECT value FROM json_each(?)))=? ORDER BY id DESC LIMIT ?",
     )?;
-    let mut options = reference::run_ids(Sleeve::Options);
+    let mut options = reference::run_ids(SleeveId::Options);
     options.extend_from_slice(accepted_options);
     let options = serde_json::to_string(&options)?;
     let rows = rows
         .query_map(
-            rusqlite::params![options, sleeve == Sleeve::Options, RECENT as i64],
+            rusqlite::params![options, sleeve == SleeveId::Options, RECENT as i64],
             |r| {
                 Ok(json!({
                     "at_ms": r.get::<_, i64>(0)?, "observed_at_ms": r.get::<_, i64>(1)?,

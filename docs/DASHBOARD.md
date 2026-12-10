@@ -187,8 +187,10 @@ options". Each row also answers who may open new risk there and what it holds:
   run's id is the accepted version). The separately displayed `assignment`
   identifies the registered writer and generation even while entries are
   paused.
-- `risk` repeats the book's risk `mode` and any `latch`. The latch's
-  `sleeve_loss` names the sleeve that tripped it.
+- `risk` repeats the book's risk `mode` and the `latches` that pause this
+  sleeve: book latches (`scope: "book"`) and the sleeve's own
+  (`scope: {"sleeve": ...}`). Another sleeve's latch never shows here, and a
+  sleeve with none reads `active`.
 - `evidence` gives the sleeve's held-mark age: `oldest_mark_age_ms` is null
   when it holds nothing, `stale_marks` counts marks outside the executable
   bound, and `max_age_ms` is that bound.

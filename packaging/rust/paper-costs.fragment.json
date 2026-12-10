@@ -1,6 +1,6 @@
 {
   "paper_costs": {
-    "brokerage_per_order": "0.01",
+    "brokerage_per_order": "0",
     "brokerage_bps": "0",
     "exchange_bps": "0.307",
     "sebi_bps": "0.01",
@@ -11,11 +11,13 @@
       "equity": {
         "delivery_buy_bps": "10",
         "delivery_sell_bps": "10",
+        "intraday_buy_bps": "0",
         "intraday_sell_bps": "2.5"
       },
       "etf": {
         "delivery_buy_bps": "0",
         "delivery_sell_bps": "0.1",
+        "intraday_buy_bps": "0",
         "intraday_sell_bps": "2.5"
       }
     },

@@ -6,10 +6,73 @@
   "directory": "${ORIGINAL_BOOK_DIRECTORY}",
   "sessions_root": "${ORIGINAL_SESSIONS_ROOT}",
   "market_archive": {
-    "url": "postgresql://nivra@127.0.0.1/nivra_market",
-    "password_file": "/REVIEWED/APP_ARCHIVE_PASSWORD"
+    "url": "${MARKET_ARCHIVE_URL}",
+    "password_file": "${MARKET_ARCHIVE_PASSWORD_FILE}"
   },
-  "planner_config": "${CONFIG_DIR}/planner.json",
+  "planner": {
+    "enabled": true,
+    "model_led": true,
+    "agent": {
+      "mode": "paper",
+      "node": "/opt/nivra/node-22/bin/node",
+      "entry": "/opt/nivra/agent/dist/src/main.js",
+      "agent_dir": "/var/lib/nivra/pi",
+      "lanes": {
+        "desk": {
+          "model": {
+            "provider": "openai-codex",
+            "id": "gpt-6.2-sol",
+            "thinking": "medium"
+          },
+          "daily_calls": 100,
+          "daily_cost_usd": 3.0,
+          "turn_timeout_ms": 300000,
+          "max_tool_calls": 40,
+          "compact_at_tokens": 200000
+        },
+        "research": {
+          "model": {
+            "provider": "openai-codex",
+            "id": "gpt-6.2-sol",
+            "thinking": "medium"
+          },
+          "daily_calls": 200,
+          "daily_cost_usd": 3.0,
+          "turn_timeout_ms": 600000,
+          "max_tool_calls": 40
+        },
+        "review": {
+          "model": {
+            "provider": "deepseek",
+            "id": "deepseek-v4-pro"
+          },
+          "daily_calls": 20,
+          "daily_cost_usd": 1.0,
+          "turn_timeout_ms": 180000,
+          "max_tool_calls": 40
+        }
+      }
+    },
+    "risk": {
+      "max_quote_age_ms": 2000,
+      "daily_loss_bps": 1200,
+      "drawdown_bps": 2000,
+      "max_order_rupees": "15000",
+      "max_position_bps": 6000,
+      "max_group_bps": 6000,
+      "buys": {
+        "actions": 6,
+        "window_ms": 300000
+      },
+      "revisions": {
+        "actions": 6,
+        "window_ms": 300000
+      },
+      "reset_drawdown_on_open": false,
+      "allow_reset_while_open": false,
+      "allow_reset_with_positions": false
+    }
+  },
   "token_file": "/REVIEWED/APP_MARKET_GRANT",
   "dashboard_token_file": "/REVIEWED/APP_DASHBOARD_GRANT",
   "read_journal": "${ORIGINAL_READ_JOURNAL}",
@@ -17,25 +80,44 @@
   "read_journal_device": "${ORIGINAL_DEVICE_AS_INTEGER}",
   "read_journal_inode": "${ORIGINAL_INODE_AS_INTEGER}",
   "strategy": "model_planner_v1",
-  "capital": "10000",
   "sleeves": {
-    "cash": {
-      "capital": "5000",
-      "risk_per_trade_bps": 50,
-      "max_position_bps": 4000,
-      "max_positions": 3,
-      "min_order_rupees": "200"
-    },
     "options": {
-      "capital": "5000",
-      "risk_per_trade_bps": 3000,
-      "max_position_bps": 10000,
-      "max_positions": 1,
-      "min_order_rupees": "200"
+      "capital": "15000",
+      "sizing": {
+        "risk_per_trade_bps": 3000,
+        "max_position_bps": 10000,
+        "max_positions": 1,
+        "min_order_rupees": "200"
+      },
+      "loss_bps": 2000,
+      "drawdown_bps": 3000
+    },
+    "cash_intraday": {
+      "capital": "10000",
+      "sizing": {
+        "risk_per_trade_bps": 50,
+        "max_position_bps": 4000,
+        "max_positions": 3,
+        "min_order_rupees": "200"
+      },
+      "loss_bps": 2000,
+      "drawdown_bps": 3000,
+      "entry_cutoff_minute": 905,
+      "square_off_minute": 915
+    },
+    "cash_swing": {
+      "capital": "0",
+      "sizing": {
+        "risk_per_trade_bps": 50,
+        "max_position_bps": 2500,
+        "max_positions": 4,
+        "min_order_rupees": "200"
+      },
+      "drawdown_bps": 1500
     }
   },
   "paper_costs": {
-    "brokerage_per_order": "0.01",
+    "brokerage_per_order": "0",
     "brokerage_bps": "0",
     "exchange_bps": "0.307",
     "sebi_bps": "0.01",
@@ -46,11 +128,13 @@
       "equity": {
         "delivery_buy_bps": "10",
         "delivery_sell_bps": "10",
+        "intraday_buy_bps": "0",
         "intraday_sell_bps": "2.5"
       },
       "etf": {
         "delivery_buy_bps": "0",
         "delivery_sell_bps": "0.1",
+        "intraday_buy_bps": "0",
         "intraday_sell_bps": "2.5"
       }
     },
@@ -78,10 +162,6 @@
       "slippage_bps": "5",
       "rounding_increment": "0.01"
     }
-  },
-  "market_archive": {
-    "url": "${MARKET_ARCHIVE_URL}",
-    "password_file": "${MARKET_ARCHIVE_PASSWORD_FILE}"
   },
   "daily_history_sessions": 21,
   "history_preparation_enabled": true,

@@ -9,7 +9,7 @@ use super::{
     MAX_ACTIONS, MAX_RATIONALE, action_runner_sha256,
 };
 use crate::luau::LuauError;
-use nivra_core::{quant::OptionKind, sleeve::Sleeve};
+use nivra_core::quant::OptionKind;
 use std::time::Duration;
 
 const MAX_KEY: usize = 256;
@@ -150,7 +150,7 @@ impl<'a> ActionObservation<'a> {
                 realised_today_paise,
                 drawdown_bps,
             } = self.book;
-            out.push(u8::from(sleeve == Sleeve::Options));
+            put_text(out, sleeve.as_str());
             put_i64(out, [equity_paise, cash_paise, realised_today_paise]);
             put_u64(out, [open_positions, max_positions, drawdown_bps]);
             out.push(u8::from(self.options.is_some()));
@@ -225,11 +225,7 @@ impl<'a> ActionObservation<'a> {
                 })
             })?,
             book: ActionBook {
-                sleeve: if input.flag()? {
-                    Sleeve::Options
-                } else {
-                    Sleeve::Cash
-                },
+                sleeve: input.text()?.parse().map_err(|_| INVALID)?,
                 equity_paise: input.i64()?,
                 cash_paise: input.i64()?,
                 realised_today_paise: input.i64()?,

@@ -10,6 +10,7 @@ import type {
   RequestedAction,
   RiskCoverage,
   RiskMode,
+  RiskLatch,
   RiskReason,
   SleeveWriter,
 } from "./types";
@@ -69,8 +70,9 @@ export const LABELS: Record<string, string> = {
 
 /** Capital sleeves, in the owner's words. */
 export const SLEEVE_LABELS: Record<string, string> = {
-  cash: "Stock strategies",
   options: "Nifty options",
+  cash_intraday: "Intraday stocks",
+  cash_swing: "Swing stocks",
 };
 export const sleeveLabel = (sleeve: unknown) =>
   typeof sleeve === "string" ? (SLEEVE_LABELS[sleeve] ?? plain(sleeve)) : "—";
@@ -1675,10 +1677,21 @@ export function riskReasonLabel(
   if (!reason) return STATE_TEXT.notReported;
   if (reason === "daily_loss") return "Daily loss limit reached";
   if (reason === "drawdown") return "Drawdown limit reached";
-  if (typeof reason === "object" && "sleeve_loss" in reason) {
-    return `${sleeveLabel(reason.sleeve_loss)} loss limit reached`;
-  }
   return plain(String(reason));
+}
+
+/** The sleeve a latch pauses, or null for a book-wide latch. */
+export const latchSleeve = (latch: RiskLatch): string | null =>
+  typeof latch.scope === "object" ? latch.scope.sleeve : null;
+
+/** One latch in the owner's words: what tripped, and where. */
+export function riskLatchLabel(latch: RiskLatch | null | undefined): string {
+  if (!latch) return STATE_TEXT.notReported;
+  const sleeve = latchSleeve(latch);
+  const reason = riskReasonLabel(latch.reason);
+  return sleeve
+    ? `${sleeveLabel(sleeve)}: ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`
+    : reason;
 }
 
 export const RISK_TEXT = {

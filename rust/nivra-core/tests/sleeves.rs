@@ -1,8 +1,9 @@
 //! Capital sleeves: each sleeve spends only its own share of the book's cash.
 
+use nivra_core::book::SleeveId;
 use nivra_core::execution::{ExitIntent, Instrument, Portfolio, Quote, Refusal};
 use nivra_core::finance::{Amount, CostStack, Price};
-use nivra_core::sleeve::{Allocation, Sleeve};
+use nivra_core::sleeve::Allocation;
 
 const AT: i64 = 1_795_066_200_000; // 2026-11-19 11:00 IST
 
@@ -29,8 +30,8 @@ fn book() -> Portfolio {
         reason: "fixture".into(),
     };
     let mut p = Portfolio::with_allocations(vec![
-        allocation(Sleeve::Cash, "5000"),
-        allocation(Sleeve::Options, "5000"),
+        allocation(SleeveId::CashIntraday, "5000"),
+        allocation(SleeveId::Options, "5000"),
     ]);
     p.costs = Some(zero_costs());
     p
@@ -64,18 +65,30 @@ fn a_cash_buy_cannot_spend_the_options_sleeve() {
     let (i, q) = stock();
     let max = Price::parse("100").unwrap();
     let mut buy = |units| {
-        p.execute_plan(AT, &i, &q, true, units, max, ExitIntent::default(), "d")
-            .unwrap()
-            .err()
+        p.execute_plan(
+            AT,
+            &i,
+            &q,
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::CashIntraday,
+                buy: true,
+                units,
+                max_price: max,
+                exit: ExitIntent::default(),
+                decision: "d",
+            },
+        )
+        .unwrap()
+        .err()
     };
     // 60 units cost 6000: within the 10000 book but over the 5000 cash sleeve.
     let refused = buy(60).unwrap();
     assert_eq!(refused.reason, Refusal::InsufficientCash);
     assert_eq!(refused.facts.cash.as_deref(), Some("5000"));
     assert_eq!(buy(50), None);
-    assert_eq!(p.sleeve_cash(Sleeve::Cash).unwrap(), a("0"));
-    assert_eq!(p.sleeve_cash(Sleeve::Options).unwrap(), a("5000"));
-    assert_eq!(p.sleeve_equity(Sleeve::Cash).unwrap(), a("5000"));
+    assert_eq!(p.sleeve_cash(SleeveId::CashIntraday).unwrap(), a("0"));
+    assert_eq!(p.sleeve_cash(SleeveId::Options).unwrap(), a("5000"));
+    assert_eq!(p.sleeve_equity(SleeveId::CashIntraday).unwrap(), a("5000"));
     assert_eq!(p.allocation().unwrap(), a("10000"));
     p.reconcile().unwrap();
 
@@ -84,21 +97,23 @@ fn a_cash_buy_cannot_spend_the_options_sleeve() {
     // empty options sleeve is not deployed whatever it refuses.
     let sizing = |max_positions: u32, min_order: &str| {
         serde_json::from_value::<nivra_core::sleeve::SleeveConfigs>(serde_json::json!({
-            "cash": {"capital":"5000","risk_per_trade_bps":100,"max_position_bps":10000,
-                     "max_positions":max_positions,"min_order_rupees":min_order},
-            "options": {"capital":"5000","risk_per_trade_bps":100,"max_position_bps":10000,
-                        "max_positions":1,"min_order_rupees":"200"}
+            "options": {"capital":"5000","sizing":{"risk_per_trade_bps":100,"max_position_bps":10000,
+                        "max_positions":1,"min_order_rupees":"200"},"loss_bps":10000,"drawdown_bps":10000},
+            "cash_intraday": {"capital":"5000","sizing":{"risk_per_trade_bps":100,"max_position_bps":10000,
+                     "max_positions":max_positions,"min_order_rupees":min_order},"loss_bps":10000,"drawdown_bps":10000},
+            "cash_swing": {"capital":"0","sizing":{"risk_per_trade_bps":100,"max_position_bps":10000,
+                     "max_positions":1,"min_order_rupees":"200"},"drawdown_bps":10000}
         }))
         .unwrap()
         .policies()
     };
     p.sizing = Some(sizing(3, "200"));
-    assert!(p.sleeve_deployed(Sleeve::Cash, AT).unwrap());
-    assert!(!p.sleeve_deployed(Sleeve::Options, AT).unwrap());
+    assert!(p.sleeve_deployed(SleeveId::CashIntraday, AT).unwrap());
+    assert!(!p.sleeve_deployed(SleeveId::Options, AT).unwrap());
     p.sizing = Some(sizing(3, "0"));
-    assert!(!p.sleeve_deployed(Sleeve::Cash, AT).unwrap());
+    assert!(!p.sleeve_deployed(SleeveId::CashIntraday, AT).unwrap());
     p.sizing = Some(sizing(1, "0"));
-    assert!(p.sleeve_deployed(Sleeve::Cash, AT).unwrap());
+    assert!(p.sleeve_deployed(SleeveId::CashIntraday, AT).unwrap());
     let result = |side, outcome: &str| nivra_core::decision::ActionResult {
         index: 0,
         key: Some(i.key.clone()),
@@ -133,9 +148,21 @@ fn reconcile_refuses_a_fill_that_overdraws_its_sleeve() {
     let mut p = book();
     let (i, q) = stock();
     let max = Price::parse("100").unwrap();
-    p.execute_plan(AT, &i, &q, true, 50, max, ExitIntent::default(), "d")
-        .unwrap()
-        .unwrap();
+    p.execute_plan(
+        AT,
+        &i,
+        &q,
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: true,
+            units: 50,
+            max_price: max,
+            exit: ExitIntent::default(),
+            decision: "d",
+        },
+    )
+    .unwrap()
+    .unwrap();
     // The same book stored with a 4000 cash sleeve spent 5000 from it.
     let mut tampered = p.clone();
     tampered.allocations[0].amount = a("4000");
@@ -166,11 +193,14 @@ fn session_strategy_pnl_marks_its_own_lots_and_prorates_the_partial_exit_fee() {
             at,
             &instrument,
             &quote,
-            buy,
-            units,
-            price,
-            ExitIntent::default(),
-            strategy,
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::CashIntraday,
+                buy,
+                units,
+                max_price: price,
+                exit: ExitIntent::default(),
+                decision: strategy,
+            },
         )
         .unwrap()
         .unwrap();
@@ -197,10 +227,13 @@ fn session_strategy_pnl_marks_its_own_lots_and_prorates_the_partial_exit_fee() {
     // One of the three sold units belonged to the earlier entry. Two of
     // today's units sold and two remain marked at 110.
     assert_eq!(
-        session_strategy_pnl(&p, AT, "strategy").unwrap(),
+        session_strategy_pnl(&p, SleeveId::CashIntraday, AT, "strategy").unwrap(),
         Some(a("38.33333333"))
     );
-    assert_eq!(session_strategy_pnl(&p, AT, "protection").unwrap(), None);
+    assert_eq!(
+        session_strategy_pnl(&p, SleeveId::CashIntraday, AT, "protection").unwrap(),
+        None
+    );
 }
 
 /// A held lot bought through the legacy path, so the ledger stays consistent.
@@ -224,17 +257,20 @@ fn hold(p: &mut Portfolio, key: &str, series: &str) {
     };
     if key.starts_with("NSE_FO|") {
         // The legacy path sizes the options sleeve; no catalog is needed.
-        assert!(p.enter(AT, &instrument, &quote).unwrap());
+        assert!(p.enter(AT, SleeveId::Options, &instrument, &quote).unwrap());
     } else {
         p.execute_plan(
             AT,
             &instrument,
             &quote,
-            true,
-            1,
-            price,
-            ExitIntent::default(),
-            "seed",
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::CashIntraday,
+                buy: true,
+                units: 1,
+                max_price: price,
+                exit: ExitIntent::default(),
+                decision: "seed",
+            },
         )
         .unwrap()
         .unwrap();
@@ -252,7 +288,19 @@ fn a_stale_mark_in_another_sleeve_does_not_block_an_entry() {
     let (i, q) = stock();
     let max = Price::parse("100").unwrap();
     let refused = p
-        .execute_plan(AT, &i, &q, true, 10, max, ExitIntent::default(), "d")
+        .execute_plan(
+            AT,
+            &i,
+            &q,
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::CashIntraday,
+                buy: true,
+                units: 10,
+                max_price: max,
+                exit: ExitIntent::default(),
+                decision: "d",
+            },
+        )
         .unwrap()
         .err();
     assert_eq!(refused, None);
@@ -266,7 +314,19 @@ fn a_stale_mark_in_its_sleeve_blocks_an_entry_with_that_instrument_in_the_facts(
     let (i, q) = stock();
     let max = Price::parse("100").unwrap();
     let refused = p
-        .execute_plan(AT, &i, &q, true, 10, max, ExitIntent::default(), "d")
+        .execute_plan(
+            AT,
+            &i,
+            &q,
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::CashIntraday,
+                buy: true,
+                units: 10,
+                max_price: max,
+                exit: ExitIntent::default(),
+                decision: "d",
+            },
+        )
         .unwrap()
         .unwrap_err();
     assert_eq!(refused.reason, Refusal::StalePositionMark);
@@ -276,7 +336,7 @@ fn a_stale_mark_in_its_sleeve_blocks_an_entry_with_that_instrument_in_the_facts(
         refused.facts.stale_instrument_key.as_deref(),
         Some("NSE_EQ|INE000000009")
     );
-    assert_eq!(refused.facts.sleeve.as_deref(), Some("cash"));
+    assert_eq!(refused.facts.sleeve.as_deref(), Some("cash_intraday"));
     assert!(!p.positions.contains_key(&i.key));
 }
 
@@ -335,11 +395,14 @@ fn session_decision_pnl_attributes_an_option_decision_across_its_own_lots() {
         AT,
         &contract,
         &quote(AT, price),
-        true,
-        4,
-        price,
-        ExitIntent::default(),
-        "owner-decision-option",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::Options,
+            buy: true,
+            units: 4,
+            max_price: price,
+            exit: ExitIntent::default(),
+            decision: "owner-decision-option",
+        },
     )
     .unwrap()
     .unwrap();
@@ -348,11 +411,14 @@ fn session_decision_pnl_attributes_an_option_decision_across_its_own_lots() {
         AT + 1,
         &contract,
         &quote(AT + 1, higher),
-        false,
-        2,
-        higher,
-        ExitIntent::default(),
-        "expiry",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::Options,
+            buy: false,
+            units: 2,
+            max_price: higher,
+            exit: ExitIntent::default(),
+            decision: "expiry",
+        },
     )
     .unwrap()
     .unwrap();
@@ -380,7 +446,13 @@ fn session_decision_pnl_attributes_an_option_decision_across_its_own_lots() {
     );
     // The cash-only helper never reports an options result.
     assert_eq!(
-        nivra_core::sleeve::session_strategy_pnl(&p, AT, "owner-decision-option").unwrap(),
+        nivra_core::sleeve::session_strategy_pnl(
+            &p,
+            SleeveId::CashIntraday,
+            AT,
+            "owner-decision-option"
+        )
+        .unwrap(),
         None
     );
 }

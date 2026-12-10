@@ -186,7 +186,6 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
     .unwrap();
     let mut policy: RiskPolicy = serde_json::from_value(fragment["risk"].clone()).unwrap();
     policy.daily_loss_bps = 200;
-    policy.sleeve_loss_bps = 1000;
     policy.drawdown_bps = 1000;
 
     let session = ExchangeDate::parse("2026-10-29").unwrap();
@@ -200,14 +199,17 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
         ))
         .unwrap(),
     );
-    let roomy = |capital: &str| {
-        json!({
-            "capital": capital, "risk_per_trade_bps": 10000,
-            "max_position_bps": 10000, "max_positions": 20, "min_order_rupees": "0"
-        })
-    };
-    let sleeves: nivra_core::sleeve::SleeveConfigs =
-        serde_json::from_value(json!({"cash": roomy("5000"), "options": roomy("0")})).unwrap();
+    let sizing = json!({
+        "risk_per_trade_bps": 10000, "max_position_bps": 10000,
+        "max_positions": 20, "min_order_rupees": "0"
+    });
+    let roomy = |capital: &str| json!({"capital": capital, "sizing": sizing, "loss_bps": 10000, "drawdown_bps": 10000});
+    let sleeves: nivra_core::sleeve::SleeveConfigs = serde_json::from_value(json!({
+        "options": roomy("0"),
+        "cash_intraday": roomy("5000"),
+        "cash_swing": {"capital": "0", "sizing": sizing, "drawdown_bps": 10000}
+    }))
+    .unwrap();
     p.sizing = Some(sleeves.policies());
     p.attach_risk(policy, session).unwrap();
 
@@ -232,15 +234,18 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
                 source: at,
                 receipt: at,
             },
-            true,
-            10,
-            Price::parse("101").unwrap(),
-            ExitIntent {
-                stop: Some(Price::parse("70").unwrap()),
-                target: None,
-                time: None,
-            },
-            "risk-v1",
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::CashIntraday,
+                buy: true,
+                units: 10,
+                max_price: Price::parse("101").unwrap(),
+                exit: ExitIntent {
+                    stop: Some(Price::parse("70").unwrap()),
+                    target: None,
+                    time: None,
+                },
+                decision: "risk-v1"
+            }
         )
         .unwrap()
         .is_ok()
@@ -270,10 +275,11 @@ fn e2e_v1_projections_risk_catalog_and_redaction() {
         "high_water": report.high_water,
         "daily_loss": report.daily_loss,
         "drawdown": report.drawdown,
-        "latch": report.latch,
+        "latches": report.latches,
     });
     assert_eq!(risk["mode"], "reducing");
-    assert_eq!(risk["latch"]["reason"], "daily_loss");
+    assert_eq!(risk["latches"][0]["reason"], "daily_loss");
+    assert_eq!(risk["latches"][0]["scope"], "book");
 
     // Project a real gzipped BOD instrument catalog.
     let cash_catalog = json!({
@@ -493,16 +499,16 @@ fn e2e_agent_selection_research_workspace_jail_and_rollover() {
         agent_dir.join("triggers.ndjson"),
         format!(
             "{}\n",
-            json!({"event": "selection", "at_ms": 1500, "record": {"sleeve": "cash", "session": "2026-10-29", "decision": "keep"}})
+            json!({"event": "selection", "at_ms": 1500, "record": {"sleeve": "cash_intraday", "session": "2026-10-29", "decision": "keep"}})
         ),
     )
     .unwrap();
     let sel_dir = sessions.join("strategy-rotation/selection");
     fs::create_dir_all(&sel_dir).unwrap();
     fs::write(
-        sel_dir.join("cash.json"),
+        sel_dir.join("cash_intraday.json"),
         serde_json::to_vec(&json!({
-            "sleeve": "cash", "session": "2026-10-29", "decision": "keep", "authority": "host"
+            "sleeve": "cash_intraday", "session": "2026-10-29", "decision": "keep", "authority": "host"
         }))
         .unwrap(),
     )

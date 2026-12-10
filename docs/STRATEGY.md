@@ -31,17 +31,20 @@ without a receipt for its sleeve and writer gets `sleeve_writer_unauthorized`.
 Held-lot protection and expiry handling continue during a writer change.
 
 Deterministic code validates every intent and commits simulated fills. When
-`planner.json` declares a `risk` policy (such as the copyable paper defaults
+the paper config's `planner` declares a `risk` policy (such as the copyable paper defaults
 in [risk.fragment.json](../packaging/rust/risk.fragment.json)), the gate
 enforces per-order notional, single-position and correlation-group exposure
 caps, rolling buy and stop-widening rate limits, and session daily-loss,
-marked-drawdown and per-sleeve loss limits (see
+marked-drawdown limits, plus each sleeve's own `loss_bps` and `drawdown_bps`
+from `sleeves` (see
 [paper risk policy](ARCHITECTURE.md#paper-risk-policy) and
 [configuration](../packaging/rust/CONFIGURATION.md#paper-risk-policy)). When a
-loss limit breaches, the book latches into `Reducing only`: new buys and
-risk-raising revisions wait while protective exits, expiry closes, planned sells
-and tighter stops keep running, until a reviewed
-`nivra risk-reset` clears the latch. Omitting `risk` from `planner.json` or from a
+loss limit breaches, its scope latches into `Reducing only`: a book limit
+latches every sleeve, a sleeve limit only that sleeve (the swing sleeve has no
+session loss limit). In a latched scope new buys and risk-raising revisions
+wait while protective exits, expiry closes, planned sells and tighter stops
+keep running, and other sleeves keep buying, until a reviewed
+`nivra risk-reset` clears the latches. Omitting `risk` from the planner or from a
 historical replay manifest preserves the legacy uncapped gate. Settled
 available cash, including fees, is always binding: a delivered sale's proceeds
 settle in a later session (see [fees](#fees)).

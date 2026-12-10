@@ -19,7 +19,8 @@ pub struct Summary {
 pub fn entry(config: &Path, apply: bool) -> ExitCode {
     let result = (|| -> Result<()> {
         let c: Config = serde_json::from_slice(
-            &crate::read_bounded(config, 16384).map_err(|_| "retention_config_invalid")?,
+            &crate::read_bounded(config, crate::runtime::config::CONFIG_MAX_BYTES)
+                .map_err(|_| "retention_config_invalid")?,
         )?;
         c.validate()?;
         let today = local(millis()).date_naive();

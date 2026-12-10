@@ -5,9 +5,11 @@
 //! function of that state, the policy and the equity the caller derives.
 
 use super::{RiskLatch, RiskMode, RiskPolicy, RiskReason, bps, whole};
+use crate::book::RiskScope;
+use crate::book::SleeveId;
 use crate::execution::Result;
 use crate::finance::Amount;
-use crate::sleeve::{Allocation, Sleeve};
+use crate::sleeve::Allocation;
 use crate::time::{ExchangeDate, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -85,7 +87,7 @@ impl Coverage {
 }
 
 /// What one risk evaluation reports to the operator and the dashboard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RiskReport {
     pub mode: RiskMode,
@@ -99,7 +101,9 @@ pub struct RiskReport {
     /// Marked loss below the high-water mark, floored at zero. Zero while
     /// coverage is degraded.
     pub drawdown: Amount,
-    pub latch: Option<RiskLatch>,
+    /// Every active latch, book scope first, then each sleeve.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub latches: Vec<RiskLatch>,
 }
 
 /// Durable risk state: baselines, the high-water mark, the reducing latch and
@@ -115,11 +119,17 @@ pub struct RiskState {
     /// Highest marked equity seen with complete coverage.
     pub high_water: Amount,
     /// Each sleeve's session opening equity, on the same comparable pair.
-    pub sleeve_baselines: BTreeMap<Sleeve, Equity>,
-    /// Set once by a breach; only `review_reset` or an explicit session
-    /// rollover clears it. Never a second persisted halt flag.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latch: Option<RiskLatch>,
+    pub sleeve_baselines: BTreeMap<SleeveId, Equity>,
+    /// Each sleeve's highest marked equity seen with complete coverage of
+    /// that sleeve, the mark its drawdown is measured from.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sleeve_high_water: BTreeMap<SleeveId, Amount>,
+    /// Active latches, at most one per scope and reason. A breach sets one;
+    /// a daily-loss latch lapses with its session, and only `review_reset`
+    /// or a session that resets drawdown clears a drawdown latch. Never a
+    /// second persisted halt flag.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub latches: Vec<RiskLatch>,
     /// Committed buy stamps, epoch milliseconds, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buys: Vec<i64>,
@@ -133,7 +143,7 @@ impl RiskState {
     /// allocated capital, split by sleeve.
     pub fn new(session: ExchangeDate, allocations: &[Allocation]) -> Result<Self> {
         let mut sleeve_baselines = BTreeMap::new();
-        for sleeve in Sleeve::ALL {
+        for sleeve in SleeveId::ALL {
             let amount = allocations
                 .iter()
                 .filter(|entry| entry.sleeve == sleeve)
@@ -150,12 +160,17 @@ impl RiskState {
             .try_fold(Amount::ZERO, |sum, equity| -> Result<Amount> {
                 Ok(sum.checked_add(equity.realised)?)
             })?;
+        let sleeve_high_water = sleeve_baselines
+            .iter()
+            .map(|(sleeve, equity)| (*sleeve, equity.realised))
+            .collect();
         Ok(Self {
             session,
             baseline: Equity::settled(baseline),
             high_water: baseline,
             sleeve_baselines,
-            latch: None,
+            sleeve_high_water,
+            latches: Vec::new(),
             buys: Vec::new(),
             revisions: Vec::new(),
         })
@@ -168,14 +183,15 @@ impl RiskState {
         policy: &RiskPolicy,
         session: ExchangeDate,
         opening: Equity,
-        sleeves: &BTreeMap<Sleeve, Equity>,
+        sleeves: &BTreeMap<SleeveId, Equity>,
     ) -> Result<Self> {
         let mut state = Self {
             session,
             baseline: opening,
             high_water: opening.observed(),
             sleeve_baselines: BTreeMap::new(),
-            latch: None,
+            sleeve_high_water: BTreeMap::new(),
+            latches: Vec::new(),
             buys: Vec::new(),
             revisions: Vec::new(),
         };
@@ -189,15 +205,16 @@ impl RiskState {
     ///
     /// The marked high-water mark carries across the roll unless the policy
     /// resets the drawdown, so a close below the recorded mark is measurable
-    /// in the new session even before any latch exists. A daily-loss or
-    /// sleeve-loss latch clears with the session; a drawdown latch stays
+    /// in the new session even before any latch exists. Each sleeve's
+    /// high-water mark carries the same way. A daily-loss latch, book or
+    /// sleeve, clears with the session; a drawdown latch stays
     /// unless the policy says a session opens a clean slate.
     pub fn open_session(
         &mut self,
         policy: &RiskPolicy,
         session: ExchangeDate,
         opening: Equity,
-        sleeves: &BTreeMap<Sleeve, Equity>,
+        sleeves: &BTreeMap<SleeveId, Equity>,
     ) -> Result<()> {
         if opening.realised < Amount::ZERO
             || opening.marked.is_some_and(|marked| marked < Amount::ZERO)
@@ -236,15 +253,23 @@ impl RiskState {
         } else {
             self.high_water.max(opening.marked.unwrap_or(Amount::ZERO))
         };
+        for (sleeve, equity) in sleeves {
+            let mark = if policy.reset_drawdown_on_open {
+                equity.observed()
+            } else {
+                self.sleeve_high_water
+                    .get(sleeve)
+                    .copied()
+                    .unwrap_or(Amount::ZERO)
+                    .max(equity.marked.unwrap_or(equity.realised))
+            };
+            self.sleeve_high_water.insert(*sleeve, mark);
+        }
         self.sleeve_baselines = sleeves.clone();
         self.buys.clear();
         self.revisions.clear();
-        if let Some(latch) = self.latch {
-            let keep = latch.reason == RiskReason::Drawdown && !policy.reset_drawdown_on_open;
-            if !keep {
-                self.latch = None;
-            }
-        }
+        self.latches
+            .retain(|latch| latch.reason == RiskReason::Drawdown && !policy.reset_drawdown_on_open);
         Ok(())
     }
 
@@ -252,7 +277,7 @@ impl RiskState {
     /// the transfer. Both sides of the baseline, the sleeve baseline and the
     /// high-water mark move with it, so a transfer is never counted as profit
     /// or loss. Nothing changes when the move would take a baseline below zero.
-    pub fn transfer(&mut self, sleeve: Sleeve, amount: Amount) -> Result<()> {
+    pub fn transfer(&mut self, sleeve: SleeveId, amount: Amount) -> Result<()> {
         let baseline = moved(self.baseline, amount)?;
         let high_water = self.high_water.checked_add(amount)?;
         let sleeve_baseline = moved(
@@ -268,20 +293,29 @@ impl RiskState {
         {
             return Err("risk_baseline_negative".into());
         }
+        let sleeve_high_water = self
+            .sleeve_high_water
+            .get(&sleeve)
+            .copied()
+            .unwrap_or(Amount::ZERO)
+            .checked_add(amount)?;
         self.baseline = baseline;
         self.high_water = high_water;
         self.sleeve_baselines.insert(sleeve, sleeve_baseline);
+        self.sleeve_high_water
+            .insert(sleeve, sleeve_high_water.max(Amount::ZERO));
         Ok(())
     }
 
-    /// Evaluate the losses and latch a breach. `halted` is the existing halt
-    /// authority's answer, which the reported mode is derived from.
+    /// Evaluate the losses and latch every new breach, each in its own
+    /// scope. `halted` is the existing halt authority's answer, which the
+    /// reported mode is derived from.
     pub fn evaluate(
         &mut self,
         policy: &RiskPolicy,
         halted: bool,
         book: Equity,
-        sleeves: &BTreeMap<Sleeve, Equity>,
+        sleeves: &BTreeMap<SleeveId, Equity>,
         now: i64,
     ) -> Result<RiskReport> {
         self.prune(policy, now)?;
@@ -289,22 +323,44 @@ impl RiskState {
         if let Some(marked) = book.marked {
             self.high_water = self.high_water.max(marked);
         }
-        let report = self.report_at(halted, book, self.high_water)?;
-        if self.latch.is_none() {
-            self.latch = self.breach(
-                policy,
-                book,
-                sleeves,
-                now,
-                report.daily_loss,
-                report.drawdown,
-            )?;
+        for (sleeve, equity) in sleeves {
+            if let Some(marked) = equity.marked {
+                let mark = self.sleeve_high_water.entry(*sleeve).or_insert(marked);
+                *mark = (*mark).max(marked);
+            }
         }
+        let report = self.report_at(halted, book, self.high_water)?;
+        for latch in self.breaches(
+            policy,
+            book,
+            sleeves,
+            now,
+            report.daily_loss,
+            report.drawdown,
+        )? {
+            if !self.has(latch.scope, latch.reason) {
+                self.latches.push(latch);
+            }
+        }
+        self.latches
+            .sort_by_key(|latch| (latch.scope, latch.reason));
         Ok(RiskReport {
-            mode: RiskMode::of(halted, self.latch.as_ref()),
-            latch: self.latch,
+            mode: RiskMode::of(halted, &self.latches),
+            latches: self.latches.clone(),
             ..report
         })
+    }
+
+    /// Whether a latch of `reason` holds `scope`.
+    pub fn has(&self, scope: RiskScope, reason: RiskReason) -> bool {
+        self.latches
+            .iter()
+            .any(|latch| latch.scope == scope && latch.reason == reason)
+    }
+
+    /// The first latch that refuses a buy by `sleeve`, book scope first.
+    pub fn blocking(&self, sleeve: SleeveId) -> Option<&RiskLatch> {
+        self.latches.iter().find(|latch| latch.blocks(sleeve))
     }
 
     /// Read-only risk telemetry at `book` without mutating baselines or
@@ -325,75 +381,109 @@ impl RiskState {
             .unwrap_or(Amount::ZERO)
             .max(Amount::ZERO);
         Ok(RiskReport {
-            mode: RiskMode::of(halted, self.latch.as_ref()),
+            mode: RiskMode::of(halted, &self.latches),
             coverage: Coverage::of(book),
             baseline: self.baseline,
             high_water,
             daily_loss,
             drawdown,
-            latch: self.latch,
+            latches: self.latches.clone(),
         })
     }
 
     /// Clear the latch after a reviewed reset. The current book becomes the
     /// new baseline and high-water mark, so recovery is an explicit act.
-    pub fn review_reset(&mut self, book: Equity, sleeves: &BTreeMap<Sleeve, Equity>) -> Result<()> {
+    pub fn review_reset(
+        &mut self,
+        book: Equity,
+        sleeves: &BTreeMap<SleeveId, Equity>,
+    ) -> Result<()> {
         self.baseline = book;
         self.high_water = book.marked.unwrap_or(book.realised);
         for (sleeve, equity) in sleeves {
             self.sleeve_baselines.insert(*sleeve, *equity);
+            self.sleeve_high_water
+                .insert(*sleeve, equity.marked.unwrap_or(equity.realised));
         }
-        self.latch = None;
+        self.latches.clear();
         Ok(())
     }
 
-    /// The first limit this evaluation breaches, if any. Order matters only
-    /// for which reason is recorded first.
-    fn breach(
+    /// Every limit this evaluation breaches: the book's daily loss and
+    /// drawdown, then each sleeve's. A sleeve without a session loss limit
+    /// (cash swing) is measured on drawdown alone.
+    fn breaches(
         &self,
         policy: &RiskPolicy,
         book: Equity,
-        sleeves: &BTreeMap<Sleeve, Equity>,
+        sleeves: &BTreeMap<SleeveId, Equity>,
         now: i64,
         daily_loss: Amount,
         drawdown: Amount,
-    ) -> Result<Option<RiskLatch>> {
-        let latch = |reason: RiskReason, loss: Amount, limit: Amount| RiskLatch {
+    ) -> Result<Vec<RiskLatch>> {
+        let latch = |scope, reason, loss, limit| RiskLatch {
+            scope,
             reason,
             at_ms: now,
             loss,
             limit,
         };
+        let mut breaches = Vec::new();
         let (measured_baseline, _) = measured(self.baseline, book)?;
         if measured_baseline > Amount::ZERO {
             let limit = bps(measured_baseline, whole(policy.daily_loss_bps))?;
             if daily_loss > limit {
-                return Ok(Some(latch(RiskReason::DailyLoss, daily_loss, limit)));
+                breaches.push(latch(
+                    RiskScope::Book,
+                    RiskReason::DailyLoss,
+                    daily_loss,
+                    limit,
+                ));
             }
         }
         if book.marked.is_some() && self.high_water > Amount::ZERO {
             let limit = bps(self.high_water, whole(policy.drawdown_bps))?;
             if drawdown > limit {
-                return Ok(Some(latch(RiskReason::Drawdown, drawdown, limit)));
+                breaches.push(latch(
+                    RiskScope::Book,
+                    RiskReason::Drawdown,
+                    drawdown,
+                    limit,
+                ));
             }
         }
-        for sleeve in Sleeve::ALL {
-            let (Some(baseline), Some(equity)) =
-                (self.sleeve_baselines.get(&sleeve), sleeves.get(&sleeve))
-            else {
+        for sleeve in SleeveId::ALL {
+            let Some(equity) = sleeves.get(&sleeve) else {
                 continue;
             };
-            let (measured_baseline, loss) = measured(*baseline, *equity)?;
-            if measured_baseline <= Amount::ZERO {
-                continue;
+            let scope = RiskScope::Sleeve(sleeve);
+            if let (Some(points), Some(baseline)) = (
+                policy.sleeves.loss_bps(sleeve),
+                self.sleeve_baselines.get(&sleeve),
+            ) {
+                let (measured_baseline, loss) = measured(*baseline, *equity)?;
+                let loss = loss.max(Amount::ZERO);
+                if measured_baseline > Amount::ZERO {
+                    let limit = bps(measured_baseline, whole(points))?;
+                    if loss > limit {
+                        breaches.push(latch(scope, RiskReason::DailyLoss, loss, limit));
+                    }
+                }
             }
-            let loss = loss.max(Amount::ZERO);
-            let limit = bps(measured_baseline, whole(policy.sleeve_loss_bps))?;
-            if loss > limit {
-                return Ok(Some(latch(RiskReason::SleeveLoss(sleeve), loss, limit)));
+            if let (Some(points), Some(marked), Some(high)) = (
+                policy.sleeves.drawdown_bps(sleeve),
+                equity.marked,
+                self.sleeve_high_water.get(&sleeve),
+            ) && *high > Amount::ZERO
+            {
+                let loss = high.checked_sub(marked)?.max(Amount::ZERO);
+                let limit = bps(*high, whole(points))?;
+                if loss > limit {
+                    breaches.push(latch(scope, RiskReason::Drawdown, loss, limit));
+                }
             }
         }
-        Ok(None)
+        Ok(breaches)
     }
 
     /// Counted actions inside the rate window, from this state's session.

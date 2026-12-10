@@ -47,15 +47,19 @@ integrity incident.
 
 ## Risk policy
 
-`nivra-core::risk` holds the paper risk contract: editable thresholds for daily
-loss, marked drawdown, sleeve loss, per-order notional, per-position and
-concentration exposure, committed buy and revision rates, and trailing stops.
+`nivra-core::risk` holds the paper risk contract: editable thresholds for the
+book's daily loss and marked drawdown, each sleeve's own loss and drawdown
+(from `sleeves`), per-order notional, per-position and concentration exposure,
+committed buy and revision rates, and trailing stops.
 
-- The existing halt authority stays the only hard halt. A daily-loss, drawdown
-  or sleeve-loss breach sets a durable _reducing_ latch instead: buys and
-  risk-increasing revisions wait for review, while planned sells, protective
-  exits and tighter stops are always admitted. Tightening a stop is never
-  blocked by an exposure cap or a rate throttle.
+- The existing halt authority stays the only hard halt. A daily-loss or
+  drawdown breach sets a durable _reducing_ latch instead, scoped to the book
+  or to one sleeve (`nivra_core::book::RiskScope`). In a latched scope buys and
+  risk-increasing revisions wait for review; a sleeve latch never stops another
+  sleeve's buys. Planned sells, protective exits and tighter stops are always
+  admitted. The swing sleeve has no session loss limit, so only a drawdown
+  latches it. Tightening a stop is never blocked by an exposure cap or a rate
+  throttle.
 - Limits in basis points are of the book's equity; the per-order cap is rupees.
   A policy may demand fresher quotes than the 2 s executable limit, never wider.
 - A marked loss needs a fresh mark for every holding. While any mark is stale,
@@ -65,8 +69,9 @@ concentration exposure, committed buy and revision rates, and trailing stops.
   the session opened with, per sleeve as well. A loss compares like with like,
   so a profitable marked carry never reads as a loss once its marks go stale.
 - Baselines follow capital transfers in the same call that appends the
-  allocation, so a transfer is neither profit nor loss. Daily and sleeve losses
-  roll with the session; the marked high-water mark carries across the roll, so
+  allocation, so a transfer is neither profit nor loss. Daily-loss latches,
+  book and sleeve, lapse with the session; the marked high-water marks (the
+  book's and each sleeve's) carry across the roll, so
   a lower close is measurable before any latch exists. A drawdown latch needs a
   reviewed `nivra risk-reset` unless the policy resets it when a session opens.
 - Concentration groups come only from an explicit map of instrument keys.

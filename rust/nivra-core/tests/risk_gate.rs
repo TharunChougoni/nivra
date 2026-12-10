@@ -5,13 +5,14 @@
 //! keeps the legacy gate with no risk limit and a byte-identical book.
 
 use chrono::NaiveDate;
+use nivra_core::book::SleeveId;
 use nivra_core::execution::{
     BidLevel, ExitIntent, ExitReason, Instrument, Portfolio, Quote, Refusal, a,
 };
 use nivra_core::finance::{CostStack, Price};
 use nivra_core::replay;
 use nivra_core::risk::{RateLimit, RiskMode, RiskPolicy, RiskRefusal};
-use nivra_core::sleeve::{Allocation, Sleeve};
+use nivra_core::sleeve::Allocation;
 use nivra_core::time::ExchangeDate;
 use std::collections::BTreeMap;
 
@@ -41,7 +42,7 @@ fn policy() -> RiskPolicy {
         max_quote_age_ms: 1_500,
         daily_loss_bps: 500,
         drawdown_bps: 100,
-        sleeve_loss_bps: 500,
+        sleeves: nivra_core::sleeve::SleeveLimits::default(),
         max_order_rupees: a("2000"),
         max_position_bps: 4_000,
         max_group_bps: 8_000,
@@ -115,11 +116,14 @@ fn buy(book: &mut Portfolio, now: i64, instrument: &Instrument, intent: ExitInte
             ask: price("100"),
             ..quote
         },
-        true,
-        10,
-        price("100"),
-        intent.clone(),
-        "entry",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: true,
+            units: 10,
+            max_price: price("100"),
+            exit: intent.clone(),
+            decision: "entry",
+        },
     )
     .unwrap()
     .unwrap();
@@ -158,11 +162,14 @@ fn a_reducing_book_refuses_new_risk_and_still_exits() {
             AT + 2_000,
             &other,
             &quote(AT + 2_000, "100"),
-            true,
-            5,
-            price("101"),
-            ExitIntent::default(),
-            "entry",
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::CashIntraday,
+                buy: true,
+                units: 5,
+                max_price: price("101"),
+                exit: ExitIntent::default(),
+                decision: "entry",
+            },
         )
         .unwrap()
         .expect_err("refused");
@@ -196,11 +203,14 @@ fn a_reducing_book_refuses_new_risk_and_still_exits() {
         AT + 4_000,
         &losing,
         &quote(AT + 4_000, "93"),
-        false,
-        10,
-        price("90"),
-        ExitIntent::default(),
-        "planned_exit",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: false,
+            units: 10,
+            max_price: price("90"),
+            exit: ExitIntent::default(),
+            decision: "planned_exit",
+        },
     )
     .unwrap()
     .unwrap();
@@ -219,11 +229,14 @@ fn a_reducing_book_refuses_new_risk_and_still_exits() {
             AT + 5_000,
             &instrument("FFF"),
             &quote(AT + 5_000, "100"),
-            true,
-            5,
-            price("101"),
-            ExitIntent::default(),
-            "entry",
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::CashIntraday,
+                buy: true,
+                units: 5,
+                max_price: price("101"),
+                exit: ExitIntent::default(),
+                decision: "entry",
+            },
         )
         .unwrap()
         .expect_err("a durable latch needs no policy to refuse");
@@ -232,8 +245,8 @@ fn a_reducing_book_refuses_new_risk_and_still_exits() {
     assert_eq!(reloaded.risk_mode(), RiskMode::Reducing);
     assert_eq!(reloaded.risk.as_ref().unwrap().high_water, high_water);
     assert_eq!(
-        reloaded.risk.as_ref().unwrap().latch,
-        book.risk.as_ref().unwrap().latch
+        reloaded.risk.as_ref().unwrap().latches,
+        book.risk.as_ref().unwrap().latches
     );
 }
 
@@ -309,11 +322,14 @@ fn a_revision_counts_only_when_it_raises_risk() {
         AT + 5_000,
         &trailing,
         &sweep,
-        false,
-        10,
-        price("90"),
-        entry.clone(),
-        "sweep",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: false,
+            units: 10,
+            max_price: price("90"),
+            exit: entry.clone(),
+            decision: "sweep",
+        },
     )
     .unwrap()
     .unwrap();
@@ -351,10 +367,10 @@ fn a_session_roll_keeps_the_drawdown_and_resets_the_session() {
     assert_eq!(state.session, day("2026-11-20"));
     assert_eq!(state.baseline.realised, close);
     assert_eq!(state.high_water, high_water);
-    assert!(state.latch.is_some());
+    assert!(!state.latches.is_empty());
     assert!(state.buys.is_empty() && state.revisions.is_empty());
     assert_eq!(book.risk_mode(), RiskMode::Reducing);
-    assert_eq!(book.risk_report.unwrap().daily_loss, a("0"));
+    assert_eq!(book.risk_report.clone().unwrap().daily_loss, a("0"));
 }
 
 #[test]
@@ -362,7 +378,7 @@ fn a_capital_allocation_moves_the_baselines_in_one_call() {
     let mut book = book();
     book.allocate(Allocation {
         at_ms: AT,
-        sleeve: Sleeve::Cash,
+        sleeve: SleeveId::CashIntraday,
         amount: a("1000"),
         reason: "operator_deposit".into(),
     })
@@ -371,12 +387,15 @@ fn a_capital_allocation_moves_the_baselines_in_one_call() {
     let state = book.risk.as_ref().unwrap();
     assert_eq!(state.baseline.realised, a("6000"));
     assert_eq!(state.baseline.marked, Some(a("6000")));
-    assert_eq!(state.sleeve_baselines[&Sleeve::Cash].realised, a("6000"));
+    assert_eq!(
+        state.sleeve_baselines[&SleeveId::CashIntraday].realised,
+        a("6000")
+    );
     assert_eq!(state.high_water, a("6000"));
     // The deposit is not this session's profit.
     book.apply_at(session("2026-11-19"), AT + 1_000, &BTreeMap::new(), &[])
         .unwrap();
-    let report = book.risk_report.expect("evaluated");
+    let report = book.risk_report.clone().expect("evaluated");
     assert_eq!(report.daily_loss, a("0"));
     assert_eq!(report.mode, RiskMode::Active);
     // A refused move leaves the ledger and the baselines untouched.
@@ -384,7 +403,7 @@ fn a_capital_allocation_moves_the_baselines_in_one_call() {
     assert!(
         book.allocate(Allocation {
             at_ms: AT,
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             amount: a("0"),
             reason: "operator_deposit".into(),
         })
@@ -405,11 +424,14 @@ fn a_book_that_adopts_the_policy_counts_no_past_loss() {
         AT + 1_000,
         &held,
         &quote(AT + 1_000, "80"),
-        false,
-        10,
-        price("70"),
-        ExitIntent::default(),
-        "cut",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: false,
+            units: 10,
+            max_price: price("70"),
+            exit: ExitIntent::default(),
+            decision: "cut",
+        },
     )
     .unwrap()
     .unwrap();
@@ -550,24 +572,28 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
     let fo_costs: CostStack =
         serde_json::from_value(example["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap();
 
+    let sizing = |risk: u32, position: u32, positions: u32| {
+        serde_json::json!({
+            "risk_per_trade_bps": risk,
+            "max_position_bps": position,
+            "max_positions": positions,
+            "min_order_rupees": "200"
+        })
+    };
     let sleeves: SleeveConfigs = serde_json::from_value(serde_json::json!({
-        "cash": {
-            "capital": "10000",
-            "risk_per_trade_bps": 50,
-            "max_position_bps": 4000,
-            "max_positions": 3,
-            "min_order_rupees": "200"
-        },
         "options": {
-            "capital": "15000",
-            "risk_per_trade_bps": 3000,
-            "max_position_bps": 10000,
-            "max_positions": 1,
-            "min_order_rupees": "200"
-        }
+            "capital": "15000", "sizing": sizing(3000, 10000, 1),
+            "loss_bps": 500, "drawdown_bps": 1000
+        },
+        "cash_intraday": {
+            "capital": "10000", "sizing": sizing(50, 4000, 3),
+            "loss_bps": 500, "drawdown_bps": 1000
+        },
+        "cash_swing": {"capital": "0", "sizing": sizing(50, 4000, 3), "drawdown_bps": 1000}
     }))
     .unwrap();
-    sleeves.validate(a("25000")).unwrap();
+    sleeves.validate(930).unwrap();
+    assert_eq!(sleeves.capital().unwrap(), a("25000"));
     let mut book = Portfolio::with_allocations(sleeves.allocations(AT));
     book.costs = Some(cash_costs.clone());
     book.fee_schedule =
@@ -584,7 +610,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
         time: None,
     };
     let eq_units = size(
-        sleeves.policies().get(Sleeve::Cash).unwrap(),
+        sleeves.policies().get(SleeveId::CashIntraday).unwrap(),
         &SizingInput {
             sleeve_equity: a("10000"),
             sleeve_cash: a("10000"),
@@ -598,7 +624,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
             ask_units: 100,
             lot: 1,
             costs: &cash_costs,
-            class: nivra_core::finance::CostClass::Equity,
+            kind: nivra_core::finance::CostKind::delivery(nivra_core::finance::CostClass::Equity),
             conviction: a("1"),
         },
         None,
@@ -618,11 +644,14 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
             source: AT,
             receipt: AT,
         },
-        true,
-        eq_units,
-        price("251"),
-        eq_intent,
-        "eq-1",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::CashIntraday,
+            buy: true,
+            units: eq_units,
+            max_price: price("251"),
+            exit: eq_intent,
+            decision: "eq-1",
+        },
     )
     .unwrap()
     .unwrap();
@@ -663,7 +692,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
         time: None,
     };
     let opt_units = size(
-        sleeves.policies().get(Sleeve::Options).unwrap(),
+        sleeves.policies().get(SleeveId::Options).unwrap(),
         &SizingInput {
             sleeve_equity: a("15000"),
             sleeve_cash: a("15000"),
@@ -677,7 +706,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
             ask_units: 650,
             lot: 65,
             costs: &fo_costs,
-            class: nivra_core::finance::CostClass::Option,
+            kind: nivra_core::finance::CostKind::delivery(nivra_core::finance::CostClass::Option),
             conviction: a("1"),
         },
         None,
@@ -694,16 +723,92 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
         source: AT + 100,
         receipt: AT + 100,
     };
+    // Latches are scoped: an options daily-loss latch refuses the options
+    // sleeve's buys while cash intraday still buys, and never refuses a sale.
+    let mut scoped = book.clone();
+    scoped
+        .risk
+        .as_mut()
+        .unwrap()
+        .latches
+        .push(nivra_core::risk::RiskLatch {
+            scope: nivra_core::book::RiskScope::Sleeve(SleeveId::Options),
+            reason: nivra_core::risk::RiskReason::DailyLoss,
+            at_ms: AT + 50,
+            loss: a("800"),
+            limit: a("750"),
+        });
+    assert_eq!(scoped.risk_mode(), RiskMode::Reducing);
+    let order = |sleeve, buy, units, max: &str, decision| nivra_core::execution::PlanOrder {
+        sleeve,
+        buy,
+        units,
+        max_price: price(max),
+        exit: if buy {
+            ExitIntent {
+                target: Some(price("270")),
+                stop: Some(price("150")),
+                time: None,
+            }
+        } else {
+            ExitIntent::default()
+        },
+        decision,
+    };
+    let refused = scoped
+        .execute_plan(
+            AT + 100,
+            &nifty,
+            &opt_quote,
+            order(SleeveId::Options, true, opt_units, "201", "opt-latched"),
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refused.reason.code(), "sleeve_risk_reducing");
+    let other = instrument("INE009A01021");
+    let cash_quote = Quote {
+        bid: price("249.95"),
+        ask: price("250"),
+        bid_units: 100,
+        deeper_bids: Vec::new(),
+        ask_units: 100,
+        source: AT + 100,
+        receipt: AT + 100,
+    };
+    scoped
+        .execute_plan(
+            AT + 100,
+            &other,
+            &cash_quote,
+            order(SleeveId::CashIntraday, true, 4, "251", "eq-2"),
+        )
+        .unwrap()
+        .unwrap();
+    scoped
+        .execute_plan(
+            AT + 100,
+            &equity,
+            &cash_quote,
+            order(SleeveId::CashIntraday, false, eq_units, "240", "eq-exit"),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(scoped.positions.len(), 1);
+    scoped.reconcile().unwrap();
+
     // Normal 1-lot option entry (65 * 200 = 13,000) succeeds with Upstox NSE_FO costs.
     book.execute_plan(
         AT + 100,
         &nifty,
         &opt_quote,
-        true,
-        opt_units,
-        price("201"),
-        opt_intent,
-        "opt-1",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::Options,
+            buy: true,
+            units: opt_units,
+            max_price: price("201"),
+            exit: opt_intent,
+            decision: "opt-1",
+        },
     )
     .unwrap()
     .unwrap();
@@ -727,13 +832,13 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
     // a 2-lot Nifty order above max_order_rupees (15,000).
     let mut headroom = Portfolio::with_allocations(vec![
         Allocation {
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             amount: a("10000"),
             at_ms: AT,
             reason: "initial".into(),
         },
         Allocation {
-            sleeve: Sleeve::Options,
+            sleeve: SleeveId::Options,
             amount: a("20000"),
             at_ms: AT,
             reason: "initial".into(),
@@ -758,15 +863,18 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
                     source: AT + 100,
                     receipt: AT + 100,
                 },
-                true,
-                130,
-                price("121"),
-                ExitIntent {
-                    target: Some(price("150")),
-                    stop: Some(price("90")),
-                    time: None,
-                },
-                "opt-oversized",
+                nivra_core::execution::PlanOrder {
+                    sleeve: nivra_core::book::SleeveId::Options,
+                    buy: true,
+                    units: 130,
+                    max_price: price("121"),
+                    exit: ExitIntent {
+                        target: Some(price("150")),
+                        stop: Some(price("90")),
+                        time: None,
+                    },
+                    decision: "opt-oversized"
+                }
             )
             .unwrap(),
         Err(Refused {
@@ -804,7 +912,7 @@ fn an_option_order_above_the_contract_freeze_quantity_is_refused() {
         weekly: true,
     };
     let mut book = Portfolio::with_allocations(vec![Allocation {
-        sleeve: Sleeve::Options,
+        sleeve: SleeveId::Options,
         amount: a("100000"),
         at_ms: AT,
         reason: "initial".into(),
@@ -840,20 +948,35 @@ fn an_option_order_above_the_contract_freeze_quantity_is_refused() {
             AT,
             &nifty,
             &quote,
-            true,
-            195,
-            price("100"),
-            exit.clone(),
-            "opt-1",
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::Options,
+                buy: true,
+                units: 195,
+                max_price: price("100"),
+                exit: exit.clone(),
+                decision: "opt-1",
+            },
         )
         .unwrap()
         .unwrap_err();
     assert_eq!(refusal.code(), "option_freeze_quantity");
     // A lot that fits the freeze still fills.
     assert!(
-        book.execute_plan(AT, &nifty, &quote, true, 130, price("100"), exit, "opt-2")
-            .unwrap()
-            .is_ok()
+        book.execute_plan(
+            AT,
+            &nifty,
+            &quote,
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::Options,
+                buy: true,
+                units: 130,
+                max_price: price("100"),
+                exit,
+                decision: "opt-2"
+            }
+        )
+        .unwrap()
+        .is_ok()
     );
     assert_eq!(book.positions[&nifty.key].units, 130);
 }

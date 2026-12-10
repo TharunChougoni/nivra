@@ -14,8 +14,8 @@ use crate::runtime::web_tools::Transport;
 use crate::runtime::workspace::{self, WorkspaceRoot, WorkspaceScope};
 use crate::runtime::{Config, Result, digest, rollover};
 use chrono::NaiveDate;
+use nivra_core::book::SleeveId;
 use nivra_core::execution::Portfolio;
-use nivra_core::sleeve::Sleeve;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -339,7 +339,7 @@ fn apply_options_selection(
     crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?)
         .select_by_lane(
             selection.strategy_id.as_deref(),
-            &cfg.sleeve_policy(Sleeve::Options)?,
+            &cfg.sleeve_policy(SleeveId::Options)?,
             &selection.reason,
             Some(turn_id),
             now,
@@ -752,7 +752,7 @@ impl<'a> LaneRunner<'a> {
                     );
                 }
                 let result = match sleeve {
-                    Sleeve::Cash => apply_selection(
+                    SleeveId::CashIntraday => apply_selection(
                         self.c,
                         self.cfg,
                         &context.portfolio,
@@ -761,16 +761,17 @@ impl<'a> LaneRunner<'a> {
                         now,
                         cutoff.unwrap_or(now),
                     ),
-                    Sleeve::Options => {
+                    SleeveId::Options => {
                         apply_options_selection(self.c, self.cfg, &selection, &id, now)
                     }
+                    SleeveId::CashSwing => Err("agent_strategy_select_swing_not_running".into()),
                 };
                 let line = match result {
                     Ok(resolved) => json!({
                         "status":"applied","strategy_id":strategy_id,"previous":previous,
                         "active":match sleeve {
-                            Sleeve::Cash => &resolved.active,
-                            Sleeve::Options => &strategy_id,
+                            SleeveId::CashIntraday => &resolved.active,
+                            SleeveId::Options | SleeveId::CashSwing => &strategy_id,
                         },
                         "lane_selection":resolved.lane_selection
                     }),
@@ -827,8 +828,9 @@ impl<'a> LaneRunner<'a> {
         });
         for (sleeve, applied) in applied {
             let key = match sleeve {
-                Sleeve::Cash => "selection",
-                Sleeve::Options => "options_selection",
+                SleeveId::CashIntraday => "selection",
+                SleeveId::Options => "options_selection",
+                SleeveId::CashSwing => "swing_selection",
             };
             line[key] = applied;
         }

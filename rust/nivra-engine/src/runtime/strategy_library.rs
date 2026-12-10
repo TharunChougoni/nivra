@@ -21,8 +21,8 @@ use crate::canonical_json::{bytes as artifact_bytes, sha256 as artifact_sha256};
 use acceptance::Accepted;
 use chrono::NaiveDate;
 use fs2::FileExt;
+use nivra_core::book::SleeveId;
 use nivra_core::replay::digest;
-use nivra_core::sleeve::Sleeve;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -112,11 +112,11 @@ pub(crate) fn build_mismatch(report: &Value) -> Option<&'static str> {
 
 /// Records written before lane choices named a sleeve chose the cash strategy,
 /// and a cash choice is still written without one.
-fn cash_sleeve() -> Sleeve {
-    Sleeve::Cash
+fn cash_sleeve() -> SleeveId {
+    SleeveId::CashIntraday
 }
-fn is_cash_sleeve(sleeve: &Sleeve) -> bool {
-    *sleeve == Sleeve::Cash
+fn is_cash_sleeve(sleeve: &SleeveId) -> bool {
+    *sleeve == SleeveId::CashIntraday
 }
 
 /// A control record. `rollback` disables `from` and pins `to`; `lane_select`
@@ -142,7 +142,7 @@ pub(crate) enum Control {
     },
     LaneSelect {
         #[serde(default = "cash_sleeve", skip_serializing_if = "is_cash_sleeve")]
-        sleeve: Sleeve,
+        sleeve: SleeveId,
         strategy_id: Option<String>,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,7 +184,7 @@ impl ControlRecord {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LaneSelection {
     #[serde(default = "cash_sleeve", skip_serializing_if = "is_cash_sleeve")]
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     pub strategy_id: Option<String>,
     pub reason: String,
     pub at_ms: i64,
@@ -263,7 +263,7 @@ impl Resolved {
 /// another planner policy (or none recorded) is ignored.
 fn latest_choice(
     controls: &[ControlRecord],
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     policy: Option<&str>,
 ) -> Option<LaneSelection> {
     controls
@@ -287,7 +287,7 @@ pub(crate) fn resolve(
     entries.sort_by(|a, b| {
         (a.registered_at_ms, &a.strategy_id).cmp(&(b.registered_at_ms, &b.strategy_id))
     });
-    let lane_selection = latest_choice(controls, Sleeve::Cash, policy);
+    let lane_selection = latest_choice(controls, SleeveId::CashIntraday, policy);
     let (mut disabled, mut pinned) = (BTreeSet::new(), None);
     for record in controls {
         match &record.control {
@@ -730,11 +730,12 @@ impl Library {
     pub(crate) fn resolve_for(&self, policy: &choice::ChoicePolicy) -> Result<Resolved> {
         let digest = Some(policy.policy_sha256.as_str());
         Ok(match policy.sleeve {
-            Sleeve::Cash => resolve(self.entries()?, &self.controls()?, digest),
-            Sleeve::Options => Resolved {
-                lane_selection: latest_choice(&self.controls()?, Sleeve::Options, digest),
+            SleeveId::CashIntraday => resolve(self.entries()?, &self.controls()?, digest),
+            SleeveId::Options => Resolved {
+                lane_selection: latest_choice(&self.controls()?, SleeveId::Options, digest),
                 ..Resolved::default()
             },
+            SleeveId::CashSwing => Resolved::default(),
         })
     }
 
@@ -767,8 +768,8 @@ impl Library {
     ) -> Result<Checked> {
         let fallback = &policy.fallback;
         let resolved = match policy.sleeve {
-            Sleeve::Cash => self.resolve()?,
-            Sleeve::Options => Resolved::default(),
+            SleeveId::CashIntraday => self.resolve()?,
+            SleeveId::Options | SleeveId::CashSwing => Resolved::default(),
         };
         let strategy_id = match strategy_id {
             Some(id) if choice::is_fallback(id) => {
@@ -782,7 +783,7 @@ impl Library {
                 }
                 Some(id.to_owned())
             }
-            Some(id) if policy.sleeve == Sleeve::Options => {
+            Some(id) if policy.sleeve == SleeveId::Options => {
                 Some(self.runnable_options(id)??.strategy_id)
             }
             Some(id) => {
@@ -1020,8 +1021,7 @@ pub(crate) fn run(library: &Library, command: Command, now: i64) -> Result<Value
 /// the library; never opens a book, a broker or a credential.
 pub fn entry(config: &Path, command: Command) -> ExitCode {
     let result = (|| -> Result<Value> {
-        let bytes = crate::read_bounded(config, 16_384).map_err(|_| "config_unreadable")?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        let c = Config::read(config)?;
         c.validate()?;
         run(&Library::at(root(&c)?), command, super::millis())
     })();

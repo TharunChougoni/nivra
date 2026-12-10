@@ -67,7 +67,7 @@ fn sell(reason: ExitReason, proceeds: Availability) -> FillSide {
 #[test]
 fn sleeves_hold_their_products_and_latches_block_only_buys_in_scope() {
     for sleeve in SleeveId::ALL {
-        assert_eq!(sleeve.as_str().parse::<SleeveId>(), Ok(*sleeve));
+        assert_eq!(sleeve.as_str().parse::<SleeveId>(), Ok(sleeve));
         assert!(sleeve.holds(sleeve.entry_product()));
     }
     for name in ["mis", "cnc", "nrml"] {
@@ -84,7 +84,7 @@ fn sleeves_hold_their_products_and_latches_block_only_buys_in_scope() {
     assert!(SleeveId::Options.allows_daily_loss_latch());
     assert_eq!(SleeveId::Options.segment(), crate::market::Segment::NseFo);
     for reason in ExitReason::ALL {
-        assert_eq!(reason.as_str().parse::<ExitReason>(), Ok(*reason));
+        assert_eq!(reason.as_str().parse::<ExitReason>(), Ok(reason));
     }
     let latch = |scope, kind, session| RiskLatch::new(scope, kind, session, 1, "test".into());
     let swing = RiskScope::Sleeve(SleeveId::CashSwing);
@@ -123,7 +123,7 @@ fn sleeves_hold_their_products_and_latches_block_only_buys_in_scope() {
         .unwrap();
     for sleeve in SleeveId::ALL {
         assert_eq!(
-            state.risk().can_buy(*sleeve, day(9)),
+            state.risk().can_buy(sleeve, day(9)),
             Err("book_risk_latched")
         );
     }
@@ -511,6 +511,17 @@ fn position_events_move_lots_without_inventing_prices() {
     state
         .apply_position_event(&record("e1", SleeveId::CashIntraday, day(1), convert(4)))
         .unwrap();
+    // CNC never converts back to MIS.
+    let back = PositionEvent::ProductConversion {
+        symbol: "INFY".into(),
+        from: Product::Cnc,
+        to: Product::Mis,
+        units: 1,
+    };
+    assert_eq!(
+        state.apply_position_event(&record("e9", SleeveId::CashIntraday, day(1), back)),
+        Err(BookError("conversion_invalid"))
+    );
     let sleeve = state.sleeve(SleeveId::CashIntraday);
     let lot = |product: Product| sleeve.positions[&(product, "INFY".to_string())].clone();
     assert_eq!(

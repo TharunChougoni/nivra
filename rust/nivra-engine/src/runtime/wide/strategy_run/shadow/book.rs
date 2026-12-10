@@ -253,7 +253,11 @@ impl Session<'_> {
             }
         };
         let decision_at = clock();
-        let master = match SleeveMaster::at(Sleeve::Cash, flight.observed_at, &flight.instruments) {
+        let master = match SleeveMaster::at(
+            SleeveId::CashIntraday,
+            flight.observed_at,
+            &flight.instruments,
+        ) {
             Ok(master) => master,
             Err(error) => {
                 self.failure(&failure_code(error.as_ref()));

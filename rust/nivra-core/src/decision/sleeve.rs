@@ -1,10 +1,10 @@
 use super::{
     CurrentReceipt, Intent, PlanSide, Proposer, ReceiptPolicy, revalidate_quotes, validate_actions,
 };
-use crate::execution::{Fill, Instrument, Portfolio, Position, Quote, Refused, Result};
+use crate::book::SleeveId;
+use crate::execution::{Fill, Instrument, PlanOrder, Portfolio, Position, Quote, Refused, Result};
 use crate::finance::Price;
 use crate::market::Segment;
-use crate::sleeve::Sleeve;
 use crate::time::{ExchangeDate, Timestamp};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -30,13 +30,18 @@ impl StrategyCommitId {
 /// The effective instrument terms of one sleeve, as one worker call saw them
 /// on its session.
 pub struct SleeveMaster<'a> {
+    sleeve: SleeveId,
     session: ExchangeDate,
     instruments: &'a [Instrument],
     revision: String,
 }
 
 impl<'a> SleeveMaster<'a> {
-    pub fn at(sleeve: Sleeve, observed_at_ms: i64, instruments: &'a [Instrument]) -> Result<Self> {
+    pub fn at(
+        sleeve: SleeveId,
+        observed_at_ms: i64,
+        instruments: &'a [Instrument],
+    ) -> Result<Self> {
         let session = Timestamp::from_epoch_millis(observed_at_ms)?.ist_date();
         let mut ordered = BTreeMap::new();
         for instrument in instruments {
@@ -50,6 +55,7 @@ impl<'a> SleeveMaster<'a> {
         }
         let revision = crate::replay::digest(&serde_json::to_vec(&(session, ordered))?);
         Ok(Self {
+            sleeve,
             session,
             instruments,
             revision,
@@ -107,6 +113,7 @@ impl SleeveDecision<'_> {
         );
         let before = book.fills.len();
         let actions = apply_actions(
+            self.master.sleeve,
             &mut book,
             gate_clock,
             &mut quotes,
@@ -196,7 +203,9 @@ pub fn is_strategy_run(decision_id: &str) -> bool {
 /// saved plan. A fill consumes depth from `quotes`, so a later action on the
 /// same receipt cannot reuse it. `decision` is recorded on fills and exits.
 /// `buy_gate` refuses new buys without touching protective exits.
+#[allow(clippy::too_many_arguments)]
 fn apply_actions(
+    sleeve: SleeveId,
     portfolio: &mut Portfolio,
     clock: &dyn Fn() -> i64,
     quotes: &mut BTreeMap<String, Quote>,
@@ -211,6 +220,7 @@ fn apply_actions(
         .map(|intent| intent.side().map(side_name))
         .collect();
     let verdicts = validate_actions(
+        sleeve,
         actions,
         portfolio,
         instruments,
@@ -289,16 +299,15 @@ fn apply_actions(
             let now = clock();
             gate_at_ms = Some(now);
             let before = portfolio.fills.len();
-            match portfolio.execute_plan(
-                now,
-                instrument,
-                quote,
+            let order = PlanOrder {
+                sleeve,
                 buy,
-                verdict.units,
+                units: verdict.units,
                 max_price,
-                action.exit_intent,
+                exit: action.exit_intent,
                 decision,
-            )? {
+            };
+            match portfolio.execute_plan(now, instrument, quote, order)? {
                 Ok(()) => {
                     if opens {
                         portfolio

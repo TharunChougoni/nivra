@@ -23,9 +23,9 @@ use crate::runtime::harness::research::{comparison::policy_sha256, comparison_ev
 use crate::runtime::strategy_library::{Library, choice};
 use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
+use nivra_core::book::SleeveId;
 use nivra_core::finance::Amount;
 use nivra_core::selection::{PolicyFilterInput, SelectionPolicy};
-use nivra_core::sleeve::Sleeve;
 use selection::{Decision, Selection, SelectionRecord};
 use serde_json::Value;
 
@@ -178,11 +178,11 @@ impl Book {
             evidence: latest_comparison(c),
             comparison_policy: policy_sha256(c, &policy.policy_sha256)?,
             owner_pinned: choice.resolved.pinned.is_some(),
-            last_switch_session: SelectionRecord::read(c, Sleeve::Cash)?
+            last_switch_session: SelectionRecord::read(c, SleeveId::CashIntraday)?
                 .and_then(|record| record.last_switch_session),
             session_boundary: moment.session_boundary,
-            risk_capacity_ok: moment.book_open && c.sleeves.cash.capital > Amount::ZERO,
-            capital: c.sleeves.cash.capital,
+            risk_capacity_ok: moment.book_open && c.sleeves.cash_intraday.capital > Amount::ZERO,
+            capital: c.sleeves.cash_intraday.capital,
         })
     }
 
@@ -256,7 +256,7 @@ pub(crate) fn choose(book: &Book, library: &Library, proposer: Proposer<'_>) -> 
         selection::target_mandate_and_hashes(library, target);
     let selection_policy = SelectionPolicy::frozen();
     let input = Selection {
-        sleeve: Sleeve::Cash,
+        sleeve: SleeveId::CashIntraday,
         authority,
         turn_id,
         session: book.session,
@@ -268,7 +268,7 @@ pub(crate) fn choose(book: &Book, library: &Library, proposer: Proposer<'_>) -> 
         policy_sha256: &book.comparison_policy,
         selection_policy: &selection_policy,
         filters: PolicyFilterInput {
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             challenger_mandate,
             current_hashes,
             fresh_coverage: selection::evidence_fresh_coverage(&book.evidence),

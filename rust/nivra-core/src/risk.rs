@@ -4,20 +4,23 @@
 //! authority. A portfolio persists one [`RiskState`] in the same transaction as
 //! its fills and position changes, and the execution gate asks it first.
 //!
-//! The existing halt authority stays the only hard halt. A daily-loss, marked
-//! drawdown or sleeve-loss breach sets a durable *reducing* latch instead of a
-//! second persisted halt flag, so sells and protective exits keep working. No
-//! threshold here may widen the 2 s executable quote limit: a policy can only
-//! demand fresher data.
+//! The existing halt authority stays the only hard halt. A daily-loss or
+//! marked drawdown breach sets a durable *reducing* latch instead of a second
+//! persisted halt flag, so sells and protective exits keep working. Each latch
+//! has a scope: the whole book, or one sleeve. A sleeve latch refuses only
+//! that sleeve's buys; a book latch refuses every sleeve's. No threshold here
+//! may widen the 2 s executable quote limit: a policy can only demand fresher
+//! data.
 //!
 //! The public mode is derived, never stored twice: [`RiskMode::active`] until a
-//! breach latches, [`RiskMode::reducing`] while the latch holds, and
+//! breach latches, [`RiskMode::reducing`] while any latch holds, and
 //! [`RiskMode::halted`] whenever the halt authority says so.
 
+use crate::book::{RiskScope, SleeveId};
 use crate::execution::{ExitIntent, Result};
 use crate::finance::Amount;
 use crate::market::MAX_FINANCIAL_AGE_MS;
-use crate::sleeve::Sleeve;
+use crate::sleeve::SleeveLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -74,8 +77,10 @@ pub struct RiskPolicy {
     pub daily_loss_bps: u32,
     /// Marked drawdown from the high-water mark, basis points.
     pub drawdown_bps: u32,
-    /// One sleeve's session net loss, basis points of its baseline.
-    pub sleeve_loss_bps: u32,
+    /// Each sleeve's own loss and drawdown limits, from the paper config's
+    /// `sleeves`. Runtime only: the host attaches them with the policy.
+    #[serde(skip)]
+    pub sleeves: SleeveLimits,
     /// Largest notional one order may place.
     pub max_order_rupees: Amount,
     /// Largest value one instrument may hold, basis points of book equity.
@@ -126,7 +131,7 @@ impl RiskPolicy {
         if !(1..=MAX_FINANCIAL_AGE_MS).contains(&self.max_quote_age_ms) {
             return Err("risk_quote_limit_widened".into());
         }
-        if [self.daily_loss_bps, self.drawdown_bps, self.sleeve_loss_bps]
+        if [self.daily_loss_bps, self.drawdown_bps]
             .into_iter()
             .any(|points| !(1..=10_000).contains(&points))
         {
@@ -184,10 +189,10 @@ pub enum RiskMode {
 }
 
 impl RiskMode {
-    pub fn of(halted: bool, latch: Option<&RiskLatch>) -> Self {
+    pub fn of(halted: bool, latches: &[RiskLatch]) -> Self {
         if halted {
             Self::Halted
-        } else if latch.is_some() {
+        } else if !latches.is_empty() {
             Self::Reducing
         } else {
             Self::Active
@@ -252,23 +257,34 @@ pub fn revision(previous: &ExitIntent, merged: &ExitIntent) -> Revision {
     Revision::Unchanged
 }
 
-/// Why the durable reducing latch is set. Only refresh states clear a latch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Why a durable reducing latch is set. Only refresh states clear a latch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RiskReason {
     DailyLoss,
     Drawdown,
-    SleeveLoss(Sleeve),
 }
 
-/// The recorded breach that keeps the book reducing until a reviewed reset.
+/// A recorded breach that keeps its scope reducing until it lapses or a
+/// reviewed reset clears it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RiskLatch {
+    pub scope: RiskScope,
     pub reason: RiskReason,
     pub at_ms: i64,
     /// The net loss that breached the limit.
     pub loss: Amount,
     /// The limit it breached, in rupees.
     pub limit: Amount,
+}
+
+impl RiskLatch {
+    /// Whether this latch refuses a buy by `sleeve`.
+    pub fn blocks(&self, sleeve: SleeveId) -> bool {
+        match self.scope {
+            RiskScope::Book => true,
+            RiskScope::Sleeve(own) => own == sleeve,
+        }
+    }
 }

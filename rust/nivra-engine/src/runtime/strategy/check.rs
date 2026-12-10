@@ -8,13 +8,14 @@ use crate::runtime::{
     options::{SpotQuote, strategy_view::OptionView},
 };
 use nivra_core::{
+    book::SleeveId,
     decision::{Intent, Proposer, validate_actions},
-    execution::{ExitIntent, Instrument, Portfolio, Quote, Scanner},
+    execution::{ExitIntent, Instrument, PlanOrder, Portfolio, Quote, Scanner},
     feature_store::FeatureStore,
     finance::{Amount, CostStack, FeeSchedule, Price},
     market::{InstrumentKind, OptionCatalog, OptionContract, Segment},
     replay::digest,
-    sleeve::{Allocation, Sleeve, SleeveConfigs},
+    sleeve::{Allocation, MisWindow, SleeveConfigs},
     strategy::Feature,
     time::ExchangeDate,
 };
@@ -247,7 +248,7 @@ fn costs(value: &Value) -> Result<CostStack> {
 }
 
 /// A flat book that funds `sleeve` alone.
-fn book(sleeve: Sleeve, capital: i64) -> Result<Portfolio> {
+fn book(sleeve: SleeveId, capital: i64) -> Result<Portfolio> {
     let example: Value = serde_json::from_str(EXAMPLE_CONFIG)?;
     let cash = costs(&example["paper_costs"])?;
     let options = costs(&example["paper_costs_by_segment"]["NSE_FO"])?;
@@ -325,6 +326,7 @@ impl ActionRun {
         self.actions += actions.len();
         let shown = json!(actions);
         let verdicts = validate_actions(
+            market.sleeve(),
             actions.into_iter().map(Intent::from).collect(),
             portfolio,
             &instruments,
@@ -349,7 +351,7 @@ impl ActionRun {
         Ok(())
     }
 
-    fn report(self, sleeve: Sleeve) -> Value {
+    fn report(self, sleeve: SleeveId) -> Value {
         json!({
             "kind": "action",
             "abi": super::ABI,
@@ -380,7 +382,7 @@ fn cash(source: &str, params: &Value) -> Checked {
         .iter()
         .map(|i| (i.key.clone(), i.clone()))
         .collect();
-    let flat = book(Sleeve::Cash, 500_000)?;
+    let flat = book(SleeveId::CashIntraday, 500_000)?;
     for minute in [556, 575, 600, 660, 720, 780, 840, 900, 914, 925] {
         let at = MIDNIGHT_MS + minute * MINUTE_MS;
         for (direction, holding) in [(1.0, false), (-1.0, false), (1.0, true)] {
@@ -401,14 +403,26 @@ fn cash(source: &str, params: &Value) -> Checked {
             let mut portfolio = flat.clone();
             if holding {
                 let held = &instruments[0];
-                let quote = &quotes[&held.key];
+                // An MIS lot is bought before the entry cutoff; later calls
+                // see it held.
+                let bought_at = at
+                    .min(MIDNIGHT_MS + (MisWindow::NSE.entry_cutoff_minute as i64 - 1) * MINUTE_MS);
+                let quote = &depth(10_000, 5, 5_000, bought_at - 100)?;
                 let exit = ExitIntent {
                     target: Some(price(10_500)?),
                     stop: Some(price(9_800)?),
                     time: Some(at + 30 * MINUTE_MS),
                 };
+                let order = PlanOrder {
+                    sleeve: SleeveId::CashIntraday,
+                    buy: true,
+                    units: 100,
+                    max_price: price(10_050)?,
+                    exit,
+                    decision: "fixture",
+                };
                 portfolio
-                    .execute_plan(at, held, quote, true, 100, price(10_050)?, exit, "fixture")?
+                    .execute_plan(bought_at, held, quote, order)?
                     .map_err(|_| Broken::new("strategy_check_fixture", "holding refused"))?;
                 prospects.remove(0);
             }
@@ -418,7 +432,7 @@ fn cash(source: &str, params: &Value) -> Checked {
         // A quiet scan ranks nothing and quotes nothing.
         run.call(Market::Cash(&[]), &BTreeMap::new(), &flat, &universe, at)?;
     }
-    Ok(run.report(Sleeve::Cash))
+    Ok(run.report(SleeveId::CashIntraday))
 }
 
 /// Every scanner feature, for a name `strength` strong in -1 to 1.
@@ -497,7 +511,7 @@ fn catalog() -> Result<OptionCatalog> {
 /// it falling.
 fn options(source: &str, params: &Value) -> Checked {
     let mut run = ActionRun::new(source, params)?;
-    let mut portfolio = book(Sleeve::Options, 100_000)?;
+    let mut portfolio = book(SleeveId::Options, 100_000)?;
     let catalog = catalog()?;
     portfolio.options = Some(catalog.clone());
     let universe: BTreeMap<String, Instrument> = catalog
@@ -552,7 +566,7 @@ fn options(source: &str, params: &Value) -> Checked {
             run.call(Market::Options(&view), &quotes, &portfolio, &universe, at)?;
         }
     }
-    Ok(run.report(Sleeve::Options))
+    Ok(run.report(SleeveId::Options))
 }
 
 // ---- Bar strategies ----

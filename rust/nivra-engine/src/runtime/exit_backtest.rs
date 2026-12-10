@@ -3,7 +3,7 @@ use super::{Result, market_archive, wide};
 use chrono::NaiveDate;
 use nivra_core::{
     execution::{Instrument, Portfolio},
-    finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
+    finance::{Amount, CostClass, CostKind, CostOrder, CostStack, Money, Price, Side},
 };
 use nivra_store::market_archive::{AdjustedDailyBars, daily_bars_adjusted};
 use rusqlite::{Connection, params};
@@ -47,7 +47,7 @@ fn net(
         buy,
         settings.allocation_inr,
         i64::MAX,
-        CostClass::Equity,
+        CostKind::delivery(CostClass::Equity),
         false,
         0,
     )?;

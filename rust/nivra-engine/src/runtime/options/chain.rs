@@ -6,10 +6,10 @@
 use super::SpotQuote;
 use crate::runtime::Result;
 use chrono::NaiveDate;
+use nivra_core::book::SleeveId;
 use nivra_core::execution::{Portfolio, Scanner};
-use nivra_core::finance::{Amount, CostClass, Money, Price};
+use nivra_core::finance::{Amount, CostClass, CostKind, Money, Price};
 use nivra_core::market::{InstrumentKind, OptionCatalog};
-use nivra_core::sleeve::Sleeve;
 use nivra_core::time::ExchangeDate;
 use serde::Serialize;
 
@@ -123,7 +123,7 @@ pub(crate) fn near_money(
     let spot_value = number(spot.price.amount());
     let (strikes, atm) = ladder(catalog, spot_value)?;
     let mut rows = Vec::new();
-    let spendable_cash = portfolio.sleeve_spendable_cash(Sleeve::Options, now)?;
+    let spendable_cash = portfolio.sleeve_spendable_cash(SleeveId::Options, now)?;
     for contract in catalog.contracts.values() {
         let index = strikes.binary_search(&contract.strike).unwrap_or(atm);
         let offset = index as i64 - atm as i64;
@@ -143,8 +143,10 @@ pub(crate) fn near_money(
         let fees = portfolio.fee_policy(&contract.key)?;
         let lot = Amount::from_unsigned(contract.lot_size);
         let turnover = Money::try_from(quote.ask.amount().checked_mul(lot)?)?;
-        let lot_cash = fees.cash_requirement(turnover, CostClass::Option, false, 0)?;
-        let round_trip = fees.cash_requirement(turnover, CostClass::Option, true, 2)?;
+        let lot_cash =
+            fees.cash_requirement(turnover, CostKind::delivery(CostClass::Option), false, 0)?;
+        let round_trip =
+            fees.cash_requirement(turnover, CostKind::delivery(CostClass::Option), true, 2)?;
         let (bid, ask) = (number(quote.bid.amount()), number(quote.ask.amount()));
         let mid = (bid + ask) / 2.0;
         let spread = quote.ask.amount().checked_sub(quote.bid.amount())?;
@@ -173,7 +175,7 @@ pub(crate) fn near_money(
                 // pay for is never a signal.
                 spendable_cash,
                 i64::MAX,
-                CostClass::Option,
+                CostKind::delivery(CostClass::Option),
                 false,
                 0,
             )?,

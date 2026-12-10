@@ -107,7 +107,7 @@ pub(in crate::runtime::autoresearch) fn run_quote(
         .map(|e| -> Result<Value> { Ok(serde_json::from_slice(&store.object(&e.params_blob)?)?) })
         .transpose()?;
     let mut book = c.clone();
-    book.sleeves.cash.capital = manifest.capital;
+    book.sleeves.cash_intraday.capital = manifest.capital;
     book.paper_costs = Some(manifest.costs.clone());
     let candidate = candidate_settings(cfg)?;
     let author = crate::runtime::strategy_library::Author {

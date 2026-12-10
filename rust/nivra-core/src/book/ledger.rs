@@ -407,6 +407,11 @@ impl SleeveMut<'_> {
                 };
                 let intraday = paise_product(fill.price_paise, intraday_units)?;
                 let fee = settle(costs, Side::Sell, fill.class, intraday, turnover - intraday)?;
+                let fee = if fill.class == CostClass::Option {
+                    fee.min(turnover)
+                } else {
+                    fee
+                };
                 let released =
                     i128::from(lot.cost_paise) * i128::from(fill.units) / i128::from(lot.units);
                 lot.cost_paise -= released as i64;
@@ -453,7 +458,12 @@ impl SleeveMut<'_> {
             PositionEvent::ProductConversion {
                 from, to, units, ..
             } => {
-                if from == to || !self.id.holds(*from) || !self.id.holds(*to) || *units == 0 {
+                // The one conversion the exchange makes: an MIS lot left open
+                // at the square-off becomes delivery. Nothing converts back.
+                if (*from, *to) != (Product::Mis, Product::Cnc)
+                    || !self.id.holds(*from)
+                    || *units == 0
+                {
                     return Err(BookError("conversion_invalid"));
                 }
                 let source = next

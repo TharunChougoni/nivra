@@ -169,8 +169,8 @@ impl Controller {
         let cfg = self.event_config.as_ref();
         if matches!(kind, ReadKind::ShadowHeld) {
             if self
-                .strategy
-                .as_ref()
+                .runs
+                .get(&SleeveId::CashIntraday)
                 .and_then(|run| run.shadow_slot())
                 .is_none()
             {
@@ -187,7 +187,9 @@ impl Controller {
                     cfg,
                     &self.feature_store,
                     QuoteReadTarget::Shadow,
-                    self.strategy.as_ref().and_then(|run| run.shadow_slot()),
+                    self.runs
+                        .get(&SleeveId::CashIntraday)
+                        .and_then(|run| run.shadow_slot()),
                     self.archive.as_ref(),
                 )),
                 Err(_) => None,
@@ -195,7 +197,12 @@ impl Controller {
             let ok = outcome
                 .as_ref()
                 .is_some_and(|result| result.as_ref().is_ok_and(|o| o.failure.is_none()));
-            if !ok && let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot()) {
+            if !ok
+                && let Some(slot) = self
+                    .runs
+                    .get(&SleeveId::CashIntraday)
+                    .and_then(|run| run.shadow_slot())
+            {
                 slot.receipt_gap();
             }
             if let Some(outcome) = outcome {
@@ -216,7 +223,10 @@ impl Controller {
                     );
                 }
                 if matches!(kind, ReadKind::Held)
-                    && let Some(slot) = self.strategy.as_ref().and_then(|run| run.shadow_slot())
+                    && let Some(slot) = self
+                        .runs
+                        .get(&SleeveId::CashIntraday)
+                        .and_then(|run| run.shadow_slot())
                     && slot.holds_any(&instruments)
                 {
                     slot.receipt_gap();
@@ -246,7 +256,10 @@ impl Controller {
                 _ => {
                     let target = match kind {
                         ReadKind::Held => QuoteReadTarget::Held {
-                            depth_sink: self.strategy.is_some().then_some(&mut self.scan),
+                            depth_sink: self
+                                .runs
+                                .contains_key(&SleeveId::CashIntraday)
+                                .then_some(&mut self.scan),
                         },
                         ReadKind::ShadowHeld => unreachable!("shadow-only read handled separately"),
                         ReadKind::Options => QuoteReadTarget::Options {
@@ -273,18 +286,20 @@ impl Controller {
                         cfg,
                         &self.feature_store,
                         target,
-                        self.strategy.as_ref().and_then(|run| run.shadow_slot()),
+                        self.runs
+                            .get(&SleeveId::CashIntraday)
+                            .and_then(|run| run.shadow_slot()),
                         self.archive.as_ref(),
                     )?;
                     if matches!(kind, ReadKind::Options)
                         && outcome.failure.is_none()
-                        && let Some(run) = self.option_strategy.as_mut()
+                        && let Some(run) = self.runs.get_mut(&SleeveId::Options)
                     {
                         run.request_observation();
                     }
                     let full = self.full_strategy_depth();
                     if outcome.failure.is_none()
-                        && let Some(run) = self.strategy.as_mut()
+                        && let Some(run) = self.runs.get_mut(&SleeveId::CashIntraday)
                         && self.strategy_inputs.rest_read(
                             &self.scan,
                             &instruments,

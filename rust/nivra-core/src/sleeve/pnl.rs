@@ -2,16 +2,17 @@ use super::*;
 use crate::execution::{Portfolio, allocate_basis};
 use std::collections::{BTreeMap, VecDeque};
 
-/// Net marked P&L of a strategy's cash entries since the session opened.
-/// FIFO attributes each exit to its entry, including protective and manual
-/// exits. Earlier inventory and entries made by other strategies keep their
-/// place in the queue. A strategy that opened nothing has no result yet.
+/// Net marked P&L of a strategy's entries in `sleeve` since the session
+/// opened. FIFO attributes each exit to its entry, including protective and
+/// manual exits. Earlier inventory and entries made by other strategies keep
+/// their place in the queue. A strategy that opened nothing has no result yet.
 pub fn session_strategy_pnl(
     book: &Portfolio,
+    sleeve: SleeveId,
     session_open_ms: i64,
     strategy_id: &str,
 ) -> Result<Option<Amount>> {
-    attributed_pnl(book, session_open_ms, strategy_id, Some(Sleeve::Cash))
+    attributed_pnl(book, session_open_ms, strategy_id, Some(sleeve))
 }
 
 /// Net marked P&L of every entry one decision opened since `since_ms`, after
@@ -52,13 +53,13 @@ fn attributed_pnl(
     book: &Portfolio,
     since_ms: i64,
     decision_id: &str,
-    sleeve: Option<Sleeve>,
+    sleeve: Option<SleeveId>,
 ) -> Result<Option<Amount>> {
     let owned_entry = |fill: &crate::execution::Fill| {
         fill.buy
             && fill.at >= since_ms
             && fill.decision_id.as_deref() == Some(decision_id)
-            && sleeve.is_none_or(|sleeve| Sleeve::of_key(&fill.instrument.key) == sleeve)
+            && sleeve.is_none_or(|sleeve| fill.sleeve == sleeve)
     };
     let mut lots: BTreeMap<&str, VecDeque<(u64, bool)>> = book
         .fills

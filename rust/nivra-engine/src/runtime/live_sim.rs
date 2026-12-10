@@ -29,12 +29,13 @@ use super::{
 };
 use clap::Args as ClapArgs;
 use nivra_core::{
+    book::SleeveId,
     decision::{ProtectionReceipt, apply_protection_receipt},
     execution::{Instrument, Portfolio, Quote, Scanner},
     feature_store::FeatureStore,
     finance::{Amount, Price},
     market::{InstrumentKind, MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract},
-    sleeve::{Allocation, Sleeve},
+    sleeve::Allocation,
     time::ExchangeDate,
 };
 use serde_json::{Value, json};
@@ -189,26 +190,12 @@ fn sim_config(dir: &Path) -> Result<Config> {
     obj.insert("read_journal".into(), json!(dir.join("unused-journal")));
     obj.insert("read_journal_device".into(), json!(1));
     obj.insert("read_journal_inode".into(), json!(1));
-    obj.insert("capital".into(), json!("600000"));
-    obj.insert(
-        "sleeves".into(),
-        json!({
-            "cash": {
-                "capital": "500000",
-                "risk_per_trade_bps": 50,
-                "max_position_bps": 4000,
-                "max_positions": 3,
-                "min_order_rupees": "200"
-            },
-            "options": {
-                "capital": "100000",
-                "risk_per_trade_bps": 3000,
-                "max_position_bps": 10000,
-                "max_positions": 1,
-                "min_order_rupees": "200"
-            }
-        }),
-    );
+    let sleeves = obj
+        .get_mut("sleeves")
+        .and_then(Value::as_object_mut)
+        .ok_or("live_sim_config_invalid")?;
+    sleeves["cash_intraday"]["capital"] = json!("500000");
+    sleeves["options"]["capital"] = json!("100000");
     obj.insert("history_preparation_enabled".into(), json!(false));
     obj.insert(
         "index_feeds".into(),
@@ -404,13 +391,13 @@ fn execute(args: &Args) -> Result<()> {
     let mut p = Portfolio::with_allocations(vec![
         Allocation {
             at_ms: open_ms,
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             amount: Amount::parse("500000")?,
             reason: "live_sim_initial".into(),
         },
         Allocation {
             at_ms: open_ms,
-            sleeve: Sleeve::Options,
+            sleeve: SleeveId::Options,
             amount: Amount::parse("100000")?,
             reason: "live_sim_initial".into(),
         },
@@ -535,7 +522,7 @@ fn execute(args: &Args) -> Result<()> {
         Library::at(library_dir.clone()),
         WorkerConfig::default(),
         ChoicePolicy {
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             fallback: vec!["vwap_trend".into()],
             ..Default::default()
         },
@@ -545,7 +532,7 @@ fn execute(args: &Args) -> Result<()> {
         Library::at(library_dir),
         WorkerConfig::default(),
         ChoicePolicy {
-            sleeve: Sleeve::Options,
+            sleeve: SleeveId::Options,
             fallback: vec!["nifty_option_orb_vwap".into()],
             ..Default::default()
         },
@@ -1258,12 +1245,12 @@ fn execute(args: &Args) -> Result<()> {
     let cash_fills = p
         .fills
         .iter()
-        .filter(|f| Sleeve::of_key(&f.instrument.key) == Sleeve::Cash)
+        .filter(|f| f.sleeve == SleeveId::CashIntraday)
         .count();
     let option_fills = p
         .fills
         .iter()
-        .filter(|f| Sleeve::of_key(&f.instrument.key) == Sleeve::Options)
+        .filter(|f| f.sleeve == SleeveId::Options)
         .count();
     let cash_failures = cash_status["failures"].as_u64().unwrap_or(0);
     let option_failures = option_status["failures"].as_u64().unwrap_or(0);

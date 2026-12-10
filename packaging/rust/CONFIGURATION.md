@@ -6,11 +6,11 @@ never in a template.
 
 | File | Contents |
 | --- | --- |
-| `paper-current.example.json` | Runtime paper config: account, session, paths, quota journal, capital, `sleeves`, the cash `paper_costs` stack and the `NSE_FO` stack from [F&O paper costs](../../docs/reference/NSE_FO_PAPER_COSTS.md) |
+| `paper-current.example.json` | Runtime paper config: account, session, paths, quota journal, the inline `planner`, the three `sleeves`, the cash `paper_costs` stack and the `NSE_FO` stack from [F&O paper costs](../../docs/reference/NSE_FO_PAPER_COSTS.md) |
 | `paper-costs.fragment.json` | Copyable `paper_costs` and `paper_costs_by_segment` stacks (cash equity, ETF and `NSE_FO` option rates) |
 | `agent-settings.example.json` | The pi `agent` block: `node`, `entry`, `agent_dir` and one model and budget per lane (`desk`, `research`, `review`) |
 | `updater.example.json` | Updater remote, paper config path, and `trusted_signers_file` |
-| `risk.fragment.json` | Copyable paper `risk` policy for `planner.json` (cash ₹10,000 + options ₹15,000 defaults) |
+| `risk.fragment.json` | Copyable paper `risk` policy for the `planner` block (cash intraday ₹10,000 + options ₹15,000 defaults) |
 | `*.fragment.json` | Optional blocks to merge into a reviewed config |
 
 See [agent](../../docs/AGENT.md) for the lane keys and
@@ -100,46 +100,110 @@ Each provider sends the query in its own way:
 Every request goes to the checked public addresses of its host. Private,
 loopback and instance-metadata addresses are refused.
 
+## One paper config
+
+`paper.json` is the only config file. The planner, pi lanes and research
+policy live inline under `planner`; there is no separate planner file and no
+dated chain of planner files. Validate the whole file with
+`nivra planner config-check --config PAPER_JSON` and apply it with
+`nivra config-apply --config PAPER_JSON --confirm-paper-review`. The file may
+be up to 256 KiB.
+
 ## Capital sleeves and sizing
 
-The book splits its capital into two sleeves. The cash sleeve funds the
-cash-equity action strategies. The options sleeve funds Nifty options. A
-strategy from `strategy_execution.options_fallback` opens them. With that
-list empty, the sleeve stays in cash. A buy spends only its own sleeve's cash, and the book refuses
-it with `insufficient_cash` when that sleeve cannot pay. `capital` must equal
-the sum of the sleeve capitals, or the config fails with
-`sleeve_capital_sum_mismatch`. A config without `sleeves` is invalid.
+The book has three sleeves. Each sleeve spends only its own cash, holds only
+its own lots, and has its own loss and drawdown limits.
+
+| Sleeve | Trades | Product | Runs |
+| --- | --- | --- | --- |
+| `options` | Nifty options from `strategy_execution.options_fallback` | NRML | Today |
+| `cash_intraday` | Cash-equity action strategies | MIS | Today |
+| `cash_swing` | Cash equity held across sessions | CNC | Not yet: keep `capital` at `"0"` until the swing executor ships |
+
+The book's capital is the sum of the three sleeve capitals. There is no
+top-level `capital`; the config refuses one as an unknown field. A config
+without all three sleeves is invalid.
 
 ```json
-"capital": "10000",
 "sleeves": {
-  "cash":    {"capital": "5000", "risk_per_trade_bps": 50,   "max_position_bps": 4000,
-              "max_positions": 3, "min_order_rupees": "200"},
-  "options": {"capital": "5000", "risk_per_trade_bps": 3000, "max_position_bps": 10000,
-              "max_positions": 1, "min_order_rupees": "200"}
+  "options": {
+    "capital": "15000",
+    "sizing": {"risk_per_trade_bps": 3000, "max_position_bps": 10000,
+               "max_positions": 1, "min_order_rupees": "200"},
+    "loss_bps": 2000,
+    "drawdown_bps": 3000
+  },
+  "cash_intraday": {
+    "capital": "10000",
+    "sizing": {"risk_per_trade_bps": 50, "max_position_bps": 4000,
+               "max_positions": 3, "min_order_rupees": "200"},
+    "loss_bps": 2000,
+    "drawdown_bps": 3000,
+    "entry_cutoff_minute": 905,
+    "square_off_minute": 915
+  },
+  "cash_swing": {
+    "capital": "0",
+    "sizing": {"risk_per_trade_bps": 50, "max_position_bps": 2500,
+               "max_positions": 4, "min_order_rupees": "200"},
+    "drawdown_bps": 1500
+  }
 }
 ```
 
 | Key | Range | Meaning |
 | --- | --- | --- |
-| `capital` | >= 0 | Rupees allocated to the sleeve when a fresh book opens. 0 leaves it unfunded |
-| `risk_per_trade_bps` | 1 to 10000 | Sleeve equity one buy may lose if its stop fills, fees and exit slippage included |
-| `max_position_bps` | 1 to 10000 | Largest single position, in bps of sleeve equity |
-| `max_positions` | >= 1 | Open positions the sleeve may hold |
-| `min_order_rupees` | >= 0 | A sized buy below this notional is refused with `size_below_min_order` |
+| `capital` | >= 0 | Rupees allocated to the sleeve when a fresh book opens. `0` leaves it unfunded |
+| `sizing.risk_per_trade_bps` | 1 to 10000 | Sleeve equity one buy may lose if its stop fills, fees and exit slippage included |
+| `sizing.max_position_bps` | 1 to 10000 | Largest single position, in bps of sleeve equity |
+| `sizing.max_positions` | >= 1 | Open positions the sleeve may hold |
+| `sizing.min_order_rupees` | >= 0 | A sized buy below this notional is refused with `size_below_min_order` |
+| `loss_bps` | 1 to 10000 | Session net loss, in bps of the sleeve's session baseline, that latches the sleeve. Not accepted on `cash_swing` |
+| `drawdown_bps` | 1 to 10000 | Marked drawdown below the sleeve's high-water mark that latches the sleeve |
+| `entry_cutoff_minute` | IST minute, default `905` (15:05) | `cash_intraday` only: buys at or after it are refused with `mis_entry_cutoff_reached` |
+| `square_off_minute` | IST minute, default `915` (15:15) | `cash_intraday` only: open MIS lots sell at the first fresh bid at or after it |
+
+`cash_swing` has no `loss_bps`: a swing sleeve holds across sessions, so one
+bad day must not stop it buying. Setting `loss_bps` there fails the config
+with `unknown field loss_bps`. The MIS minutes must satisfy
+`entry_cutoff_minute <= square_off_minute < execution.session_end_minute`,
+or the config fails with `mis_window_invalid`. A limit outside 1 to 10000
+fails with `sleeve_risk_limit_invalid`.
 
 The runtime sizes every buy from these numbers and the live book. A buy must
 carry a stop below its `max_price`. Its units are the most whole lots that
 the risk budget, the position cap, the sleeve's cash and the displayed depth
 allow. A Nifty option uses the contract lot; cash equity uses one share. A
-strategy buy never names units. Refusals are `sleeve_positions_full`, `size_below_lot`,
-`sleeve_cash_insufficient` and `size_stop_not_below_price`.
+cash intraday buy is sized with MIS costs: no buy-side STT and an intraday
+sale. A strategy buy never names units. Refusals are `sleeve_positions_full`,
+`size_below_lot`, `sleeve_cash_insufficient` and `size_stop_not_below_price`.
+An order for a symbol another sleeve holds is refused with
+`held_by_other_sleeve`.
 
 The sleeve policies are runtime config, like `execution`. The allocation
 ledger is book state: a fresh book records one entry per funded sleeve, and
 each sleeve's cash is its allocation plus its sells, minus its buys and fees.
 Reconciliation refuses a buy that overdrew its sleeve
-(`sleeve_cash_overdrawn`). Drawdown halts stay book-level.
+(`sleeve_cash_overdrawn`).
+
+### Cash intraday (MIS) session
+
+A `cash_intraday` buy opens an MIS lot. The paper book follows the NSE MIS
+rules in live trading and in quote-replay backtests:
+
+- An MIS purchase pays `intraday_buy_bps` STT (`0`) and an MIS sale pays
+  `intraday_sell_bps` (`2.5` bps on equity). Neither side pays the
+  depository charge, and sale proceeds are spendable at once.
+- From `entry_cutoff_minute` (15:05) the sleeve refuses new buys with
+  `mis_entry_cutoff_reached`. Sales and protective exits continue.
+- From `square_off_minute` (15:15) protection sells every open MIS lot at
+  the first fresh bid (at most 2 seconds old), with exit reason
+  `mis_square_off`.
+- An MIS lot that still has no fresh bid at the session close is not priced.
+  The book records a `Mis` to `Cnc` product conversion, carries the lot into
+  the next session as CNC, and sells it at the first fresh bid of that session
+  with exit reason `conversion_unwind`. That sale is a delivery sale: delivery
+  STT and the depository charge apply.
 
 ## Paper costs
 
@@ -175,7 +239,7 @@ index keys in LTPC mode. Socket B carries Full depth for holdings, the Nifty
 chain, the shortlist and the derivative families. See
 [market data](../../docs/MARKET_DATA.md#the-v3-feed).
 
-Set these keys under `discovery.market_feed` in the planner file:
+Set these keys under `planner.discovery.market_feed` in the paper config:
 
 | Key | Value | Meaning |
 | --- | --- | --- |
@@ -208,8 +272,8 @@ the chain read depth from their pushed Full frames. `depth_poll_ms` (default
 research-tape name over the 1,500-key budget, or every key while the socket
 is down. `/api/v1/summary` reports the split under `market_feed.depth`.
 
-Apply the planner file through the reviewed procedure, between sessions or
-with `effective_from`. During the next open session, check `/api/v1/summary`:
+Apply the paper config through the reviewed procedure between sessions.
+During the next open session, check `/api/v1/summary`:
 `market_feed.sockets.ltpc.state` and `market_feed.sockets.full.state` are
 `streaming`, `market_feed.connections` is 2, `market_feed.full_fresh_keys`
 is above 0, and each family under `market_feed.sockets.full.families`
@@ -262,7 +326,7 @@ starting capital. Keep the original account and its evidence as an archive.
 		--options-capital OPTIONS_SLEEVE_CAPITAL --confirm-fresh-paper
 	```
 
-Setup writes private `paper.json`, `planner.json` and `setup.json` with
+Setup writes private `paper.json` (with the planner inline) and `setup.json` with
 `activated: false`, and creates empty state directories. It does not touch the
 original book or quota journal, open credential files or start a session.
 Before the first start, sign in to each provider in the application's pi
@@ -570,15 +634,17 @@ uses `autoresearch.enabled`, the research workspace and lane,
 
 ## Paper risk policy
 
-Add `risk` to `planner.json` (the file named by `planner_config` in
-`paper-current.example.json`; runtime `paper.json` uses strict field checking
-and rejects unknown keys). Merge [`risk.fragment.json`](risk.fragment.json),
-validate with `nivra planner config-check --planner PLANNER_JSON --session YYYY-MM-DD`,
-and apply to a stopped book with `nivra config-apply --config PAPER_JSON --confirm-paper-review`.
+Add `risk` to the `planner` block of `paper.json` (the runtime config uses
+strict field checking and rejects unknown keys). Merge
+[`risk.fragment.json`](risk.fragment.json), validate with
+`nivra planner config-check --config PAPER_JSON`, and apply to a stopped book
+with `nivra config-apply --config PAPER_JSON --confirm-paper-review`.
 Editing any `risk` field changes `planner::policy_bytes`, rebinding reserved
 plans cleanly. Omitting `risk` keeps risk gates disabled.
 
-Copyable paper defaults for the ₹10,000 cash + ₹15,000 options sleeves:
+Copyable paper defaults for the ₹10,000 cash intraday + ₹15,000 options
+sleeves. The book limits live here; each sleeve's own limits are its
+`loss_bps` and `drawdown_bps` in `sleeves`.
 
 ```json
 {
@@ -586,7 +652,6 @@ Copyable paper defaults for the ₹10,000 cash + ₹15,000 options sleeves:
     "max_quote_age_ms": 2000,
     "daily_loss_bps": 1200,
     "drawdown_bps": 2000,
-    "sleeve_loss_bps": 2000,
     "max_order_rupees": "15000",
     "max_position_bps": 6000,
     "max_group_bps": 6000,
@@ -599,8 +664,14 @@ Copyable paper defaults for the ₹10,000 cash + ₹15,000 options sleeves:
 }
 ```
 
-A breach latches the book into `REDUCING`. Only the reviewed
-`nivra risk-reset --config PAPER_JSON --confirm-paper-review` clears that latch;
+A breach sets a latch with a scope. A book breach (`daily_loss_bps`,
+`drawdown_bps`) latches every sleeve; a sleeve breach (its `loss_bps` or
+`drawdown_bps`) latches that sleeve only. A latched scope refuses new buys
+with `risk_reducing` (book) or `sleeve_risk_reducing` (sleeve); other sleeves
+keep buying, and sales and protective exits are never refused. A daily-loss
+latch lapses when the next session opens; a drawdown latch stays. Only the
+reviewed `nivra risk-reset --config PAPER_JSON --confirm-paper-review` clears
+the latches;
 `resume`, `config-apply` and `planner-recover` never do. See
 [operations](../../docs/OPERATIONS.md#reset-a-risk-latch).
 
@@ -609,7 +680,6 @@ A breach latches the book into `REDUCING`. Only the reviewed
 | `max_quote_age_ms` | `1..=2000`; cap on mark/trailing freshness (never looser than 2 s executable limit) |
 | `daily_loss_bps` | `1..=10000`; session net loss (₹3,000 on ₹25,000 book at `1200`) before `REDUCING` latch |
 | `drawdown_bps` | `1..=10000`; marked drawdown from HWM (`2000` = ₹5,000) before `REDUCING` latch |
-| `sleeve_loss_bps` | `1..=10000`; per-sleeve session loss (`2000` = ₹2,000 cash / ₹3,000 options) before `REDUCING` latch |
 | `max_order_rupees` | `> 0`; max single-order notional (`15000` fits 1 Nifty 65-unit lot inside the ₹15,000 options sleeve) |
 | `max_position_bps` | `1..=10000`; max single-instrument exposure in bps of book equity (`6000` = ₹15,000 of ₹25,000) |
 | `max_group_bps` | `1..=10000`; max group exposure in bps of book equity |

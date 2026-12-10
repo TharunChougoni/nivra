@@ -1,8 +1,8 @@
 use nivra_core::{
+    book::SleeveId,
     decision::{ReceiptPolicy, SleeveDecision, SleeveMaster},
     execution::{Instrument, Portfolio},
     finance::Price,
-    sleeve::Sleeve,
 };
 use std::collections::BTreeMap;
 
@@ -18,22 +18,22 @@ fn sleeve_decisions_bind_the_dated_terms_and_exclude_the_other_segment() {
     };
     let mut option = cash.clone();
     option.key = "NSE_FO|FIXTURE".into();
-    assert!(SleeveMaster::at(Sleeve::Options, at, std::slice::from_ref(&cash)).is_err());
-    assert!(SleeveMaster::at(Sleeve::Options, at, std::slice::from_ref(&option)).is_ok());
-    assert!(SleeveMaster::at(Sleeve::Cash, at, &[option]).is_err());
+    assert!(SleeveMaster::at(SleeveId::Options, at, std::slice::from_ref(&cash)).is_err());
+    assert!(SleeveMaster::at(SleeveId::Options, at, std::slice::from_ref(&option)).is_ok());
+    assert!(SleeveMaster::at(SleeveId::CashIntraday, at, &[option]).is_err());
     let original = [cash.clone()];
-    let master = SleeveMaster::at(Sleeve::Cash, at, &original).unwrap();
+    let master = SleeveMaster::at(SleeveId::CashIntraday, at, &original).unwrap();
     let mut changed = cash.clone();
     changed.tick = Price::parse("0.10").unwrap();
     assert_ne!(
-        SleeveMaster::at(Sleeve::Cash, at, &[changed])
+        SleeveMaster::at(SleeveId::CashIntraday, at, &[changed])
             .unwrap()
             .revision(),
         master.revision()
     );
     let tomorrow = at + 86_400_000;
     assert_ne!(
-        SleeveMaster::at(Sleeve::Cash, tomorrow, &original)
+        SleeveMaster::at(SleeveId::CashIntraday, tomorrow, &original)
             .unwrap()
             .revision(),
         master.revision()

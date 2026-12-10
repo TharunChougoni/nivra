@@ -223,7 +223,10 @@ fn model_led_cash_has_no_archived_entry_caps_and_keeps_freshness_and_cash_integr
         .unwrap(),
     );
     for n in 0..8 {
-        assert!(p.enter(at, &i(n), &q).unwrap());
+        assert!(
+            p.enter(at, nivra_core::book::SleeveId::CashIntraday, &i(n), &q)
+                .unwrap()
+        );
     }
     assert_eq!(p.positions.len(), 8);
     p.reconcile().unwrap();
@@ -243,12 +246,23 @@ fn model_led_cash_has_no_archived_entry_caps_and_keeps_freshness_and_cash_integr
         "fee_reconciliation"
     );
     q.receipt = at - 2001;
-    assert!(!p.enter(at, &i(9), &q).unwrap());
+    assert!(
+        !p.enter(at, nivra_core::book::SleeveId::CashIntraday, &i(9), &q)
+            .unwrap()
+    );
     q.receipt = at;
     let mut expensive = q.clone();
     expensive.bid = Price::parse("6000").unwrap();
     expensive.ask = expensive.bid;
-    assert!(!p.enter(at, &i(9), &expensive).unwrap());
+    assert!(
+        !p.enter(
+            at,
+            nivra_core::book::SleeveId::CashIntraday,
+            &i(9),
+            &expensive
+        )
+        .unwrap()
+    );
     assert!(p.cash >= a("0"));
     let mut loss = q.clone();
     loss.bid = Price::parse("1").unwrap();
@@ -266,7 +280,10 @@ fn model_led_cash_has_no_archived_entry_caps_and_keeps_freshness_and_cash_integr
     target.bid = Price::parse("103").unwrap();
     target.ask = target.bid;
     for n in 0..51 {
-        assert!(many.enter(at, &i(n), &q).unwrap());
+        assert!(
+            many.enter(at, nivra_core::book::SleeveId::CashIntraday, &i(n), &q)
+                .unwrap()
+        );
         many.protect(at, &BTreeMap::from([(i(n).key, target.clone())]))
             .unwrap();
     }
@@ -276,7 +293,11 @@ fn model_led_cash_has_no_archived_entry_caps_and_keeps_freshness_and_cash_integr
     let mut large = Portfolio::with_capital(a("20000"));
     large.costs = p.costs.clone();
     q.ask_units = 10000;
-    assert!(large.enter(at, &i(99), &q).unwrap());
+    assert!(
+        large
+            .enter(at, nivra_core::book::SleeveId::CashIntraday, &i(99), &q)
+            .unwrap()
+    );
     assert!(large.exposure().unwrap() > a("10000"));
     large.reconcile().unwrap();
 }

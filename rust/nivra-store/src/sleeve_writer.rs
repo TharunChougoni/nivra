@@ -1,12 +1,12 @@
 //! Entry authority for each sleeve in a paper book.
-use nivra_core::sleeve::Sleeve;
+use nivra_core::book::SleeveId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     writer: Option<String>,
     generation: i64,
 }
@@ -24,14 +24,14 @@ impl Assignment {
 pub fn ensure(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS sleeve_writer (
-            sleeve TEXT PRIMARY KEY CHECK(sleeve IN ('cash', 'options')),
+            sleeve TEXT PRIMARY KEY CHECK(sleeve IN ('options', 'cash_intraday', 'cash_swing')),
             writer TEXT CHECK(writer <> ''),
             generation INTEGER NOT NULL CHECK(generation > 0)
         ) STRICT",
     )
 }
 
-pub fn read(db: &Connection, sleeve: Sleeve) -> rusqlite::Result<Option<Assignment>> {
+pub fn read(db: &Connection, sleeve: SleeveId) -> rusqlite::Result<Option<Assignment>> {
     let mut stmt = db.prepare("SELECT writer, generation FROM sleeve_writer WHERE sleeve = ?")?;
     stmt.query_row([sleeve.as_str()], |row| {
         Ok(Assignment {
@@ -48,7 +48,7 @@ pub fn read(db: &Connection, sleeve: Sleeve) -> rusqlite::Result<Option<Assignme
 /// A suspended sleeve retains its generation with a NULL writer.
 pub fn assign(
     db: &Connection,
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     expected: Option<&Assignment>,
     writer: Option<&str>,
 ) -> rusqlite::Result<Option<Assignment>> {
@@ -93,7 +93,7 @@ pub fn assign(
 /// Check an entry using the transaction that records its outcome and fill.
 pub fn refusal(
     tx: &Transaction<'_>,
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     writer: &str,
     receipt: Option<&Assignment>,
 ) -> rusqlite::Result<Option<&'static str>> {
@@ -115,26 +115,26 @@ mod tests {
         let mut second = Connection::open(&path).unwrap();
         ensure(&first).unwrap();
 
-        let options = assign(&first, Sleeve::Options, None, Some("a"))
+        let options = assign(&first, SleeveId::Options, None, Some("a"))
             .unwrap()
             .unwrap();
         assert!(
-            assign(&second, Sleeve::Options, None, Some("b"))
+            assign(&second, SleeveId::Options, None, Some("b"))
                 .unwrap()
                 .is_none()
         );
-        let cash = assign(&second, Sleeve::Cash, None, Some("a"))
+        let cash = assign(&second, SleeveId::CashIntraday, None, Some("a"))
             .unwrap()
             .unwrap();
-        let same = assign(&second, Sleeve::Options, Some(&options), Some("a"))
+        let same = assign(&second, SleeveId::Options, Some(&options), Some("a"))
             .unwrap()
             .unwrap();
         assert_eq!(same, options);
-        assign(&first, Sleeve::Options, Some(&options), Some("b"))
+        assign(&first, SleeveId::Options, Some(&options), Some("b"))
             .unwrap()
             .unwrap();
         assert!(
-            assign(&second, Sleeve::Options, Some(&options), Some("a"))
+            assign(&second, SleeveId::Options, Some(&options), Some("a"))
                 .unwrap()
                 .is_none()
         );
@@ -143,13 +143,16 @@ mod tests {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
         assert_eq!(
-            refusal(&tx, Sleeve::Options, "a", Some(&options)).unwrap(),
+            refusal(&tx, SleeveId::Options, "a", Some(&options)).unwrap(),
             Some("sleeve_writer_stale")
         );
         assert_eq!(
-            refusal(&tx, Sleeve::Options, "a", Some(&cash)).unwrap(),
+            refusal(&tx, SleeveId::Options, "a", Some(&cash)).unwrap(),
             Some("sleeve_writer_unauthorized")
         );
-        assert_eq!(refusal(&tx, Sleeve::Cash, "a", Some(&cash)).unwrap(), None);
+        assert_eq!(
+            refusal(&tx, SleeveId::CashIntraday, "a", Some(&cash)).unwrap(),
+            None
+        );
     }
 }

@@ -3,13 +3,14 @@ use super::*;
 impl Fill {
     pub(super) fn priced(
         at: i64,
-        instrument: &Instrument,
+        lot: Lot<'_>,
         expected_price: Price,
         buy: bool,
         units: u64,
         costs: CostStack,
         quote_clock: crate::intraday::Clock,
     ) -> Result<Self> {
+        let instrument = lot.instrument;
         let price = Portfolio::execution_with_costs(expected_price, instrument.tick, buy, &costs)?;
         let difference = if buy {
             price.amount().checked_sub(expected_price.amount())?
@@ -26,6 +27,8 @@ impl Fill {
         Ok(Self {
             at,
             instrument: instrument.clone(),
+            sleeve: lot.sleeve,
+            product: lot.product,
             units,
             buy,
             price,
@@ -108,7 +111,8 @@ impl Portfolio {
                 },
             }));
         }
-        let intraday = self.intraday_units(&instrument.key, now, units)?;
+        let held_sleeve = held.sleeve;
+        let intraday = self.intraday_units(held, now, units)?;
         let sweep = SellSweep::price(
             now,
             held,
@@ -134,10 +138,7 @@ impl Portfolio {
             return Ok(Err(Refused {
                 reason: Refusal::SellCashNegative,
                 facts: RefusalFacts {
-                    cash: Some(
-                        self.sleeve_cash(Sleeve::of_key(&instrument.key))?
-                            .to_string(),
-                    ),
+                    cash: Some(self.sleeve_cash(held_sleeve)?.to_string()),
                     ..facts
                 },
             }));
@@ -165,7 +166,7 @@ impl Portfolio {
         {
             return Ok(false);
         }
-        let lot = if Sleeve::of_key(key) == Sleeve::Options {
+        let lot = if held.sleeve == SleeveId::Options {
             let session = self.option_session(now)?;
             let contract = self.option_contract(key).ok_or("option_contract_unknown")?;
             if contract.validate().is_err()
@@ -187,7 +188,7 @@ impl Portfolio {
             return Ok(false);
         }
         let flat = units == held.units;
-        let intraday = self.intraday_units(key, now, units)?;
+        let intraday = self.intraday_units(held, now, units)?;
         let sweep = SellSweep::price(
             now,
             held,
@@ -259,9 +260,8 @@ fn order_fees(fills: &[Fill], costs: &CostStack) -> Result<OrderFees> {
         delivery: Money::try_from(delivery)?,
     };
     let fee = costs.charge(order)?.amount();
-    let worthless_option = side == Side::Sell
-        && Sleeve::of_key(&first.instrument.key) == Sleeve::Options
-        && fee > turnover;
+    let worthless_option =
+        side == Side::Sell && first.sleeve == SleeveId::Options && fee > turnover;
     if worthless_option {
         // An option's fee is paid from its proceeds: an order worth less than
         // its own fee returns nothing and charges nothing.
@@ -401,7 +401,11 @@ impl SellSweep {
             let units = remaining.min(level.units);
             let mut fill = Fill::priced(
                 now,
-                &held.instrument,
+                Lot {
+                    instrument: &held.instrument,
+                    sleeve: held.sleeve,
+                    product: held.product,
+                },
                 level.price,
                 false,
                 units,
@@ -439,7 +443,11 @@ impl SellSweep {
     }
 
     fn commit(self, book: &mut Portfolio, key: &str) -> Result<bool> {
-        let sleeve = Sleeve::of_key(key);
+        let sleeve = self
+            .fills
+            .first()
+            .map(|fill| fill.sleeve)
+            .ok_or("order_without_fills")?;
         let mut sleeve_cash = None;
         let mut cash = book.cash;
         for fill in &self.fills {

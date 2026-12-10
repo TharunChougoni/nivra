@@ -12,7 +12,8 @@ pub fn entry(token_file: &Path, config: Option<&Path>) -> ExitCode {
         let config: Option<Config> = config
             .map(|path| -> Result<Config> {
                 let config: Config = serde_json::from_slice(
-                    &crate::read_bounded(path, 16384).map_err(|_| "dashboard_config_invalid")?,
+                    &crate::read_bounded(path, crate::runtime::config::CONFIG_MAX_BYTES)
+                        .map_err(|_| "dashboard_config_invalid")?,
                 )?;
                 config.validate()?;
                 Ok(config)

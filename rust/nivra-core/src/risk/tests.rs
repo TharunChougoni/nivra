@@ -2,9 +2,10 @@
 //! later, against the configured sleeves and real lot sizes.
 
 use super::*;
+use crate::book::RiskScope;
 use crate::execution::{ExitIntent, Quote};
 use crate::finance::{Amount, Price};
-use crate::sleeve::Allocation;
+use crate::sleeve::{Allocation, SleeveLimits};
 use crate::time::ExchangeDate;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +31,7 @@ fn fixture() -> RiskPolicy {
         max_quote_age_ms: 1_500,
         daily_loss_bps: 200,
         drawdown_bps: 500,
-        sleeve_loss_bps: 400,
+        sleeves: limits(400),
         max_order_rupees: a("5000"),
         max_position_bps: 4000,
         max_group_bps: 6000,
@@ -53,17 +54,27 @@ fn fixture() -> RiskPolicy {
     }
 }
 
+/// Every sleeve's session loss limit at `loss_bps` (none for swing), and a
+/// drawdown limit no fixture reaches.
+fn limits(loss_bps: u32) -> SleeveLimits {
+    SleeveLimits(BTreeMap::from([
+        (SleeveId::Options, (Some(loss_bps), 10_000)),
+        (SleeveId::CashIntraday, (Some(loss_bps), 10_000)),
+        (SleeveId::CashSwing, (None, 10_000)),
+    ]))
+}
+
 fn state() -> RiskState {
     let allocations = [
         Allocation {
             at_ms: AT,
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             amount: a("80000"),
             reason: "config_sleeves".into(),
         },
         Allocation {
             at_ms: AT,
-            sleeve: Sleeve::Options,
+            sleeve: SleeveId::Options,
             amount: a("20000"),
             reason: "config_sleeves".into(),
         },
@@ -87,17 +98,17 @@ fn opening(realised: &str, marked: &str) -> Equity {
 }
 
 /// Opening sleeve equities, on the same comparable pair as their book.
-fn opening_sleeves(cash: (&str, &str), options: (&str, &str)) -> BTreeMap<Sleeve, Equity> {
+fn opening_sleeves(cash: (&str, &str), options: (&str, &str)) -> BTreeMap<SleeveId, Equity> {
     BTreeMap::from([
-        (Sleeve::Cash, opening(cash.0, cash.1)),
-        (Sleeve::Options, opening(options.0, options.1)),
+        (SleeveId::CashIntraday, opening(cash.0, cash.1)),
+        (SleeveId::Options, opening(options.0, options.1)),
     ])
 }
 
-fn sleeves(cash: &str, options: &str) -> BTreeMap<Sleeve, Equity> {
+fn sleeves(cash: &str, options: &str) -> BTreeMap<SleeveId, Equity> {
     BTreeMap::from([
-        (Sleeve::Cash, equity_of(cash, None)),
-        (Sleeve::Options, equity_of(options, None)),
+        (SleeveId::CashIntraday, equity_of(cash, None)),
+        (SleeveId::Options, equity_of(options, None)),
     ])
 }
 
@@ -163,10 +174,6 @@ fn a_policy_cannot_widen_the_executable_quote_limit() {
             ..fixture()
         },
         RiskPolicy {
-            sleeve_loss_bps: 0,
-            ..fixture()
-        },
-        RiskPolicy {
             max_order_rupees: Amount::ZERO,
             ..fixture()
         },
@@ -223,6 +230,7 @@ fn buys_hold_the_order_and_position_caps_exactly() {
         held: &held,
     };
     let buy = |units, price| RiskAction::Buy {
+        sleeve: SleeveId::CashIntraday,
         key: "NSE_EQ|AAA",
         units,
         price: p(price),
@@ -288,6 +296,7 @@ fn a_configured_group_caps_its_combined_value() {
     };
     // The group cap is 6000 bps: 60000 across both banking keys.
     let buy = |units: u64| RiskAction::Buy {
+        sleeve: SleeveId::CashIntraday,
         key: "NSE_EQ|BBB",
         units,
         price: p("10"),
@@ -302,6 +311,7 @@ fn a_configured_group_caps_its_combined_value() {
     );
     // An instrument outside every configured group is bounded by its own cap.
     let outside = RiskAction::Buy {
+        sleeve: SleeveId::CashIntraday,
         key: "NSE_EQ|CCC",
         units: 500,
         price: p("10"),
@@ -327,6 +337,7 @@ fn exits_and_tighter_stops_survive_the_latch() {
             .admit(
                 &policy,
                 &RiskAction::Buy {
+                    sleeve: SleeveId::CashIntraday,
                     key: "NSE_EQ|AAA",
                     units: 1,
                     price: p("10"),
@@ -342,6 +353,7 @@ fn exits_and_tighter_stops_survive_the_latch() {
             .admit(
                 &policy,
                 &RiskAction::Raise {
+                    sleeve: SleeveId::CashIntraday,
                     key: "NSE_EQ|AAA",
                     units: 0,
                     price: p("10"),
@@ -368,12 +380,14 @@ fn rates_count_committed_actions_in_one_session_window() {
         held: &holdings(&[]),
     };
     let buy = RiskAction::Buy {
+        sleeve: SleeveId::CashIntraday,
         key: "NSE_EQ|AAA",
         units: 100,
         price: p("10"),
     };
     // A wider stop places no order and still counts as one revision.
     let raise = RiskAction::Raise {
+        sleeve: SleeveId::CashIntraday,
         key: "NSE_EQ|AAA",
         units: 0,
         price: p("10"),
@@ -434,7 +448,7 @@ fn a_daily_loss_latches_until_a_reviewed_reset() {
         .unwrap();
     assert_eq!(inside.mode, RiskMode::Active);
     assert_eq!(inside.daily_loss, a("2000"));
-    assert!(inside.latch.is_none());
+    assert!(inside.latches.is_empty());
     let latched = state
         .evaluate(
             &policy,
@@ -446,7 +460,7 @@ fn a_daily_loss_latches_until_a_reviewed_reset() {
         .unwrap();
     assert_eq!(latched.mode, RiskMode::Reducing);
     assert_eq!(latched.daily_loss, a("2000.01"));
-    let latch = latched.latch.unwrap();
+    let latch = latched.latches[0];
     assert_eq!(latch.reason, RiskReason::DailyLoss);
     assert_eq!(latch.loss, a("2000.01"));
     assert_eq!(latch.limit, a("2000"));
@@ -466,22 +480,16 @@ fn a_daily_loss_latches_until_a_reviewed_reset() {
     let reloaded: RiskState =
         serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
     assert_eq!(reloaded, state);
-    assert_eq!(
-        RiskMode::of(false, reloaded.latch.as_ref()),
-        RiskMode::Reducing
-    );
+    assert_eq!(RiskMode::of(false, &reloaded.latches), RiskMode::Reducing);
     // A halted book reports the halt authority's answer.
-    assert_eq!(
-        RiskMode::of(true, reloaded.latch.as_ref()),
-        RiskMode::Halted
-    );
+    assert_eq!(RiskMode::of(true, &reloaded.latches), RiskMode::Halted);
     state
         .review_reset(
             opening("101000", "101000"),
             &opening_sleeves(("81000", "81000"), ("20000", "20000")),
         )
         .unwrap();
-    assert!(state.latch.is_none());
+    assert!(state.latches.is_empty());
     assert_eq!(state.baseline.realised, a("101000"));
     let reviewed = state
         .evaluate(
@@ -500,7 +508,7 @@ fn degraded_marks_freeze_the_high_water_and_drawdown() {
     let mut state = state();
     let policy = RiskPolicy {
         daily_loss_bps: 10_000,
-        sleeve_loss_bps: 10_000,
+        sleeves: limits(10_000),
         ..fixture()
     };
     let loose = sleeves("70000", "20000");
@@ -552,7 +560,7 @@ fn a_marked_drawdown_latches_and_survives_the_session() {
         )
         .unwrap();
     assert_eq!(at_limit.drawdown, a("6000"));
-    assert!(at_limit.latch.is_none());
+    assert!(at_limit.latches.is_empty());
     let report = state
         .evaluate(
             &policy,
@@ -563,7 +571,7 @@ fn a_marked_drawdown_latches_and_survives_the_session() {
         )
         .unwrap();
     assert_eq!(report.drawdown, a("6001"));
-    assert_eq!(report.latch.unwrap().reason, RiskReason::Drawdown);
+    assert_eq!(report.latches[0].reason, RiskReason::Drawdown);
     assert_eq!(report.mode, RiskMode::Reducing);
     // A new session keeps a drawdown latch unless the policy says otherwise.
     state
@@ -574,7 +582,7 @@ fn a_marked_drawdown_latches_and_survives_the_session() {
             &opening_sleeves(("94000", "94000"), ("20000", "20000")),
         )
         .unwrap();
-    assert!(state.latch.is_some());
+    assert!(!state.latches.is_empty());
     // The marked high-water mark carries: the close is below it.
     assert_eq!(state.high_water, a("120000"));
     let mut resetting = policy.clone();
@@ -587,7 +595,7 @@ fn a_marked_drawdown_latches_and_survives_the_session() {
             &opening_sleeves(("94000", "94000"), ("20000", "20000")),
         )
         .unwrap();
-    assert!(state.latch.is_none());
+    assert!(state.latches.is_empty());
     assert_eq!(state.high_water, a("114000"));
 }
 
@@ -616,20 +624,68 @@ fn one_sleeve_loss_is_constrained() {
         )
         .unwrap();
     assert_eq!(breached.mode, RiskMode::Reducing);
-    let latch = breached.latch.unwrap();
-    assert_eq!(latch.reason, RiskReason::SleeveLoss(Sleeve::Options));
+    let latch = breached.latches[0];
+    assert_eq!(
+        (latch.scope, latch.reason),
+        (RiskScope::Sleeve(SleeveId::Options), RiskReason::DailyLoss)
+    );
     assert_eq!(latch.limit, a("800"));
+    // The latch is the options sleeve's alone: its buys wait, cash intraday
+    // still buys, and an exit is never refused.
+    let held = holdings(&[]);
+    let book = BookView {
+        equity: equity_of("99199", Some("99199")),
+        held: &held,
+    };
+    let buy = |sleeve| RiskAction::Buy {
+        sleeve,
+        key: "NSE_EQ|AAA",
+        units: 1,
+        price: p("10"),
+    };
+    let admitted = |action: &RiskAction<'_>| state.admit(&policy, action, &book, AT).unwrap();
+    assert_eq!(
+        admitted(&buy(SleeveId::Options)),
+        Err(RiskRefusal::SleeveReducing)
+    );
+    assert_eq!(admitted(&buy(SleeveId::CashIntraday)), Ok(()));
+    assert_eq!(admitted(&RiskAction::Exit), Ok(()));
+    // The swing sleeve has no session loss limit, so no loss latches it.
+    let mut swing = state.clone();
+    swing
+        .sleeve_baselines
+        .insert(SleeveId::CashSwing, opening("10000", "10000"));
+    let mut lossy = sleeves("80000", "19199");
+    lossy.insert(SleeveId::CashSwing, equity_of("1", Some("1")));
+    let report = swing
+        .evaluate(
+            &policy,
+            false,
+            equity_of("99199", Some("99199")),
+            &lossy,
+            AT,
+        )
+        .unwrap();
+    assert!(
+        !report
+            .latches
+            .iter()
+            .any(|latch| latch.scope == RiskScope::Sleeve(SleeveId::CashSwing))
+    );
 }
 
 #[test]
 fn a_capital_transfer_moves_the_baselines_with_it() {
     let mut state = state();
     let policy = fixture();
-    state.transfer(Sleeve::Cash, a("10000")).unwrap();
+    state.transfer(SleeveId::CashIntraday, a("10000")).unwrap();
     assert_eq!(state.baseline.realised, a("110000"));
     assert_eq!(state.baseline.marked, Some(a("110000")));
     assert_eq!(state.high_water, a("110000"));
-    assert_eq!(state.sleeve_baselines[&Sleeve::Cash].realised, a("90000"));
+    assert_eq!(
+        state.sleeve_baselines[&SleeveId::CashIntraday].realised,
+        a("90000")
+    );
     let report = state
         .evaluate(
             &policy,
@@ -641,7 +697,7 @@ fn a_capital_transfer_moves_the_baselines_with_it() {
         .unwrap();
     assert_eq!(report.daily_loss, Amount::ZERO);
     assert_eq!(report.drawdown, Amount::ZERO);
-    state.transfer(Sleeve::Cash, a("-5000")).unwrap();
+    state.transfer(SleeveId::CashIntraday, a("-5000")).unwrap();
     assert_eq!(state.baseline.realised, a("105000"));
     assert_eq!(
         state
@@ -659,13 +715,16 @@ fn a_capital_transfer_moves_the_baselines_with_it() {
     // A withdrawal past the sleeve's capital is refused and changes nothing.
     assert_eq!(
         state
-            .transfer(Sleeve::Cash, a("-1000000"))
+            .transfer(SleeveId::CashIntraday, a("-1000000"))
             .unwrap_err()
             .to_string(),
         "risk_baseline_negative"
     );
     assert_eq!(state.baseline.realised, a("105000"));
-    assert_eq!(state.sleeve_baselines[&Sleeve::Cash].realised, a("85000"));
+    assert_eq!(
+        state.sleeve_baselines[&SleeveId::CashIntraday].realised,
+        a("85000")
+    );
 }
 
 #[test]
@@ -750,7 +809,7 @@ fn a_marked_carry_never_reads_as_a_loss_when_marks_go_stale() {
     let mut state = state();
     let policy = RiskPolicy {
         daily_loss_bps: 500,
-        sleeve_loss_bps: 500,
+        sleeves: limits(500),
         ..fixture()
     };
     // The session opens on a profitable carry: the marks are worth 100000
@@ -777,7 +836,7 @@ fn a_marked_carry_never_reads_as_a_loss_when_marks_go_stale() {
     assert_eq!(stale.coverage, Coverage::Degraded);
     assert_eq!(stale.daily_loss, Amount::ZERO);
     assert_eq!(stale.mode, RiskMode::Active);
-    assert!(stale.latch.is_none());
+    assert!(stale.latches.is_empty());
     // The marked side still compares with the marked opening, so a real
     // marked loss with fresh marks still latches.
     let marked = state
@@ -802,7 +861,7 @@ fn a_marked_carry_never_reads_as_a_loss_when_marks_go_stale() {
         )
         .unwrap();
     assert_eq!(losing.daily_loss, a("5000"));
-    assert_eq!(losing.latch.unwrap().reason, RiskReason::DailyLoss);
+    assert_eq!(losing.latches[0].reason, RiskReason::DailyLoss);
 }
 
 #[test]
@@ -820,7 +879,7 @@ fn a_session_roll_carries_the_high_water_before_any_latch() {
         )
         .unwrap();
     assert_eq!(peak.high_water, a("120000"));
-    assert!(peak.latch.is_none());
+    assert!(peak.latches.is_empty());
     // The session rolls at a lower close, still without a latch.
     state
         .open_session(
@@ -844,7 +903,7 @@ fn a_session_roll_carries_the_high_water_before_any_latch() {
         )
         .unwrap();
     assert_eq!(report.drawdown, a("7000"));
-    assert_eq!(report.latch.unwrap().reason, RiskReason::Drawdown);
+    assert_eq!(report.latches[0].reason, RiskReason::Drawdown);
     // An explicit reset puts the mark at the close and clears that latch.
     let mut resetting = fixture();
     resetting.reset_drawdown_on_open = true;
@@ -857,7 +916,7 @@ fn a_session_roll_carries_the_high_water_before_any_latch() {
         )
         .unwrap();
     assert_eq!(state.high_water, a("113000"));
-    assert!(state.latch.is_none());
+    assert!(state.latches.is_empty());
 }
 
 #[test]
@@ -912,6 +971,7 @@ fn a_zero_unit_revision_holds_only_the_latch_and_the_rate() {
         held: &held,
     };
     let raise = RiskAction::Raise {
+        sleeve: SleeveId::CashIntraday,
         key: "NSE_EQ|AAA",
         units: 0,
         price: p("50"),
@@ -927,6 +987,7 @@ fn a_zero_unit_revision_holds_only_the_latch_and_the_rate() {
     );
     // The same holding cannot take a buy: the position cap bounds an order.
     let buy = RiskAction::Buy {
+        sleeve: SleeveId::CashIntraday,
         key: "NSE_EQ|AAA",
         units: 100,
         price: p("10"),

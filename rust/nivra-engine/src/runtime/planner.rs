@@ -1,8 +1,8 @@
 //! Opt-in planning. Models produce intents; the financial engine owns execution.
 use super::*;
+use nivra_core::book::SleeveId;
 use nivra_core::execution::{Instrument, Portfolio};
 use nivra_core::finance::{Amount, Price};
-use nivra_core::sleeve::Sleeve;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod turn;
@@ -107,10 +107,6 @@ pub struct PlannerConfig {
     #[serde(default, skip_serializing_if = "ToolsSettings::is_default")]
     pub(crate) tools: ToolsSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effective_from: Option<NaiveDate>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous_config: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research_tools: Option<super::harness::ResearchSettings>,
     /// Lane workspace under the paper book. Omission exposes no workspace tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,8 +181,8 @@ impl Default for StrategyExecution {
 impl StrategyExecution {
     pub(crate) fn validate(&self) -> Result<()> {
         use super::strategy_library::reference::validate_fallback;
-        validate_fallback(Sleeve::Cash, &self.fallback)?;
-        validate_fallback(Sleeve::Options, &self.options_fallback)?;
+        validate_fallback(SleeveId::CashIntraday, &self.fallback)?;
+        validate_fallback(SleeveId::Options, &self.options_fallback)?;
         if !(10..=5_000).contains(&self.call_deadline_ms) {
             return Err("strategy_execution_deadline_invalid".into());
         }
@@ -222,23 +218,23 @@ impl PlannerConfig {
         self.strategy_execution.as_ref().is_some_and(|s| s.enabled)
     }
     /// A strategy may hold entry authority over `sleeve` under this policy.
-    pub(crate) fn runs_sleeve(&self, sleeve: Sleeve) -> bool {
+    pub(crate) fn runs_sleeve(&self, sleeve: SleeveId) -> bool {
         self.runs_strategies()
-            && (sleeve == Sleeve::Cash || !self.sleeve_fallback(sleeve).is_empty())
+            && (sleeve == SleeveId::CashIntraday || !self.sleeve_fallback(sleeve).is_empty())
     }
     /// The options sleeve has an executor: this policy names an options
     /// reference and the book has the option mandate.
     pub(crate) fn runs_options(&self, c: &Config) -> bool {
-        c.nifty_options.enabled && self.runs_sleeve(Sleeve::Options)
+        c.nifty_options.enabled && self.runs_sleeve(SleeveId::Options)
     }
     /// The cash fallbacks and the execution digest that strategy choices are
     /// bound to.
     pub(crate) fn strategy_policy(&self) -> Result<super::strategy_library::choice::ChoicePolicy> {
-        self.sleeve_policy(Sleeve::Cash)
+        self.sleeve_policy(SleeveId::CashIntraday)
     }
     pub(crate) fn sleeve_policy(
         &self,
-        sleeve: Sleeve,
+        sleeve: SleeveId,
     ) -> Result<super::strategy_library::choice::ChoicePolicy> {
         Ok(super::strategy_library::choice::ChoicePolicy {
             sleeve,
@@ -248,12 +244,12 @@ impl PlannerConfig {
     }
     /// The configured cash fallbacks, best first; empty when execution is off.
     pub(crate) fn strategy_fallback(&self) -> &[String] {
-        self.sleeve_fallback(Sleeve::Cash)
+        self.sleeve_fallback(SleeveId::CashIntraday)
     }
-    fn sleeve_fallback(&self, sleeve: Sleeve) -> &[String] {
+    fn sleeve_fallback(&self, sleeve: SleeveId) -> &[String] {
         match (&self.strategy_execution, sleeve) {
-            (Some(s), Sleeve::Cash) if s.enabled => &s.fallback,
-            (Some(s), Sleeve::Options) if s.enabled => &s.options_fallback,
+            (Some(s), SleeveId::CashIntraday) if s.enabled => &s.fallback,
+            (Some(s), SleeveId::Options) if s.enabled => &s.options_fallback,
             _ => &[],
         }
     }
@@ -288,41 +284,14 @@ impl PlannerConfig {
         }
         Ok(())
     }
-    /// Resolve dated configuration without changing a predecessor book's seal.
-    pub fn load_for_session(path: &Path, session: NaiveDate) -> Result<Self> {
-        let mut path = path.to_path_buf();
-        let mut visited = std::collections::BTreeSet::new();
-        for _ in 0..32 {
-            if !visited.insert(path.clone()) {
-                return Err("planner_config_schedule_cycle".into());
-            }
-            let cfg = Self::load(&path)?;
-            if cfg.effective_from.is_none_or(|date| session >= date) {
-                return Ok(cfg);
-            }
-            path = cfg
-                .previous_config
-                .ok_or("planner_config_previous_required")?;
-        }
-        Err("planner_config_schedule_too_deep".into())
-    }
-    pub fn load(path: &Path) -> Result<Self> {
-        let raw = crate::read_bounded(path, 65536).map_err(|_| "planner_config_unreadable")?;
-        Self::parse(&raw)
-    }
-    pub(crate) fn parse(raw: &[u8]) -> Result<Self> {
-        let value = nivra_core::native::decode(raw).map_err(|_| "planner_config_invalid")?;
-        let c: Self = serde_json::from_value(value).map_err(|_| "planner_config_invalid")?;
+    /// Every check the planner's settings make of themselves.
+    pub fn validate(&self) -> Result<()> {
+        let c = self;
         if let Some(settings) = &c.decision_evidence {
             settings.validate()?;
         }
         if let Some(settings) = &c.agent {
             settings.validate()?;
-        }
-        if c.effective_from.is_some() != c.previous_config.is_some()
-            || c.previous_config.as_ref().is_some_and(|p| !p.is_absolute())
-        {
-            return Err("planner_config_schedule_invalid".into());
         }
         if let Some(discovery) = &c.discovery {
             discovery.validate()?;
@@ -365,7 +334,7 @@ impl PlannerConfig {
                 return Err("autoresearch_requires_workspace_and_candidate_compute".into());
             }
         }
-        Ok(c)
+        Ok(())
     }
 }
 pub(crate) trait Backend {
@@ -486,19 +455,22 @@ fn bundle_with_references(
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Validate and describe a dated planner config without credentials or model calls.
+    /// Validate and describe the paper config's inline planner without
+    /// credentials or model calls.
     ConfigCheck {
         #[arg(long)]
-        planner: PathBuf,
-        #[arg(long)]
-        session: NaiveDate,
+        config: PathBuf,
     },
 }
 pub fn entry(cmd: Command) -> ExitCode {
     match cmd {
-        Command::ConfigCheck { planner, session } => {
-            match PlannerConfig::load_for_session(&planner, session) {
-                Ok(cfg) => {
+        Command::ConfigCheck { config } => {
+            let checked = Config::read(&config).and_then(|c| {
+                c.validate()?;
+                Ok((c.session, c.planner()?.ok_or("planner_config_missing")?))
+            });
+            match checked {
+                Ok((session, cfg)) => {
                     println!(
                         "{}",
                         json!({
@@ -507,8 +479,7 @@ pub fn entry(cmd: Command) -> ExitCode {
                             "enabled":cfg.enabled,"model_led":cfg.model_led,"discovery":cfg.discovery,
                             "agent_mode":cfg.agent.as_ref().map(|agent| agent.mode),
                             "agent_lanes":cfg.agent.as_ref().map(|agent| &agent.lanes),
-                            "risk":cfg.risk,
-                            "effective_from":cfg.effective_from,"paper_only":true,"model_calls":0
+                            "risk":cfg.risk,"paper_only":true,"model_calls":0
                         })
                     );
                     ExitCode::SUCCESS

@@ -13,7 +13,9 @@ import {
   prospectTitle,
   requestedAction,
   requestedText,
+  riskLatchLabel,
   riskReasonLabel,
+  sleeveLabel,
   shortId,
   spoken,
   triggerSummary,
@@ -117,10 +119,22 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
     "Degraded (settled ledger)",
   );
   assert.equal(riskReasonLabel("daily_loss"), "Daily loss limit reached");
+  const latch = {
+    reason: "daily_loss" as const,
+    at_ms: 1,
+    loss: "1",
+    limit: "1",
+  };
   assert.equal(
-    riskReasonLabel({ sleeve_loss: "options" }),
-    "Nifty options loss limit reached",
+    riskLatchLabel({ ...latch, scope: { sleeve: "options" } }),
+    "Nifty options: daily loss limit reached",
   );
+  assert.equal(
+    riskLatchLabel({ ...latch, scope: "book" }),
+    "Daily loss limit reached",
+  );
+  assert.equal(sleeveLabel("cash_intraday"), "Intraday stocks");
+  assert.equal(sleeveLabel("cash_swing"), "Swing stocks");
   assert.equal(
     refusalLabels.risk_order_notional,
     "the order exceeds the per-order limit",

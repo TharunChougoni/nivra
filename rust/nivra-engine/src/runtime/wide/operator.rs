@@ -94,12 +94,7 @@ fn planner_recover_checked(c: &Config, confirm: bool, protection_only: bool) -> 
         return Err("planner_recover_book_missing".into());
     }
     let _lock = hold(active.lock_file()?, "planner_recover_controller_busy")?;
-    let cfg = planner::PlannerConfig::load_for_session(
-        c.planner_config
-            .as_deref()
-            .ok_or("planner_config_required")?,
-        c.session,
-    )?;
+    let cfg = c.planner()?.ok_or("planner_config_required")?;
     if !cfg.enabled || !cfg.uses_pi_paper() {
         return Err("planner_recover_planner_disabled".into());
     }
@@ -132,12 +127,11 @@ fn planner_recover_checked(c: &Config, confirm: bool, protection_only: bool) -> 
             && p.positions == prior.positions
             && p.fills == prior.fills
             && p.high_water == prior.high_water;
+        let binding = book_binding(c)?;
+        let now = millis();
         tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'operator_planner_recovery_confirmed_paper_review')",
-            rusqlite::params![millis(), serde_json::to_string(&serde_json::json!({"mode":"closed_flat","prior_health":prior.health,"reviewed_halt":reviewed_halt,"financial_state_unchanged":financial_unchanged,"closed":true,"stopped":p.stopped,"halted":false,"carried_protective":carried_protective}))?])?;
-        tx.execute(
-            "UPDATE state SET body=? WHERE id=1",
-            [serde_json::to_string(&p)?],
-        )?;
+            rusqlite::params![now, serde_json::to_string(&serde_json::json!({"mode":"closed_flat","prior_health":prior.health,"reviewed_halt":reviewed_halt,"financial_state_unchanged":financial_unchanged,"closed":true,"stopped":p.stopped,"halted":false,"carried_protective":carried_protective}))?])?;
+        book_db::save_tx(&tx, &binding, c, &p, now)?;
         tx.commit()?;
         println!("planner_recovered_closed_flat_halt_cleared");
         if let Some((reason, source)) = reviewed_halt {
@@ -171,12 +165,11 @@ fn planner_recover_checked(c: &Config, confirm: bool, protection_only: bool) -> 
             && p.positions == prior.positions
             && p.fills == prior.fills
             && p.high_water == prior.high_water;
+        let binding = book_binding(c)?;
+        let now = millis();
         tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'operator_planner_protection_only_confirmed_paper_review')",
-            rusqlite::params![millis(), serde_json::to_string(&serde_json::json!({"mode":"protection_only","prior_health":prior.health,"reviewed_halt":reviewed_halt,"financial_state_unchanged":financial_unchanged,"open_positions":p.positions.len(),"entries_blocked":true,"halted":true,"stopped":false}))?])?;
-        tx.execute(
-            "UPDATE state SET body=? WHERE id=1",
-            [serde_json::to_string(&p)?],
-        )?;
+            rusqlite::params![now, serde_json::to_string(&serde_json::json!({"mode":"protection_only","prior_health":prior.health,"reviewed_halt":reviewed_halt,"financial_state_unchanged":financial_unchanged,"open_positions":p.positions.len(),"entries_blocked":true,"halted":true,"stopped":false}))?])?;
+        book_db::save_tx(&tx, &binding, c, &p, now)?;
         tx.commit()?;
         println!("planner_protection_only_active_halt_retained");
         if let Some((reason, source)) = reviewed_halt {
@@ -209,12 +202,11 @@ fn planner_recover_checked(c: &Config, confirm: bool, protection_only: bool) -> 
     } else {
         "flat_open"
     };
+    let binding = book_binding(c)?;
+    let now = millis();
     tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'operator_planner_recovery_confirmed_paper_review')",
-        rusqlite::params![millis(), serde_json::to_string(&serde_json::json!({"mode":mode,"prior_health":prior_health,"reviewed_halt":reviewed_halt,"stopped":true,"entries_blocked_before":protective_flat}))?])?;
-    tx.execute(
-        "UPDATE state SET body=? WHERE id=1",
-        [serde_json::to_string(&p)?],
-    )?;
+        rusqlite::params![now, serde_json::to_string(&serde_json::json!({"mode":mode,"prior_health":prior_health,"reviewed_halt":reviewed_halt,"stopped":true,"entries_blocked_before":protective_flat}))?])?;
+    book_db::save_tx(&tx, &binding, c, &p, now)?;
     tx.commit()?;
     println!("planner_recovered_operator_stopped");
     let (reason, source) = reviewed_halt;
@@ -233,12 +225,7 @@ pub(in crate::runtime) fn config_apply(c: &Config, confirm: bool) -> Result<()> 
     if !active.book_present() {
         return Err("config_apply_book_missing".into());
     }
-    let cfg = planner::PlannerConfig::load_for_session(
-        c.planner_config
-            .as_deref()
-            .ok_or("planner_config_required")?,
-        c.session,
-    )?;
+    let cfg = c.planner()?.ok_or("planner_config_required")?;
     let (mut db, mut p) = active.load()?;
     if p.halted {
         return Err("config_apply_halted_requires_planner_recover".into());
@@ -263,7 +250,11 @@ pub(in crate::runtime) fn config_apply(c: &Config, confirm: bool) -> Result<()> 
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if cfg.risk.is_some() {
         attach_risk_policy(c, &mut p, Some(&cfg))?;
-    } else if p.risk.as_ref().is_some_and(|state| state.latch.is_none()) {
+    } else if p
+        .risk
+        .as_ref()
+        .is_some_and(|state| state.latches.is_empty())
+    {
         p.risk = None;
         p.risk_report = None;
     }
@@ -273,9 +264,11 @@ pub(in crate::runtime) fn config_apply(c: &Config, confirm: bool) -> Result<()> 
     p.reconcile()?;
     let after = serde_json::to_string(&p)?;
     let audit = serde_json::json!({"prior_state_sha256":digest(before.as_bytes()),"current_state_sha256":digest(after.as_bytes()),"configuration_sha256":digest(&serde_json::to_vec(&cfg)?),"model_led":desired,"usage_preserved":true,"stopped":true,"live_enabled":false});
+    let binding = book_binding(c)?;
+    let now = millis();
     tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'operator_config_apply_confirmed_paper_review')",
-        rusqlite::params![millis(), audit.to_string()])?;
-    tx.execute("UPDATE state SET body=? WHERE id=1", [&after])?;
+        rusqlite::params![now, audit.to_string()])?;
+    book_db::save_tx(&tx, &binding, c, &p, now)?;
     tx.commit()?;
     println!("config_applied_operator_stopped_resume_required");
     Ok(())
@@ -307,10 +300,11 @@ pub(in crate::runtime) fn risk_reset(c: &Config, confirm: bool) -> Result<serde_
         .map_err(|_| "risk_reset_book_unwritable")?;
     let _lock = hold(lock, "risk_reset_controller_busy")?;
     let (mut db, mut p) = active.load()?;
-    let latch = p
+    let latches = p
         .risk
         .as_ref()
-        .and_then(|state| state.latch)
+        .map(|state| state.latches.clone())
+        .filter(|latches| !latches.is_empty())
         .ok_or("risk_reset_no_active_latch")?;
     let policy = p.risk_policy.clone().ok_or("risk_reset_policy_missing")?;
     // A reset before the close or while a holding is unresolved is a policy
@@ -349,8 +343,8 @@ pub(in crate::runtime) fn risk_reset(c: &Config, confirm: bool) -> Result<serde_
         "command": command,
         "mode_before": mode_before.as_str(),
         "mode_after": mode_after.as_str(),
-        "latch_before": latch,
-        "latch_after": serde_json::Value::Null,
+        "latches_before": latches,
+        "latches_after": [],
         "daily_loss_at_reset": report.daily_loss,
         "drawdown_at_reset": report.drawdown,
         "coverage_at_reset": report.coverage.as_str(),
@@ -380,10 +374,11 @@ pub(in crate::runtime) fn risk_reset(c: &Config, confirm: bool) -> Result<serde_
             serde_json::json!(digest(after.as_bytes())),
         );
     }
+    let binding = book_binding(c)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'operator_risk_reset_confirmed_paper_review')",
         rusqlite::params![now, serde_json::to_string(&receipt)?])?;
-    tx.execute("UPDATE state SET body=? WHERE id=1", [&after])?;
+    book_db::save_tx(&tx, &binding, c, &p, now)?;
     tx.commit()?;
     // The day's own evidence, beside the operator receipt.
     diagnostics::note(
@@ -438,11 +433,7 @@ pub(in crate::runtime) fn resume(c: &Config, confirm: bool) -> Result<()> {
     let (mut db, mut p) = active.load()?;
     resume_preflight(&p).map_err(Fail::from)?;
     let before = serde_json::to_string(&p)?;
-    let planner_cfg = c
-        .planner_config
-        .as_deref()
-        .map(|path| planner::PlannerConfig::load_for_session(path, c.session))
-        .transpose()?;
+    let planner_cfg = c.planner()?;
     let migrating = !p.model_led
         && c.strategy == "model_planner_v1"
         && planner_cfg
@@ -459,13 +450,15 @@ pub(in crate::runtime) fn resume(c: &Config, confirm: bool) -> Result<()> {
     p.health = "waiting".into();
     p.reconcile()?;
     let after = serde_json::to_string(&p)?;
+    let binding = book_binding(c)?;
+    let now = millis();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if migrating {
         tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,?,'operator_model_led_enabled_v1')",
-            rusqlite::params![millis(), serde_json::json!({"prior_state":serde_json::from_str::<serde_json::Value>(&before)?,"prior_state_sha256":digest(before.as_bytes()),"new_state_sha256":digest(after.as_bytes()),"binding":book_binding(c)?,"financial_values_unchanged":true,"model_led":true}).to_string()])?;
+            rusqlite::params![now, serde_json::json!({"prior_state":serde_json::from_str::<serde_json::Value>(&before)?,"prior_state_sha256":digest(before.as_bytes()),"new_state_sha256":digest(after.as_bytes()),"binding":binding,"financial_values_unchanged":true,"model_led":true}).to_string()])?;
     }
-    tx.execute("UPDATE state SET body=? WHERE id=1", [&after])?;
-    tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,NULL,'operator_resume_confirmed_paper_review')", [millis()])?;
+    book_db::save_tx(&tx, &binding, c, &p, now)?;
+    tx.execute("INSERT INTO ticks(at,receipt,body,event) VALUES(?,NULL,NULL,'operator_resume_confirmed_paper_review')", [now])?;
     tx.commit()?;
     shutdown::supersede_request(c, millis())?;
     println!(

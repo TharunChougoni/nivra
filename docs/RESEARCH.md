@@ -139,7 +139,7 @@ only the lease's current generation may publish a result.
 **One step.** Each step makes one durable transition:
 
 1. A new campaign freezes the archive content, calendar, universe, costs and
-   `sleeves.cash.capital` once the archive's daily bars cover the last sealed
+   `sleeves.cash_intraday.capital` once the archive's daily bars cover the last sealed
    session, or else the newest trading session within the last five sessions
    that has full daily-bar coverage (reported as `using_previous_tape` with
    `tape_session`; if none within five sessions qualifies, the loop reports
@@ -719,7 +719,9 @@ The parameters are `{"version":1}` plus these optional fields:
 | `decision_latency_ms` | Absent or `0`: the actions apply on the observed receipt. Set it to the time between freezing an observation and applying its actions (at most `60000`) to model the paper controller's quote re-check |
 | `from_ms`, `to_ms` | The whole tape. The window limits strategy calls, not held exits |
 
-Cash replay allocates all of `capital` to the cash sleeve. Each funded sleeve
+Cash replay allocates all of `capital` to the cash intraday sleeve, whose buys
+open MIS lots: MIS costs, the 15:05 entry cutoff, the 15:15 square-off and the
+carry of an unpriced lot as CNC apply as they do live. Each funded sleeve
 needs an explicit sizing policy when replay starts. A buy for an unfunded
 sleeve is refused with `action_sleeve_unfunded`.
 

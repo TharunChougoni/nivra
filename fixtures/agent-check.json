@@ -12,21 +12,38 @@
     "read_journal_device": 0,
     "read_journal_inode": 0,
     "strategy": "model_planner_v1",
-    "capital": "105000",
     "sleeves": {
-      "cash": {
-        "capital": "100000",
-        "risk_per_trade_bps": 50,
-        "max_position_bps": 4000,
-        "max_positions": 3,
-        "min_order_rupees": "200"
-      },
       "options": {
         "capital": "5000",
-        "risk_per_trade_bps": 3000,
-        "max_position_bps": 10000,
-        "max_positions": 1,
-        "min_order_rupees": "200"
+        "sizing": {
+          "risk_per_trade_bps": 3000,
+          "max_position_bps": 10000,
+          "max_positions": 1,
+          "min_order_rupees": "200"
+        },
+        "loss_bps": 2000,
+        "drawdown_bps": 3000
+      },
+      "cash_intraday": {
+        "capital": "100000",
+        "sizing": {
+          "risk_per_trade_bps": 50,
+          "max_position_bps": 4000,
+          "max_positions": 3,
+          "min_order_rupees": "200"
+        },
+        "loss_bps": 2000,
+        "drawdown_bps": 3000
+      },
+      "cash_swing": {
+        "capital": "0",
+        "sizing": {
+          "risk_per_trade_bps": 50,
+          "max_position_bps": 4000,
+          "max_positions": 3,
+          "min_order_rupees": "200"
+        },
+        "drawdown_bps": 3000
       }
     },
     "paper_costs": {

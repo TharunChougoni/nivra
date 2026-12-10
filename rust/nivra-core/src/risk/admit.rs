@@ -6,6 +6,7 @@
 
 use super::state::Equity;
 use super::{RiskPolicy, RiskState, bps, whole};
+use crate::book::{RiskScope, SleeveId};
 use crate::execution::Result;
 use crate::finance::{Amount, Price};
 use crate::time::Timestamp;
@@ -41,8 +42,9 @@ impl RiskBook {
 /// One action the risk gate admits or refuses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RiskAction<'a> {
-    /// A buy order that opens or adds to a position.
+    /// A buy order that opens or adds to a position of `sleeve`.
     Buy {
+        sleeve: SleeveId,
         key: &'a str,
         units: u64,
         price: Price,
@@ -51,6 +53,7 @@ pub enum RiskAction<'a> {
     /// that places no order names `units: 0`, so only the latch and the
     /// revision rate bound it. It counts as a revision, not a new buy.
     Raise {
+        sleeve: SleeveId,
         key: &'a str,
         units: u64,
         price: Price,
@@ -64,8 +67,12 @@ pub enum RiskAction<'a> {
 /// Why the risk gate refused an action. Every code is snake_case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RiskRefusal {
-    /// The durable reducing latch is set: buys and loosening wait for review.
+    /// A book-wide reducing latch is set: every sleeve's buys and loosening
+    /// wait for review.
     Reducing,
+    /// The ordering sleeve's own reducing latch is set; other sleeves still
+    /// buy.
+    SleeveReducing,
     /// One order's notional is above the configured cap.
     OrderNotional,
     /// The instrument would hold more than its share of the book.
@@ -84,6 +91,7 @@ impl RiskRefusal {
     pub fn code(self) -> &'static str {
         match self {
             Self::Reducing => "risk_reducing",
+            Self::SleeveReducing => "sleeve_risk_reducing",
             Self::OrderNotional => "risk_order_notional",
             Self::PositionExposure => "risk_position_exposure",
             Self::GroupExposure => "risk_group_exposure",
@@ -106,17 +114,29 @@ impl RiskState {
         book: &BookView<'_>,
         now: i64,
     ) -> Result<std::result::Result<(), RiskRefusal>> {
-        let (key, units, price) = match *action {
+        let (sleeve, key, units, price) = match *action {
             RiskAction::Exit | RiskAction::Tighten => return Ok(Ok(())),
-            RiskAction::Buy { key, units, price } | RiskAction::Raise { key, units, price } => {
-                (key, units, price)
+            RiskAction::Buy {
+                sleeve,
+                key,
+                units,
+                price,
             }
+            | RiskAction::Raise {
+                sleeve,
+                key,
+                units,
+                price,
+            } => (sleeve, key, units, price),
         };
         if Timestamp::from_epoch_millis(now)?.ist_date() != self.session {
             return Err("risk_session_mismatch".into());
         }
-        if self.latch.is_some() {
-            return Ok(Err(RiskRefusal::Reducing));
+        if let Some(latch) = self.blocking(sleeve) {
+            return Ok(Err(match latch.scope {
+                RiskScope::Book => RiskRefusal::Reducing,
+                RiskScope::Sleeve(_) => RiskRefusal::SleeveReducing,
+            }));
         }
         let equity = book.equity.observed();
         if equity <= Amount::ZERO {

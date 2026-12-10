@@ -3,11 +3,12 @@
 use super::Prospect;
 use crate::runtime::{Result, options::strategy_view::OptionView};
 use nivra_core::{
+    book::SleeveId,
     execution::{ExitIntent, Instrument, Portfolio, Quote},
     finance::{Amount, CostStack},
     market::Segment,
     quant::OptionKind,
-    sleeve::{SizingPolicy, Sleeve},
+    sleeve::SizingPolicy,
 };
 use nivra_luau::luau::action::{
     ActionBook, ActionChainRow, ActionCosts, ActionExitIntent, ActionHeld, ActionInstrument,
@@ -26,10 +27,10 @@ pub(crate) enum Market<'a> {
 }
 
 impl Market<'_> {
-    fn sleeve(self) -> Sleeve {
+    pub(crate) fn sleeve(self) -> SleeveId {
         match self {
-            Self::Cash(_) => Sleeve::Cash,
-            Self::Options(_) => Sleeve::Options,
+            Self::Cash(_) => SleeveId::CashIntraday,
+            Self::Options(_) => SleeveId::Options,
         }
     }
 }
@@ -58,7 +59,7 @@ fn paise(amount: Amount, round: Round) -> Result<i64> {
 
 fn book(
     portfolio: &Portfolio,
-    sleeve: Sleeve,
+    sleeve: SleeveId,
     policy: &SizingPolicy,
     at_ms: i64,
 ) -> Result<ActionBook> {
@@ -70,7 +71,7 @@ fn book(
         .fills
         .iter()
         .zip(portfolio.realised_net_pnl())
-        .filter(|(f, _)| Sleeve::of_key(&f.instrument.key) == sleeve && day(f.at) == day(at_ms))
+        .filter(|(f, _)| f.sleeve == sleeve && day(f.at) == day(at_ms))
         .filter_map(|(_, pnl)| pnl)
         .try_fold(Amount::ZERO, |sum, pnl| sum.checked_add(pnl))?;
     // How far sleeve equity is below the sleeve's allocated capital.

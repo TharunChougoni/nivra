@@ -1,7 +1,10 @@
 //! Shared dated simulation engine for paper and chronological replay.
-use crate::finance::{Amount, CostClass, CostOrder, CostStack, FeeSchedule, Money, Price, Side};
+use crate::book::{Product, SleeveId};
+use crate::finance::{
+    Amount, CostClass, CostKind, CostOrder, CostStack, FeeSchedule, Money, Price, Side,
+};
 use crate::market::{MAX_FINANCIAL_AGE_MS, OptionCatalog, OptionContract, Segment};
-use crate::sleeve::{Allocation, HoldingRisk, Sleeve, SleevePolicies};
+use crate::sleeve::{Allocation, HoldingRisk, MisWindow, SleevePolicies};
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -363,6 +366,10 @@ pub enum ExitReason {
     Backstop,
     Halt,
     Expiry,
+    /// An MIS lot sold at the cash intraday square-off.
+    MisSquareOff,
+    /// An MIS lot carried as CNC, sold at the next session's first fresh bid.
+    ConversionUnwind,
 }
 
 impl ExitReason {
@@ -374,6 +381,8 @@ impl ExitReason {
             Self::Backstop => "backstop",
             Self::Halt => "halt",
             Self::Expiry => "expiry",
+            Self::MisSquareOff => "mis_square_off",
+            Self::ConversionUnwind => "conversion_unwind",
         }
     }
 }
@@ -381,6 +390,12 @@ impl ExitReason {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Position {
     pub instrument: Instrument,
+    /// The sleeve whose cash bought this lot. Only that sleeve's orders may
+    /// add to or sell it.
+    pub sleeve: SleeveId,
+    /// The broker product the lot is held under. An MIS lot left open at the
+    /// session close converts to CNC.
+    pub product: Product,
     pub units: u64,
     pub entry: Price,
     pub mark: Price,
@@ -417,7 +432,7 @@ impl Position {
 #[serde(deny_unknown_fields)]
 pub struct StaleMark {
     pub instrument_key: String,
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     pub age_ms: i64,
 }
 /// A sell that fills across several displayed bid levels is one order: the
@@ -439,6 +454,10 @@ pub struct SweepFee {
 pub struct Fill {
     pub at: i64,
     pub instrument: Instrument,
+    /// The sleeve whose cash this fill moved.
+    pub sleeve: SleeveId,
+    /// The product of the lot this fill opened, added to or sold.
+    pub product: Product,
     pub units: u64,
     pub buy: bool,
     pub price: Price,
@@ -464,8 +483,9 @@ pub struct Fill {
     pub decision_id: Option<String>,
     /// Exact policy used for this fill.
     pub costs: CostStack,
-    /// Units of this fill that closed a lot bought in the same session. They
-    /// pay the intraday STT rate and their proceeds settle at once.
+    /// Units of this fill charged at the intraday STT rate: every unit of an
+    /// MIS purchase, and the units of a sale that close a lot bought in the
+    /// same session, whose proceeds settle at once.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub intraday_units: u64,
 }
@@ -503,6 +523,30 @@ pub struct OptionSettlement {
     /// Exact policy charged for the settlement.
     pub costs: CostStack,
 }
+/// An MIS lot that had no fresh bid to square off at the session close and
+/// was carried as delivery instead. It moves no cash and invents no price:
+/// the lot keeps its units and entry, and only its product changes.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Conversion {
+    pub at: i64,
+    pub instrument_key: String,
+    pub sleeve: SleeveId,
+    pub from: Product,
+    pub to: Product,
+    pub units: u64,
+}
+
+/// One lot as `Portfolio::reconcile` replays it.
+#[derive(Clone, Debug, PartialEq)]
+struct Held {
+    units: u64,
+    entry: Price,
+    instrument: Instrument,
+    sleeve: SleeveId,
+    product: Product,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Portfolio {
     #[serde(skip)]
@@ -518,6 +562,10 @@ pub struct Portfolio {
     /// Runtime-only per-sleeve sizing policy from the paper config.
     #[serde(skip)]
     pub sizing: Option<SleevePolicies>,
+    /// Runtime-only MIS entry cutoff and square-off of the cash intraday
+    /// sleeve, from the paper config.
+    #[serde(skip)]
+    pub mis: MisWindow,
     /// Runtime-only risk policy. `None` is the legacy gate with no risk limits,
     /// which is what a historical replay declares when it names none. A policy
     /// is always attached with [`Portfolio::attach_risk`], which also opens
@@ -551,6 +599,10 @@ pub struct Portfolio {
     /// them. Append-only, and always after the fills that opened their lots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settlements: Vec<OptionSettlement>,
+    /// MIS lots carried as CNC because no fresh bid squared them off.
+    /// Append-only, and always after the fills that opened their lots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversions: Vec<Conversion>,
     pub health: String,
     /// Set by `protect` for target/time/stop review events. Not financial state.
     #[serde(skip)]
@@ -631,6 +683,28 @@ impl OpenLots {
     }
 }
 
+/// The lot one fill trades: its instrument and the sleeve and product that
+/// hold it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lot<'a> {
+    pub instrument: &'a Instrument,
+    pub sleeve: SleeveId,
+    pub product: Product,
+}
+
+/// One order a plan asks the execution gate for. `sleeve` is the sleeve
+/// whose cash a buy spends and whose lot a sell reduces.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanOrder<'a> {
+    pub sleeve: SleeveId,
+    pub buy: bool,
+    pub units: u64,
+    /// The worst fill price: a buy's ceiling, a sell's floor.
+    pub max_price: Price,
+    pub exit: ExitIntent,
+    pub decision: &'a str,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitReview {
     pub instrument_key: String,
@@ -645,7 +719,7 @@ impl Portfolio {
     pub fn with_capital(capital: Amount) -> Self {
         Self::with_allocations(vec![Allocation {
             at_ms: 0,
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             amount: capital,
             reason: "initial".into(),
         }])
@@ -661,6 +735,7 @@ impl Portfolio {
             fee_schedule: None,
             options: None,
             sizing: None,
+            mis: MisWindow::NSE,
             risk_policy: None,
             risk: None,
             risk_report: None,
@@ -676,6 +751,7 @@ impl Portfolio {
             positions: BTreeMap::new(),
             fills: vec![],
             settlements: vec![],
+            conversions: vec![],
             health: "waiting".into(),
             exit_reviews: vec![],
             exit_review_at: BTreeMap::new(),
@@ -744,7 +820,7 @@ impl Portfolio {
             .iter()
             .try_fold(Amount::ZERO, |sum, a| Ok(sum.checked_add(a.amount)?))
     }
-    pub fn sleeve_allocation(&self, sleeve: Sleeve) -> Result<Amount> {
+    pub fn sleeve_allocation(&self, sleeve: SleeveId) -> Result<Amount> {
         self.allocations
             .iter()
             .filter(|a| a.sleeve == sleeve)
@@ -752,12 +828,10 @@ impl Portfolio {
     }
     /// The sleeve's allocation plus its sells and settlements, minus its buys
     /// and all their fees.
-    pub fn sleeve_cash(&self, sleeve: Sleeve) -> Result<Amount> {
-        let from_fills: Amount = self
-            .fills
-            .iter()
-            .filter(|f| Sleeve::of_key(&f.instrument.key) == sleeve)
-            .try_fold(self.sleeve_allocation(sleeve)?, |cash, f| {
+    pub fn sleeve_cash(&self, sleeve: SleeveId) -> Result<Amount> {
+        let from_fills: Amount = self.fills.iter().filter(|f| f.sleeve == sleeve).try_fold(
+            self.sleeve_allocation(sleeve)?,
+            |cash, f| {
                 let n = f
                     .price
                     .amount()
@@ -767,10 +841,11 @@ impl Portfolio {
                 } else {
                     cash.checked_add(n.checked_sub(f.fee)?)?
                 })
-            })?;
+            },
+        )?;
         self.settlements
             .iter()
-            .filter(|s| Sleeve::of_key(&s.instrument.key) == sleeve)
+            .filter(|_| sleeve == SleeveId::Options)
             .try_fold(from_fills, |cash, s| Ok(cash.checked_add(s.cash)?))
     }
     /// The sleeve's spendable cash: its allocation, every buy and its fee, and
@@ -778,11 +853,11 @@ impl Portfolio {
     /// held from an earlier session settles in a later session, so its proceeds
     /// are not available to a same-session buy. A same-session sale of units
     /// bought in that session has already settled.
-    pub fn sleeve_spendable_cash(&self, sleeve: Sleeve, now: i64) -> Result<Amount> {
+    pub fn sleeve_spendable_cash(&self, sleeve: SleeveId, now: i64) -> Result<Amount> {
         let today = crate::time::Timestamp::from_epoch_millis(now)?.ist_date();
         self.fills
             .iter()
-            .filter(|fill| Sleeve::of_key(&fill.instrument.key) == sleeve)
+            .filter(|fill| fill.sleeve == sleeve)
             .try_fold(self.sleeve_allocation(sleeve)?, |cash, fill| {
                 let n = fill
                     .price
@@ -799,17 +874,17 @@ impl Portfolio {
     }
 
     /// Sale proceeds of the sleeve that have not settled at `now`.
-    pub fn sleeve_unsettled_cash(&self, sleeve: Sleeve, now: i64) -> Result<Amount> {
+    pub fn sleeve_unsettled_cash(&self, sleeve: SleeveId, now: i64) -> Result<Amount> {
         Ok(self
             .sleeve_cash(sleeve)?
             .checked_sub(self.sleeve_spendable_cash(sleeve, now)?)?)
     }
 
     /// Sleeve cash plus the marks of the sleeve's positions.
-    pub fn sleeve_equity(&self, sleeve: Sleeve) -> Result<Amount> {
+    pub fn sleeve_equity(&self, sleeve: SleeveId) -> Result<Amount> {
         self.positions
             .values()
-            .filter(|p| Sleeve::of_key(&p.instrument.key) == sleeve)
+            .filter(|p| p.sleeve == sleeve)
             .try_fold(self.sleeve_cash(sleeve)?, |v, p| {
                 Ok(v.checked_add(
                     p.mark
@@ -820,16 +895,16 @@ impl Portfolio {
     }
     /// Sleeve cash plus the entry prices of the sleeve's positions: the
     /// sleeve's exact ledger equity, needing no mark.
-    pub fn sleeve_realised_equity(&self, sleeve: Sleeve) -> Result<Amount> {
+    pub fn sleeve_realised_equity(&self, sleeve: SleeveId) -> Result<Amount> {
         Ok(self
             .sleeve_cash(sleeve)?
             .checked_add(self.sleeve_exposure(sleeve)?)?)
     }
     /// The sleeve's holdings at their entry prices.
-    pub fn sleeve_exposure(&self, sleeve: Sleeve) -> Result<Amount> {
+    pub fn sleeve_exposure(&self, sleeve: SleeveId) -> Result<Amount> {
         self.positions
             .values()
-            .filter(|p| Sleeve::of_key(&p.instrument.key) == sleeve)
+            .filter(|p| p.sleeve == sleeve)
             .try_fold(Amount::ZERO, |v, p| {
                 Ok(v.checked_add(
                     p.entry
@@ -846,7 +921,7 @@ impl Portfolio {
             .collect()
     }
     /// The subset of [`Self::stale_marks`] that a decision for `sleeve` reads.
-    pub fn stale_marks_in(&self, now: i64, sleeve: Sleeve) -> Vec<StaleMark> {
+    pub fn stale_marks_in(&self, now: i64, sleeve: SleeveId) -> Vec<StaleMark> {
         self.stale_marks(now)
             .into_iter()
             .filter(|mark| mark.sleeve == sleeve)
@@ -856,19 +931,19 @@ impl Portfolio {
         let age_ms = now.saturating_sub(position.marked_at);
         (now < position.marked_at || age_ms > MAX_FINANCIAL_AGE_MS).then(|| StaleMark {
             instrument_key: position.instrument.key.clone(),
-            sleeve: Sleeve::of_key(&position.instrument.key),
+            sleeve: position.sleeve,
             age_ms,
         })
     }
-    pub fn sleeve_positions(&self, sleeve: Sleeve) -> usize {
+    pub fn sleeve_positions(&self, sleeve: SleeveId) -> usize {
         self.positions
-            .keys()
-            .filter(|key| Sleeve::of_key(key) == sleeve)
+            .values()
+            .filter(|position| position.sleeve == sleeve)
             .count()
     }
     /// The sleeve holds positions and has no room for another buy: every
     /// slot is taken, or its spendable cash is below the minimum order.
-    pub fn sleeve_deployed(&self, sleeve: Sleeve, now: i64) -> Result<bool> {
+    pub fn sleeve_deployed(&self, sleeve: SleeveId, now: i64) -> Result<bool> {
         let open = self.sleeve_positions(sleeve);
         let Some(policy) = self.sizing.as_ref().and_then(|sizing| sizing.get(sleeve)) else {
             return Ok(false);
@@ -879,7 +954,7 @@ impl Portfolio {
     }
     /// Every sleeve's capital, cash, marked equity and P&L, for reports.
     pub fn sleeve_views(&self) -> Result<Vec<crate::sleeve::SleeveView>> {
-        Sleeve::ALL
+        SleeveId::ALL
             .into_iter()
             .map(|sleeve| {
                 let capital = self.sleeve_allocation(sleeve)?;
@@ -898,15 +973,11 @@ impl Portfolio {
     }
     /// One sleeve's held-mark ages at `now`, for the dashboard's sleeve row.
     /// The oldest mark is what an entry or exit decision there reads.
-    pub fn sleeve_evidence(&self, sleeve: Sleeve, now: i64) -> crate::sleeve::SleeveEvidence {
+    pub fn sleeve_evidence(&self, sleeve: SleeveId, now: i64) -> crate::sleeve::SleeveEvidence {
         let mut open_positions = 0;
         let mut oldest_mark_age_ms: Option<i64> = None;
         let mut stale_marks = 0;
-        for position in self
-            .positions
-            .values()
-            .filter(|p| Sleeve::of_key(&p.instrument.key) == sleeve)
-        {
+        for position in self.positions.values().filter(|p| p.sleeve == sleeve) {
             open_positions += 1;
             let age_ms = now.saturating_sub(position.marked_at);
             oldest_mark_age_ms =
@@ -988,10 +1059,10 @@ impl Portfolio {
         }
         let mut cash = self.allocation()?;
         let mut sleeves = BTreeMap::new();
-        for sleeve in Sleeve::ALL {
+        for sleeve in SleeveId::ALL {
             sleeves.insert(sleeve, self.sleeve_allocation(sleeve)?);
         }
-        let mut held = BTreeMap::<String, (u64, Price, Instrument)>::new();
+        let mut held = BTreeMap::<String, Held>::new();
         let expected = fee_expectations(&self.fills)?;
         // Fills and settlements replay together in time order: a settlement
         // always closes a lot an earlier buy opened, even across a carried
@@ -1007,14 +1078,34 @@ impl Portfolio {
                     .enumerate()
                     .map(|(index, settlement)| (settlement.at, 1, index)),
             )
+            .chain(
+                self.conversions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, conversion)| (conversion.at, 2, index)),
+            )
             .collect::<Vec<_>>();
         events.sort_by_key(|(at, kind, _)| (*at, *kind));
         for (_, kind, index) in events {
+            if kind == 2 {
+                let c = &self.conversions[index];
+                let lot = held
+                    .get_mut(&c.instrument_key)
+                    .ok_or("conversion_without_position")?;
+                if (c.from, c.to) != (Product::Mis, Product::Cnc)
+                    || c.sleeve != SleeveId::CashIntraday
+                    || lot.sleeve != c.sleeve
+                    || lot.product != c.from
+                    || lot.units != c.units
+                {
+                    return Err("conversion_reconciliation".into());
+                }
+                lot.product = c.to;
+                continue;
+            }
             if kind == 0 {
                 let f = &self.fills[index];
-                let sleeve = sleeves
-                    .get_mut(&Sleeve::of_key(&f.instrument.key))
-                    .ok_or("fill_sleeve_unknown")?;
+                let sleeve = sleeves.get_mut(&f.sleeve).ok_or("fill_sleeve_unknown")?;
                 if f.units == 0 {
                     return Err("zero_fill".into());
                 }
@@ -1027,7 +1118,10 @@ impl Portfolio {
                     .price
                     .amount()
                     .checked_mul(Amount::from_unsigned(f.units))?;
-                if f.intraday_units > f.units || (f.buy && f.intraday_units != 0) {
+                let mis_buy = f.buy && f.product == Product::Mis;
+                if f.intraday_units > f.units
+                    || (f.buy && f.intraday_units != if mis_buy { f.units } else { 0 })
+                {
                     return Err("fill_intraday_units".into());
                 }
                 let expected = &expected[index];
@@ -1035,18 +1129,29 @@ impl Portfolio {
                     return Err("fee_reconciliation".into());
                 }
                 if f.buy {
-                    let (units, entry) =
-                        if let Some((units, entry, instrument)) = held.get(&f.instrument.key) {
-                            if instrument != &f.instrument {
-                                return Err("buy_identity_changed".into());
-                            }
-                            combined_entry(*units, *entry, f.units, f.price)?
-                        } else {
-                            (f.units, f.price)
-                        };
+                    if f.product != f.sleeve.entry_product() {
+                        return Err("buy_product_invalid".into());
+                    }
+                    let (units, entry) = if let Some(lot) = held.get(&f.instrument.key) {
+                        if lot.instrument != f.instrument
+                            || lot.sleeve != f.sleeve
+                            || lot.product != f.product
+                        {
+                            return Err("buy_identity_changed".into());
+                        }
+                        combined_entry(lot.units, lot.entry, f.units, f.price)?
+                    } else {
+                        (f.units, f.price)
+                    };
                     held.insert(
                         f.instrument.key.clone(),
-                        (units, entry, f.instrument.clone()),
+                        Held {
+                            units,
+                            entry,
+                            instrument: f.instrument.clone(),
+                            sleeve: f.sleeve,
+                            product: f.product,
+                        },
                     );
                     cash = cash.checked_sub(n.checked_add(f.fee)?)?;
                     *sleeve = sleeve.checked_sub(n.checked_add(f.fee)?)?;
@@ -1062,11 +1167,21 @@ impl Portfolio {
                     let old = held
                         .remove(&f.instrument.key)
                         .ok_or("sell_without_position")?;
-                    if old.0 < f.units || old.2 != f.instrument {
+                    if old.units < f.units
+                        || old.instrument != f.instrument
+                        || old.sleeve != f.sleeve
+                        || old.product != f.product
+                    {
                         return Err("sell_identity_or_units".into());
                     }
-                    if old.0 > f.units {
-                        held.insert(f.instrument.key.clone(), (old.0 - f.units, old.1, old.2));
+                    if old.units > f.units {
+                        held.insert(
+                            f.instrument.key.clone(),
+                            Held {
+                                units: old.units - f.units,
+                                ..old
+                            },
+                        );
                     }
                     cash = cash.checked_add(n.checked_sub(f.fee)?)?;
                     *sleeve = sleeve.checked_add(n.checked_sub(f.fee)?)?;
@@ -1079,7 +1194,7 @@ impl Portfolio {
             // kind of position.
             let s = &self.settlements[index];
             let sleeve = sleeves
-                .get_mut(&Sleeve::of_key(&s.instrument.key))
+                .get_mut(&SleeveId::Options)
                 .ok_or("settlement_sleeve_unknown")?;
             s.contract.validate()?;
             s.costs.validate()?;
@@ -1105,7 +1220,10 @@ impl Portfolio {
             let old = held
                 .remove(&s.instrument.key)
                 .ok_or("settlement_without_position")?;
-            if old.0 != s.units || old.2 != s.instrument {
+            if old.units != s.units
+                || old.instrument != s.instrument
+                || old.sleeve != SleeveId::Options
+            {
                 return Err("settlement_identity_or_units".into());
             }
             cash = cash.checked_add(s.cash)?;
@@ -1122,7 +1240,15 @@ impl Portfolio {
             return Err("cash_reconciliation".into());
         }
         for (key, p) in &self.positions {
-            if held.get(key) != Some(&(p.units, p.entry, p.instrument.clone())) {
+            if held.get(key)
+                != Some(&Held {
+                    units: p.units,
+                    entry: p.entry,
+                    instrument: p.instrument.clone(),
+                    sleeve: p.sleeve,
+                    product: p.product,
+                })
+            {
                 return Err("position_reconciliation".into());
             }
             if let Some(contract) = &p.contract {
@@ -1192,16 +1318,32 @@ impl Portfolio {
         }
         Ok(Price::try_from(rounded.max(tick.amount()))?)
     }
-    fn buy(&mut self, now: i64, i: &Instrument, q: &Quote, units: u64) -> Result<()> {
+    fn buy(
+        &mut self,
+        now: i64,
+        i: &Instrument,
+        q: &Quote,
+        units: u64,
+        sleeve: SleeveId,
+    ) -> Result<()> {
+        let product = sleeve.entry_product();
         let mut fill = Fill::priced(
             now,
-            i,
+            Lot {
+                instrument: i,
+                sleeve,
+                product,
+            },
             q.ask,
             true,
             units,
             self.fee_policy(&i.key)?,
             q.clock(),
         )?;
+        // An MIS purchase is intraday turnover in full.
+        if product.is_intraday_buy() {
+            fill.intraday_units = units;
+        }
         fill.charge_alone()?;
         let cash = self
             .cash
@@ -1215,7 +1357,11 @@ impl Portfolio {
             .and_then(|c| c.contract(&i.key))
             .cloned();
         let position = if let Some(p) = self.positions.get(&i.key) {
-            if p.instrument != *i || (p.contract.is_some() && p.contract != contract) {
+            if p.instrument != *i
+                || p.sleeve != sleeve
+                || p.product != product
+                || (p.contract.is_some() && p.contract != contract)
+            {
                 return Err("buy_identity_changed".into());
             }
             let (units, entry) = combined_entry(p.units, p.entry, units, fill.price)?;
@@ -1229,6 +1375,8 @@ impl Portfolio {
         } else {
             Position {
                 instrument: i.clone(),
+                sleeve,
+                product,
                 units,
                 entry: fill.price,
                 mark: q.bid,
@@ -1280,7 +1428,19 @@ impl Portfolio {
         self.risk_evaluate(now)?;
         let positions = self.positions.clone();
         let policy = self.settings.exit_policy.clone();
+        let at_minute = minute(now)?;
         for (key, p) in positions {
+            // The cash intraday sleeve's session rules come before any plan:
+            // an MIS lot squares off, and a lot carried as CNC unwinds.
+            let session_exit = match p.product {
+                Product::Mis if at_minute >= self.mis.square_off_minute => {
+                    Some(ExitReason::MisSquareOff)
+                }
+                Product::Cnc if p.sleeve == SleeveId::CashIntraday => {
+                    Some(ExitReason::ConversionUnwind)
+                }
+                _ => None,
+            };
             let quote = quotes
                 .get(&key)
                 .filter(|q| q.fresh(now, MAX_FINANCIAL_AGE_MS) && q.bid <= q.ask)
@@ -1320,6 +1480,9 @@ impl Portfolio {
             let reason = (|| -> Result<Option<ExitReason>> {
                 if p.exit_trigger.is_some() {
                     return Ok(p.exit_trigger);
+                }
+                if session_exit.is_some() {
+                    return Ok(session_exit);
                 }
                 if let Some(policy) = &policy {
                     if self.halted && policy.on_halt == HaltMode::Liquidate {
@@ -1418,6 +1581,36 @@ impl Portfolio {
         }
         Ok(())
     }
+    /// Carry every MIS lot still open at the session close as CNC. A lot
+    /// that reached this point had no fresh bid to square off at, so no
+    /// price is invented: the lot keeps its units and entry, only its
+    /// product changes, and it is marked to unwind at the next session's
+    /// first fresh bid. Returns the conversions it recorded.
+    pub fn carry_open_mis(&mut self, now: i64) -> Result<Vec<Conversion>> {
+        let mut next = self.clone();
+        let mut recorded = Vec::new();
+        for (key, position) in next.positions.iter_mut() {
+            if position.product != Product::Mis {
+                continue;
+            }
+            let conversion = Conversion {
+                at: now,
+                instrument_key: key.clone(),
+                sleeve: position.sleeve,
+                from: Product::Mis,
+                to: Product::Cnc,
+                units: position.units,
+            };
+            position.product = Product::Cnc;
+            position.exit_trigger = Some(ExitReason::ConversionUnwind);
+            recorded.push(conversion);
+        }
+        next.conversions.extend(recorded.iter().cloned());
+        next.reconcile()?;
+        *self = next;
+        Ok(recorded)
+    }
+
     /// FIFO leaves the most recent buy units in the book.
     pub fn holding_risk(&self, position: &Position) -> Result<HoldingRisk> {
         let mut remaining = position.units;
@@ -1450,7 +1643,7 @@ impl Portfolio {
         added_units: u64,
         conviction: Amount,
     ) -> Result<bool> {
-        let sleeve = Sleeve::of_key(&position.instrument.key);
+        let sleeve = position.sleeve;
         let Some(policy) = self.sizing.as_ref().and_then(|p| p.get(sleeve)) else {
             return Ok(false);
         };
@@ -1464,7 +1657,10 @@ impl Portfolio {
                 conviction,
                 stop_fill,
                 &costs,
-                position.instrument.cost_class(),
+                CostKind {
+                    class: position.instrument.cost_class(),
+                    settlement: position.product.settlement(),
+                },
             )
     }
 
@@ -1496,7 +1692,7 @@ impl Portfolio {
         {
             return Ok(false);
         }
-        let action = revision_action(&i.key, &previous, &merged, position.mark);
+        let action = revision_action(position.sleeve, &i.key, &previous, &merged, position.mark);
         if let Some(action) = &action
             && matches!(self.risk_admit(action, now)?, Some(Err(_)))
         {
@@ -1512,19 +1708,22 @@ impl Portfolio {
     }
     /// Deterministic execution gate; caller commits under its ledger lock.
     /// `Ok(Err(refused))` is a refusal that left the book untouched.
-    #[allow(clippy::too_many_arguments)]
     pub fn execute_plan(
         &mut self,
         now: i64,
         i: &Instrument,
         q: &Quote,
-        buy: bool,
-        units: u64,
-        max_price: Price,
-        exit: ExitIntent,
-        decision: &str,
+        order: PlanOrder<'_>,
     ) -> Result<std::result::Result<(), Refused>> {
         use Refusal::*;
+        let PlanOrder {
+            sleeve,
+            buy,
+            units,
+            max_price,
+            exit,
+            decision,
+        } = order;
         let refuse = |reason, facts| Ok(Err(Refused { reason, facts }));
         let units_only = RefusalFacts {
             units: Some(units),
@@ -1567,6 +1766,23 @@ impl Portfolio {
                 ..RefusalFacts::default()
             };
             return refuse(OutsideSession, facts);
+        }
+        if Segment::from_key(&i.key) != Some(sleeve.segment()) {
+            return refuse(SleeveSegmentMismatch, units_only);
+        }
+        if let Some(held) = self.positions.get(&i.key)
+            && held.sleeve != sleeve
+        {
+            let reason = if buy { HeldByOtherSleeve } else { NoHeldUnits };
+            return refuse(reason, units_only);
+        }
+        if buy && sleeve == SleeveId::CashIntraday && at_minute >= self.mis.entry_cutoff_minute {
+            let facts = RefusalFacts {
+                minute: Some(at_minute),
+                session_end_minute: Some(self.mis.entry_cutoff_minute),
+                ..units_only
+            };
+            return refuse(MisEntryCutoffReached, facts);
         }
         // Option execution gate: buys require the fresh bounded catalog, while
         // sells of a held lot may use the contract the entry recorded before a
@@ -1611,9 +1827,13 @@ impl Portfolio {
                 Err(_) => refuse(SellExecutionFailed, units_only),
             };
         }
+        let product = sleeve.entry_product();
         let exit = if let Some(held) = self.positions.get(&i.key) {
             if held.exit_trigger.is_some() {
                 return refuse(ProtectiveExitPending, units_only);
+            }
+            if held.product != product {
+                return refuse(HeldProductMismatch, units_only);
             }
             held.exit_intent.clone().unwrap_or_default().merged(&exit)
         } else {
@@ -1656,8 +1876,8 @@ impl Portfolio {
             };
             return refuse(InsufficientDepth, facts);
         }
-        let sleeve_cash = self.sleeve_spendable_cash(Sleeve::of_key(&i.key), now)?;
-        let affordable = self.size_with_costs(i, q, sleeve_cash)?;
+        let sleeve_cash = self.sleeve_spendable_cash(sleeve, now)?;
+        let affordable = self.size_with_costs(i, q, sleeve_cash, product)?;
         if units > affordable {
             let facts = RefusalFacts {
                 affordable_units: Some(affordable),
@@ -1668,11 +1888,7 @@ impl Portfolio {
             return refuse(InsufficientCash, facts);
         }
         // Only the sleeve this order spends from reads these marks.
-        if let Some(stale) = self
-            .stale_marks_in(now, Sleeve::of_key(&i.key))
-            .into_iter()
-            .next()
-        {
+        if let Some(stale) = self.stale_marks_in(now, sleeve).into_iter().next() {
             let facts = RefusalFacts {
                 mark_age_ms: Some(stale.age_ms),
                 max_age_ms: Some(MAX_FINANCIAL_AGE_MS),
@@ -1690,9 +1906,12 @@ impl Portfolio {
                 .checked_mul(Amount::from_unsigned(units))?;
             let cost = notional.checked_add(
                 policy
-                    .charge(CostOrder::delivery(
+                    .charge(CostOrder::of(
                         Side::Buy,
-                        i.cost_class(),
+                        CostKind {
+                            class: i.cost_class(),
+                            settlement: product.settlement(),
+                        },
                         Money::try_from(notional)?,
                     ))?
                     .amount(),
@@ -1711,6 +1930,7 @@ impl Portfolio {
         // The risk gate comes last so a refused limit never hides a cheaper
         // reason. A sell never reaches this branch: risk cannot block an exit.
         let action = crate::risk::RiskAction::Buy {
+            sleeve,
             key: &i.key,
             units,
             price,
@@ -1725,7 +1945,7 @@ impl Portfolio {
             );
         }
         let mut next = self.clone();
-        next.buy(now, i, q, units)?;
+        next.buy(now, i, q, units, sleeve)?;
         next.model_led = true;
         next.fills.last_mut().expect("fill").decision_id = Some(decision.into());
         let p = next.positions.get_mut(&i.key).expect("bought position");
@@ -1737,14 +1957,19 @@ impl Portfolio {
         *self = next;
         Ok(Ok(()))
     }
-    /// Units of `key` held that were bought in the same exchange session as
-    /// `now`: the intraday portion of the next sale, capped by `selling` units
-    /// and by what earlier same-session sales already matched.
-    fn intraday_units(&self, key: &str, now: i64, selling: u64) -> Result<u64> {
+    /// Units of `held` that the next sale of `selling` units sells intraday.
+    /// An MIS lot only ever holds units bought this session, so all of them.
+    /// Any other lot counts the units bought in `now`'s exchange session,
+    /// less what earlier same-session sales already matched.
+    fn intraday_units(&self, held: &Position, now: i64, selling: u64) -> Result<u64> {
+        if held.product == Product::Mis {
+            return Ok(selling);
+        }
+        let key = &held.instrument.key;
         let today = crate::time::Timestamp::from_epoch_millis(now)?.ist_date();
         let mut bought = 0_u64;
         let mut sold = 0_u64;
-        for fill in self.fills.iter().filter(|fill| fill.instrument.key == key) {
+        for fill in self.fills.iter().filter(|fill| &fill.instrument.key == key) {
             if crate::time::Timestamp::from_epoch_millis(fill.at)?.ist_date() != today {
                 continue;
             }
@@ -1757,38 +1982,52 @@ impl Portfolio {
         Ok(selling.min(bought.saturating_sub(sold)))
     }
 
-    fn size_with_costs(&self, i: &Instrument, q: &Quote, budget: Amount) -> Result<u64> {
+    fn size_with_costs(
+        &self,
+        i: &Instrument,
+        q: &Quote,
+        budget: Amount,
+        product: Product,
+    ) -> Result<u64> {
         let policy = self.fee_policy(&i.key)?;
         let price = Self::execution_with_costs(q.ask, i.tick, true, &policy)?;
         Ok(policy.affordable_cash_lots(
             price,
             budget,
             i64::try_from(q.ask_units)?,
-            i.cost_class(),
+            CostKind {
+                class: i.cost_class(),
+                settlement: product.settlement(),
+            },
             false,
             0,
         )?)
     }
-    pub fn enter(&mut self, now: i64, i: &Instrument, q: &Quote) -> Result<bool> {
+    /// The legacy momentum entry: a buy for `sleeve` sized to its spendable
+    /// cash, in the sleeve's entry product.
+    pub fn enter(&mut self, now: i64, sleeve: SleeveId, i: &Instrument, q: &Quote) -> Result<bool> {
+        let at_minute = minute(now)?;
         if self.halted
             || self.stopped
             || self.closed
-            || minute(now)? >= self.settings.legacy_entry_cutoff_minute
+            || at_minute >= self.settings.legacy_entry_cutoff_minute
+            || (sleeve == SleeveId::CashIntraday && at_minute >= self.mis.entry_cutoff_minute)
             || self.positions.contains_key(&i.key)
             || q.ask < q.bid
             || !q.fresh(now, MAX_FINANCIAL_AGE_MS)
-            || !self.stale_marks_in(now, Sleeve::of_key(&i.key)).is_empty()
+            || !self.stale_marks_in(now, sleeve).is_empty()
         {
             return Ok(false);
         }
-        let budget = self.sleeve_spendable_cash(Sleeve::of_key(&i.key), now)?;
-        let units = self.size_with_costs(i, q, budget)?;
+        let budget = self.sleeve_spendable_cash(sleeve, now)?;
+        let units = self.size_with_costs(i, q, budget, sleeve.entry_product())?;
         if units == 0 {
             return Ok(false);
         }
         let policy = self.fee_policy(&i.key)?;
         let price = Self::execution_with_costs(q.ask, i.tick, true, &policy)?;
         let action = crate::risk::RiskAction::Buy {
+            sleeve,
             key: &i.key,
             units,
             price,
@@ -1796,7 +2035,7 @@ impl Portfolio {
         if matches!(self.risk_admit(&action, now)?, Some(Err(_))) {
             return Ok(false);
         }
-        self.buy(now, i, q, units)?;
+        self.buy(now, i, q, units, sleeve)?;
         self.risk_record(&action, now)?;
         Ok(true)
     }
@@ -1827,6 +2066,15 @@ pub enum Refusal {
     SizingPolicyExceeded,
     /// The order is larger than the contract's exchange freeze quantity.
     OptionFreezeQuantity,
+    /// The instrument is not of the segment the ordering sleeve trades.
+    SleeveSegmentMismatch,
+    /// Another sleeve holds this instrument; sleeves never share a lot.
+    HeldByOtherSleeve,
+    /// The sleeve holds this instrument under another product, such as an
+    /// MIS lot carried as CNC, which only unwinds.
+    HeldProductMismatch,
+    /// A cash intraday (MIS) buy at or after the MIS entry cutoff.
+    MisEntryCutoffReached,
     /// The paper risk gate refused the order: a reducing latch, an exposure
     /// cap, a rate window or no equity to measure. Carries the exact code.
     RiskExposure(crate::risk::RiskRefusal),
@@ -1844,6 +2092,9 @@ impl Refusal {
             Self::RiskExposure(refusal) => match refusal {
                 crate::risk::RiskRefusal::Reducing => {
                     "the paper risk limit is reducing, so no new risk"
+                }
+                crate::risk::RiskRefusal::SleeveReducing => {
+                    "this sleeve's risk limit is reducing, so no new risk here"
                 }
                 crate::risk::RiskRefusal::OrderNotional => {
                     "the order was larger than the per-order risk limit"
@@ -1933,6 +2184,22 @@ impl Refusal {
             Self::SellCashNegative => (
                 "sell_cash_negative",
                 "the sell's costs would leave cash negative",
+            ),
+            Self::SleeveSegmentMismatch => (
+                "sleeve_segment_mismatch",
+                "the instrument is not traded by this sleeve",
+            ),
+            Self::HeldByOtherSleeve => (
+                "held_by_other_sleeve",
+                "another sleeve already holds this instrument",
+            ),
+            Self::HeldProductMismatch => (
+                "held_product_mismatch",
+                "the sleeve holds this instrument under another product",
+            ),
+            Self::MisEntryCutoffReached => (
+                "mis_entry_cutoff_reached",
+                "intraday entries stop at the MIS entry cutoff",
             ),
             Self::RiskExposure(refusal) => {
                 (refusal.code(), "the paper risk limit refused the order")
@@ -2484,6 +2751,8 @@ mod execution_settings_tests {
             instrument.key.clone(),
             Position {
                 instrument: instrument.clone(),
+                sleeve: SleeveId::CashIntraday,
+                product: Product::Mis,
                 units: 1,
                 entry: Price::try_from(a("100")).unwrap(),
                 mark: Price::try_from(a("100")).unwrap(),
@@ -2518,6 +2787,8 @@ mod execution_settings_tests {
                 instrument.key.clone(),
                 Position {
                     instrument: instrument.clone(),
+                    sleeve: SleeveId::CashIntraday,
+                    product: Product::Mis,
                     units: 1,
                     entry: Price::try_from(a("100")).unwrap(),
                     mark: Price::try_from(a("100")).unwrap(),
@@ -2595,11 +2866,14 @@ mod execution_settings_tests {
                 now,
                 &instrument,
                 &quote,
-                true,
-                1,
-                price("200"),
-                exit,
-                decision,
+                PlanOrder {
+                    sleeve: SleeveId::CashIntraday,
+                    buy: true,
+                    units: 1,
+                    max_price: price("200"),
+                    exit,
+                    decision,
+                },
             )
             .unwrap()
             .unwrap()
@@ -2687,11 +2961,14 @@ mod execution_settings_tests {
             now,
             &instrument,
             &quotes(now, 10)[&instrument.key],
-            true,
-            5,
-            price("200"),
-            ExitIntent::default(),
-            "d1",
+            PlanOrder {
+                sleeve: SleeveId::CashIntraday,
+                buy: true,
+                units: 5,
+                max_price: price("200"),
+                exit: ExitIntent::default(),
+                decision: "d1",
+            },
         )
         .unwrap()
         .unwrap();
@@ -2774,18 +3051,33 @@ mod execution_settings_tests {
             now,
             &i,
             &q,
-            true,
-            10,
-            Price::parse("101").unwrap(),
-            ExitIntent::default(),
-            "buy",
+            PlanOrder {
+                sleeve: SleeveId::CashIntraday,
+                buy: true,
+                units: 10,
+                max_price: Price::parse("101").unwrap(),
+                exit: ExitIntent::default(),
+                decision: "buy",
+            },
         )
         .unwrap()
         .unwrap();
         assert!(
-            book.execute_plan(now, &i, &q, false, 10, price, ExitIntent::default(), "sell")
-                .unwrap()
-                .is_err()
+            book.execute_plan(
+                now,
+                &i,
+                &q,
+                PlanOrder {
+                    sleeve: SleeveId::CashIntraday,
+                    buy: false,
+                    units: 10,
+                    max_price: price,
+                    exit: ExitIntent::default(),
+                    decision: "sell"
+                }
+            )
+            .unwrap()
+            .is_err()
         );
         assert_eq!(book.positions[&i.key].units, 10);
     }
@@ -2818,14 +3110,17 @@ mod execution_settings_tests {
                 now,
                 &i,
                 &quote("100"),
-                true,
-                2,
-                price("100"),
-                ExitIntent {
-                    stop: Some(price("95")),
-                    ..ExitIntent::default()
+                PlanOrder {
+                    sleeve: SleeveId::CashIntraday,
+                    buy: true,
+                    units: 2,
+                    max_price: price("100"),
+                    exit: ExitIntent {
+                        stop: Some(price("95")),
+                        ..ExitIntent::default()
+                    },
+                    decision: "open",
                 },
-                "open",
             )
             .unwrap()
             .unwrap();
@@ -2862,6 +3157,16 @@ mod stale_mark_scope_tests {
                 }
                 .into(),
                 tick: price("0.05"),
+            },
+            sleeve: if key.starts_with("NSE_FO|") {
+                SleeveId::Options
+            } else {
+                SleeveId::CashIntraday
+            },
+            product: if key.starts_with("NSE_FO|") {
+                Product::Nrml
+            } else {
+                Product::Mis
             },
             units: 1,
             entry: price("100"),
@@ -2901,7 +3206,8 @@ mod stale_mark_scope_tests {
             held("NSE_FO|NIFTY26DEC25000CE", now - 600_000),
         );
         assert!(
-            book.enter(now, &cash, &quote).unwrap(),
+            book.enter(now, SleeveId::CashIntraday, &cash, &quote)
+                .unwrap(),
             "an old options mark must not block a cash entry"
         );
         let mut own = Portfolio::with_capital(a("5000"));
@@ -2911,7 +3217,8 @@ mod stale_mark_scope_tests {
             held("NSE_EQ|INE000000009", now - 600_000),
         );
         assert!(
-            !own.enter(now, &cash, &quote).unwrap(),
+            !own.enter(now, SleeveId::CashIntraday, &cash, &quote)
+                .unwrap(),
             "an old mark in the same sleeve still waits for a fresh quote"
         );
     }
@@ -3019,14 +3326,17 @@ mod quote_order_tests {
             now - 1_000,
             &instrument,
             &quote("100", now - 1_000, now - 1_000),
-            true,
-            2,
-            price("101"),
-            ExitIntent {
-                stop: Some(price("95")),
-                ..ExitIntent::default()
+            PlanOrder {
+                sleeve: SleeveId::CashIntraday,
+                buy: true,
+                units: 2,
+                max_price: price("101"),
+                exit: ExitIntent {
+                    stop: Some(price("95")),
+                    ..ExitIntent::default()
+                },
+                decision: "d1",
             },
-            "d1",
         )
         .unwrap()
         .unwrap();

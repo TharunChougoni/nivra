@@ -7,9 +7,10 @@ use super::{
 };
 use chrono::{Datelike, NaiveDate};
 use nivra_core::{
-    finance::{Amount, CostClass, CostOrder, CostStack, Money, Price, Side},
+    book::SleeveId,
+    finance::{Amount, CostClass, CostKind, CostOrder, CostStack, Money, Price, Side},
     quant::OptionKind,
-    sleeve::{HoldingRisk, SizingInput, Sleeve, size},
+    sleeve::{HoldingRisk, SizingInput, size},
     spread::{SpreadModel, SpreadScale},
     time::ist_minute,
 };
@@ -460,12 +461,18 @@ impl Run {
             return Ok(cost);
         }
         let turnover = Money::try_from(paise(ask).checked_mul(units(lot))?)?;
-        let lot_cash = self
-            .costs
-            .cash_requirement(turnover, CostClass::Option, false, 0)?;
-        let round_trip = self
-            .costs
-            .cash_requirement(turnover, CostClass::Option, true, 2)?;
+        let lot_cash = self.costs.cash_requirement(
+            turnover,
+            CostKind::delivery(CostClass::Option),
+            false,
+            0,
+        )?;
+        let round_trip = self.costs.cash_requirement(
+            turnover,
+            CostKind::delivery(CostClass::Option),
+            true,
+            2,
+        )?;
         let turnover_value = turnover.amount().to_f64();
         let cost = LotCost {
             lot_cash_paise: ceil_paise(lot_cash.amount())?,
@@ -488,7 +495,7 @@ impl Run {
             Price::try_from(paise(ask).checked_mul(units(lot))?)?,
             self.cash,
             i64::MAX,
-            CostClass::Option,
+            CostKind::delivery(CostClass::Option),
             false,
             0,
         )?;
@@ -877,7 +884,7 @@ impl Run {
             positions,
             instruments,
             book: ActionBook {
-                sleeve: Sleeve::Options,
+                sleeve: SleeveId::Options,
                 equity_paise: floor_paise(equity)?,
                 cash_paise: floor_paise(self.cash)?,
                 open_positions: day.held.len() as u64,
@@ -1011,7 +1018,7 @@ impl Run {
             ask_units: depth,
             lot,
             costs: &self.costs,
-            class: CostClass::Option,
+            kind: CostKind::delivery(CostClass::Option),
             conviction: match action.conviction {
                 Some(value) if value > 0.0 && value <= 1.0 => Amount::parse(&value.to_string())?,
                 Some(_) => return Ok(Err("action_conviction_invalid")),

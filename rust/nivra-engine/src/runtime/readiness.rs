@@ -165,9 +165,9 @@ pub(super) fn report(c: &Config, now_ms: i64) -> Result<Value> {
     )
     .map_err(|_| Fail::new("target_session_time_invalid"))?;
     let mut research = json!({"status":"disabled","reason":"research_tools_not_configured"});
-    let mut report = match c.planner_config.as_deref() {
+    let mut report = match c.planner.as_ref() {
         None => blocked("planner_config_missing"),
-        Some(path) => match planner::PlannerConfig::load_for_session(path, session) {
+        Some(_) => match c.planner().map(Option::unwrap_or_default) {
             Ok(cfg) if cfg.uses_pi_paper() => {
                 if let Some(settings) = cfg.research_tools.as_ref() {
                     research = super::harness::research_status(settings);
@@ -259,7 +259,8 @@ pub(super) fn snapshot_for_config(c: &Config, now_ms: i64) -> Result<Value> {
 /// CLI entry point for a read-only readiness preview with an injectable clock.
 pub fn entry(path: &Path, now_ms: i64) -> ExitCode {
     let result = (|| -> Result<Value> {
-        let bytes = crate::read_bounded(path, 16384).map_err(|_| Fail::new("config_unreadable"))?;
+        let bytes = crate::read_bounded(path, crate::runtime::config::CONFIG_MAX_BYTES)
+            .map_err(|_| Fail::new("config_unreadable"))?;
         let c: Config = serde_json::from_slice(&bytes).map_err(|_| Fail::new("config_invalid"))?;
         c.validate()?;
         snapshot_for_config(&c, now_ms)

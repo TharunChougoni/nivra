@@ -22,7 +22,7 @@ test("every route shows its recorded data from the fixture day", async () => {
   await mountWorkspace();
   await screen.findByRole("heading", { level: 1, name: "Overview" });
   await waitFor(() => assert.match(text(), /₹24,9\d,\d{3}\.\d{2}/));
-  assert.match(text(), /Stock strategies/);
+  assert.match(text(), /Intraday stocks/);
   assert.match(text(), /Opening range breakout with depth/);
   assert.match(text(), /The last market read failed/);
   assert.match(text(), /Paper risk/);
@@ -236,12 +236,15 @@ test("risk reducing mode and degraded coverage render in plain language", async 
           high_water: "25000.00",
           daily_loss: "3200.00",
           drawdown: "0.00",
-          latch: {
-            reason: { sleeve_loss: "options" },
-            at_ms: 1732074000000,
-            loss: "3200.00",
-            limit: "3000.00",
-          },
+          latches: [
+            {
+              scope: { sleeve: "options" },
+              reason: "daily_loss",
+              at_ms: 1732074000000,
+              loss: "3200.00",
+              limit: "3000.00",
+            },
+          ],
         },
       }),
     },
@@ -254,7 +257,7 @@ test("risk reducing mode and degraded coverage render in plain language", async 
   assert.match(riskPanel.textContent ?? "", /Degraded \(settled ledger\)/);
   assert.match(
     riskPanel.textContent ?? "",
-    /Nifty options loss limit reached/,
+    /Nifty options: daily loss limit reached/,
   );
   assert.match(
     text(),
@@ -264,7 +267,7 @@ test("risk reducing mode and degraded coverage render in plain language", async 
 
 /** One selection history row with the fixture's own ids. */
 const selectionRow = (over: Record<string, unknown> = {}) => ({
-  sleeve: "cash",
+  sleeve: "cash_intraday",
   authority: "host",
   session: "2026-11-20",
   cutoff_ms: 1_792_122_300_000,
@@ -403,7 +406,7 @@ test("the sleeve row names its writer, risk, marks and inherited lots", async ()
         ...b,
         sleeves: [
           {
-            sleeve: "cash",
+            sleeve: "cash_intraday",
             capital: "12000.00",
             cash: "4000.00",
             equity: "12100.00",
@@ -411,7 +414,7 @@ test("the sleeve row names its writer, risk, marks and inherited lots", async ()
             exposure: "8100.00",
             open_positions: 2,
             evidence: {
-              sleeve: "cash",
+              sleeve: "cash_intraday",
               open_positions: 2,
               oldest_mark_age_ms: 1200,
               stale_marks: 1,
@@ -420,17 +423,20 @@ test("the sleeve row names its writer, risk, marks and inherited lots", async ()
             risk: {
               enabled: true,
               mode: "reducing",
-              latch: {
-                reason: { sleeve_loss: "cash" },
-                at_ms: 1732074000000,
-                loss: "3200.00",
-                limit: "3000.00",
-              },
+              latches: [
+                {
+                  scope: { sleeve: "cash_intraday" },
+                  reason: "daily_loss",
+                  at_ms: 1732074000000,
+                  loss: "3200.00",
+                  limit: "3000.00",
+                },
+              ],
             },
             entries: {
               status: "active",
               reason: null,
-              assignment: { sleeve: "cash", writer: "strat-abc", generation: 4 },
+              assignment: { sleeve: "cash_intraday", writer: "strat-abc", generation: 4 },
               writers: [
                 { kind: "strategy_run", id: "strat-abc", basis: "accepted" },
               ],
@@ -452,7 +458,7 @@ test("the sleeve row names its writer, risk, marks and inherited lots", async ()
               stale_marks: 0,
               max_age_ms: 2000,
             },
-            risk: { enabled: true, mode: "reducing", latch: null },
+            risk: { enabled: true, mode: "reducing", latches: [] },
             entries: {
               status: "standing_down",
               reason: "plan_has_no_action_here",

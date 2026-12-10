@@ -158,34 +158,7 @@ impl BookStore {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                let tables: i64 =
-                    tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-                if tables != 0 {
-                    return Err(Error("book_store_not_v2"));
-                }
-                tx.execute_batch(SCHEMA)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-                create(&tx, book_id, sleeve_capitals, initial_session, now_ms)?;
-            }
-            SCHEMA_VERSION => {
-                let stored: String =
-                    tx.query_row("SELECT book_id FROM book WHERE id = 1", [], |row| {
-                        row.get(0)
-                    })?;
-                if stored != book_id {
-                    return Err(Error("book_id_mismatch"));
-                }
-                if capitals(&tx)? != *sleeve_capitals {
-                    return Err(Error("sleeve_capital_mismatch"));
-                }
-            }
-            _ => return Err(Error("book_store_schema_unknown")),
-        }
-        tx.commit()?;
+        init_connection(&mut db, book_id, sleeve_capitals, initial_session, now_ms)?;
         Ok(Self { db })
     }
 
@@ -197,109 +170,31 @@ impl BookStore {
 
     /// The book from its materialized views.
     pub fn load(&self) -> Result<BookState> {
-        rows::load(&self.db)
+        load_connection(&self.db)
     }
 
     /// Close `session` for new fills. Closing twice keeps the first time.
     pub fn close_session(&mut self, session: NaiveDate, now_ms: i64) -> Result<()> {
-        let changed = self.db.execute(
-            "UPDATE sessions SET closed_ms = coalesce(closed_ms, ?2) WHERE session = ?1",
-            params![text(session), now_ms],
-        )?;
-        if changed == 0 {
-            return Err(Error("session_unknown"));
-        }
-        Ok(())
+        close_session_tx(&self.db, session, now_ms)
     }
 
     /// Append one fill and move its sleeve's lot and cash, once per order.
     /// A repeat of a recorded order with the same fill changes nothing; a
     /// different fill under a recorded order id is refused.
     pub fn record_fill(&mut self, fill: &Fill, costs: &CostStack) -> Result<FillOutcome> {
-        let body = serde_json::to_string(costs).map_err(|_| Error("cost_stack_invalid"))?;
-        let digest = sha256_hex(body.as_bytes());
         let tx = self.immediate()?;
-        if let Some((stored, fee_paise, stored_digest, seq)) =
-            rows::fill_by_order(&tx, &fill.order_id)?
-        {
-            if stored != *fill || stored_digest != digest {
-                return Err(Error("order_id_conflict"));
-            }
-            return Ok(FillOutcome {
-                seq,
-                fee_paise,
-                duplicate: true,
-            });
-        }
-        ensure_open(&tx, fill.session)?;
-        let mut book = rows::load(&tx)?;
-        let applied = book.apply_fill(fill, costs)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO cost_stacks (sha256, body) VALUES (?1, ?2)",
-            params![digest, body],
-        )?;
-        let seq = next_seq(&tx)?;
-        let (side, availability, reason) = match fill.side {
-            FillSide::Buy => ("buy", nivra_core::book::Availability::Settled, None),
-            FillSide::Sell { proceeds, reason } => ("sell", proceeds, Some(reason.as_str())),
-        };
-        tx.execute(
-            "INSERT INTO fills (seq, order_id, session, sleeve, product, symbol, class, side,
-                 units, price_paise, fee_paise, cost_stack, availability, settles_on,
-                 exit_reason, at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-            params![
-                seq,
-                fill.order_id,
-                text(fill.session),
-                fill.sleeve.as_str(),
-                fill.product.as_str(),
-                fill.symbol,
-                rows::class_name(fill.class),
-                side,
-                signed(fill.units)?,
-                fill.price_paise,
-                applied.fee_paise,
-                digest,
-                availability.as_str(),
-                availability.settles_on().map(text),
-                reason,
-                fill.at_ms,
-            ],
-        )?;
-        rows::insert_cash(&tx, seq, fill.at_ms, &applied.cash)?;
-        let sleeve = book.sleeve(fill.sleeve);
-        rows::write_positions(&tx, fill.sleeve, Some(&fill.symbol), sleeve)?;
-        rows::write_cash(&tx, fill.sleeve, &sleeve.cash)?;
+        let outcome = record_fill_tx(&tx, fill, costs)?;
         tx.commit()?;
-        Ok(FillOutcome {
-            seq,
-            fee_paise: applied.fee_paise,
-            duplicate: false,
-        })
+        Ok(outcome)
     }
 
     /// Append one position event and move its sleeve's lots and cash, once
     /// per event id.
     pub fn record_position_event(&mut self, record: &EventRecord) -> Result<EventOutcome> {
         let tx = self.immediate()?;
-        if let Some((stored, seq)) = rows::event_by_id(&tx, &record.event_id)? {
-            if stored != *record {
-                return Err(Error("event_id_conflict"));
-            }
-            return Ok(EventOutcome {
-                seq,
-                duplicate: true,
-            });
-        }
-        ensure_open(&tx, record.session)?;
-        let mut book = rows::load(&tx)?;
-        let seq = apply_event(&tx, &mut book, record)?;
+        let outcome = record_position_event_tx(&tx, record)?;
         tx.commit()?;
-        Ok(EventOutcome {
-            seq,
-            duplicate: false,
-        })
+        Ok(outcome)
     }
 
     pub fn upsert_latch(&mut self, latch: &RiskLatch) -> Result<()> {
@@ -342,19 +237,7 @@ impl BookStore {
         now_ms: i64,
     ) -> Result<AuthorityChange> {
         let tx = self.immediate()?;
-        let mut book = rows::load(&tx)?;
-        let change = book.advance_options(schedule, minute, now_ms)?;
-        if change.after != change.before {
-            rows::write_authority(&tx, change.after, now_ms)?;
-        }
-        if change.became_stuck() {
-            for latch in book.risk().latches().filter(|latch| {
-                latch.scope == RiskScope::Sleeve(SleeveId::Options)
-                    && latch.kind == LatchKind::StuckPosition
-            }) {
-                rows::write_latch(&tx, latch)?;
-            }
-        }
+        let change = advance_options_tx(&tx, schedule, minute, now_ms)?;
         tx.commit()?;
         Ok(change)
     }
@@ -363,22 +246,7 @@ impl BookStore {
     /// Returns how many lots were marked.
     pub fn checkpoint_marks(&mut self, marks: &[MarkUpdate]) -> Result<usize> {
         let tx = self.immediate()?;
-        let mut marked = 0;
-        {
-            let mut update = tx.prepare(
-                "UPDATE positions SET mark_paise = ?4, mark_ms = ?5
-                 WHERE sleeve = ?1 AND product = ?2 AND symbol = ?3",
-            )?;
-            for mark in marks {
-                marked += update.execute(params![
-                    mark.sleeve.as_str(),
-                    mark.product.as_str(),
-                    mark.symbol,
-                    mark.mark.paise,
-                    mark.mark.ms,
-                ])?;
-            }
-        }
+        let marked = checkpoint_marks_tx(&tx, marks)?;
         tx.commit()?;
         Ok(marked)
     }
@@ -519,71 +387,7 @@ impl BookStore {
     /// ledger, sleeve cash and lots to match to the paisa and the unit.
     pub fn reconcile_full(&self) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
-        let opening = Opening {
-            session: day(
-                &tx.query_row("SELECT min(session) FROM sessions", [], |row| {
-                    row.get::<_, String>(0)
-                })?,
-            )?,
-            capitals: capitals(&tx)?,
-        };
-        let mut log: Vec<(i64, LogEntry)> = Vec::new();
-        let sql = format!("SELECT {} FROM fills", rows::FILL_COLUMNS);
-        let mut statement = tx.prepare(&sql)?;
-        let mut cursor = statement.query([])?;
-        while let Some(row) = cursor.next()? {
-            let (fill, fee_paise, cost_stack, seq) = rows::fill(row)?;
-            log.push((
-                seq,
-                LogEntry::Fill {
-                    fill,
-                    fee_paise,
-                    cost_stack,
-                },
-            ));
-        }
-        let sql = format!("SELECT {} FROM position_events", rows::EVENT_COLUMNS);
-        let mut statement = tx.prepare(&sql)?;
-        let mut cursor = statement.query([])?;
-        while let Some(row) = cursor.next()? {
-            let (record, seq) = rows::event(row)?;
-            log.push((seq, LogEntry::Event(record)));
-        }
-        let mut statement = tx.prepare("SELECT seq, to_session FROM rollovers")?;
-        let mut cursor = statement.query([])?;
-        while let Some(row) = cursor.next()? {
-            let to_session = day(&row.get::<_, String>(1)?)?;
-            log.push((row.get(0)?, LogEntry::Roll { to_session }));
-        }
-        log.sort_by_key(|(seq, _)| *seq);
-        let next_seq: i64 = tx.query_row("SELECT next_seq FROM book", [], |row| row.get(0))?;
-        if log.last().is_some_and(|(seq, _)| *seq >= next_seq)
-            || log.windows(2).any(|pair| pair[0].0 == pair[1].0)
-        {
-            return Err(Error("reconcile_sequence_invalid"));
-        }
-        let mut costs = BTreeMap::new();
-        let mut statement = tx.prepare("SELECT sha256, body FROM cost_stacks")?;
-        let mut cursor = statement.query([])?;
-        while let Some(row) = cursor.next()? {
-            let digest: String = row.get(0)?;
-            let body: String = row.get(1)?;
-            if sha256_hex(body.as_bytes()) != digest {
-                return Err(Error("reconcile_cost_stack_digest"));
-            }
-            let stack: CostStack =
-                serde_json::from_str(&body).map_err(|_| Error("book_store_row_invalid"))?;
-            costs.insert(digest, stack);
-        }
-        let log: Vec<LogEntry> = log.into_iter().map(|(_, entry)| entry).collect();
-        reconcile_from_logs(
-            &opening,
-            &log,
-            &costs,
-            &rows::ledger(&tx)?,
-            &rows::load(&tx)?,
-        )?;
-        Ok(())
+        reconcile_connection(&tx)
     }
 
     /// Leave closed `from_session` for `to_session`: settle due proceeds,
@@ -598,81 +402,9 @@ impl BookStore {
         now_ms: i64,
     ) -> Result<RolloverOutcome> {
         let tx = self.immediate()?;
-        let done: Option<(String, i64, i64, i64)> = tx
-            .query_row(
-                "SELECT to_session, seq, settled_paise, events FROM rollovers
-                 WHERE from_session = ?1",
-                [text(from_session)],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()?;
-        if let Some((stored_to, seq, settled_paise, events)) = done {
-            if day(&stored_to)? != to_session {
-                return Err(Error("rollover_target_mismatch"));
-            }
-            return Ok(RolloverOutcome {
-                seq,
-                settled_paise,
-                events,
-                replayed: true,
-            });
-        }
-        let mut book = rows::load(&tx)?;
-        if book.session() != from_session {
-            return Err(Error("rollover_from_not_current"));
-        }
-        let closed: Option<i64> = tx.query_row(
-            "SELECT closed_ms FROM sessions WHERE session = ?1",
-            [text(from_session)],
-            |row| row.get(0),
-        )?;
-        book.rollover_ready()?;
-        if closed.is_none() {
-            return Err(Error("rollover_session_open"));
-        }
-        let seq = next_seq(&tx)?;
-        let settled = book.start_session(to_session)?;
-        let settled_paise: i64 = settled
-            .iter()
-            .filter(|entry| entry.availability == nivra_core::book::Availability::Settled)
-            .map(|entry| entry.delta_paise)
-            .sum();
-        rows::insert_cash(&tx, seq, now_ms, &settled)?;
-        tx.execute(
-            "INSERT INTO sessions (session, opened_ms) VALUES (?1, ?2)",
-            params![text(to_session), now_ms],
-        )?;
-        let mut events = 0;
-        for action in corporate_actions {
-            for record in book.corporate_records(action, now_ms)? {
-                apply_event(&tx, &mut book, &record)?;
-                events += 1;
-            }
-        }
-        for (id, sleeve) in book.sleeves() {
-            rows::write_positions(&tx, id, None, sleeve)?;
-            rows::write_cash(&tx, id, &sleeve.cash)?;
-        }
-        rows::write_authority(&tx, book.authority(), now_ms)?;
-        tx.execute(
-            "INSERT INTO rollovers (from_session, to_session, seq, settled_paise, events, at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                text(from_session),
-                text(to_session),
-                seq,
-                settled_paise,
-                events,
-                now_ms
-            ],
-        )?;
+        let outcome = rollover_tx(&tx, from_session, to_session, corporate_actions, now_ms)?;
         tx.commit()?;
-        Ok(RolloverOutcome {
-            seq,
-            settled_paise,
-            events,
-            replayed: false,
-        })
+        Ok(outcome)
     }
 
     /// Write a consistent copy of the book to `dest`, which must not exist.
@@ -686,6 +418,403 @@ impl BookStore {
         fs::set_permissions(dest, fs::Permissions::from_mode(0o600))?;
         Ok(())
     }
+}
+
+/// Whether `db` carries the v2 `paper.sqlite` schema.
+pub fn is_v2(db: &Connection) -> Result<bool> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(version == SCHEMA_VERSION)
+}
+
+/// Initialize a v2 `paper.sqlite` ledger on an open connection, or validate an
+/// existing v2 ledger's `book_id` and sleeve capitals.
+pub fn init_connection(
+    db: &mut Connection,
+    book_id: &str,
+    sleeve_capitals: &BTreeMap<SleeveId, i64>,
+    initial_session: NaiveDate,
+    now_ms: i64,
+) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    match version {
+        0 => {
+            let tables: i64 =
+                tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+            if tables != 0 {
+                return Err(Error("book_store_not_v2"));
+            }
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            create(&tx, book_id, sleeve_capitals, initial_session, now_ms)?;
+        }
+        SCHEMA_VERSION => {
+            let stored: String =
+                tx.query_row("SELECT book_id FROM book WHERE id = 1", [], |row| {
+                    row.get(0)
+                })?;
+            if stored != book_id {
+                return Err(Error("book_id_mismatch"));
+            }
+            if capitals(&tx)? != *sleeve_capitals {
+                return Err(Error("sleeve_capital_mismatch"));
+            }
+        }
+        _ => return Err(Error("book_store_schema_unknown")),
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Load the materialized v2 book state from any open connection.
+pub fn load_connection(db: &Connection) -> Result<BookState> {
+    rows::load(db)
+}
+
+/// Read the current options authority from any open connection.
+pub fn authority_connection(db: &Connection) -> Result<OptionsAuthority> {
+    rows::authority(db)
+}
+
+/// Write `authority` inside an active transaction.
+pub fn set_authority_tx(tx: &Connection, authority: OptionsAuthority, now_ms: i64) -> Result<()> {
+    rows::write_authority(tx, authority, now_ms)
+}
+
+/// Close `session` for new fills. Closing twice keeps the first time.
+pub fn close_session_tx(db: &Connection, session: NaiveDate, now_ms: i64) -> Result<()> {
+    let changed = db.execute(
+        "UPDATE sessions SET closed_ms = coalesce(closed_ms, ?2) WHERE session = ?1",
+        params![text(session), now_ms],
+    )?;
+    if changed == 0 {
+        return Err(Error("session_unknown"));
+    }
+    Ok(())
+}
+
+/// Intern `costs` in `cost_stacks` and return its SHA-256 hex digest.
+pub fn intern_cost_stack_tx(tx: &Connection, costs: &CostStack) -> Result<String> {
+    let body = serde_json::to_string(costs).map_err(|_| Error("cost_stack_invalid"))?;
+    let digest = sha256_hex(body.as_bytes());
+    tx.execute(
+        "INSERT OR IGNORE INTO cost_stacks (sha256, body) VALUES (?1, ?2)",
+        params![digest, body],
+    )?;
+    Ok(digest)
+}
+
+/// Load one interned `CostStack` by its SHA-256 hex digest.
+pub fn read_cost_stack(db: &Connection, sha256: &str) -> Result<CostStack> {
+    let body: String = db
+        .query_row(
+            "SELECT body FROM cost_stacks WHERE sha256 = ?1",
+            [sha256],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(Error("reconcile_cost_stack_missing"))?;
+    if sha256_hex(body.as_bytes()) != sha256 {
+        return Err(Error("reconcile_cost_stack_digest"));
+    }
+    serde_json::from_str(&body).map_err(|_| Error("book_store_row_invalid"))
+}
+
+/// Append one fill and update its sleeve's materialized lot and cash inside an
+/// active transaction.
+pub fn record_fill_tx(tx: &Transaction<'_>, fill: &Fill, costs: &CostStack) -> Result<FillOutcome> {
+    let body = serde_json::to_string(costs).map_err(|_| Error("cost_stack_invalid"))?;
+    let digest = sha256_hex(body.as_bytes());
+    if let Some((stored, fee_paise, stored_digest, seq)) = rows::fill_by_order(tx, &fill.order_id)?
+    {
+        if stored != *fill || stored_digest != digest {
+            return Err(Error("order_id_conflict"));
+        }
+        return Ok(FillOutcome {
+            seq,
+            fee_paise,
+            duplicate: true,
+        });
+    }
+    ensure_open(tx, fill.session)?;
+    let mut book = rows::load(tx)?;
+    let applied = book.apply_fill(fill, costs)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO cost_stacks (sha256, body) VALUES (?1, ?2)",
+        params![digest, body],
+    )?;
+    let seq = next_seq(tx)?;
+    let (side, availability, reason) = match fill.side {
+        FillSide::Buy => ("buy", nivra_core::book::Availability::Settled, None),
+        FillSide::Sell { proceeds, reason } => ("sell", proceeds, Some(reason.as_str())),
+    };
+    tx.execute(
+        "INSERT INTO fills (seq, order_id, session, sleeve, product, symbol, class, side,
+             units, price_paise, fee_paise, cost_stack, availability, settles_on,
+             exit_reason, at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        params![
+            seq,
+            fill.order_id,
+            text(fill.session),
+            fill.sleeve.as_str(),
+            fill.product.as_str(),
+            fill.symbol,
+            rows::class_name(fill.class),
+            side,
+            signed(fill.units)?,
+            fill.price_paise,
+            applied.fee_paise,
+            digest,
+            availability.as_str(),
+            availability.settles_on().map(text),
+            reason,
+            fill.at_ms,
+        ],
+    )?;
+    rows::insert_cash(tx, seq, fill.at_ms, &applied.cash)?;
+    let sleeve = book.sleeve(fill.sleeve);
+    rows::write_positions(tx, fill.sleeve, Some(&fill.symbol), sleeve)?;
+    rows::write_cash(tx, fill.sleeve, &sleeve.cash)?;
+    Ok(FillOutcome {
+        seq,
+        fee_paise: applied.fee_paise,
+        duplicate: false,
+    })
+}
+
+/// Append one position event and update its sleeve's materialized lots and cash
+/// inside an active transaction.
+pub fn record_position_event_tx(
+    tx: &Transaction<'_>,
+    record: &EventRecord,
+) -> Result<EventOutcome> {
+    if let Some((stored, seq)) = rows::event_by_id(tx, &record.event_id)? {
+        if stored != *record {
+            return Err(Error("event_id_conflict"));
+        }
+        return Ok(EventOutcome {
+            seq,
+            duplicate: true,
+        });
+    }
+    ensure_open(tx, record.session)?;
+    let mut book = rows::load(tx)?;
+    let seq = apply_event(tx, &mut book, record)?;
+    Ok(EventOutcome {
+        seq,
+        duplicate: false,
+    })
+}
+
+/// Replace all `daily_loss` and `drawdown` rows in `risk_latch` with `latches`
+/// inside an active transaction, preserving `operator` and `stuck_position`
+/// latches set by other paths.
+pub fn sync_risk_latches_tx(tx: &Connection, latches: &[RiskLatch]) -> Result<()> {
+    for latch in latches {
+        latch.validate()?;
+    }
+    tx.execute(
+        "DELETE FROM risk_latch WHERE kind IN ('daily_loss', 'drawdown')",
+        [],
+    )?;
+    for latch in latches {
+        rows::write_latch(tx, latch)?;
+    }
+    Ok(())
+}
+
+/// Advance the options authority to `minute` and latch the options sleeve on
+/// stuck transition inside an active transaction.
+pub fn advance_options_tx(
+    tx: &Transaction<'_>,
+    schedule: &SlotSchedule,
+    minute: u32,
+    now_ms: i64,
+) -> Result<AuthorityChange> {
+    let mut book = rows::load(tx)?;
+    let change = book.advance_options(schedule, minute, now_ms)?;
+    if change.after != change.before {
+        rows::write_authority(tx, change.after, now_ms)?;
+    }
+    if change.became_stuck() {
+        for latch in book.risk().latches().filter(|latch| {
+            latch.scope == RiskScope::Sleeve(SleeveId::Options)
+                && latch.kind == LatchKind::StuckPosition
+        }) {
+            rows::write_latch(tx, latch)?;
+        }
+    }
+    Ok(change)
+}
+
+/// Record marks on open lots inside an active transaction; a mark for a closed
+/// lot is skipped.
+pub fn checkpoint_marks_tx(tx: &Connection, marks: &[MarkUpdate]) -> Result<usize> {
+    let mut marked = 0;
+    let mut update = tx.prepare(
+        "UPDATE positions SET mark_paise = ?4, mark_ms = ?5
+         WHERE sleeve = ?1 AND product = ?2 AND symbol = ?3",
+    )?;
+    for mark in marks {
+        marked += update.execute(params![
+            mark.sleeve.as_str(),
+            mark.product.as_str(),
+            mark.symbol,
+            mark.mark.paise,
+            mark.mark.ms,
+        ])?;
+    }
+    Ok(marked)
+}
+
+/// Replay every log from opening capital on `db` and prove the cash ledger,
+/// sleeve cash and materialized lots match to the paisa and unit. Works on
+/// read-only and immutable connections.
+pub fn reconcile_connection(db: &Connection) -> Result<()> {
+    let opening = Opening {
+        session: day(
+            &db.query_row("SELECT min(session) FROM sessions", [], |row| {
+                row.get::<_, String>(0)
+            })?,
+        )?,
+        capitals: capitals(db)?,
+    };
+    let mut log: Vec<(i64, LogEntry)> = Vec::new();
+    let sql = format!("SELECT {} FROM fills", rows::FILL_COLUMNS);
+    let mut statement = db.prepare(&sql)?;
+    let mut cursor = statement.query([])?;
+    while let Some(row) = cursor.next()? {
+        let (fill, fee_paise, cost_stack, seq) = rows::fill(row)?;
+        log.push((
+            seq,
+            LogEntry::Fill {
+                fill,
+                fee_paise,
+                cost_stack,
+            },
+        ));
+    }
+    let sql = format!("SELECT {} FROM position_events", rows::EVENT_COLUMNS);
+    let mut statement = db.prepare(&sql)?;
+    let mut cursor = statement.query([])?;
+    while let Some(row) = cursor.next()? {
+        let (record, seq) = rows::event(row)?;
+        log.push((seq, LogEntry::Event(record)));
+    }
+    let mut statement = db.prepare("SELECT seq, to_session FROM rollovers")?;
+    let mut cursor = statement.query([])?;
+    while let Some(row) = cursor.next()? {
+        let to_session = day(&row.get::<_, String>(1)?)?;
+        log.push((row.get(0)?, LogEntry::Roll { to_session }));
+    }
+    log.sort_by_key(|(seq, _)| *seq);
+    let next_seq: i64 = db.query_row("SELECT next_seq FROM book", [], |row| row.get(0))?;
+    if log.last().is_some_and(|(seq, _)| *seq >= next_seq)
+        || log.windows(2).any(|pair| pair[0].0 == pair[1].0)
+    {
+        return Err(Error("reconcile_sequence_invalid"));
+    }
+    let mut costs = BTreeMap::new();
+    let mut statement = db.prepare("SELECT sha256, body FROM cost_stacks")?;
+    let mut cursor = statement.query([])?;
+    while let Some(row) = cursor.next()? {
+        let digest: String = row.get(0)?;
+        let body: String = row.get(1)?;
+        if sha256_hex(body.as_bytes()) != digest {
+            return Err(Error("reconcile_cost_stack_digest"));
+        }
+        let stack: CostStack =
+            serde_json::from_str(&body).map_err(|_| Error("book_store_row_invalid"))?;
+        costs.insert(digest, stack);
+    }
+    let log: Vec<LogEntry> = log.into_iter().map(|(_, entry)| entry).collect();
+    reconcile_from_logs(&opening, &log, &costs, &rows::ledger(db)?, &rows::load(db)?)?;
+    Ok(())
+}
+
+/// Idempotent session rollover inside an active transaction.
+pub fn rollover_tx(
+    tx: &Transaction<'_>,
+    from_session: NaiveDate,
+    to_session: NaiveDate,
+    corporate_actions: &[CorporateAction],
+    now_ms: i64,
+) -> Result<RolloverOutcome> {
+    let done: Option<(String, i64, i64, i64)> = tx
+        .query_row(
+            "SELECT to_session, seq, settled_paise, events FROM rollovers
+             WHERE from_session = ?1",
+            [text(from_session)],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    if let Some((stored_to, seq, settled_paise, events)) = done {
+        if day(&stored_to)? != to_session {
+            return Err(Error("rollover_target_mismatch"));
+        }
+        return Ok(RolloverOutcome {
+            seq,
+            settled_paise,
+            events,
+            replayed: true,
+        });
+    }
+    let mut book = rows::load(tx)?;
+    if book.session() != from_session {
+        return Err(Error("rollover_from_not_current"));
+    }
+    let closed: Option<i64> = tx.query_row(
+        "SELECT closed_ms FROM sessions WHERE session = ?1",
+        [text(from_session)],
+        |row| row.get(0),
+    )?;
+    book.rollover_ready()?;
+    if closed.is_none() {
+        return Err(Error("rollover_session_open"));
+    }
+    let seq = next_seq(tx)?;
+    let settled = book.start_session(to_session)?;
+    let settled_paise: i64 = settled
+        .iter()
+        .filter(|entry| entry.availability == nivra_core::book::Availability::Settled)
+        .map(|entry| entry.delta_paise)
+        .sum();
+    rows::insert_cash(tx, seq, now_ms, &settled)?;
+    tx.execute(
+        "INSERT INTO sessions (session, opened_ms) VALUES (?1, ?2)",
+        params![text(to_session), now_ms],
+    )?;
+    let mut events = 0;
+    for action in corporate_actions {
+        for record in book.corporate_records(action, now_ms)? {
+            apply_event(tx, &mut book, &record)?;
+            events += 1;
+        }
+    }
+    for (id, sleeve) in book.sleeves() {
+        rows::write_positions(tx, id, None, sleeve)?;
+        rows::write_cash(tx, id, &sleeve.cash)?;
+    }
+    rows::write_authority(tx, book.authority(), now_ms)?;
+    tx.execute(
+        "INSERT INTO rollovers (from_session, to_session, seq, settled_paise, events, at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            text(from_session),
+            text(to_session),
+            seq,
+            settled_paise,
+            events,
+            now_ms
+        ],
+    )?;
+    Ok(RolloverOutcome {
+        seq,
+        settled_paise,
+        events,
+        replayed: false,
+    })
 }
 
 fn create(

@@ -73,15 +73,13 @@ pub(crate) fn stop_classification(portfolio: &serde_json::Value) -> Option<&'sta
         }
     })
 }
-fn risk_reason_code(value: &serde_json::Value) -> Option<String> {
-    if let Some(code) = value.as_str() {
-        return Some(code.to_string());
-    }
-    value
-        .as_object()
-        .and_then(|map| map.get("sleeve_loss"))
-        .and_then(|sleeve| sleeve.as_str())
-        .map(|sleeve| format!("sleeve_loss:{sleeve}"))
+/// `reason` for a book latch, `reason:sleeve` for a sleeve latch.
+fn risk_latch_code(latch: &serde_json::Value) -> Option<String> {
+    let reason = latch["reason"].as_str()?;
+    Some(match latch["scope"]["sleeve"].as_str() {
+        Some(sleeve) => format!("{reason}:{sleeve}"),
+        None => reason.to_string(),
+    })
 }
 
 pub(crate) fn derived_alerts(view: &serde_json::Value) -> Vec<serde_json::Value> {
@@ -103,9 +101,17 @@ pub(crate) fn derived_alerts(view: &serde_json::Value) -> Vec<serde_json::Value>
         );
     }
     if view["risk"]["mode"] == "reducing" {
-        let detail = risk_reason_code(&view["risk"]["latch"]["reason"])
-            .map(|code| format!(" ({code})"))
-            .unwrap_or_default();
+        let codes: Vec<String> = view["risk"]["latches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(risk_latch_code)
+            .collect();
+        let detail = if codes.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", codes.join(", "))
+        };
         push(
             "risk_reducing",
             "warning",

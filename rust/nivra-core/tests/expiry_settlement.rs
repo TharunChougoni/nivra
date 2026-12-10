@@ -1,7 +1,8 @@
+use nivra_core::book::SleeveId;
 use nivra_core::execution::{ExitIntent, Instrument, Portfolio, Quote, a, intrinsic_value};
 use nivra_core::finance::{CostStack, FeeSchedule, Price};
 use nivra_core::market::{InstrumentKind, OptionCatalog, OptionContract, Segment};
-use nivra_core::sleeve::{Allocation, Sleeve};
+use nivra_core::sleeve::Allocation;
 use nivra_core::time::ExchangeDate;
 
 const AT: i64 = 1_792_122_300_000;
@@ -47,7 +48,7 @@ fn book() -> Portfolio {
     .unwrap();
     let mut p = Portfolio::with_allocations(vec![Allocation {
         at_ms: 0,
-        sleeve: Sleeve::Options,
+        sleeve: SleeveId::Options,
         amount: a("5000"),
         reason: "fixture".into(),
     }]);
@@ -84,11 +85,14 @@ fn book() -> Portfolio {
         AT,
         &instrument,
         &quote,
-        true,
-        65,
-        Price::parse("50.05").unwrap(),
-        ExitIntent::default(),
-        "option-open",
+        nivra_core::execution::PlanOrder {
+            sleeve: nivra_core::book::SleeveId::Options,
+            buy: true,
+            units: 65,
+            max_price: Price::parse("50.05").unwrap(),
+            exit: ExitIntent::default(),
+            decision: "option-open",
+        },
     )
     .unwrap()
     .unwrap();

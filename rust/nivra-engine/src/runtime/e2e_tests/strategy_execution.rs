@@ -9,9 +9,9 @@ use crate::runtime::{
     },
 };
 use nivra_core::{
+    book::SleeveId,
     execution::{Instrument, Portfolio, Quote, Scanner},
     finance::Price,
-    sleeve::Sleeve,
 };
 use serde_json::{Value, json};
 use std::{
@@ -46,7 +46,7 @@ fn e2e_cash_strategy_worker_fills_marks_stops_and_stale_quote_refusal() {
         library,
         WorkerConfig::default(),
         ChoicePolicy {
-            sleeve: Sleeve::Cash,
+            sleeve: SleeveId::CashIntraday,
             fallback: vec!["vwap_trend".into()],
             ..Default::default()
         },
@@ -121,15 +121,18 @@ fn e2e_cash_strategy_worker_fills_marks_stops_and_stale_quote_refusal() {
             now,
             inst,
             &stale_quote,
-            true,
-            5,
-            Price::parse("104.50").unwrap(),
-            nivra_core::execution::ExitIntent {
-                stop: Some(Price::parse("100.00").unwrap()),
-                target: None,
-                time: None,
+            nivra_core::execution::PlanOrder {
+                sleeve: nivra_core::book::SleeveId::CashIntraday,
+                buy: true,
+                units: 5,
+                max_price: Price::parse("104.50").unwrap(),
+                exit: nivra_core::execution::ExitIntent {
+                    stop: Some(Price::parse("100.00").unwrap()),
+                    target: None,
+                    time: None,
+                },
+                decision: "stale-check",
             },
-            "stale-check",
         )
         .unwrap();
     assert!(rejected.is_err(), "stale quote must never fill");
@@ -158,7 +161,7 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
         library,
         WorkerConfig::default(),
         ChoicePolicy {
-            sleeve: Sleeve::Options,
+            sleeve: SleeveId::Options,
             fallback: vec!["nifty_option_orb_vwap".into()],
             ..Default::default()
         },
@@ -179,6 +182,255 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
     }
     assert!(top_n.is_some());
     assert_eq!(opt_run.desired_id(), Some("fallback:nifty_option_orb_vwap"));
+    drop(db);
+
+    // Scoped risk latch isolation persisted in paper.sqlite v2 (`risk_latch`):
+    // a Sleeve(Options) daily-loss latch blocks ONLY Options buys, never
+    // CashIntraday buys or exits; CashSwing forbids daily-loss latches.
+    let risk_dir = dir.path().join("scoped_risk");
+    std::fs::create_dir_all(&risk_dir).unwrap();
+    let costs_doc: Value = serde_json::from_str(include_str!(
+        "../../../../../packaging/rust/paper-costs.fragment.json"
+    ))
+    .unwrap();
+    let cash_costs: nivra_core::finance::CostStack =
+        serde_json::from_value(costs_doc["paper_costs"].clone()).unwrap();
+    let option_costs: nivra_core::finance::CostStack =
+        serde_json::from_value(costs_doc["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap();
+    let mut rc = config(&risk_dir);
+    rc.session = "2026-11-25".parse().unwrap();
+    rc.paper_costs = Some(cash_costs.clone());
+    rc.paper_costs_by_segment
+        .insert(nivra_core::market::Segment::NseFo, option_costs);
+    rc.sleeves = serde_json::from_value(json!({
+        "options": {
+            "capital": "15000",
+            "sizing": {"risk_per_trade_bps": 10000, "max_position_bps": 10000, "max_positions": 5, "min_order_rupees": "0"},
+            "loss_bps": 500,
+            "drawdown_bps": 5000
+        },
+        "cash_intraday": {
+            "capital": "10000",
+            "sizing": {"risk_per_trade_bps": 10000, "max_position_bps": 10000, "max_positions": 5, "min_order_rupees": "0"},
+            "loss_bps": 2000,
+            "drawdown_bps": 5000
+        },
+        "cash_swing": {
+            "capital": "5000",
+            "sizing": {"risk_per_trade_bps": 10000, "max_position_bps": 10000, "max_positions": 5, "min_order_rupees": "0"},
+            "drawdown_bps": 5000
+        }
+    }))
+    .unwrap();
+
+    let mut rdb = open_book(&rc).unwrap();
+    let mut rp = Portfolio::with_allocations(rc.sleeves.allocations(base_ms));
+    rp.costs = Some(cash_costs);
+    rp.fee_schedule = Some(rc.fee_schedule().unwrap());
+    rp.sizing = Some(rc.sleeves.policies());
+    rp.model_led = true;
+    let opt = Instrument {
+        key: "NSE_FO|49999".into(),
+        symbol: "NIFTY26NOV24000CE".into(),
+        series: "OPTIDX".into(),
+        tick: Price::parse("0.05").unwrap(),
+        etf: false,
+    };
+    let eq = Instrument {
+        key: "NSE_EQ|INE000000099".into(),
+        symbol: "ISOLATED".into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+        etf: false,
+    };
+    let expiry = nivra_core::time::ExchangeDate::parse("2026-11-26").unwrap();
+    let session = nivra_core::time::ExchangeDate::parse("2026-11-25").unwrap();
+    let contract = nivra_core::market::OptionContract {
+        key: opt.key.clone(),
+        symbol: opt.symbol.clone(),
+        underlying_key: "NSE_INDEX|Nifty 50".into(),
+        underlying_symbol: "NIFTY".into(),
+        expiry,
+        strike: Price::parse("24000").unwrap(),
+        option: nivra_core::market::InstrumentKind::Call,
+        lot_size: 65,
+        tick: Price::parse("0.05").unwrap(),
+        freeze_quantity: None,
+        weekly: true,
+    };
+    rp.options = Some(
+        nivra_core::market::OptionCatalog::try_new(
+            session,
+            "NSE_INDEX|Nifty 50",
+            "NIFTY",
+            expiry,
+            Price::parse("24000").unwrap(),
+            vec![contract],
+        )
+        .unwrap(),
+    );
+    let mut risk_policy: nivra_core::risk::RiskPolicy = serde_json::from_value(json!({
+        "max_quote_age_ms": 2000,
+        "daily_loss_bps": 5000,
+        "drawdown_bps": 5000,
+        "max_order_rupees": "15000",
+        "max_position_bps": 10000,
+        "max_group_bps": 10000,
+        "buys": {"actions": 20, "window_ms": 60000},
+        "revisions": {"actions": 20, "window_ms": 60000}
+    }))
+    .unwrap();
+    risk_policy.sleeves = rc.sleeves.limits();
+    rp.risk = Some(nivra_core::risk::RiskState::new(session, &rp.allocations).unwrap());
+    rp.attach_risk(risk_policy, session).unwrap();
+
+    // Buy 1 Nifty option lot @ 100, then lose 15/unit (₹975 > 5% of ₹15,000) ->
+    // latches Sleeve(Options) daily loss only.
+    let q_at = |at: i64, bid: &str, ask: &str| Quote {
+        bid: Price::parse(bid).unwrap(),
+        ask: Price::parse(ask).unwrap(),
+        bid_units: 500,
+        deeper_bids: Vec::new(),
+        ask_units: 500,
+        source: at,
+        receipt: at,
+    };
+    rp.execute_plan(
+        base_ms,
+        &opt,
+        &q_at(base_ms, "99.95", "100.00"),
+        nivra_core::execution::PlanOrder {
+            sleeve: SleeveId::Options,
+            buy: true,
+            units: 65,
+            max_price: Price::parse("101.00").unwrap(),
+            exit: nivra_core::execution::ExitIntent {
+                stop: Some(Price::parse("70.00").unwrap()),
+                target: None,
+                time: None,
+            },
+            decision: "opt-entry",
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let t_loss = base_ms + 60_000;
+    rp.protect(
+        t_loss,
+        &BTreeMap::from([(opt.key.clone(), q_at(t_loss, "84.00", "84.05"))]),
+    )
+    .unwrap();
+    rp.risk_evaluate(t_loss).unwrap();
+    persist(&mut rdb, &rc, &rp, t_loss, None, None, "options_latch").unwrap();
+    crate::runtime::book_db::reconcile(&rdb).unwrap();
+
+    let latch_scopes: Vec<(String, String)> = rdb
+        .prepare("SELECT scope, kind FROM risk_latch")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(std::result::Result::unwrap)
+        .collect();
+    assert_eq!(latch_scopes, vec![("options".into(), "daily_loss".into())]);
+
+    // Reload from paper.sqlite v2: Options buy refused, CashIntraday buy fills,
+    // Options sell still fills.
+    let mut reloaded = crate::runtime::wide::stored_portfolio(&rdb, &rc)
+        .unwrap()
+        .unwrap();
+    reloaded.options = rp.options.clone();
+    let mut risk_policy = rp.risk_policy.clone().unwrap();
+    risk_policy.sleeves = rc.sleeves.limits();
+    reloaded.attach_risk(risk_policy, session).unwrap();
+
+    let opt_buy_refused = reloaded
+        .execute_plan(
+            t_loss,
+            &opt,
+            &q_at(t_loss, "84.00", "84.05"),
+            nivra_core::execution::PlanOrder {
+                sleeve: SleeveId::Options,
+                buy: true,
+                units: 65,
+                max_price: Price::parse("85.00").unwrap(),
+                exit: nivra_core::execution::ExitIntent {
+                    stop: Some(Price::parse("70.00").unwrap()),
+                    target: None,
+                    time: None,
+                },
+                decision: "opt-blocked",
+            },
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(opt_buy_refused.code(), "sleeve_risk_reducing");
+
+    // CashIntraday buy still fills while Options is latched.
+    reloaded
+        .execute_plan(
+            t_loss,
+            &eq,
+            &q_at(t_loss, "99.95", "100.00"),
+            nivra_core::execution::PlanOrder {
+                sleeve: SleeveId::CashIntraday,
+                buy: true,
+                units: 10,
+                max_price: Price::parse("101.00").unwrap(),
+                exit: nivra_core::execution::ExitIntent {
+                    stop: Some(Price::parse("95.00").unwrap()),
+                    target: None,
+                    time: None,
+                },
+                decision: "cash-unblocked",
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(reloaded.positions.contains_key(&eq.key));
+
+    // Options sell is never blocked by its own daily-loss latch.
+    reloaded
+        .execute_plan(
+            t_loss,
+            &opt,
+            &q_at(t_loss, "84.00", "84.05"),
+            nivra_core::execution::PlanOrder {
+                sleeve: SleeveId::Options,
+                buy: false,
+                units: 65,
+                max_price: Price::parse("80.00").unwrap(),
+                exit: nivra_core::execution::ExitIntent::default(),
+                decision: "opt-exit",
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(!reloaded.positions.contains_key(&opt.key));
+    persist(
+        &mut rdb,
+        &rc,
+        &reloaded,
+        t_loss,
+        None,
+        None,
+        "scoped_verified",
+    )
+    .unwrap();
+    crate::runtime::book_db::reconcile(&rdb).unwrap();
+
+    // CashSwing daily-loss latch is rejected by BookStore / RiskLatch.
+    assert_eq!(
+        nivra_core::book::RiskLatch::new(
+            nivra_core::book::RiskScope::Sleeve(SleeveId::CashSwing),
+            nivra_core::book::LatchKind::DailyLoss,
+            Some(rc.session),
+            t_loss,
+            "forbidden".into(),
+        ),
+        Err(nivra_core::book::BookError(
+            "swing_daily_loss_latch_forbidden"
+        ))
+    );
 }
 
 #[test]

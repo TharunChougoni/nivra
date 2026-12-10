@@ -2,7 +2,7 @@
 //! workspace seeds it read-only for the lanes; the executor runs a named
 //! action strategy from it as a labelled fallback. Paper only.
 use super::super::Result;
-use nivra_core::sleeve::Sleeve;
+use nivra_core::book::SleeveId;
 use serde_json::Value;
 use std::{collections::BTreeSet, sync::Mutex};
 
@@ -19,7 +19,7 @@ pub(crate) use nivra_core::decision::FALLBACK_PREFIX;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReferenceAction {
     pub name: &'static str,
-    pub sleeve: Sleeve,
+    pub sleeve: SleeveId,
     pub source: &'static [u8],
     pub params: Value,
 }
@@ -61,7 +61,7 @@ pub(crate) fn action(name: &str) -> Option<ReferenceAction> {
     })?;
     let params: Value = serde_json::from_slice(file(&format!("{name}.params.json"))?).ok()?;
     let sleeve = match params.get("sleeve") {
-        None => Sleeve::Cash,
+        None => SleeveId::CashIntraday,
         Some(sleeve) => serde_json::from_value(sleeve.clone()).ok()?,
     };
     (params["version"] == 1 && params["params"].is_object()).then(|| ReferenceAction {
@@ -73,7 +73,7 @@ pub(crate) fn action(name: &str) -> Option<ReferenceAction> {
 }
 
 /// The run ids of every shipped reference that trades `sleeve`.
-pub(crate) fn run_ids(sleeve: Sleeve) -> Vec<String> {
+pub(crate) fn run_ids(sleeve: SleeveId) -> Vec<String> {
     FILES
         .iter()
         .filter_map(|(path, _)| action(path.strip_suffix(".luau")?))
@@ -84,7 +84,7 @@ pub(crate) fn run_ids(sleeve: Sleeve) -> Vec<String> {
 
 /// Refuse a fallback list that names anything but an action reference of
 /// `sleeve`, or a name twice.
-pub(crate) fn validate_fallback(sleeve: Sleeve, names: &[String]) -> Result<()> {
+pub(crate) fn validate_fallback(sleeve: SleeveId, names: &[String]) -> Result<()> {
     let mut seen = BTreeSet::new();
     if names.len() > 16
         || !names.iter().all(|name| {
@@ -92,8 +92,9 @@ pub(crate) fn validate_fallback(sleeve: Sleeve, names: &[String]) -> Result<()> 
         })
     {
         return Err(match sleeve {
-            Sleeve::Cash => "strategy_fallback_invalid",
-            Sleeve::Options => "strategy_options_fallback_invalid",
+            SleeveId::CashIntraday => "strategy_fallback_invalid",
+            SleeveId::Options => "strategy_options_fallback_invalid",
+            SleeveId::CashSwing => "strategy_swing_fallback_invalid",
         }
         .into());
     }

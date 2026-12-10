@@ -481,7 +481,8 @@ pub(super) fn apply_executable_quotes(
             quotes
                 .iter()
                 .filter(|(key, _)| {
-                    nivra_core::sleeve::Sleeve::of_key(key) == nivra_core::sleeve::Sleeve::Cash
+                    nivra_core::market::Segment::from_key(key)
+                        == Some(nivra_core::market::Segment::NseEq)
                 })
                 .map(|(key, quote)| (key.clone(), quote.clone()))
                 .collect(),

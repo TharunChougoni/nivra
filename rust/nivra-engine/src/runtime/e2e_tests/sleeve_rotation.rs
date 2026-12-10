@@ -17,7 +17,7 @@ use crate::runtime::{
     wide::controller::choice_watch::ChoiceWatch,
 };
 use chrono::NaiveDate;
-use nivra_core::{execution::ExitPolicy, finance::Amount, sleeve::Sleeve};
+use nivra_core::{book::SleeveId, execution::ExitPolicy, finance::Amount};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -83,7 +83,7 @@ fn e2e_library_lock_and_choice_watch_cover_cash_and_options() {
         ..Default::default()
     };
     let running = |cfg: &PlannerConfig| {
-        choice::choose(&library, &cfg.sleeve_policy(Sleeve::Options).unwrap())
+        choice::choose(&library, &cfg.sleeve_policy(SleeveId::Options).unwrap())
             .unwrap()
             .running
             .map(|running| running.run_id())
@@ -92,7 +92,7 @@ fn e2e_library_lock_and_choice_watch_cover_cash_and_options() {
     library
         .select_by_lane(
             Some(chosen),
-            &cfg(None).sleeve_policy(Sleeve::Options).unwrap(),
+            &cfg(None).sleeve_policy(SleeveId::Options).unwrap(),
             "e2e",
             None,
             3,
@@ -166,14 +166,17 @@ fn e2e_cash_losing_fallback_intraday_rotation_and_selection_record() {
     );
 
     // 2. SelectionRecord persists cleanly per sleeve and deduplicates unchanged decisions.
-    assert_eq!(SelectionRecord::read(&c, Sleeve::Cash).unwrap(), None);
+    assert_eq!(
+        SelectionRecord::read(&c, SleeveId::CashIntraday).unwrap(),
+        None
+    );
     assert!(SelectionRecord::write(&c, &host.record).unwrap());
     assert!(!SelectionRecord::write(&c, &host.record).unwrap());
     assert_eq!(
-        SelectionRecord::read(&c, Sleeve::Cash).unwrap(),
+        SelectionRecord::read(&c, SleeveId::CashIntraday).unwrap(),
         Some(host.record)
     );
-    assert_eq!(SelectionRecord::read(&c, Sleeve::Options).unwrap(), None);
+    assert_eq!(SelectionRecord::read(&c, SleeveId::Options).unwrap(), None);
 
     // 3. One-day comparable evidence (min_common_dates = 1) permits rotation to better challenger.
     let one_day_evidence = Evidence::Finished {
@@ -280,7 +283,7 @@ fn e2e_comparison_retention_handles_open_marks_ties_and_refusals() {
         costs: test_costs(),
         sizing: test_sleeves("5000", "0")
             .policies()
-            .get(Sleeve::Cash)
+            .get(SleeveId::CashIntraday)
             .unwrap()
             .clone(),
         exit_policy: Some(ExitPolicy::default()),
