@@ -18,6 +18,7 @@ import {
   sleeveLabel,
   shortId,
   spoken,
+  strategyOutcome,
   triggerSummary,
   turnEvidenceDetail,
   turnOutcome,
@@ -142,6 +143,16 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
   assert.equal(
     plain("risk_reducing"),
     "Risk latch active; new entries wait while protective exits run",
+  );
+  // A buy the daily loss limit has no room left for, and a sleeve set to
+  // risk more on one trade than its daily loss limit.
+  assert.equal(
+    strategyOutcome("sleeve_loss_room_insufficient"),
+    "Refused: not enough of today's loss limit is left for one lot",
+  );
+  assert.equal(
+    plain("sleeve_trade_risk_above_loss_limit"),
+    "One trade is set to risk more than the sleeve's daily loss limit; each buy is held to what the limit has left",
   );
 });
 

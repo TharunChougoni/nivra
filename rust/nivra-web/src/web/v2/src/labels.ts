@@ -67,6 +67,10 @@ export const LABELS: Record<string, string> = {
   planning_no_new_entries: "A model turn is planning, so no new entries open",
   plan_has_no_action_here: "The current plan names nothing in this sleeve",
   sleeve_writer_unauthorized: "The current plan has no valid sleeve authority",
+  sleeve_trade_risk_above_loss_limit:
+    "One trade is set to risk more than the sleeve's daily loss limit; each buy is held to what the limit has left",
+  sleeve_loss_room_insufficient:
+    "Not enough of today's loss limit is left for one lot",
 };
 
 /** Capital sleeves, in the owner's words. */
@@ -406,6 +410,8 @@ export const STRATEGY_LABELS: Record<string, string> = {
   protective_exit_pending: "Refused: a protective exit is already in progress",
   exit_intent_invalid: "Refused: the combined exit instructions are invalid",
   sizing_policy_exceeded: "Refused: the whole position exceeds its risk budget",
+  sleeve_loss_room_insufficient:
+    "Refused: not enough of today's loss limit is left for one lot",
   action_cash: "Refused: not enough cash",
   strategy_position_inherited:
     "Refused: an earlier strategy opened this position",
