@@ -112,8 +112,9 @@ fn e2e_archive_spool_stages_quotes_durably_when_archive_offline() {
 
 /// The universe rank on its worker: the same projection, shortlist and
 /// ranking as an inline rank over 2,774 names; stale requests coalesce and
-/// the newest wins; each result signals the controller; a drop mid-rank joins
-/// the thread.
+/// the newest wins, keeping a due scanner checkpoint; each result signals the
+/// controller; a drop mid-rank joins the thread; a restart resumes from the
+/// checkpoint the worker wrote.
 #[test]
 fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
     use crate::runtime::controller_events::{Event, Inbox};
@@ -147,6 +148,8 @@ fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
                 current: Some(current),
                 history: vec![price(100 + n % 89), current],
                 reason: "eligible_no_signal".into(),
+                // Only the first name's metadata is recent enough to preload.
+                market_fields_receipt: (n == 0).then_some(now - 1_000),
                 market_fields: Some(MarketFields {
                     session_vwap: None,
                     best_bid: None,
@@ -177,6 +180,7 @@ fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
     let inline = discovery::project(&scan, &universe.instruments, &settings, now);
     assert_eq!(discovery::candidates(&inline).len(), 20, "a full shortlist");
 
+    let book = tempfile::tempdir().unwrap();
     let inbox = Inbox::new();
     let worker = RankWorker::start(inbox.notify()).unwrap();
     // Snapshots are taken first, so the three requests land back to back
@@ -188,6 +192,8 @@ fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
             universe: Arc::clone(&universe),
             settings: settings.clone(),
             now,
+            // Only the first is due: a replaced request hands it on.
+            checkpoint: (epoch == 1).then(|| book.path().to_owned()),
         })
         .collect::<Vec<_>>();
     for request in requests {
@@ -232,6 +238,7 @@ fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
         universe,
         settings,
         now,
+        checkpoint: None,
     });
     drop(worker);
     let rank_threads = std::fs::read_dir("/proc/self/task")
@@ -240,4 +247,25 @@ fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
         .filter(|name| name.trim() == "universe-rank")
         .count();
     assert_eq!(rank_threads, 0, "no rank thread outlives its worker");
+
+    let restored = crate::runtime::wide::load_scanner(
+        book.path(),
+        900_000,
+        now,
+        &nivra_core::execution::ExecutionSettings::default(),
+    )
+    .unwrap();
+    assert_eq!(restored.samples.len(), 2774, "the checkpoint was written");
+    let first = &restored.samples[&instruments[0].key];
+    assert!(first.metadata_preloaded && first.market_fields.is_some());
+    let second = &restored.samples[&instruments[1].key];
+    assert!(!second.metadata_preloaded && second.market_fields.is_none());
+    assert!(
+        std::fs::read_dir(book.path()).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")),
+        "no temporary file is left behind"
+    );
 }

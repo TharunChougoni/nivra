@@ -75,8 +75,9 @@ const COVERAGE_RETRY_MS: i64 = 60_000;
 
 /// Least time between two scanner checkpoints. The scanner is rebuilt from the
 /// feed and the REST walk, so a restart that loses its last half minute only
-/// re-reads it; a graceful stop always writes it.
-const SCANNER_CHECKPOINT_MS: i64 = 30_000;
+/// re-reads it; a graceful stop always writes it. The rank worker writes it
+/// from the scanner copy a rank request already carries.
+pub(super) const SCANNER_CHECKPOINT_MS: i64 = 30_000;
 
 /// Least time between two book mark checkpoints when only marks moved. A fill,
 /// exit, halt or any other ledger change is written before the pass moves on.
@@ -538,17 +539,13 @@ pub(super) struct SessionEvidence {
 }
 
 impl SessionEvidence {
-    pub(super) fn load(
-        db: &Connection,
-        c: &Config,
-        policy: Option<&planner::PlannerConfig>,
-    ) -> Result<Self> {
+    pub(super) fn load(c: &Config, policy: Option<&planner::PlannerConfig>) -> Result<Self> {
         let preload_max_age = policy
             .and_then(|cfg| cfg.discovery.as_ref())
             .and_then(|d| d.market_feed.as_ref())
             .map_or(0, |feed| feed.metadata_preload_max_age_ms);
         Ok(Self {
-            scan: load_scanner(db, preload_max_age, millis(), &c.execution)?,
+            scan: load_scanner(&c.directory, preload_max_age, millis(), &c.execution)?,
             feature_store: session_features(c, policy)?,
             index_features: session_features(c, None)?,
             option_status: if c.nifty_options.enabled {
@@ -654,7 +651,7 @@ impl Controller {
         let latency = latency::ControllerLatency::load(&db, millis())?;
         let token = dashboard_token(c)?;
         let view = Arc::new(Mutex::new(serde_json::json!({"status":"starting"})));
-        let mut evidence = SessionEvidence::load(&db, c, event_config.as_ref())?;
+        let mut evidence = SessionEvidence::load(c, event_config.as_ref())?;
         intraday_restore::restore(c, &mut evidence, millis());
         let SessionEvidence {
             scan,
@@ -1235,17 +1232,6 @@ impl Controller {
         }
     }
 
-    /// Write the scanner once [`SCANNER_CHECKPOINT_MS`] has passed since the
-    /// last write.
-    pub(super) fn checkpoint_scanner_due(&mut self, now: i64) -> Result<()> {
-        if now.saturating_sub(self.last_scanner_checkpoint) < SCANNER_CHECKPOINT_MS {
-            return Ok(());
-        }
-        checkpoint_scanner(&self.db, &self.scan)?;
-        self.last_scanner_checkpoint = now;
-        Ok(())
-    }
-
     /// Cancel workers, then settle the book for an operator or service stop.
     fn stop(mut self, now: i64) -> Result<()> {
         self.stop_archive()?;
@@ -1266,7 +1252,9 @@ impl Controller {
         let details = shutdown::settle(&mut self.db, &self.config, &mut self.p, &intent, now)?;
         // After the stop is on record: a restart resumes from this scanner,
         // and a failed write only costs it the scanner's last half minute.
-        if let Err(error) = checkpoint_scanner(&self.db, &self.scan) {
+        // The rank worker stops first, so its older copy cannot land after.
+        self.rank_worker.stop();
+        if let Err(error) = write_scanner(&self.config.directory, "stop", &self.scan) {
             eprintln!(
                 "scanner_checkpoint_failed reason={}",
                 failure_code(error.as_ref())

@@ -708,6 +708,18 @@ worker has not started is replaced by the next one, so ranks never queue;
 requests. The finished rank updates the shortlist and the Full socket's
 demand on the next pass.
 
+The rank worker also writes the scanner checkpoint, `scanner.json` in the
+session directory. At most every 30 s the controller marks a rank request as
+due, and after that rank the worker writes the request's own scanner copy
+through a synced temporary file and a rename. The controller never
+serializes or syncs the scanner itself. A clean stop stops the worker and
+then writes the newest scanner. A restart resumes from this file: market
+fields younger than `metadata_preload_max_age_ms` stay preloaded and
+everything else is screened again. A failed write prints
+`scanner_checkpoint_failed` to the service journal, and the next due rank
+writes it again. Without a `discovery` block there is no rank worker, so the
+scanner is written only on a clean stop.
+
 ## Reconstruct a closed day
 
 The service journal can rotate before a closed day is reviewed. Each session

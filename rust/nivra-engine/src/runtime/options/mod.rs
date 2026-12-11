@@ -101,37 +101,6 @@ pub(crate) fn projection(scan: &Scanner, catalog: &OptionCatalog, now: i64) -> s
     })
 }
 
-fn load_scan(c: &Config) -> Result<Scanner> {
-    if !c.directory.join("paper.sqlite").exists() {
-        return Ok(Scanner::default());
-    }
-    let db = Connection::open_with_flags(
-        c.directory.join("paper.sqlite"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    use rusqlite::OptionalExtension;
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scanner')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !exists {
-        return Ok(Scanner::default());
-    }
-    let Some(bytes) = db
-        .query_row("SELECT body FROM scanner WHERE id=1", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()?
-    else {
-        return Ok(Scanner::default());
-    };
-    if bytes.len() > 16_000_000 {
-        return Err("option_scanner_snapshot_invalid".into());
-    }
-    Ok(serde_json::from_str(&bytes)?)
-}
-
 /// Additive digest evidence for the orchestrator: the bounded option
 /// shortlist and spot, or an explicit unavailable reason. Never the cash
 /// feature store.
@@ -147,6 +116,7 @@ pub(crate) fn snapshot(c: &Config, p: &Portfolio, now: i64) -> Result<Option<ser
             "cash_screens_applied":false,
         })));
     };
-    let scan = load_scan(c)?;
+    let scan = crate::runtime::wide::read_scanner(&c.directory)?.unwrap_or_default();
+
     Ok(Some(projection(&scan, catalog, now)))
 }

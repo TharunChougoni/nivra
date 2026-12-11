@@ -11,7 +11,7 @@ pub(in crate::runtime) struct Seed {
     pub(in crate::runtime) scan: Scanner,
 }
 
-/// Time `publish` and `checkpoint_scanner` on a started controller. `book`
+/// Time `publish` and the scanner checkpoint on a started controller. `book`
 /// opens positions and records fills on the controller's own portfolio.
 pub(in crate::runtime) fn controller_passes(
     c: &Config,
@@ -89,19 +89,28 @@ pub(in crate::runtime) fn controller_passes(
         .map_err(|_| Fail::new("dashboard_lock"))?
         .clone();
     let view_bytes = view.to_string().len();
+    if let Ok(path) = std::env::var("NIVRA_BENCH_VIEW_DUMP") {
+        fs::write(path, serde_json::to_string_pretty(&view)?)?;
+    }
     let mut encode_us = Vec::new();
     for _ in 0..10 {
         let t0 = Instant::now();
         web::refresh_prepared_summary(&view, Some(&c.directory));
         encode_us.push(t0.elapsed().as_micros());
     }
+    // The checkpoint the rank worker writes from its request's scanner copy;
+    // the controller only marks a rank request as due.
     let mut checkpoint_us = Vec::new();
     for _ in 0..20 {
         let t0 = Instant::now();
-        checkpoint_scanner(&ctl.db, &ctl.scan)?;
+        write_scanner(&c.directory, "rank", &ctl.scan)?;
         checkpoint_us.push(t0.elapsed().as_micros());
     }
-    let scanner_bytes = serde_json::to_string(&ctl.scan)?.len();
+    let scanner_bytes = fs::metadata(c.directory.join("scanner.json"))?.len();
+    let restored = load_scanner(&c.directory, 900_000, millis(), &c.execution)?;
+    if restored.samples.len() != ctl.scan.samples.len() {
+        return Err("bench_scanner_restore_mismatch".into());
+    }
     Ok(serde_json::json!({
         "instruments": universe.instruments.len(),
         "fills": ctl.p.fills.len(),
@@ -113,7 +122,8 @@ pub(in crate::runtime) fn controller_passes(
         },
         "scanner_checkpoint": {
             "body_bytes": scanner_bytes,
-            "controller_thread": percentiles_us(checkpoint_us),
+            "controller_thread_us": 0,
+            "rank_worker_thread": percentiles_us(checkpoint_us),
         },
     }))
 }

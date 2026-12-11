@@ -653,12 +653,19 @@ impl Controller {
             self.latency.record(Stage::Rank, started.elapsed());
             return Ok(true);
         };
+        let checkpoint = (now.saturating_sub(self.last_scanner_checkpoint)
+            >= super::SCANNER_CHECKPOINT_MS)
+            .then(|| self.config.directory.clone());
+        if checkpoint.is_some() {
+            self.last_scanner_checkpoint = now;
+        }
         self.rank_worker.request(RankRequest {
             epoch: self.rank_epoch,
             scan: self.scan.clone(),
             universe: Arc::clone(u),
             settings: settings.clone(),
             now: millis(),
+            checkpoint,
         });
         Ok(false)
     }
@@ -716,7 +723,6 @@ impl Controller {
         });
         self.depth_candidates = result.candidates;
         self.discovery_projection = Some((result.ranked_at, projection));
-        self.checkpoint_scanner_due(now)?;
         Ok(true)
     }
 

@@ -66,12 +66,9 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
     let now = millis();
     let live = match cfg.discovery.as_ref() {
         Some(discovery) => {
-            let scanner: nivra_core::execution::Scanner = db
-                .query_row("SELECT body FROM scanner WHERE id=1", [], |r| {
-                    r.get::<_, String>(0)
-                })
+            let scanner = wide::read_scanner(&c.directory)
                 .ok()
-                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .flatten()
                 .unwrap_or_default();
             ranking(&crate::runtime::discovery::project(
                 &scanner,

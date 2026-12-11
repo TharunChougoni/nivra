@@ -9,11 +9,17 @@
 //! One request slot and one result slot: a request the worker has not started
 //! is replaced by a newer one, and an unread result by a newer result, so a
 //! slow pass never builds a queue.
+//!
+//! The scanner checkpoint rides on a request: the copy the rank reads is the
+//! one written to `scanner.json`, after the result is handed back, so the
+//! controller never serializes or syncs the scanner itself.
 use super::Universe;
 use crate::runtime::controller_events::{Event as ControllerEvent, Notify};
 use crate::runtime::discovery;
 use nivra_core::execution::Scanner;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -28,6 +34,8 @@ pub(in crate::runtime) struct RankRequest {
     pub(in crate::runtime) settings: discovery::Settings,
     /// The clock the projection ages its samples against.
     pub(in crate::runtime) now: i64,
+    /// The book directory to checkpoint this scanner into, when one is due.
+    pub(in crate::runtime) checkpoint: Option<PathBuf>,
 }
 
 /// One finished rank.
@@ -46,7 +54,7 @@ pub(in crate::runtime) struct RankResult {
 }
 
 impl RankRequest {
-    fn rank(self) -> RankResult {
+    fn rank(&self) -> RankResult {
         let started = Instant::now();
         let instruments = &self.universe.instruments;
         let projection = discovery::project(&self.scan, instruments, &self.settings, self.now);
@@ -103,12 +111,15 @@ impl RankWorker {
         })
     }
 
-    /// Ask for a rank. A request still waiting is replaced, never queued.
-    pub(in crate::runtime) fn request(&self, request: RankRequest) {
+    /// Ask for a rank. A request still waiting is replaced, never queued;
+    /// the newer one takes over its due checkpoint.
+    pub(in crate::runtime) fn request(&self, mut request: RankRequest) {
         let mut slots = self.shared.slots();
-        if slots.request.replace(request).is_some() {
+        if let Some(replaced) = slots.request.take() {
             slots.coalesced = slots.coalesced.saturating_add(1);
+            request.checkpoint = request.checkpoint.or(replaced.checkpoint);
         }
+        slots.request = Some(request);
         drop(slots);
         self.shared.ready.notify_one();
     }
@@ -129,8 +140,10 @@ impl RankWorker {
     }
 }
 
-impl Drop for RankWorker {
-    fn drop(&mut self) {
+impl RankWorker {
+    /// Stop the thread once its current rank and checkpoint end. A request it
+    /// has not started is dropped.
+    pub(in crate::runtime) fn stop(&mut self) {
         self.shared.slots().stop = true;
         self.shared.ready.notify_one();
         if let Some(handle) = self.handle.take()
@@ -138,6 +151,12 @@ impl Drop for RankWorker {
         {
             eprintln!("universe_rank_worker_panicked");
         }
+    }
+}
+
+impl Drop for RankWorker {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -163,5 +182,16 @@ fn run(shared: &Shared, notify: &Notify) {
             slots.result = Some(result);
         }
         notify.signal(ControllerEvent::Rank);
+        if let Some(directory) = &request.checkpoint
+            && let Err(error) =
+                crate::runtime::wide::write_scanner(directory, "rank", &request.scan)
+        {
+            // The next due rank writes it again; a restart meanwhile resumes
+            // from the previous checkpoint.
+            eprintln!(
+                "scanner_checkpoint_failed reason={}",
+                crate::runtime::failure_code(error.as_ref())
+            );
+        }
     }
 }

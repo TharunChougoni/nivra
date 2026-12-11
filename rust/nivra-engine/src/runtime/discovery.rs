@@ -14,34 +14,7 @@ pub(crate) fn snapshot(
     settings: &Settings,
     now: i64,
 ) -> Result<Value> {
-    if !c.directory.join("paper.sqlite").exists() {
-        return Ok(project(&Scanner::default(), instruments, settings, now));
-    }
-    let db = Connection::open_with_flags(
-        c.directory.join("paper.sqlite"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    use rusqlite::OptionalExtension;
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scanner')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !exists {
-        return Ok(project(&Scanner::default(), instruments, settings, now));
-    }
-    let Some(bytes) = db
-        .query_row("SELECT body FROM scanner WHERE id=1", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()?
-    else {
-        return Ok(project(&Scanner::default(), instruments, settings, now));
-    };
-    if bytes.len() > 16_000_000 {
-        return Err("planner_scanner_snapshot_invalid".into());
-    }
-    let scan: Scanner = serde_json::from_str(&bytes)?;
+    let scan = wide::read_scanner(&c.directory)?.unwrap_or_default();
     Ok(project(&scan, instruments, settings, now))
 }
 

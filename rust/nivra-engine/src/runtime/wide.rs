@@ -246,65 +246,88 @@ fn note_feed_health(store: &Arc<Mutex<FeatureStore>>, at: i64, healthy: bool) {
         store.record_feed_health(at, healthy);
     }
 }
+/// Largest scanner checkpoint a reader accepts.
+const SCANNER_MAX_BYTES: u64 = 16_000_000;
+
+/// The scanner checkpoint beside the book. A restart resumes the scanner from
+/// it, and the agent tools read it as the frozen scanner evidence.
+fn scanner_path(directory: &Path) -> PathBuf {
+    directory.join("scanner.json")
+}
+
+/// The last scanner checkpoint, or `None` before the first one.
+pub(in crate::runtime) fn read_scanner(directory: &Path) -> Result<Option<Scanner>> {
+    let path = scanner_path(directory);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = crate::read_bounded(&path, SCANNER_MAX_BYTES).map_err(|()| "scanner_size")?;
+    // A checkpoint written by a release that stored market fields as `f64`
+    // cannot restore its prices. Refuse it by code, so the operator reads a
+    // step instead of a serde message.
+    Ok(Some(
+        serde_json::from_slice(&raw).map_err(|_| "scanner_state_invalid")?,
+    ))
+}
+
+/// Write the scanner checkpoint off the book: a temporary file named for its
+/// `writer` is synced and renamed over the last checkpoint, so a reader or a
+/// restart never sees part of one and two writers never share a file.
+pub(in crate::runtime) fn write_scanner(directory: &Path, writer: &str, s: &Scanner) -> Result<()> {
+    use std::io::Write;
+    let path = scanner_path(directory);
+    let tmp = directory.join(format!("scanner.json.{writer}.tmp"));
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)?;
+    let mut out = std::io::BufWriter::new(file);
+    serde_json::to_writer(&mut out, s)?;
+    out.flush()?;
+    out.get_ref().sync_all()?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
 pub(super) fn load_scanner(
-    db: &Connection,
+    directory: &Path,
     preload_max_age: i64,
     now: i64,
     settings: &nivra_core::execution::ExecutionSettings,
 ) -> Result<Scanner> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS scanner(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL);")?;
-    let raw: Option<String> = db
-        .query_row("SELECT body FROM scanner WHERE id=1", [], |r| r.get(0))
-        .optional()?;
-    match raw {
-        Some(raw) => {
-            if raw.len() > 16_000_000 {
-                return Err("scanner_size".into());
-            }
-            // A checkpoint written by a release that stored market fields as
-            // `f64` cannot restore its prices. Refuse it by code, so the
-            // operator reads a step instead of a serde message.
-            let mut s: Scanner = serde_json::from_str(&raw).map_err(|_| "scanner_state_invalid")?;
-            s.settings = settings.clone();
-            if s.samples.len() > 20000
-                || s.ranking.len() > 20000
-                || s.samples
-                    .values()
-                    .any(|v| v.history.len() > settings.history_max_samples)
-            {
-                return Err("scanner_bounds".into());
-            }
-            for sample in s.samples.values_mut() {
-                sample.metadata_preloaded = preload_max_age > 0
-                    && sample.market_fields.is_some()
-                    && sample.market_fields_receipt.is_some_and(|at| {
-                        now.checked_sub(at)
-                            .is_some_and(|age| (0..=preload_max_age).contains(&age))
-                    });
-                if !sample.metadata_preloaded {
-                    sample.market_fields = None;
-                    sample.market_fields_receipt = None;
-                }
-                // A restored connection cannot supply current screening activity.
-                sample.scan_activity = None;
-            }
-            Ok(s)
-        }
-        None => Ok(Scanner {
+    let Some(mut s) = read_scanner(directory)? else {
+        return Ok(Scanner {
             settings: settings.clone(),
             ..Default::default()
-        }),
+        });
+    };
+    s.settings = settings.clone();
+    if s.samples.len() > 20000
+        || s.ranking.len() > 20000
+        || s.samples
+            .values()
+            .any(|v| v.history.len() > settings.history_max_samples)
+    {
+        return Err("scanner_bounds".into());
     }
-}
-pub(super) fn checkpoint_scanner(db: &Connection, s: &Scanner) -> Result<()> {
-    // In-process rollover opens a new book without the start-of-process load.
-    // Creating the journal here keeps the first open-market scan from crashing.
-    db.execute_batch("CREATE TABLE IF NOT EXISTS scanner(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL);")?;
-    db.execute(
-        "INSERT INTO scanner VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-        [serde_json::to_string(s)?],
-    )?;
-    Ok(())
+    for sample in s.samples.values_mut() {
+        sample.metadata_preloaded = preload_max_age > 0
+            && sample.market_fields.is_some()
+            && sample.market_fields_receipt.is_some_and(|at| {
+                now.checked_sub(at)
+                    .is_some_and(|age| (0..=preload_max_age).contains(&age))
+            });
+        if !sample.metadata_preloaded {
+            sample.market_fields = None;
+            sample.market_fields_receipt = None;
+        }
+        // A restored connection cannot supply current screening activity.
+        sample.scan_activity = None;
+    }
+    Ok(s)
 }
 /// The book's persisted portfolio, reconciled; `None` before the first persist.
 fn load_planner_config(c: &Config) -> Result<Option<planner::PlannerConfig>> {
