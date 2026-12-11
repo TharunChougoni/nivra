@@ -738,6 +738,28 @@ end
         crate::runtime::swing::stored_plan(&db, plan_date).unwrap(),
         None
     );
+    let swing_entries = |db: &rusqlite::Connection, p: &nivra_core::execution::Portfolio, now| {
+        crate::runtime::wide::controller::sleeves::rows(
+            db,
+            p,
+            now,
+            plan_date,
+            &json!({"enabled": false, "options": {"enabled": false}}),
+            &crate::runtime::wide::controller::view::risk_status(p, now).unwrap(),
+            "strategy_execution_off",
+        )
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["sleeve"] == "cash_swing")
+        .unwrap()["entries"]
+            .clone()
+    };
+    assert_eq!(
+        swing_entries(&db, &p, d3_0916)["reason"],
+        "no_swing_plan_today"
+    );
     assert!(crate::runtime::swing::store_plan(&mut db, &exec_plan, d3_0916).unwrap());
     assert_eq!(
         crate::runtime::swing::stored_plan(&db, plan_date)
@@ -787,6 +809,11 @@ end
     )
     .unwrap();
     assert!(out1.changed && !out1.complete);
+    // The Overview's swing row names the accepted version whose plan opens
+    // risk there, with no intraday or options strategy run in the book.
+    let swing_row = swing_entries(&db, &p, d3_0916);
+    assert_eq!(swing_row["status"], "active");
+    assert_eq!(swing_row["writers"][0]["id"], json!(entry.strategy_id));
     assert!(!p.positions.contains_key(&inst_a.key));
     assert_eq!(p.positions[&inst_b.key].units, 100);
     // CashIntraday & Options cash untouched by CashSwing 80% credit!

@@ -184,6 +184,10 @@ test("a sleeve writer reads in plain language and unknown states stay honest", (
     "No strategy runner is configured for this sleeve",
   );
   assert.equal(plain("plan_has_no_action_here"), "The current plan names nothing in this sleeve");
+  assert.equal(
+    plain("no_swing_plan_today"),
+    "No swing plan for today, so no new swing entries open",
+  );
 });
 
 test("lane turns show the request beside the host's recorded decision", () => {

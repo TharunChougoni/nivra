@@ -21,7 +21,7 @@ The paper book stores one entry writer and a generation for each sleeve. With
 the resolved strategy, including an eligible fallback. If no strategy resolves,
 the cash sleeve stands down, as it does with `strategy_execution` disabled. The
 options sleeve has its own writer: the running strategy from `options_fallback`.
-With that list empty, `nifty_options` disabled or a lane stand-down in force, its entries stand down. Model lanes have no entry authority of their own.
+With that list empty, `nifty_options` disabled or a lane stand-down in force, its entries stand down. Model lanes have no entry authority of their own. The swing sleeve opens risk only through the session's stored rebalance plan, so its writer is the accepted swing version that wrote that plan.
 
 The controller captures the writer generation before dispatching a worker
 call. It checks that generation in the same SQLite

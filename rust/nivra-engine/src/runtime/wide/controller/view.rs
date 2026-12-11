@@ -413,6 +413,7 @@ impl Controller {
             &self.db,
             &self.p,
             completed_at_ms,
+            c.session,
             &strategy_execution,
             &risk,
             entry_status,

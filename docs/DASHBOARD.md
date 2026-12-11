@@ -182,9 +182,11 @@ options". Each row also answers who may open new risk there and what it holds:
   (`status` is `active` or `standing_down`). `reason` is the host's own code
   when it stands down: a book halt, an operator stop, an active risk latch,
   `no_strategy_run_here` when strategy execution is on but no run holds the
-  sleeve, or `strategy_execution_off`. `writers` lists the entry paths that
-  may write it now: a `strategy_run` with its `strategy_id` and `basis` (the
-  run's id is the accepted version). The separately displayed `assignment`
+  sleeve, `strategy_execution_off`, or `no_swing_plan_today` when the swing
+  sleeve has no rebalance plan for the session. `writers` lists the entry paths
+  that may write it now: a `strategy_run` with its `strategy_id` and `basis` (the
+  run's id is the accepted version). The swing sleeve's writer is the accepted
+  version whose rebalance plan is stored for the session. The separately displayed `assignment`
   identifies the registered writer and generation even while entries are
   paused.
 - `risk` repeats the book's risk `mode` and the `latches` that pause this

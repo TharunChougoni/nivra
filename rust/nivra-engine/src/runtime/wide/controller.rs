@@ -19,7 +19,7 @@ mod option_inputs;
 mod prepare;
 pub(super) mod quotes;
 pub(in crate::runtime) mod rank_worker;
-mod sleeves;
+pub(in crate::runtime) mod sleeves;
 mod strategy_inputs;
 mod trading;
 pub(in crate::runtime) mod view;

@@ -58,6 +58,7 @@ export const LABELS: Record<string, string> = {
   strategy_execution_active: "Strategy execution is active",
   strategy_execution_off: "Strategy execution is off; no new entries open",
   no_strategy_run_here: "No strategy runner is configured for this sleeve",
+  no_swing_plan_today: "No swing plan for today, so no new swing entries open",
   model_plan_ready: "A model plan is ready to trade",
   model_plan_unavailable_no_trades:
     "No model plan is available, so no new entries open",

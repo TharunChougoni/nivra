@@ -28,27 +28,49 @@ impl Writer {
 /// One row per funded sleeve. `strategy` is the controller's
 /// `strategy_execution` projection, whose `options` block is the options
 /// sleeve's own executor, `risk` its `risk_status` and `entry_status`
-/// the book-wide entry gate.
-pub(in crate::runtime::wide) fn rows(
+/// the book-wide entry gate. The swing sleeve's writer is the accepted
+/// version whose rebalance plan is stored for `session`.
+pub(in crate::runtime) fn rows(
     db: &Connection,
     p: &Portfolio,
     now: i64,
+    session: chrono::NaiveDate,
     strategy: &Value,
     risk: &Value,
     entry_status: &str,
 ) -> Result<Value> {
     let mut rows = Vec::new();
     for view in p.sleeve_views()? {
-        let run = strategy_run_writer(match view.sleeve {
-            SleeveId::CashIntraday => strategy,
-            SleeveId::Options => &strategy["options"],
-            SleeveId::CashSwing => &strategy["cash_swing"],
-        });
         let receipt = sleeve_writer::read(db, view.sleeve)?;
         let owner = receipt.as_ref().and_then(Assignment::writer);
-        let run = run.as_ref().filter(|run| owner == Some(run.id.as_str()));
+        let (run, idle) = match view.sleeve {
+            SleeveId::CashIntraday | SleeveId::Options => {
+                let projection = match view.sleeve {
+                    SleeveId::Options => &strategy["options"],
+                    _ => strategy,
+                };
+                let run =
+                    strategy_run_writer(projection).filter(|run| owner == Some(run.id.as_str()));
+                let idle = if entry_status == "strategy_execution_active" {
+                    "no_strategy_run_here"
+                } else {
+                    entry_status
+                };
+                (run, idle)
+            }
+            SleeveId::CashSwing => (
+                crate::runtime::swing::stored_plan(db, session)?.map(|plan| Writer {
+                    kind: "strategy_run",
+                    id: plan.strategy_id,
+                    basis: Some("accepted".into()),
+                    version: None,
+                }),
+                "no_swing_plan_today",
+            ),
+        };
+        let run = run.as_ref();
         let writer = run.map(Writer::json);
-        let blocked = blocking_reason(p, risk, entry_status, writer.is_some());
+        let blocked = blocking_reason(p, risk, idle, writer.is_some());
         let status = if blocked.is_none() {
             "active"
         } else {
@@ -116,14 +138,9 @@ fn strategy_run_writer(strategy: &Value) -> Option<Writer> {
 }
 
 /// Why nothing may open new risk in a sleeve right now. The book-level gates
-/// outrank the entry paths. With no writer, an active strategy lane says no
-/// run holds this sleeve; otherwise the entry gate's own reason says why.
-fn blocking_reason(
-    p: &Portfolio,
-    risk: &Value,
-    entry_status: &str,
-    has_writer: bool,
-) -> Option<String> {
+/// outrank the entry paths. With no writer, the sleeve's `idle` reason says
+/// why.
+fn blocking_reason(p: &Portfolio, risk: &Value, idle: &str, has_writer: bool) -> Option<String> {
     if p.halted {
         return Some("risk_halted_protective_exits_only".into());
     }
@@ -139,11 +156,7 @@ fn blocking_reason(
     if has_writer {
         return None;
     }
-    Some(if entry_status == "strategy_execution_active" {
-        "no_strategy_run_here".to_string()
-    } else {
-        entry_status.to_string()
-    })
+    Some(idle.to_owned())
 }
 
 /// Held lots whose opening run is not `run`.
