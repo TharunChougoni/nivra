@@ -2,29 +2,33 @@
 //! and journals each as a `lane_job` before anything runs, rotates the
 //! sleeves, and hands due batches to the desk and background workers. It
 //! settles every finished batch: done, another attempt, parked by the
-//! provider breaker, `failed` or `expired` with an alert. It restarts a dead
-//! worker and runs that worker's batch again.
+//! provider breaker, `failed` or `expired` with an alert. It keeps each
+//! batch's ending until the store records it. It restarts a dead worker and
+//! runs that worker's batch again.
 use super::super::breaker::{Breaker, Route};
 use super::super::brief;
-use super::super::jobs::{self, AttemptReport};
+use super::super::jobs::{self, Settle};
 use super::super::lanes;
 use super::super::protocol::Usage;
 use super::super::requests::Requests;
 use super::super::triggers::{Observation, Phase, Trigger, TriggerEngine, TriggerKind};
 use super::super::{AgentSettings, Lane};
-use super::worker::{self, Finished, Running, Spawn, Worker, WorkerJob, WorkerKind};
-use super::{LaneSnapshot, Notice, Shared, Start, append};
+use super::worker::{self, Running, Spawn, Worker, WorkerJob, WorkerKind};
+use super::{LaneSnapshot, Notice, Shared, Start};
 use crate::runtime::planner::PlannerConfig;
 use crate::runtime::wide::strategy_run;
 use crate::runtime::{Config, Connection, Result, autoresearch};
-use nivra_store::research_memory::{JobEnd, LaneJob, Store};
+use nivra_store::research_memory::{LaneJob, Store};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+mod settle;
+use settle::{Ending, ids, retry};
 
 /// How long a context or store failure waits before the next try.
 const RETRY_MS: i64 = 5_000;
@@ -112,6 +116,8 @@ pub(super) struct Coordinator {
     reads: Reads,
     retry_at_ms: i64,
     failure: Option<String>,
+    /// Endings the store has not recorded yet, oldest first.
+    unsettled: VecDeque<Ending>,
     last: BTreeMap<WorkerKind, Value>,
     snapshot: Option<Arc<LaneSnapshot>>,
 }
@@ -147,6 +153,7 @@ impl Coordinator {
             reads: Reads::default(),
             retry_at_ms: 0,
             failure: None,
+            unsettled: VecDeque::new(),
             last: BTreeMap::new(),
             snapshot: None,
         })
@@ -372,8 +379,10 @@ impl Coordinator {
         rotated
     }
 
-    /// Restart a worker whose thread died and run its batch again.
+    /// Record the kept endings, restart a worker whose thread died and run
+    /// its batch again, and put back a running job nothing holds.
     fn supervise(&mut self, now: i64) -> Result<()> {
+        self.record_endings(now)?;
         for kind in [WorkerKind::Desk, WorkerKind::Background] {
             if !self.worker(kind).dead() {
                 continue;
@@ -390,18 +399,11 @@ impl Coordinator {
                 if job_ids.is_empty() {
                     self.loop_next_ms = now.saturating_add(RETRY_MS);
                 } else {
-                    self.store(now)?.end_jobs(
-                        &job_ids,
-                        JobEnd::Retry {
-                            reason: "agent_worker_exited",
-                            not_before_ms: now,
-                        },
-                        now,
-                    )?;
+                    self.end(job_ids, retry("agent_worker_exited", now), now)?;
                 }
             }
         }
-        Ok(())
+        self.requeue_unheld(now)
     }
 
     fn dispatch(
@@ -432,13 +434,6 @@ impl Coordinator {
         Ok(())
     }
 
-    /// End claimed jobs that will not run, each for its own reason.
-    fn end(&mut self, jobs: &[LaneJob], end: JobEnd<'_>, now: i64) -> Result<()> {
-        let ids: Vec<i64> = jobs.iter().map(|job| job.id).collect();
-        self.store(now)?.end_jobs(&ids, end, now)?;
-        Ok(())
-    }
-
     /// Claim a lane's due jobs and hand them to its worker as one batch.
     /// `false` when nothing was started.
     fn start_lane(
@@ -463,10 +458,8 @@ impl Coordinator {
         }
         let Ok(settings) = self.settings.lane(lane).cloned() else {
             self.end(
-                &claimed,
-                JobEnd::Fail {
-                    reason: "agent_lane_not_configured",
-                },
+                ids(&claimed),
+                Settle::Fail("agent_lane_not_configured".into()),
                 now,
             )?;
             return Ok(false);
@@ -476,20 +469,16 @@ impl Coordinator {
             && (!(phase.trading() || phase == Phase::PreOpen) || p.halted || p.stopped || p.closed)
         {
             self.end(
-                &claimed,
-                JobEnd::Expire {
-                    reason: "agent_book_not_trading",
-                },
+                ids(&claimed),
+                Settle::Expire("agent_book_not_trading".into()),
                 now,
             )?;
             return Ok(false);
         }
         if self.fraction(lane, spent) >= 1.0 {
             self.end(
-                &claimed,
-                JobEnd::Fail {
-                    reason: "agent_budget_exhausted",
-                },
+                ids(&claimed),
+                Settle::Fail("agent_budget_exhausted".into()),
                 now,
             )?;
             return Ok(false);
@@ -498,7 +487,7 @@ impl Coordinator {
         // attempt; for any other job it already ran and nothing was lost.
         let owner = |job: &LaneJob| format!("lane_job:{}", job.id);
         if lane == Lane::Review && !lanes::claim(&c, lanes::REVIEW_MARKER, &owner(&claimed[0]))? {
-            self.end(&claimed, JobEnd::Done, now)?;
+            self.end(ids(&claimed), Settle::Done, now)?;
             return Ok(false);
         }
         let is_after_close = |job: &LaneJob| job.kind == "after_close";
@@ -506,7 +495,7 @@ impl Coordinator {
             && !lanes::claim(&c, lanes::AFTER_CLOSE_MARKER, &owner(job))?
         {
             let (ran, rest): (Vec<_>, Vec<_>) = claimed.into_iter().partition(is_after_close);
-            self.end(&ran, JobEnd::Done, now)?;
+            self.end(ids(&ran), Settle::Done, now)?;
             if rest.is_empty() {
                 return Ok(false);
             }
@@ -516,10 +505,8 @@ impl Coordinator {
         triggers.sort_by_key(|trigger| trigger.kind);
         let Some(first) = triggers.first().cloned() else {
             self.end(
-                &claimed,
-                JobEnd::Fail {
-                    reason: "lane_job_trigger_invalid",
-                },
+                ids(&claimed),
+                Settle::Fail("lane_job_trigger_invalid".into()),
                 now,
             )?;
             return Ok(false);
@@ -587,18 +574,12 @@ impl Coordinator {
         let Err(job) = self.worker(kind).send(job) else {
             return Ok(true);
         };
+        if !job.job_ids.is_empty() {
+            self.keep(job.job_ids, retry("agent_worker_unavailable", now));
+        }
         let spawn = self.spawn.clone();
         self.worker(kind).restart(&spawn)?;
-        if !job.job_ids.is_empty() {
-            self.store(now)?.end_jobs(
-                &job.job_ids,
-                JobEnd::Retry {
-                    reason: "agent_worker_unavailable",
-                    not_before_ms: now,
-                },
-                now,
-            )?;
-        }
+        self.record_endings(now)?;
         Ok(false)
     }
 
@@ -629,93 +610,6 @@ impl Coordinator {
         if !self.hand(WorkerKind::Background, job, s.now)? {
             self.loop_next_ms = s.now.saturating_add(RETRY_MS);
         }
-        Ok(())
-    }
-
-    /// Settle a finished batch: its jobs' attempt, the breaker, and what the
-    /// turns left for the next ones.
-    fn settle(&mut self, kind: WorkerKind, f: Finished) -> Result<()> {
-        let now = (self.spawn.clock)();
-        self.worker(kind).running = None;
-        if f.research_loop() {
-            let next = f
-                .loop_report
-                .as_ref()
-                .map_or(now.saturating_add(RETRY_MS), |report| report.next_step_ms);
-            self.loop_next_ms = next.max(now.saturating_add(1_000));
-            self.last.insert(
-                kind,
-                json!({"lane":f.lane,"research_loop":f.loop_report,"error":f.error,"settled_ms":now}),
-            );
-            return Ok(());
-        }
-        let mut parked_until: Option<i64> = None;
-        for provider in f.quota_providers() {
-            let until = self.breaker.trip(provider, now);
-            parked_until = Some(parked_until.map_or(until, |at| at.min(until)));
-        }
-        for turn in &f.turns {
-            if turn.ok && turn.fallback.is_none() {
-                self.breaker.close(&turn.provider);
-            }
-        }
-        let turns: Vec<(bool, Option<String>)> = f
-            .turns
-            .iter()
-            .map(|turn| (turn.ok, turn.error.clone()))
-            .collect();
-        let settled = jobs::settle(
-            &AttemptReport {
-                error: f.error.as_deref(),
-                retry_at_ms: f.retry_at_ms,
-                turns: &turns,
-                deadline_ms: f.deadline_ms,
-                now,
-            },
-            parked_until,
-        );
-        let c = Arc::clone(&self.c);
-        self.store(now)?.end_jobs(&f.job_ids, settled.end(), now)?;
-        for (file, text) in [("review.md", &f.review), ("after-close.md", &f.after_close)] {
-            let Some(text) = text else { continue };
-            let written = crate::runtime::workspace::WorkspaceRoot::research(&c, &self.cfg)
-                .and_then(|root| {
-                    crate::runtime::workspace::research::record_journal(
-                        &root, c.session, file, text,
-                    )
-                });
-            if let Err(error) = written {
-                append(
-                    &c,
-                    "triggers.ndjson",
-                    &json!({"event":"journal_write_failed","at_ms":now,"file":file,
-                        "reason":crate::runtime::failure_code(error.as_ref())}),
-                )?;
-            }
-        }
-        let settings = self.engine.settings().clone();
-        // Desk chooses again once research finished a strategy search.
-        if f.lane == Lane::Research
-            && settled == jobs::Settle::Done
-            && f.triggers
-                .iter()
-                .any(|t| t.kind == TriggerKind::StrategySearch)
-        {
-            let trigger = Trigger::new(TriggerKind::Schedule, "strategy_search_done", now);
-            jobs::enqueue(self.store(now)?, &c, &settings, &trigger, now)?;
-        }
-        if let Some(text) = &f.review {
-            self.agenda = Some(text.chars().take(4_000).collect());
-            let trigger = Trigger::new(TriggerKind::Agenda, "review_agenda", now);
-            jobs::enqueue(self.store(now)?, &c, &settings, &trigger, now)?;
-        }
-        self.last.insert(
-            kind,
-            json!({"lane":f.lane,"jobs":f.job_ids,"turns":f.turns.iter().map(|t| &t.summary).collect::<Vec<_>>(),
-                "error":f.error,"settled":format!("{settled:?}"),"settled_ms":now}),
-        );
-        let store = self.store(now)?;
-        jobs::raise_alerts(store, &c, now)?;
         Ok(())
     }
 

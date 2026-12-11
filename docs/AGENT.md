@@ -342,6 +342,13 @@ A turn is aborted when its job's deadline passes. How each attempt ends:
 | A desk job outside the pre-open and trading phases, or on a halted, stopped or closed book | `expired` |
 | The provider's quota or rate limit, or the agent restarting | `queued` again without spending the attempt |
 
+The coordinator keeps each attempt's ending, and the triggers it starts,
+until `research.sqlite` records them, and tries again on every pass while the
+record is busy or failing. A `running` job that no worker holds and no kept
+ending names, for example after an error between its claim and its hand-off,
+goes back to the queue with reason `lane_job_unheld`; past its deadline it
+then expires.
+
 Each `failed` or `expired` job writes `lane_job_lost` to `diagnostics.ndjson`
 and queues one `lane_job_lost` alert through `alert_webhook_file`. A stop
 leaves running jobs `running`. The next start puts this session's running

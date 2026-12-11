@@ -229,7 +229,13 @@ fn e2e_lane_jobs_survive_a_busy_research_record() {
         "the pre-open trigger was never journalled: {:?}",
         lanes.jobs()
     );
-    // The turn hangs until the deadline aborts it.
+    // The turn hangs until the deadline aborts it, and the record is busy
+    // again when the attempt settles.
+    let deadline = lanes.jobs()[0].deadline_ms;
+    let busy = hold_research_record(&lanes);
+    let settled_ms = deadline + 3_000 - (lanes.clock)();
+    std::thread::sleep(Duration::from_millis(settled_ms.max(0) as u64));
+    drop(busy);
     assert!(
         lanes.drive(
             &mut service,

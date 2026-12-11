@@ -413,6 +413,15 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Ids of a session's running jobs, oldest first.
+    pub fn running_jobs(&self, session: NaiveDate) -> Result<Vec<i64>> {
+        Ok(self
+            .db
+            .prepare("SELECT id FROM lane_job WHERE state='running' AND session=?1 ORDER BY id")?
+            .query_map([session.to_string()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn job(&self, id: i64) -> Result<Option<LaneJob>> {
         Ok(self
             .db
