@@ -220,3 +220,50 @@ CREATE TABLE IF NOT EXISTS research_funnel(
   alerted_at_ms INTEGER,
   updated_at_ms INTEGER NOT NULL
 );
+-- Durable pi lane jobs: every trigger becomes one row before any turn runs.
+-- A queued duplicate (same session, lane and key) is superseded in place.
+CREATE TABLE IF NOT EXISTS lane_job(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session TEXT NOT NULL,
+  lane TEXT NOT NULL CHECK(lane IN ('desk','research','review')),
+  kind TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('queued','running','done','failed','expired')),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+  max_attempts INTEGER NOT NULL CHECK(max_attempts > 0),
+  deadline_ms INTEGER NOT NULL,
+  not_before_ms INTEGER NOT NULL,
+  reason TEXT,
+  alerted_ms INTEGER,
+  created_ms INTEGER NOT NULL,
+  updated_ms INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lane_job_queued
+  ON lane_job(session, lane, idempotency_key) WHERE state='queued';
+CREATE INDEX IF NOT EXISTS lane_job_open ON lane_job(state, session, lane);
+-- The desk's durable mailbox and record. The controller applies or refuses
+-- each pending decision at the top of a pass; the book records the applied
+-- switch by this id.
+CREATE TABLE IF NOT EXISTS desk_decision(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session TEXT NOT NULL,
+  sleeve TEXT NOT NULL CHECK(sleeve IN ('options','cash_intraday','cash_swing')),
+  slot TEXT CHECK(slot IN ('open','midday','afternoon')),
+  job_id INTEGER REFERENCES lane_job(id),
+  turn_id TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  menu_sha256 TEXT,
+  choice TEXT,
+  rationale TEXT NOT NULL,
+  expected_outcome TEXT,
+  generation INTEGER NOT NULL CHECK(generation >= 0),
+  valid_until_ms INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','applied','refused')),
+  refusal TEXT,
+  created_ms INTEGER NOT NULL,
+  settled_ms INTEGER,
+  CHECK((state = 'refused') = (refusal IS NOT NULL)),
+  CHECK((state = 'pending') = (settled_ms IS NULL))
+);
+CREATE INDEX IF NOT EXISTS desk_decision_pending ON desk_decision(state) WHERE state='pending';

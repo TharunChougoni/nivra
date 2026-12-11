@@ -13,6 +13,11 @@ use std::time::Duration;
 mod control;
 mod funnel;
 pub use funnel::{FunnelCount, FunnelNight, Runnable};
+mod lanes;
+pub use lanes::{
+    DecisionEnd, DecisionState, DeskDecision, JobEnd, JobState, LaneJob, NewDeskDecision,
+    NewLaneJob,
+};
 mod lineage;
 mod objects;
 mod qualification;
@@ -74,13 +79,17 @@ impl Store {
         }
         objects::private_dir(root)?;
         let path = root.join("research.sqlite");
-        if !path.exists() {
-            fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&path)?;
+        // Two openers may both find it missing; the second finds it created.
+        match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
         }
         let meta = fs::symlink_metadata(&path)?;
         if !meta.is_file() {

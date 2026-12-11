@@ -27,8 +27,83 @@ pub fn ensure(db: &Connection) -> rusqlite::Result<()> {
             sleeve TEXT PRIMARY KEY CHECK(sleeve IN ('options', 'cash_intraday', 'cash_swing')),
             writer TEXT CHECK(writer <> ''),
             generation INTEGER NOT NULL CHECK(generation > 0)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS desk_applied (
+            decision_id INTEGER PRIMARY KEY CHECK(decision_id > 0),
+            sleeve TEXT NOT NULL CHECK(sleeve IN ('options', 'cash_intraday', 'cash_swing')),
+            slot TEXT CHECK(slot IN ('open', 'midday', 'afternoon')),
+            choice TEXT CHECK(choice <> ''),
+            generation INTEGER NOT NULL CHECK(generation >= 0),
+            applied_ms INTEGER NOT NULL
         ) STRICT",
     )
+}
+
+/// A desk decision the book takes, keyed by its `desk_decision` id in the
+/// research record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeskSwitch<'a> {
+    pub decision_id: i64,
+    pub sleeve: SleeveId,
+    pub slot: Option<&'a str>,
+    pub choice: Option<&'a str>,
+    /// The writer generation the desk read; 0 for a sleeve never assigned.
+    pub generation: i64,
+    pub now_ms: i64,
+}
+
+/// The sleeve's writer generation; 0 before the first assignment.
+pub fn generation(db: &Connection, sleeve: SleeveId) -> rusqlite::Result<i64> {
+    Ok(read(db, sleeve)?.map_or(0, |assignment| assignment.generation))
+}
+
+/// Record the switch in the transaction that checks the sleeve's writer has
+/// not moved since the desk read it. `Some(code)` refuses it; a decision
+/// already recorded is not recorded twice.
+pub fn record_switch(
+    tx: &Transaction<'_>,
+    switch: &DeskSwitch<'_>,
+) -> rusqlite::Result<Option<&'static str>> {
+    if applied(tx, switch.decision_id)? {
+        return Ok(None);
+    }
+    if generation(tx, switch.sleeve)? != switch.generation {
+        return Ok(Some("desk_decision_stale_generation"));
+    }
+    tx.execute(
+        "INSERT INTO desk_applied (decision_id, sleeve, slot, choice, generation, applied_ms)
+         VALUES (?, ?, ?, ?, ?, ?)",
+        params![
+            switch.decision_id,
+            switch.sleeve.as_str(),
+            switch.slot,
+            switch.choice,
+            switch.generation,
+            switch.now_ms
+        ],
+    )?;
+    Ok(None)
+}
+
+/// Undo a recorded switch whose strategy library write failed.
+pub fn forget_switch(tx: &Transaction<'_>, decision_id: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM desk_applied WHERE decision_id = ?",
+        [decision_id],
+    )?;
+    Ok(())
+}
+
+/// Whether the book took this decision.
+pub fn applied(db: &Connection, decision_id: i64) -> rusqlite::Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT 1 FROM desk_applied WHERE decision_id = ?",
+            [decision_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
 }
 
 pub fn read(db: &Connection, sleeve: SleeveId) -> rusqlite::Result<Option<Assignment>> {
