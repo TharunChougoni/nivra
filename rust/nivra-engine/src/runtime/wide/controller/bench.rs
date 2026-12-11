@@ -148,11 +148,12 @@ pub(in crate::runtime) fn controller_passes(
     }))
 }
 
-/// The pi lanes' controller stage. A research request waits before every
-/// pass, so the lanes keep starting turns: each builds its evidence over the
-/// full scanner and its brief, now on a lane worker. The agent process never
-/// starts (its node path does not exist), so each attempt ends at once. The
-/// archive's daily-bar read is left out: it needs TimescaleDB.
+/// The pi lanes' controller stage: the desk mailbox, then the snapshot. A
+/// research request waits before every pass, so the lanes keep starting
+/// turns: each builds its evidence over the full scanner and its brief, now
+/// on a lane worker. The agent process never starts (its node path does not
+/// exist), so each attempt ends at once. The archive's daily-bar read is
+/// left out: it needs TimescaleDB.
 fn agent_passes(ctl: &mut Controller) -> Result<serde_json::Value> {
     use crate::runtime::lane_queue::{self, MessageBody};
     let (Some(agent), Some(cfg)) = (ctl.agent.take(), ctl.event_config.clone()) else {
@@ -166,7 +167,7 @@ fn agent_passes(ctl: &mut Controller) -> Result<serde_json::Value> {
     let session = ctl.config.session.to_string();
     let mut research = crate::runtime::autoresearch::open(&ctl.config)?.into_connection();
     let mut agent_us = Vec::new();
-    for i in 0..40 {
+    for i in 0..40_i64 {
         let now = millis();
         lane_queue::post(
             &mut research,
@@ -186,6 +187,9 @@ fn agent_passes(ctl: &mut Controller) -> Result<serde_json::Value> {
             m: minute(now),
         };
         let t0 = Instant::now();
+        // The mailbox is read once a minute without a posted decision: each
+        // pass is a minute later for it, so every pass reads it.
+        ctl.apply_desk_decisions(now + i * 60_000);
         ctl.agent_tick(t, true, true);
         agent_us.push(t0.elapsed().as_micros());
         std::thread::sleep(Duration::from_millis(100));
