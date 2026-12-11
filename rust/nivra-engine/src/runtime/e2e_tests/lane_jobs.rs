@@ -2,7 +2,10 @@
 //! behind the real lane service, the research record and a paper book.
 use super::fake_pi::{Act, Lanes, Script};
 use super::*;
+use crate::runtime::agent::Lane;
+use crate::runtime::agent::jobs;
 use crate::runtime::agent::mailbox::{self, Book};
+use crate::runtime::agent::triggers::{Trigger, TriggerKind};
 use crate::runtime::lane_queue::{self, MessageBody, MessageState};
 use nivra_core::book::SleeveId;
 use nivra_store::research_memory::{DecisionState, JobState, NewDeskDecision};
@@ -90,6 +93,35 @@ fn e2e_lane_worker_restarts_after_its_thread_dies() {
 }
 
 #[test]
+fn e2e_review_cut_off_by_a_crash_runs_on_its_next_attempt() {
+    let lanes = Lanes::new(SESSION, 10 * 60, 0).with_lane(Lane::Review);
+    let now = (lanes.clock)();
+    let seal = Trigger::new(TriggerKind::Seal, "session_sealed", now);
+    let settings = lanes.cfg.agent.as_ref().unwrap().triggers();
+    jobs::enqueue(&mut lanes.store(), &lanes.c, &settings, &seal, now).unwrap();
+    let mut service = lanes.start(&Script::new([Act::Exit, Act::Answer]));
+    assert!(
+        lanes.drive(
+            &mut service,
+            |l| l.jobs()[0].state == JobState::Done,
+            Duration::from_secs(20),
+        ),
+        "{:?}",
+        lanes.jobs()
+    );
+    service.stop();
+    // The first attempt claimed the session's review; its retry still ran.
+    assert_eq!(lanes.jobs()[0].attempts, 2);
+    let reviews: Vec<_> = lanes
+        .turns()
+        .into_iter()
+        .filter(|turn| turn["lane"] == "review")
+        .map(|turn| turn["status"].clone())
+        .collect();
+    assert_eq!(reviews, [json!("error"), json!("ok")]);
+}
+
+#[test]
 fn e2e_controller_restart_resumes_a_running_desk_job() {
     let lanes = Lanes::new(SESSION, PRE_OPEN, 0);
     let mut service = lanes.start(&Script::new([Act::Hang]));
@@ -120,7 +152,7 @@ fn e2e_controller_restart_resumes_a_running_desk_job() {
 
 #[test]
 fn e2e_research_request_cut_off_by_a_crash_is_answered_on_the_next_attempt() {
-    let lanes = Lanes::new(SESSION, 10 * 60, 0).with_research();
+    let lanes = Lanes::new(SESSION, 10 * 60, 0).with_lane(Lane::Research);
     let mut db = lanes.store().into_connection();
     let question = MessageBody::ResearchRequest {
         question: "Why did the opening strategy stand down?".into(),

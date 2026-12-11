@@ -305,9 +305,11 @@ The `after_close` turn (reason `post_close`) does not depend on review text.
 When the review leaves an agenda, both triggers run as one turn, and the task
 carries the review. The task asks the lane to write or revise strategies from
 the day's quote tape and backtest them after costs. Rust creates
-`model/agent/research-after-close.json` before the turn starts, so a restart
-never runs it twice. A spent research budget skips it with
-`agent_budget_exhausted`, like any other turn.
+`model/agent/research-after-close.json` before the turn starts and writes the
+lane job that claimed it into the file. A restart never runs the turn for
+another job, and a failed attempt still runs it on the job's next attempt. A
+spent research budget skips it with `agent_budget_exhausted`, like any other
+turn.
 
 ### Lane jobs
 
@@ -589,7 +591,9 @@ live. The queue event records the turn ID, and the session's
 request ID, turn error and the queue outcome (`queued` or `failed`). If publishing an answer fails, the turn reports
 `agent_research_answer_failed` and the artifact stays for audit.
 
-The review lane runs once per session, after the seal. Rust saves its redacted
+The review lane runs once per session, after the seal. Its job claims
+`model/agent/review-claimed.json` the same way, so a review cut off by a crash,
+a timeout or a provider error runs again on the job's next attempt. Rust saves its redacted
 text to `model/agent/memory.json`. The next session's briefs carry it after
 Rust checks the previous session's closed paper report.
 

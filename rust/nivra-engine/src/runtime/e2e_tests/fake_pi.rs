@@ -158,13 +158,11 @@ impl Lanes {
         }
     }
 
-    /// Add a research lane beside the desk.
-    pub(super) fn with_research(mut self) -> Self {
+    /// Add a lane beside the desk, with the desk's model and budget.
+    pub(super) fn with_lane(mut self, lane: crate::runtime::agent::Lane) -> Self {
         let agent = self.cfg.agent.as_mut().unwrap();
         let desk = agent.lanes[&crate::runtime::agent::Lane::Desk].clone();
-        agent
-            .lanes
-            .insert(crate::runtime::agent::Lane::Research, desk);
+        agent.lanes.insert(lane, desk);
         self
     }
 

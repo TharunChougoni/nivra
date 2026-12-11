@@ -180,7 +180,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
             {
                 return Err("agent_budget_exhausted".into());
             }
-            if !lanes::claim(&c, lanes::REVIEW_MARKER)? {
+            if !lanes::claim(&c, lanes::REVIEW_MARKER, &format!("agent_turn:{now}"))? {
                 return Err("agent_review_already_ran".into());
             }
             vec![runner.review(trigger, &brief, &mut context)?]

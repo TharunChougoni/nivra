@@ -106,9 +106,6 @@ pub(super) struct Coordinator {
     /// When the host last checked the options sleeve's running version for a
     /// session loss.
     pub(super) options_rotation_at: i64,
-    /// This process claimed the after-close marker, so a retried batch may
-    /// still run its turn.
-    after_close_claimed: bool,
     loop_next_ms: i64,
     loop_status: (i64, Value),
     requests: (i64, usize),
@@ -144,7 +141,6 @@ impl Coordinator {
             agenda: None,
             comparison_asked: None,
             options_rotation_at: 0,
-            after_close_claimed: false,
             loop_next_ms: 0,
             loop_status: (i64::MIN, Value::Null),
             requests: (i64::MIN, 0),
@@ -487,23 +483,23 @@ impl Coordinator {
             )?;
             return Ok(false);
         }
-        if lane == Lane::Review && !lanes::claim(&c, lanes::REVIEW_MARKER)? {
-            // The session's review already ran: nothing was lost.
+        // A once-a-session turn belongs to the job that claimed it, on every
+        // attempt; for any other job it already ran and nothing was lost.
+        let owner = |job: &LaneJob| format!("lane_job:{}", job.id);
+        if lane == Lane::Review && !lanes::claim(&c, lanes::REVIEW_MARKER, &owner(&claimed[0]))? {
             self.end(&claimed, JobEnd::Done, now)?;
             return Ok(false);
         }
         let is_after_close = |job: &LaneJob| job.kind == "after_close";
-        if !self.after_close_claimed && claimed.iter().any(is_after_close) {
-            if lanes::claim(&c, lanes::AFTER_CLOSE_MARKER)? {
-                self.after_close_claimed = true;
-            } else {
-                let (ran, rest): (Vec<_>, Vec<_>) = claimed.into_iter().partition(is_after_close);
-                self.end(&ran, JobEnd::Done, now)?;
-                if rest.is_empty() {
-                    return Ok(false);
-                }
-                claimed = rest;
+        if let Some(job) = claimed.iter().find(|job| is_after_close(job))
+            && !lanes::claim(&c, lanes::AFTER_CLOSE_MARKER, &owner(job))?
+        {
+            let (ran, rest): (Vec<_>, Vec<_>) = claimed.into_iter().partition(is_after_close);
+            self.end(&ran, JobEnd::Done, now)?;
+            if rest.is_empty() {
+                return Ok(false);
             }
+            claimed = rest;
         }
         let mut triggers: Vec<Trigger> = claimed.iter().filter_map(jobs::trigger).collect();
         triggers.sort_by_key(|trigger| trigger.kind);

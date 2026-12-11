@@ -272,9 +272,18 @@ pub(crate) const REVIEW_MARKER: &str = "review-claimed.json";
 /// Marker of the session's after-close research turn.
 pub(crate) const AFTER_CLOSE_MARKER: &str = "research-after-close.json";
 
-/// Claim a once-a-session turn. The marker is created durably before the turn
-/// starts, so a restart never runs the turn twice; `false` means it ran.
-pub(crate) fn claim(c: &Config, name: &str) -> Result<bool> {
+/// Who claimed a once-a-session turn.
+#[derive(Deserialize, Serialize)]
+struct Claim {
+    session: NaiveDate,
+    owner: String,
+}
+
+/// Claim a once-a-session turn for `owner`. The marker is created durably
+/// before the turn starts and names its owner, so a restart never runs the
+/// turn for another owner, while the owner's next attempt still runs it.
+/// `false` means another owner claimed it.
+pub(crate) fn claim(c: &Config, name: &str, owner: &str) -> Result<bool> {
     let directory = root(c);
     private_dir(&directory)?;
     let marker = directory.join(name);
@@ -282,13 +291,23 @@ pub(crate) fn claim(c: &Config, name: &str) -> Result<bool> {
         .create_new(true)
         .write(true)
         .mode(0o600)
-        .open(marker)
+        .open(&marker)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let held = crate::read_bounded(&marker, 4_096).map_err(|()| "lane_claim_unreadable")?;
+            return Ok(serde_json::from_slice::<Claim>(&held)
+                .is_ok_and(|claim| claim.session == c.session && claim.owner == owner));
+        }
         Err(error) => return Err(error.into()),
     };
-    serde_json::to_writer(&mut file, &c.session)?;
+    serde_json::to_writer(
+        &mut file,
+        &Claim {
+            session: c.session,
+            owner: owner.to_owned(),
+        },
+    )?;
     file.sync_all()?;
     std::fs::File::open(&directory)?.sync_all()?;
     Ok(true)
