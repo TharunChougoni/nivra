@@ -732,7 +732,19 @@ end
         tracking_diffs: Vec::new(),
     };
     let d3_0916 = ist_midnight_ms(plan_date) + 9 * 3_600_000 + 16 * 60_000;
+    // The controller builds a plan only for a session with none stored, so a
+    // session without one reads as unplanned.
+    assert_eq!(
+        crate::runtime::swing::stored_plan(&db, plan_date).unwrap(),
+        None
+    );
     assert!(crate::runtime::swing::store_plan(&mut db, &exec_plan, d3_0916).unwrap());
+    assert_eq!(
+        crate::runtime::swing::stored_plan(&db, plan_date)
+            .unwrap()
+            .map(|stored| stored.strategy_id),
+        Some(entry.strategy_id.clone())
+    );
     assert!(!crate::runtime::swing::store_plan(&mut db, &exec_plan, d3_0916).unwrap());
     let mut conflicting = exec_plan.clone();
     conflicting.plan_digest = "different-digest".into();

@@ -164,18 +164,45 @@ fn update_order_state(
     Ok(())
 }
 
-/// Summary JSON for `/api/v1/summary` covering today's swing plan, execution
-/// counts, opening shortfall telemetry, and live-vs-replay tracking diffs.
-pub(crate) fn summary(db: &Connection, plan_date: NaiveDate) -> Result<Value> {
-    let header: Option<(String, String, String, String)> = db
+/// The header of a stored swing rebalance plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StoredPlan {
+    pub basis_date: String,
+    /// The accepted swing version whose replay wrote the plan's orders.
+    pub strategy_id: String,
+    pub plan_digest: String,
+    tracking_diffs_json: String,
+}
+
+/// The plan stored for `plan_date`, if any.
+pub(crate) fn stored_plan(db: &Connection, plan_date: NaiveDate) -> Result<Option<StoredPlan>> {
+    Ok(db
         .query_row(
             "SELECT basis_date, strategy_id, plan_digest, tracking_diffs_json
              FROM swing_rebalance_plans WHERE plan_date = ?1",
             [plan_date.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok(StoredPlan {
+                    basis_date: row.get(0)?,
+                    strategy_id: row.get(1)?,
+                    plan_digest: row.get(2)?,
+                    tracking_diffs_json: row.get(3)?,
+                })
+            },
         )
-        .optional()?;
-    let Some((basis_date, strategy_id, plan_digest, diffs_json)) = header else {
+        .optional()?)
+}
+
+/// Summary JSON for `/api/v1/summary` covering today's swing plan, execution
+/// counts, opening shortfall telemetry, and live-vs-replay tracking diffs.
+pub(crate) fn summary(db: &Connection, plan_date: NaiveDate) -> Result<Value> {
+    let Some(StoredPlan {
+        basis_date,
+        strategy_id,
+        plan_digest,
+        tracking_diffs_json: diffs_json,
+    }) = stored_plan(db, plan_date)?
+    else {
         return Ok(json!({
             "plan_date": plan_date,
             "present": false,

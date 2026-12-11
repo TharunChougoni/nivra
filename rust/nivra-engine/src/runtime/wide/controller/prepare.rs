@@ -525,7 +525,7 @@ impl Controller {
         {
             return Ok(());
         }
-        if crate::runtime::swing::summary(&self.db, c.session)?["status"] != "none" {
+        if crate::runtime::swing::stored_plan(&self.db, c.session)?.is_some() {
             return Ok(());
         }
         let Some(cfg) = self.event_config.as_ref() else {
