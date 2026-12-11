@@ -576,7 +576,7 @@ impl Controller {
             .map(|(k, pos)| (k.clone(), pos.units))
             .collect();
         self.pending_swing_plan = Some(SwingPlanJob::spawn(
-            c.clone(),
+            Config::clone(c),
             *entry,
             c.session,
             basis_date,

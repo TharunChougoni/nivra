@@ -261,7 +261,7 @@ impl Controller {
         self.stale_seen = false;
         self.rollover_seen = false;
         let archive = start_archive(&next);
-        self.config = next;
+        self.config = Arc::new(next);
         match archive {
             Ok(writer) => {
                 self.archive = Some(writer);
@@ -291,7 +291,6 @@ impl Controller {
         }
         self.display_catalog_started
             .store(false, std::sync::atomic::Ordering::Release);
-        self.display_catalog_status = serde_json::json!({"status":"not_prepared"});
         self.volume_history_loaded = false;
         self.feed_worker = None;
         self.checked_feed_retry = 0;
@@ -313,7 +312,6 @@ impl Controller {
         self.last_scan = 0;
         self.reported = false;
         self.read_failures.clear();
-        self.planner_status = serde_json::json!({"status":"disabled_no_plan"});
         self.research_tasks_status = if self.config.planner.is_some() {
             serde_json::json!({
                 "status":"unavailable",
@@ -367,6 +365,7 @@ impl Controller {
             .lock()
             .map_err(|_| Fail::new("feature_store_lock"))? = index_features;
         self.option_status = option_status;
+        self.options_strategy_status = serde_json::Value::Null;
         self.option_instruments.clear();
         self.feed_chain_silent.clear();
         self.option_universe = None;

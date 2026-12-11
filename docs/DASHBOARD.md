@@ -130,10 +130,20 @@ The stream carries two frame types:
 
 **Refresh**, a stream gap and returning to the tab refetch every projection.
 
-The controller builds the summary at most once a second. A pass that comes
-sooner builds it anyway when the status line, the book's halt, stop or close
-flags, its fills or positions, a read lane's failure, the archive writer or
-the lanes' state changed.
+The controller publishes the summary at most once a second. A pass that comes
+sooner publishes it anyway when the status line, the book's halt, stop or
+close flags, its fills or positions, a read lane's failure, the archive writer
+or the lanes' state changed.
+
+Publishing costs the controller only a snapshot: a copy of the portfolio and
+its own small status values. The `dashboard-summary` thread builds the view
+from that snapshot with its own read-only connection to the book, reads the
+strategy library, research ledger and updater files, records the equity
+checkpoint, then encodes the summary and stores the view for the other
+routes. A snapshot the thread has not started is replaced by the next one. A
+view that fails to build prints `dashboard_view_failed` to the service journal
+once per reason and the dashboard keeps the last view; trading never waits
+on it.
 
 Only the controller loop sends `summary_changed`. Stream heartbeats and
 `price_batch` frames keep flowing when the loop stalls. If no

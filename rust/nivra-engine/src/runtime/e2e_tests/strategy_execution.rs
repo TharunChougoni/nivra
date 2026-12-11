@@ -144,7 +144,7 @@ fn e2e_cash_strategy_worker_fills_marks_stops_and_stale_quote_refusal() {
         .query_row("SELECT COUNT(*) FROM ticks", [], |row| row.get(0))
         .unwrap();
     assert!(count >= 1);
-    let _ = json!({"status": run.status(&reopened, &p)});
+    let _ = json!({"status": run.status().json(&reopened, &p)});
 }
 
 #[test]

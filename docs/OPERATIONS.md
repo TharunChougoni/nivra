@@ -698,7 +698,7 @@ journal and the counts wait for the next minute.
 | `history_and_readiness` | History preparation and the readiness check |
 | `agent` | Feeding the pass to the pi lanes |
 | `persist_book` | One write of the paper book |
-| `publish` | Building and publishing the dashboard view |
+| `publish` | Capturing the dashboard snapshot and handing it to the `dashboard-summary` thread, which builds the view |
 
 The universe rank runs on its own `universe-rank` thread. The controller
 hands it a copy of the scanner on the `tick_ms` cadence and keeps protecting

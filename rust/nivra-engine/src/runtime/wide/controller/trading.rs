@@ -722,7 +722,7 @@ impl Controller {
             "rank_requests_coalesced":self.rank_worker.coalesced(),
         });
         self.depth_candidates = result.candidates;
-        self.discovery_projection = Some((result.ranked_at, projection));
+        self.discovery_projection = Some((result.ranked_at, Arc::new(projection)));
         Ok(true)
     }
 

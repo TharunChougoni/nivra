@@ -115,11 +115,22 @@ impl ControllerLatency {
         Ok(())
     }
 
+    /// Every sample the open book holds, copied for the dashboard view.
+    pub(in crate::runtime) fn totals(&self) -> LatencyTotals {
+        LatencyTotals(self.total)
+    }
+}
+
+/// A copy of the stage totals, read off the controller thread.
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct LatencyTotals([Histogram; Stage::ALL.len()]);
+
+impl LatencyTotals {
     /// The dashboard readout: per-stage percentiles and the book's size.
     pub(in crate::runtime) fn view(&self, db_size_bytes: Option<u64>) -> serde_json::Value {
         let stages = Stage::ALL
             .iter()
-            .zip(&self.total)
+            .zip(&self.0)
             .map(|(stage, histogram)| {
                 (
                     stage.as_str().to_owned(),

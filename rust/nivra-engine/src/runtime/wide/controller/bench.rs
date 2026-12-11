@@ -1,6 +1,7 @@
 //! Release `perf-bench` hook: a controller started on a temporary book with
 //! the full universe and a seeded scanner, timed through its own dashboard
-//! publish and scanner checkpoint.
+//! publish and scanner checkpoint. With `NIVRA_BENCH_VIEW_DUMP=<file>` it
+//! also writes the last published view there, to diff a view refactor.
 use super::*;
 use crate::runtime::perf_bench::percentiles_us;
 use std::time::Instant;
@@ -60,6 +61,14 @@ pub(in crate::runtime) fn controller_passes(
         .and_then(|cfg| cfg.discovery.clone())
         .ok_or("bench_discovery_required")?;
     let mut publish_us = Vec::new();
+    let mut ready_us = Vec::new();
+    let as_of = |ctl: &Controller| -> Result<i64> {
+        Ok(
+            ctl.view.lock().map_err(|_| Fail::new("dashboard_lock"))?["as_of_ms"]
+                .as_i64()
+                .unwrap_or(0),
+        )
+    };
     for _ in 0..30 {
         // The rank worker refreshes this every `tick_ms`, off the controller.
         let projection = super::super::super::discovery::project(
@@ -68,7 +77,8 @@ pub(in crate::runtime) fn controller_passes(
             &settings,
             millis(),
         );
-        ctl.discovery_projection = Some((millis(), projection));
+        ctl.discovery_projection = Some((millis(), Arc::new(projection)));
+        let shown = as_of(&ctl)?;
         ctl.publish_throttle = view::PublishThrottle::default();
         let now = millis();
         let t = Now {
@@ -79,9 +89,16 @@ pub(in crate::runtime) fn controller_passes(
         let t0 = Instant::now();
         ctl.publish(t, "bench".into(), true, true, false)?;
         publish_us.push(t0.elapsed().as_micros());
-        // The summary publisher encodes each view in its own thread; give it
-        // the second a real pass leaves it.
-        std::thread::sleep(Duration::from_millis(150));
+        // The summary publisher builds and encodes the view on its own
+        // thread; wait for the view to change, as a dashboard client would.
+        while as_of(&ctl)? == shown {
+            if t0.elapsed() > Duration::from_secs(5) {
+                return Err("bench_view_not_published".into());
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        ready_us.push(t0.elapsed().as_micros());
+        std::thread::sleep(Duration::from_millis(100));
     }
     let view = ctl
         .view
@@ -118,6 +135,7 @@ pub(in crate::runtime) fn controller_passes(
         "publish": {
             "view_bytes": view_bytes,
             "controller_thread": percentiles_us(publish_us),
+            "view_ready_after_publish": percentiles_us(ready_us),
             "summary_encode_publisher_thread": percentiles_us(encode_us),
         },
         "scanner_checkpoint": {

@@ -5,6 +5,7 @@ use crate::runtime::options::{
     chain,
     strategy_view::{OptionView, STRIKES_NEAR},
 };
+use crate::runtime::strategy_library::choice::ChoicePolicy;
 use nivra_core::book::{OptionsAuthority, SessionSlot, SleeveId};
 use serde_json::{Value, json};
 
@@ -140,92 +141,114 @@ impl Controller {
         Ok(())
     }
 
-    /// The options executor's block of `strategy_execution`.
-    pub(super) fn option_strategy_status(&mut self) -> Result<Value> {
-        let authority = self.p.options_authority.map(authority_json);
-        let slots = self.option_slots_status();
+    /// The options executor as it stands in memory, with its coverage; the
+    /// view adds its book rows, the authority and the slots.
+    pub(super) fn options_run_status(&mut self) -> Result<OptionsRun> {
         let Some(run) = self.runs.get(&SleeveId::Options) else {
             let configured = self
                 .event_config
                 .as_ref()
                 .is_some_and(|cfg| cfg.runs_sleeve(SleeveId::Options));
-            return Ok(json!({
+            return Ok(OptionsRun::Off { configured });
+        };
+        let mut status = run.status();
+        self.refresh_spot()?;
+        status.head["coverage"] = self.option_coverage(millis());
+        Ok(OptionsRun::On(status))
+    }
+}
+
+/// The options sleeve's executor for one published view.
+pub(super) enum OptionsRun {
+    /// No executor; `configured` says whether the planner names one.
+    Off {
+        configured: bool,
+    },
+    On(super::super::strategy_run::RunStatus),
+}
+
+impl OptionsRun {
+    /// The fields the pi lanes read, without the book rows.
+    pub(super) fn head(&self) -> Value {
+        match self {
+            Self::Off { configured } => json!({
+                "enabled": false,
+                "reason": configured.then_some("nifty_options_disabled"),
+            }),
+            Self::On(run) => run.head.clone(),
+        }
+    }
+
+    /// The options block of `strategy_execution`.
+    pub(super) fn json(self, db: &Connection, p: &Portfolio, slots: Value) -> Value {
+        let authority = p.options_authority.map(authority_json);
+        match self {
+            Self::Off { configured } => json!({
                 "enabled": false,
                 "reason": configured.then_some("nifty_options_disabled"),
                 "authority": authority,
                 "slots": slots,
-            }));
-        };
-        let mut status = run.status(&self.db, &self.p);
-        self.refresh_spot()?;
-        status["coverage"] = self.option_coverage(millis());
-        status["authority"] = authority.unwrap_or(Value::Null);
-        status["slots"] = slots;
-        Ok(status)
-    }
-
-    pub(super) fn options_authority_status(&self) -> Value {
-        let authority = self
-            .p
-            .options_authority
-            .map(authority_json)
-            .unwrap_or(Value::Null);
-        json!({
-            "authority": authority,
-            "slots": self.option_slots_status(),
-        })
-    }
-
-    fn option_slots_status(&self) -> Value {
-        let schedule = self.config.sleeves.options.slot_schedule;
-        let library = crate::runtime::strategy_library::root(&self.config)
-            .ok()
-            .map(crate::runtime::strategy_library::Library::at);
-        let base_policy = self
-            .event_config
-            .as_ref()
-            .and_then(|cfg| cfg.sleeve_policy(SleeveId::Options).ok());
-        let mut out = serde_json::Map::new();
-        for slot in SessionSlot::ALL {
-            let window = schedule.window(slot);
-            let choice = library
-                .as_ref()
-                .zip(base_policy.as_ref())
-                .and_then(|(lib, pol)| {
-                    crate::runtime::strategy_library::choice::choose(
-                        lib,
-                        &pol.with_slot(Some(slot)),
-                    )
-                    .ok()
-                });
-            let (strategy_id, basis, reason) = match choice {
-                Some(choice) => (
-                    choice.running.as_ref().map(|r| r.run_id()),
-                    choice.running.as_ref().map(|r| r.basis()),
-                    choice.reason,
-                ),
-                None => (None, None, None),
-            };
-            let accepted_count = library
-                .as_ref()
-                .and_then(|lib| lib.selectable_options(Some(slot)).ok())
-                .map_or(0, |v| v.len());
-            out.insert(
-                slot.as_str().to_owned(),
-                json!({
-                    "entry_from": window.entry_from,
-                    "entry_until": window.entry_until,
-                    "flatten_at": window.flatten_at,
-                    "strategy_id": strategy_id,
-                    "basis": basis,
-                    "reason": reason,
-                    "accepted_count": accepted_count,
-                }),
-            );
+            }),
+            Self::On(run) => {
+                let mut status = run.json(db, p);
+                status["authority"] = authority.unwrap_or(Value::Null);
+                status["slots"] = slots;
+                status
+            }
         }
-        Value::Object(out)
     }
+}
 
+/// `options_authority` on the dashboard.
+pub(super) fn options_authority(p: &Portfolio, slots: Value) -> Value {
+    json!({
+        "authority": p.options_authority.map(authority_json).unwrap_or(Value::Null),
+        "slots": slots,
+    })
+}
+
+/// Each options slot's window and the version the library would run in it,
+/// read from the strategy library.
+pub(super) fn option_slots(c: &Config, base_policy: Option<&ChoicePolicy>) -> Value {
+    let schedule = c.sleeves.options.slot_schedule;
+    let library = crate::runtime::strategy_library::root(c)
+        .ok()
+        .map(crate::runtime::strategy_library::Library::at);
+    let mut out = serde_json::Map::new();
+    for slot in SessionSlot::ALL {
+        let window = schedule.window(slot);
+        let choice = library.as_ref().zip(base_policy).and_then(|(lib, pol)| {
+            crate::runtime::strategy_library::choice::choose(lib, &pol.with_slot(Some(slot))).ok()
+        });
+        let (strategy_id, basis, reason) = match choice {
+            Some(choice) => (
+                choice.running.as_ref().map(|r| r.run_id()),
+                choice.running.as_ref().map(|r| r.basis()),
+                choice.reason,
+            ),
+            None => (None, None, None),
+        };
+        let accepted_count = library
+            .as_ref()
+            .and_then(|lib| lib.selectable_options(Some(slot)).ok())
+            .map_or(0, |v| v.len());
+        out.insert(
+            slot.as_str().to_owned(),
+            json!({
+                "entry_from": window.entry_from,
+                "entry_until": window.entry_until,
+                "flatten_at": window.flatten_at,
+                "strategy_id": strategy_id,
+                "basis": basis,
+                "reason": reason,
+                "accepted_count": accepted_count,
+            }),
+        );
+    }
+    Value::Object(out)
+}
+
+impl Controller {
     /// Whether the strategy has anything to act on, and why not.
     fn option_coverage(&self, now: i64) -> Value {
         let view = match self.option_view(now) {

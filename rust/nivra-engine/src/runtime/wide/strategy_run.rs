@@ -31,8 +31,10 @@ use serde_json::{Value, json};
 
 mod health;
 mod latency;
+mod status;
 use health::{CallOutcome, HealthRun, Tracker};
 pub(crate) use health::{HealthBasis, StrategyHealth};
+pub(in crate::runtime) use status::RunStatus;
 pub(crate) mod shadow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -891,9 +893,9 @@ impl StrategyRun {
         )
     }
 
-    /// The dashboard's view: the active entry, the counters, and the latest
-    /// actions, gate refusals and fills.
-    pub(in crate::runtime) fn status(&self, db: &Connection, p: &Portfolio) -> Value {
+    /// The run's status as it stands in memory. [`RunStatus::json`] adds the
+    /// rows the book and the library hold, off the controller thread.
+    pub(in crate::runtime) fn status(&self) -> RunStatus {
         let live_meta = self.host.live_key().and_then(|key| self.known.get(key));
         let state = if self.in_flight.is_some() {
             "calling"
@@ -903,31 +905,14 @@ impl StrategyRun {
             "blocked"
         };
         let live_id = live_meta
-            .map(|m| m.run_id.as_str())
-            .or_else(|| self.active.as_ref().map(|a| a.run_id.as_str()));
-        let fills: Vec<_> = live_id
-            .map(|id| {
-                p.fills
-                    .iter()
-                    .rev()
-                    .filter(|f| f.decision_id.as_deref() == Some(id))
-                    .take(RECENT)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let accepted_options: Vec<String> = self
-            .library
-            .options_entries()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|entry| entry.strategy_id)
-            .collect();
+            .map(|m| m.run_id.clone())
+            .or_else(|| self.active.as_ref().map(|a| a.run_id.clone()));
         let strategy = live_meta.map(|m| m.status_json.clone()).or_else(|| {
             self.active
                 .as_ref()
                 .map(|a| Self::status_json(&a.running, &a.run_id))
         });
-        json!({
+        let head = json!({
             "enabled": true,
             "state": state,
             "reason": self.blocked,
@@ -939,22 +924,15 @@ impl StrategyRun {
             "last_call_us": self.host.last_call_us(),
             "calls": self.calls, "failures": self.failures, "skipped": self.skipped,
             "last_call_at_ms": self.last_call_at_ms, "last_failure": self.last_failure,
-            "actions": recent_actions(db, self.policy.sleeve, &accepted_options).unwrap_or_default(),
-            "latency": latency::summary(db, self.policy.sleeve, &self.pending_timings).unwrap_or_else(|_| json!({"error":"strategy_latency_unavailable"})),
-            "refusals": super::recent_refusals(db, 50)
-                .map(|rows| rows.into_iter()
-                    .filter(|r| r["source"]["kind"] == "strategy"
-                        && r["action"]["instrument_key"].as_str()
-                            .is_some_and(|key| {
-                                nivra_core::market::Segment::from_key(key)
-                                    == Some(self.policy.sleeve.segment())
-                            }))
-                    .take(RECENT)
-                    .collect::<Vec<_>>())
-                .unwrap_or_default(),
-            "fills": fills,
             "forward_shadow": self.host.shadow.as_ref().map(shadow::ShadowSlot::status),
-        })
+        });
+        RunStatus {
+            head,
+            sleeve: self.policy.sleeve,
+            live_id,
+            library: self.library.clone(),
+            pending_timings: self.pending_timings.clone(),
+        }
     }
 
     /// Apply one call's actions in a book transaction. Returns the results

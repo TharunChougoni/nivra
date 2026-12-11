@@ -125,13 +125,14 @@ fn e2e_rollover_admission_and_equity_checkpoint_restore() {
         persist(&mut db, &c, &p, at, None, None, "e2e_open").unwrap();
 
         let mut series = EquitySeries::new(15_000, 16);
+        let equity_db = equity::open(&c.directory).unwrap();
         let cp1 = EquityCheckpoint {
             at,
             cash: "5000",
             equity: "5000",
             stale_marks: Some(0),
         };
-        equity::sample(&db, c.session, &mut series, cp1).unwrap();
+        equity::sample(&equity_db, c.session, &mut series, cp1).unwrap();
 
         let cp2 = EquityCheckpoint {
             at: at + 20_000,
@@ -139,7 +140,7 @@ fn e2e_rollover_admission_and_equity_checkpoint_restore() {
             equity: "5042.50",
             stale_marks: Some(0),
         };
-        equity::sample(&db, c.session, &mut series, cp2).unwrap();
+        equity::sample(&equity_db, c.session, &mut series, cp2).unwrap();
     }
 
     // Open flat book: update_book reports 0 open positions, not yet closed/flat_safe.
@@ -149,9 +150,13 @@ fn e2e_rollover_admission_and_equity_checkpoint_restore() {
 
     // Restarting restores both persisted equity checkpoints in order.
     {
-        let db = open_book(&c).unwrap();
         let mut restored = EquitySeries::new(15_000, 16);
-        equity::restore(&db, c.session, &mut restored).unwrap();
+        equity::restore(
+            &equity::open(&c.directory).unwrap(),
+            c.session,
+            &mut restored,
+        )
+        .unwrap();
         let pts = restored.points(None, None, 16);
         assert_eq!(pts.len(), 2);
         assert_eq!(pts[0]["equity"], "5000");

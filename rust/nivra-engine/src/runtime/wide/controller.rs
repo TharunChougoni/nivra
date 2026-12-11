@@ -150,7 +150,6 @@ pub(super) struct Controller {
     pub(super) history_status: serde_json::Value,
     history_attempt: HistoryAttempts,
     history_worker: Option<preparation::PreparationWorker>,
-    planner_status: serde_json::Value,
     read_failures: health::ReadFailures,
     reported: bool,
     retention_status: serde_json::Value,
@@ -224,7 +223,6 @@ pub(super) struct Controller {
     /// Shared so one pass's session phases can read it beside `&mut self`.
     universe: Option<Arc<Universe>>,
     stopping: Arc<AtomicBool>,
-    display_catalog_status: serde_json::Value,
     display_catalog_started: AtomicBool,
     instrument_catalog: Arc<Mutex<Option<crate::runtime::instrument_display::Catalog>>>,
     equity_series: Arc<Mutex<web::EquitySeries>>,
@@ -233,7 +231,10 @@ pub(super) struct Controller {
     index_features: Arc<Mutex<FeatureStore>>,
     feature_store: Arc<Mutex<FeatureStore>>,
     view: Arc<Mutex<serde_json::Value>>,
-    reads: view::ViewReads,
+    /// Builds the dashboard view on the summary publisher thread.
+    view_builder: Arc<Mutex<view::build::ViewBuilder>>,
+    /// The options executor's fields the pi lanes read, from the last view.
+    options_strategy_status: serde_json::Value,
     publish_throttle: view::PublishThrottle,
     loop_generation: u64,
     research_tasks_status: serde_json::Value,
@@ -248,7 +249,7 @@ pub(super) struct Controller {
     live_ranking: Vec<super::super::agent::Ranked>,
     /// The discovery projection the last rank pass built, with its clock. The
     /// dashboard reuses it instead of projecting the universe again.
-    discovery_projection: Option<(i64, serde_json::Value)>,
+    discovery_projection: Option<(i64, Arc<serde_json::Value>)>,
     /// Top-K names the depth read keeps on the research quote tape.
     pub(in crate::runtime::wide) tape: super::tape::TapeWatch,
     event_config_reason: Option<&'static str>,
@@ -262,7 +263,8 @@ pub(super) struct Controller {
     binding: Option<(NaiveDate, PathBuf, String)>,
     pub(super) db: Connection,
     lock: AdvisoryLock,
-    config: Config,
+    /// Shared, so a published view reads it without a copy.
+    config: Arc<Config>,
     _daily_lock: rollover::ControllerLock,
 }
 
@@ -608,7 +610,7 @@ impl Controller {
     fn start_with_dashboard(c: &Config, bind_dashboard: bool) -> Result<Self> {
         c.archive_settings()?;
         let _daily_lock = rollover::controller_lock(c)?;
-        let config = c.clone();
+        let config = Arc::new(c.clone());
         let policy = load_pi_policy(c);
         let policy = if c.directory.join("paper.sqlite").is_file() {
             policy
@@ -668,7 +670,9 @@ impl Controller {
         // A restart mid-session resumes the session's recorded checkpoints, so
         // today's change and the deepest drawdown still cover the whole day.
         if let Ok(mut series) = equity_series.lock()
-            && equity::restore(&db, c.session, &mut series).is_err()
+            && equity::open(&c.directory)
+                .and_then(|db| equity::restore(&db, c.session, &mut series))
+                .is_err()
         {
             eprintln!("equity_checkpoint_restore_failed");
         }
@@ -755,7 +759,6 @@ impl Controller {
             history_status: serde_json::json!({"status":"UNKNOWN","reason":"preparation_not_started"}),
             history_attempt,
             history_worker: None,
-            planner_status: serde_json::json!({"status":"disabled_no_plan"}),
             read_failures: health::ReadFailures::default(),
             reported,
             retention_status: serde_json::json!({"status":"not_run"}),
@@ -806,7 +809,6 @@ impl Controller {
             tradable,
             universe,
             stopping,
-            display_catalog_status: serde_json::json!({"status":"not_prepared"}),
             display_catalog_started,
             instrument_catalog,
             equity_series,
@@ -814,7 +816,8 @@ impl Controller {
             index_features,
             feature_store,
             view,
-            reads: view::ViewReads::default(),
+            view_builder: Arc::default(),
+            options_strategy_status: serde_json::Value::Null,
             publish_throttle: view::PublishThrottle::default(),
             loop_generation: 0,
             research_tasks_status: serde_json::json!({"status":"disabled"}),
@@ -900,8 +903,8 @@ impl Controller {
             let close = session_end_ms(&self.config)?;
             Some(run.health(&self.p, t.now, open..close))
         });
-        let options_status = self.view.lock().map_or(serde_json::Value::Null, |view| {
-            let options = &view["strategy_execution"]["options"];
+        let options_status: serde_json::Value = {
+            let options = &self.options_strategy_status;
             [
                 "enabled",
                 "state",
@@ -916,7 +919,7 @@ impl Controller {
             .into_iter()
             .filter_map(|key| Some((key.to_owned(), options.get(key)?.clone())))
             .collect()
-        });
+        };
         let cycle = super::super::agent::service::Cycle {
             c: &self.config,
             cfg,

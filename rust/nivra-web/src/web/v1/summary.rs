@@ -297,28 +297,24 @@ pub fn refresh_prepared_summary(view: &serde_json::Value, root: Option<&Path>) {
     let _ = update_prepared_summary(view, root);
 }
 
-/// A view waiting for the summary publisher thread. A shared view is read
-/// when the publisher reaches it, so the controller never copies it.
+/// Builds one dashboard view on the publisher thread from what the caller
+/// captured. `None` keeps the last view.
+pub type ViewBuild = Box<dyn FnOnce() -> Option<serde_json::Value> + Send>;
+
+/// A view waiting for the summary publisher thread.
 struct SummaryJob {
-    view: Arc<Mutex<serde_json::Value>>,
+    view: JobView,
     root: Option<PathBuf>,
 }
 
-impl SummaryJob {
-    /// The view to encode: taken whole when this job is its only holder,
-    /// else copied under the lock.
-    fn take_view(self) -> (serde_json::Value, Option<PathBuf>) {
-        let view = match Arc::try_unwrap(self.view) {
-            Ok(owned) => owned
-                .into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            Err(shared) => match shared.lock() {
-                Ok(view) => view.clone(),
-                Err(poisoned) => poisoned.into_inner().clone(),
-            },
-        };
-        (view, self.root)
-    }
+enum JobView {
+    Ready(serde_json::Value),
+    /// Built on the publisher thread, then stored in `shared` for the other
+    /// routes, so the caller never builds, copies or locks the view.
+    Build {
+        build: ViewBuild,
+        shared: Arc<Mutex<serde_json::Value>>,
+    },
 }
 
 /// One coalescing slot: a newer view replaces one not yet encoded, and the
@@ -367,9 +363,11 @@ fn start_publisher() -> bool {
                         slot = wait_publisher(slot);
                     }
                 };
-                // A failed encode keeps the previous summary; it must not
-                // stop later views from being published.
-                let _ = std::panic::catch_unwind(|| encode_summary(job));
+                // A failed build or encode keeps the previous summary; it
+                // must not stop later views. The job is consumed either way.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    encode_summary(job);
+                }));
                 publisher_slot().encoding = false;
                 PUBLISHER_CHANGED.notify_all();
             }
@@ -382,16 +380,24 @@ fn start_publisher() -> bool {
 /// thread only swaps the view into the slot.
 pub fn publish_summary(view: serde_json::Value, root: Option<&Path>) {
     publish_job(SummaryJob {
-        view: Arc::new(Mutex::new(view)),
+        view: JobView::Ready(view),
         root: root.map(Path::to_path_buf),
     });
 }
 
-/// [`publish_summary`] for the controller's shared view: the publisher reads
-/// the view itself, after the controller has moved on.
-pub fn publish_shared_summary(view: &Arc<Mutex<serde_json::Value>>, root: Option<&Path>) {
+/// [`publish_summary`] for the controller's shared view: the publisher thread
+/// runs `build`, stores the view in `shared` and encodes it, after the
+/// controller has moved on. A build not yet started is replaced by a newer one.
+pub fn publish_built_summary(
+    shared: &Arc<Mutex<serde_json::Value>>,
+    root: Option<&Path>,
+    build: ViewBuild,
+) {
     publish_job(SummaryJob {
-        view: Arc::clone(view),
+        view: JobView::Build {
+            build,
+            shared: Arc::clone(shared),
+        },
         root: root.map(Path::to_path_buf),
     });
 }
@@ -407,7 +413,14 @@ fn publish_job(job: SummaryJob) {
 }
 
 fn encode_summary(job: SummaryJob) {
-    let (view, root) = job.take_view();
+    let SummaryJob { view, root } = job;
+    let (view, shared) = match view {
+        JobView::Ready(view) => (view, None),
+        JobView::Build { build, shared } => match build() {
+            Some(view) => (view, Some(shared)),
+            None => return,
+        },
+    };
     let current = revisions(&view, root.as_deref());
     let (fire, announced) = {
         let mut gate = match PUBLISH_GATE.lock() {
@@ -417,6 +430,12 @@ fn encode_summary(job: SummaryJob) {
         (gate.step(&current, millis()), gate.announced())
     };
     let prepared = replace_prepared_summary(&view, announced);
+    // Before the announcement, so a client that follows it reads this view.
+    if let Some(shared) = shared {
+        *shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = view;
+    }
     if fire {
         crate::event_feed::summary_changed(&prepared.etag, &prepared.revisions);
     }

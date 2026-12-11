@@ -109,6 +109,7 @@ strategies that a deterministic executor runs on eligible quote updates. See
 | State | Where |
 | --- | --- |
 | Fills, planner events and plans, halt history, review memory | The original book's SQLite database, in WAL mode with `synchronous=FULL` |
+| Dashboard equity checkpoints, replayed into the equity curve on restart | The session's `equity.sqlite`, written by the dashboard view builder, never by the controller thread |
 | The scanner checkpoint that a restart and the agent tools read | The session's `scanner.json`, written by the rank worker at most every 30 s and on a clean stop, through a synced temporary file and a rename |
 | Original receipts used for execution or protection | The original book's SQLite database, committed with the portfolio and excluded from quote compaction when the market archive is enabled |
 | Bulk REST quote bodies and normalized observations | TimescaleDB when configured. The book holds ordered receipt hashes and times. Without the archive, the original quote bodies stay in the book. |

@@ -367,6 +367,7 @@ pub(crate) enum RegistrationStatus {
     Reaccepted,
 }
 
+#[derive(Clone)]
 pub(crate) struct Library {
     root: PathBuf,
 }

@@ -1191,8 +1191,8 @@ fn execute(args: &Args) -> Result<()> {
     // Sample worker RSS before retiring/dropping worker processes.
     let controller_rss_kib = self_peak_rss_kib();
     let worker_rss_kib = cash_run.host_peak_rss_kib() + option_run.host_peak_rss_kib();
-    let cash_status = cash_run.status(&db, &p);
-    let option_status = option_run.status(&db, &p);
+    let cash_status = cash_run.status().json(&db, &p);
+    let option_status = option_run.status().json(&db, &p);
     let _ = cash_run.retire_call(&db, sim_now());
     let _ = option_run.retire_call(&db, sim_now());
 

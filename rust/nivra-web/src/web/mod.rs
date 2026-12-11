@@ -27,7 +27,7 @@ use std::{
     time::Instant,
 };
 pub use v1::series::ArchiveConnector;
-pub use v1::{publish_shared_summary, publish_summary, refresh_prepared_summary};
+pub use v1::{ViewBuild, publish_built_summary, publish_summary, refresh_prepared_summary};
 const MAX_BODY: usize = 12 * 1024 * 1024;
 struct Asset {
     bytes: &'static [u8],
