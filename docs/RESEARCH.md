@@ -608,8 +608,8 @@ An action is a table:
 - A buy needs a `stop_paise` below its limit. The runtime sizes the buy from the
   sleeve policy: the most shares whose loss to the stop, with both fees and exit
   slippage, fits `risk_per_trade_bps` of sleeve equity, within
-  `max_position_bps`, the sleeve's cash and the displayed ask depth. A wider
-  stop buys fewer shares. A fill adds the cost policy's slippage, so leave
+  `max_position_bps`, the sleeve's cash, what the sleeve's daily loss limit
+  has left today and the displayed ask depth. A wider stop buys fewer shares. A fill adds the cost policy's slippage, so leave
   headroom above the ask. See
   [capital sleeves](../packaging/rust/CONFIGURATION.md#capital-sleeves-and-sizing).
 - The limit of a sell is the minimum acceptable execution price after slippage

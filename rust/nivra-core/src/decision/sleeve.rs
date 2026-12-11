@@ -161,8 +161,9 @@ pub struct ActionResult {
 impl ActionResult {
     /// A buy refused only because the sleeve has no room for it: every slot
     /// is taken, the cash left cannot pay for a minimum order, or the risk
-    /// budget is spent. A full sleeve refuses these on every call until an
-    /// exit frees room, so they say nothing about the strategy.
+    /// budget or the daily loss room is spent. A full sleeve refuses these on
+    /// every call until an exit frees room, so they say nothing about the
+    /// strategy.
     pub fn capacity_refusal(&self) -> bool {
         self.side == Some("buy")
             && matches!(
@@ -171,6 +172,7 @@ impl ActionResult {
                     | "sleeve_cash_insufficient"
                     | "size_below_min_order"
                     | "sizing_policy_exceeded"
+                    | "sleeve_loss_room_insufficient"
                     | "insufficient_cash"
             )
     }

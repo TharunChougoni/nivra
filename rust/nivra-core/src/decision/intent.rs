@@ -73,6 +73,9 @@ impl From<Value> for Intent {
 struct Reserved {
     sleeve: SleeveId,
     cash: BTreeMap<SleeveId, Amount>,
+    /// The sleeve's daily loss room less the stop loss of the plan's earlier
+    /// buys. `None` where no daily loss latch can fire.
+    loss_room: Option<Amount>,
     held: BTreeMap<String, ReservedPosition>,
 }
 struct ReservedPosition {
@@ -102,6 +105,7 @@ pub fn validate_actions(
             .into_iter()
             .map(|s| Ok((s, p.sleeve_spendable_cash(s, now)?)))
             .collect::<Result<_>>()?,
+        loss_room: p.sleeve_loss_room(sleeve)?,
         held: p
             .positions
             .iter()
@@ -149,6 +153,7 @@ pub fn validate_actions(
                         | "sleeve_cash_insufficient"
                         | "size_below_min_order"
                         | "sizing_policy_exceeded"
+                        | "sleeve_loss_room_insufficient"
                         | "action_zero_units"
                         | "action_sell_unheld"
                         | "action_sell_units"
@@ -319,6 +324,7 @@ fn check_action(
             costs: &fees,
             kind,
             conviction: a.conviction.unwrap_or(Amount::from_integer(1)),
+            loss_room: reserved.loss_room,
         };
         sleeve::size(policy, &input, a.units)?.map_err(|refusal| refusal.code())?
     } else {
@@ -350,6 +356,14 @@ fn check_action(
         )?;
         let cash = reserved.cash.get_mut(&sleeve).ok_or("action_sleeve")?;
         *cash = cash.checked_sub(cost)?;
+        if let Some(room) = reserved.loss_room.as_mut() {
+            let stop = exit.stop.ok_or("action_stop_required")?;
+            let stop_fill = Portfolio::execution_with_costs(stop, i.tick, false, &fees)?;
+            let loss = HoldingRisk::default()
+                .add(units, cost)?
+                .loss_at_stop(stop_fill, &fees, kind)?;
+            *room = room.checked_sub(loss)?.max(Amount::ZERO);
+        }
         let held = reserved
             .held
             .entry(i.key.clone())

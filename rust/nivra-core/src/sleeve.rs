@@ -312,6 +312,13 @@ impl SleeveConfigs {
             {
                 return Err("sleeve_risk_limit_invalid".into());
             }
+            // The daily loss latch must not fire before one trade's own stop.
+            if terms
+                .loss_bps
+                .is_some_and(|loss| terms.sizing.risk_per_trade_bps > loss)
+            {
+                return Err("sleeve_trade_risk_above_loss_limit".into());
+            }
         }
         let window = self.mis_window();
         if !(window.entry_cutoff_minute <= window.square_off_minute
@@ -408,6 +415,17 @@ impl HoldingRisk {
     ) -> Result<bool> {
         let budget = bps(equity.max(Amount::ZERO), whole(policy.risk_per_trade_bps))?
             .checked_mul(conviction)?;
+        Ok(self.loss_at_stop(stop_fill, costs, kind)? <= budget)
+    }
+
+    /// What the holding loses if its stop fills at `stop_fill`: the cost left
+    /// less the sale proceeds, plus the sale fee.
+    pub fn loss_at_stop(
+        self,
+        stop_fill: Price,
+        costs: &CostStack,
+        kind: CostKind,
+    ) -> Result<Amount> {
         let exit = stop_fill
             .amount()
             .checked_mul(Amount::from_unsigned(self.units))?;
@@ -416,7 +434,7 @@ impl HoldingRisk {
         let fee = costs
             .charge(CostOrder::of(Side::Sell, kind, Money::try_from(exit)?))?
             .amount();
-        Ok(self.cost.checked_sub(exit)?.checked_add(fee)? <= budget)
+        Ok(self.cost.checked_sub(exit)?.checked_add(fee)?)
     }
 }
 
@@ -442,6 +460,10 @@ pub struct SizingInput<'a> {
     pub kind: CostKind,
     /// Scales the risk budget, in (0, 1].
     pub conviction: Amount,
+    /// What the sleeve may still lose today before its daily loss latch
+    /// fires: the limit less today's loss, floored at zero. `None` for a
+    /// sleeve with no session loss limit or a book with no risk policy.
+    pub loss_room: Option<Amount>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -452,6 +474,9 @@ pub enum SizingRefusal {
     SleeveCashInsufficient,
     SizeBelowMinOrder,
     PolicyExceeded,
+    /// The buy, even at one lot, could lose more at its stop than the
+    /// sleeve's daily loss limit has left.
+    SleeveLossRoomInsufficient,
 }
 
 impl SizingRefusal {
@@ -463,6 +488,7 @@ impl SizingRefusal {
             Self::SleeveCashInsufficient => "sleeve_cash_insufficient",
             Self::SizeBelowMinOrder => "size_below_min_order",
             Self::PolicyExceeded => "sizing_policy_exceeded",
+            Self::SleeveLossRoomInsufficient => "sleeve_loss_room_insufficient",
         }
     }
 }
@@ -476,17 +502,27 @@ fn whole(points: u32) -> Amount {
     Amount::from_unsigned(u64::from(points))
 }
 
-/// Which limits `units` keeps: `(cash, caps)`. Cash pays the notional at
-/// `max_price` plus the buy fee. The caps are the position limit and the
-/// risk budget: the loss from `max_price` to `stop`, both fees and the
-/// sell-side slippage below the stop.
-fn fits(
+/// One limit a buy of some units breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limit {
+    /// The notional at `max_price` plus the buy fee exceeds the sleeve's cash.
+    Cash,
+    /// The position cap, or the risk budget: the loss from `max_price` to
+    /// `stop` with both fees and the sell-side slippage below the stop.
+    Policy,
+    /// The entry's own loss at its stop exceeds the sleeve's daily loss room.
+    LossRoom,
+}
+
+/// The first limit `units` breaks, in the order cash, policy, loss room, or
+/// `None` when the units keep them all.
+fn breaks(
     policy: &SizingPolicy,
     input: &SizingInput,
     units: u64,
     stop_fill: Price,
     cap: Amount,
-) -> Result<(bool, bool)> {
+) -> Result<Option<Limit>> {
     let n = Amount::from_unsigned(units);
     let notional = input.max_price.amount().checked_mul(n)?;
     let buy_fee = input
@@ -498,22 +534,33 @@ fn fits(
         ))?
         .amount();
     let cost = notional.checked_add(buy_fee)?;
-    Ok((
-        cost <= input.sleeve_cash,
-        notional.checked_add(input.held_value)? <= cap
-            && input.held_risk.add(units, cost)?.fits_stop(
-                policy,
-                input.sleeve_equity,
-                input.conviction,
-                stop_fill,
-                input.costs,
-                input.kind,
-            )?,
-    ))
+    if cost > input.sleeve_cash {
+        return Ok(Some(Limit::Cash));
+    }
+    if notional.checked_add(input.held_value)? > cap
+        || !input.held_risk.add(units, cost)?.fits_stop(
+            policy,
+            input.sleeve_equity,
+            input.conviction,
+            stop_fill,
+            input.costs,
+            input.kind,
+        )?
+    {
+        return Ok(Some(Limit::Policy));
+    }
+    if let Some(room) = input.loss_room {
+        let entry = HoldingRisk::default().add(units, cost)?;
+        if entry.loss_at_stop(stop_fill, input.costs, input.kind)? > room {
+            return Ok(Some(Limit::LossRoom));
+        }
+    }
+    Ok(None)
 }
 
 /// Units for one buy: the most whole lots that the risk budget, the position
-/// cap, the sleeve's cash and the displayed depth all allow. With `requested`
+/// cap, the sleeve's cash, its daily loss room and the displayed depth all
+/// allow. With `requested`
 /// units, admit them only when they fit the same limits. `Ok(Err(_))` is a
 /// refusal with a stable snake_case code.
 pub fn size(
@@ -542,26 +589,28 @@ pub fn size(
     let units = if let Some(units) = requested {
         // Named units must fit the same limits; the execution gate checks
         // the lot grid and the displayed depth.
-        match fits(policy, input, units, stop_fill, cap)? {
-            (false, _) => return Ok(Err(SleeveCashInsufficient)),
-            (true, false) => return Ok(Err(PolicyExceeded)),
-            (true, true) => units,
+        match breaks(policy, input, units, stop_fill, cap)? {
+            Some(Limit::Cash) => return Ok(Err(SleeveCashInsufficient)),
+            Some(Limit::Policy) => return Ok(Err(PolicyExceeded)),
+            Some(Limit::LossRoom) => return Ok(Err(SleeveLossRoomInsufficient)),
+            None => units,
         }
     } else {
         let max_lots = input.ask_units / input.lot;
         if max_lots == 0 {
             return Ok(Err(SizeBelowLot));
         }
-        match fits(policy, input, input.lot, stop_fill, cap)? {
-            (false, _) => return Ok(Err(SleeveCashInsufficient)),
-            (true, false) => return Ok(Err(SizeBelowLot)),
-            (true, true) => {}
+        match breaks(policy, input, input.lot, stop_fill, cap)? {
+            Some(Limit::Cash) => return Ok(Err(SleeveCashInsufficient)),
+            Some(Limit::Policy) => return Ok(Err(SizeBelowLot)),
+            Some(Limit::LossRoom) => return Ok(Err(SleeveLossRoomInsufficient)),
+            None => {}
         }
         let (mut low, mut high) = (1, max_lots);
         while low < high {
             let middle = low + (high - low).div_ceil(2);
             let units = middle.checked_mul(input.lot).ok_or("sizing_units_range")?;
-            if fits(policy, input, units, stop_fill, cap)? == (true, true) {
+            if breaks(policy, input, units, stop_fill, cap)?.is_none() {
                 low = middle;
             } else {
                 high = middle - 1;
@@ -637,6 +686,7 @@ mod tests {
             costs,
             kind: CostKind::delivery(CostClass::Equity),
             conviction: a("1"),
+            loss_room: None,
         }
     }
 
@@ -692,6 +742,62 @@ mod tests {
             Err(SizingRefusal::PolicyExceeded)
         );
         assert_eq!(size(&options, &lot("60", "40"), Some(75)).unwrap(), Ok(75));
+    }
+
+    #[test]
+    fn one_trade_never_risks_more_than_the_daily_loss_limit_has_left() {
+        // A sleeve may not plan a trade that risks more than its loss limit.
+        // The swing sleeve has no session loss limit, so nothing bounds it.
+        let configs = |risk: u32| {
+            serde_json::from_value::<SleeveConfigs>(serde_json::json!({
+                "options": {"capital":"30000","sizing":{"risk_per_trade_bps":risk,
+                    "max_position_bps":10000,"max_positions":1,"min_order_rupees":"200"},
+                    "loss_bps":1000,"drawdown_bps":3000},
+                "cash_intraday": {"capital":"0","sizing":{"risk_per_trade_bps":50,
+                    "max_position_bps":4000,"max_positions":3,"min_order_rupees":"200"},
+                    "loss_bps":1000,"drawdown_bps":3000},
+                "cash_swing": {"capital":"0","sizing":{"risk_per_trade_bps":5000,
+                    "max_position_bps":2500,"max_positions":5,"min_order_rupees":"500"},
+                    "drawdown_bps":1500}
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            configs(2500).validate(930).unwrap_err().to_string(),
+            "sleeve_trade_risk_above_loss_limit"
+        );
+        configs(1000).validate(930).unwrap();
+
+        // 1000 bps of a 30,000 sleeve is a 3,000 budget. A 12.35 stop
+        // distance risks 802.75 a lot, so three 65-unit lots fit.
+        let costs = costs();
+        let options = configs(1000).options.sizing;
+        let entry = |room: Option<&str>| SizingInput {
+            sleeve_equity: a("30000"),
+            sleeve_cash: a("30000"),
+            max_price: p("152.35"),
+            stop: p("140"),
+            ask_units: 6500,
+            lot: 65,
+            loss_room: room.map(a),
+            ..input(&costs, "140")
+        };
+        assert_eq!(size(&options, &entry(None), None).unwrap(), Ok(195));
+        // 2,000 of today's limit is left: two lots fit and the third does not.
+        assert_eq!(size(&options, &entry(Some("2000")), None).unwrap(), Ok(130));
+        assert_eq!(
+            size(&options, &entry(Some("2000")), Some(195)).unwrap(),
+            Err(SizingRefusal::SleeveLossRoomInsufficient)
+        );
+        // 500 is left: not even one lot fits.
+        assert_eq!(
+            size(&options, &entry(Some("500")), None).unwrap(),
+            Err(SizingRefusal::SleeveLossRoomInsufficient)
+        );
+        assert_eq!(
+            SizingRefusal::SleeveLossRoomInsufficient.code(),
+            "sleeve_loss_room_insufficient"
+        );
     }
 
     #[test]

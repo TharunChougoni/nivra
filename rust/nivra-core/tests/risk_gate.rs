@@ -106,6 +106,65 @@ fn book() -> Portfolio {
     book
 }
 
+/// A strategy's buys are sized to what the sleeve's daily loss limit has
+/// left, and the plan's earlier buys use up that room.
+#[test]
+fn a_buy_is_sized_to_the_daily_loss_room_left() {
+    use nivra_core::decision::{Intent, Proposer, validate_actions};
+    let mut limited = policy();
+    limited.sleeves = nivra_core::sleeve::SleeveLimits(BTreeMap::from([(
+        SleeveId::CashIntraday,
+        (Some(1000), 10_000),
+    )]));
+    let mut book = Portfolio::with_capital(a("5000"));
+    book.costs = Some(zero_costs());
+    book.attach_risk(limited, day("2026-11-19")).unwrap();
+    let sizing = nivra_core::sleeve::SizingPolicy {
+        risk_per_trade_bps: 1000,
+        max_position_bps: 10_000,
+        max_positions: 3,
+        min_order_rupees: a("0"),
+    };
+    book.sizing =
+        Some(nivra_core::sleeve::SleevePolicies::funded(&book, |_| Some(sizing.clone())).unwrap());
+    // The sleeve opened the session at 5,200 and is 200 down: 10% of 5,200
+    // is a 520 limit, so 320 is left.
+    book.risk.as_mut().unwrap().sleeve_baselines.insert(
+        SleeveId::CashIntraday,
+        nivra_core::risk::Equity::settled(a("5200")),
+    );
+    assert_eq!(
+        book.sleeve_loss_room(SleeveId::CashIntraday).unwrap(),
+        Some(a("320"))
+    );
+    let (first, second) = (instrument("INE002A01018"), instrument("INE009A01021"));
+    let entry = |key: &str| {
+        Intent::from(serde_json::json!({
+            "instrument_key": key, "side": "buy", "max_price": "100",
+            "rationale": "fixture", "exit_intent": {"stop": "90"}
+        }))
+    };
+    let verdicts = validate_actions(
+        SleeveId::CashIntraday,
+        vec![entry(&first.key), entry(&second.key)],
+        &book,
+        &[first, second],
+        AT,
+        Proposer::Strategy,
+        &|_| Some(1000),
+    )
+    .unwrap();
+    // The 500 risk budget allows 50 units at a 10-rupee stop distance; the
+    // 320 of room allows 32, and nothing is left for the second buy.
+    assert_eq!(
+        verdicts
+            .iter()
+            .map(|verdict| (verdict.units, verdict.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [(32, "accepted"), (0, "sleeve_loss_room_insufficient")]
+    );
+}
+
 /// Buy ten units at 100 through the real gate and return the intent it kept.
 fn buy(book: &mut Portfolio, now: i64, instrument: &Instrument, intent: ExitIntent) -> ExitIntent {
     let quote = quote(now, "100");
@@ -583,7 +642,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
     let sleeves: SleeveConfigs = serde_json::from_value(serde_json::json!({
         "options": {
             "capital": "15000", "sizing": sizing(3000, 10000, 1),
-            "loss_bps": 500, "drawdown_bps": 1000
+            "loss_bps": 3000, "drawdown_bps": 1000
         },
         "cash_intraday": {
             "capital": "10000", "sizing": sizing(50, 4000, 3),
@@ -626,6 +685,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
             costs: &cash_costs,
             kind: nivra_core::finance::CostKind::delivery(nivra_core::finance::CostClass::Equity),
             conviction: a("1"),
+            loss_room: None,
         },
         None,
     )
@@ -708,6 +768,7 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
             costs: &fo_costs,
             kind: nivra_core::finance::CostKind::delivery(nivra_core::finance::CostClass::Option),
             conviction: a("1"),
+            loss_room: None,
         },
         None,
     )
@@ -814,8 +875,9 @@ fn copyable_paper_defaults_fit_configured_sleeves_and_real_lots() {
     .unwrap();
     assert_eq!(book.risk_mode(), RiskMode::Active);
 
-    // One ordinary cash stop-out stays active, whereas losing > 20% of the 15k
-    // options sleeve (> 3,000) latches REDUCING.
+    // One ordinary cash stop-out stays active, whereas the options stop-out
+    // (about 3,965) breaches the book's 5% daily loss limit (1,250) and
+    // latches REDUCING.
     let eq_stop_only = tape(AT + 500, &[(&equity, "245"), (&nifty, "199.95")]);
     book.apply_at(session("2026-11-19"), AT + 500, &eq_stop_only, &[])
         .unwrap();

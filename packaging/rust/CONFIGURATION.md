@@ -131,7 +131,7 @@ without all three sleeves is invalid.
 "sleeves": {
   "options": {
     "capital": "15000",
-    "sizing": {"risk_per_trade_bps": 3000, "max_position_bps": 10000,
+    "sizing": {"risk_per_trade_bps": 2000, "max_position_bps": 10000,
                "max_positions": 1, "min_order_rupees": "200"},
     "loss_bps": 2000,
     "drawdown_bps": 3000
@@ -157,7 +157,7 @@ without all three sleeves is invalid.
 | Key | Range | Meaning |
 | --- | --- | --- |
 | `capital` | >= 0 | Rupees allocated to the sleeve when a fresh book opens. `0` leaves it unfunded |
-| `sizing.risk_per_trade_bps` | 1 to 10000 | Sleeve equity one buy may lose if its stop fills, fees and exit slippage included |
+| `sizing.risk_per_trade_bps` | 1 to 10000, and at most `loss_bps` | Sleeve equity one buy may lose if its stop fills, fees and exit slippage included |
 | `sizing.max_position_bps` | 1 to 10000 | Largest single position, in bps of sleeve equity |
 | `sizing.max_positions` | >= 1 | Open positions the sleeve may hold |
 | `sizing.min_order_rupees` | >= 0 | A sized buy below this notional is refused with `size_below_min_order` |
@@ -175,15 +175,25 @@ bad day must not stop it buying. Setting `loss_bps` there fails the config
 with `unknown field loss_bps`. The MIS minutes must satisfy
 `entry_cutoff_minute <= square_off_minute < execution.session_end_minute`,
 or the config fails with `mis_window_invalid`. A limit outside 1 to 10000
-fails with `sleeve_risk_limit_invalid`.
+fails with `sleeve_risk_limit_invalid`. A sleeve whose
+`sizing.risk_per_trade_bps` is greater than its `loss_bps` fails with
+`sleeve_trade_risk_above_loss_limit`, because one trade could then latch the
+sleeve's daily loss limit before its own stop fills. `cash_swing` has no
+`loss_bps`, so this check does not apply to it.
 
 The runtime sizes every buy from these numbers and the live book. A buy must
 carry a stop below its `max_price`. Its units are the most whole lots that
-the risk budget, the position cap, the sleeve's cash and the displayed depth
-allow. A Nifty option uses the contract lot; cash equity uses one share. A
+the risk budget, the position cap, the sleeve's cash, its daily loss room and
+the displayed depth allow. The daily loss room is the sleeve's `loss_bps`
+limit less the sleeve's loss so far this session, measured on the same marks
+as the latch, and never below zero. A buy's loss at its stop (units times the
+distance from `max_price` to the stop fill, plus both fees) must fit the room.
+The buys earlier in the same plan use up the room first. A Nifty option uses the contract lot; cash equity uses one share. A
 cash intraday buy is sized with MIS costs: no buy-side STT and an intraday
 sale. A strategy buy never names units. Refusals are `sleeve_positions_full`,
-`size_below_lot`, `sleeve_cash_insufficient` and `size_stop_not_below_price`.
+`size_below_lot`, `sleeve_cash_insufficient`, `size_stop_not_below_price` and
+`sleeve_loss_room_insufficient`, when not even one lot fits the daily loss
+room.
 An order for a symbol another sleeve holds is refused with
 `held_by_other_sleeve`.
 

@@ -457,18 +457,10 @@ impl RiskState {
                 continue;
             };
             let scope = RiskScope::Sleeve(sleeve);
-            if let (Some(points), Some(baseline)) = (
-                policy.sleeves.loss_bps(sleeve),
-                self.sleeve_baselines.get(&sleeve),
-            ) {
-                let (measured_baseline, loss) = measured(*baseline, *equity)?;
-                let loss = loss.max(Amount::ZERO);
-                if measured_baseline > Amount::ZERO {
-                    let limit = bps(measured_baseline, whole(points))?;
-                    if loss > limit {
-                        breaches.push(latch(scope, RiskReason::DailyLoss, loss, limit));
-                    }
-                }
+            if let Some((loss, limit)) = self.sleeve_loss(policy, sleeve, *equity)?
+                && loss > limit
+            {
+                breaches.push(latch(scope, RiskReason::DailyLoss, loss, limit));
             }
             if let (Some(points), Some(marked), Some(high)) = (
                 policy.sleeves.drawdown_bps(sleeve),
@@ -484,6 +476,45 @@ impl RiskState {
             }
         }
         Ok(breaches)
+    }
+
+    /// One sleeve's loss this session and its daily loss limit, as its latch
+    /// measures them. `None` when the sleeve has no session loss limit or no
+    /// positive baseline to measure against.
+    fn sleeve_loss(
+        &self,
+        policy: &RiskPolicy,
+        sleeve: SleeveId,
+        equity: Equity,
+    ) -> Result<Option<(Amount, Amount)>> {
+        let (Some(points), Some(baseline)) = (
+            policy.sleeves.loss_bps(sleeve),
+            self.sleeve_baselines.get(&sleeve),
+        ) else {
+            return Ok(None);
+        };
+        let (measured_baseline, loss) = measured(*baseline, equity)?;
+        if measured_baseline <= Amount::ZERO {
+            return Ok(None);
+        }
+        Ok(Some((
+            loss.max(Amount::ZERO),
+            bps(measured_baseline, whole(points))?,
+        )))
+    }
+
+    /// What `sleeve` may still lose this session before its daily loss latch
+    /// fires: the limit less the loss so far, floored at zero. `None` where
+    /// no daily loss latch can fire.
+    pub fn sleeve_loss_room(
+        &self,
+        policy: &RiskPolicy,
+        sleeve: SleeveId,
+        equity: Equity,
+    ) -> Result<Option<Amount>> {
+        self.sleeve_loss(policy, sleeve, equity)?
+            .map(|(loss, limit)| Ok(limit.checked_sub(loss)?.max(Amount::ZERO)))
+            .transpose()
     }
 
     /// Counted actions inside the rate window, from this state's session.

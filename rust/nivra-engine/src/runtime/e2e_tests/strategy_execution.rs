@@ -205,13 +205,13 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
     rc.sleeves = serde_json::from_value(json!({
         "options": {
             "capital": "15000",
-            "sizing": {"risk_per_trade_bps": 10000, "max_position_bps": 10000, "max_positions": 5, "min_order_rupees": "0"},
+            "sizing": {"risk_per_trade_bps": 500, "max_position_bps": 500, "max_positions": 5, "min_order_rupees": "0"},
             "loss_bps": 500,
             "drawdown_bps": 5000
         },
         "cash_intraday": {
             "capital": "10000",
-            "sizing": {"risk_per_trade_bps": 10000, "max_position_bps": 10000, "max_positions": 5, "min_order_rupees": "0"},
+            "sizing": {"risk_per_trade_bps": 2000, "max_position_bps": 2000, "max_positions": 5, "min_order_rupees": "0"},
             "loss_bps": 2000,
             "drawdown_bps": 5000
         },
@@ -345,8 +345,8 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
         .collect();
     assert_eq!(latch_scopes, vec![("options".into(), "daily_loss".into())]);
 
-    // Reload from paper.sqlite v2: Options buy refused by daily-loss latch,
-    // CashIntraday buy fills, Options sell still fills.
+    // Reload from paper.sqlite v2: Options sell still fills, Options buy
+    // refused by daily-loss latch, CashIntraday buy fills.
     let mut reloaded = crate::runtime::wide::stored_portfolio(&rdb, &rc)
         .unwrap()
         .unwrap();
@@ -361,6 +361,25 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
     let mut risk_policy = rp.risk_policy.clone().unwrap();
     risk_policy.sleeves = rc.sleeves.limits();
     reloaded.attach_risk(risk_policy, session).unwrap();
+
+    // Options sell is never blocked by its own daily-loss latch.
+    reloaded
+        .execute_plan(
+            t_loss,
+            &opt,
+            &q_at(t_loss, "84.00", "84.05"),
+            nivra_core::execution::PlanOrder {
+                sleeve: SleeveId::Options,
+                buy: false,
+                units: 65,
+                max_price: Price::parse("80.00").unwrap(),
+                exit: nivra_core::execution::ExitIntent::default(),
+                decision: "opt-exit",
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(!reloaded.positions.contains_key(&opt.key));
 
     let opt_buy_refused = reloaded
         .execute_plan(
@@ -407,24 +426,6 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
         .unwrap();
     assert!(reloaded.positions.contains_key(&eq.key));
 
-    // Options sell is never blocked by its own daily-loss latch.
-    reloaded
-        .execute_plan(
-            t_loss,
-            &opt,
-            &q_at(t_loss, "84.00", "84.05"),
-            nivra_core::execution::PlanOrder {
-                sleeve: SleeveId::Options,
-                buy: false,
-                units: 65,
-                max_price: Price::parse("80.00").unwrap(),
-                exit: nivra_core::execution::ExitIntent::default(),
-                decision: "opt-exit",
-            },
-        )
-        .unwrap()
-        .unwrap();
-    assert!(!reloaded.positions.contains_key(&opt.key));
     persist(
         &mut rdb,
         &rc,

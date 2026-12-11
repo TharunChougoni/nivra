@@ -16,7 +16,7 @@
       "options": {
         "capital": "5000",
         "sizing": {
-          "risk_per_trade_bps": 3000,
+          "risk_per_trade_bps": 2000,
           "max_position_bps": 10000,
           "max_positions": 1,
           "min_order_rupees": "200"

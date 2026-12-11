@@ -44,7 +44,7 @@ fn write_config(
         "read_journal_inode": inode,
         "strategy": "model_planner_v1",
         "sleeves": {
-            "options": {"capital":"0","sizing":{"risk_per_trade_bps":3000,"max_position_bps":10000,"max_positions":1,"min_order_rupees":"200"},"loss_bps":2000,"drawdown_bps":3000},
+            "options": {"capital":"0","sizing":{"risk_per_trade_bps":2000,"max_position_bps":10000,"max_positions":1,"min_order_rupees":"200"},"loss_bps":2000,"drawdown_bps":3000},
             "cash_intraday": {"capital":"5000","sizing":{"risk_per_trade_bps":50,"max_position_bps":4000,"max_positions":3,"min_order_rupees":"200"},"loss_bps":2000,"drawdown_bps":3000},
             "cash_swing": {"capital":"0","sizing":{"risk_per_trade_bps":50,"max_position_bps":4000,"max_positions":3,"min_order_rupees":"200"},"drawdown_bps":3000}
         },

@@ -1065,6 +1065,8 @@ impl Run {
                 Some(_) => return Ok(Err("action_conviction_invalid")),
                 None => Amount::from_integer(1),
             },
+            // The backtest keeps no daily loss latch, so no room caps a buy.
+            loss_room: None,
         };
         Ok(match size(&policy.sizing, &input, action.units)? {
             Ok(units) => Ok(PendingEntry {

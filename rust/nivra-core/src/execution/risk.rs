@@ -122,6 +122,20 @@ impl Portfolio {
         })
     }
 
+    /// What `sleeve` may still lose this session before its daily loss latch
+    /// fires, on the marks the latch reads. `None` with no risk policy
+    /// attached or no session loss limit for the sleeve.
+    pub fn sleeve_loss_room(&self, sleeve: SleeveId) -> Result<Option<Amount>> {
+        let (Some(policy), Some(state)) = (self.risk_policy.as_ref(), self.risk.as_ref()) else {
+            return Ok(None);
+        };
+        let equity = Equity {
+            realised: self.sleeve_realised_equity(sleeve)?,
+            marked: Some(self.sleeve_equity(sleeve)?),
+        };
+        state.sleeve_loss_room(policy, sleeve, equity)
+    }
+
     /// The book view one admission reads. A lot with a fresh mark counts at
     /// that mark; a lot whose mark is older than the policy's quote limit
     /// counts at the lower of its last mark and entry price, so an old gain

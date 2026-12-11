@@ -613,7 +613,7 @@ end
     c.sleeves = serde_json::from_value(json!({
         "options": {
             "capital": "30000",
-            "sizing": {"risk_per_trade_bps": 2000, "max_position_bps": 10000, "max_positions": 1, "min_order_rupees": "200"},
+            "sizing": {"risk_per_trade_bps": 1000, "max_position_bps": 10000, "max_positions": 1, "min_order_rupees": "200"},
             "loss_bps": 1000,
             "drawdown_bps": 3000
         },
