@@ -15,8 +15,9 @@ use std::{
     thread,
 };
 
-/// Atomically published controls, cash entries and options entries can come
-/// from a desk lane turn or an operator command in a separate process.
+/// Atomically published controls, cash entries, options entries and
+/// qualification rungs can come from a desk lane turn, an operator command or
+/// the nightly scoreboard in a separate process.
 pub(crate) struct ChoiceWatch {
     _stop: UnixStream,
 }
@@ -70,7 +71,13 @@ impl ChoiceWatch {
                             Ok(event) => {
                                 let name = event.file_name().map(|name| name.to_bytes());
                                 if event.events().contains(ReadFlags::QUEUE_OVERFLOW)
-                                    || (event.wd() == control && name == Some(b"controls.json"))
+                                    || (event.wd() == control
+                                        && (name == Some(b"controls.json")
+                                            || name
+                                                == Some(
+                                                    crate::runtime::strategy_library::qualification::FILE
+                                                        .as_bytes(),
+                                                )))
                                     || (entries.contains(&event.wd())
                                         && name.is_some_and(|name| {
                                             name.ends_with(b".json") && !name.starts_with(b".")

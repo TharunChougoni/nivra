@@ -38,6 +38,7 @@ use std::{
 pub(crate) mod acceptance;
 pub(crate) mod choice;
 pub(crate) mod options;
+pub(crate) mod qualification;
 pub(crate) mod reference;
 pub(crate) mod review;
 pub(crate) mod swing;
@@ -52,7 +53,7 @@ const MAX_HOLDOUTS_BYTES: u64 = 1024 * 1024;
 /// Identity of the atomically published strategy choices. Sources and reports
 /// are content-addressed and verified when the controller resolves a choice.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ChoiceRevision([Option<FileStamp>; 3]);
+pub(crate) struct ChoiceRevision([Option<FileStamp>; 4]);
 
 /// Who wrote the strategy, where known.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -237,25 +238,31 @@ pub(crate) struct Resolved {
     /// In registration order, oldest first.
     pub entries: Vec<Entry>,
     pub disabled: BTreeSet<String>,
+    /// Versions on the eligible qualification rung.
+    pub qualified: BTreeSet<String>,
     pub pinned: Option<String>,
     pub lane_selection: Option<LaneSelection>,
-    /// The pinned entry when eligible, else the lane's selection when present
-    /// (with `None` standing down), else the newest eligible one.
+    /// The pinned entry when registered and enabled, else the lane's
+    /// selection when present (with `None` standing down), else the newest
+    /// eligible one.
     pub active: Option<String>,
 }
 impl Resolved {
+    /// Enabled versions on the eligible qualification rung, oldest first.
     pub(crate) fn eligible(&self) -> impl DoubleEndedIterator<Item = &Entry> {
-        self.entries
-            .iter()
-            .filter(|e| !self.disabled.contains(&e.strategy_id))
+        self.entries.iter().filter(|e| {
+            !self.disabled.contains(&e.strategy_id) && self.qualified.contains(&e.strategy_id)
+        })
     }
     fn status(&self, id: &str) -> &'static str {
         if self.active.as_deref() == Some(id) {
             "active"
         } else if self.disabled.contains(id) {
             "disabled"
-        } else {
+        } else if self.qualified.contains(id) {
             "eligible"
+        } else {
+            "not_qualified"
         }
     }
     /// The eligible entry registered just before the active one.
@@ -287,46 +294,62 @@ fn latest_choice(
         })
 }
 
-/// Pure fold of the entries and the control log for the cash sleeve, the only
-/// one the library holds versions for. `policy` binds the lane choice as in
-/// [`latest_choice`].
-pub(crate) fn resolve(
-    mut entries: Vec<Entry>,
-    controls: &[ControlRecord],
-    policy: Option<&str>,
-) -> Resolved {
-    entries.sort_by(|a, b| {
-        (a.registered_at_ms, &a.strategy_id).cmp(&(b.registered_at_ms, &b.strategy_id))
-    });
-    let lane_selection = latest_choice(controls, SleeveId::CashIntraday, None, policy);
-    let (mut disabled, mut pinned) = (BTreeSet::new(), None);
+/// The versions the owner disabled, folded from the control log.
+pub(crate) fn disabled(controls: &[ControlRecord]) -> BTreeSet<String> {
+    let mut disabled = BTreeSet::new();
     for record in controls {
         match &record.control {
-            Control::Pin { strategy_id } => pinned = Some(strategy_id.clone()),
-            Control::Unpin => pinned = None,
             Control::Disable { strategy_id } => {
                 disabled.insert(strategy_id.clone());
             }
             Control::Enable { strategy_id } => {
                 disabled.remove(strategy_id);
             }
-            Control::Rollback { from, to } => {
+            Control::Rollback { from, .. } => {
                 disabled.insert(from.clone());
-                pinned = Some(to.clone());
             }
-            Control::LaneSelect { .. } => {}
+            Control::Pin { .. } | Control::Unpin | Control::LaneSelect { .. } => {}
         }
     }
-    let eligible =
+    disabled
+}
+
+/// Pure fold of the entries, the control log and the qualified versions for
+/// the cash sleeve, the only one the library holds versions for. `policy`
+/// binds the lane choice as in [`latest_choice`]. An owner pin runs a
+/// registered version whatever its rung; the lane's choice and the newest
+/// fallback need the eligible rung.
+pub(crate) fn resolve(
+    mut entries: Vec<Entry>,
+    controls: &[ControlRecord],
+    policy: Option<&str>,
+    qualified: BTreeSet<String>,
+) -> Resolved {
+    entries.sort_by(|a, b| {
+        (a.registered_at_ms, &a.strategy_id).cmp(&(b.registered_at_ms, &b.strategy_id))
+    });
+    let lane_selection = latest_choice(controls, SleeveId::CashIntraday, None, policy);
+    let disabled = disabled(controls);
+    let mut pinned = None;
+    for record in controls {
+        match &record.control {
+            Control::Pin { strategy_id } => pinned = Some(strategy_id.clone()),
+            Control::Rollback { to, .. } => pinned = Some(to.clone()),
+            Control::Unpin => pinned = None,
+            Control::Disable { .. } | Control::Enable { .. } | Control::LaneSelect { .. } => {}
+        }
+    }
+    let registered =
         |id: &String| !disabled.contains(id) && entries.iter().any(|e| &e.strategy_id == id);
+    let eligible = |id: &String| registered(id) && qualified.contains(id);
     let newest_eligible = || {
         entries
             .iter()
             .rev()
-            .find(|e| !disabled.contains(&e.strategy_id))
+            .find(|e| eligible(&e.strategy_id))
             .map(|e| e.strategy_id.clone())
     };
-    let active = if let Some(pin) = pinned.clone().filter(eligible) {
+    let active = if let Some(pin) = pinned.clone().filter(registered) {
         Some(pin)
     } else if let Some(selection) = &lane_selection {
         match &selection.strategy_id {
@@ -340,6 +363,7 @@ pub(crate) fn resolve(
     Resolved {
         entries,
         disabled,
+        qualified,
         pinned,
         lane_selection,
         active,
@@ -728,12 +752,18 @@ impl Library {
             identity("controls.json")?,
             identity("entries")?,
             identity(options::ENTRIES)?,
+            identity(qualification::FILE)?,
         ]))
     }
 
     /// The library as the owner sees it, every lane choice included.
     pub(crate) fn resolve(&self) -> Result<Resolved> {
-        Ok(resolve(self.entries()?, &self.controls()?, None))
+        Ok(resolve(
+            self.entries()?,
+            &self.controls()?,
+            None,
+            self.rungs()?.eligible(SleeveId::CashIntraday, None),
+        ))
     }
 
     /// The library as `policy`'s executor sees it. The options sleeve has no
@@ -742,7 +772,12 @@ impl Library {
     pub(crate) fn resolve_for(&self, policy: &choice::ChoicePolicy) -> Result<Resolved> {
         let digest = Some(policy.policy_sha256.as_str());
         Ok(match policy.sleeve {
-            SleeveId::CashIntraday => resolve(self.entries()?, &self.controls()?, digest),
+            SleeveId::CashIntraday => resolve(
+                self.entries()?,
+                &self.controls()?,
+                digest,
+                self.rungs()?.eligible(SleeveId::CashIntraday, None),
+            ),
             SleeveId::Options => Resolved {
                 lane_selection: latest_choice(
                     &self.controls()?,
@@ -813,6 +848,9 @@ impl Library {
                 let full = find(&resolved, id)?;
                 if resolved.disabled.contains(&full) {
                     return Err("strategy_disabled".into());
+                }
+                if !resolved.qualified.contains(&full) {
+                    return Err("strategy_not_qualified".into());
                 }
                 let entry = resolved
                     .entries

@@ -1,0 +1,192 @@
+//! Swing shadow sessions: the dry-run parity of a version's plan. The plan
+//! is built as the controller builds it before the open, from official daily
+//! bars through the previous session, as if the live book held exactly the
+//! replay book. Its orders are then executed at the session's official open
+//! from the replay book's holdings, with sells first, sale credit and the
+//! shortfall gate, and the book is marked at the official close against its
+//! value at the previous close. An order the open could not fill is a
+//! refusal: the simulated book then differs from the replay book the plan
+//! targeted.
+use super::{Due, Outcome, bps_of, transient};
+use crate::runtime::Result;
+use nivra_core::book::{SleeveId, SwingOpenRun, simulate_swing_open};
+use nivra_core::finance::Amount;
+use nivra_core::qualification::{Evidence, ScoreboardRow};
+use nivra_store::market_archive::{BarUnit, BarWindow, read_source_batches};
+use nivra_store::research_memory::Store;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+const SLEEVE: SleeveId = SleeveId::CashSwing;
+
+/// The swing versions still to score on the session, in roster order. None
+/// without swing capital or a market archive.
+pub(super) fn due(due: &Due<'_>, store: &Store) -> Result<Vec<String>> {
+    if due.c.sleeves.cash_swing.capital <= Amount::ZERO || due.c.market_archive.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut versions = Vec::new();
+    for entry in due.library.swing_entries()? {
+        if due.library.swing_refusal(&entry)?.is_none() {
+            versions.push((entry.strategy_id, entry.registered_at_ms));
+        }
+    }
+    due.unscored(store, SLEEVE, versions, None)
+}
+
+/// Dry-run one version on the session and record its row. Waits, recording
+/// nothing, until the archive holds the session's daily bars.
+pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<Outcome> {
+    let c = due.c;
+    if !crate::runtime::autoresearch::cli::archive_covers(c, due.session).unwrap_or(false) {
+        return Ok(Outcome::Wait("waiting_for_tape"));
+    }
+    let entry = due
+        .library
+        .swing_entry(version)?
+        .ok_or("strategy_not_found")?;
+    let basis = super::cash::previous_trading_day(c, due.session);
+    let plan = match crate::runtime::swing::generate_plan_from_archive(
+        c,
+        &entry,
+        due.session,
+        basis,
+        &BTreeMap::new(),
+    ) {
+        Ok(plan) => plan,
+        Err(error) => {
+            let code = crate::runtime::failure_code(error.as_ref());
+            if transient(&code) {
+                return Ok(Outcome::Wait("scoreboard_data_unavailable"));
+            }
+            let row = if code == "swing_plan_bars_incomplete" {
+                due.inconclusive(version, SLEEVE, &code)
+            } else {
+                // The plan step ran the strategy and it failed.
+                ScoreboardRow {
+                    conclusive: true,
+                    calls: 1,
+                    failures: 1,
+                    ..due.inconclusive(version, SLEEVE, &code)
+                }
+            };
+            store.record_score(&row)?;
+            return Ok(Outcome::Scored("scoreboard_swing"));
+        }
+    };
+    let symbols: Vec<String> = plan
+        .orders
+        .iter()
+        .map(|o| o.symbol.clone())
+        .chain(plan.replay_holdings.keys().cloned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let bars = if symbols.is_empty() {
+        Bars::default()
+    } else {
+        match session_bars(due, basis, symbols) {
+            Ok(bars) => bars,
+            Err(error) => {
+                let code = crate::runtime::failure_code(error.as_ref());
+                if transient(&code) {
+                    return Ok(Outcome::Wait("scoreboard_data_unavailable"));
+                }
+                store.record_score(&due.inconclusive(version, SLEEVE, &code))?;
+                return Ok(Outcome::Scored("scoreboard_swing"));
+            }
+        }
+    };
+    let capital = c.sleeves.cash_swing.capital;
+    let capital_paise = nivra_core::finance::Money::try_from(capital)
+        .ok()
+        .and_then(|money| money.to_paise())
+        .ok_or("swing_capital_invalid")?;
+    // The replay book at the basis close: its holdings at that close, and
+    // the cash the capital leaves beside them.
+    let mut held_paise = 0i64;
+    for (symbol, units) in &plan.replay_holdings {
+        let close = bars.basis_close.get(symbol).copied().unwrap_or(0);
+        held_paise = held_paise.saturating_add(close.saturating_mul(*units as i64));
+    }
+    let cash_paise = capital_paise.saturating_sub(held_paise).max(0);
+    let costs = c.paper_costs.as_ref().ok_or("paper_costs_required")?;
+    let result = simulate_swing_open(&SwingOpenRun {
+        orders: &plan.orders,
+        holdings: &plan.replay_holdings,
+        cash_paise,
+        bars: &bars.session,
+        costs,
+        sale_credit_bps: c.sleeves.cash_swing.sale_credit_bps,
+        max_shortfall_bps: c.sleeves.cash_swing.max_shortfall_bps,
+    })
+    .map_err(|_| "swing_dry_run_invalid")?;
+    let net = result.marked_paise - (cash_paise + held_paise);
+    store.record_score(&ScoreboardRow {
+        version: version.to_owned(),
+        sleeve: SLEEVE,
+        slot: None,
+        session: due.session,
+        evidence: Evidence::SwingDryRun,
+        net_pnl: Amount::from_paise(net),
+        trades: result.fills,
+        drawdown_bps: bps_of(Amount::from_paise((-net).max(0)), capital),
+        actions: plan.orders.len() as u64,
+        refusals: result.refusals,
+        calls: 1,
+        failures: 0,
+        regime_tags: Vec::new(),
+        conclusive: true,
+        reason: None,
+        report_sha256: Some(plan.plan_digest.clone()),
+        recorded_at_ms: due.now,
+    })?;
+    Ok(Outcome::Scored("scoreboard_swing"))
+}
+
+/// The official daily bars the dry run reads, in paise.
+#[derive(Default)]
+struct Bars {
+    /// Each symbol's close on the basis session.
+    basis_close: BTreeMap<String, i64>,
+    /// Each symbol's `(open, close)` on the shadow session.
+    session: BTreeMap<String, (i64, i64)>,
+}
+
+fn session_bars(due: &Due<'_>, basis: chrono::NaiveDate, symbols: Vec<String>) -> Result<Bars> {
+    let archive = due
+        .c
+        .market_archive
+        .as_ref()
+        .ok_or("archive_config_missing")?;
+    let mut db = crate::runtime::market_archive::connect(archive)?;
+    let window = BarWindow {
+        unit: BarUnit::Day,
+        from: basis,
+        to: due.session,
+        instruments: Some(symbols),
+        price_basis: Default::default(),
+    };
+    let mut bars = Bars::default();
+    read_source_batches(
+        &mut db,
+        None,
+        &window,
+        Duration::from_secs(60),
+        |at, keys, rows| {
+            let day = nivra_core::time::ist_date(at);
+            for bar in rows {
+                let Some(key) = keys.get(bar.instrument) else {
+                    continue;
+                };
+                if day == due.session {
+                    bars.session.insert(key.clone(), (bar.open, bar.close));
+                } else if day == basis {
+                    bars.basis_close.insert(key.clone(), bar.close);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(bars)
+}

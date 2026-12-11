@@ -1174,6 +1174,7 @@ The library sits beside the dated session books, at
 | `reviews/<source_sha256>.json` | Cached passing deterministic `luau_static_check` review bound to source, runner and review-policy digests |
 | `controls.json` | The owner's pin, disable, enable and rollback log, plus desk-lane `lane_select` entries |
 | `holdouts.json` | The held-out dates each strategy was graded on, with its verdict and hashes |
+| `qualification.json` | Each version's qualification rung, published by the nightly scoreboard (see [qualification](#qualification)) |
 
 `strategy_id` is the SHA-256 of the canonical `{abi, source_sha256, params}`.
 Every entry carries typed metadata derived from its own report at
@@ -1188,19 +1189,78 @@ entry never states more than its report proves:
 | `versions` | The digests the evidence binds: the action ABI, the tape manifest and event stream (`data`), the engine fingerprint, the frozen risk policy digest (`null` is the legacy uncapped gate), and the fee schedule digest |
 | `modes` | Where the version may run: `research` (replays, diagnostics, the sandbox), `shadow` (a forward window beside the paper book) and `paper` (the paper book). Exactly what the kind authorizes; only an executable version's `paper` places orders |
 
-The modes record eligibility. The control log determines what runs.
+The modes record where a version may run; its qualification rung records
+whether it may run yet. The control log determines what runs.
 Registering the same source and `params` again returns the current
 acceptance. A reacceptance on the current build can replace an older
 acceptance under the same ID. Each read verifies the hashes and metadata. The active
-version is the pinned one when it is eligible, else the desk lane's last
-`lane_select` choice (which may be `null` to stand down), else the newest
-eligible one. Each `lane_select` records the digest of the execution
+version is the owner's pin when it is registered and enabled, whatever its
+rung, else the desk lane's last `lane_select` choice of an eligible version
+(which may be `null` to stand down), else the newest eligible one. Each `lane_select` records the digest of the execution
 settings it was made under (`strategy_execution`, `exit_policy` and `risk`)
 and counts only under those settings. Changing one of them clears an earlier
 lane choice or stand-down; editing research, acceptance, autoresearch or agent
 settings keeps it. Owner pins, rollbacks and
 disables always override lane selections. To pin, disable or roll back a version, see
 [operations](OPERATIONS.md#manage-action-strategies).
+
+#### Qualification
+
+Every version moves through one lifecycle: `candidate`, then `eligible`, then
+`demoted`. A version that passed its sleeve's backtest and holdout enters the
+library as a candidate. The desk menu, the lane's `strategy_select` and the
+sleeve's newest-eligible fallback take only eligible versions; the desk's
+choice of a candidate is refused with `strategy_not_qualified`.
+
+| Rung | Intraday cash | Swing |
+| --- | --- | --- |
+| Backtest | Quote replay on recorded tape | Ten years of daily bars |
+| Holdout | Most recent third, each date graded once | Selection months |
+| Shadow | Nightly quote replay of the session's tape | Dry run of the plan at the session's open |
+| Paper | Live | Live |
+
+The nightly scoreboard runs at the start of each research loop step, under
+the research compute slot, for the last sealed session. It scores only
+versions registered before that session opened, so a version is never
+graded on a day it was built on, and at most
+`strategy_qualification.scoreboard_max_versions` per sleeve: the running
+version, then eligible versions by their last result, then the oldest
+candidates. Each step scores one batch; a step that finds every row written
+does no replay.
+
+- **Intraday cash.** Up to four versions run in one pass over the session's
+  tape, as a comparison does, from open to close. A book still on that
+  session reads its own journal; any session reads the market archive. The
+  comparison's date seals do not apply, because every version scored was
+  frozen before the session.
+- **Swing.** The version's plan for the session is built as the controller
+  builds it before the open, from daily bars through the previous session.
+  Its orders run at the session's official open from the replay book's
+  holdings, with sells first, the sleeve's `sale_credit_bps` and
+  `max_shortfall_bps`, and the book is marked at the official close. An
+  order the open cannot fill is a refusal. The step waits until the archive
+  holds the session's daily bars.
+
+Each version, sleeve, options slot and session gets one `scoreboard` row in
+`research.sqlite`: net P&L after costs, closed round trips, worst drawdown
+in bps of the sleeve's capital, actions and refusals, strategy calls and
+failures, and whether the session's data covered the version
+(`conclusive`). Regime tags are recorded empty for now. A session is clean
+when it is conclusive, has no strategy failure and refuses no more than
+`strategy_qualification.max_refusal_bps` of its actions. P&L is not a gate.
+
+When nothing is left to score, the step derives every version's rung from
+its rows into the `qualification` table, with the reason and the time the
+version reached it, and publishes the rungs to `qualification.json`. A
+candidate becomes eligible after `shadow_sessions` clean sessions in a row;
+an unclean conclusive session starts the count again, and an inconclusive
+one neither counts nor resets it. An eligible version is demoted by the
+first later session whose failures exceed `demote.max_failure_bps` of its
+calls, or whose drawdown exceeds the larger of `demote.min_drawdown_bps`
+and `demote.drawdown_multiple_of_holdout` times its holdout drawdown. A
+demoted version stays demoted. The choice watch notices a new
+`qualification.json`, so the controller resolves its choice again. See
+[configuration](../packaging/rust/CONFIGURATION.md#strategy-qualification).
 
 ### In the paper controller
 

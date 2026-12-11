@@ -126,6 +126,10 @@ pub struct PlannerConfig {
     /// Research strategy acceptance thresholds. Absent uses the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) strategy_acceptance: Option<super::strategy_library::acceptance::Thresholds>,
+    /// How a registered version qualifies through shadow sessions. Absent
+    /// uses the defaults: one clean shadow session per sleeve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) strategy_qualification: Option<nivra_core::qualification::QualificationPolicy>,
     /// Run the library's active strategy on each scan. Absent or disabled
     /// leaves the paper controller exactly as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,6 +197,7 @@ impl StrategyExecution {
 pub(super) fn policy_bytes(cfg: &PlannerConfig) -> Result<Vec<u8>> {
     let mut cfg = cfg.clone();
     cfg.autoresearch = None;
+    cfg.strategy_qualification = None;
     Ok(serde_json::to_vec(&cfg)?)
 }
 /// The settings a strategy choice depends on: what may run and the worker
@@ -207,6 +212,11 @@ fn choice_policy_bytes(cfg: &PlannerConfig) -> Result<Vec<u8>> {
     }))?)
 }
 impl PlannerConfig {
+    /// The qualification policy in force: the configured block, else the
+    /// defaults.
+    pub(crate) fn qualification_policy(&self) -> nivra_core::qualification::QualificationPolicy {
+        self.strategy_qualification.clone().unwrap_or_default()
+    }
     pub(crate) fn effective_strategy_worker(&self) -> super::strategy::WorkerConfig {
         let mut cfg = super::strategy::WorkerConfig::default();
         if let Some(exec) = &self.strategy_execution {
@@ -319,6 +329,9 @@ impl PlannerConfig {
         }
         if let Some(thresholds) = &c.strategy_acceptance {
             thresholds.validate()?;
+        }
+        if let Some(policy) = &c.strategy_qualification {
+            policy.validate()?;
         }
         if let Some(execution) = &c.strategy_execution {
             execution.validate()?;

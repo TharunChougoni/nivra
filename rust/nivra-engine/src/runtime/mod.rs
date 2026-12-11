@@ -29,6 +29,7 @@ pub mod perf_bench;
 pub(crate) mod phases;
 pub mod planner;
 pub mod preparation;
+pub(crate) mod qualification;
 pub mod readiness;
 pub mod research_dashboard;
 pub mod retention;
@@ -84,7 +85,7 @@ impl fmt::Display for Fail {
     }
 }
 impl std::error::Error for Fail {}
-fn failure_code(err: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn failure_code(err: &(dyn std::error::Error + 'static)) -> String {
     if let Some(fail) = err.downcast_ref::<Fail>() {
         return fail.0.clone();
     }

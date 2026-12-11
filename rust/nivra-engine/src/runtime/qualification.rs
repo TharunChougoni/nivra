@@ -1,0 +1,233 @@
+//! The nightly scoreboard and the qualification it derives.
+//!
+//! Once a session is sealed, the research loop's step calls [`step`] before
+//! any research turn. Each call does one unit of work under the research
+//! compute slot: one batch of cash intraday versions replayed on the
+//! session's recorded quotes, or one swing version's plan executed at the
+//! session's official open. Only versions registered before the session
+//! opened are scored, so a shadow session never grades a version built on
+//! it. When nothing is left to score, every version's rung is derived from
+//! its rows into `research.sqlite` and published to the library's
+//! `qualification.json`, which the executor, the desk menu and the choice
+//! watch read. A step that finds the rows already written does nothing, so a
+//! crash or a restart resumes where it stopped. Paper only.
+use crate::runtime::planner::PlannerConfig;
+use crate::runtime::strategy_library::qualification::{PublishedRung, Rungs};
+use crate::runtime::strategy_library::{self, Library};
+use crate::runtime::{Config, Result};
+use chrono::NaiveDate;
+use nivra_core::book::SleeveId;
+use nivra_core::finance::Amount;
+use nivra_core::qualification::{
+    self as rules, QualificationPolicy, RosterEntry, Rung, ScoreboardRow,
+};
+use nivra_store::research_memory::Store;
+use std::collections::BTreeMap;
+
+mod cash;
+mod swing;
+
+/// What one step did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Scored one batch of versions; step again.
+    Scored(&'static str),
+    /// Versions are left to score but cannot run now.
+    Wait(&'static str),
+    /// Every version due is scored; rungs are derived and published.
+    Settled,
+}
+
+/// One unit of scoreboard work for `session`, then the rungs once none is
+/// left. `stop` asks a running replay to end early.
+pub(crate) fn step(
+    c: &Config,
+    cfg: &PlannerConfig,
+    store: &mut Store,
+    session: NaiveDate,
+    stop: &dyn Fn() -> bool,
+    now: i64,
+) -> Result<Outcome> {
+    let policy = cfg.qualification_policy();
+    let library = Library::at(strategy_library::root(c)?);
+    let due = Due {
+        c,
+        cfg,
+        library: &library,
+        policy: &policy,
+        session,
+        stop,
+        now,
+    };
+    let cash = cash::due(&due, store)?;
+    let swing = swing::due(&due, store)?;
+    if !cash.is_empty() || !swing.is_empty() {
+        let Some(_slot) = crate::runtime::harness::research::compute_slot(c)? else {
+            return Ok(Outcome::Wait("research_compute_busy"));
+        };
+        if !cash.is_empty() {
+            return cash::score(&due, store, &cash);
+        }
+        return swing::score(&due, store, &swing[0]);
+    }
+    settle(c, store, &library, &policy, now)?;
+    Ok(Outcome::Settled)
+}
+
+/// What a scoring step reads.
+struct Due<'a> {
+    c: &'a Config,
+    cfg: &'a PlannerConfig,
+    library: &'a Library,
+    policy: &'a QualificationPolicy,
+    session: NaiveDate,
+    stop: &'a dyn Fn() -> bool,
+    now: i64,
+}
+
+impl Due<'_> {
+    /// When the session opened: a version registered later was not frozen
+    /// before it and is not scored on it.
+    fn opened_ms(&self) -> i64 {
+        nivra_core::time::ist_midnight_ms(self.session)
+            + i64::from(self.c.execution.session_start_minute) * 60_000
+    }
+
+    /// The roster for `sleeve` that has no row for the session yet:
+    /// `versions` are `(id, registered_at_ms)` pairs that can run here.
+    fn unscored(
+        &self,
+        store: &Store,
+        sleeve: SleeveId,
+        versions: Vec<(String, i64)>,
+        running: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let rungs: BTreeMap<String, Rung> = store
+            .qualifications()?
+            .into_iter()
+            .filter(|r| r.sleeve == sleeve && r.slot.is_none())
+            .map(|r| (r.version, r.qualification.rung))
+            .collect();
+        let mut last: BTreeMap<String, Amount> = BTreeMap::new();
+        for row in store.scores(sleeve)? {
+            last.insert(row.version, row.net_pnl);
+        }
+        let entries: Vec<RosterEntry> = versions
+            .into_iter()
+            .filter(|(_, registered_at_ms)| *registered_at_ms < self.opened_ms())
+            .map(|(version, registered_at_ms)| RosterEntry {
+                rung: rungs.get(&version).copied().unwrap_or(Rung::Candidate),
+                running: running == Some(version.as_str()),
+                last_net_pnl: last.get(&version).copied(),
+                registered_at_ms,
+                version,
+            })
+            .collect();
+        let scored = store.scored(sleeve, None, self.session)?;
+        Ok(
+            rules::roster(&entries, self.policy.scoreboard_max_versions as usize)
+                .into_iter()
+                .filter(|version| !scored.contains(version))
+                .collect(),
+        )
+    }
+
+    /// A row that could not grade the version on this session.
+    fn inconclusive(&self, version: &str, sleeve: SleeveId, reason: &str) -> ScoreboardRow {
+        ScoreboardRow {
+            version: version.to_owned(),
+            sleeve,
+            slot: None,
+            session: self.session,
+            evidence: match sleeve {
+                SleeveId::CashSwing => rules::Evidence::SwingDryRun,
+                SleeveId::CashIntraday | SleeveId::Options => rules::Evidence::QuoteReplay,
+            },
+            net_pnl: Amount::ZERO,
+            trades: 0,
+            drawdown_bps: 0,
+            actions: 0,
+            refusals: 0,
+            calls: 0,
+            failures: 0,
+            regime_tags: Vec::new(),
+            conclusive: false,
+            reason: Some(reason.to_owned()),
+            report_sha256: None,
+            recorded_at_ms: self.now,
+        }
+    }
+}
+
+/// `amount` in whole bps of `capital`, floored and never negative.
+fn bps_of(amount: Amount, capital: Amount) -> u64 {
+    amount
+        .checked_mul(Amount::from_integer(10_000))
+        .and_then(|scaled| scaled.checked_floor_ratio(capital))
+        .map_or(0, |bps| u64::try_from(bps.max(0)).unwrap_or(u64::MAX))
+}
+
+/// A transient failure the next step retries instead of recording.
+fn transient(code: &str) -> bool {
+    code.starts_with("archive_") || code == "research_compute_busy"
+}
+
+/// Derive every cash version's rung from its rows, keep it in the store and
+/// publish every stored rung to the library.
+fn settle(
+    c: &Config,
+    store: &mut Store,
+    library: &Library,
+    policy: &QualificationPolicy,
+    now: i64,
+) -> Result<()> {
+    let capital = c.sleeves.cash_intraday.capital;
+    let intraday: Vec<(String, Option<u64>)> = library
+        .entries()?
+        .into_iter()
+        .map(|entry| {
+            let holdout = serde_json::from_value::<Amount>(entry.summary["worst_drawdown"].clone())
+                .ok()
+                .filter(|_| capital > Amount::ZERO)
+                .map(|drawdown| bps_of(drawdown, capital));
+            (entry.strategy_id, holdout)
+        })
+        .collect();
+    let swing: Vec<(String, Option<u64>)> = library
+        .swing_entries()?
+        .into_iter()
+        .map(|entry| (entry.strategy_id, None))
+        .collect();
+    for (sleeve, versions) in [
+        (SleeveId::CashIntraday, intraday),
+        (SleeveId::CashSwing, swing),
+    ] {
+        let rows = store.scores(sleeve)?;
+        for (version, holdout) in versions {
+            let mine: Vec<ScoreboardRow> = rows
+                .iter()
+                .filter(|row| row.version == version)
+                .cloned()
+                .collect();
+            let q = rules::derive(policy, sleeve, holdout, &mine);
+            store.set_qualification(&version, sleeve, None, &q, now)?;
+        }
+    }
+    // Every stored rung is published, the options slots' included.
+    let rungs = store
+        .qualifications()?
+        .into_iter()
+        .map(|r| PublishedRung {
+            version: r.version,
+            sleeve: r.sleeve,
+            slot: r.slot,
+            rung: r.qualification.rung,
+            reason: r.qualification.reason,
+            clean_sessions: r.qualification.clean_sessions,
+            required_sessions: r.qualification.required_sessions,
+            at_ms: r.at_ms,
+        })
+        .collect();
+    library.publish_rungs(&Rungs::new(rungs))?;
+    Ok(())
+}

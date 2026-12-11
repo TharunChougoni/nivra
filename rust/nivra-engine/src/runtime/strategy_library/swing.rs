@@ -9,12 +9,14 @@
 //! Paper only.
 
 use super::{
-    Author, Library, MAX_ENTRY_BYTES, RegistrationStatus, artifact_bytes, digest, resolve,
+    Author, Library, MAX_ENTRY_BYTES, RegistrationStatus, artifact_bytes, digest, disabled,
     review::{self, EntryReview},
     strategy_id, write_new,
 };
 use crate::runtime::Result;
 use chrono::NaiveDate;
+use nivra_core::book::SleeveId;
+use nivra_core::qualification::Rung;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -188,14 +190,27 @@ impl Library {
             (None, _) => return Ok(Err("strategy_not_found")),
             (Some(_), Some(_)) => return Ok(Err("strategy_id_ambiguous")),
         };
-        if resolve(Vec::new(), &self.controls()?, None)
-            .disabled
-            .contains(&entry.strategy_id)
+        if let Some(reason) = self.swing_refusal(&entry)? {
+            return Ok(Err(reason));
+        }
+        if self
+            .rungs()?
+            .rung(&entry.strategy_id, SleeveId::CashSwing, None)
+            != Rung::Eligible
         {
-            return Ok(Err("strategy_disabled"));
+            return Ok(Err("strategy_not_qualified"));
+        }
+        Ok(Ok(entry))
+    }
+
+    /// Why `entry` cannot run here whatever its rung: the owner disabled it,
+    /// or its review no longer holds for this build.
+    pub(crate) fn swing_refusal(&self, entry: &SwingEntry) -> Result<Option<&'static str>> {
+        if disabled(&self.controls()?).contains(&entry.strategy_id) {
+            return Ok(Some("strategy_disabled"));
         }
         if !entry.review.is_current(&entry.source_sha256) {
-            return Ok(Err("strategy_review_changed"));
+            return Ok(Some("strategy_review_changed"));
         }
         let source = self.source_bytes(&entry.source_sha256)?;
         if review::review_bar_source(
@@ -206,8 +221,8 @@ impl Library {
         )
         .is_err()
         {
-            return Ok(Err("strategy_review_unsafe"));
+            return Ok(Some("strategy_review_unsafe"));
         }
-        Ok(Ok(entry))
+        Ok(None)
     }
 }

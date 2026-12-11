@@ -1,0 +1,414 @@
+//! A registered strategy version reaches the cash sleeves through one
+//! qualification path: it is a candidate the desk cannot choose until the
+//! nightly scoreboard records one clean shadow session, then it is eligible.
+use super::*;
+use crate::runtime::planner::{PlannerConfig, StrategyExecution};
+use crate::runtime::qualification::{Outcome, step};
+use crate::runtime::strategy_library::{
+    self, Author, Library,
+    acceptance::{self, Accepted},
+    choice::{self, ChoicePolicy},
+    review,
+};
+use chrono::NaiveDate;
+use nivra_core::book::SleeveId;
+use nivra_core::qualification::{Evidence, Rung};
+use serde_json::{Value, json};
+
+const MANIFEST: &str = include_str!("../../../../../fixtures/strategy/manifest.json");
+const EVENTS: &str = include_str!("../../../../../fixtures/strategy/events.jsonl");
+const SOURCE: &str = include_str!("../../../../../fixtures/strategy/strategy.luau");
+const PARAMETERS: &str = include_str!("../../../../../fixtures/strategy/parameters.json");
+
+fn author() -> Author {
+    Author {
+        lane: "research".into(),
+        model: None,
+        model_revision: None,
+        turn_id: None,
+        session: None,
+    }
+}
+
+/// The fixture tape as the session's own quote journal: the frozen universe
+/// and one `wide_quotes` receipt per event, at its receipt time.
+fn seed_journal(dir: &Path, session: NaiveDate) {
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    std::fs::write(
+        dir.join("wide-universe.json"),
+        json!({"session": session, "instruments": manifest["universe"]}).to_string(),
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(dir.join("paper.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ticks(id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
+            receipt INTEGER, body TEXT NOT NULL, event TEXT NOT NULL)",
+    )
+    .unwrap();
+    for line in EVENTS.lines() {
+        let event: Value = serde_json::from_str(line).unwrap();
+        let at = event["at"].as_i64().unwrap();
+        let data: serde_json::Map<String, Value> = event["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| {
+                let key = o["key"].as_str().unwrap();
+                let price = |side: &str| {
+                    o["quote"][side]
+                        .as_str()
+                        .unwrap()
+                        .parse::<serde_json::Number>()
+                        .unwrap()
+                };
+                let row = json!({
+                    "instrument_token": key, "symbol": key.trim_start_matches("NSE_EQ|"),
+                    "timestamp": at - 100, "last_price": price("bid"), "volume": o["volume"],
+                    "lower_circuit_limit": 10, "upper_circuit_limit": 1000, "average_price": 99.5,
+                    "total_buy_quantity": 300.0, "total_sell_quantity": 100.0,
+                    "depth": {
+                        "buy": [{"price": price("bid"), "quantity": o["quote"]["bid_units"]}],
+                        "sell": [{"price": price("ask"), "quantity": o["quote"]["ask_units"]}]
+                    }
+                });
+                (key.to_owned(), row)
+            })
+            .collect();
+        let raw = json!({
+            "source": "upstox-readonly-v1", "purpose": "execution_or_protection",
+            "requested_ms": at - 200, "received_ms": at,
+            "body": json!({"status": "success", "data": data}).to_string()
+        });
+        db.execute(
+            "INSERT INTO ticks(at,receipt,body,event) VALUES(?1,?1,?2,'wide_quotes')",
+            rusqlite::params![at, raw.to_string()],
+        )
+        .unwrap();
+    }
+}
+
+/// Register the fixture strategy from its own replay on `c`'s tape, as an
+/// accepted research backtest would, before the session opened.
+fn register(c: &Config, cfg: &PlannerConfig, library: &Library) -> String {
+    let parameters: Value = serde_json::from_str(PARAMETERS).unwrap();
+    let source_sha256 = nivra_core::replay::digest(SOURCE.as_bytes());
+    let params = parameters["params"].clone();
+    let leg = crate::runtime::harness::research::backtest::comparison::Leg {
+        run_id: "fixture".into(),
+        source: SOURCE.as_bytes().to_vec(),
+        params: params.clone(),
+        top_n: 20,
+    };
+    let report = shadow_report(c, cfg, leg);
+    let bytes = crate::canonical_json::bytes(&report).unwrap();
+    let accepted = Accepted {
+        report: &bytes,
+        report_sha256: nivra_core::replay::digest(&bytes),
+        source: SOURCE.as_bytes(),
+        source_sha256: source_sha256.clone(),
+        params,
+        summary: report["summary"].clone(),
+        tape_dates: vec![c.session.to_string()],
+        thresholds: acceptance::Thresholds::default(),
+        metadata: acceptance::metadata_of(&report).unwrap(),
+    };
+    let entry_review = review::review_source(SOURCE.as_bytes(), None, 1).unwrap();
+    library
+        .register(&accepted, &entry_review, author(), 1)
+        .unwrap()
+        .entry
+        .strategy_id
+}
+
+/// One leg's report over the session's journal tape.
+fn shadow_report(
+    c: &Config,
+    cfg: &PlannerConfig,
+    leg: crate::runtime::harness::research::backtest::comparison::Leg,
+) -> Value {
+    use crate::runtime::harness::research::backtest::comparison::{
+        self, Data, LegOutcome, Protection,
+    };
+    let settings = cfg
+        .research_tools
+        .as_ref()
+        .and_then(|r| r.candidate_compute.as_ref())
+        .and_then(|compute| compute.strategy.clone())
+        .unwrap();
+    let mut plan = comparison::plan(c, cfg, vec![leg], Data::freeze(c, i64::MAX / 2)).unwrap();
+    plan.to_ms = Some(nivra_core::time::ist_midnight_ms(c.session) + 86_399_999);
+    let never = || false;
+    let stop = comparison::wall_stop(&settings, &never);
+    let passed = comparison::pass_session(c, &settings, &plan, &Protection::default(), &stop)
+        .unwrap()
+        .unwrap();
+    match passed.outcomes.into_iter().next().unwrap().1 {
+        LegOutcome::Report { report, .. } => report,
+        LegOutcome::Refused(reason) => panic!("fixture leg refused: {reason}"),
+    }
+}
+
+fn planner(dir: &Path) -> PlannerConfig {
+    PlannerConfig {
+        strategy_execution: Some(StrategyExecution {
+            enabled: true,
+            fallback: vec!["vwap_trend".into()],
+            ..Default::default()
+        }),
+        research_tools: Some(
+            serde_json::from_value(json!({
+                "queue": dir.join("jobs.sqlite"),
+                "stage_root": dir.join("stage"),
+                "registrations": [],
+                "candidate_compute": {
+                    "enabled": true,
+                    "sandbox": nivra_luau::SandboxConfig::default(),
+                    "max_source_bytes": 65536,
+                    "max_params_bytes": 8192,
+                    "wall_millis": 60000,
+                    "datasets": [],
+                    "strategy": {"enabled": true, "abi": crate::runtime::strategy::ABI}
+                }
+            }))
+            .unwrap(),
+        ),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let session: NaiveDate = "2026-11-25".parse().unwrap();
+    let mut c = config(dir);
+    c.session = session;
+    c.previous_session = "2026-11-24".parse().unwrap();
+    c.paper_costs = Some(
+        serde_json::from_value(
+            serde_json::from_str::<Value>(MANIFEST).unwrap()["paper_costs"].clone(),
+        )
+        .unwrap(),
+    );
+    seed_journal(dir, session);
+    let cfg = planner(dir);
+    let library = Library::at(strategy_library::root(&c).unwrap());
+    let version = register(&c, &cfg, &library);
+    let policy = cfg.strategy_policy().unwrap();
+
+    // A registered candidate is not on the menu: the fallback runs and the
+    // desk's choice of it is refused.
+    let running = |library: &Library, policy: &ChoicePolicy| {
+        choice::choose(library, policy)
+            .unwrap()
+            .running
+            .map(|r| r.run_id())
+    };
+    assert_eq!(
+        running(&library, &policy).as_deref(),
+        Some("fallback:vwap_trend")
+    );
+    assert!(library.resolve().unwrap().eligible().next().is_none());
+    let refused = library.check_lane_choice(Some(&version), &policy).err();
+    assert_eq!(
+        refused.map(|e| e.to_string()).as_deref(),
+        Some("strategy_not_qualified")
+    );
+
+    // The nightly scoreboard replays the session once, then settles the rung.
+    let mut store = crate::runtime::autoresearch::open(&c).unwrap();
+    let never = || false;
+    let now = nivra_core::time::ist_midnight_ms(session) + 22 * 3_600_000;
+    assert_eq!(
+        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
+        Outcome::Scored("scoreboard_cash")
+    );
+    assert_eq!(
+        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
+        Outcome::Settled
+    );
+    let rows = store.scores(SleeveId::CashIntraday).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(
+        (row.version.as_str(), row.session),
+        (version.as_str(), session)
+    );
+    assert_eq!(row.evidence, Evidence::QuoteReplay);
+    assert!(
+        row.conclusive && row.calls > 0 && row.failures == 0,
+        "{row:?}"
+    );
+    assert!(row.report_sha256.is_some());
+    let q = store.qualifications().unwrap();
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].qualification.rung, Rung::Eligible);
+    assert_eq!(q[0].qualification.reason, "shadow_sessions_clean");
+
+    // Published to the library: eligible on the menu, chosen by the desk,
+    // and run as the newest eligible version.
+    assert_eq!(
+        library
+            .rungs()
+            .unwrap()
+            .rung(&version, SleeveId::CashIntraday, None),
+        Rung::Eligible
+    );
+    let eligible: Vec<_> = library
+        .resolve()
+        .unwrap()
+        .eligible()
+        .map(|e| e.strategy_id.clone())
+        .collect();
+    assert_eq!(eligible, std::slice::from_ref(&version));
+    assert!(library.check_lane_choice(Some(&version), &policy).is_ok());
+    assert_eq!(
+        running(&library, &policy).as_deref(),
+        Some(version.as_str())
+    );
+
+    // A later step finds nothing new to score and changes nothing.
+    assert_eq!(
+        step(&c, &cfg, &mut store, session, &never, now + 1).unwrap(),
+        Outcome::Settled
+    );
+    assert_eq!(store.scores(SleeveId::CashIntraday).unwrap().len(), 1);
+}
+
+/// Needs a disposable TimescaleDB, as in `docs/TESTING.md`: the swing dry run
+/// reads official daily bars from the market archive.
+#[test]
+#[ignore = "requires TimescaleDB at NIVRA_ARCHIVE_TEST_URL"]
+fn e2e_swing_candidate_becomes_eligible_after_one_clean_dry_run() {
+    let url = std::env::var("NIVRA_ARCHIVE_TEST_URL").unwrap();
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let (auth, location) = rest.rsplit_once('@').unwrap();
+    let (user, password) = auth.split_once(':').unwrap();
+    let host = location.split_once('/').map_or(location, |(host, _)| host);
+    let database = format!("swing_qualification_{}", std::process::id());
+    let mut admin =
+        nivra_store::market_archive::connect(&url.replace(&format!(":{password}@"), "@"), password)
+            .unwrap();
+    admin.batch_execute("SET statement_timeout = 0").unwrap();
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {database}"))
+        .unwrap();
+    admin
+        .batch_execute(&format!("CREATE DATABASE {database}"))
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let password_file = dir.join("archive-password");
+    std::fs::write(&password_file, password).unwrap();
+    std::fs::set_permissions(
+        &password_file,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
+    let session: NaiveDate = "2026-12-03".parse().unwrap();
+    let mut c = config(dir);
+    c.session = session;
+    c.previous_session = "2026-12-02".parse().unwrap();
+    c.sleeves = test_sleeves("0", "0");
+    c.sleeves.cash_swing.capital = nivra_core::finance::Amount::from_integer(10_000);
+    c.market_archive = Some(MarketArchiveSettings {
+        url: format!("{scheme}://{user}@{host}/{database}"),
+        password_file,
+        retention: Default::default(),
+    });
+    let mut db =
+        crate::runtime::market_archive::connect(c.market_archive.as_ref().unwrap()).unwrap();
+    nivra_store::market_archive::init(&mut db).unwrap();
+    // Three sessions of two names; the session opens where the basis closed
+    // and closes one rupee higher.
+    db.batch_execute(
+        "INSERT INTO instruments(key) VALUES ('NSE_EQ|SWING_A'), ('NSE_EQ|SWING_B');
+         INSERT INTO receipts(kind, requested_ms, received_ms, sha256, body)
+         VALUES (2, 0, 0, decode(repeat('00', 32), 'hex'), '');
+         INSERT INTO daily_bars(instrument_id, day, o, h, l, c, volume, oi, receipt_id)
+         SELECT i.id, day, 10000, 10200, 9900, close, 150000, 0, r.id
+         FROM (VALUES (DATE '2026-12-01', 10000), (DATE '2026-12-02', 10000),
+                      (DATE '2026-12-03', 10100)) d(day, close)
+         CROSS JOIN instruments i CROSS JOIN receipts r",
+    )
+    .unwrap();
+    let source = r#"
+function on_bars(at_ms, split, bars, execution, params, state)
+    state.calls = (state.calls or 0) + 1
+    if state.calls == 1 then
+        return { { id = 1, units = 40 } }
+    end
+    return { { id = 1, units = 0 }, { id = 2, units = 30 } }
+end
+"#;
+    let library = Library::at(strategy_library::root(&c).unwrap());
+    let (entry, _) = library
+        .register_swing(
+            source.as_bytes(),
+            &json!({"lookback": 1}),
+            "2026-12-01".parse().unwrap(),
+            br#"{"ok":true}"#,
+            json!({"net_pnl": "0"}),
+            author(),
+            1,
+        )
+        .unwrap();
+    let policy = ChoicePolicy {
+        sleeve: SleeveId::CashSwing,
+        slot: None,
+        fallback: Vec::new(),
+        policy_sha256: "swing-qualification".into(),
+    };
+    assert_eq!(
+        library.runnable_swing(&entry.strategy_id).unwrap().err(),
+        Some("strategy_not_qualified")
+    );
+
+    let cfg = PlannerConfig::default();
+    let mut store = crate::runtime::autoresearch::open(&c).unwrap();
+    let never = || false;
+    let now = nivra_core::time::ist_midnight_ms(session) + 22 * 3_600_000;
+    assert_eq!(
+        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
+        Outcome::Scored("scoreboard_swing")
+    );
+    assert_eq!(
+        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
+        Outcome::Settled
+    );
+    let rows = store.scores(SleeveId::CashSwing).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.evidence, Evidence::SwingDryRun);
+    assert!(row.conclusive && row.failures == 0, "{row:?}");
+    // Sell the first name, then buy the second, both at the open.
+    assert_eq!(
+        (row.actions, row.refusals, row.trades),
+        (2, 0, 2),
+        "{row:?}"
+    );
+    // P&L after delivery costs is recorded, never graded: a one-rupee rise
+    // on 30 shares does not cover the round trip's costs.
+    assert!(row.net_pnl < nivra_core::finance::Amount::ZERO, "{row:?}");
+    assert_eq!(
+        store.qualifications().unwrap()[0].qualification.rung,
+        Rung::Eligible
+    );
+
+    // Eligible: the desk may choose it and the sleeve runs it.
+    assert!(library.runnable_swing(&entry.strategy_id).unwrap().is_ok());
+    library
+        .select_by_lane(Some(&entry.strategy_id), &policy, "qualified", None, now)
+        .unwrap();
+    assert_eq!(
+        choice::choose(&library, &policy)
+            .unwrap()
+            .running
+            .map(|r| r.run_id()),
+        Some(entry.strategy_id.clone())
+    );
+    drop(db);
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
+        .unwrap();
+}

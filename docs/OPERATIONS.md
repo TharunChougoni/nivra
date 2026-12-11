@@ -434,7 +434,11 @@ An id can be a unique prefix of at least 8 characters. Each change appends to
 `list` and `show` print each version's typed metadata: what it is (an
 executable version), its mandate, its signal horizon, the data, ABI, engine,
 risk and fee versions its evidence binds, and the deployment modes it is
-eligible for. Eligibility never says the version runs; `controls.json` does.
+eligible for, and its `status`: `active`, `eligible`, `disabled`, or
+`not_qualified` while it waits for its clean shadow sessions (see
+[qualification](RESEARCH.md#qualification)). A pin runs a registered version
+whatever its rung; the desk chooses only eligible versions. Eligibility never
+says the version runs; `controls.json` does.
 `rollback` disables the active version and pins the eligible version
 registered just before it, or `--to`. A disabled version cannot be pinned.
 

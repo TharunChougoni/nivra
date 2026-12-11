@@ -477,6 +477,48 @@ for the measurement windows.
 empty fallback list. A fallback name that is not a shipped
 `strategy_actions_luau_v1` script refuses with `strategy_fallback_invalid`.
 
+## Strategy qualification
+
+A registered strategy version is a candidate. It reaches the desk menu and
+can run on paper only after its sleeve's number of clean shadow sessions.
+The nightly scoreboard runs in the research loop, before the night's first
+research turn, and replays each version on the last sealed session: an
+intraday cash version on that session's recorded quotes, a swing version as
+a dry run of its plan at that session's official open. A session is clean
+when the run had data for the version, no strategy failure, and refused no
+more than `max_refusal_bps` of its actions. P&L is recorded but is not a
+gate. See [research](../../docs/RESEARCH.md#qualification).
+
+These keys go under `planner.strategy_qualification`. An absent block uses
+the defaults.
+
+| Key | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `shadow_sessions.cash_intraday` | 1 | 1 to 60 | Clean shadow sessions in a row before an intraday cash version is eligible |
+| `shadow_sessions.cash_swing` | 1 | 1 to 60 | The same for a swing version |
+| `shadow_sessions.options` | 1 | 1 to 60 | The same for an options version in each slot |
+| `scoreboard_max_versions` | 10 | 1 to 50 | Versions the scoreboard replays per sleeve and session: the running version, then eligible versions by their last result, then the oldest candidates |
+| `max_refusal_bps` | 5000 | 0 to 10000 | Refused actions above this share of a session's actions make the session unclean |
+| `demote.max_failure_bps` | 100 | 0 to 10000 | Strategy failures above this share of calls on a later session demote an eligible version |
+| `demote.drawdown_multiple_of_holdout` | 1.5 | 1 to 100 | A session drawdown above this multiple of the version's holdout drawdown demotes it |
+| `demote.min_drawdown_bps` | 100 | 1 to 10000 | The demotion drawdown limit is never below this, in bps of the sleeve's capital |
+
+```json
+{
+	"strategy_qualification": {
+		"shadow_sessions": { "options": 1, "cash_intraday": 1, "cash_swing": 1 },
+		"scoreboard_max_versions": 10,
+		"max_refusal_bps": 5000,
+		"demote": { "max_failure_bps": 100, "drawdown_multiple_of_holdout": 1.5, "min_drawdown_bps": 100 }
+	}
+}
+```
+
+`packaging/rust/strategy-qualification.fragment.json` holds the defaults.
+The block stays out of the planner policy digest, so changing it keeps the
+desk's current choice. A new value applies at the next nightly scoreboard
+step, which derives every rung again from the recorded sessions.
+
 ## Autonomous research loop
 
 The planner key `autoresearch` runs the research loop described in

@@ -11,7 +11,7 @@
 //! options executor then runs it in place of a configured reference. An owner
 //! disable refuses it. Paper only.
 use super::{
-    Author, Library, MAX_ENTRY_BYTES, RegistrationStatus, artifact_bytes, digest, resolve,
+    Author, Library, MAX_ENTRY_BYTES, RegistrationStatus, artifact_bytes, digest, disabled,
     review::{self, EntryReview},
     strategy_id, write_new,
 };
@@ -285,7 +285,7 @@ impl Library {
         &self,
         slot: Option<SessionSlot>,
     ) -> Result<Vec<OptionsEntry>> {
-        let disabled = resolve(Vec::new(), &self.controls()?, None).disabled;
+        let disabled = disabled(&self.controls()?);
         let mut selectable = Vec::new();
         for entry in self.options_entries()?.into_iter().rev() {
             if slot.is_some_and(|want| entry.slot != want) {
@@ -319,10 +319,7 @@ impl Library {
             (None, _) => return Ok(Err("strategy_not_found")),
             (Some(_), Some(_)) => return Ok(Err("strategy_id_ambiguous")),
         };
-        if resolve(Vec::new(), &self.controls()?, None)
-            .disabled
-            .contains(&entry.strategy_id)
-        {
+        if disabled(&self.controls()?).contains(&entry.strategy_id) {
             return Ok(Err("strategy_disabled"));
         }
         Ok(match self.options_refusal(&entry)? {

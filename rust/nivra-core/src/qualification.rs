@@ -451,6 +451,13 @@ mod tests {
             Rung::Candidate
         );
         assert!(policy.validate().is_ok());
+        let fragment: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../packaging/rust/strategy-qualification.fragment.json"
+        ))
+        .unwrap();
+        let shipped: QualificationPolicy =
+            serde_json::from_value(fragment["strategy_qualification"].clone()).unwrap();
+        assert_eq!(shipped, policy);
         let mut zero = policy.clone();
         zero.shadow_sessions.cash_swing = 0;
         assert_eq!(zero.validate(), Err("strategy_qualification_invalid"));

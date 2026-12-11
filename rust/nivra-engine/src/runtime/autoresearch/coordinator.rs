@@ -268,13 +268,46 @@ fn leased(
     else {
         return Ok(wait("lease_held"));
     };
-    let result = advance(s, settings, store, lease.generation, now);
+    // The nightly scoreboard comes first, so the night's research reads the
+    // rungs the last session earned. A scoreboard that must wait does not
+    // hold research back.
+    let result = match scoreboard(s, store, now) {
+        Some(state) => Ok(StepReport {
+            state,
+            reason: None,
+            reason_detail: None,
+            tape_state: None,
+            tape_session: None,
+            experiment_id: None,
+            next_step_ms: now,
+        }),
+        None => advance(s, settings, store, lease.generation, now),
+    };
     store.release_lease(LEASE, s.owner)?;
     let mut report = result?;
     if report.state == "waiting" && report.reason.is_none() {
         report.reason = Some("no_eligible_work".into());
     }
     Ok(report)
+}
+
+/// One unit of the nightly scoreboard for the last sealed session: the
+/// state to report when it scored a batch, else `None` to go on with research.
+fn scoreboard(s: &Step<'_>, store: &mut Store, now: i64) -> Option<&'static str> {
+    use crate::runtime::qualification::{Outcome, step};
+    match step(s.c, s.cfg, store, s.last_sealed, s.stop, now) {
+        Ok(Outcome::Scored(state)) => Some(state),
+        Ok(Outcome::Wait(_) | Outcome::Settled) => None,
+        Err(error) => {
+            crate::runtime::diagnostics::note(
+                &s.c.directory,
+                now,
+                "failure",
+                json!({"stage":"scoreboard","reason":crate::runtime::harness::failure_reason(error.as_ref())}),
+            );
+            None
+        }
+    }
 }
 
 /// Resolve the newest trading session (within `MAX_TAPE_LOOKBACK_SESSIONS` of

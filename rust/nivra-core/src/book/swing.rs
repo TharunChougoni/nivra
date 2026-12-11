@@ -175,13 +175,16 @@ pub fn reconcile_swing_holdings(
         .collect()
 }
 
-/// One swing plan executed at a session's official open, from an empty book:
-/// the shadow dry run of a plan frozen at the previous close.
+/// One swing plan executed at a session's official open: the shadow dry run
+/// of a plan frozen at the previous close, from the replay book it targets.
 pub struct SwingOpenRun<'a> {
     pub orders: &'a [SwingRebalanceOrder],
+    /// The replay book's holdings the orders start from.
+    pub holdings: &'a BTreeMap<String, u64>,
+    /// Settled cash beside those holdings, in paise.
+    pub cash_paise: i64,
     /// Each symbol's official `(open, close)` on the session, in paise.
     pub bars: &'a BTreeMap<String, (i64, i64)>,
-    pub capital_paise: i64,
     pub costs: &'a crate::finance::CostStack,
     /// Share of a sale's proceeds that may fund a buy the same session.
     pub sale_credit_bps: u32,
@@ -220,11 +223,11 @@ pub fn simulate_swing_open(
     let mut result = SwingOpenResult {
         fills: 0,
         refusals: 0,
-        holdings: BTreeMap::new(),
-        cash_paise: run.capital_paise,
+        holdings: run.holdings.clone(),
+        cash_paise: run.cash_paise,
         marked_paise: 0,
     };
-    let mut buying_power = run.capital_paise;
+    let mut buying_power = run.cash_paise;
     let sells = run.orders.iter().filter(|o| o.side == Side::Sell);
     let buys = run.orders.iter().filter(|o| o.side == Side::Buy);
     for order in sells.chain(buys) {
@@ -277,6 +280,7 @@ pub fn simulate_swing_open(
     result.holdings.retain(|_, units| *units > 0);
     result.marked_paise = result.cash_paise;
     for (symbol, units) in &result.holdings {
+        // A held name with no bar on the session is marked at nothing.
         let close = run.bars.get(symbol).map_or(0, |bar| bar.1);
         let units = i64::try_from(*units).map_err(|_| FinancialError::DecimalRange)?;
         result.marked_paise += close
@@ -314,24 +318,28 @@ mod tests {
             // Not affordable after A and B, and not on the tape.
             order("B", Side::Buy, 1, 10_000),
             order("Z", Side::Buy, 1, 10_000),
-            // Units not held from an empty book.
+            // More units than the book holds, then a sale that funds 80%.
             order("A", Side::Sell, 9, 10_000),
+            order("B", Side::Sell, 2, 10_000),
         ];
+        let held = BTreeMap::from([("B".to_string(), 2)]);
         let run = SwingOpenRun {
             orders: &orders,
+            holdings: &held,
             bars: &bars,
-            capital_paise: 100_000,
+            cash_paise: 84_000,
             costs: &costs,
             sale_credit_bps: 8_000,
             max_shortfall_bps: 50,
         };
         let result = simulate_swing_open(&run).unwrap();
-        assert_eq!((result.fills, result.refusals), (2, 4));
+        // Sale credit 16_000 + 84_000 cash buys A and B; the last B is short.
+        assert_eq!((result.fills, result.refusals), (3, 4));
         assert_eq!(
             result.holdings,
             BTreeMap::from([("A".to_string(), 5), ("B".to_string(), 5)])
         );
-        assert_eq!(result.cash_paise, 0);
-        assert_eq!(result.marked_paise, 5 * 11_000 + 5 * 9_000);
+        assert_eq!(result.cash_paise, 4_000);
+        assert_eq!(result.marked_paise, 4_000 + 5 * 11_000 + 5 * 9_000);
     }
 }

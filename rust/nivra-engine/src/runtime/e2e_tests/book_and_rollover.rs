@@ -725,6 +725,34 @@ end
         fallback: Vec::new(),
         policy_sha256: "swing-e2e-policy".into(),
     };
+    // A registered swing version is a candidate until its shadow session
+    // makes it eligible.
+    let refused = library
+        .select_by_lane(
+            Some(&entry.strategy_id),
+            &swing_policy,
+            "too early",
+            None,
+            1_500,
+        )
+        .err();
+    assert_eq!(
+        refused.map(|e| e.to_string()).as_deref(),
+        Some("strategy_not_qualified")
+    );
+    use crate::runtime::strategy_library::qualification::{PublishedRung, Rungs};
+    library
+        .publish_rungs(&Rungs::new(vec![PublishedRung {
+            version: entry.strategy_id.clone(),
+            sleeve: SleeveId::CashSwing,
+            slot: None,
+            rung: nivra_core::qualification::Rung::Eligible,
+            reason: "shadow_sessions_clean".into(),
+            clean_sessions: 1,
+            required_sessions: 1,
+            at_ms: 1_600,
+        }]))
+        .unwrap();
     library
         .select_by_lane(
             Some(&entry.strategy_id),

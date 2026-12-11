@@ -350,7 +350,7 @@ pub(crate) fn retention(plan: &Plan, outcomes: &[(String, LegOutcome)]) -> Reten
 /// of a session, so a comparison that waited for every leg to be flat could not
 /// answer before the close. Every leg is valued by the same rule, and the mark
 /// is never a price anything fills at. A flat leg's value is its `net_pnl`.
-fn net_with_open_marks(report: &Value) -> Option<Amount> {
+pub(crate) fn net_with_open_marks(report: &Value) -> Option<Amount> {
     let amount = |value: &Value| serde_json::from_value::<Amount>(value.clone()).ok();
     let mut net = amount(&report["summary"]["ending_cash"])?
         .checked_sub(amount(&report["capital"])?)
@@ -562,13 +562,15 @@ pub(crate) fn roster(c: &Config, cfg: &PlannerConfig, data: Data) -> Result<Plan
             continue;
         }
         seen.push(entry.strategy_id.clone());
-        legs.push(Leg {
-            run_id: entry.strategy_id.clone(),
-            source: library.source(entry)?,
-            params: entry.params.clone(),
-            top_n: choice::accepted_top_n(&library.report(entry)?)?,
-        });
+        legs.push(entry_leg(&library, entry)?);
     }
+    plan(c, cfg, legs, data)
+}
+
+/// A cash plan over `legs`: the sleeve's money, costs and sizing, the
+/// planner's exit and risk policies and worker, frozen for `data`.
+pub(crate) fn plan(c: &Config, cfg: &PlannerConfig, legs: Vec<Leg>, data: Data) -> Result<Plan> {
+    let policy = cfg.strategy_policy()?;
     let costs = c.paper_costs.clone().ok_or("paper_costs_required")?;
     Ok(Plan {
         legs,
@@ -589,6 +591,16 @@ pub(crate) fn roster(c: &Config, cfg: &PlannerConfig, data: Data) -> Result<Plan
         from_ms: None,
         to_ms: None,
         data,
+    })
+}
+
+/// The leg an accepted cash entry runs as.
+pub(crate) fn entry_leg(library: &Library, entry: &strategy_library::Entry) -> Result<Leg> {
+    Ok(Leg {
+        run_id: entry.strategy_id.clone(),
+        source: library.source(entry)?,
+        params: entry.params.clone(),
+        top_n: choice::accepted_top_n(&library.report(entry)?)?,
     })
 }
 
@@ -690,40 +702,14 @@ pub(crate) fn run(
     {
         return Ok(refused(plan, plan_sha256, reason));
     }
-    let started = Instant::now();
-    let budget = Duration::from_millis(settings.max_wall_ms);
-    let stop = || {
-        if preempted() {
-            Some("strategy_replay_preempted")
-        } else if started.elapsed() >= budget {
-            Some("strategy_replay_wall_budget")
-        } else {
-            None
-        }
-    };
-    let (tape, receipt_range) = match session_tape(c, settings, plan, &protection, &stop) {
-        Ok(tape) => tape,
+    let stop = wall_stop(settings, preempted);
+    let Passed {
+        window,
+        receipt_range,
+        outcomes,
+    } = match pass_session(c, settings, plan, &protection, &stop)? {
+        Ok(passed) => passed,
         Err(reason) => return Ok(refused(plan, plan_sha256, &reason)),
-    };
-    let window = match measure(receipt_range, plan) {
-        Ok(window) => window,
-        Err(reason) => return Ok(refused(plan, plan_sha256, reason)),
-    };
-    if let Some(reason) = protection.refuses_cover(&window) {
-        return Ok(refused(plan, plan_sha256, reason));
-    }
-    let mut manifest: Value = serde_json::from_slice(tape.manifest())?;
-    manifest["execution"] = json!(plan.execution);
-    let outcomes = match pass(
-        plan,
-        &window,
-        &serde_json::to_vec(&manifest)?,
-        tape.events()?,
-        &root(c),
-        &stop,
-    )? {
-        Ok(outcomes) => outcomes,
-        Err(reason) => return Ok(refused(plan, plan_sha256, reason)),
     };
     let retention = if (window.from_ms, window.to_ms) != receipt_range {
         Retention::keep(plan.incumbent(), "comparison_window_narrowed")
@@ -760,7 +746,72 @@ pub(crate) fn run(
     .value())
 }
 
-type Outcomes = Vec<(String, LegOutcome)>;
+pub(crate) type Outcomes = Vec<(String, LegOutcome)>;
+
+/// What one pass over the session's tape produced.
+pub(crate) struct Passed {
+    pub window: Window,
+    /// The receipt times the tape spans.
+    pub receipt_range: (i64, i64),
+    pub outcomes: Outcomes,
+}
+
+/// A stop for one pass: preemption, else the replay's wall budget.
+pub(crate) fn wall_stop<'a>(
+    settings: &CandidateStrategySettings,
+    preempted: &'a dyn Fn() -> bool,
+) -> impl Fn() -> Option<&'static str> + 'a {
+    let started = Instant::now();
+    let budget = Duration::from_millis(settings.max_wall_ms);
+    move || {
+        if preempted() {
+            Some("strategy_replay_preempted")
+        } else if started.elapsed() >= budget {
+            Some("strategy_replay_wall_budget")
+        } else {
+            None
+        }
+    }
+}
+
+/// Read the plan's session tape and run every leg over it in one pass. The
+/// measured window must clear `protection` before any leg runs. The error is
+/// the code that stopped the pass before any leg reported.
+pub(crate) fn pass_session(
+    c: &Config,
+    settings: &CandidateStrategySettings,
+    plan: &Plan,
+    protection: &Protection,
+    stop: &dyn Fn() -> Option<&'static str>,
+) -> Result<std::result::Result<Passed, String>> {
+    let (tape, receipt_range) = match session_tape(c, settings, plan, protection, stop) {
+        Ok(tape) => tape,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let window = match measure(receipt_range, plan) {
+        Ok(window) => window,
+        Err(reason) => return Ok(Err(reason.into())),
+    };
+    if let Some(reason) = protection.refuses_cover(&window) {
+        return Ok(Err(reason.into()));
+    }
+    let mut manifest: Value = serde_json::from_slice(tape.manifest())?;
+    manifest["execution"] = json!(plan.execution);
+    Ok(pass(
+        plan,
+        &window,
+        &serde_json::to_vec(&manifest)?,
+        tape.events()?,
+        &root(c),
+        stop,
+    )?
+    .map(|outcomes| Passed {
+        window,
+        receipt_range,
+        outcomes,
+    })
+    .map_err(str::to_owned))
+}
 
 /// The pass itself, over one tape. Every leg keeps its own book, worker and
 /// counters, so a refused leg leaves its siblings untouched.
