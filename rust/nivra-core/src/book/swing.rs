@@ -174,3 +174,164 @@ pub fn reconcile_swing_holdings(
         })
         .collect()
 }
+
+/// One swing plan executed at a session's official open, from an empty book:
+/// the shadow dry run of a plan frozen at the previous close.
+pub struct SwingOpenRun<'a> {
+    pub orders: &'a [SwingRebalanceOrder],
+    /// Each symbol's official `(open, close)` on the session, in paise.
+    pub bars: &'a BTreeMap<String, (i64, i64)>,
+    pub capital_paise: i64,
+    pub costs: &'a crate::finance::CostStack,
+    /// Share of a sale's proceeds that may fund a buy the same session.
+    pub sale_credit_bps: u32,
+    pub max_shortfall_bps: u32,
+}
+
+/// What the open did, and the book marked at the session's close.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwingOpenResult {
+    pub fills: u64,
+    /// Orders not filled: no bar, shortfall past the limit, units not held or
+    /// not enough buying power.
+    pub refusals: u64,
+    pub holdings: BTreeMap<String, u64>,
+    pub cash_paise: i64,
+    /// Cash plus holdings at the session's official close.
+    pub marked_paise: i64,
+}
+
+/// Execute `run.orders` at the open as the live executor does: sells first,
+/// then buys funded by cash and `sale_credit_bps` of the session's sale
+/// proceeds, each order all or nothing and gated by `max_shortfall_bps`
+/// against its reference price. The fill price is the official open; costs
+/// settle as delivery.
+pub fn simulate_swing_open(
+    run: &SwingOpenRun<'_>,
+) -> Result<SwingOpenResult, crate::finance::FinancialError> {
+    use crate::finance::{CostClass, CostOrder, FinancialError, Money};
+    let fee = |side, notional: i64| {
+        run.costs.settle(CostOrder::delivery(
+            side,
+            CostClass::Equity,
+            Money::from_paise(notional)?,
+        ))
+    };
+    let mut result = SwingOpenResult {
+        fills: 0,
+        refusals: 0,
+        holdings: BTreeMap::new(),
+        cash_paise: run.capital_paise,
+        marked_paise: 0,
+    };
+    let mut buying_power = run.capital_paise;
+    let sells = run.orders.iter().filter(|o| o.side == Side::Sell);
+    let buys = run.orders.iter().filter(|o| o.side == Side::Buy);
+    for order in sells.chain(buys) {
+        let Some(&(open, _)) = run.bars.get(&order.symbol) else {
+            result.refusals += 1;
+            continue;
+        };
+        if evaluate_swing_shortfall(
+            order.side,
+            open,
+            order.reference_paise,
+            run.max_shortfall_bps,
+        )
+        .is_err()
+        {
+            result.refusals += 1;
+            continue;
+        }
+        let units = i64::try_from(order.units).map_err(|_| FinancialError::DecimalRange)?;
+        let notional = open
+            .checked_mul(units)
+            .ok_or(FinancialError::DecimalRange)?;
+        let cost = fee(order.side, notional)?;
+        let held = result.holdings.entry(order.symbol.clone()).or_default();
+        match order.side {
+            Side::Sell if *held < order.units => {
+                result.refusals += 1;
+                continue;
+            }
+            Side::Sell => {
+                *held -= order.units;
+                let credit =
+                    i64::try_from(i128::from(notional) * i128::from(run.sale_credit_bps) / 10_000)
+                        .map_err(|_| FinancialError::DecimalRange)?;
+                result.cash_paise += notional - cost;
+                buying_power += credit - cost;
+            }
+            Side::Buy if notional + cost > buying_power => {
+                result.refusals += 1;
+                continue;
+            }
+            Side::Buy => {
+                *held += order.units;
+                result.cash_paise -= notional + cost;
+                buying_power -= notional + cost;
+            }
+        }
+        result.fills += 1;
+    }
+    result.holdings.retain(|_, units| *units > 0);
+    result.marked_paise = result.cash_paise;
+    for (symbol, units) in &result.holdings {
+        let close = run.bars.get(symbol).map_or(0, |bar| bar.1);
+        let units = i64::try_from(*units).map_err(|_| FinancialError::DecimalRange)?;
+        result.marked_paise += close
+            .checked_mul(units)
+            .ok_or(FinancialError::DecimalRange)?;
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dry_run_open_fills_within_shortfall_and_buying_power_and_marks_at_close() {
+        let costs: crate::finance::CostStack =
+            serde_json::from_str(include_str!("../../../../fixtures/paper-costs-zero.json"))
+                .unwrap();
+        let order = |symbol: &str, side, units, reference_paise| SwingRebalanceOrder {
+            symbol: symbol.into(),
+            side,
+            units,
+            reference_paise,
+        };
+        let bars = BTreeMap::from([
+            ("A".to_string(), (10_000, 11_000)),
+            ("B".to_string(), (10_000, 9_000)),
+            ("C".to_string(), (20_000, 20_000)),
+        ]);
+        let orders = [
+            order("A", Side::Buy, 5, 10_000),
+            // 100 bps over its reference with a 50 bps limit.
+            order("C", Side::Buy, 1, 19_800),
+            order("B", Side::Buy, 5, 10_000),
+            // Not affordable after A and B, and not on the tape.
+            order("B", Side::Buy, 1, 10_000),
+            order("Z", Side::Buy, 1, 10_000),
+            // Units not held from an empty book.
+            order("A", Side::Sell, 9, 10_000),
+        ];
+        let run = SwingOpenRun {
+            orders: &orders,
+            bars: &bars,
+            capital_paise: 100_000,
+            costs: &costs,
+            sale_credit_bps: 8_000,
+            max_shortfall_bps: 50,
+        };
+        let result = simulate_swing_open(&run).unwrap();
+        assert_eq!((result.fills, result.refusals), (2, 4));
+        assert_eq!(
+            result.holdings,
+            BTreeMap::from([("A".to_string(), 5), ("B".to_string(), 5)])
+        );
+        assert_eq!(result.cash_paise, 0);
+        assert_eq!(result.marked_paise, 5 * 11_000 + 5 * 9_000);
+    }
+}

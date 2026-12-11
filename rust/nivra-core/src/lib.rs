@@ -30,6 +30,7 @@ pub mod risk;
 
 pub mod daily_research;
 
+pub mod qualification;
 pub mod selection;
 pub mod sleeve;
 pub mod spread;

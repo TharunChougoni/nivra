@@ -1,0 +1,482 @@
+//! One qualification lifecycle for every sleeve's strategy versions.
+//!
+//! A registered version has passed its sleeve's backtest and holdout rungs and
+//! starts as a [`Rung::Candidate`]. The nightly scoreboard records one
+//! [`ScoreboardRow`] for each version, sleeve, options slot and session it ran in
+//! shadow. [`derive`] folds those rows into the rung the version has reached:
+//! [`Rung::Eligible`] after the sleeve's configured number of clean shadow
+//! sessions, and [`Rung::Demoted`] when an eligible version later breaches the
+//! demotion rule. Only an eligible version reaches the desk menu or runs on
+//! paper. The rungs before shadow differ per sleeve; the evidence that fills a
+//! row is named by [`Evidence`]. Paper only.
+use crate::book::{SessionSlot, SleeveId};
+use crate::finance::Amount;
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+const BPS: u128 = 10_000;
+
+/// Clean shadow sessions each sleeve needs before a version is eligible.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShadowSessions {
+    pub options: u32,
+    pub cash_intraday: u32,
+    pub cash_swing: u32,
+}
+
+impl Default for ShadowSessions {
+    fn default() -> Self {
+        Self {
+            options: 1,
+            cash_intraday: 1,
+            cash_swing: 1,
+        }
+    }
+}
+
+impl ShadowSessions {
+    pub fn of(&self, sleeve: SleeveId) -> u32 {
+        match sleeve {
+            SleeveId::Options => self.options,
+            SleeveId::CashIntraday => self.cash_intraday,
+            SleeveId::CashSwing => self.cash_swing,
+        }
+    }
+}
+
+/// When an eligible version is demoted on a later shadow or paper session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Demote {
+    /// Strategy failures above this share of calls, in bps, demote.
+    pub max_failure_bps: u32,
+    /// A session drawdown above this multiple of the version's holdout
+    /// drawdown demotes.
+    pub drawdown_multiple_of_holdout: f64,
+    /// The drawdown limit is never below this, in bps of the sleeve's capital,
+    /// so a holdout with no drawdown cannot demote on the first loss.
+    pub min_drawdown_bps: u32,
+}
+
+impl Default for Demote {
+    fn default() -> Self {
+        Self {
+            max_failure_bps: 100,
+            drawdown_multiple_of_holdout: 1.5,
+            min_drawdown_bps: 100,
+        }
+    }
+}
+
+impl Demote {
+    /// The drawdown above which an eligible version is demoted, in bps.
+    pub fn drawdown_limit_bps(&self, holdout_drawdown_bps: Option<u64>) -> u64 {
+        let scaled = holdout_drawdown_bps.map_or(0.0, |bps| {
+            (bps as f64 * self.drawdown_multiple_of_holdout).ceil()
+        });
+        (scaled as u64).max(u64::from(self.min_drawdown_bps))
+    }
+
+    fn breach(
+        &self,
+        row: &ScoreboardRow,
+        holdout_drawdown_bps: Option<u64>,
+    ) -> Option<&'static str> {
+        if row.failure_bps() > u128::from(self.max_failure_bps) {
+            Some("demoted_strategy_failures")
+        } else if row.drawdown_bps > self.drawdown_limit_bps(holdout_drawdown_bps) {
+            Some("demoted_drawdown")
+        } else {
+            None
+        }
+    }
+}
+
+/// The planner's `strategy_qualification` block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QualificationPolicy {
+    pub shadow_sessions: ShadowSessions,
+    /// Versions the nightly scoreboard replays per sleeve and session.
+    pub scoreboard_max_versions: u32,
+    /// Refused actions above this share of a session's actions, in bps, make
+    /// the session unclean.
+    pub max_refusal_bps: u32,
+    pub demote: Demote,
+}
+
+impl Default for QualificationPolicy {
+    fn default() -> Self {
+        Self {
+            shadow_sessions: ShadowSessions::default(),
+            scoreboard_max_versions: 10,
+            max_refusal_bps: 5_000,
+            demote: Demote::default(),
+        }
+    }
+}
+
+impl QualificationPolicy {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let s = &self.shadow_sessions;
+        let d = &self.demote;
+        if [s.options, s.cash_intraday, s.cash_swing]
+            .iter()
+            .any(|n| !(1..=60).contains(n))
+            || !(1..=50).contains(&self.scoreboard_max_versions)
+            || self.max_refusal_bps > 10_000
+            || d.max_failure_bps > 10_000
+            || !d.drawdown_multiple_of_holdout.is_finite()
+            || !(1.0..=100.0).contains(&d.drawdown_multiple_of_holdout)
+            || !(1..=10_000).contains(&d.min_drawdown_bps)
+        {
+            return Err("strategy_qualification_invalid");
+        }
+        Ok(())
+    }
+
+    /// Why one session is not a clean shadow run, or `Ok` when it is. A clean
+    /// run is conclusive, has no strategy failure and keeps its refusals
+    /// within `max_refusal_bps`. P&L is recorded, never graded here.
+    pub fn clean(&self, row: &ScoreboardRow) -> Result<(), &'static str> {
+        if !row.conclusive {
+            Err(INCONCLUSIVE)
+        } else if row.failures > 0 {
+            Err("shadow_strategy_failures")
+        } else if u128::from(row.refusals) * BPS
+            > u128::from(row.actions) * u128::from(self.max_refusal_bps)
+        {
+            Err("shadow_refusals_over_limit")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+const INCONCLUSIVE: &str = "shadow_session_inconclusive";
+
+/// What produced a scoreboard row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Evidence {
+    /// The cash intraday version replayed on the session's recorded quotes.
+    QuoteReplay,
+    /// The swing version's plan, frozen at the previous close, executed at the
+    /// session's official open: sells first, sale credit and shortfall.
+    SwingDryRun,
+    /// An options version replayed on the slot's recorded option tape.
+    OptionEvidence,
+}
+
+impl Evidence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::QuoteReplay => "quote_replay",
+            Self::SwingDryRun => "swing_dry_run",
+            Self::OptionEvidence => "option_evidence",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::QuoteReplay, Self::SwingDryRun, Self::OptionEvidence]
+            .into_iter()
+            .find(|evidence| evidence.as_str() == text)
+    }
+}
+
+/// One version's shadow result on one session. `slot` is the options slot,
+/// `None` for the cash sleeves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoreboardRow {
+    pub version: String,
+    pub sleeve: SleeveId,
+    pub slot: Option<SessionSlot>,
+    pub session: NaiveDate,
+    pub evidence: Evidence,
+    /// After costs, what is still held valued at its last mark.
+    pub net_pnl: Amount,
+    /// Closed round trips, or fills for a swing dry run.
+    pub trades: u64,
+    /// Worst drawdown, in bps of the sleeve's capital.
+    pub drawdown_bps: u64,
+    /// Actions or orders the run submitted, and how many were refused.
+    pub actions: u64,
+    pub refusals: u64,
+    /// Strategy calls, and how many failed.
+    pub calls: u64,
+    pub failures: u64,
+    pub regime_tags: Vec<String>,
+    /// The session's data covered the version, so the row can grade it.
+    pub conclusive: bool,
+    /// Why the row is inconclusive, or what stopped the run.
+    pub reason: Option<String>,
+    /// The kept replay report, when one exists.
+    pub report_sha256: Option<String>,
+    pub recorded_at_ms: i64,
+}
+
+impl ScoreboardRow {
+    fn failure_bps(&self) -> u128 {
+        match self.calls {
+            0 if self.failures > 0 => BPS,
+            0 => 0,
+            calls => u128::from(self.failures) * BPS / u128::from(calls),
+        }
+    }
+}
+
+/// How far a version has qualified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rung {
+    /// Registered after its backtest and holdout; shadow sessions pending.
+    Candidate,
+    /// Enough clean shadow sessions: on the desk menu and may run on paper.
+    Eligible,
+    /// Breached the demotion rule after it was eligible.
+    Demoted,
+}
+
+impl Rung {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Candidate => "candidate",
+            Self::Eligible => "eligible",
+            Self::Demoted => "demoted",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Candidate, Self::Eligible, Self::Demoted]
+            .into_iter()
+            .find(|rung| rung.as_str() == text)
+    }
+}
+
+/// The rung a version reached and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Qualification {
+    pub rung: Rung,
+    pub reason: String,
+    pub clean_sessions: u32,
+    pub required_sessions: u32,
+    /// The session that last moved the version, if any.
+    pub session: Option<NaiveDate>,
+}
+
+/// Fold one version's scoreboard rows for one sleeve and slot into its rung.
+/// Rows are read in session order. A candidate needs `shadow_sessions` clean
+/// sessions in a row: an unclean conclusive session starts the count again
+/// and an inconclusive one neither counts nor resets. An eligible version is
+/// demoted by the first conclusive session that breaches [`Demote`], and a
+/// demoted version stays demoted.
+pub fn derive(
+    policy: &QualificationPolicy,
+    sleeve: SleeveId,
+    holdout_drawdown_bps: Option<u64>,
+    rows: &[ScoreboardRow],
+) -> Qualification {
+    let required = policy.shadow_sessions.of(sleeve);
+    let mut ordered: Vec<&ScoreboardRow> = rows.iter().filter(|row| row.sleeve == sleeve).collect();
+    ordered.sort_by_key(|row| row.session);
+    let mut q = Qualification {
+        rung: Rung::Candidate,
+        reason: "awaiting_shadow_sessions".into(),
+        clean_sessions: 0,
+        required_sessions: required,
+        session: None,
+    };
+    for row in ordered {
+        match q.rung {
+            Rung::Candidate => match policy.clean(row) {
+                Ok(()) => {
+                    q.clean_sessions += 1;
+                    q.session = Some(row.session);
+                    if q.clean_sessions >= required {
+                        q.rung = Rung::Eligible;
+                        q.reason = "shadow_sessions_clean".into();
+                    } else {
+                        q.reason = "awaiting_shadow_sessions".into();
+                    }
+                }
+                Err(INCONCLUSIVE) => {}
+                Err(reason) => {
+                    q.clean_sessions = 0;
+                    q.session = Some(row.session);
+                    q.reason = reason.into();
+                }
+            },
+            Rung::Eligible => {
+                if row.conclusive
+                    && let Some(reason) = policy.demote.breach(row, holdout_drawdown_bps)
+                {
+                    q.rung = Rung::Demoted;
+                    q.session = Some(row.session);
+                    q.reason = reason.into();
+                }
+            }
+            Rung::Demoted => break,
+        }
+    }
+    q
+}
+
+/// One version the nightly scoreboard could replay.
+#[derive(Clone, Debug)]
+pub struct RosterEntry {
+    pub version: String,
+    pub rung: Rung,
+    /// The version the sleeve runs now.
+    pub running: bool,
+    pub registered_at_ms: i64,
+    /// Its most recent scoreboard result, if any.
+    pub last_net_pnl: Option<Amount>,
+}
+
+/// Which versions the scoreboard replays, at most `max`: the running version,
+/// then eligible versions by their most recent result, then candidates oldest
+/// first so each reaches its shadow session in turn. Demoted versions are not
+/// replayed.
+pub fn roster(entries: &[RosterEntry], max: usize) -> Vec<String> {
+    let mut ordered: Vec<&RosterEntry> = entries
+        .iter()
+        .filter(|entry| entry.rung != Rung::Demoted)
+        .collect();
+    ordered.sort_by(|a, b| {
+        let class = |e: &RosterEntry| match (e.running, e.rung) {
+            (true, _) => 0,
+            (false, Rung::Eligible) => 1,
+            _ => 2,
+        };
+        class(a)
+            .cmp(&class(b))
+            .then_with(|| match class(a) {
+                1 => b.last_net_pnl.cmp(&a.last_net_pnl),
+                _ => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| a.registered_at_ms.cmp(&b.registered_at_ms))
+            .then_with(|| a.version.cmp(&b.version))
+    });
+    ordered
+        .into_iter()
+        .take(max)
+        .map(|entry| entry.version.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(session: &str, conclusive: bool, failures: u64, drawdown_bps: u64) -> ScoreboardRow {
+        ScoreboardRow {
+            version: "v".into(),
+            sleeve: SleeveId::CashIntraday,
+            slot: None,
+            session: session.parse().unwrap(),
+            evidence: Evidence::QuoteReplay,
+            net_pnl: Amount::ZERO,
+            trades: 2,
+            drawdown_bps,
+            actions: 10,
+            refusals: 1,
+            calls: 100,
+            failures,
+            regime_tags: Vec::new(),
+            conclusive,
+            reason: None,
+            report_sha256: None,
+            recorded_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn lifecycle_counts_clean_sessions_demotes_on_a_breach_and_orders_the_roster() {
+        let policy = QualificationPolicy::default();
+        let sleeve = SleeveId::CashIntraday;
+        let none = derive(&policy, sleeve, None, &[]);
+        assert_eq!((none.rung, none.clean_sessions), (Rung::Candidate, 0));
+
+        // An inconclusive session neither counts nor resets; one clean
+        // session is enough at the default of 1.
+        let rows = [
+            row("2026-12-01", false, 0, 0),
+            row("2026-12-02", true, 0, 50),
+        ];
+        let q = derive(&policy, sleeve, None, &rows);
+        assert_eq!(q.rung, Rung::Eligible);
+        assert_eq!(q.session, Some("2026-12-02".parse().unwrap()));
+
+        // With three required, a failure starts the count again.
+        let mut three = policy.clone();
+        three.shadow_sessions.cash_intraday = 3;
+        let rows = [
+            row("2026-12-01", true, 0, 0),
+            row("2026-12-02", true, 1, 0),
+            row("2026-12-03", true, 0, 0),
+            row("2026-12-04", true, 0, 0),
+        ];
+        let q = derive(&three, sleeve, None, &rows);
+        assert_eq!((q.rung, q.clean_sessions), (Rung::Candidate, 2));
+        assert_eq!(q.reason, "awaiting_shadow_sessions");
+        let mut refused = row("2026-12-05", true, 0, 0);
+        refused.refusals = 6;
+        assert_eq!(policy.clean(&refused), Err("shadow_refusals_over_limit"));
+
+        // Eligible, then demoted by a drawdown over the floor: 1.5 × 40 bps is
+        // under the 100 bps floor, so 120 bps breaches and 90 bps does not.
+        let rows = [
+            row("2026-12-01", true, 0, 0),
+            row("2026-12-02", true, 0, 90),
+            row("2026-12-03", true, 0, 120),
+            row("2026-12-04", true, 0, 0),
+        ];
+        let q = derive(&policy, sleeve, Some(40), &rows);
+        assert_eq!(
+            (q.rung, q.reason.as_str()),
+            (Rung::Demoted, "demoted_drawdown")
+        );
+        assert_eq!(q.session, Some("2026-12-03".parse().unwrap()));
+        assert_eq!(policy.demote.drawdown_limit_bps(Some(200)), 300);
+        let failing = [row("2026-12-01", true, 0, 0), row("2026-12-02", true, 2, 0)];
+        let q = derive(&policy, sleeve, None, &failing);
+        assert_eq!(q.reason, "demoted_strategy_failures");
+
+        // Rows of another sleeve are ignored, and the policy validates.
+        let mut swing = row("2026-12-01", true, 0, 0);
+        swing.sleeve = SleeveId::CashSwing;
+        assert_eq!(
+            derive(&policy, sleeve, None, &[swing]).rung,
+            Rung::Candidate
+        );
+        assert!(policy.validate().is_ok());
+        let mut zero = policy.clone();
+        zero.shadow_sessions.cash_swing = 0;
+        assert_eq!(zero.validate(), Err("strategy_qualification_invalid"));
+
+        // The roster runs the incumbent, then eligible versions by result,
+        // then the oldest candidates; demoted versions are not replayed.
+        let entry =
+            |version: &str, rung, running, registered_at_ms, net: Option<i64>| RosterEntry {
+                version: version.into(),
+                rung,
+                running,
+                registered_at_ms,
+                last_net_pnl: net.map(Amount::from_integer),
+            };
+        let entries = [
+            entry("young", Rung::Candidate, false, 30, None),
+            entry("old", Rung::Candidate, false, 10, None),
+            entry("weak", Rung::Eligible, false, 1, Some(-5)),
+            entry("strong", Rung::Eligible, false, 2, Some(9)),
+            entry("demoted", Rung::Demoted, false, 0, Some(100)),
+            entry("live", Rung::Eligible, true, 5, Some(-50)),
+        ];
+        assert_eq!(
+            roster(&entries, 10),
+            ["live", "strong", "weak", "old", "young"]
+        );
+        assert_eq!(roster(&entries, 2), ["live", "strong"]);
+    }
+}

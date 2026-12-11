@@ -31,8 +31,9 @@ pub use slots::{
 };
 pub use state::BookState;
 pub use swing::{
-    SwingOrder, SwingOrderState, SwingPlan, SwingRebalanceOrder, SwingRebalancePlan,
-    SwingRebalanceState, SwingTrackingDiff, evaluate_swing_shortfall, reconcile_swing_holdings,
+    SwingOpenResult, SwingOpenRun, SwingOrder, SwingOrderState, SwingPlan, SwingRebalanceOrder,
+    SwingRebalancePlan, SwingRebalanceState, SwingTrackingDiff, evaluate_swing_shortfall,
+    reconcile_swing_holdings, simulate_swing_open,
 };
 
 /// A bounded snake_case failure code.
