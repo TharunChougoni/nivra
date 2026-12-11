@@ -124,6 +124,7 @@ pub(in crate::runtime) fn controller_passes(
         checkpoint_us.push(t0.elapsed().as_micros());
     }
     let scanner_bytes = fs::metadata(c.directory.join("scanner.json"))?.len();
+    let agent = agent_passes(&mut ctl)?;
     let restored = load_scanner(&c.directory, 900_000, millis(), &c.execution)?;
     if restored.samples.len() != ctl.scan.samples.len() {
         return Err("bench_scanner_restore_mismatch".into());
@@ -138,10 +139,52 @@ pub(in crate::runtime) fn controller_passes(
             "view_ready_after_publish": percentiles_us(ready_us),
             "summary_encode_publisher_thread": percentiles_us(encode_us),
         },
+        "agent": agent,
         "scanner_checkpoint": {
             "body_bytes": scanner_bytes,
             "controller_thread_us": 0,
             "rank_worker_thread": percentiles_us(checkpoint_us),
         },
     }))
+}
+
+/// The pi lanes' controller stage. A research request waits before every
+/// pass, so each pass that finds the lanes idle starts a turn: the turn's
+/// evidence over the full scanner, its brief and its journal lines. The agent
+/// process never starts (its node path does not exist), so each turn ends at
+/// once. The archive's daily-bar read is left out: it needs TimescaleDB.
+fn agent_passes(ctl: &mut Controller) -> Result<serde_json::Value> {
+    use crate::runtime::lane_queue::{self, MessageBody};
+    if ctl.agent.is_none() {
+        return Err("bench_agent_required".into());
+    }
+    Arc::make_mut(&mut ctl.config).market_archive = None;
+    let session = ctl.config.session.to_string();
+    let mut research = crate::runtime::autoresearch::open(&ctl.config)?.into_connection();
+    let mut agent_us = Vec::new();
+    for i in 0..40 {
+        let now = millis();
+        lane_queue::post(
+            &mut research,
+            &session,
+            &format!("bench-{i}"),
+            &MessageBody::ResearchRequest {
+                question: "Bench question.".into(),
+                refs: Vec::new(),
+            },
+            now,
+            3_600_000,
+            1_000,
+        )?;
+        let t = Now {
+            now,
+            day: local(now).date_naive(),
+            m: minute(now),
+        };
+        let t0 = Instant::now();
+        ctl.agent_tick(t, true, true);
+        agent_us.push(t0.elapsed().as_micros());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(serde_json::json!({"controller_thread": percentiles_us(agent_us)}))
 }

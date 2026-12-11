@@ -547,6 +547,11 @@ fn bench_controller() -> Result<Value> {
     discovery["max_scan_age_ms"] = json!(60_000);
     discovery["max_prospects"] = json!(25);
     planner["discovery"] = discovery;
+    // The pi lanes capture this evidence for every turn they start.
+    let evidence: Value = serde_json::from_str(include_str!(
+        "../../../../packaging/rust/decision-evidence.fragment.json"
+    ))?;
+    planner["decision_evidence"] = evidence["decision_evidence"].clone();
     c.planner = Some(serde_json::from_value(planner)?);
     let (instruments, mut scan) = universe_fixture(now)?;
     // A session's scanner also carries the feed's full market fields, the
