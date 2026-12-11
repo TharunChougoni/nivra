@@ -14,29 +14,6 @@ pub(crate) fn candidates(projection: &Value) -> Vec<(String, Option<f64>)> {
         })
         .collect()
 }
-pub(crate) fn preloaded_metadata(
-    scan: &Scanner,
-    instruments: &[Instrument],
-    now: i64,
-) -> (usize, Option<i64>) {
-    let mut count = 0;
-    let mut oldest_age = None;
-    for instrument in instruments {
-        let Some(sample) = scan.samples.get(&instrument.key) else {
-            continue;
-        };
-        if sample.metadata_preloaded {
-            count += 1;
-            if let Some(age) = sample
-                .market_fields_receipt
-                .and_then(|at| now.checked_sub(at))
-            {
-                oldest_age = Some(oldest_age.map_or(age, |oldest: i64| oldest.max(age)));
-            }
-        }
-    }
-    (count, oldest_age)
-}
 
 pub(crate) fn project(
     scan: &Scanner,
@@ -48,27 +25,45 @@ pub(crate) fn project(
     // separate bounded shortlist and must never enter cash screens, breadth or
     // ranking. Filtering here keeps callers free to pass the combined
     // tradable allowlist.
-    let cash = instruments
+    let cash: Vec<&Instrument> = instruments
         .iter()
         .filter(|instrument| {
             nivra_core::market::Segment::from_key(&instrument.key)
                 != Some(nivra_core::market::Segment::NseFo)
         })
-        .cloned()
-        .collect::<Vec<_>>();
-    let instruments = &cash[..];
+        .collect();
     let recommended = nivra_core::execution::ScreenPolicy::recommended();
     let policy = settings.screens.as_ref().unwrap_or(&recommended);
-    let mut prospects = vec![];
-    let mut unavailable = vec![];
-    let mut reasons = std::collections::BTreeMap::<String, usize>::new();
-    let mut changes = Vec::new();
-    let mut fresh = 0;
-    let mut stale = 0;
-    let mut unseen = 0;
+    struct EligibleRow<'a> {
+        instrument: &'a Instrument,
+        sample: &'a nivra_core::execution::Sample,
+        age: Option<i64>,
+        change: Option<f64>,
+        reason: &'a str,
+    }
+    let mut eligible_rows: Vec<EligibleRow<'_>> = Vec::with_capacity(cash.len());
+    let mut unavailable = Vec::with_capacity(100);
+    let mut unavailable_count = 0_usize;
+    let mut reasons = std::collections::BTreeMap::<&str, usize>::new();
+    let mut changes = Vec::with_capacity(cash.len());
+    let mut fresh = 0_usize;
+    let mut stale = 0_usize;
+    let mut unseen = 0_usize;
     let mut oldest = None::<i64>;
-    for instrument in instruments {
+    let mut metadata_preloaded_count = 0_usize;
+    let mut metadata_preloaded_oldest_age_ms = None::<i64>;
+    for &instrument in &cash {
         let sample = scan.samples.get(&instrument.key);
+        if let Some(s) = sample
+            && s.metadata_preloaded
+        {
+            metadata_preloaded_count += 1;
+            if let Some(age) = s.market_fields_receipt.and_then(|at| now.checked_sub(at)) {
+                metadata_preloaded_oldest_age_ms = Some(
+                    metadata_preloaded_oldest_age_ms.map_or(age, |oldest: i64| oldest.max(age)),
+                );
+            }
+        }
         let max_age = sample
             .and_then(|s| s.fresh_for_ms)
             .unwrap_or(settings.max_scan_age_ms)
@@ -118,9 +113,9 @@ pub(crate) fn project(
                 .first()
                 .zip(sample.current.as_ref().or_else(|| sample.history.last()))
                 .and_then(|(first, last)| {
-                    let first = first.amount().to_string().parse::<f64>().ok()?;
-                    let last = last.amount().to_string().parse::<f64>().ok()?;
-                    (first > 0.0).then_some((last / first - 1.0) * 10000.0)
+                    let first = first.amount().to_f64();
+                    let last = last.amount().to_f64();
+                    (first > 0.0 && last.is_finite()).then_some((last / first - 1.0) * 10000.0)
                 });
             if let Some(change) = change {
                 changes.push(change);
@@ -143,27 +138,33 @@ pub(crate) fn project(
                 reason
             };
             if reason == "eligible_no_signal" {
-                prospects.push(json!({"instrument_key":instrument.key,"symbol":instrument.symbol,"observed_ms":sample.seen,"screening_age_ms":age,"source_ms":sample.source,"sampled_price_ms":sample.last,"latest_screening_price":sample.current.as_ref().or_else(||sample.history.last()),"price_kind":sample.price_kind.as_deref().unwrap_or("legacy_bid"),"sampled_bid_ms":if sample.price_kind.as_deref().is_none_or(|k|k=="bid"){Some(sample.last)}else{None},"latest_sampled_bid":if sample.price_kind.as_deref().is_none_or(|k|k=="bid"){sample.current.as_ref().or_else(||sample.history.last())}else{None},"sample_count":sample.history.len(),"sample_change_bps":change,"screening_reason":reason,"diagnostic":sample.diagnostic,"financial_quote":false,
-                    "bid":sample.executable.as_ref().map(|q|q.bid),"ask":sample.executable.as_ref().map(|q|q.ask),
-                    "bid_units":sample.executable.as_ref().map(|q|q.bid_units),"ask_units":sample.executable.as_ref().map(|q|q.ask_units),
-                    "quote_source_ms":sample.executable.as_ref().map(|q|q.source),"quote_age_ms":sample.executable.as_ref().and_then(|q|now.checked_sub(q.receipt))}));
+                eligible_rows.push(EligibleRow {
+                    instrument,
+                    sample,
+                    age,
+                    change,
+                    reason,
+                });
             }
             reason
         };
-        *reasons.entry(reason.to_owned()).or_default() += 1;
+        *reasons.entry(reason).or_default() += 1;
         if matches!(
             reason,
             "unseen" | "stale" | "no_quote_returned" | "invalid_quote" | "missing_market_fields"
         ) || sample.is_some_and(|s| s.diagnostic.is_some())
         {
-            unavailable.push(json!({"instrument_key":instrument.key,"symbol":instrument.symbol,"reason":reason,
-                "diagnostic":sample.and_then(|s|s.diagnostic.as_deref()),"last_observed_ms":sample.filter(|s|s.seen>0).map(|s|s.seen),"age_ms":age}));
+            unavailable_count += 1;
+            if unavailable.len() < 100 {
+                unavailable.push(json!({"instrument_key":instrument.key,"symbol":instrument.symbol,"reason":reason,
+                    "diagnostic":sample.and_then(|s|s.diagnostic.as_deref()),"last_observed_ms":sample.filter(|s|s.seen>0).map(|s|s.seen),"age_ms":age}));
+            }
         }
     }
     // The built-in composition owns default ranking. Keep presentation and
     // diagnostics separate so existing journals and model evidence stay identical.
-    let universe: Vec<_> = instruments.iter().map(|i| i.key.clone()).collect();
-    let default_ranking = nivra_core::strategy::evaluate_default_scanner_with_policy(
+    let universe: Vec<&str> = cash.iter().map(|i| i.key.as_str()).collect();
+    let default_ranking = nivra_core::strategy::rank_default_scanner_with_policy(
         &nivra_core::strategy::StrategySpec::default(),
         scan,
         &universe,
@@ -171,39 +172,64 @@ pub(crate) fn project(
         settings.max_scan_age_ms,
         policy,
     );
-    if let Ok(ranking) = default_ranking {
-        let ranks: std::collections::BTreeMap<_, _> = ranking
-            .rows
-            .iter()
+    if let Ok(ranked_keys) = default_ranking {
+        let ranks: std::collections::HashMap<&str, usize> = ranked_keys
+            .into_iter()
             .enumerate()
-            .filter(|(_, row)| row.score.is_some())
-            .map(|(rank, row)| (row.key.as_str(), rank))
+            .map(|(rank, key)| (key, rank))
             .collect();
-        prospects.sort_by_key(|row| {
+        eligible_rows.sort_by_key(|row| {
             ranks
-                .get(row["instrument_key"].as_str().unwrap_or_default())
+                .get(row.instrument.key.as_str())
                 .copied()
                 .unwrap_or(usize::MAX)
         });
     } else {
         // Invalid universe/cache admission supplies no selectable evidence.
-        prospects.clear();
+        eligible_rows.clear();
     }
-    let eligible = prospects.len();
-    let baseline = (!changes.is_empty()).then(|| median(changes.clone()));
-    prospects.truncate(settings.max_prospects);
-    let unavailable_count = unavailable.len();
-    unavailable.truncate(100);
+    let eligible = eligible_rows.len();
+    let market_sample_count = changes.len();
+    let baseline = (!changes.is_empty()).then(|| median(changes));
+    eligible_rows.truncate(settings.max_prospects);
+    let prospects: Vec<Value> = eligible_rows
+        .into_iter()
+        .map(|row| {
+            let instrument = row.instrument;
+            let sample = row.sample;
+            json!({
+                "instrument_key":instrument.key,
+                "symbol":instrument.symbol,
+                "observed_ms":sample.seen,
+                "screening_age_ms":row.age,
+                "source_ms":sample.source,
+                "sampled_price_ms":sample.last,
+                "latest_screening_price":sample.current.as_ref().or_else(||sample.history.last()),
+                "price_kind":sample.price_kind.as_deref().unwrap_or("legacy_bid"),
+                "sampled_bid_ms":if sample.price_kind.as_deref().is_none_or(|k|k=="bid"){Some(sample.last)}else{None},
+                "latest_sampled_bid":if sample.price_kind.as_deref().is_none_or(|k|k=="bid"){sample.current.as_ref().or_else(||sample.history.last())}else{None},
+                "sample_count":sample.history.len(),
+                "sample_change_bps":row.change,
+                "screening_reason":row.reason,
+                "diagnostic":sample.diagnostic,
+                "financial_quote":false,
+                "bid":sample.executable.as_ref().map(|q|q.bid),
+                "ask":sample.executable.as_ref().map(|q|q.ask),
+                "bid_units":sample.executable.as_ref().map(|q|q.bid_units),
+                "ask_units":sample.executable.as_ref().map(|q|q.ask_units),
+                "quote_source_ms":sample.executable.as_ref().map(|q|q.source),
+                "quote_age_ms":sample.executable.as_ref().and_then(|q|now.checked_sub(q.receipt)),
+            })
+        })
+        .collect();
     let symbol_mismatches = scan
         .samples
         .values()
         .filter(|s| s.diagnostic.as_deref() == Some("symbol_mismatch"))
         .count();
-    let (metadata_preloaded_count, metadata_preloaded_oldest_age_ms) =
-        preloaded_metadata(scan, instruments, now);
     json!({"as_of_ms":now,"fresh_count":fresh,"eligible_count":eligible,"stale_count":stale,"unseen_count":unseen,
         "metadata_preloaded_count":metadata_preloaded_count,"metadata_preloaded_oldest_age_ms":metadata_preloaded_oldest_age_ms,"oldest_fresh_age_ms":oldest,"screen_reasons":reasons,"unavailable":unavailable,"unavailable_count":unavailable_count,"unavailable_truncated":unavailable_count>100,"symbol_mismatch_count":symbol_mismatches,
-        "market_median_bps":baseline,"market_sample_count":changes.len(),"presented_count":prospects.len(),
+        "market_median_bps":baseline,"market_sample_count":market_sample_count,"presented_count":prospects.len(),
         "max_scan_age_ms":settings.max_scan_age_ms,"prospects":prospects,
         "selection":"eligible fresh samples by absolute retained price change; market median uses all fresh samples before screens/truncation",
         "limitations":"Irregular price samples are screening evidence, never executable depth. Missing metadata is unknown."})

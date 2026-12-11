@@ -97,6 +97,8 @@ enum Task {
     BarWorker,
     /// Run a local paper-only live-bot simulation and tick-to-order latency benchmark.
     LiveSim(nivra_engine::runtime::live_sim::Args),
+    /// Run deterministic hot-path microbenchmarks for Nivra v2.
+    PerfBench,
     /// Backtest every bar strategy in a directory against an archive and write a leaderboard.
     BarBench {
         /// Archive URL without a password, as in `market_archive.url`.
@@ -270,6 +272,19 @@ fn main() -> ExitCode {
             }
         },
         Task::LiveSim(args) => nivra_engine::runtime::live_sim::run(&args),
+        Task::PerfBench => match nivra_engine::runtime::perf_bench::run() {
+            Ok(report) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into())
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("perf_bench_failed {error}");
+                ExitCode::FAILURE
+            }
+        },
         Task::BarBench {
             archive_url,
             password_file,

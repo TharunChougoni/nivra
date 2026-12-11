@@ -414,7 +414,7 @@ pub fn evaluate_default_scanner_with_policy(
     policy: &crate::execution::ScreenPolicy,
 ) -> Result<ScanSnapshot, String> {
     validate_default_composition(spec)?;
-    let members: std::collections::BTreeSet<_> = universe.iter().collect();
+    let members: std::collections::HashSet<&str> = universe.iter().map(String::as_str).collect();
     if universe.len() > 100_000
         || members.len() != universe.len()
         || universe.iter().any(|key| key.is_empty())
@@ -422,10 +422,12 @@ pub fn evaluate_default_scanner_with_policy(
         return Err("strategy_universe_invalid".into());
     }
     policy.validate().map_err(|_| "strategy_screen_policy")?;
-    let mut cache = scanner.clone();
-    cache.samples.retain(|key, _| members.contains(key));
-    let mut rejected = BTreeMap::new();
-    for (key, sample) in &cache.samples {
+    let mut rejected = std::collections::HashMap::new();
+    for (key, sample) in scanner
+        .samples
+        .iter()
+        .filter(|(key, _)| members.contains(key.as_str()))
+    {
         let reason = if sample.reason == "missing_market_fields" {
             "missing_market_fields"
         } else if let Some(fields) = &sample.market_fields {
@@ -439,10 +441,11 @@ pub fn evaluate_default_scanner_with_policy(
             "missing_market_fields"
         };
         if reason != "eligible_no_signal" {
-            rejected.insert(key.clone(), reason);
+            rejected.insert(key.as_str(), reason);
         }
     }
-    let mut input = extract_window(&cache, now, max_age, max_age, 20, None);
+    let mut input =
+        extract_window_filtered(scanner, Some(&members), now, max_age, max_age, 20, None);
     for row in &mut input.rows {
         row.features.entry(Feature::AbsoluteMoveBps).or_insert(0.0);
     }
@@ -452,7 +455,7 @@ pub fn evaluate_default_scanner_with_policy(
     ranking.filters.clear();
     let mut result = evaluate(&ranking, &input)?;
     for row in &mut result.rows {
-        if let Some(reason) = rejected.get(&row.key) {
+        if let Some(reason) = rejected.get(row.key.as_str()) {
             row.score = None;
             row.reason = (*reason).into();
             row.trigger_eligible = None;
@@ -473,22 +476,90 @@ pub fn evaluate_default_scanner_with_policy(
     {
         row.selected = true;
     }
-    for key in universe {
-        if !result.rows.iter().any(|r| r.key == *key) {
-            result.rows.push(ScanRow {
-                key: key.clone(),
-                features: BTreeMap::new(),
-                score: None,
-                reason: "unavailable_or_stale".into(),
-                selected: false,
-                trigger_eligible: None,
-            });
-        }
+    let present: std::collections::HashSet<&str> =
+        result.rows.iter().map(|r| r.key.as_str()).collect();
+    let missing: Vec<String> = universe
+        .iter()
+        .filter(|key| !present.contains(key.as_str()))
+        .cloned()
+        .collect();
+    drop(present);
+    for key in missing {
+        result.rows.push(ScanRow {
+            key,
+            features: BTreeMap::new(),
+            score: None,
+            reason: "unavailable_or_stale".into(),
+            selected: false,
+            trigger_eligible: None,
+        });
     }
     result.spec_hash =
         crate::replay::digest(&serde_json::to_vec(spec).map_err(|_| "strategy_spec_encoding")?);
     result.seal()?;
     Ok(result)
+}
+
+/// Fast ranking-only path for the default scanner composition. Produces the
+/// exact same eligible key ordering as [`evaluate_default_scanner_with_policy`]
+/// without cloning `Scanner`, building unused per-symbol feature maps, or
+/// sealing a full `ScanSnapshot`.
+pub fn rank_default_scanner_with_policy<'a>(
+    spec: &StrategySpec,
+    scanner: &'a crate::execution::Scanner,
+    universe: &[&'a str],
+    now: i64,
+    max_age: i64,
+    policy: &crate::execution::ScreenPolicy,
+) -> Result<Vec<&'a str>, String> {
+    validate_default_composition(spec)?;
+    let members: std::collections::HashSet<&str> = universe.iter().copied().collect();
+    if universe.len() > 100_000
+        || members.len() != universe.len()
+        || universe.iter().any(|key| key.is_empty())
+    {
+        return Err("strategy_universe_invalid".into());
+    }
+    policy.validate().map_err(|_| "strategy_screen_policy")?;
+    let lookback = 20_usize;
+    let mut scored: Vec<(&'a str, f64)> =
+        Vec::with_capacity(members.len().min(scanner.samples.len()));
+    for (key, sample) in &scanner.samples {
+        if !members.contains(key.as_str()) {
+            continue;
+        }
+        if !sample_is_current(sample, now, max_age, true) {
+            continue;
+        }
+        if sample.reason == "missing_market_fields" {
+            continue;
+        }
+        let Some(fields) = sample.market_fields.as_ref() else {
+            continue;
+        };
+        let Some(current_price) = sample.current.as_ref().or_else(|| sample.history.last()) else {
+            continue;
+        };
+        let current = current_price.amount().to_f64();
+        if !current.is_finite() || current <= 0.0 {
+            continue;
+        }
+        if policy.reason(current_price.amount(), fields).ok() != Some("eligible_no_signal") {
+            continue;
+        }
+        let window_start = sample.history.len().saturating_sub(lookback);
+        let abs_move = sample
+            .history
+            .get(window_start)
+            .map(|p| p.amount().to_f64())
+            .filter(|&first| first > 0.0)
+            .map_or(0.0, |first| ((current / first - 1.0) * 10_000.0).abs());
+        if abs_move.is_finite() {
+            scored.push((key.as_str(), abs_move));
+        }
+    }
+    scored.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    Ok(scored.into_iter().map(|(key, _)| key).collect())
 }
 
 /// Retained scanner prices have no individual timestamps: move is over the retained
@@ -565,8 +636,31 @@ fn extract_window(
     lookback_samples: usize,
     settings: Option<&FeatureSettings>,
 ) -> FeatureSnapshot {
+    extract_window_filtered(
+        scanner,
+        None,
+        now,
+        max_age,
+        metadata_max_age,
+        lookback_samples,
+        settings,
+    )
+}
+
+fn extract_window_filtered(
+    scanner: &crate::execution::Scanner,
+    members: Option<&std::collections::HashSet<&str>>,
+    now: i64,
+    max_age: i64,
+    metadata_max_age: i64,
+    lookback_samples: usize,
+    settings: Option<&FeatureSettings>,
+) -> FeatureSnapshot {
     let mut rows = extract_rows(
-        scanner.samples.iter(),
+        scanner
+            .samples
+            .iter()
+            .filter(|(key, _)| members.is_none_or(|set| set.contains(key.as_str()))),
         scanner.settings.session_start_minute,
         now,
         max_age,

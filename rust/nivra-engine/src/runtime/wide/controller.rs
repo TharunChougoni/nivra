@@ -309,7 +309,7 @@ fn market_regime_inputs(
         let Some(price) = sample.current else {
             continue;
         };
-        let as_f64 = |p: Price| p.amount().to_string().parse::<f64>().unwrap_or(f64::NAN);
+        let as_f64 = |p: Price| p.amount().to_f64();
         prior.push(as_f64(close));
         opening.push(as_f64(open));
         current.push(as_f64(price));

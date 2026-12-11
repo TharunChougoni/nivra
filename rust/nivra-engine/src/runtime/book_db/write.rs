@@ -105,9 +105,9 @@ pub(crate) fn save_tx(
         return Err("book_ledger_truncated".into());
     }
 
-    let mut current_session = book_store::load_connection(tx)
-        .map_err(|e| Fail::new(e.0))?
-        .session();
+    let current_session_text: String =
+        tx.query_row("SELECT max(session) FROM sessions", [], |r| r.get(0))?;
+    let mut current_session = NaiveDate::parse_from_str(&current_session_text, "%Y-%m-%d")?;
 
     let mut pending = Vec::new();
     for (idx, fill) in p.fills.iter().enumerate().skip(recorded_fills) {
@@ -393,18 +393,8 @@ pub(crate) fn save_tx(
     // 3. Sync open position metadata and BookStore marks.
     tx.execute("DELETE FROM book_position_meta", [])?;
     let mut marks = Vec::with_capacity(p.positions.len());
-    for (key, pos) in &p.positions {
-        let exit_intent_json = pos
-            .exit_intent
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
-        let contract_json = pos
-            .contract
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
-        tx.execute(
+    {
+        let mut insert_pos = tx.prepare(
             "INSERT INTO book_position_meta (
                 instrument_key, sleeve, product, instrument_symbol, instrument_series,
                 instrument_tick, instrument_etf, units, entry, mark, marked_at,
@@ -413,7 +403,19 @@ pub(crate) fn save_tx(
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
              )",
-            params![
+        )?;
+        for (key, pos) in &p.positions {
+            let exit_intent_json = pos
+                .exit_intent
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+            let contract_json = pos
+                .contract
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+            insert_pos.execute(params![
                 key,
                 pos.sleeve.as_str(),
                 pos.product.as_str(),
@@ -431,20 +433,20 @@ pub(crate) fn save_tx(
                 pos.strategy_origin,
                 contract_json,
                 pos.slot.map(nivra_core::book::SessionSlot::as_str),
-            ],
-        )?;
-        if let Ok(paise) = price_to_paise(pos.mark)
-            && paise > 0
-        {
-            marks.push(MarkUpdate {
-                sleeve: pos.sleeve,
-                product: pos.product,
-                symbol: key.clone(),
-                mark: Mark {
-                    paise,
-                    ms: pos.marked_at,
-                },
-            });
+            ])?;
+            if let Ok(paise) = price_to_paise(pos.mark)
+                && paise > 0
+            {
+                marks.push(MarkUpdate {
+                    sleeve: pos.sleeve,
+                    product: pos.product,
+                    symbol: key.clone(),
+                    mark: Mark {
+                        paise,
+                        ms: pos.marked_at,
+                    },
+                });
+            }
         }
     }
     if !marks.is_empty() {

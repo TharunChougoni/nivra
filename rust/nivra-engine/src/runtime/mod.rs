@@ -25,6 +25,7 @@ mod model_history;
 pub use nivra_web::operational_health;
 mod options;
 pub mod paper_replay;
+pub mod perf_bench;
 pub(crate) mod phases;
 pub mod planner;
 pub mod preparation;
@@ -259,7 +260,7 @@ fn open_book(c: &Config) -> Result<Connection> {
     }
     let mut db = Connection::open(&path)?;
     db.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;",
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16384; PRAGMA mmap_size=33554432;",
     )?;
     book_db::init_book(&mut db, c, &binding, millis())?;
     db.execute_batch(

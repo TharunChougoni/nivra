@@ -152,6 +152,9 @@ impl BookStore {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
+        db.pragma_update(None, "temp_store", "MEMORY")?;
+        db.pragma_update(None, "cache_size", -16_384_i64)?;
+        db.pragma_update(None, "mmap_size", 33_554_432_i64)?;
         init_connection(&mut db, book_id, sleeve_capitals, initial_session, now_ms)?;
         Ok(Self { db })
     }

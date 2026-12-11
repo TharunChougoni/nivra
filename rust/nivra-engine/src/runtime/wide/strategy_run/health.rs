@@ -237,7 +237,7 @@ pub(super) struct HealthRun<'a> {
 }
 
 fn bps(pnl: Amount, capital: Amount) -> Result<f64> {
-    Ok(pnl.checked_div(capital)?.to_string().parse::<f64>()? * 10_000.0)
+    Ok(pnl.checked_div(capital)?.to_f64() * 10_000.0)
 }
 
 pub(super) fn replay_return_bps(running: &Running) -> Option<f64> {
