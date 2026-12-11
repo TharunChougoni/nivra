@@ -3,6 +3,7 @@
   "node": "/opt/nivra/node-22/bin/node",
   "entry": "/opt/nivra/agent/dist/src/main.js",
   "agent_dir": "/var/lib/nivra/pi",
+  "background_idle_ms": 600000,
   "lanes": {
     "desk": {
       "model": {

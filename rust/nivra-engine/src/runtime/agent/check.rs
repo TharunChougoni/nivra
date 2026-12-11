@@ -166,7 +166,6 @@ fn check(args: &Args) -> Result<(bool, Value)> {
             snapshot: fixture.snapshot,
             intraday: fixture.intraday,
         }),
-        portfolio: portfolio.clone(),
         web: Box::new(RefusingWeb),
     };
     let clock = millis;

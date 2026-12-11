@@ -40,7 +40,10 @@ or does not verify `release.json.sig` (`release_trust_missing`,
 required for the paper controller), `research` and `review`. Any other lane name
 is refused with `planner_config_invalid`. Each lane has its own `model`, optional `fallback`, `daily_calls`,
 `daily_cost_usd`, `turn_timeout_ms`, `max_tool_calls` and
-`compact_at_tokens`. `max_tool_calls` counts bridged tools. With
+`compact_at_tokens`. `agent.background_idle_ms` (10000 to 86400000, default
+600000) stops the background pi process (research, review and the research
+loop) after it sat idle that long; the desk's process runs for the session.
+`max_tool_calls` counts bridged tools. With
 `workspace.enabled` the research lane also has pi's own
 [coding tools](../../docs/AGENT.md#research-coding-tools), which the time, call
 and cost limits bound. Adding or renaming a lane changes the policy hash; the

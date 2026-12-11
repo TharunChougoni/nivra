@@ -6,10 +6,13 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod breaker;
 mod brief;
 pub mod check;
 mod client;
+pub(crate) mod jobs;
 pub(crate) mod lanes;
+pub(crate) mod mailbox;
 pub(crate) mod playbooks;
 pub(crate) mod protocol;
 mod requests;
@@ -151,6 +154,21 @@ pub struct AgentSettings {
     pub pass_env: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) triggers: Option<TriggerSettings>,
+    /// How long the background worker's pi process (research, review and the
+    /// research loop) may sit idle before it is stopped. The desk's process
+    /// runs for the whole session.
+    #[serde(
+        default = "default_background_idle_ms",
+        skip_serializing_if = "is_default_background_idle_ms"
+    )]
+    pub background_idle_ms: u64,
+}
+
+fn default_background_idle_ms() -> u64 {
+    600_000
+}
+fn is_default_background_idle_ms(value: &u64) -> bool {
+    *value == default_background_idle_ms()
 }
 
 impl AgentSettings {
@@ -184,7 +202,8 @@ impl AgentSettings {
                         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
                     && !matches!(name.as_str(), "PATH" | "HOME")
             })
-            && self.triggers.as_ref().is_none_or(TriggerSettings::validate);
+            && self.triggers.as_ref().is_none_or(TriggerSettings::validate)
+            && (10_000..=86_400_000).contains(&self.background_idle_ms);
         if ok {
             Ok(())
         } else {

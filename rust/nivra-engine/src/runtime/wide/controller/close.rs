@@ -284,7 +284,7 @@ impl Controller {
         self.coverage_retry_at = 0;
         self.pending_swing_plan = None;
         self.swing_plan_retry_at = 0;
-        self.tradable.clear();
+        self.tradable = Arc::default();
         self.tradable_by_key.clear();
         if let Ok(mut catalog) = self.instrument_catalog.lock() {
             *catalog = None;
@@ -324,7 +324,8 @@ impl Controller {
         if let Some(agent) = self.agent.take() {
             agent.stop();
         }
-        self.live_ranking.clear();
+        self.live_ranking = Arc::default();
+        self.rank_scan = None;
         let policy = load_pi_policy(&self.config);
         let (event_config, agent, event_config_reason) =
             attach_policy(&mut self.db, &self.config, &mut self.p, policy)?;

@@ -57,9 +57,10 @@ pub enum Event {
     ResearchLoopStall,
     ResearchNightIdle,
     LowDiskSpace,
+    LaneJobLost,
 }
 impl Event {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::Test,
         Self::Halt,
         Self::Stop,
@@ -88,6 +89,7 @@ impl Event {
         Self::ResearchLoopStall,
         Self::ResearchNightIdle,
         Self::LowDiskSpace,
+        Self::LaneJobLost,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -119,6 +121,7 @@ impl Event {
             Self::ResearchLoopStall => "research_loop_stall",
             Self::ResearchNightIdle => "research_night_idle",
             Self::LowDiskSpace => "low_disk_space",
+            Self::LaneJobLost => "lane_job_lost",
         }
     }
     /// Reconstruct an event from a persisted payload name. Retired Composer
@@ -157,7 +160,8 @@ impl Event {
             | Self::MarketStatusMismatch
             | Self::ResearchLoopStall
             | Self::ResearchNightIdle
-            | Self::LowDiskSpace => "warning",
+            | Self::LowDiskSpace
+            | Self::LaneJobLost => "warning",
             _ => "critical",
         }
     }
@@ -676,6 +680,9 @@ impl Payload {
         } else if matches!(event, Event::ResearchNightIdle) {
             // One notice per research night.
             format!(":{}", details["night"].as_str().unwrap_or("unknown"))
+        } else if matches!(event, Event::LaneJobLost) {
+            // One notice per lane job.
+            format!(":{}", details["job_id"].as_i64().unwrap_or(0))
         } else if matches!(
             event,
             Event::CalendarCoverageExpiring | Event::CalendarCoverageExpired
@@ -774,6 +781,14 @@ impl Payload {
                         details["blocking_reason"]
                             .as_str()
                             .unwrap_or("no blocking reason recorded")
+                    ),
+                    Event::LaneJobLost => format!(
+                        "The {} lane's {} job ended {} after {} attempts: {}",
+                        details["lane"].as_str().unwrap_or("unknown"),
+                        details["kind"].as_str().unwrap_or("unknown"),
+                        details["state"].as_str().unwrap_or("unknown"),
+                        details["attempts"],
+                        details["reason"].as_str().unwrap_or("no reason recorded")
                     ),
                     Event::LowDiskSpace => format!(
                         "Low free disk space ({} MiB / {}% available; threshold {} MiB or {}%)",

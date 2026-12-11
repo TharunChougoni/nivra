@@ -12,6 +12,8 @@ use std::path::Path;
 pub(super) mod agent_lanes;
 pub(super) mod autoresearch_goal;
 pub(super) mod book_and_rollover;
+mod fake_pi;
+pub(super) mod lane_jobs;
 pub(super) mod market_feed_and_archive;
 pub(super) mod sleeve_rotation;
 pub(super) mod strategy_execution;

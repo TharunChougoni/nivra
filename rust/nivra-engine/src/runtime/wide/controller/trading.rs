@@ -659,9 +659,11 @@ impl Controller {
         if checkpoint.is_some() {
             self.last_scanner_checkpoint = now;
         }
+        let scan = Arc::new(self.scan.clone());
+        self.rank_scan = Some(Arc::clone(&scan));
         self.rank_worker.request(RankRequest {
             epoch: self.rank_epoch,
-            scan: self.scan.clone(),
+            scan,
             universe: Arc::clone(u),
             settings: settings.clone(),
             now: millis(),
@@ -687,7 +689,7 @@ impl Controller {
         let c = &self.config;
         let projection = result.projection;
         if let Some(agent) = self.agent.as_ref() {
-            self.live_ranking = result.ranking;
+            self.live_ranking = Arc::new(result.ranking);
             self.tape.observe(now, &self.live_ranking, agent.top_k());
         }
         let fresh_count = projection["fresh_count"].as_u64().unwrap_or(0);

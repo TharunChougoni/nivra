@@ -2,32 +2,39 @@
 //! [`strategy_rotation::choose`], queue the comparison the decision needs,
 //! and apply or record the result. Options: the comparison-free rule
 //! [`SelectionPolicy::options_rotation`].
-use super::*;
+use super::coordinator::{Coordinator, Pass};
+use super::{append, record_selection};
+use crate::runtime::Result;
+use crate::runtime::agent::Lane;
+use crate::runtime::agent::triggers::{Phase, Trigger, TriggerKind};
+use crate::runtime::strategy_library::{self, Library, choice};
 use crate::runtime::strategy_library::{choice::Running, reference::FALLBACK_PREFIX};
+use crate::runtime::strategy_rotation;
 use crate::runtime::strategy_rotation::selection::Decision;
+use crate::runtime::strategy_rotation::selection::SelectionRecord;
 use crate::runtime::strategy_rotation::{Book, Choice, Moment, Proposer, Step};
 use nivra_core::book::SleeveId;
 use nivra_core::selection::{OptionsRotation, SelectionPolicy};
+use serde_json::json;
 
 /// How often a running accepted options version is checked for a session loss.
 const OPTIONS_LOSS_CHECK_MS: i64 = 60_000;
 
-impl LaneService {
+impl Coordinator {
     /// Evaluate the cash rotation before dispatching a model turn: on a loss
     /// trigger, once per session boundary, and on every scan while a hold
     /// waits on this session's comparison, so a comparison that finishes
     /// intraday can rotate a losing strategy before the close.
     pub(super) fn rotate(
         &mut self,
-        cycle: &Cycle<'_>,
-        db: &Connection,
+        pass: &Pass<'_>,
         phase: Phase,
         fired: &[Trigger],
         running: Option<&str>,
     ) -> Result<()> {
-        let c = cycle.c;
+        let c = pass.c;
         let session_boundary = !phase.trading();
-        let after_close = phase == Phase::Sealed || cycle.minute >= c.execution.session_end_minute;
+        let after_close = phase == Phase::Sealed || pass.s.minute >= c.execution.session_end_minute;
         let losing = fired.iter().any(|trigger| {
             trigger.kind == TriggerKind::StrategyHealth && trigger.reason == "losing"
         });
@@ -43,17 +50,17 @@ impl LaneService {
         let (true, Some(running), Ok(policy)) = (
             losing || boundary_due || awaiting,
             running,
-            cycle.cfg.strategy_policy(),
+            pass.cfg.strategy_policy(),
         ) else {
             return Ok(());
         };
         let library = Library::at(strategy_library::root(c)?);
         let results = crate::runtime::decision_journal::strategy_results(
-            db,
+            pass.book,
             c,
-            cycle.portfolio,
+            &pass.s.portfolio,
             Some(running),
-            cycle.now,
+            pass.s.now,
         )?;
         let mut book = Book::read(
             c,
@@ -61,10 +68,10 @@ impl LaneService {
             &library,
             Moment {
                 results,
-                cutoff_ms: cycle.now,
-                now_ms: cycle.now,
+                cutoff_ms: pass.s.now,
+                now_ms: pass.s.now,
                 session_boundary,
-                book_open: !(cycle.portfolio.halted || cycle.portfolio.stopped),
+                book_open: !(pass.s.portfolio.halted || pass.s.portfolio.stopped),
             },
         )?;
         // Before the session has a tape there is nothing to compare, so a
@@ -76,12 +83,12 @@ impl LaneService {
         if !matches!(choice.decision, Decision::Switch { .. })
             && (losing || after_close)
             && book.wants_comparison(losing)
-            && self.queue_comparison(cycle, running, losing)?
+            && self.queue_comparison(pass, running, losing)?
         {
             book.evidence = strategy_rotation::latest_comparison(c);
             choice = strategy_rotation::choose(&book, &library, Proposer::Host { losing });
         }
-        self.apply_rotation(cycle, &book, &library, &policy, running, choice)
+        self.apply_rotation(pass, &book, &library, &policy, running, choice)
     }
 
     /// Rotate each options session slot (`open`, `midday`, `afternoon`) by
@@ -89,20 +96,15 @@ impl LaneService {
     /// lost this session leaves for the first fallback, checked at most once a
     /// minute; a running fallback yields to the newest accepted version for
     /// that slot once per session boundary.
-    pub(super) fn rotate_options(
-        &mut self,
-        cycle: &Cycle<'_>,
-        db: &Connection,
-        phase: Phase,
-    ) -> Result<()> {
-        let c = cycle.c;
-        if !cycle.cfg.runs_options(c) {
+    pub(super) fn rotate_options(&mut self, pass: &Pass<'_>, phase: Phase) -> Result<()> {
+        let c = pass.c;
+        if !pass.cfg.runs_options(c) {
             return Ok(());
         }
         let session_boundary = !phase.trading();
         let loss_due = phase.trading()
-            && cycle.now.saturating_sub(self.options_rotation_at) >= OPTIONS_LOSS_CHECK_MS;
-        let base_policy = cycle.cfg.sleeve_policy(SleeveId::Options)?;
+            && pass.s.now.saturating_sub(self.options_rotation_at) >= OPTIONS_LOSS_CHECK_MS;
+        let base_policy = pass.cfg.sleeve_policy(SleeveId::Options)?;
         let library = Library::at(strategy_library::root(c)?);
         let mut checked = false;
         for slot in nivra_core::book::SessionSlot::ALL {
@@ -126,11 +128,11 @@ impl LaneService {
             let running = running.run_id();
             let running_lost = running_accepted
                 && crate::runtime::decision_journal::strategy_results(
-                    db,
+                    pass.book,
                     c,
-                    cycle.portfolio,
+                    &pass.s.portfolio,
                     Some(&running),
-                    cycle.now,
+                    pass.s.now,
                 )?
                 .iter()
                 .any(|result| result.strategy_id == running && result.lost_this_session);
@@ -154,7 +156,7 @@ impl LaneService {
                 accepted: &accepted,
                 fallbacks: &fallbacks,
                 session_boundary,
-                risk_capacity_ok: !(cycle.portfolio.halted || cycle.portfolio.stopped)
+                risk_capacity_ok: !(pass.s.portfolio.halted || pass.s.portfolio.stopped)
                     && c.sleeves.options.capital > nivra_core::finance::Amount::ZERO,
                 last_switch_session,
             });
@@ -164,7 +166,7 @@ impl LaneService {
                 authority: "host".into(),
                 turn_id: None,
                 session: c.session,
-                cutoff_ms: cycle.now,
+                cutoff_ms: pass.s.now,
                 incumbent: Some(running.clone()),
                 incumbent_eligible: true,
                 challenger: decision.as_ref().ok().map(|(to, _)| to.clone()),
@@ -194,7 +196,7 @@ impl LaneService {
                 } else {
                     c.session
                 },
-                at_ms: cycle.now,
+                at_ms: pass.s.now,
             };
             let Ok((to, reason)) = decision else {
                 if boundary_due {
@@ -206,14 +208,14 @@ impl LaneService {
                 "host options rotation ({}): {running} to {to} ({reason})",
                 slot.as_str()
             );
-            match library.select_by_lane(Some(&to), &policy, &text, None, cycle.now) {
+            match library.select_by_lane(Some(&to), &policy, &text, None, pass.s.now) {
                 Ok(resolved) => {
                     record_selection(c, &record)?;
                     append(
                         c,
                         "triggers.ndjson",
                         &json!({"event":"rotation","lane":Lane::Desk,"sleeve":SleeveId::Options,
-                            "slot":slot,"at_ms":cycle.now,"from":running,"to":to,"reason":text,
+                            "slot":slot,"at_ms":pass.s.now,"from":running,"to":to,"reason":text,
                             "active":resolved.lane_selection.and_then(|s| s.strategy_id)}),
                     )?;
                 }
@@ -230,13 +232,13 @@ impl LaneService {
                         c,
                         "triggers.ndjson",
                         &json!({"event":"rotation_refused","lane":Lane::Desk,"sleeve":SleeveId::Options,
-                            "slot":slot,"at_ms":cycle.now,"from":running,"to":to,"error":code}),
+                            "slot":slot,"at_ms":pass.s.now,"from":running,"to":to,"error":code}),
                     )?;
                 }
             }
         }
         if checked {
-            self.options_rotation_at = cycle.now;
+            self.options_rotation_at = pass.s.now;
         }
         Ok(())
     }
@@ -244,29 +246,29 @@ impl LaneService {
     /// Queue the host's comparison for `running`. While the incumbent keeps
     /// losing intraday, refreshes once every `INTRADAY_COMPARISON_REFRESH_MS`
     /// instead of pinning the whole session to the first morning comparison.
-    fn queue_comparison(&mut self, cycle: &Cycle<'_>, running: &str, losing: bool) -> Result<bool> {
+    fn queue_comparison(&mut self, pass: &Pass<'_>, running: &str, losing: bool) -> Result<bool> {
         if let Some((asked_session, asked_running, asked_at)) = self.comparison_asked.as_ref()
-            && *asked_session == cycle.c.session
+            && *asked_session == pass.c.session
             && asked_running == running
             && (!losing
-                || cycle.now.saturating_sub(*asked_at)
+                || pass.s.now.saturating_sub(*asked_at)
                     < strategy_rotation::INTRADAY_COMPARISON_REFRESH_MS)
         {
             return Ok(false);
         }
-        self.comparison_asked = Some((cycle.c.session, running.to_owned(), cycle.now));
+        self.comparison_asked = Some((pass.c.session, running.to_owned(), pass.s.now));
         let answer = crate::runtime::harness::research::queue_comparison(
-            cycle.c,
-            cycle.cfg,
-            cycle.now,
+            pass.c,
+            pass.cfg,
+            pass.s.now,
         )
         .unwrap_or_else(|error| {
             json!({"status":"not_dispatched","reason":crate::runtime::failure_code(error.as_ref())})
         });
         append(
-            cycle.c,
+            pass.c,
             "triggers.ndjson",
-            &json!({"event":"comparison_queued","lane":Lane::Desk,"at_ms":cycle.now,
+            &json!({"event":"comparison_queued","lane":Lane::Desk,"at_ms":pass.s.now,
                 "running":running,"status":answer["status"],"task_id":answer["task_id"],
                 "reason":answer["reason"]}),
         )?;
@@ -275,14 +277,14 @@ impl LaneService {
 
     fn apply_rotation(
         &self,
-        cycle: &Cycle<'_>,
+        pass: &Pass<'_>,
         book: &Book,
         library: &Library,
         policy: &choice::ChoicePolicy,
         running: &str,
         choice: Choice,
     ) -> Result<()> {
-        let c = cycle.c;
+        let c = pass.c;
         let Choice {
             proposal,
             decision,
@@ -297,7 +299,7 @@ impl LaneService {
                 append(
                     c,
                     "triggers.ndjson",
-                    &json!({"event":"rotation_held","lane":Lane::Desk,"at_ms":cycle.now,
+                    &json!({"event":"rotation_held","lane":Lane::Desk,"at_ms":pass.s.now,
                         "running":running,"reason":reason,"awaiting":awaiting}),
                 )?;
             }
@@ -317,13 +319,13 @@ impl LaneService {
         };
         // Persist the switch record only after the library commits it, so a
         // failed switch never arms the cooldown or advances review.
-        match library.select_by_lane(Some(to), policy, &text, None, cycle.now) {
+        match library.select_by_lane(Some(to), policy, &text, None, pass.s.now) {
             Ok(resolved) => {
                 record_selection(c, &record)?;
                 append(
                     c,
                     "triggers.ndjson",
-                    &json!({"event":"rotation","lane":Lane::Desk,"at_ms":cycle.now,
+                    &json!({"event":"rotation","lane":Lane::Desk,"at_ms":pass.s.now,
                         "from":running,"to":to,"reason":text,"active":resolved.active}),
                 )
             }
@@ -343,7 +345,7 @@ impl LaneService {
                 append(
                     c,
                     "triggers.ndjson",
-                    &json!({"event":"rotation_refused","lane":Lane::Desk,"at_ms":cycle.now,
+                    &json!({"event":"rotation_refused","lane":Lane::Desk,"at_ms":pass.s.now,
                         "from":running,"to":to,"error":code}),
                 )
             }

@@ -662,8 +662,9 @@ The command prints a JSON receipt with `mode_before` and `mode_after`, the
 ## Diagnose a book with no fills
 
 Check the book's stop, halt and closed flags, then `nivra readiness` and the
-lane budgets, then history coverage. Then read `model/agent/triggers.ndjson`
-and `turns.ndjson` to see why a turn did not run or which strategy choice was
+lane budgets, then history coverage. Then read the session's `lane_job` and
+`desk_decision` rows in `research.sqlite`, and `model/agent/triggers.ndjson`
+and `turns.ndjson`, to see why a turn did not run or which strategy choice was
 refused.
 
 The `execution_refusal` table in `paper.sqlite` says why the execution gate
@@ -734,7 +735,8 @@ past the cap one `diagnostics_capped` line ends it. Each line has `at_ms` and
 | `failure` | The pi lanes fail a pass, or the paper runtime exits on an error | `stage` and a static `reason` code |
 | `intraday_restore` | The controller starts mid-session and rebuilds the day's bars from the archive | `status` (`restored`, `partial` or `unavailable`), the window and per-source observation counts or `reason` |
 | `pass_slow` | One controller pass phase, or a whole pass, takes more than 10 s | `phase` (or `pass`) and `ms` |
-| `trigger_restore_failed` | The controller starts and cannot read the session's `triggers.ndjson` back, so its triggers start fresh | `reason` |
+| `lane_job_lost` | A pi lane job ended `failed` or `expired` | `job_id`, `session`, `lane`, `kind`, `state`, `attempts`, `reason` |
+| `agent_worker_restarted`, `agent_coordinator_restarted` | A pi lane worker or the lane coordinator thread died and was started again | `worker`, `lane` |
 | `shutdown` | The controller settles a stop | Stop kind, book flags, whether a decision was in flight, and the archive entry for the stop request |
 | `risk_reset` | An operator clears a `REDUCING` latch with `nivra risk-reset` | Session, invoking user, modes before and after, the daily loss and drawdown at reset, book flags and open positions |
 | `secret_guard`, `research_request_failed` | See [model lanes](AGENT.md#diagnostics) | |

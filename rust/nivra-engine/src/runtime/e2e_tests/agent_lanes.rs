@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::{
-    agent::{Lane, playbooks},
+    agent::{Lane, jobs, playbooks},
     autoresearch,
     lane_queue::{self, MessageBody, MessageKind, MessageState, TransitionReason},
     web_tools::address,
@@ -74,27 +74,25 @@ fn e2e_lane_queue_idempotency_claim_and_complete_in_research_sqlite() {
     let reloaded = lane_queue::load(&db, &first.message.id).unwrap().unwrap();
     assert_eq!(reloaded.state, MessageState::Done);
 
-    // 3. Playbooks cover desk, research, and review lanes, and only urgent
-    //    desk triggers preempt an in-flight research turn.
-    use crate::runtime::agent::triggers::{Trigger, TriggerEngine, TriggerKind};
+    // 3. Playbooks cover every trigger; a trigger is a durable lane job, and
+    //    a second trigger with the same key supersedes the waiting job in place.
+    use crate::runtime::agent::triggers::{Trigger, TriggerKind, TriggerSettings};
     let trigger = Trigger::new(TriggerKind::PreOpen, "pre_open", now);
     assert!(!playbooks::for_trigger(&trigger).text.is_empty());
-    let mut engine = TriggerEngine::default();
-    for (kind, reason) in [
-        (TriggerKind::StrategyHealth, "refusals"),
-        (TriggerKind::StrategyHealth, "idle"),
-        (TriggerKind::Quiet, "no_trade_activity"),
-        (TriggerKind::Schedule, "open"),
-        (TriggerKind::Schedule, "regime_changed"),
-    ] {
-        engine.push(Trigger::new(kind, reason, now));
-    }
-    assert!(!engine.urgent_waiting(Lane::Desk));
-    engine.push(Trigger::new(TriggerKind::StrategyHealth, "losing", now));
-    assert!(engine.urgent_waiting(Lane::Desk));
-    let (next_lane, batch) = engine.next().unwrap();
-    assert_eq!(next_lane, Lane::Desk);
-    assert_eq!(batch.len(), 6);
+    let mut store = autoresearch::open(&c).unwrap();
+    let settings = TriggerSettings::default();
+    let losing = |at| Trigger::new(TriggerKind::StrategyHealth, "losing", at);
+    let first = jobs::enqueue(&mut store, &c, &settings, &losing(now), now).unwrap();
+    let again = jobs::enqueue(&mut store, &c, &settings, &losing(now + 1), now + 1).unwrap();
+    let quiet = Trigger::new(TriggerKind::Quiet, "no_trade_activity", now);
+    let other = jobs::enqueue(&mut store, &c, &settings, &quiet, now).unwrap();
+    assert_eq!(first.id, again.id);
+    assert_ne!(first.id, other.id);
+    assert_eq!(jobs::trigger(&again).unwrap().observed_ms, now + 1);
+    let batch = store
+        .claim_jobs(c.session, Lane::Desk.as_str(), now + 2)
+        .unwrap();
+    assert_eq!(batch.len(), 2);
 }
 
 #[test]

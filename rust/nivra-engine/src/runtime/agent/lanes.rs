@@ -3,7 +3,7 @@ use super::brief::Brief;
 use super::client::{Agent, Allowance, TurnOutcome, TurnRequest};
 use super::protocol::{NativeTools, SessionRef, TurnStatus, Usage};
 use super::requests::Requests;
-use super::tools::{LaneHost, Selection, autonomous_definitions, lane_definitions};
+use super::tools::{LaneHost, autonomous_definitions, lane_definitions};
 use super::{AgentSettings, Lane, ModelSpec};
 use crate::runtime::autoresearch::coordinator::{SkillVerdict, TurnPlan};
 use crate::runtime::file_stamp::{Cached, FileStamp};
@@ -15,7 +15,6 @@ use crate::runtime::workspace::{self, WorkspaceRoot, WorkspaceScope};
 use crate::runtime::{Config, Result, digest, rollover};
 use chrono::NaiveDate;
 use nivra_core::book::SleeveId;
-use nivra_core::execution::Portfolio;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -36,7 +35,6 @@ pub(crate) struct TurnContext {
     /// Frozen evidence the read tools serve.
     pub bundle: Value,
     pub backend: Box<dyn Backend + Send>,
-    pub portfolio: Portfolio,
     /// HTTP for the web tools; tests pass a fake so no socket opens.
     pub web: Box<dyn Transport + Send>,
 }
@@ -183,6 +181,13 @@ pub(crate) struct LaneRunner<'a> {
     /// Overrides every lane's model, for offline checks against the fake provider.
     pub model_override: Option<ModelSpec>,
     pub requests: Requests,
+    /// The lane job's deadline: no turn runs past it.
+    pub deadline_ms: Option<i64>,
+    /// What a desk turn's strategy choices are posted with. Without it a
+    /// choice is journalled and discarded.
+    pub decisions: Option<super::mailbox::DecisionTerms>,
+    /// A decision was posted since the owner last looked.
+    pub posted: bool,
     sequence: u64,
 }
 
@@ -326,106 +331,6 @@ fn model_id(model: &ModelSpec) -> String {
         .collect()
 }
 
-/// Record the desk lane's validated options choice, now that its turn
-/// completed ok. Comparisons and the selection policy cover cash strategies
-/// only, so this choice rests on the lane's reason alone.
-fn apply_options_selection(
-    c: &Config,
-    cfg: &PlannerConfig,
-    slot: Option<nivra_core::book::SessionSlot>,
-    selection: &Selection,
-    turn_id: &str,
-    now: i64,
-) -> Result<crate::runtime::strategy_library::Resolved> {
-    crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?)
-        .select_by_lane(
-            selection.strategy_id.as_deref(),
-            &cfg.sleeve_policy(SleeveId::Options)?.with_slot(slot),
-            &selection.reason,
-            Some(turn_id),
-            now,
-        )
-}
-
-/// Ratify the desk lane's validated cash choice, now that its turn completed
-/// ok, through the host's own rotation rule. The control record carries the
-/// turn id, so rotation evidence names the turn that chose it. The per-sleeve
-/// selection record carries the decision with its evidence: the authority
-/// that proposed, the incumbent it was made against, and the reason it
-/// stands.
-fn apply_selection(
-    c: &Config,
-    cfg: &PlannerConfig,
-    portfolio: &Portfolio,
-    selection: &Selection,
-    turn_id: &str,
-    now: i64,
-    cutoff_ms: i64,
-) -> Result<crate::runtime::strategy_library::Resolved> {
-    use crate::runtime::strategy_rotation::selection::{Decision, is_session_boundary};
-    use crate::runtime::strategy_rotation::{self, Book, Moment, Proposer, Step};
-
-    let library =
-        crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?);
-    let policy = cfg
-        .strategy_policy()
-        .map_err(|e| crate::runtime::harness::failure_reason(e.as_ref()))?;
-    // The book's own results say whether the running strategy lost this
-    // session: only then may the lane leave it for a fallback without a
-    // comparison, or switch before the boundary.
-    let running = crate::runtime::strategy_library::choice::choose(&library, &policy)?
-        .running
-        .map(|running| running.run_id());
-    // A book not yet created has no results: nothing ran.
-    let book_path = c.directory.join("paper.sqlite");
-    let results = match running.as_deref() {
-        Some(running) if book_path.exists() => crate::runtime::decision_journal::strategy_results(
-            &crate::runtime::open_book_current_read_only(&book_path)?,
-            c,
-            portfolio,
-            Some(running),
-            now,
-        )?,
-        _ => Vec::new(),
-    };
-    let book = Book::read(
-        c,
-        &policy,
-        &library,
-        Moment {
-            results,
-            cutoff_ms,
-            now_ms: now,
-            session_boundary: is_session_boundary(c, now),
-            book_open: !(portfolio.halted || portfolio.stopped),
-        },
-    )?;
-    let choice = strategy_rotation::choose(
-        &book,
-        &library,
-        Proposer::Desk {
-            turn_id,
-            target: selection.strategy_id.as_deref(),
-            reason: &selection.reason,
-        },
-    );
-    if matches!(choice.proposal, Step::Rotate(_))
-        && let Decision::Keep { reason, .. } | Decision::StandDown { reason } = &choice.decision
-    {
-        super::service::record_selection(c, &choice.record)?;
-        return Err(format!("agent_strategy_select_comparison_held: {reason}").into());
-    }
-    let resolved = library.select_by_lane(
-        selection.strategy_id.as_deref(),
-        &policy,
-        &selection.reason,
-        Some(turn_id),
-        now,
-    )?;
-    super::service::record_selection(c, &choice.record)?;
-    Ok(resolved)
-}
-
 impl<'a> LaneRunner<'a> {
     pub(crate) fn new(
         agent: &'a mut Agent,
@@ -443,6 +348,9 @@ impl<'a> LaneRunner<'a> {
             preempt: Arc::new(AtomicBool::new(false)),
             model_override: None,
             requests: Requests::new(c, &settings.triggers().research),
+            deadline_ms: None,
+            decisions: None,
+            posted: false,
             sequence: 0,
         }
     }
@@ -571,11 +479,23 @@ impl<'a> LaneRunner<'a> {
             Some(model) => model,
             None => self.model(lane)?,
         };
+        let left_ms = match self.deadline_ms {
+            Some(deadline) if deadline <= now => {
+                let error = "lane_job_deadline_passed";
+                self.journal(
+                    &json!({"turn_id":id,"lane":lane,"role":lane.role(),"trigger":trigger,
+                    "at_ms":now,"status":"refused","error":error}),
+                )?;
+                return Err(error.into());
+            }
+            Some(deadline) => u64::try_from(deadline - now).unwrap_or(u64::MAX),
+            None => u64::MAX,
+        };
         let mut allowance = Allowance {
             calls: lane_settings.daily_calls,
             cost_usd: lane_settings.daily_cost_usd,
             max_tool_calls: lane_settings.max_tool_calls,
-            timeout: Duration::from_millis(lane_settings.turn_timeout_ms),
+            timeout: Duration::from_millis(lane_settings.turn_timeout_ms.min(left_ms)),
         };
         let spent = match auto {
             None => lane_spent,
@@ -595,7 +515,9 @@ impl<'a> LaneRunner<'a> {
                     cost_usd: plan.cost_usd.min(usd_left),
                     max_tool_calls: plan.max_tool_calls.min(lane_settings.max_tool_calls),
                     timeout: Duration::from_millis(
-                        plan.timeout_ms.min(lane_settings.turn_timeout_ms),
+                        plan.timeout_ms
+                            .min(lane_settings.turn_timeout_ms)
+                            .min(left_ms),
                     ),
                 };
                 Usage::default()
@@ -745,66 +667,50 @@ impl<'a> LaneRunner<'a> {
                 "basis":"lane_day"
             })),
         };
-        // A strategy choice takes effect only after the turn that made it
-        // completes ok. A failed, aborted or cut-off turn leaves the running
-        // strategy alone and journals what it wanted. The sleeves are
-        // independent: one refused choice never discards the other.
+        // A strategy choice reaches the book only after the turn that made
+        // it completed ok, as a pending decision the controller applies or
+        // refuses at the top of a pass. A failed, aborted or cut-off turn
+        // leaves the running strategy alone and journals what it wanted.
         let turn_status = outcome.status;
         let applied = selections
             .into_iter()
             .map(|((sleeve, slot), selection)| {
                 let strategy_id = selection.strategy_id.clone();
                 let previous = selection.previous.clone();
-                if turn_status != TurnStatus::Ok {
-                    return (
-                        sleeve,
-                        json!({
-                            "status":"discarded","slot":slot,"strategy_id":strategy_id,"previous":previous,
-                            "turn_status":turn_status,"reason":"turn_not_ok"
-                        }),
-                    );
-                }
-                let result = match sleeve {
-                    SleeveId::CashIntraday => apply_selection(
-                        self.c,
-                        self.cfg,
-                        &context.portfolio,
-                        &selection,
-                        &id,
-                        now,
-                        cutoff.unwrap_or(now),
-                    ),
-                    SleeveId::Options => {
-                        apply_options_selection(self.c, self.cfg, slot, &selection, &id, now)
-                    }
-                    SleeveId::CashSwing => (|| -> Result<_> {
-                        let root = crate::runtime::strategy_library::root(self.c)?;
-                        let policy = self.cfg.sleeve_policy(SleeveId::CashSwing)?;
-                        crate::runtime::strategy_library::Library::at(root).select_by_lane(
-                            selection.strategy_id.as_deref(),
-                            &policy,
-                            &selection.reason,
-                            Some(&id),
-                            now,
-                        )
-                    })(),
+                let discarded = |reason: &str| {
+                    json!({
+                        "status":"discarded","slot":slot,"strategy_id":strategy_id,"previous":previous,
+                        "turn_status":turn_status,"reason":reason
+                    })
                 };
-                let line = match result {
-                    Ok(resolved) => json!({
-                        "status":"applied","slot":slot,"strategy_id":strategy_id,"previous":previous,
-                        "active":match sleeve {
-                            SleeveId::CashIntraday => &resolved.active,
-                            SleeveId::Options | SleeveId::CashSwing => &strategy_id,
-                        },
-                        "lane_selection":resolved.lane_selection
-                    }),
+                if turn_status != TurnStatus::Ok {
+                    return (sleeve, discarded("turn_not_ok"));
+                }
+                let Some(terms) = self.decisions.as_ref() else {
+                    return (sleeve, discarded("desk_decision_terms_missing"));
+                };
+                let line = match super::mailbox::post(
+                    self.c,
+                    terms,
+                    &id,
+                    (sleeve, slot),
+                    &selection,
+                    (self.clock)(),
+                ) {
+                    Ok(decision) => {
+                        self.posted = true;
+                        json!({
+                            "status":"pending","slot":slot,"strategy_id":strategy_id,"previous":previous,
+                            "decision_id":decision.id,"valid_until_ms":decision.valid_until_ms
+                        })
+                    }
                     Err(error) => {
                         let code = crate::runtime::harness::failure_reason(error.as_ref());
                         outcome.status = TurnStatus::Error;
-                        outcome.error = Some("agent_strategy_select_apply_failed".into());
+                        outcome.error = Some("agent_strategy_select_post_failed".into());
                         json!({
                             "status":"failed","slot":slot,"strategy_id":strategy_id,"previous":previous,
-                            "error":code,"turn_error":"agent_strategy_select_apply_failed"
+                            "error":code,"turn_error":"agent_strategy_select_post_failed"
                         })
                     }
                 };
@@ -913,9 +819,10 @@ impl<'a> LaneRunner<'a> {
     }
 
     /// Answer queued research requests, one research turn each. A finished
-    /// turn posts its answer for the next desk brief; any other ending
-    /// fails the request, which is never run again. Requests a crashed pass
-    /// left running are failed first.
+    /// turn posts its answer for the next desk brief. A turn the agent's
+    /// crash or a shutdown cut off puts its request back in the queue; any
+    /// other ending fails it. Requests a crashed pass left running are
+    /// queued again first.
     pub(crate) fn research_requests(
         &mut self,
         trigger: &Value,
@@ -956,14 +863,19 @@ impl<'a> LaneRunner<'a> {
                 Ok(turn) => {
                     if turn.outcome.status != TurnStatus::Ok {
                         let error = turn.outcome.error.as_deref().unwrap_or("turn_not_ok");
-                        let reason = if error == "agent_preempted" {
+                        let interrupted = super::client::interrupted(error);
+                        let reason = if interrupted {
                             TransitionReason::Interrupted
                         } else {
                             TransitionReason::TurnFailed
                         };
-                        let failed =
+                        let failed = if interrupted {
                             self.requests
-                                .fail(&request.id, reason, Some(&turn.outcome.id), at)?;
+                                .requeue(&request.id, Some(&turn.outcome.id), at)?
+                        } else {
+                            self.requests
+                                .fail(&request.id, reason, Some(&turn.outcome.id), at)?
+                        };
                         // Ties the aborted turn to the request's durable queue outcome.
                         crate::runtime::diagnostics::note(
                             &self.c.directory,
@@ -971,15 +883,23 @@ impl<'a> LaneRunner<'a> {
                             "research_request_failed",
                             json!({"turn_id":turn.outcome.id,"request_id":request.id,
                                 "turn_error":crate::runtime::diagnostics::code(error),
-                                "queue_state":if failed {"failed"} else {"unchanged"},
+                                "queue_state":match (failed, interrupted) {
+                                (true, true) => "queued",
+                                (true, false) => "failed",
+                                (false, _) => "unchanged",
+                            },
                                 "queue_reason":reason.as_str()}),
                         );
                     }
                     turns.push(turn);
                 }
                 Err(error) => {
-                    self.requests
-                        .fail(&request.id, TransitionReason::TurnFailed, None, at)?;
+                    if super::client::interrupted(&error.to_string()) {
+                        self.requests.requeue(&request.id, None, at)?;
+                    } else {
+                        self.requests
+                            .fail(&request.id, TransitionReason::TurnFailed, None, at)?;
+                    }
                     return if turns.is_empty() {
                         Err(error)
                     } else {

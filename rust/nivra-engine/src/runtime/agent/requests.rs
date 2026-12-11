@@ -118,9 +118,11 @@ impl Requests {
         )
     }
 
-    /// Requests left running by a turn that no longer runs: its process is
-    /// gone, or it is this process, whose passes run one turn at a time and
-    /// call this before the next. Turn ids carry the process id.
+    /// Put requests left running by a turn that no longer runs back in the
+    /// queue: its process is gone, or it is this process, whose one
+    /// background worker runs one turn at a time and calls this before the
+    /// next. Turn ids carry the process id. A request still expires by its
+    /// own time to live.
     pub(crate) fn recover(&self, now: i64) -> Result<usize> {
         let running = lane_queue::list(
             &self.open()?,
@@ -130,7 +132,7 @@ impl Requests {
             now,
             usize::MAX,
         )?;
-        let mut failed = 0;
+        let mut requeued = 0;
         for message in running {
             let owner = message
                 .turn_id
@@ -140,18 +142,25 @@ impl Requests {
             let stale = owner.is_none_or(|pid| {
                 pid == std::process::id() || !Path::new(&format!("/proc/{pid}")).exists()
             });
-            if stale
-                && self.fail(
-                    &message.id,
-                    TransitionReason::Interrupted,
-                    message.turn_id.as_deref(),
-                    now,
-                )?
-            {
-                failed += 1;
+            if stale && self.requeue(&message.id, message.turn_id.as_deref(), now)? {
+                requeued += 1;
             }
         }
-        Ok(failed)
+        Ok(requeued)
+    }
+
+    /// Put a running request back in the queue: the turn answering it was
+    /// cut off by a crash or a shutdown, not by anything the request asked.
+    pub(crate) fn requeue(&self, id: &str, turn_id: Option<&str>, now: i64) -> Result<bool> {
+        lane_queue::transition(
+            &mut self.open()?,
+            id,
+            MessageState::Running,
+            MessageState::Queued,
+            TransitionReason::Interrupted,
+            turn_id,
+            now,
+        )
     }
 
     /// Publish an answer only while this turn still owns the running request.

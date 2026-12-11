@@ -655,9 +655,24 @@ const RESTART_MAX_MS: i64 = 60_000;
 
 pub(crate) type Spawner = Box<dyn FnMut() -> Result<AgentClient> + Send>;
 
+/// Whether a turn ended because its agent died, hung, could not start or was
+/// told to stop, rather than for anything the turn itself asked. Such work is
+/// run again.
+pub(crate) fn interrupted(error: &str) -> bool {
+    FATAL.contains(&error)
+        || matches!(
+            error,
+            "agent_preempted"
+                | "agent_spawn_failed"
+                | "agent_ready_timeout"
+                | "agent_restart_backoff"
+        )
+}
+
 /// The agent process under supervision. A process that dies, hangs or breaks
 /// the protocol is killed and started again after a bounded backoff; the turn
-/// it was serving ends as an error and is never sent again.
+/// it was serving ends as an error, and its lane job decides whether it runs
+/// again.
 pub(crate) struct Agent {
     spawn: Spawner,
     client: Option<AgentClient>,
@@ -739,6 +754,14 @@ impl Agent {
             self.failures = 0;
         }
         Ok(outcome)
+    }
+
+    /// Stop an idle process; the next turn starts a fresh one without any
+    /// backoff.
+    pub(crate) fn stop_idle(&mut self) {
+        if let Some(client) = self.client.take() {
+            let _ = client.shutdown();
+        }
     }
 
     pub(crate) fn shutdown(mut self) -> Result<()> {

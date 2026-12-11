@@ -28,7 +28,8 @@ pub(in crate::runtime) struct RankRequest {
     /// The book reset that was current when the request was made. A result
     /// from an earlier epoch belongs to a book the controller has left.
     pub(in crate::runtime) epoch: u64,
-    pub(in crate::runtime) scan: Scanner,
+    /// Shared with the pi lanes, which read the same copy.
+    pub(in crate::runtime) scan: Arc<Scanner>,
     /// The dated universe, shared: a request never copies it.
     pub(in crate::runtime) universe: Arc<Universe>,
     pub(in crate::runtime) settings: discovery::Settings,

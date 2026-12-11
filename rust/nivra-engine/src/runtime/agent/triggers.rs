@@ -1,7 +1,7 @@
 //! Deterministic triggers: Rust decides when a lane turn runs, the model
-//! decides what to do. The controller feeds one observation per scan cycle;
-//! the engine fires each trigger once, merges what arrives while a turn runs
-//! and hands the runner one lane at a time: desk, then research and review.
+//! decides what to do. The lane coordinator feeds one observation per
+//! controller snapshot; the engine fires each trigger once and the
+//! coordinator journals it as a durable lane job.
 use super::Lane;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -170,22 +170,6 @@ impl Trigger {
             observed_ms,
         }
     }
-
-    /// Whether this trigger should preempt an in-flight research/review turn.
-    /// Non-urgent desk triggers (`refusals`, `idle`, `quiet`, `open`,
-    /// `regime_changed`) still run first once the running turn finishes,
-    /// without aborting a research request mid-flight.
-    pub(crate) fn preempts_background(&self) -> bool {
-        matches!(
-            (self.kind, self.reason.as_str()),
-            (TriggerKind::PreOpen, _)
-                | (TriggerKind::Schedule, "pre_close")
-                | (
-                    TriggerKind::StrategyHealth,
-                    "failing" | "losing" | "fallback_while_eligible"
-                )
-        )
-    }
 }
 
 /// Where the session is. `Sealed` follows the close once the day is reported.
@@ -243,6 +227,8 @@ pub(crate) struct Observation<'a> {
     pub after_close_due: bool,
     /// A review turn is running; the after-close turn waits for it.
     pub review_running: bool,
+    /// Kinds with a job still queued or running.
+    pub open: &'a BTreeSet<TriggerKind>,
     /// Strategy execution is enabled: the desk lane chooses the strategy
     /// before the open and re-evaluates it at the open, on `regime_changed`,
     /// before the close and when the session goes quiet.
@@ -269,7 +255,6 @@ pub(crate) struct TriggerEngine {
     health_cooldown_until: BTreeMap<String, i64>,
     sealed: bool,
     after_close: bool,
-    pending: BTreeMap<Lane, Vec<Trigger>>,
 }
 
 impl TriggerEngine {
@@ -285,7 +270,7 @@ impl TriggerEngine {
     }
 
     /// Evaluate one scan cycle. Returns the triggers that fired, in priority
-    /// order; they are also queued for their lane.
+    /// order.
     pub(crate) fn observe(&mut self, o: &Observation<'_>) -> Vec<Trigger> {
         let mut fired = Vec::new();
         if o.phase.trading() {
@@ -300,7 +285,7 @@ impl TriggerEngine {
             self.pre_open(o, &mut fired);
         }
         self.strategy_search(o, &mut fired);
-        if o.requests_queued > 0 && !self.queued(TriggerKind::Request) {
+        if o.requests_queued > 0 && !o.open.contains(&TriggerKind::Request) {
             fired.push(Trigger::new(TriggerKind::Request, "lane_request", o.now));
         }
         if o.phase == Phase::Sealed && self.settings.review.seal && !self.sealed {
@@ -313,7 +298,7 @@ impl TriggerEngine {
             && o.after_close_due
             && !o.review_running
             && !self.after_close
-            && !self.queued(TriggerKind::Seal)
+            && !o.open.contains(&TriggerKind::Seal)
             && !fired
                 .iter()
                 .any(|trigger| trigger.kind == TriggerKind::Seal)
@@ -322,25 +307,16 @@ impl TriggerEngine {
             fired.push(Trigger::new(TriggerKind::AfterClose, "post_close", o.now));
         }
         fired.sort_by_key(|trigger| trigger.kind);
-        for trigger in &fired {
-            self.push(trigger.clone());
-        }
         fired
     }
 
     /// Rebuild what a restarted controller must not repeat from the
-    /// session's journal: the once-a-session triggers stay spent, the regime
-    /// and health cooldowns run from when they fired. A trigger that fired but no turn took or skipped waits again,
-    /// in the order it fired.
-    pub(crate) fn restore(&mut self, fired: Vec<Trigger>, mut taken: Vec<Trigger>) {
+    /// session's lane jobs: the once-a-session triggers stay spent, the
+    /// regime and health cooldowns run from when they fired. The jobs
+    /// themselves wait in the store.
+    pub(crate) fn restore<'t>(&mut self, fired: impl IntoIterator<Item = &'t Trigger>) {
         for trigger in fired {
-            self.spend(&trigger);
-            match taken.iter().position(|took| *took == trigger) {
-                Some(index) => {
-                    taken.swap_remove(index);
-                }
-                None => self.push(trigger),
-            }
+            self.spend(trigger);
         }
     }
 
@@ -372,48 +348,6 @@ impl TriggerEngine {
             (TriggerKind::AfterClose, _) => self.after_close = true,
             _ => {}
         }
-    }
-
-    /// Queue a trigger raised outside the scan cycle, such as the agenda a
-    /// review left.
-    pub(crate) fn push(&mut self, trigger: Trigger) {
-        self.pending
-            .entry(trigger.kind.lane())
-            .or_default()
-            .push(trigger);
-    }
-
-    fn queued(&self, kind: TriggerKind) -> bool {
-        self.pending
-            .get(&kind.lane())
-            .is_some_and(|queue| queue.iter().any(|trigger| trigger.kind == kind))
-    }
-
-    /// An urgent trigger is waiting for this lane that justifies preempting a
-    /// running research or review turn.
-    pub(crate) fn urgent_waiting(&self, lane: Lane) -> bool {
-        self.pending
-            .get(&lane)
-            .is_some_and(|queue| queue.iter().any(Trigger::preempts_background))
-    }
-
-    /// The next lane to run and every trigger merged into its turn: desk
-    /// first, then research and review.
-    pub(crate) fn next(&mut self) -> Option<(Lane, Vec<Trigger>)> {
-        for lane in [Lane::Desk, Lane::Research, Lane::Review] {
-            if let Some(mut batch) = self.pending.remove(&lane).filter(|queue| !queue.is_empty()) {
-                batch.sort_by_key(|trigger| trigger.kind);
-                return Some((lane, batch));
-            }
-        }
-        None
-    }
-
-    /// Put a batch back after its turn could not start, ahead of anything newer.
-    pub(crate) fn requeue(&mut self, lane: Lane, mut batch: Vec<Trigger>) {
-        let queue = self.pending.entry(lane).or_default();
-        batch.append(queue);
-        *queue = batch;
     }
 
     fn fills(&mut self, o: &Observation<'_>) {

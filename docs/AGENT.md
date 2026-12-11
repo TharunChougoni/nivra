@@ -67,6 +67,7 @@ and the [configuration guide](../packaging/rust/CONFIGURATION.md).
 | `max_tool_calls` | 1 to 200. Default 40. |
 | `compact_at_tokens` | Optional, 32,000 to 2,000,000. See [Compaction](#compaction). |
 | `triggers` | Optional trigger thresholds. See [Triggers](#triggers). |
+| `background_idle_ms` | 10,000 to 86,400,000. Default 600,000. How long the background pi process may sit idle before it stops. See [Lane jobs](#lane-jobs). |
 
 ### Agent directory
 
@@ -85,10 +86,11 @@ PI_CODING_AGENT_DIR=AGENT_DIR pi auth login mistral --api-key
 
 Rust's trigger engine
 ([triggers.rs](../rust/nivra-engine/src/runtime/agent/triggers.rs)) reads one
-observation per scan cycle. Each trigger fires once. Triggers that arrive while
-a turn runs merge into the next batch for their lane. The worker runs one turn
-at a time: desk first, then research and review. A waiting desk trigger
-aborts a running research or review turn with `agent_preempted`.
+observation per controller pass, on the lane coordinator thread. Each trigger
+fires once and becomes a durable [lane job](#lane-jobs) before any turn runs.
+Two pi processes serve the lanes: the desk's own, and a background one that
+research, review and the research loop share in turn, research first. A desk
+turn never waits behind research, and no turn is preempted.
 
 | Trigger | Lane | Fires when |
 | --- | --- | --- |
@@ -307,20 +309,59 @@ the day's quote tape and backtest them after costs. Rust creates
 never runs it twice. A spent research budget skips it with
 `agent_budget_exhausted`, like any other turn.
 
-A due desk turn is skipped outside the pre-open and trading phases, and when
-the book is halted, stopped or closed. Any turn is skipped when its lane is not
-configured or its budget is spent. Each outcome goes to `triggers.ndjson` as
-`fired`, `dispatched`, `skipped` or `deferred`.
+### Lane jobs
 
-A restarted controller reads this session's `triggers.ndjson` back before its
-first scan. A once-a-session trigger that already fired (`pre_open`, `open`,
-`pre_close`, `strategy_search`, `seal`, `after_close`) stays spent, the
-`regime_changed` and per-reason `strategy_health` cooldowns run from the
-original firing. A trigger that fired but
-was never dispatched or skipped is queued again with its original time. A turn
-that was running when the controller stopped counts as taken. A journal that
-cannot be read writes `trigger_restore_failed` to `diagnostics.ndjson` and the
-triggers start fresh.
+Every trigger is a row in the `lane_job` table of
+`<sessions_root>/research/research.sqlite` before any turn runs
+([jobs.rs](../rust/nivra-engine/src/runtime/agent/jobs.rs)). A row has its
+session, lane, trigger, state (`queued`, `running`, `done`, `failed` or
+`expired`), attempts (3 at most), deadline and an idempotency key. A second
+trigger with the same key (kind, reason and instrument) supersedes the queued
+row in place. A worker takes every due queued job of its lane as one batch
+and marks it `running` first.
+
+| Deadline | Job |
+| --- | --- |
+| The open | `pre_open` |
+| 15 minutes after it fired, and never past the close | Every other desk job |
+| `research.request_ttl_ms` after it fired | `request` |
+| 12 hours after it fired | Every other research and review job |
+
+A turn is aborted when its job's deadline passes. How each attempt ends:
+
+| Ending | Job |
+| --- | --- |
+| The turn completed ok | `done` |
+| The agent crashed, hung or broke the protocol, or the turn failed otherwise | `queued` again after the agent's restart backoff (at least 2 s), `failed` after the third attempt |
+| The deadline passed | `expired` |
+| The lane's budget is spent | `failed` |
+| A desk job outside the pre-open and trading phases, or on a halted, stopped or closed book | `expired` |
+| The provider's quota or rate limit, or the agent restarting | `queued` again without spending the attempt |
+
+Each `failed` or `expired` job writes `lane_job_lost` to `diagnostics.ndjson`
+and queues one `lane_job_lost` alert through `alert_webhook_file`. A stop
+leaves running jobs `running`. The next start puts this session's running
+jobs back in the queue without spending an attempt, expires every earlier
+session's open jobs with an alert, and keeps the once-a-session triggers
+(`pre_open`, `open`, `pre_close`, `strategy_search`, `seal`, `after_close`)
+and the `regime_changed` and `strategy_health` cooldowns spent from the
+session's jobs.
+
+The coordinator restarts a worker whose thread died and runs its batch
+again. A circuit breaker per model provider, shared by all lanes,
+parks a provider after a turn ends on a quota, usage or rate limit (1 minute,
+doubling to 30 minutes on each trip in a row). A lane whose model's provider
+is parked runs on its `fallback` model, or waits until the breaker resets; a
+success closes it. The desk's process runs for the session; the background
+process starts on demand and stops after `background_idle_ms`.
+
+The controller only publishes a snapshot of each pass: shared pointers to the
+book copy, the universe, the ranking and the scanner copy the last universe
+rank took. The coordinator fires triggers, runs the host's sleeve rotation and
+falls back to the market regime from that snapshot. Each worker builds its
+turn's evidence, brief and menu itself, from the snapshot and a read-only
+connection to the book. Only the option chain signals, which read the live
+scanner, run on the controller.
 
 ### Who enters cash positions
 
@@ -333,9 +374,10 @@ The desk lane chooses and supervises them: `pre_open`, `open`,
 `strategy_execution.fallback` lists a fallback, some strategy always runs:
 `strategy_select` with `null` is refused with
 `agent_strategy_select_fallback_required`, and an earlier stand-down keeps the
-first fallback running. A choice takes effect only after the turn that made it
+first fallback running. A choice reaches the book only after the turn that made it
 completes ok: a failed, aborted or cut-off turn leaves the running strategy
-alone and the turn journal records what it wanted. The host ratifies a cash
+alone and the turn journal records what it wanted. See
+[The desk mailbox](#the-desk-mailbox). The host ratifies a cash
 choice through its [rotation rule](#rotation-runs-in-code), checking the
 evidence against the turn's cutoff before it publishes the choice. Replacing
 the incumbent with an accepted version requires the host's completed
@@ -345,6 +387,37 @@ every switch. A switch the rule does not back fails the turn with
 `comparison_pending` or `comparison_required`. A configured `fallback:<name>`
 or a stand-down never waits on a missing, refused or stale comparison: the
 selection record carries `comparison_unavailable_fallback`.
+
+### The desk mailbox
+
+A desk turn never changes the book. Each `strategy_select` of a turn that
+completed ok becomes a `pending` row in the `desk_decision` table of
+`research.sqlite` ([mailbox.rs](../rust/nivra-engine/src/runtime/agent/mailbox.rs)):
+session, sleeve, slot, the job and turn, the trigger, the hash of the strategy
+menu the brief offered, the choice and its reason, the sleeve's writer
+generation the desk read, and `valid_until_ms`, the job's deadline. The turn
+journal records the selection as `pending` with its `decision_id`.
+
+At the top of each controller pass with a decision waiting, and once a
+minute for decisions `nivra agent-turn` posted, the controller applies or
+refuses each pending row, oldest first:
+
+| Refusal | When |
+| --- | --- |
+| `desk_decision_session_ended` | The decision belongs to an earlier session |
+| `desk_decision_out_of_window` | Its `valid_until_ms` passed: a pre-open choice still pending at the open is never applied |
+| `desk_decision_book_not_trading` | The book is halted, stopped or closed |
+| `desk_decision_risk_latched` | A book or sleeve risk latch blocks the sleeve |
+| The library's own code, such as `strategy_fallback_not_configured` | The choice is no longer on the menu or eligible, or an owner control overrides it |
+| `desk_decision_comparison_held` | The cash rotation rule holds the switch for a comparison |
+| `desk_decision_stale_generation` | The sleeve's writer moved since the desk read it, for example after a risk latch or the host rotation |
+
+An applied decision is written to the book's `desk_applied` table, keyed by
+the decision ID, in the transaction that checks the generation in
+`sleeve_writer`; then the library records the lane selection. The research
+row becomes `applied` or `refused` with its code, and `triggers.ndjson` gets a
+`desk_decision` line. A crash between the two writes leaves the row pending,
+and the next pass reconciles it from `desk_applied`.
 
 ### Who enters option positions
 
@@ -508,11 +581,12 @@ Requests sit in the `lane_messages` and `lane_message_events` tables of
 `max_open_requests` (4)
 are open, and each expires after `request_ttl_ms` (2 hours). One research pass
 answers up to four requests, one turn each. A finished answer goes into the
-next desk brief. A failed or preempted turn fails its request, which never
-runs again. The queue event records the turn ID, and the session's
+next desk brief. A turn the agent's crash or a shutdown cut off puts its
+request back in the queue (`interrupted`); any other failed turn fails its
+request, which never runs again. A request still expires by its own time to
+live. The queue event records the turn ID, and the session's
 `diagnostics.ndjson` gets a `research_request_failed` line with the turn ID,
-request ID, turn error (`agent_preempted` for a preemption) and the queue
-outcome. If publishing an answer fails, the turn reports
+request ID, turn error and the queue outcome (`queued` or `failed`). If publishing an answer fails, the turn reports
 `agent_research_answer_failed` and the artifact stays for audit.
 
 The review lane runs once per session, after the seal. Rust saves its redacted
@@ -532,7 +606,7 @@ Each lane has a daily allowance per session date in `model/agent/usage.json`.
   `agent_tool_budget_exhausted`. Research's coding tools do not count.
 - A turn cut off by a crash is charged once from its last usage checkpoint.
 
-A spent desk budget skips its turns. The host still checks for a completed
+A spent desk budget fails its jobs with an alert. The host still checks for a completed
 comparison when strategy health triggers a review.
 See [Rotation runs in code](#rotation-runs-in-code).
 
@@ -558,7 +632,7 @@ model output or tool call.
 | Authentication or entitlement failure, such as 401 or 403 (`auth`) | Yes |
 | Another provider rejection that pi does not retry (`rejected`) | Yes |
 | Timeout, 5xx, network error or context overflow | No |
-| Abort, preemption, budget or turn deadline | No |
+| Abort, shutdown, budget or turn deadline | No |
 
 The agent rewinds the session to before the brief and runs the brief once on
 the fallback. If Rust already served a tool call in the turn, it aborts with
@@ -649,7 +723,7 @@ research turn wrote becomes a library version.
 
 | File | Contents |
 | --- | --- |
-| `triggers.ndjson` | Fired, dispatched, skipped and deferred triggers, and strategy rotations |
+| `triggers.ndjson` | Strategy rotations, selection records, applied and refused desk decisions, and option chain failures. Lane jobs live in `research.sqlite` |
 | `turns/<turn-id>/` | The turn's archived tool calls and events |
 | `usage.json` | Daily spend per lane |
 | `memory.json` | The review text |

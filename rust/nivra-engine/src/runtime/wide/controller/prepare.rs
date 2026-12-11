@@ -164,9 +164,9 @@ impl Controller {
             self.retry = millis() + c.universe_prepare_retry_ms as i64;
             match result {
                 Ok(prepared) => {
-                    self.tradable = prepared.instruments.clone();
-                    self.tradable
-                        .extend(self.option_instruments.iter().cloned());
+                    let mut tradable = prepared.instruments.clone();
+                    tradable.extend(self.option_instruments.iter().cloned());
+                    self.tradable = Arc::new(tradable);
                     self.tradable_by_key = instrument_index(&self.tradable);
                     if let Ok(mut catalog) = self.instrument_catalog.lock() {
                         *catalog = Some(super::super::super::instrument_display::Catalog::new(
@@ -229,7 +229,7 @@ impl Controller {
                     }
                     self.p.options = Some(catalog);
                     self.p.fee_schedule = Some(c.fee_schedule()?);
-                    self.tradable.extend(instruments.iter().cloned());
+                    Arc::make_mut(&mut self.tradable).extend(instruments.iter().cloned());
                     self.tradable_by_key = instrument_index(&self.tradable);
                     self.option_instruments = instruments;
                     self.option_status = prepared.dashboard_projection();

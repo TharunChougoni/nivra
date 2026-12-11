@@ -218,7 +218,8 @@ pub(super) struct Controller {
     /// REST chain read covers exactly these, not the whole chain.
     feed_chain_silent: Vec<String>,
     option_universe: Option<options::OptionUniverse>,
-    tradable: Vec<Instrument>,
+    /// Shared with the pi lanes' snapshot; replaced, never edited in place.
+    tradable: Arc<Vec<Instrument>>,
     tradable_by_key: BTreeMap<String, usize>,
     /// Shared so one pass's session phases can read it beside `&mut self`.
     universe: Option<Arc<Universe>>,
@@ -246,7 +247,9 @@ pub(super) struct Controller {
     /// names a strategy. The swing sleeve has no executor yet.
     pub(super) runs: BTreeMap<SleeveId, super::strategy_run::StrategyRun>,
     /// The built-in ranking the last rank pass produced, best first.
-    live_ranking: Vec<super::super::agent::Ranked>,
+    live_ranking: Arc<Vec<super::super::agent::Ranked>>,
+    /// The scanner copy the last rank request took, shared with the pi lanes.
+    rank_scan: Option<Arc<Scanner>>,
     /// The discovery projection the last rank pass built, with its clock. The
     /// dashboard reuses it instead of projecting the universe again.
     discovery_projection: Option<(i64, Arc<serde_json::Value>)>,
@@ -285,8 +288,50 @@ pub(super) fn session_minute_ms(c: &Config, minute: u32) -> Option<i64> {
         .map(|stamp| stamp.timestamp_millis())
 }
 
-/// Market regime inputs from today's fresh scanner samples, the fallback when
-/// the index context has no regime facts.
+/// The market's regime from today's fresh scanner samples, the fallback when
+/// the index context has no regime facts. `None` until the samples and the
+/// session's minute returns can classify it.
+pub(crate) fn market_regime(
+    cfg: &planner::PlannerConfig,
+    scan: &Scanner,
+    features: &Mutex<FeatureStore>,
+    now: i64,
+) -> Option<super::super::agent::RegimeFacts> {
+    let regime_cfg = nivra_core::regime::RegimeConfig::default();
+    let max_age = cfg
+        .discovery
+        .as_ref()
+        .map_or(super::super::discovery::MAX_QUOTE_FRESHNESS_MS, |d| {
+            d.max_scan_age_ms
+        });
+    let minute_returns = features
+        .lock()
+        .ok()?
+        .market_minute_returns(regime_cfg.min_instruments);
+    let inputs = market_regime_inputs(scan, now, max_age, &minute_returns);
+    if inputs.instrument_count == 0
+        || inputs.minute_count == 0
+        || !inputs.session_return.is_finite()
+        || !inputs.opening_gap.is_finite()
+        || !inputs.realised_volatility.is_finite()
+        || !inputs.breadth.is_finite()
+    {
+        return None;
+    }
+    let label = nivra_core::regime::classify(&inputs, &regime_cfg).label();
+    Some(super::super::agent::RegimeFacts {
+        source: "market",
+        label,
+        session_return: inputs.session_return,
+        opening_gap: inputs.opening_gap,
+        realised_volatility: inputs.realised_volatility,
+        breadth: inputs.breadth,
+        instrument_count: inputs.instrument_count,
+        minute_count: inputs.minute_count,
+    })
+}
+
+/// Market regime inputs from today's fresh scanner samples.
 fn market_regime_inputs(
     scan: &Scanner,
     now: i64,
@@ -806,7 +851,7 @@ impl Controller {
             feed_chain_silent: Vec::new(),
             option_universe: None,
             tradable_by_key: instrument_index(&tradable),
-            tradable,
+            tradable: Arc::new(tradable),
             universe,
             stopping,
             display_catalog_started,
@@ -825,7 +870,8 @@ impl Controller {
             // The research lane's own slot (#237): never shared with trading turns.
             agent,
             runs,
-            live_ranking: Vec::new(),
+            live_ranking: Arc::default(),
+            rank_scan: None,
             discovery_projection: None,
             tape: super::tape::TapeWatch::default(),
             event_config_reason,
@@ -847,8 +893,11 @@ impl Controller {
         Ok(controller)
     }
 
-    /// Feed this pass to the pi lanes. A lane failure is reported and never
-    /// stops the controller: protection and fills stay deterministic.
+    /// Publish this pass to the pi lanes: a bounded snapshot of shared
+    /// pointers and small values. Triggers, rotation, briefs and turns run
+    /// off this thread; only the option chain signal, which reads the live
+    /// scanner, runs here. A lane failure never stops the controller:
+    /// protection and fills stay deterministic.
     fn agent_tick(&mut self, t: Now, decision_ready: bool, prepared: bool) {
         let (Some(agent), Some(cfg)) = (self.agent.as_mut(), self.event_config.as_ref()) else {
             return;
@@ -859,45 +908,10 @@ impl Controller {
             .map_or(0, |settings| settings.max_scan_age_ms);
         let ranked_at = self.discovery_projection.as_ref().map_or(0, |(at, _)| *at);
         let ranking = if t.now.saturating_sub(ranked_at).max(0) <= rank_max_age {
-            self.live_ranking.as_slice()
+            Arc::clone(&self.live_ranking)
         } else {
-            &[]
+            Arc::default()
         };
-        let regime = self.index_context.regime_facts().or_else(|| {
-            let regime_cfg = nivra_core::regime::RegimeConfig::default();
-            let max_age = cfg
-                .discovery
-                .as_ref()
-                .map_or(super::super::discovery::MAX_QUOTE_FRESHNESS_MS, |d| {
-                    d.max_scan_age_ms
-                });
-            let minute_returns = self
-                .feature_store
-                .lock()
-                .ok()?
-                .market_minute_returns(regime_cfg.min_instruments);
-            let inputs = market_regime_inputs(&self.scan, t.now, max_age, &minute_returns);
-            if inputs.instrument_count == 0
-                || inputs.minute_count == 0
-                || !inputs.session_return.is_finite()
-                || !inputs.opening_gap.is_finite()
-                || !inputs.realised_volatility.is_finite()
-                || !inputs.breadth.is_finite()
-            {
-                return None;
-            }
-            let label = nivra_core::regime::classify(&inputs, &regime_cfg).label();
-            Some(super::super::agent::RegimeFacts {
-                source: "market",
-                label,
-                session_return: inputs.session_return,
-                opening_gap: inputs.opening_gap,
-                realised_volatility: inputs.realised_volatility,
-                breadth: inputs.breadth,
-                instrument_count: inputs.instrument_count,
-                minute_count: inputs.minute_count,
-            })
-        });
         let strategy_health = self.runs.get_mut(&SleeveId::CashIntraday).and_then(|run| {
             let open = session_minute_ms(&self.config, self.config.execution.session_start_minute)?;
             let close = session_end_ms(&self.config)?;
@@ -920,28 +934,52 @@ impl Controller {
             .filter_map(|key| Some((key.to_owned(), options.get(key)?.clone())))
             .collect()
         };
-        let cycle = super::super::agent::service::Cycle {
-            c: &self.config,
-            cfg,
+        let snapshot = super::super::agent::service::LaneSnapshot {
             now: t.now,
             minute: t.m,
             sealed: self.reported && t.day >= self.config.session,
-            portfolio: &self.p,
-            instruments: &self.tradable,
-            ranking,
             decision_ready,
             prepared,
-            scanner: &self.scan,
-            store: &self.feature_store,
+            portfolio: Arc::new(self.p.clone()),
+            instruments: Arc::clone(&self.tradable),
+            ranking,
+            scanner: self.rank_scan.clone(),
+            features: Arc::clone(&self.feature_store),
             index: (self.config.index_feeds.enabled || self.derivatives_context.is_some())
                 .then(|| market_context(&self.index_context, self.derivatives_context.as_ref())),
-            regime,
-            strategy_health: strategy_health.as_ref(),
+            regime: self.index_context.regime_facts(),
+            strategy_health,
             options_status,
-            option_archive: self.archive.as_ref().map(|writer| &writer.options),
-            spot: super::super::options::spot_quote(&self.index_context, &self.config, t.now),
         };
-        match agent.tick(&cycle, &mut self.db) {
+        let phase = agent.phase(&snapshot);
+        let signals = agent.record_option_signals(
+            &self.scan,
+            &self.p,
+            super::super::options::spot_quote(&self.index_context, &self.config, t.now).as_ref(),
+            (t.now, t.m, phase),
+            self.archive.as_ref().map(|writer| &writer.options),
+        );
+        agent.offer(snapshot);
+        self.note_agent_failure(t.now, signals);
+    }
+
+    /// Apply or refuse the desk's pending decisions, at the top of a pass.
+    pub(super) fn apply_desk_decisions(&mut self, now: i64) {
+        let (Some(agent), Some(cfg)) = (self.agent.as_mut(), self.event_config.as_ref()) else {
+            return;
+        };
+        let applied = agent.apply_mailbox(&mut super::super::agent::mailbox::Book {
+            c: &self.config,
+            cfg,
+            db: &mut self.db,
+            portfolio: &self.p,
+            now,
+        });
+        self.note_agent_failure(now, applied);
+    }
+
+    fn note_agent_failure(&mut self, now: i64, result: Result<()>) {
+        match result {
             Ok(()) => self.agent_failure = None,
             Err(error) => {
                 let reason = failure_code(error.as_ref());
@@ -950,7 +988,7 @@ impl Controller {
                 if self.agent_failure.as_deref() != Some(reason.as_str()) {
                     diagnostics::note(
                         &self.config.directory,
-                        t.now,
+                        now,
                         "failure",
                         serde_json::json!({"stage":"agent_lanes","reason":diagnostics::code(&reason)}),
                     );

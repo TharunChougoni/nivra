@@ -31,7 +31,7 @@ pub(in crate::runtime) fn controller_passes(
         "received_ms": millis(),
     }))?;
     let universe = Arc::new(universe);
-    ctl.tradable = universe.instruments.clone();
+    ctl.tradable = Arc::new(universe.instruments.clone());
     ctl.universe = Some(Arc::clone(&universe));
     ctl.scan = seed.scan;
     ctl.scan.settings = c.execution.clone();
@@ -149,16 +149,20 @@ pub(in crate::runtime) fn controller_passes(
 }
 
 /// The pi lanes' controller stage. A research request waits before every
-/// pass, so each pass that finds the lanes idle starts a turn: the turn's
-/// evidence over the full scanner, its brief and its journal lines. The agent
-/// process never starts (its node path does not exist), so each turn ends at
-/// once. The archive's daily-bar read is left out: it needs TimescaleDB.
+/// pass, so the lanes keep starting turns: each builds its evidence over the
+/// full scanner and its brief, now on a lane worker. The agent process never
+/// starts (its node path does not exist), so each attempt ends at once. The
+/// archive's daily-bar read is left out: it needs TimescaleDB.
 fn agent_passes(ctl: &mut Controller) -> Result<serde_json::Value> {
     use crate::runtime::lane_queue::{self, MessageBody};
-    if ctl.agent.is_none() {
+    let (Some(agent), Some(cfg)) = (ctl.agent.take(), ctl.event_config.clone()) else {
         return Err("bench_agent_required".into());
-    }
+    };
+    agent.stop();
     Arc::make_mut(&mut ctl.config).market_archive = None;
+    ctl.agent = super::super::super::agent::service::LaneService::start(&ctl.config, &cfg);
+    // The copy a rank request takes, which the lanes' evidence reads.
+    ctl.rank_scan = Some(Arc::new(ctl.scan.clone()));
     let session = ctl.config.session.to_string();
     let mut research = crate::runtime::autoresearch::open(&ctl.config)?.into_connection();
     let mut agent_us = Vec::new();
@@ -186,5 +190,13 @@ fn agent_passes(ctl: &mut Controller) -> Result<serde_json::Value> {
         agent_us.push(t0.elapsed().as_micros());
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(serde_json::json!({"controller_thread": percentiles_us(agent_us)}))
+    // Each journalled turn was refused only after a worker built its
+    // evidence and brief off this thread; the agent's restart backoff after
+    // each failed start paces them.
+    std::thread::sleep(Duration::from_secs(2));
+    let turns = fs::read_to_string(ctl.config.directory.join("model/agent/turns.ndjson"))
+        .unwrap_or_default()
+        .lines()
+        .count();
+    Ok(serde_json::json!({"controller_thread": percentiles_us(agent_us), "worker_turns": turns}))
 }

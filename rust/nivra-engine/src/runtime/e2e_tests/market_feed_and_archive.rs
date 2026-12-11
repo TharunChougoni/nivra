@@ -188,7 +188,7 @@ fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
     let requests = (1..=3)
         .map(|epoch| RankRequest {
             epoch,
-            scan: scan.clone(),
+            scan: std::sync::Arc::new(scan.clone()),
             universe: Arc::clone(&universe),
             settings: settings.clone(),
             now,
@@ -234,7 +234,7 @@ fn e2e_universe_rank_worker_matches_inline_rank_coalesces_and_stops() {
     // Dropped mid-rank: the thread finishes that rank, exits and is joined.
     worker.request(RankRequest {
         epoch: 4,
-        scan,
+        scan: std::sync::Arc::new(scan),
         universe,
         settings,
         now,

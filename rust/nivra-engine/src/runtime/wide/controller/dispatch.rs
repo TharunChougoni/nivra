@@ -117,6 +117,9 @@ impl Controller {
         let active = self.active;
         self.track_feed_activity(now, active);
         timer.phase("session_state");
+        // The desk's pending decisions, before this pass trades on them.
+        self.apply_desk_decisions(now);
+        let desk_decisions = timer.phase("desk_decisions");
         if active {
             self.trade_session(t, events, true)?;
             let elapsed = timer.phase("trade_session");
@@ -173,7 +176,7 @@ impl Controller {
             history_admitted && self.universe.is_some() && self.read_failures.trading().is_none(),
         );
         let elapsed = timer.phase("agent");
-        self.latency.record(Stage::Agent, elapsed);
+        self.latency.record(Stage::Agent, elapsed + desk_decisions);
         self.drain_pushed()?;
         // Outside every ledger write, and before a rollover moves the book.
         self.flush_latency(millis(), false);

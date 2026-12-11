@@ -122,14 +122,6 @@ impl TriggerEngine {
                     .health_cooldown_until
                     .get(reason)
                     .is_none_or(|until| observation.now >= *until)
-                && !self
-                    .pending
-                    .get(&TriggerKind::StrategyHealth.lane())
-                    .is_some_and(|pending| {
-                        pending.iter().any(|trigger| {
-                            trigger.kind == TriggerKind::StrategyHealth && trigger.reason == reason
-                        })
-                    })
             {
                 self.health_cooldown_until.insert(
                     reason.to_owned(),

@@ -1,55 +1,44 @@
-//! The controller's side of the pi lanes. Each scan cycle feeds the trigger
-//! engine; a due lane turn runs on one worker thread that owns the agent
-//! process. Option chain signals go to the archive and start no turn.
-use super::brief::{self, Brief, Facts, RegimeFacts, SessionFacts};
-use super::client::{Agent, AgentClient};
-use super::lanes::{self, LaneRunner, TurnContext};
-use super::protocol::{TurnStatus, Usage};
-use super::requests::Requests;
-use super::triggers::{Observation, Phase, Ranked, Trigger, TriggerEngine, TriggerKind};
-use super::{AgentMode, AgentSettings, Lane};
+//! The controller's side of the pi lanes. Each pass the controller publishes
+//! a bounded, immutable [`LaneSnapshot`] and applies the desk's pending
+//! decisions; everything else runs off the controller thread. A coordinator
+//! thread fires triggers, journals each as a durable lane job, rotates the
+//! sleeves and hands batches to two workers: a persistent desk worker and a
+//! background worker that research, review and the research loop share in
+//! turn. Option chain signals go to the archive and start no turn.
+use super::brief::RegimeFacts;
+use super::client::AgentClient;
+use super::mailbox;
+use super::triggers::{Phase, Ranked};
+use super::{AgentSettings, Lane};
 use crate::runtime::market_archive::options::OptionWriter;
 use crate::runtime::options::{SpotQuote, chain, signal};
-use crate::runtime::planner::{self, Backend, PlannerConfig};
-use crate::runtime::strategy_library::{self, Library, choice};
-use crate::runtime::strategy_rotation;
+use crate::runtime::planner::{Backend, PlannerConfig};
 use crate::runtime::strategy_rotation::selection::SelectionRecord;
-use crate::runtime::wide::strategy_run;
-use crate::runtime::{Config, Connection, Result, autoresearch, decision_evidence};
+use crate::runtime::wide::strategy_run::StrategyHealth;
+use crate::runtime::{Config, Result, decision_evidence};
 use nivra_core::execution::{Instrument, Portfolio, Scanner};
 use nivra_core::feature_store::FeatureStore;
 use nivra_store::market_archive::options::OptionEvidence;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, channel, sync_channel};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+mod coordinator;
 mod rotation;
+mod worker;
 
-const CONTEXT_RETRY_MS: i64 = 5_000;
+pub(crate) use worker::WorkerKind;
 
-fn strategy_search_task(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
-    let window = cfg
-        .research_tools
-        .as_ref()
-        .and_then(|r| r.candidate_compute.as_ref())
-        .and_then(|candidate| candidate.strategy.as_ref())
-        .map(|settings| {
-            crate::runtime::harness::research::RecentArchiveWindow::resolve(c, settings, now)
-                .map_or_else(
-                    |reason| json!({"unavailable":reason}),
-                    |window| json!(window),
-                )
-        });
-    json!({"kind":"strategy_search","session":c.session.to_string(),"recent_archive":window})
-}
+/// How often the controller looks for decisions posted by another process,
+/// such as `nivra agent-turn`, without being told.
+const MAILBOX_POLL_MS: i64 = 60_000;
 
-/// Serves intraday context from the controller's frozen evidence snapshot.
-/// It never calls a model: pi owns every model call.
+/// Serves intraday context from the evidence snapshot a turn captured. It
+/// never calls a model: pi owns every model call.
 pub(crate) struct LaneBackend(pub Option<decision_evidence::Snapshot>);
 
 impl Backend for LaneBackend {
@@ -76,140 +65,93 @@ pub(crate) fn ranking(projection: &Value) -> Vec<Ranked> {
         .collect()
 }
 
-/// Everything one scan cycle offers the lanes.
-pub(crate) struct Cycle<'a> {
-    pub c: &'a Config,
-    pub cfg: &'a PlannerConfig,
+/// What one controller pass offers the lanes. Bounded and immutable: shared
+/// pointers to state the controller already holds and small values, never a
+/// copy of the scanner. The scanner is the copy the last rank request took.
+pub(crate) struct LaneSnapshot {
     pub now: i64,
     pub minute: u32,
     pub sealed: bool,
-    pub portfolio: &'a Portfolio,
-    pub instruments: &'a [Instrument],
-    pub ranking: &'a [Ranked],
     pub decision_ready: bool,
     /// History, universe and book are ready for today's session, before or
     /// during it: the pre-open strategy choice may run.
     pub prepared: bool,
-    pub scanner: &'a Scanner,
+    pub portfolio: Arc<Portfolio>,
+    pub instruments: Arc<Vec<Instrument>>,
+    pub ranking: Arc<Vec<Ranked>>,
+    pub scanner: Option<Arc<Scanner>>,
     /// Locked only while a turn's evidence snapshot is captured, so the
     /// strategy worker never waits on a model turn.
-    pub store: &'a std::sync::Mutex<FeatureStore>,
+    pub features: Arc<Mutex<FeatureStore>>,
     pub index: Option<Value>,
+    /// The index feeds' regime; the coordinator falls back to the market's.
     pub regime: Option<RegimeFacts>,
-    pub strategy_health: Option<&'a strategy_run::StrategyHealth>,
+    pub strategy_health: Option<StrategyHealth>,
     /// The options executor's last published status, for the desk brief.
     pub options_status: Value,
-    /// Fresh Nifty spot when the option universe is enabled.
-    pub spot: Option<SpotQuote>,
-    pub(in crate::runtime) option_archive: Option<&'a OptionWriter>,
 }
 
-/// A lane turn ready to hand the worker.
-struct Prepared {
-    job: Job,
-    consumes_agenda: bool,
+/// How a lane worker starts its agent process; tests pass a scripted one.
+pub(crate) type SpawnAgent = Arc<dyn Fn(WorkerKind) -> Result<AgentClient> + Send + Sync>;
+
+/// The lanes' clock in epoch milliseconds.
+pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// What the coordinator hears from the controller and the workers.
+enum Notice {
+    Snapshot,
+    Finished(WorkerKind, Box<worker::Finished>),
+    Stop,
 }
 
-struct Job {
-    c: Config,
-    cfg: PlannerConfig,
-    work: Work,
+/// State the controller and the coordinator share.
+#[derive(Default)]
+pub(super) struct Shared {
+    snapshot: Mutex<Option<Arc<LaneSnapshot>>>,
+    status: Mutex<(Value, Value)>,
+    /// A decision was posted since the controller last applied the mailbox.
+    mailbox: AtomicBool,
 }
 
-struct Work {
-    lane: Lane,
-    triggers: Vec<Trigger>,
-    brief: Brief,
-    context: TurnContext,
-    /// One research-loop step instead of a lane turn: today's calendar facts.
-    research_loop: Option<(bool, bool, chrono::NaiveDate)>,
+impl Shared {
+    pub(super) fn take_snapshot(&self) -> Option<Arc<LaneSnapshot>> {
+        self.snapshot.lock().ok()?.take()
+    }
+    pub(super) fn publish(&self, status: Value, research_loop: Value) {
+        if let Ok(mut slot) = self.status.lock() {
+            *slot = (status, research_loop);
+        }
+    }
+    pub(super) fn decision_posted(&self) {
+        self.mailbox.store(true, Ordering::Release);
+    }
 }
 
-/// One finished job, as the controller settles it.
-struct Done {
-    lane: Lane,
-    triggers: Vec<Trigger>,
-    turns: Vec<Value>,
-    review: Option<String>,
-    /// The after-close research turn's closing text.
-    after_close: Option<String>,
-    error: Option<String>,
-    /// The agent is restarting; the batch may run again from this time.
-    retry_at_ms: Option<i64>,
-    /// What a research-loop step did.
-    loop_report: Option<autoresearch::StepReport>,
-}
-
-/// One research-loop step on the lane worker, which owns the agent.
-fn loop_step(
-    runner: &mut LaneRunner<'_>,
-    job: &mut Work,
-    (trading_today, sealed_today, last_sealed): (bool, bool, chrono::NaiveDate),
-) -> Result<autoresearch::StepReport> {
-    let (c, cfg) = (runner.c, runner.cfg);
-    let preempt = runner.preempt.clone();
-    let stop = move || preempt.load(Ordering::Acquire) || autoresearch::cli::host_pressure();
-    let owner = format!("controller:{}", std::process::id());
-    let mut tape = |day| autoresearch::cli::archive_covers(c, day);
-    let clock = crate::runtime::millis;
-    autoresearch::step(&mut autoresearch::Step {
-        c,
-        cfg,
-        owner: &owner,
-        clock: &clock,
-        turns: &mut autoresearch::cli::RunnerTurns {
-            runner,
-            context: &mut job.context,
-        },
-        stop: &stop,
-        tape: &mut tape,
-        trading_today,
-        sealed_today,
-        last_sealed,
-    })
+/// Everything that starts a coordinator, kept so a dead one can be started
+/// again.
+#[derive(Clone)]
+struct Start {
+    c: Arc<Config>,
+    cfg: Arc<PlannerConfig>,
+    settings: AgentSettings,
+    spawn: SpawnAgent,
+    clock: Clock,
 }
 
 pub(crate) struct LaneService {
-    mode: AgentMode,
-    settings: AgentSettings,
-    engine: TriggerEngine,
-    jobs: Option<SyncSender<Job>>,
-    done: Receiver<Done>,
-    worker: Option<JoinHandle<()>>,
-    preempt: Arc<AtomicBool>,
-    busy: Option<Lane>,
-    hold_until_ms: i64,
-    agenda: Option<String>,
+    start: Start,
+    shared: Arc<Shared>,
+    notices: Sender<Notice>,
+    coordinator: Option<JoinHandle<()>>,
     option_signals: signal::SignalState,
     /// Why the chain could not be built, journalled once per change.
     chain_failure: Option<String>,
-    /// The session and incumbent the host last queued a comparison for.
-    comparison_asked: Option<(chrono::NaiveDate, String, i64)>,
-    /// When the host last checked the options sleeve's running version for a
-    /// session loss.
-    options_rotation_at: i64,
-    /// This process claimed the after-close marker, so a requeued batch may
-    /// still run its turn.
-    after_close_claimed: bool,
-    /// When the research loop may step next.
-    loop_next_ms: i64,
-    /// The loop state the dashboard reads, refreshed every few seconds.
-    loop_status: (i64, Value),
-    status: Value,
-    reads: Reads,
+    mailbox_checked_ms: i64,
 }
 
-/// Files every tick reads, parsed again only after they change.
-#[derive(Default)]
-struct Reads {
-    spend: lanes::SpendReader,
-    supervision: strategy_run::SupervisionReader,
-    research_loop: autoresearch::StatusReader,
-}
-
-fn append(c: &Config, file: &str, line: &Value) -> Result<()> {
-    let root = lanes::root(c);
-    lanes::private_dir(&root)?;
+pub(super) fn append(c: &Config, file: &str, line: &Value) -> Result<()> {
+    let root = super::lanes::root(c);
+    super::lanes::private_dir(&root)?;
     let mut out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -235,422 +177,146 @@ pub(super) fn record_selection(c: &Config, record: &SelectionRecord) -> Result<b
     Ok(changed)
 }
 
-fn primary(triggers: &[Trigger]) -> Value {
-    let first = triggers.first();
-    json!({"kind":first.map(|t| t.kind),"reason":first.map(|t| t.reason.as_str()),"triggers":triggers})
-}
-
-fn turn_summary(turn: &lanes::LaneTurn) -> Value {
-    json!({"turn_id":turn.outcome.id,"lane":turn.outcome.lane,"status":turn.outcome.status,
-        "error":turn.outcome.error,"usage":turn.outcome.usage,"model":turn.outcome.model,
-        "provider":turn.outcome.provider,"fallback":turn.outcome.fallback,"tool_calls":turn.outcome.tool_calls.len(),
-        "elapsed_ms":turn.outcome.elapsed_ms})
-}
-
-/// Run one job on the worker's agent. Research batches answer every queued
-/// request; any other research trigger gets one turn about its task.
-fn run(runner: &mut LaneRunner<'_>, job: &mut Work) -> Done {
-    let mut trigger = primary(&job.triggers);
-    trigger["cutoff_ms"] = json!(job.brief.session.now_ms);
-    let mut done = Done {
-        lane: job.lane,
-        triggers: job.triggers.clone(),
-        turns: Vec::new(),
-        review: None,
-        after_close: None,
-        error: None,
-        retry_at_ms: None,
-        loop_report: None,
-    };
-    let result = (|| -> Result<()> {
-        if let Some(calendar) = job.research_loop {
-            done.loop_report = Some(loop_step(runner, job, calendar)?);
-            return Ok(());
-        }
-        match job.lane {
-            Lane::Research => {
-                if job.triggers.iter().any(|t| t.kind == TriggerKind::Request) {
-                    for turn in runner.research_requests(&trigger, &job.brief, &mut job.context)? {
-                        done.turns.push(turn_summary(&turn));
-                    }
-                }
-                if job.triggers.iter().any(|t| t.kind != TriggerKind::Request)
-                    && !runner.preempt.load(Ordering::Acquire)
-                {
-                    let turn = runner.turn(
-                        Lane::Research,
-                        trigger.clone(),
-                        json!(job.brief.render()?),
-                        &mut job.context,
-                    )?;
-                    done.turns.push(turn_summary(&turn));
-                    if turn.outcome.status == TurnStatus::Ok
-                        && job
-                            .triggers
-                            .iter()
-                            .any(|t| t.kind == TriggerKind::AfterClose)
-                    {
-                        let text = crate::runtime::transcript::redact(&json!(turn.outcome.text));
-                        done.after_close = text.as_str().map(str::to_owned);
-                    }
-                }
-            }
-            Lane::Desk => {
-                let turn = runner.desk(trigger, job.brief.clone(), &mut job.context)?;
-                done.turns.push(turn_summary(&turn));
-            }
-            Lane::Review => {
-                let turn = runner.review(trigger, &job.brief, &mut job.context)?;
-                done.turns.push(turn_summary(&turn));
-                if turn.outcome.status == TurnStatus::Ok {
-                    let text = crate::runtime::transcript::redact(&json!(turn.outcome.text));
-                    done.review = text.as_str().map(str::to_owned);
-                }
-            }
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let reason = error.to_string();
-        if reason == "agent_restart_backoff" {
-            done.retry_at_ms = runner.agent.retry_at_ms();
-        }
-        done.error = Some(reason);
-    }
-    done
-}
-
-fn work(
-    settings: AgentSettings,
-    preempt: Arc<AtomicBool>,
-    jobs: Receiver<Job>,
-    out: std::sync::mpsc::Sender<Done>,
-) {
-    let spawn_settings = settings.clone();
-    let mut agent = Agent::new(Box::new(move || AgentClient::spawn(&spawn_settings, &[])));
-    let clock = crate::runtime::millis;
-    for job in jobs {
-        let Job { c, cfg, mut work } = job;
-        let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
-        runner.preempt = preempt.clone();
-        let done = run(&mut runner, &mut work);
-        drop(runner);
-        if out.send(done).is_err() {
-            break;
-        }
-    }
-    let _ = agent.shutdown();
-}
-
-/// Newest bytes of `triggers.ndjson` a restart reads back.
-const TRIGGER_JOURNAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
-
-/// One `triggers.ndjson` line as a restart reads it back.
-#[derive(serde::Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-enum Journaled {
-    Fired {
-        trigger: Trigger,
-    },
-    Dispatched {
-        triggers: Vec<Trigger>,
-    },
-    Skipped {
-        triggers: Vec<Trigger>,
-    },
-    #[serde(other)]
-    Other,
-}
-
-/// The session's fired triggers, and those a turn took or skipped, in
-/// journal order. A missing journal holds none. A line that does not parse,
-/// such as a final line a crash cut off, is no evidence and is passed over.
-fn journaled_triggers(c: &Config) -> Result<(Vec<Trigger>, Vec<Trigger>)> {
-    let path = lanes::root(c).join("triggers.ndjson");
-    let bytes = match crate::read_bounded(&path, TRIGGER_JOURNAL_MAX_BYTES) {
-        Ok(bytes) => bytes,
-        Err(()) if !path.exists() => return Ok(Default::default()),
-        Err(()) => return Err("agent_trigger_journal_unreadable".into()),
-    };
-    let (mut fired, mut taken) = (Vec::new(), Vec::new());
-    for line in bytes.split(|byte| *byte == b'\n') {
-        match serde_json::from_slice(line) {
-            Ok(Journaled::Fired { trigger }) => fired.push(trigger),
-            Ok(Journaled::Dispatched { triggers } | Journaled::Skipped { triggers }) => {
-                taken.extend(triggers)
-            }
-            Ok(Journaled::Other) | Err(_) => {}
-        }
-    }
-    Ok((fired, taken))
-}
-
 impl LaneService {
     /// `None` without a `planner.agent` block: no agent process, no triggers.
-    /// The trigger engine resumes from this session's journal, so a restart
-    /// does not fire again what already fired.
     pub(crate) fn start(c: &Config, cfg: &PlannerConfig) -> Option<Self> {
         let settings = cfg.agent.clone()?;
-        let mut engine = TriggerEngine::new(settings.triggers());
-        match journaled_triggers(c) {
-            Ok((fired, taken)) => engine.restore(fired, taken),
-            Err(error) => crate::runtime::diagnostics::note(
-                &c.directory,
-                crate::runtime::millis(),
-                "trigger_restore_failed",
-                json!({"reason":crate::runtime::failure_code(error.as_ref())}),
-            ),
-        }
-        let (jobs, inbox) = sync_channel(1);
-        let (out, done) = channel();
-        let preempt = Arc::new(AtomicBool::new(false));
-        let worker_settings = settings.clone();
-        let worker_preempt = preempt.clone();
-        let worker = std::thread::Builder::new()
-            .name("nivra-agent-lanes".into())
-            .spawn(move || work(worker_settings, worker_preempt, inbox, out))
-            .ok()?;
+        let spawn_settings = settings.clone();
+        Self::start_with(
+            c,
+            cfg,
+            Arc::new(move |_| AgentClient::spawn(&spawn_settings, &[])),
+            Arc::new(crate::runtime::millis),
+        )
+    }
+
+    /// Start the lanes with `spawn` starting each worker's agent.
+    pub(crate) fn start_with(
+        c: &Config,
+        cfg: &PlannerConfig,
+        spawn: SpawnAgent,
+        clock: Clock,
+    ) -> Option<Self> {
+        let start = Start {
+            c: Arc::new(c.clone()),
+            cfg: Arc::new(cfg.clone()),
+            settings: cfg.agent.clone()?,
+            spawn,
+            clock,
+        };
+        let shared = Arc::new(Shared::default());
+        // A restart reconciles what an earlier process left in the mailbox.
+        shared.mailbox.store(true, Ordering::Release);
+        let (notices, coordinator) = coordinator::spawn(start.clone(), Arc::clone(&shared)).ok()?;
         Some(Self {
-            mode: settings.mode,
-            engine,
-            settings,
-            jobs: Some(jobs),
-            done,
-            worker: Some(worker),
-            preempt,
-            busy: None,
-            hold_until_ms: 0,
-            agenda: None,
+            start,
+            shared,
+            notices,
+            coordinator: Some(coordinator),
             option_signals: signal::SignalState::default(),
             chain_failure: None,
-            comparison_asked: None,
-            options_rotation_at: 0,
-            after_close_claimed: false,
-            loop_next_ms: 0,
-            loop_status: (i64::MIN, Value::Null),
-            status: json!({"status":"idle"}),
-            reads: Reads::default(),
+            mailbox_checked_ms: i64::MIN,
         })
+    }
+
+    /// Hand the coordinator this pass. A snapshot it has not read yet is
+    /// replaced, never queued.
+    pub(crate) fn offer(&mut self, snapshot: LaneSnapshot) {
+        self.supervise();
+        let replaced = match self.shared.snapshot.lock() {
+            Ok(mut slot) => slot.replace(Arc::new(snapshot)).is_some(),
+            Err(_) => return,
+        };
+        if !replaced {
+            let _ = self.notices.send(Notice::Snapshot);
+        }
+    }
+
+    /// Start the coordinator again when it died. Its jobs wait in the store.
+    fn supervise(&mut self) {
+        if !self
+            .coordinator
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
+            return;
+        }
+        if let Some(dead) = self.coordinator.take() {
+            let _ = dead.join();
+        }
+        crate::runtime::diagnostics::note(
+            &self.start.c.directory,
+            (self.start.clock)(),
+            "agent_coordinator_restarted",
+            json!({}),
+        );
+        if let Ok((notices, handle)) =
+            coordinator::spawn(self.start.clone(), Arc::clone(&self.shared))
+        {
+            self.notices = notices;
+            self.coordinator = Some(handle);
+        }
     }
 
     /// The research loop: its last step, budget left and latest verdict.
     pub(crate) fn research_loop_status(&self) -> Value {
-        self.loop_status.1.clone()
+        self.shared
+            .status
+            .lock()
+            .map(|status| status.1.clone())
+            .unwrap_or(Value::Null)
     }
 
     pub(crate) fn status(&self) -> Value {
-        self.status.clone()
+        self.shared
+            .status
+            .lock()
+            .map(|status| status.0.clone())
+            .unwrap_or_else(|_| json!({"status":"unavailable"}))
     }
 
     /// Ranks of the live ranking that count as the top K.
     pub(crate) fn top_k(&self) -> usize {
-        self.engine.settings().desk.top_k
+        self.start.settings.triggers().desk.top_k
     }
 
-    fn fraction(&self, lane: Lane, spent: &BTreeMap<String, Usage>) -> f64 {
-        let Ok(settings) = self.settings.lane(lane) else {
-            return 1.0;
-        };
-        let used = spent.get(lane.as_str()).cloned().unwrap_or_default();
-        (used.calls as f64 / settings.daily_calls as f64)
-            .max(used.cost_usd / settings.daily_cost_usd)
-            .clamp(0.0, 1.0)
-    }
-
-    /// One scan cycle: settle a finished turn, evaluate triggers and start the
-    /// next due turn. Lane failures are journalled; they never stop trading.
-    pub(crate) fn tick(&mut self, cycle: &Cycle<'_>, db: &mut Connection) -> Result<()> {
-        let c = cycle.c;
-        match self.done.try_recv() {
-            Ok(done) => self.settle(cycle, done)?,
-            Err(TryRecvError::Disconnected) if self.busy.is_some() => {
-                self.busy = None;
-                self.status = json!({"status":"unavailable","reason":"agent_worker_exited"});
-            }
-            Err(_) => {}
+    /// Apply or refuse the desk's pending decisions when one was posted, and
+    /// once a minute for decisions another process posted.
+    pub(crate) fn apply_mailbox(&mut self, book: &mut mailbox::Book<'_>) -> Result<()> {
+        let told = self.shared.mailbox.swap(false, Ordering::AcqRel);
+        if !told && book.now.saturating_sub(self.mailbox_checked_ms) < MAILBOX_POLL_MS {
+            return Ok(());
         }
-        if cycle.now.saturating_sub(self.loop_status.0) >= 15_000 {
-            self.loop_status = (
-                cycle.now,
-                self.reads.research_loop.read(c, cycle.cfg, cycle.now),
-            );
-        }
-        let spent = self.reads.spend.read(c).unwrap_or_default();
-        let in_session = crate::runtime::local(cycle.now).date_naive() == c.session;
-        let phase = if (in_session && cycle.decision_ready) || cycle.sealed {
-            Phase::at(
-                cycle.minute,
-                c.execution.session_start_minute,
-                self.engine.settings().desk.pre_close_minute,
-                c.execution.session_end_minute,
-                cycle.sealed,
-            )
-        } else if in_session
-            && cycle.prepared
-            && cycle.minute < c.execution.session_start_minute
-            && !(cycle.portfolio.closed || cycle.portfolio.stopped)
-        {
-            Phase::PreOpen
-        } else {
-            Phase::Closed
-        };
-        let research = self.settings.lanes.contains_key(&Lane::Research);
-        let requests = if research {
-            Requests::new(c, &self.engine.settings().research)
-                .queued(cycle.now, 1)?
-                .len()
-        } else {
-            0
-        };
-        let supervision = self.reads.supervision.read(c, cycle.cfg);
-        let fired = self.engine.observe(&Observation {
-            now: cycle.now,
-            minute: cycle.minute,
-            open_minute: c.execution.session_start_minute,
-            phase,
-            fills: cycle.portfolio.fills.len(),
-            desk_budget_left: self.settings.lanes.contains_key(&Lane::Desk)
-                && self.fraction(Lane::Desk, &spent) < 1.0,
-            research_budget_left: research && self.fraction(Lane::Research, &spent) < 1.0,
-            requests_queued: requests,
-            after_close_due: research
-                && phase == Phase::Sealed
-                && !lanes::root(c).join(lanes::AFTER_CLOSE_MARKER).exists(),
-            review_running: self.busy == Some(Lane::Review),
-            strategy_supervision: supervision.supervised,
-            strategy_accepted: supervision.accepted(),
-            strategy_health: cycle.strategy_health.filter(|_| {
-                supervision.supervised
-                    && !(cycle.portfolio.halted
-                        || cycle.portfolio.stopped
-                        || cycle.portfolio.closed)
-            }),
-            regime: cycle.regime.as_ref().map(|r| r.label.as_str()),
-        });
-        self.record_option_signals(cycle, phase)?;
-        for trigger in &fired {
-            append(
-                c,
-                "triggers.ndjson",
-                &json!({"event":"fired","lane":trigger.kind.lane(),"trigger":trigger}),
-            )?;
-        }
-        self.rotate(cycle, db, phase, &fired, supervision.active_id.as_deref())?;
-        self.rotate_options(cycle, db, phase)?;
-        // A running research or review turn yields only to an urgent waiting
-        // desk turn (e.g. losing/failing health, pre-open, pre-close), so
-        // low-priority refusal/idle/quiet triggers do not abort research
-        // requests mid-flight.
-        let desk_due = self.settings.lanes.contains_key(&Lane::Desk)
-            && self.fraction(Lane::Desk, &spent) < 1.0
-            && self.engine.urgent_waiting(Lane::Desk);
-        if self
-            .busy
-            .is_some_and(|lane| matches!(lane, Lane::Research | Lane::Review))
-            && (phase.trading() || phase == Phase::PreOpen)
-            && desk_due
-        {
-            self.preempt.store(true, Ordering::Release);
-        }
-        if self.busy.is_none() && cycle.now >= self.hold_until_ms {
-            self.dispatch(cycle, db, phase, &spent)?;
-        }
-        // Lane turns go first; the loop takes the worker only when it is idle
-        // and the book is not trading.
-        if self.busy.is_none()
-            && cycle.now >= self.hold_until_ms.max(self.loop_next_ms)
-            && !phase.trading()
-            && phase != Phase::PreOpen
-            && self.settings.lanes.contains_key(&Lane::Research)
-            && crate::runtime::autoresearch::enabled(cycle.cfg).is_some()
-        {
-            self.dispatch_loop(cycle, db, phase)?;
-        }
+        self.mailbox_checked_ms = book.now;
+        mailbox::apply_pending(book).inspect_err(|_| {
+            self.shared.mailbox.store(true, Ordering::Release);
+        })?;
         Ok(())
     }
 
-    /// Hand the worker one research-loop step.
-    fn dispatch_loop(
+    /// Archive this scan's option chain when it moved past a signal
+    /// threshold. Needs options enabled, the universe and a fresh spot. It
+    /// reads the live scanner, so it stays on the controller.
+    pub(in crate::runtime) fn record_option_signals(
         &mut self,
-        cycle: &Cycle<'_>,
-        db: &mut Connection,
-        phase: Phase,
+        scanner: &Scanner,
+        portfolio: &Portfolio,
+        spot: Option<&SpotQuote>,
+        (now, minute, phase): (i64, u32, Phase),
+        archive: Option<&OptionWriter>,
     ) -> Result<()> {
-        let c = cycle.c;
-        let context = match self.context(cycle, db) {
-            Ok(context) => context,
-            Err(_) => {
-                self.loop_next_ms = cycle.now.saturating_add(CONTEXT_RETRY_MS);
-                return Ok(());
-            }
-        };
-        let facts = Facts {
-            session: SessionFacts {
-                date: c.session.to_string(),
-                phase,
-                minute: cycle.minute,
-                now_ms: cycle.now,
-            },
-            portfolio: cycle.portfolio,
-            ranking: cycle.ranking,
-            memory: None,
-            execution: "shadow_never_executed",
-            regime: cycle.regime.as_ref(),
-        };
-        let settings = self.settings.lane(Lane::Research)?;
-        let budget = brief::budget(
-            Lane::Research,
-            &Usage::default(),
-            settings.daily_calls,
-            settings.daily_cost_usd,
-        );
-        let job = Job {
-            c: c.clone(),
-            cfg: cycle.cfg.clone(),
-            work: Work {
-                lane: Lane::Research,
-                triggers: Vec::new(),
-                brief: Brief::build(&facts, budget, Value::Null, &[])?,
-                context,
-                research_loop: Some(crate::runtime::autoresearch::cli::calendar(c, cycle.now)),
-            },
-        };
-        let Some(jobs) = self.jobs.as_ref() else {
+        let c = &*self.start.c;
+        let (Some(catalog), Some(spot)) = (portfolio.options.as_ref(), spot) else {
             return Ok(());
         };
-        self.preempt.store(false, Ordering::Release);
-        if jobs.try_send(job).is_err() {
-            self.loop_next_ms = cycle.now.saturating_add(CONTEXT_RETRY_MS);
-            return Ok(());
-        }
-        self.busy = Some(Lane::Research);
-        self.status = json!({"status":"running","lane":Lane::Research,"since_ms":cycle.now,"research_loop":true,"mode":self.mode});
-        Ok(())
-    }
-
-    fn skip(&self, c: &Config, lane: Lane, triggers: &[Trigger], reason: &str) -> Result<()> {
-        append(
-            c,
-            "triggers.ndjson",
-            &json!({"event":"skipped","lane":lane,"reason":reason,"triggers":triggers}),
-        )
-    }
-
-    /// Archive this scan's option chain when it moved past a signal threshold.
-    /// Needs options enabled, the universe and a fresh spot.
-    fn record_option_signals(&mut self, cycle: &Cycle<'_>, phase: Phase) -> Result<()> {
-        let c = cycle.c;
-        let (Some(catalog), Some(spot)) = (cycle.portfolio.options.as_ref(), &cycle.spot) else {
-            return Ok(());
-        };
-        let settings = &self.engine.settings().fo;
+        let settings = self.start.settings.triggers().fo;
         let chain = match chain::near_money(
             catalog,
-            cycle.scanner,
-            cycle.portfolio,
+            scanner,
+            portfolio,
             spot,
             c.session,
-            cycle.now,
+            now,
             settings.strikes_near,
         ) {
             Ok(chain) => chain,
@@ -660,7 +326,7 @@ impl LaneService {
                     append(
                         c,
                         "triggers.ndjson",
-                        &json!({"event":"fo_chain_unavailable","at_ms":cycle.now,"reason":failure}),
+                        &json!({"event":"fo_chain_unavailable","at_ms":now,"reason":failure}),
                     )?;
                     self.chain_failure = Some(failure);
                 }
@@ -668,320 +334,33 @@ impl LaneService {
             }
         };
         self.chain_failure = None;
-        let signals = self.option_signals.observe(
-            settings,
-            &chain,
-            cycle.now,
-            cycle.minute,
-            phase == Phase::Open,
-        );
+        let signals =
+            self.option_signals
+                .observe(&settings, &chain, now, minute, phase == Phase::Open);
         if !signals.is_empty()
-            && let Some(writer) = cycle.option_archive
+            && let Some(writer) = archive
         {
-            let observation = signal::observation(settings, &chain, cycle.scanner, spot, &signals);
-            writer.offer(c.session, cycle.now, OptionEvidence::Gate(observation));
+            let observation = signal::observation(&settings, &chain, scanner, spot, &signals);
+            writer.offer(c.session, now, OptionEvidence::Gate(observation));
         }
         Ok(())
     }
 
-    fn dispatch(
-        &mut self,
-        cycle: &Cycle<'_>,
-        db: &mut Connection,
-        phase: Phase,
-        spent: &BTreeMap<String, Usage>,
-    ) -> Result<()> {
-        let c = cycle.c;
-        let Some(Prepared {
-            job,
-            consumes_agenda,
-        }) = self.prepare(cycle, db, phase, spent)?
-        else {
-            return Ok(());
-        };
-        let (lane, triggers) = (job.work.lane, job.work.triggers.clone());
-        let Some(jobs) = self.jobs.as_ref() else {
-            return self.skip(c, lane, &triggers, "agent_worker_unavailable");
-        };
-        self.preempt.store(false, Ordering::Release);
-        match jobs.try_send(job) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                self.engine.requeue(lane, triggers);
-                return Ok(());
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                self.jobs = None;
-                return self.skip(c, lane, &triggers, "agent_worker_unavailable");
-            }
-        }
-        if consumes_agenda {
-            self.agenda = None;
-        }
-        self.busy = Some(lane);
-        self.status = json!({"status":"running","lane":lane,"since_ms":cycle.now,"triggers":triggers.len(),"mode":self.mode});
-        append(
-            c,
-            "triggers.ndjson",
-            &json!({"event":"dispatched","lane":lane,"at_ms":cycle.now,"triggers":triggers}),
-        )
+    /// The session phase the lanes see at this minute.
+    pub(crate) fn phase(&self, snapshot: &LaneSnapshot) -> Phase {
+        coordinator::phase(&self.start.c, &self.start.settings, snapshot)
     }
 
-    /// The next due turn, or `None` when it was skipped, deferred or nothing
-    /// is due. Every skip is journalled.
-    fn prepare(
-        &mut self,
-        cycle: &Cycle<'_>,
-        db: &mut Connection,
-        phase: Phase,
-        spent: &BTreeMap<String, Usage>,
-    ) -> Result<Option<Prepared>> {
-        let c = cycle.c;
-        let Some((lane, mut triggers)) = self.engine.next() else {
-            return Ok(None);
-        };
-        let Ok(settings) = self.settings.lane(lane) else {
-            return self
-                .skip(c, lane, &triggers, "agent_lane_not_configured")
-                .map(|()| None);
-        };
-        let p = cycle.portfolio;
-        if lane == Lane::Desk
-            && (!(phase.trading() || phase == Phase::PreOpen) || p.halted || p.stopped || p.closed)
-        {
-            return self
-                .skip(c, lane, &triggers, "agent_book_not_trading")
-                .map(|()| None);
-        }
-        if self.fraction(lane, spent) >= 1.0 {
-            return self
-                .skip(c, lane, &triggers, "agent_budget_exhausted")
-                .map(|()| None);
-        }
-        if self.jobs.is_none() {
-            return self
-                .skip(c, lane, &triggers, "agent_worker_unavailable")
-                .map(|()| None);
-        }
-        let context = match self.context(cycle, db) {
-            Ok(context) => context,
-            Err(error) => {
-                self.hold_until_ms = cycle.now.saturating_add(CONTEXT_RETRY_MS);
-                let entry = json!({"event":"deferred","lane":lane,"at_ms":cycle.now,
-                    "reason":crate::runtime::harness::failure_reason(error.as_ref()),
-                    "retry_at_ms":self.hold_until_ms,"triggers":triggers});
-                self.engine.requeue(lane, triggers);
-                return append(c, "triggers.ndjson", &entry).map(|()| None);
-            }
-        };
-        if lane == Lane::Review && !lanes::claim(c, lanes::REVIEW_MARKER)? {
-            return self
-                .skip(c, lane, &triggers, "agent_review_already_ran")
-                .map(|()| None);
-        }
-        let after_close = |t: &Trigger| t.kind == TriggerKind::AfterClose;
-        if !self.after_close_claimed && triggers.iter().any(after_close) {
-            if lanes::claim(c, lanes::AFTER_CLOSE_MARKER)? {
-                self.after_close_claimed = true;
-            } else {
-                let (ran, rest): (Vec<_>, Vec<_>) = triggers.into_iter().partition(after_close);
-                self.skip(c, lane, &ran, "agent_after_close_already_ran")?;
-                if rest.is_empty() {
-                    return Ok(None);
-                }
-                triggers = rest;
-            }
-        }
-        let memory = lanes::memory(c, lane);
-        let facts = Facts {
-            session: SessionFacts {
-                date: c.session.to_string(),
-                phase,
-                minute: cycle.minute,
-                now_ms: cycle.now,
-            },
-            portfolio: p,
-            ranking: cycle.ranking,
-            memory: memory.as_ref(),
-            execution: if self.mode == AgentMode::Paper {
-                "paper_strategies_execute"
-            } else {
-                "shadow_never_executed"
-            },
-            regime: cycle.regime.as_ref(),
-        };
-        let used = spent.get(lane.as_str()).cloned().unwrap_or_default();
-        let budget = brief::budget(lane, &used, settings.daily_calls, settings.daily_cost_usd);
-        let consumes_agenda = lane == Lane::Research
-            && triggers
-                .iter()
-                .any(|trigger| trigger.kind == TriggerKind::Agenda);
-        let agenda = consumes_agenda.then_some(self.agenda.as_deref()).flatten();
-        let task = match lane {
-            Lane::Research if triggers.iter().any(after_close) => {
-                json!({"kind":"after_close","session":c.session.to_string(),"review":agenda})
-            }
-            Lane::Research if consumes_agenda => {
-                json!({"kind":"agenda","review":self.agenda})
-            }
-            Lane::Research
-                if triggers
-                    .iter()
-                    .any(|t| t.kind == TriggerKind::StrategySearch) =>
-            {
-                strategy_search_task(c, cycle.cfg, cycle.now)
-            }
-            Lane::Research => json!({"kind":triggers[0].kind}),
-            Lane::Desk => json!({"kind":triggers[0].kind,"reason":triggers[0].reason}),
-            Lane::Review => json!({"kind":"review","session":c.session.to_string()}),
-        };
-        let mut brief = Brief::build(&facts, budget, task, &triggers)?;
-        match lane {
-            Lane::Desk => {
-                brief.strategies =
-                    brief::strategy_facts(db, c, cycle.cfg, cycle.portfolio, cycle.now)?;
-                if let Some(options) = brief
-                    .strategies
-                    .as_mut()
-                    .and_then(|strategies| strategies.options.as_mut())
-                {
-                    options.status = cycle.options_status.clone();
-                }
-                brief.strategy_health = cycle.strategy_health.cloned();
-                brief.execution_refusals =
-                    crate::runtime::wide::recent_refusals(db, brief::MAX_REFUSALS)?;
-            }
-            Lane::Research => brief.research = Some(self.loop_status.1.clone()),
-            Lane::Review => {}
-        }
-        Ok(Some(Prepared {
-            job: Job {
-                c: c.clone(),
-                cfg: cycle.cfg.clone(),
-                work: Work {
-                    lane,
-                    triggers,
-                    brief,
-                    context,
-                    research_loop: None,
-                },
-            },
-            consumes_agenda,
-        }))
-    }
-
-    fn context(&self, cycle: &Cycle<'_>, db: &Connection) -> Result<TurnContext> {
-        let (bundle, _) = planner::call_time_input(
-            cycle.c,
-            cycle.cfg,
-            cycle.portfolio,
-            cycle.instruments,
-            db,
-            &|| cycle.now,
-        )?;
-        let snapshot = cycle
-            .cfg
-            .decision_evidence
-            .as_ref()
-            .map(|settings| {
-                let store = cycle
-                    .store
-                    .lock()
-                    .map_err(|_| "feature_store_lock_poisoned")?;
-                decision_evidence::Snapshot::capture(
-                    settings,
-                    cycle.c.session,
-                    cycle.now,
-                    cycle.instruments,
-                    cycle.scanner,
-                    &store,
-                    cycle.index.clone(),
-                )
-            })
-            .transpose()?;
-        Ok(TurnContext {
-            bundle,
-            backend: Box::new(LaneBackend(snapshot)),
-            portfolio: cycle.portfolio.clone(),
-            web: Box::new(crate::runtime::web_tools::Network),
-        })
-    }
-
-    fn settle(&mut self, cycle: &Cycle<'_>, done: Done) -> Result<()> {
-        let c = cycle.c;
-        self.busy = None;
-        self.preempt.store(false, Ordering::Release);
-        if done.loop_report.is_some() || (done.triggers.is_empty() && done.error.is_some()) {
-            // Back to back while it progresses; otherwise wait as it asked.
-            let next = done
-                .loop_report
-                .as_ref()
-                .map_or(cycle.now.saturating_add(CONTEXT_RETRY_MS), |report| {
-                    report.next_step_ms
-                });
-            self.loop_next_ms = next.max(cycle.now.saturating_add(1_000));
-            self.status = json!({"status":"idle","last":{"lane":done.lane,"research_loop":done.loop_report,
-                "error":done.error,"settled_ms":cycle.now},"mode":self.mode});
-            return Ok(());
-        }
-        if let Some(retry_at) = done.retry_at_ms {
-            self.hold_until_ms = retry_at;
-            self.engine.requeue(done.lane, done.triggers.clone());
-        }
-        for (file, text) in [
-            ("review.md", &done.review),
-            ("after-close.md", &done.after_close),
-        ] {
-            let Some(text) = text else { continue };
-            let written = crate::runtime::workspace::WorkspaceRoot::research(c, cycle.cfg)
-                .and_then(|root| {
-                    crate::runtime::workspace::research::record_journal(
-                        &root, c.session, file, text,
-                    )
-                });
-            if let Err(error) = written {
-                append(
-                    c,
-                    "triggers.ndjson",
-                    &json!({"event":"journal_write_failed","at_ms":cycle.now,"file":file,
-                        "reason":crate::runtime::failure_code(error.as_ref())}),
-                )?;
-            }
-        }
-        // Desk chooses again once research finished a strategy search.
-        if done.lane == Lane::Research
-            && done.error.is_none()
-            && done.retry_at_ms.is_none()
-            && done
-                .triggers
-                .iter()
-                .any(|t| t.kind == TriggerKind::StrategySearch)
-        {
-            self.engine.push(Trigger::new(
-                TriggerKind::Schedule,
-                "strategy_search_done",
-                cycle.now,
-            ));
-        }
-        if let Some(text) = &done.review {
-            self.agenda = Some(text.chars().take(4_000).collect());
-            self.engine.push(Trigger::new(
-                TriggerKind::Agenda,
-                "review_agenda",
-                cycle.now,
-            ));
-        }
-        self.status = json!({"status":"idle","last":{"lane":done.lane,"turns":done.turns,
-            "error":done.error,"settled_ms":cycle.now},"mode":self.mode});
-        Ok(())
-    }
-
-    /// Abort a running turn and wait for the worker to shut down its agent.
+    /// Abort the running turns and wait for the workers to shut their agents
+    /// down. Running jobs stay `running` in the store; the next start puts
+    /// them back in the queue.
     pub(crate) fn stop(mut self) {
-        self.jobs = None;
-        self.preempt.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        let _ = self.notices.send(Notice::Stop);
+        if let Some(coordinator) = self.coordinator.take() {
+            let _ = coordinator.join();
         }
     }
 }
+
+/// Stop flag the workers' turns poll.
+pub(super) type StopFlag = Arc<AtomicBool>;

@@ -163,22 +163,12 @@ pub(super) fn overnight_wait(c: &Config, cfg: &PlannerConfig, now: i64) -> Resul
 fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepReport>> {
     let settings = cfg.agent.clone().ok_or("agent_settings_missing")?;
     settings.lane(Lane::Research)?;
-    let book_path = c.directory.join("paper.sqlite");
-    let portfolio = if book_path.exists() {
-        let db = crate::runtime::open_book_current_read_only(&book_path)?;
-        let portfolio =
-            crate::runtime::wide::stored_portfolio(&db, c)?.ok_or("agent_turn_book_unavailable")?;
-        drop(db);
-        portfolio
-    } else if rollover::pending_fresh_book(c)?.is_some() {
-        crate::runtime::wide::pending_fresh_portfolio(c, millis())?
-    } else {
+    if !c.directory.join("paper.sqlite").exists() && rollover::pending_fresh_book(c)?.is_none() {
         return Err("paper_book_missing".into());
-    };
+    }
     let mut context = TurnContext {
         bundle: json!({}),
         backend: Box::new(LaneBackend(None)),
-        portfolio,
         web: Box::new(crate::runtime::web_tools::Network),
     };
     let spawn = settings.clone();

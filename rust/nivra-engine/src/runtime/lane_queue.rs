@@ -97,8 +97,9 @@ text_enum!(TransitionReason {
 });
 
 impl MessageState {
-    /// The only legal moves. Requests run in a research turn; results and
-    /// updates are delivered to a trading turn; anything queued can expire.
+    /// The only legal moves. Requests run in a research turn, and one whose
+    /// turn a crash or a shutdown cut off waits again; results and updates
+    /// are delivered to a trading turn; anything queued can expire.
     pub(crate) const fn can_move(kind: MessageKind, from: Self, to: Self) -> bool {
         matches!(
             (kind, from, to),
@@ -106,7 +107,7 @@ impl MessageState {
                 | (
                     MessageKind::ResearchRequest,
                     Self::Running,
-                    Self::Done | Self::Failed
+                    Self::Done | Self::Failed | Self::Queued
                 )
                 | (
                     MessageKind::ResearchResult | MessageKind::CandidateUpdate,
