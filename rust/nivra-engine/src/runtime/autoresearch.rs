@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 pub mod cli;
 pub(crate) mod coordinator;
+pub(crate) mod funnel;
 pub(crate) mod jobs;
 mod minute;
 mod options;
@@ -109,6 +110,9 @@ pub(crate) enum TurnKind {
     /// Goal-driven hill-climb: record ideas and findings and run frozen
     /// backtests inside the turn.
     Goal,
+    /// Once per night, before the first goal turn: read the funnel, the
+    /// campaign and the library, and answer with the night's experiments.
+    Plan,
 }
 
 impl TurnKind {
@@ -132,6 +136,10 @@ impl TurnKind {
                 ("search", Some("web_search")),
                 ("fetch", Some("web_fetch")),
             ],
+            Self::Plan => &[
+                ("research_history", Some("research_history")),
+                ("shadow_status", Some("shadow_status")),
+            ],
         }
     }
 }
@@ -141,6 +149,8 @@ impl TurnKind {
 pub(crate) struct AutoGrant {
     pub generation: i64,
     pub kind: TurnKind,
+    /// The research night the turn's work counts toward.
+    pub night: chrono::NaiveDate,
 }
 
 fn function(name: &str, description: &str, properties: Value, required: Value) -> Value {
@@ -556,19 +566,47 @@ pub(crate) fn execute(
             if preempted() {
                 return Err("decision_preempted".into());
             }
-            options::backtest(c, cfg, &args, now)
+            let answer = options::backtest(c, cfg, &args, now);
+            counted(&store, grant, funnel::Tool::Option, answer, now)
         }
         MemoryOp::MinuteBacktest(args) => {
             if preempted() {
                 return Err("decision_preempted".into());
             }
-            minute::backtest(c, cfg, &args, preempted)
+            let answer = minute::backtest(c, cfg, &args, preempted);
+            counted(&store, grant, funnel::Tool::Minute, answer, now)
         }
         MemoryOp::Submit(a) => {
             let grant = grant
                 .filter(|g| g.kind == TurnKind::Goal)
                 .ok_or("research_autonomous_turn_required")?;
-            jobs::submit(c, cfg, settings, &mut store, grant, &a, now, preempted)
+            let answer = jobs::submit(c, cfg, settings, &mut store, grant, &a, now, preempted);
+            counted(&store, Some(grant), funnel::Tool::Experiment, answer, now)
         }
     }
+}
+
+/// Count a loop turn's backtest answer toward its night. A refusal or an
+/// error is the night's blocker when it is the first one. A lane turn outside
+/// the loop counts toward no night.
+fn counted(
+    store: &Store,
+    grant: Option<AutoGrant>,
+    tool: funnel::Tool,
+    answer: Result<Value>,
+    now: i64,
+) -> Result<Value> {
+    let Some(night) = grant.map(|g| g.night) else {
+        return answer;
+    };
+    match &answer {
+        Ok(value) => funnel::record_answer(store, night, tool, value, now)?,
+        Err(error) => funnel::block(
+            store,
+            night,
+            &super::harness::failure_reason(error.as_ref()),
+            now,
+        )?,
+    }
+    answer
 }

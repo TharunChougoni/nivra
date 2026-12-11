@@ -290,3 +290,154 @@ fn a_decade_campaign_reads_research_history_and_runs_luau_strategies() -> Result
     }
     Ok(())
 }
+
+/// The night's plan step runs once on its own model before the first goal
+/// turn, the goal turn carries the saved plan, and the funnel shows a night
+/// of goal turns without a backtest as one that earns the no-progress alert.
+#[test]
+fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> Result<()> {
+    use crate::runtime::autoresearch::coordinator::{
+        Step, TurnEnd, TurnPlan, TurnResult, Turns, status, step,
+    };
+    use crate::runtime::autoresearch::{TurnKind, funnel};
+
+    struct Scripted(Vec<(TurnKind, Option<String>, Value)>);
+    impl Turns for Scripted {
+        fn run(&mut self, plan: &TurnPlan) -> Result<TurnEnd> {
+            self.0.push((
+                plan.kind,
+                plan.model.as_ref().map(|m| m.id.clone()),
+                plan.brief.clone(),
+            ));
+            Ok(TurnEnd {
+                result: TurnResult::Ok,
+                calls: 1,
+                cost_usd: 0.01,
+                skill_verdicts: Vec::new(),
+                text: match plan.kind {
+                    TurnKind::Plan => {
+                        "1. Hypothesis: gap fade. Sleeve: cash_swing. Stop: two rejects.".into()
+                    }
+                    _ => "Recorded a finding about the research record.".into(),
+                },
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut c = config(dir.path());
+    let night = date("2026-12-10");
+    c.session = night;
+    let mut settings: AutoresearchSettings = serde_json::from_value(json!({
+        "enabled": true,
+        "plan": {"model": {"provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high"}}
+    }))?;
+    settings.skill_review = false;
+    assert_eq!(settings.plan.as_ref().map(|plan| plan.max_calls), Some(3));
+    let cfg = crate::runtime::planner::PlannerConfig {
+        autoresearch: Some(settings.clone()),
+        workspace: Some(serde_json::from_value(json!({"enabled": true}))?),
+        research_tools: Some(serde_json::from_value(json!({
+            "queue": dir.path().join("jobs.sqlite"),
+            "stage_root": dir.path().join("stage"),
+            "registrations": [],
+            "candidate_compute": {
+                "enabled": true,
+                "sandbox": nivra_luau::SandboxConfig::default(),
+                "max_source_bytes": 65536,
+                "max_params_bytes": 8192,
+                "wall_millis": 60000,
+                "datasets": []
+            }
+        }))?),
+        ..Default::default()
+    };
+    let manifest = jobs::campaign_manifest(&c, &cfg, &settings, night)?;
+    autoresearch::open(&c)?.ensure_campaign(&NewCampaign {
+        name: &settings.campaign.name,
+        segment: autoresearch::SEGMENT,
+        manifest: &serde_json::to_vec(&manifest)?,
+        development_from: manifest.window.from,
+        development_to: manifest.window.to,
+        selection_from: date("2026-09-01"),
+        trial_cap: 60,
+        now: ist("2026-12-10", 21, 0),
+    })?;
+
+    let mut turns = Scripted(Vec::new());
+    let run_step = |at: i64, turns: &mut Scripted| {
+        let clock = move || at;
+        let mut tape = |_| Ok(true);
+        step(&mut Step {
+            c: &c,
+            cfg: &cfg,
+            owner: "test:1",
+            clock: &clock,
+            turns,
+            stop: &|| false,
+            tape: &mut tape,
+            trading_today: false,
+            sealed_today: false,
+            last_sealed: night,
+        })
+    };
+    assert_eq!(
+        run_step(ist("2026-12-10", 22, 0), &mut turns)?.state,
+        "night_planned"
+    );
+    assert_eq!(
+        run_step(ist("2026-12-10", 22, 30), &mut turns)?.state,
+        "goal_step_finished"
+    );
+    assert_eq!(
+        run_step(ist("2026-12-10", 23, 0), &mut turns)?.state,
+        "goal_step_finished"
+    );
+
+    // One plan turn on the planner's model, then goal turns on the lane's own
+    // model that carry the saved plan.
+    let kinds: Vec<_> = turns
+        .0
+        .iter()
+        .map(|(kind, model, _)| (*kind, model.clone()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (TurnKind::Plan, Some("gpt-6.2-astra".to_owned())),
+            (TurnKind::Goal, None),
+            (TurnKind::Goal, None),
+        ]
+    );
+    assert_eq!(turns.0[0].2["kind"], "autoresearch_plan");
+    assert!(turns.0[0].2["funnel"].is_object());
+    let plan = &turns.0[1].2["night_plan"];
+    assert_eq!(plan["path"], "plans/2026-12-10.md");
+    assert!(
+        plan["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("gap fade"))
+    );
+
+    // The funnel names the night: a plan, two goal turns and no backtest.
+    let store = autoresearch::open(&c)?;
+    let row = store.funnel(night)?.ok_or("funnel_row_missing")?;
+    assert_eq!(row.plan_state.as_deref(), Some("written"));
+    assert_eq!(
+        (row.goal_turns, row.backtests(), row.registrations),
+        (2, 0, 0)
+    );
+    let notice = funnel::idle_notice(&row).ok_or("idle_notice_missing")?;
+    assert_eq!(notice["night"], "2026-12-10");
+    assert_eq!(notice["goal_turns"], 2);
+    c.previous_session = night;
+    let shown = status(&c, &cfg, ist("2026-12-10", 23, 5));
+    let nights = [&shown["funnel"]["tonight"], &shown["funnel"]["previous"][0]];
+    assert!(
+        nights
+            .iter()
+            .any(|n| n["night"] == "2026-12-10" && n["goal_turns"] == 2),
+        "{shown}"
+    );
+    Ok(())
+}

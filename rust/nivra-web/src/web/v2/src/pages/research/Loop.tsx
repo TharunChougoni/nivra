@@ -1,5 +1,5 @@
 import { FlaskConical } from "lucide-react";
-import type { ResearchExperiment, ResearchLoopStatus } from "../../types";
+import type { ResearchExperiment, ResearchLoopStatus, ResearchNight } from "../../types";
 import { count, datetime, numeric, usd } from "../../data";
 import {
   REFERENCE_STRATEGY_LABELS,
@@ -77,6 +77,47 @@ function reasonDetail(detail: {
   return text.length ? text.join(" · ") : null;
 }
 
+/** One research night's funnel, from research turns to the library. */
+function Night({ night }: { night: ResearchNight }) {
+  const b = night.backtests,
+    r = night.runnable;
+  return (
+    <div className="space-y-2">
+      <div className="eyebrow pt-2">{STRATEGIES.night(night.night)}</div>
+      {night.goal_turns > 0 && !night.progressed && (
+        <StatusMark status="fault">{STRATEGIES.noProgress}</StatusMark>
+      )}
+      <Facts
+        items={[
+          {
+            label: STRATEGIES.nightPlan,
+            value: night.plan_state
+              ? plain(night.plan_state, RESEARCH_LOOP_LABELS)
+              : STRATEGIES.nightPlanNone,
+          },
+          { label: STRATEGIES.goalTurns, value: count(night.goal_turns) },
+          {
+            label: STRATEGIES.backtestsLabel,
+            value: STRATEGIES.backtests(b.bars, b.quote_replay, b.minute, b.option),
+          },
+          { label: STRATEGIES.verdicts, value: count(night.verdicts) },
+          { label: STRATEGIES.registrations, value: count(night.registrations) },
+          {
+            label: STRATEGIES.runnableLabel,
+            value: r ? STRATEGIES.runnable(r.cash_intraday, r.options, r.cash_swing) : plain(null),
+          },
+          {
+            label: STRATEGIES.blocker,
+            value: night.blocking_reason
+              ? plain(night.blocking_reason, RESEARCH_LOOP_LABELS)
+              : STRATEGIES.blockerNone,
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
 /** The research loop: its step, today's budget, campaign and latest experiment. */
 export function ResearchLoop({
   loop,
@@ -93,6 +134,7 @@ export function ResearchLoop({
   const detail = loop.reason_detail ? reasonDetail(loop.reason_detail) : null;
   const delay = loop.close_delay_minutes ?? 0;
   const waitingForDelay = loop.reason === "waiting_for_close_delay";
+  const night = loop.funnel?.tonight ?? loop.funnel?.previous?.[0];
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <div className="space-y-3">
@@ -128,6 +170,7 @@ export function ResearchLoop({
             { label: STRATEGIES.incumbents, value: count(loop.incumbents) },
           ]}
         />
+        {night && <Night night={night} />}
       </div>
       <div className="space-y-3">
         <div className="eyebrow">{STRATEGIES.budget}</div>

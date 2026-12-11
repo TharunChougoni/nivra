@@ -6,7 +6,7 @@ Built locally with pinned package-lock.json. No runtime CDN or Node service.
 |---|---|---|---|---|
 | workspace | source | LICENSES.txt | local React source | 5dba9b6c112c034d9791e89d9efedd03b03b5e34a3c4c1f7b516693d0c3f79d1 |
 | workspace | source | app.css | local React source | 04e6eeb2a1b6eaa9b476fb40e54f983fcb1e8f2d163300715eecbe96df4e9eff |
-| workspace | source | app.js | local React source | 4564433c90160d2117703f56b192d66b1da68046383c1112fe6c501c2133e8b0 |
+| workspace | source | app.js | local React source | 2c2e481b74583d9e437689dd2fd7ddcd81a0cc8c3b78fd66a0f65c1550e43357 |
 | workspace | source | index.html | local React source | a75b8d41facbde06eb81e1addc1273dfb05db5f2f212be00e4a51db9ec63f3a8 |
 | workspace | source | inter.woff2 | local React source | 3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62 |
 | workspace | source | uPlot.esm.js | local React source | 068506d72590b07d0e53e012ff1541813c52c09bded848b3f97fcd1d4b0fd3b2 |

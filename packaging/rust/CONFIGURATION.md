@@ -493,6 +493,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `skill_review` | `true` | | Review learned skill drafts with a review-lane turn |
 | `forward_sessions_paper` | 1 | 1 to 60 | Exchange sessions in a paper forward test. The result is advisory. |
 | `forward_sessions_live` | 10 | 1 to 60 | Documented live forward window. The paper controller uses `forward_sessions_paper`. |
+| `plan` | absent | `{"model": {"provider", "id", "thinking"}, "max_calls": 1–20 (default 3)}` | Run one `plan` turn per research night before its first goal turn, on this model with no fallback. It answers with the night's experiments; the host saves them as `plans/<night>.md` in the research workspace and gives them to every goal turn. Absent runs no plan step |
 | `paper_holdout` | `future_months` | `future_months` or `selection_window` | Paper-only finalist confirmation window. `future_months` waits two future calendar months after the freeze month and three unexposed post-freeze sessions for `quote_replay`; `selection_window` confirms immediately on the campaign's reserved `selection_months` window and lets `quote_replay` grade on the latest three sealed sessions whenever the held-out third is unseen, so winners can translate and enter shadow without a calendar deadlock. |
 
 Window and source are frozen into the campaign when it starts. Change
@@ -519,7 +520,9 @@ autonomous turn on the book's day. Install `nivra-research-loop.service` and
 `nivra-research-loop.timer` from this directory so the loop also runs when the
 controller is stopped. The timer reports a `research_loop_stall` notice through
 `alert_webhook_file` when it runs a step that has waited through two eligible
-nights, and retries a queued notice on each later tick.
+nights, and retries a queued notice on each later tick. A finished research
+night whose goal turns ran no backtest of any kind and registered nothing
+queues one `research_night_idle` notice.
 
 ## Market archive
 

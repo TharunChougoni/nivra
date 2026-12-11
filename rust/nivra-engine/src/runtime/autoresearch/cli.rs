@@ -32,6 +32,7 @@ impl Turns for RunnerTurns<'_, '_> {
             calls: turn.outcome.usage.calls,
             cost_usd: turn.outcome.usage.cost_usd,
             skill_verdicts: turn.skill_verdicts,
+            text: turn.outcome.text,
         })
     }
 }

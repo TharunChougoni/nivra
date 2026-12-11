@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod control;
+mod funnel;
+pub use funnel::{FunnelCount, FunnelNight, Runnable};
 mod lineage;
 mod objects;
 mod qualification;

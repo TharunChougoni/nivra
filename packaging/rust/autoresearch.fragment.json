@@ -30,6 +30,14 @@
 		"skill_review": true,
 		"forward_sessions_paper": 1,
 		"forward_sessions_live": 10,
-		"paper_holdout": "future_months"
+		"paper_holdout": "future_months",
+		"plan": {
+			"model": {
+				"provider": "openai-codex",
+				"id": "gpt-6.2-astra",
+				"thinking": "high"
+			},
+			"max_calls": 3
+		}
 	}
 }

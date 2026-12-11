@@ -567,7 +567,10 @@ impl<'a> LaneRunner<'a> {
         let lane_settings = self.settings.lane(lane)?.clone();
         let ledger = Ledger::new(self.c);
         let lane_spent = ledger.spent(lane)?;
-        let model = self.model(lane)?;
+        let model = match auto.and_then(|plan| plan.model.clone()) {
+            Some(model) => model,
+            None => self.model(lane)?,
+        };
         let mut allowance = Allowance {
             calls: lane_settings.daily_calls,
             cost_usd: lane_settings.daily_cost_usd,
@@ -647,11 +650,17 @@ impl<'a> LaneRunner<'a> {
         };
         let session = match auto {
             // One pi session per research day, outside every book.
-            Some(_) => {
+            Some(plan) => {
                 let day = nivra_core::time::ist_date(now).to_string();
+                // The planner keeps its own short session, so its model never
+                // reads the goal turns' long history.
+                let folder = match plan.kind {
+                    crate::runtime::autoresearch::TurnKind::Plan => "plan",
+                    _ => lane.as_str(),
+                };
                 let dir = crate::runtime::autoresearch::research_root(self.c)?
                     .join("pi")
-                    .join(lane.as_str())
+                    .join(folder)
                     .join(&day);
                 (day, dir)
             }
@@ -671,9 +680,12 @@ impl<'a> LaneRunner<'a> {
             },
             model,
             // The offline fake answers every turn; it never needs a fallback.
-            fallback: match self.model_override {
-                Some(_) => None,
-                None => lane_settings.fallback.clone(),
+            fallback: match (
+                &self.model_override,
+                auto.and_then(|plan| plan.model.as_ref()),
+            ) {
+                (None, None) => lane_settings.fallback.clone(),
+                _ => None,
             },
             trigger: trigger.clone(),
             brief,

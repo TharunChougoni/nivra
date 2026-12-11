@@ -356,6 +356,28 @@ export interface ResearchLoopStatus {
     idea?: { family?: string; hypothesis?: string } | null;
   } | null;
   incumbents?: number;
+  funnel?: {
+    tonight?: ResearchNight | null;
+    previous?: ResearchNight[];
+  } | null;
+}
+/** One research night's funnel: from goal turns to runnable library versions. */
+export interface ResearchNight {
+  night: string;
+  plan_state?: string | null;
+  goal_turns: number;
+  backtests: {
+    bars: number;
+    quote_replay: number;
+    minute: number;
+    option: number;
+    total: number;
+  };
+  verdicts: number;
+  registrations: number;
+  runnable?: { cash_intraday: number; options: number; cash_swing: number } | null;
+  blocking_reason?: string | null;
+  progressed: boolean;
 }
 export type RevisionName =
   | "portfolio"

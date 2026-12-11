@@ -1,6 +1,7 @@
 //! The planner's `autoresearch` block: whether the loop runs, its campaign,
 //! its IST-day ceilings and its per-turn reservation.
 use crate::runtime::Result;
+use crate::runtime::agent::ModelSpec;
 use nivra_core::autoresearch::{DayLimits, slug_ok, usd_micros};
 use nivra_store::market_archive::{BarUnit, ReleaseRef};
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,24 @@ pub(crate) struct AutoresearchSettings {
     pub forward_sessions_live: u32,
     /// Paper-only holdout confirmation window policy.
     pub paper_holdout: PaperHoldoutMode,
+    /// The night's plan step. Absent runs no plan step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanSettings>,
+}
+
+/// One `plan` turn per research night, before its first goal turn, on the
+/// research lane with its own model.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanSettings {
+    pub model: ModelSpec,
+    /// Billed model calls the plan turn may use.
+    #[serde(default = "default_plan_calls")]
+    pub max_calls: u64,
+}
+
+fn default_plan_calls() -> u64 {
+    3
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,6 +169,7 @@ impl Default for AutoresearchSettings {
             forward_sessions_paper: 1,
             forward_sessions_live: 10,
             paper_holdout: PaperHoldoutMode::FutureMonths,
+            plan: None,
         }
     }
 }
@@ -234,7 +254,11 @@ impl AutoresearchSettings {
             && (1..=20).contains(&self.family_stall)
             && (10_000..=3_600_000).contains(&self.idle_poll_ms)
             && (1..=60).contains(&self.forward_sessions_paper)
-            && (1..=60).contains(&self.forward_sessions_live);
+            && (1..=60).contains(&self.forward_sessions_live)
+            && self
+                .plan
+                .as_ref()
+                .is_none_or(|plan| plan.model.valid() && (1..=20).contains(&plan.max_calls));
         if ok {
             Ok(())
         } else {

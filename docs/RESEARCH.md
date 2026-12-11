@@ -167,7 +167,10 @@ only the lease's current generation may publish a result.
    unavailable. A price series is restated only from the corporate actions an
    operator recorded in the archive; a window that spans an ex-date with no
    recorded action is read as archived. Revised inputs receive a new content
-   address, and superseded scores stay searchable as unreproducible.
+   address, and superseded scores stay searchable as unreproducible. A
+   release that replaces the `nivra-analysis` runner does the same: the next
+   `bars` submission freezes the new runner, and the old runner's scores
+   become unreproducible instead of blocking the campaign.
 2. An unfinished experiment (for example one left reserved when compute was
    busy, or interrupted by a process crash) settles or retries in-process
    without spending another trial; a preemption or an infrastructure failure
@@ -176,14 +179,26 @@ only the lease's current generation may publish a result.
 4. Once the campaign reaches `goal.target_incumbents` (when non-zero) or nears
    `trial_cap`, confirmation advances and holds until the finalist is confirmed
    and translated.
-5. Otherwise a goal turn runs with the full research toolset (`idea_record`,
+5. With `autoresearch.plan`, the night's first turn after those checks is
+   one `plan` turn on the configured model, with no fallback and in its own
+   pi session under `research/pi/plan/`. It reads the funnel of earlier
+   nights, the campaign, its incumbents and the library's runnable versions,
+   and answers with 5 to 10 experiments, each with a hypothesis, a sleeve and
+   tool, parameters and a stop rule. The host saves the answer as
+   `plans/<night>.md` in the research workspace. The step runs once per night
+   whatever happens: a failed or unanswered plan turn is recorded as the
+   night's `plan_state` and the goal turns run without a plan. An unanswered
+   plan turn starts no model outage backoff for the research model.
+6. Otherwise a goal turn runs with the full research toolset (`idea_record`,
    `finding_record`, `backtest`, `minute_backtest`, `option_backtest`,
    `research_history`, `shadow_status`) to record hypotheses, run frozen
    backtests inline, and record findings. Every `backtest` scores its verified
    report and commits the verdict before returning it to the turn; the brief's
    slot cycles through mutating an incumbent, revisiting a failure and a new
-   family. When `autoresearch.goal` is omitted, the loop uses its default
-   continuous objective (`target_incumbents: 0`).
+   family. When the night has a plan, the brief carries it as `night_plan`
+   and the turn works through its experiments in order. When
+   `autoresearch.goal` is omitted, the loop uses its default continuous
+   objective (`target_incumbents: 0`).
 
 **The keep rule.** The test split keeps one book across its three folds. A
 fill waits for the next observed open even when that open falls in the next
@@ -292,6 +307,27 @@ until a quote-replay translation is kept, `null` otherwise). Each
 change of state or reason is also appended to
 `SESSIONS_ROOT/research/loop.ndjson`, so you can read why the loop waited or
 failed overnight.
+
+**The night's funnel.** `research_funnel` in `research.sqlite` keeps one row
+per research night, named by the sealed session that opened it, so a weekend
+folds into Friday's night: goal turns, backtests by kind (`bars`,
+`quote_replay`, `minute`, `option`), verdicts (scored experiments and graded
+option backtests), registrations (new options and swing library versions),
+runnable library versions per sleeve after the last step that did work, the
+plan step's outcome and the first blocking reason. A blocking reason is the
+first refused backtest (for example `research_finalist_frozen` or
+`waiting_for_unseen_quote_tape`) or the first wait the schedule does not
+explain (for example `waiting_for_tape`, `trial_allowance_spent`,
+`swing_registration_failed` or `research_model_unavailable`). Only turns of the
+loop count; a research request during the day counts toward no night.
+`nivra research-loop status` and the dashboard show tonight's row and the six
+nights before it as `funnel`.
+
+**No-progress notice.** Once a night has ended, a night whose goal turns ran
+no backtest of any kind and registered nothing sends one
+`research_night_idle` alert through `alert_webhook_file`. Ideas and findings
+are not progress: a turn can record findings about the research record all
+night.
 
 **Stall notice.** An enabled loop that waits through two eligible nights
 without advancing sends one `research_loop_stall` alert through the same

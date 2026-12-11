@@ -1,10 +1,11 @@
 //! One durable transition per step: finish the unfinished experiment, review
 //! skill drafts, or run the next goal turn. The controller and the off-hours
 //! timer call the same step under the same SQLite lease.
+use super::funnel;
 use super::jobs;
 use super::skills;
 use super::{AutoGrant, AutoresearchSettings, LEASE, TurnKind, enabled, open};
-use crate::runtime::agent::Lane;
+use crate::runtime::agent::{Lane, ModelSpec};
 use crate::runtime::file_stamp::{Cached, FileStamp};
 use crate::runtime::planner::PlannerConfig;
 use crate::runtime::workspace::{self, WorkspaceRoot};
@@ -12,12 +13,16 @@ use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
 use nivra_core::autoresearch::{Slot, Stage, slot, usd_micros, window};
 use nivra_core::time::{ist_date, ist_midnight_ms, ist_minute};
-use nivra_store::research_memory::{Attempt, Campaign, Experiment, Outcome, Store};
+use nivra_store::research_memory::{Attempt, Campaign, Experiment, FunnelCount, Outcome, Store};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 const REVIEW_TASK: &str = "Review each learned skill draft below for the research lane. Approve a reproducible procedure supported by findings from at least two distinct experiments that uses only research tools. Reject a performance claim dressed as a procedure, a draft that conflicts with recorded evidence, or one that asks for tools research does not have. Call skill_verdict once per draft with its name and digest.";
 const GOAL_TASK: &str = "You are running in ambitious continuous goal-driven hill-climbing mode across three isolated sleeves at 0 brokerage with statutory NSE taxes: (1) Nifty Options 3-Slot Intraday (`strategy_actions_luau_v1` via `option_backtest` on `nifty_options_minute` 2021-2026 and out-of-sample `nifty_options_minute_2017` 2017-2020, explicitly targeting ALL THREE session slots: `open` 09:20-10:30 flatten 10:45, `midday` 10:45-13:00 flatten 13:15, and `afternoon` 13:15-14:55 flatten 15:15, requiring positive after-cost P&L on BOTH `normal_spread` and `double_spread`), (2) Cash Intraday 1m MIS (`archive_bars_luau_v1` via `minute_backtest` over up to 90 days of one-minute NSE_EQ bars, 0 buy STT, 2.5 bps sell STT, Rs 0 DP), and (3) Cash Swing CNC Daily (`archive_bars_luau_v1` via `backtest`, stage `bars`, 10-year `nse_daily` folds under 80% same-day CNC sale credit and sells-first ordering; use `yearly` and `worst_drawdown` diagnostics to aim each mutation at the weakest years). Prioritize filling any Options session slot with 0 accepted strategies first, then hill-climb every track using the full overnight window and trial budget. Actively search the web for novel quantitative papers, arXiv q-fin ideas, Quantpedia/GitHub strategies, and NSE/Nifty microstructure mechanisms. Verify every draft with `nivra strategy-check`, record hypotheses (`idea_record`) and learnings (`finding_record`), maintain `notes/hillclimb-leaderboard.md`, and pivot to fresh families whenever a branch plateaus.";
+/// The plan turn's task. The prompt lives beside the lane prompts.
+const PLAN_TASK: &str = include_str!("../../../../../agent/prompts/tasks/autoresearch_plan.md");
+/// The longest night plan the goal brief carries.
+const MAX_PLAN_CHARS: usize = 16_000;
 /// Maximum trading sessions before `last_sealed` to fall back when the latest
 /// sealed session's daily bars are not archived yet.
 pub(crate) const MAX_TAPE_LOOKBACK_SESSIONS: usize = 5;
@@ -37,6 +42,9 @@ pub(crate) struct TurnPlan {
     pub cost_usd: f64,
     pub max_tool_calls: usize,
     pub timeout_ms: u64,
+    /// The model this turn runs on instead of the lane's own, with no
+    /// fallback: the plan step's stronger planner.
+    pub model: Option<ModelSpec>,
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +80,8 @@ pub(crate) struct TurnEnd {
     pub calls: u64,
     pub cost_usd: f64,
     pub skill_verdicts: Vec<SkillVerdict>,
+    /// The turn's final answer.
+    pub text: String,
 }
 
 /// Runs one autonomous lane turn. The controller and the timer run it on
@@ -202,7 +212,48 @@ pub(crate) fn step(s: &mut Step<'_>) -> Result<StepReport> {
             json!({"stage":"research_loop_stall_alert","reason":crate::runtime::diagnostics::code(&reason)}),
         );
     }
+    if let Err(error) = night_books(s.c, &store, s.last_sealed, &report, now) {
+        crate::runtime::diagnostics::note(
+            &s.c.directory,
+            now,
+            "failure",
+            json!({"stage":"research_funnel","reason":crate::runtime::harness::failure_reason(error.as_ref())}),
+        );
+    }
     Ok(report)
+}
+
+/// Keep the night's funnel after a step: the first blocking wait, the
+/// library's runnable versions after work, and the no-progress notice for
+/// the night before, once it has ended.
+fn night_books(
+    c: &Config,
+    store: &Store,
+    night: NaiveDate,
+    report: &StepReport,
+    now: i64,
+) -> Result<()> {
+    if report.state == "waiting"
+        && let Some(reason) = report.reason.as_deref()
+    {
+        funnel::block(store, night, reason, now)?;
+    }
+    if report.progressed() {
+        store.funnel_runnable(night, funnel::runnable(c)?, now)?;
+    }
+    for ended in store.funnel_before(night, 1)? {
+        if let Some(details) = funnel::idle_notice(&ended) {
+            crate::alert::notify(
+                c.alert_webhook_file.as_deref(),
+                crate::alert::Event::ResearchNightIdle,
+                None,
+                details,
+            )
+            .map_err(|_| "research_night_alert_unavailable")?;
+            store.funnel_alerted(ended.night, now)?;
+        }
+    }
+    Ok(())
 }
 
 /// The durable overnight wait the loop last published, if any.
@@ -348,6 +399,12 @@ fn advance(
                 next_step_ms: now,
             }
         };
+    let night = s.last_sealed;
+    let grant = move |kind| AutoGrant {
+        generation,
+        kind,
+        night,
+    };
     let workspace_settings = s
         .cfg
         .workspace
@@ -420,15 +477,7 @@ fn advance(
             );
         }
         let brief = json!({"kind":"skill_review","drafts":items,"instructions":REVIEW_TASK});
-        let plan = plan(
-            settings,
-            Lane::Review,
-            TurnKind::SkillReview,
-            brief,
-            generation,
-            None,
-            now,
-        );
+        let plan = plan(settings, grant(TurnKind::SkillReview), brief, None, now);
         return Ok(match gated_turn(s, settings, store, plan, now)? {
             Err(reason) => wait(reason),
             Ok(end) => {
@@ -487,22 +536,86 @@ fn advance(
     {
         return Ok(wait(reason));
     }
-    let brief = goal_brief(s.c, store, settings, &campaign, now)?;
-    let plan = plan(
+    let mut brief = goal_brief(s.c, store, settings, &campaign, now)?;
+    if let Some(plan_settings) = settings.plan.as_ref()
+        && store.funnel(night)?.is_none_or(|n| n.plan_state.is_none())
+    {
+        brief["kind"] = json!("autoresearch_plan");
+        brief["night"] = json!(night);
+        brief["executor_task"] = brief["instructions"].take();
+        brief["instructions"] = json!(PLAN_TASK);
+        brief["funnel"] = funnel::view(store, night)?;
+        brief["library_runnable"] = serde_json::to_value(funnel::runnable(s.c)?)?;
+        let mut turn = plan(
+            settings,
+            grant(TurnKind::Plan),
+            brief,
+            Some(campaign.id),
+            now,
+        );
+        turn.calls = plan_settings.max_calls;
+        turn.model = Some(plan_settings.model.clone());
+        let state = match gated_turn(s, settings, store, turn, now)? {
+            Err(reason) => reason,
+            Ok(end) if end.result == TurnResult::Unanswered => "plan_model_unavailable",
+            Ok(end) if end.result == TurnResult::Failed => "plan_turn_failed",
+            Ok(end) if end.text.trim().is_empty() => "plan_empty",
+            Ok(end) => {
+                write_plan(&plan_path(&root, night), &end.text)?;
+                "written"
+            }
+        };
+        // Once per night whatever happened: a planner outage never holds the
+        // research lane, which runs its goal turns without a plan.
+        store.funnel_plan(night, state, now)?;
+        return Ok(done("night_planned", None));
+    }
+    if let Some(text) = read_plan(&plan_path(&root, night))? {
+        brief["night_plan"] = json!({
+            "path": format!("plans/{night}.md"),
+            "text": text,
+            "use": "Work through these experiments in order. Each names its sleeve, parameters and stop rule; when one stops, record a finding and move to the next.",
+        });
+    }
+    let turn = plan(
         settings,
-        Lane::Research,
-        TurnKind::Goal,
+        grant(TurnKind::Goal),
         brief,
-        generation,
         Some(campaign.id),
         now,
     );
-    Ok(match gated_turn(s, settings, store, plan, now)? {
+    let end = gated_turn(s, settings, store, turn, now)?;
+    if end.is_ok() {
+        store.funnel_count(night, FunnelCount::GoalTurn, now)?;
+    }
+    Ok(match end {
         Err(reason) => wait(reason),
         // The next step qualifies a goal that this turn met.
         Ok(end) if end.result == TurnResult::Ok => done("goal_step_finished", None),
         Ok(_) => done("goal_turn_failed", None),
     })
+}
+
+/// Where the plan step writes the night's plan in the research workspace.
+fn plan_path(root: &std::path::Path, night: NaiveDate) -> std::path::PathBuf {
+    root.join("plans").join(format!("{night}.md"))
+}
+
+fn write_plan(path: &std::path::Path, text: &str) -> Result<()> {
+    let dir = path.parent().ok_or("research_plan_path_invalid")?;
+    std::fs::create_dir_all(dir)?;
+    let clipped: String = text.chars().take(MAX_PLAN_CHARS).collect();
+    std::fs::write(path, clipped)?;
+    Ok(())
+}
+
+/// The night's plan, bounded, when the plan step wrote one.
+fn read_plan(path: &std::path::Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text.chars().take(MAX_PLAN_CHARS).collect())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("research_plan_unreadable".into()),
+    }
 }
 
 /// How far a campaign has come, as the loop decides whether to confirm.
@@ -571,18 +684,19 @@ fn finalist_translated(store: &Store, campaign: i64) -> Result<bool> {
 
 fn plan(
     settings: &AutoresearchSettings,
-    lane: Lane,
-    kind: TurnKind,
+    grant: AutoGrant,
     brief: Value,
-    generation: i64,
     campaign_id: Option<i64>,
     cutoff_ms: i64,
 ) -> TurnPlan {
     TurnPlan {
-        lane,
-        kind,
+        lane: match grant.kind {
+            TurnKind::SkillReview => Lane::Review,
+            TurnKind::Goal | TurnKind::Plan => Lane::Research,
+        },
+        kind: grant.kind,
         brief,
-        grant: AutoGrant { generation, kind },
+        grant,
         campaign_id,
         cutoff_ms,
         day_budget: None,
@@ -590,6 +704,7 @@ fn plan(
         cost_usd: settings.turn.usd,
         max_tool_calls: settings.turn.max_tool_calls,
         timeout_ms: settings.turn.timeout_ms,
+        model: None,
     }
 }
 
@@ -648,7 +763,9 @@ fn gated_turn(
         usd_micros: limits.usd_micros.saturating_sub(spent.usd_micros),
     });
     match s.turns.run(&plan) {
-        Ok(end) if end.result == TurnResult::Unanswered => {
+        // The planner's own model being out says nothing about the research
+        // model, so it starts no outage backoff for the goal turns.
+        Ok(end) if end.result == TurnResult::Unanswered && plan.kind != TurnKind::Plan => {
             store.settle_unanswered_turn(&key, end.calls, usd_micros(end.cost_usd))?;
             Ok(Err(MODEL_UNAVAILABLE))
         }
@@ -682,7 +799,24 @@ fn drive(
             match jobs::evaluate(
                 s.c, s.cfg, store, experiment, attempt.id, generation, now, s.stop,
             )? {
-                Some((outcome, _)) => outcome_state(&outcome),
+                Some((outcome, _)) => {
+                    let night = s.last_sealed;
+                    store.funnel_count(
+                        night,
+                        match experiment.stage {
+                            Stage::QuoteReplay => FunnelCount::QuoteReplayBacktest,
+                            _ => FunnelCount::BarBacktest,
+                        },
+                        now,
+                    )?;
+                    if store
+                        .experiment(experiment.id)?
+                        .is_some_and(|e| e.verdict.is_some())
+                    {
+                        store.funnel_count(night, FunnelCount::Verdict, now)?;
+                    }
+                    outcome_state(&outcome)
+                }
                 None => "research_compute_busy",
             },
         ),
@@ -1000,6 +1134,8 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
             "latest":latest,
             "incumbents":kept,
             "promotion_blocker":promotion_blocker,
+            "plan_model":settings.plan.as_ref().map(|plan| &plan.model),
+            "funnel":funnel::view(&store, last_sealed)?,
         }))
     };
     read().unwrap_or_else(|error| {

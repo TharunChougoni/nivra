@@ -55,10 +55,11 @@ pub enum Event {
     ExperimentProfileApplied,
     ModelFallback,
     ResearchLoopStall,
+    ResearchNightIdle,
     LowDiskSpace,
 }
 impl Event {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 28] = [
         Self::Test,
         Self::Halt,
         Self::Stop,
@@ -85,6 +86,7 @@ impl Event {
         Self::ExperimentProfileApplied,
         Self::ModelFallback,
         Self::ResearchLoopStall,
+        Self::ResearchNightIdle,
         Self::LowDiskSpace,
     ];
     fn name(self) -> &'static str {
@@ -115,6 +117,7 @@ impl Event {
             Self::ExperimentProfileApplied => "experiment_profile_applied",
             Self::ModelFallback => "model_fallback",
             Self::ResearchLoopStall => "research_loop_stall",
+            Self::ResearchNightIdle => "research_night_idle",
             Self::LowDiskSpace => "low_disk_space",
         }
     }
@@ -153,6 +156,7 @@ impl Event {
             | Self::CalendarCoverageExpiring
             | Self::MarketStatusMismatch
             | Self::ResearchLoopStall
+            | Self::ResearchNightIdle
             | Self::LowDiskSpace => "warning",
             _ => "critical",
         }
@@ -635,6 +639,7 @@ impl Payload {
         let session = if matches!(
             event,
             Event::ResearchLoopStall
+                | Event::ResearchNightIdle
                 | Event::CalendarCoverageExpiring
                 | Event::CalendarCoverageExpired
                 | Event::LowDiskSpace
@@ -668,6 +673,9 @@ impl Payload {
         } else if matches!(event, Event::ResearchLoopStall) {
             // One notice per uninterrupted wait, whatever night it is seen on.
             format!(":{}", details["since"].as_str().unwrap_or("unknown"))
+        } else if matches!(event, Event::ResearchNightIdle) {
+            // One notice per research night.
+            format!(":{}", details["night"].as_str().unwrap_or("unknown"))
         } else if matches!(
             event,
             Event::CalendarCoverageExpiring | Event::CalendarCoverageExpired
@@ -758,6 +766,14 @@ impl Payload {
                             "closed"
                         },
                         details["reason"].as_str().unwrap_or("unspecified")
+                    ),
+                    Event::ResearchNightIdle => format!(
+                        "Research night {} ran {} goal turns and no backtest: {}",
+                        details["night"].as_str().unwrap_or("unknown"),
+                        details["goal_turns"],
+                        details["blocking_reason"]
+                            .as_str()
+                            .unwrap_or("no blocking reason recorded")
                     ),
                     Event::LowDiskSpace => format!(
                         "Low free disk space ({} MiB / {}% available; threshold {} MiB or {}%)",

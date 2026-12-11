@@ -199,3 +199,24 @@ CREATE TABLE IF NOT EXISTS lane_message_events(
   turn_id TEXT,
   at_ms INTEGER NOT NULL
 );
+-- One row per research night, named by the sealed session that opened it (a
+-- weekend folds into Friday's night). Counters only grow; the first blocking
+-- reason is kept, later ones never overwrite it.
+CREATE TABLE IF NOT EXISTS research_funnel(
+  night TEXT PRIMARY KEY,
+  plan_state TEXT,
+  goal_turns INTEGER NOT NULL DEFAULT 0,
+  bar_backtests INTEGER NOT NULL DEFAULT 0,
+  quote_replay_backtests INTEGER NOT NULL DEFAULT 0,
+  minute_backtests INTEGER NOT NULL DEFAULT 0,
+  option_backtests INTEGER NOT NULL DEFAULT 0,
+  verdicts INTEGER NOT NULL DEFAULT 0,
+  registrations INTEGER NOT NULL DEFAULT 0,
+  runnable_cash_intraday INTEGER,
+  runnable_options INTEGER,
+  runnable_cash_swing INTEGER,
+  blocking_reason TEXT,
+  blocking_at_ms INTEGER,
+  alerted_at_ms INTEGER,
+  updated_at_ms INTEGER NOT NULL
+);
