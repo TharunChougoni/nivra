@@ -93,9 +93,8 @@ pub(crate) struct Book<'a> {
 }
 
 /// Apply or refuse every pending decision, oldest first. Returns how many
-/// were settled.
-pub(crate) fn apply_pending(book: &mut Book<'_>) -> Result<usize> {
-    let mut store = store(book.c)?;
+/// were settled. An empty mailbox costs one read and writes nothing.
+pub(crate) fn apply_pending(store: &mut Store, book: &mut Book<'_>) -> Result<usize> {
     let pending = store.pending_decisions()?;
     for decision in &pending {
         let code = apply(book, decision).err();

@@ -19,6 +19,7 @@ use crate::runtime::{Config, Result, decision_evidence};
 use nivra_core::execution::{Instrument, Portfolio, Scanner};
 use nivra_core::feature_store::FeatureStore;
 use nivra_store::market_archive::options::OptionEvidence;
+use nivra_store::research_memory::Store;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -147,6 +148,9 @@ pub(crate) struct LaneService {
     /// Why the chain could not be built, journalled once per change.
     chain_failure: Option<String>,
     mailbox_checked_ms: i64,
+    /// The controller's one connection to the mailbox, opened on first use,
+    /// so a read never opens the record again.
+    mailbox: Option<Store>,
 }
 
 pub(super) fn append(c: &Config, file: &str, line: &Value) -> Result<()> {
@@ -216,6 +220,7 @@ impl LaneService {
             option_signals: signal::SignalState::default(),
             chain_failure: None,
             mailbox_checked_ms: i64::MIN,
+            mailbox: None,
         })
     }
 
@@ -288,9 +293,15 @@ impl LaneService {
             return Ok(());
         }
         self.mailbox_checked_ms = book.now;
-        mailbox::apply_pending(book).inspect_err(|_| {
-            self.shared.mailbox.store(true, Ordering::Release);
-        })?;
+        let store = match &mut self.mailbox {
+            Some(store) => Ok(store),
+            None => {
+                crate::runtime::autoresearch::open(book.c).map(|store| self.mailbox.insert(store))
+            }
+        };
+        store
+            .and_then(|store| mailbox::apply_pending(store, book))
+            .inspect_err(|_| self.shared.mailbox.store(true, Ordering::Release))?;
         Ok(())
     }
 

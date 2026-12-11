@@ -300,7 +300,7 @@ fn e2e_desk_mailbox_refuses_stale_and_late_decisions() {
         portfolio: &test_portfolio(),
         now,
     };
-    assert_eq!(mailbox::apply_pending(&mut book).unwrap(), 3);
+    assert_eq!(mailbox::apply_pending(&mut store, &mut book).unwrap(), 3);
     let store = lanes.store();
     let settled = |id| store.decision(id).unwrap().unwrap();
     assert_eq!(
@@ -328,5 +328,8 @@ fn e2e_desk_mailbox_refuses_stale_and_late_decisions() {
         portfolio: &test_portfolio(),
         now,
     };
-    assert_eq!(mailbox::apply_pending(&mut book).unwrap(), 0);
+    assert_eq!(
+        mailbox::apply_pending(&mut lanes.store(), &mut book).unwrap(),
+        0
+    );
 }

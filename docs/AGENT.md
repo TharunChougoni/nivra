@@ -411,7 +411,9 @@ journal records the selection as `pending` with its `decision_id`.
 
 At the top of each controller pass with a decision waiting, and once a
 minute for decisions `nivra agent-turn` posted, the controller applies or
-refuses each pending row, oldest first:
+refuses each pending row, oldest first. It reads the mailbox through one
+connection it keeps for the session, so an empty mailbox costs one read and
+no write:
 
 | Refusal | When |
 | --- | --- |
