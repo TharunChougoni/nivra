@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::fs;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod control;
 mod funnel;
@@ -71,6 +71,24 @@ pub struct Store {
     db: Connection,
 }
 
+/// Put the record in WAL mode. Setting the journal mode does not wait on the
+/// busy timeout, so when two first openers race, the second one waits here
+/// until the first has set it.
+fn wal(db: &Connection) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_millis(2_000);
+    loop {
+        let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
+        match db.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 impl Store {
     /// Open or create `<root>/research.sqlite` with WAL and foreign keys.
     pub fn open(root: &Path) -> Result<Self> {
@@ -103,7 +121,7 @@ impl Store {
                 | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::from_millis(2_000))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        wal(&db)?;
         db.pragma_update(None, "foreign_keys", "ON")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
