@@ -68,6 +68,9 @@ fn e2e_config_schema_book_controls_and_writer_fencing() {
     let cfg_path = dir.path().join("paper.json");
     let mut raw_cfg = serde_json::to_value(&c).unwrap();
     raw_cfg["planner"] = json!({"enabled": false});
+    // `sessions_root` is never serialized; without it the file falls back
+    // to `$HOME/nivra-data/sessions`.
+    raw_cfg["sessions_root"] = json!(sessions);
     fs::write(&cfg_path, serde_json::to_vec_pretty(&raw_cfg).unwrap()).unwrap();
 
     // Initialize book with an initial persisted portfolio.
