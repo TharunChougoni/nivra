@@ -183,12 +183,12 @@ pub(super) fn submit(
             if store.holdout_overlaps(manifest.window.from, manifest.window.to)? {
                 return Ok(json!({"status":"not_dispatched","reason":"research_holdout_sealed"}));
             }
+            // A release replaces the runner. Like revised bars, a new runner
+            // gives the campaign a new manifest: earlier scores become
+            // unreproducible below and the campaign keeps running, instead of
+            // refusing every bar experiment until the owner renames it.
             let runner = harness::runtime_sha256()?;
-            if manifest.runner_sha256.as_deref() != Some(runner.as_str()) {
-                return Ok(
-                    json!({"status":"not_dispatched","reason":"archive_bars_runner_changed"}),
-                );
-            }
+            manifest.runner_sha256 = Some(runner.clone());
             let snapshot = bars::current_snapshot(c, &manifest)?;
             manifest.snapshot = Some(snapshot.clone());
             let bytes = canonical(&serde_json::to_value(&manifest)?)?;
