@@ -468,10 +468,14 @@ pub fn entry(cmd: Command) -> ExitCode {
         Command::ConfigCheck { config } => {
             let checked = Config::read(&config).and_then(|c| {
                 c.validate()?;
-                Ok((c.session, c.planner()?.ok_or("planner_config_missing")?))
+                let cfg = c.planner()?.ok_or("planner_config_missing")?;
+                let book_binding = super::rollover::binding_status(&c)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|error| failure_code(error.as_ref()));
+                Ok((c.session, cfg, book_binding))
             });
             match checked {
-                Ok((session, cfg)) => {
+                Ok((session, cfg, book_binding)) => {
                     println!(
                         "{}",
                         json!({
@@ -480,7 +484,8 @@ pub fn entry(cmd: Command) -> ExitCode {
                             "enabled":cfg.enabled,"model_led":cfg.model_led,"discovery":cfg.discovery,
                             "agent_mode":cfg.agent.as_ref().map(|agent| agent.mode),
                             "agent_lanes":cfg.agent.as_ref().map(|agent| &agent.lanes),
-                            "risk":cfg.risk,"paper_only":true,"model_calls":0
+                            "risk":cfg.risk,"book_binding":book_binding,
+                            "paper_only":true,"model_calls":0
                         })
                     );
                     ExitCode::SUCCESS

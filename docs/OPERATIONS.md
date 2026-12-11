@@ -356,7 +356,8 @@ refuses positions unless the book is model-led. Switching `model_led` needs a
 book with no fills.
 
 **Closed book.** `config-apply` refuses with `config_apply_book_closed`. Leave
-the book alone. The next rollover binds the edited planner.
+the book alone. The controller's next rollover reads `PAPER_CONFIG` again and
+binds the next session's book to it, planner included.
 
 When the running controller sees an edited planner or prompt, it suspends the
 planner with `planner_configuration_changed_apply_required`. It does not halt
@@ -366,6 +367,43 @@ A change takes effect when it is applied; there is no dated schedule. To
 switch a lane model, change `provider` and `id` in the lane's `model` block
 and sign in to the provider in the application's pi directory. To roll back,
 restore the `*.pre-<reason>` backup. Apply either change as above.
+
+### Change settings outside the planner
+
+Each session's book is bound to every paper config setting outside
+`planner`, such as `sleeves` sizing and limits, by a digest in its
+`book-identity.json`. `config-apply` does not move that binding. The check in
+step 1 reports it as `book_binding`:
+
+| `book_binding` | Meaning |
+| --- | --- |
+| `unchanged` | Only the planner changed. Apply it as above |
+| `changed` | The edit takes effect at the next session |
+| `no_book` | No book is open yet. The first start binds the file |
+
+A `changed` edit takes effect at the next rollover. The controller reads
+`PAPER_CONFIG` from disk again, checks it, and binds the next session's book
+to it. The current book keeps the config it was bound to:
+
+- Do not restart the controller while the edited file is in place. A
+  restart refuses with `book_config_changed_restore_backup`, and the updater
+  defers with `deferred_book_unreadable`. To restart before the rollover,
+  restore the `*.pre-<reason>` backup, start the service, then move the
+  edited file back into place. The rollover reads the file when it runs.
+- On a closed book you can also stop the service and, on the next trading
+  day before 15:00, run the reviewed advance from [rollover](#rollover) with
+  the edited file. It checks the closed book against its own
+  `book-identity.json` and binds the new session to the file. Then start
+  the service. Use this to install a release that refuses the old file.
+- A rollover that cannot use the file keeps the closed book as it is. The
+  controller logs `rollover_failed reason=<code>` once and the dashboard
+  shows `rollover_failed_original_book_preserved_human_required`. Fix the
+  file and the next pass retries.
+- Sleeve `capital` funds a fresh book only. A capital edit refuses the
+  rollover with `rollover_sleeve_capital_changed`. Use
+  [open a fresh book](#open-a-fresh-book-beside-a-closed-one) instead.
+- `sessions_root` cannot change. The rollover refuses with
+  `rollover_config_sessions_root_changed`.
 
 ## Manage action strategies
 
@@ -445,7 +483,9 @@ next config change.
 ## Rollover
 
 The controller rolls over by itself before 15:00 when the source book is sealed
-and eligible. With the controller stopped, you can preview and advance one
+and eligible. It reads `PAPER_CONFIG` again for the new session, so a config
+edit made after the close binds the new book (see
+[change settings outside the planner](#change-settings-outside-the-planner)). With the controller stopped, you can preview and advance one
 rollover yourself:
 
 ```sh

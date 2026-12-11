@@ -426,6 +426,87 @@ fn e2e_rollover_admission_and_equity_checkpoint_restore() {
     crate::runtime::book_db::reconcile(&next_mdb).unwrap();
 }
 
+/// An edit to the paper config after the close binds the next session's
+/// book at its rollover, which reads the file again and checks the closed
+/// book against its own anchor. A restart on the closed book with the
+/// edited file refuses with a code that names the fix.
+#[test]
+fn e2e_a_config_edit_after_the_close_binds_the_next_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path().join("sessions");
+    let book_dir = sessions.join("2026-10-16");
+    fs::create_dir_all(&book_dir).unwrap();
+    let cfg_path = dir.path().join("paper.json");
+    // `sessions_root` is read from the file but never serialized.
+    let write = |c: &Config| {
+        let mut raw = serde_json::to_value(c).unwrap();
+        raw["sessions_root"] = json!(sessions);
+        fs::write(&cfg_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+    };
+    let mut original = config(&book_dir);
+    original.sessions_root = Some(sessions.clone());
+    write(&original);
+    // The controller keeps the config it read at start.
+    let c = Config::read(&cfg_path).unwrap();
+    {
+        let mut db = open_book(&c).unwrap();
+        let mut p = test_portfolio();
+        p.model_led = true;
+        p.closed = true;
+        persist(&mut db, &c, &p, 1_000, None, None, "e2e_close").unwrap();
+    }
+    fs::write(
+        book_dir.join("report.json"),
+        serde_json::to_vec(&json!({"session": "2026-10-16", "closed": true})).unwrap(),
+    )
+    .unwrap();
+
+    // After the close the operator edits sizing, outside the planner policy.
+    let mut edited = original.clone();
+    edited.sleeves.cash_intraday.sizing.max_position_bps = 3300;
+    write(&edited);
+    let restarted = Config::read(&cfg_path).unwrap();
+    assert_eq!(rollover::binding_status(&restarted).unwrap(), "changed");
+    let refused = open_book(&rollover::current(&restarted).unwrap()).unwrap_err();
+    assert_eq!(
+        failure_code(refused.as_ref()),
+        "book_config_changed_restore_backup"
+    );
+
+    // The controller's rollover (`advance_pi` takes the same path) reads the
+    // file again. Sleeve capital funds a fresh book only, so a capital edit
+    // refuses the rollover and leaves the closed book as it was.
+    let next_morning = chrono::DateTime::parse_from_rfc3339("2026-10-19T09:05:00+05:30").unwrap();
+    let mut funded = edited.clone();
+    funded.sleeves.cash_swing.capital = nivra_core::execution::a("1000");
+    write(&funded);
+    let refused = rollover::advance(&c, next_morning.timestamp_millis())
+        .err()
+        .unwrap();
+    assert_eq!(
+        failure_code(refused.as_ref()),
+        "rollover_sleeve_capital_changed"
+    );
+
+    // With the controller stopped, the reviewed advance binds the successor
+    // to the edited file and checks the closed book against its own anchor.
+    write(&edited);
+    assert_eq!(
+        rollover::advance_entry(&cfg_path, Some(next_morning), true),
+        ExitCode::SUCCESS
+    );
+    // The next start resolves the new session, opens its book on the edited
+    // sizing and adopts the carried book.
+    let next = rollover::current(&Config::read(&cfg_path).unwrap()).unwrap();
+    assert_eq!(next.session.to_string(), "2026-10-19");
+    assert_eq!(next.sleeves.cash_intraday.sizing.max_position_bps, 3300);
+    assert_eq!(rollover::binding_status(&next).unwrap(), "no_book");
+    let mut db = open_book(&next).unwrap();
+    let p = crate::runtime::wide::load_wide(&mut db, &next).unwrap();
+    assert!(!p.closed);
+    assert_eq!(rollover::binding_status(&next).unwrap(), "unchanged");
+}
+
 #[test]
 fn e2e_alert_outbox_payload_dedupe_and_secret_boundary() {
     let dir = tempfile::tempdir().unwrap();

@@ -245,7 +245,10 @@ fn open_book(c: &Config) -> Result<Connection> {
             {
                 return Err(Fail::new("paper_cost_policy_changed").into());
             }
-            return Err(Fail::new("original_paper_book_changed").into());
+            // The paper config changed outside the planner after this book
+            // was bound. The next rollover binds the edit; until then the
+            // book opens only with the config it was bound to.
+            return Err(Fail::new("book_config_changed_restore_backup").into());
         }
     } else if path.exists() {
         return Err(Fail::new("unbound_existing_paper_book").into());
@@ -580,8 +583,8 @@ fn resume_run(path: &Path, confirm: bool) -> Result<()> {
     wide::resume(&c, confirm)
 }
 fn run(path: &Path, probe: bool) -> Result<()> {
-    let bytes = fs::read(path).map_err(|_| Fail::new("config_unreadable"))?;
-    let c: Config = serde_json::from_slice(&bytes).map_err(|_| Fail::new("config_invalid"))?;
+    // The controller remembers the file: its rollover reads it again.
+    let c = Config::read(path)?;
     c.validate()?;
     if !probe {
         c.archive_settings()?;

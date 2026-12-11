@@ -186,9 +186,15 @@ impl Controller {
                 rollover::idle_status(c, day, now)
                     .unwrap_or("rollover_blocked_inspect_review_human_required"),
             )),
-            Err(_) => Ok(Advance::Idle(
-                "rollover_failed_original_book_preserved_human_required",
-            )),
+            Err(error) => {
+                // Once per blocked episode: the controller retries every pass.
+                if !self.rollover_seen {
+                    eprintln!("rollover_failed reason={}", failure_code(error.as_ref()));
+                }
+                Ok(Advance::Idle(
+                    "rollover_failed_original_book_preserved_human_required",
+                ))
+            }
         }
     }
 

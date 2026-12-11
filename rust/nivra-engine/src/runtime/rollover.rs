@@ -167,35 +167,54 @@ fn book_anchor(c: &Config) -> Result<Value> {
     };
     serde_json::from_slice(&bytes).map_err(|_| Fail::new("book_identity_invalid").into())
 }
-pub(super) fn bound_state(c: &Config) -> Result<(Connection, String)> {
-    let path = c.directory.join("paper.sqlite");
-    let m = book_metadata(&path)?;
-    let anchor = book_anchor(c)?;
-    let original = original_config(c)?;
-    let binding = digest(&serde_json::to_vec(&original)?);
-    if !m.is_file()
-        || anchor["device"] != m.dev()
-        || anchor["inode"] != m.ino()
-        || anchor["binding"] != binding
-    {
-        return Err(Fail::new("rollover_book_identity_mismatch").into());
+/// Whether `c` still matches the binding of the book its sessions root
+/// points at: `unchanged`, `changed`, or `no_book` before the first book.
+/// The planner never enters the binding. Any other edit binds the next
+/// session's book at its rollover.
+pub(super) fn binding_status(c: &Config) -> Result<&'static str> {
+    let current = current(c)?;
+    if !current.directory.join("book-identity.json").try_exists()? {
+        return Ok("no_book");
     }
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let (bound, body) = super::book_db::load_canonical(&db)?;
-    if bound != binding {
-        return Err(Fail::new("rollover_state_identity_mismatch").into());
-    }
-    Ok((db, body))
+    Ok(if anchored_binding(&current)? == book_binding(&current)? {
+        "unchanged"
+    } else {
+        "changed"
+    })
 }
-/// Predecessor state read for carry verification. The source book is CLOSED;
-/// opening it with `immutable=1` avoids creating or touching its `-wal`/`-shm`
-/// sidecars. A non-empty WAL is refused by the immutable opener.
-pub(super) fn bound_state_immutable(c: &Config) -> Result<(Connection, String)> {
+pub(super) fn bound_state(c: &Config) -> Result<(Connection, String)> {
+    bound_as(c, &book_binding(c)?, read_only)
+}
+/// The binding the book in `c.directory` records in its identity anchor.
+fn anchored_binding(c: &Config) -> Result<String> {
+    Ok(book_anchor(c)?["binding"]
+        .as_str()
+        .ok_or_else(|| Fail::new("book_identity_invalid"))?
+        .to_owned())
+}
+/// Read a rollover's source book by its own identity anchor. A config edit
+/// made after the close binds the next session, not this book, so the
+/// source never has to match the edited file.
+fn source_state(c: &Config) -> Result<(Connection, String)> {
+    bound_as(c, &anchored_binding(c)?, read_only)
+}
+fn read_only(path: &Path) -> Result<Connection> {
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)
+}
+/// Read the book in `c.directory` when its identity anchor names this file
+/// and `binding`, and its stored state carries the same binding. `open`
+/// opens the file read-only.
+fn bound_as(
+    c: &Config,
+    binding: &str,
+    open: impl FnOnce(&Path) -> Result<Connection>,
+) -> Result<(Connection, String)> {
     let path = c.directory.join("paper.sqlite");
     let m = book_metadata(&path)?;
     let anchor = book_anchor(c)?;
-    let original = original_config(c)?;
-    let binding = digest(&serde_json::to_vec(&original)?);
     if !m.is_file()
         || anchor["device"] != m.dev()
         || anchor["inode"] != m.ino()
@@ -203,7 +222,7 @@ pub(super) fn bound_state_immutable(c: &Config) -> Result<(Connection, String)> 
     {
         return Err(Fail::new("rollover_book_identity_mismatch").into());
     }
-    let db = super::open_book_immutable(&path)?;
+    let db = open(&path)?;
     let (bound, body) = super::book_db::load_canonical(&db)?;
     if bound != binding {
         return Err(Fail::new("rollover_state_identity_mismatch").into());
@@ -256,7 +275,7 @@ fn stopped_carry_evidence(c: &Config, db: &Connection, body: &str) -> Result<Val
     {
         return Err("stopped_carry_review_binding_changed".into());
     }
-    Ok(json!({"binding":book_binding(c)?,"session":c.session,
+    Ok(json!({"binding":anchored_binding(c)?,"session":c.session,
         "state_hash":digest(body.as_bytes()),"report_hash":digest(&report),
         "live_enabled":false}))
 }
@@ -282,7 +301,7 @@ fn accept_stopped_carry(c: &Config, confirmed: bool, now: i64) -> Result<Value> 
     let _root_lock = controller_lock(c)?;
     let c = current(c)?;
     let _lock = AdvisoryLock::try_acquire(&c.directory.join("controller.lock"))?;
-    let (db, body) = bound_state(&c)?;
+    let (db, body) = source_state(&c)?;
     if let Some(previous) = accepted_stopped_carry(&c, &db, &body)? {
         return Ok(previous);
     }
@@ -358,7 +377,7 @@ fn halted_carry_evidence(c: &Config, db: &Connection, body: &str) -> Result<Valu
     {
         return Err("halted_carry_review_binding_changed".into());
     }
-    Ok(json!({"binding":book_binding(c)?,"session":c.session,
+    Ok(json!({"binding":anchored_binding(c)?,"session":c.session,
         "state_hash":digest(body.as_bytes()),"report_hash":digest(&report),
         "halt_reason":halt_reason,"halt_source":halt_source,"health":p.health,
         "open_positions":p.positions.len(),"live_enabled":false}))
@@ -385,7 +404,7 @@ fn accept_halted_carry(c: &Config, confirmed: bool, now: i64) -> Result<Value> {
     let _root_lock = controller_lock(c)?;
     let c = current(c)?;
     let _lock = AdvisoryLock::try_acquire(&c.directory.join("controller.lock"))?;
-    let (db, body) = bound_state(&c)?;
+    let (db, body) = source_state(&c)?;
     if let Some(previous) = accepted_halted_carry(&c, &db, &body)? {
         return Ok(previous);
     }
@@ -489,7 +508,7 @@ pub(super) fn protective_carry_evidence(c: &Config, db: &Connection) -> Result<O
     Ok(Some(halted.clone()))
 }
 pub(super) fn review(c: &Config) -> Result<Value> {
-    let (db, body) = bound_state(c)?;
+    let (db, body) = source_state(c)?;
     let (open, stopped, halted, closed) = book_flags(&body)?;
     if closed
         && open == 0
@@ -636,7 +655,7 @@ fn acknowledge(c: &Config, confirmed: bool, now: i64) -> Result<Value> {
     let _root_lock = controller_lock(c)?;
     let c = current(c)?;
     let _lock = AdvisoryLock::try_acquire(&c.directory.join("controller.lock"))?;
-    let (_db, body) = bound_state(&c)?;
+    let (_db, body) = source_state(&c)?;
     let (open, stopped, halted, closed) = book_flags(&body)?;
     if LIVE_ENABLED {
         return Err(Fail::new("acknowledge_live_enabled").into());
@@ -698,10 +717,12 @@ fn verify_decision(c: &Config, v: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn decision(c: &Config, old: &Value, day: NaiveDate) -> Result<Value> {
+/// The successor's strategy decision. `chosen` is the config the successor
+/// binds; `c` is the source session's.
+fn decision(c: &Config, chosen: &Config, old: &Value, day: NaiveDate) -> Result<Value> {
     Ok(json!({"reviewer":"none_model_led","live_enabled":false,
-        "chosen":{"strategy_id":"model_led_v1","execution_selector":c.strategy,"capital":c.allocation()?},
-        "capital":c.allocation()?,"carry_required":old.get("carry_admitted").unwrap_or(&old["model_led_account"])==true,
+        "chosen":{"strategy_id":"model_led_v1","execution_selector":chosen.strategy,"capital":chosen.allocation()?},
+        "capital":chosen.allocation()?,"carry_required":old.get("carry_admitted").unwrap_or(&old["model_led_account"])==true,
         "prior_review_hash":digest(&serde_json::to_vec(old)?),
         "migration":migration_evidence(c, day)?}))
 }
@@ -718,7 +739,7 @@ pub(super) fn preview(c: &Config, now: i64) -> Result<Value> {
     }
     let old = review(c)?;
     Ok(
-        json!({"status":PreviewStatus::from_review(old["status"].as_str().and_then(|status| SealVerdict::parse(status).ok()), minute(now)).as_str(),"session":day,"previous_session":c.next_sessions(day)?.1,"session_dir":root(c)?.join(day.to_string()),"review":old,"strategy_decision":decision(c,&old,day)?,"live_enabled":false}),
+        json!({"status":PreviewStatus::from_review(old["status"].as_str().and_then(|status| SealVerdict::parse(status).ok()), minute(now)).as_str(),"session":day,"previous_session":c.next_sessions(day)?.1,"session_dir":root(c)?.join(day.to_string()),"review":old,"strategy_decision":decision(c,c,&old,day)?,"live_enabled":false}),
     )
 }
 /// Idle/blocked status shown when no rollover advance happened. A passed
@@ -759,29 +780,30 @@ fn verify_carry_with(c: &Config, value: &Value, immutable: bool) -> Result<()> {
     prior.session = source;
     prior.previous_session = serde_json::from_value(value["source_previous_session"].clone())?;
     prior.directory = root(c)?.join(source.to_string());
-    let (db, body) = if immutable {
-        bound_state_immutable(&prior)?
-    } else {
-        // A live/uncheckpointed source WAL OR SHM must be read through SQLite.
-        // A clean closed source is read immutably so no `-wal`/`-shm` sidecar is
-        // made. This is the non-immutable carry-verification path; the strict
-        // predecessor reader still refuses a non-empty sidecar.
-        let book = prior.directory.join("paper.sqlite");
-        let sidecar = ["-wal", "-shm"].iter().any(|suffix| {
-            let path = PathBuf::from(format!("{}{suffix}", book.display()));
-            fs::symlink_metadata(&path)
-                .map(|metadata| metadata.len() > 0)
-                .unwrap_or(false)
-        });
-        if sidecar {
-            bound_state(&prior)?
+    // The source book keeps the config it was bound to, which an edit made
+    // after its close no longer matches: its own anchor names its binding.
+    let binding = anchored_binding(&prior)?;
+    if value["source_binding"] != binding.as_str() {
+        return Err("carry_source_changed".into());
+    }
+    // A live/uncheckpointed source WAL OR SHM must be read through SQLite.
+    // A clean closed source is read immutably so no `-wal`/`-shm` sidecar is
+    // made. The strict predecessor reader still refuses a non-empty sidecar.
+    let book = prior.directory.join("paper.sqlite");
+    let sidecar = ["-wal", "-shm"].iter().any(|suffix| {
+        let path = PathBuf::from(format!("{}{suffix}", book.display()));
+        fs::symlink_metadata(&path)
+            .map(|metadata| metadata.len() > 0)
+            .unwrap_or(false)
+    });
+    let (db, body) = bound_as(&prior, &binding, |path| {
+        if sidecar && !immutable {
+            read_only(path)
         } else {
-            bound_state_immutable(&prior)?
+            super::open_book_immutable(path)
         }
-    };
-    if value["source_binding"] != book_binding(&prior)?
-        || value["source_state_hash"] != digest(body.as_bytes())
-    {
+    })?;
+    if value["source_state_hash"] != digest(body.as_bytes()) {
         return Err("carry_source_changed".into());
     }
     let mut p: Portfolio = serde_json::from_str(&body)?;
@@ -816,6 +838,28 @@ fn verify_carry_with(c: &Config, value: &Value, immutable: bool) -> Result<()> {
     }
     Ok(())
 }
+/// The config the next session binds: the file `c` was read from, read and
+/// checked again, so an edit made after the close takes effect at the next
+/// session. A config read from no file carries over as it is.
+fn successor(c: &Config) -> Result<Config> {
+    let Some(path) = &c.source else {
+        return Ok(c.clone());
+    };
+    let next = Config::read(path)?;
+    next.planner()?;
+    if root(&next)? != root(c)? {
+        return Err(Fail::new("rollover_config_sessions_root_changed").into());
+    }
+    // Sleeve capital funds a fresh book only; a carried book keeps its
+    // allocation ledger, and its store refuses other capitals.
+    if nivra_core::book::SleeveId::ALL
+        .iter()
+        .any(|sleeve| next.sleeves.terms(*sleeve).capital != c.sleeves.terms(*sleeve).capital)
+    {
+        return Err(Fail::new("rollover_sleeve_capital_changed").into());
+    }
+    Ok(next)
+}
 pub(super) fn advance(c: &Config, now: i64) -> Result<Option<Config>> {
     advance_checked(c, now, false)
 }
@@ -837,7 +881,7 @@ fn advance_checked(c: &Config, now: i64, require_pi: bool) -> Result<Option<Conf
         // Check the dated successor before changing the original review, the
         // successor directory or the current pointer. Read the original policy
         // receipt as well because the selected planner file can change.
-        let (db, body) = bound_state(c)?;
+        let (db, body) = source_state(c)?;
         if require_pi && !configured_for_pi(c) {
             return Err(Fail::new("rollover_pi_paper_config_required").into());
         }
@@ -859,10 +903,11 @@ fn advance_checked(c: &Config, now: i64, require_pi: bool) -> Result<Option<Conf
     if plan["review"]["closed"] != true || plan["review"]["report_hash"].is_null() {
         return Err(Fail::new("rollover_requires_sealed_report").into());
     }
-    let mut next = c.clone();
+    let mut next = successor(c)?;
     next.session = serde_json::from_value(plan["session"].clone())?;
     next.previous_session = serde_json::from_value(plan["previous_session"].clone())?;
     next.directory = root(c)?.join(next.session.to_string());
+    next.validate()?;
     fs::create_dir_all(root(c)?)?;
     if next.directory.exists() {
         // A crash may leave only the decision before the pointer commit. Anything
@@ -892,11 +937,13 @@ fn advance_checked(c: &Config, now: i64, require_pi: bool) -> Result<Option<Conf
     }
     fs::set_permissions(&next.directory, fs::Permissions::from_mode(0o700))?;
     let saved = next.directory.join("strategy-decision.json");
-    if saved.exists() {
-        plan["strategy_decision"] = serde_json::from_slice(
+    plan["strategy_decision"] = if saved.exists() {
+        serde_json::from_slice(
             &crate::read_bounded(&saved, 1_048_576).map_err(|_| "saved_decision_unreadable")?,
-        )?;
-    }
+        )?
+    } else {
+        decision(c, &next, &plan["review"], next.session)?
+    };
     verify_decision(&next, &plan["strategy_decision"])?;
     atomic(
         &next.directory.join("strategy-decision.json"),
@@ -924,7 +971,7 @@ fn advance_checked(c: &Config, now: i64, require_pi: bool) -> Result<Option<Conf
         if halted_acceptance.is_none() {
             p.health = "carried_waiting_for_fresh_quotes".into();
         }
-        let mut carry = json!({"source_session":c.session,"source_previous_session":c.previous_session,"source_binding":book_binding(c)?,"source_state_hash":digest(body.as_bytes()),"destination_binding":book_binding(&next)?,"portfolio":p});
+        let mut carry = json!({"source_session":c.session,"source_previous_session":c.previous_session,"source_binding":anchored_binding(c)?,"source_state_hash":digest(body.as_bytes()),"destination_binding":book_binding(&next)?,"portfolio":p});
         if let Some(receipt) = &halted_acceptance {
             carry["halted_carry"] = halted_carry_over(receipt)?;
         }
@@ -1004,7 +1051,7 @@ fn advance_offline(c: &Config, now: i64, confirmed: bool) -> Result<Value> {
         "preview_status":"rollover_ready",
         "source_session":selected.session,
         "target_session":next.session,
-        "source_binding":book_binding(&selected)?,
+        "source_binding":anchored_binding(&selected)?,
         "target_binding":book_binding(&next)?,
         "migration":migration,
         "migration_kind":migration.get("kind").cloned().unwrap_or(Value::Null),
