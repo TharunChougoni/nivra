@@ -468,6 +468,11 @@ pub fn entry(cmd: Command) -> ExitCode {
         Command::ConfigCheck { config } => {
             let checked = Config::read(&config).and_then(|c| {
                 c.validate()?;
+                // A running book caps each buy at the daily loss room; a new
+                // file must not ask one trade to risk more than the limit.
+                if c.sleeves.trade_risk_above_loss_limit().next().is_some() {
+                    return Err("sleeve_trade_risk_above_loss_limit".into());
+                }
                 let cfg = c.planner()?.ok_or("planner_config_missing")?;
                 let book_binding = super::rollover::binding_status(&c)
                     .map(str::to_owned)

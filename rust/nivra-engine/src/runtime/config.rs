@@ -645,6 +645,18 @@ impl Config {
         )
     }
 
+    /// Log each sleeve whose one trade may risk more than its daily loss
+    /// limit. The book still runs: sizing caps every buy at the sleeve's
+    /// daily loss room. `planner config-check` refuses such a file.
+    pub(crate) fn log_trade_risk_above_loss_limit(&self) {
+        for (sleeve, risk, loss) in self.sleeves.trade_risk_above_loss_limit() {
+            eprintln!(
+                "sleeve_trade_risk_above_loss_limit sleeve={} risk_per_trade_bps={risk} loss_bps={loss} capped_by=daily_loss_room",
+                sleeve.as_str()
+            );
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         self.execution.validate()?;
         if let Some(archive) = &self.market_archive {

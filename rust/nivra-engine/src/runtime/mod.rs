@@ -588,6 +588,7 @@ fn run(path: &Path, probe: bool) -> Result<()> {
     c.validate()?;
     if !probe {
         c.archive_settings()?;
+        c.log_trade_risk_above_loss_limit();
     }
     data::verify_journal(&c)?;
     c.calendar().map_err(|error| {

@@ -294,6 +294,21 @@ impl SleeveConfigs {
         })
     }
 
+    /// The sleeves whose one trade may risk more than their daily loss limit,
+    /// as `(sleeve, risk_per_trade_bps, loss_bps)`. Sizing still caps every
+    /// buy at the sleeve's daily loss room, so a book may run on such a file;
+    /// `planner config-check` refuses one. The swing sleeve has no loss limit.
+    pub fn trade_risk_above_loss_limit(&self) -> impl Iterator<Item = (SleeveId, u32, u32)> + '_ {
+        SleeveId::ALL.into_iter().filter_map(|sleeve| {
+            let terms = self.terms(sleeve);
+            let risk = terms.sizing.risk_per_trade_bps;
+            terms
+                .loss_bps
+                .filter(|loss| risk > *loss)
+                .map(|loss| (sleeve, risk, loss))
+        })
+    }
+
     /// Every sleeve's policy and limits hold, the MIS window sits inside the
     /// trading session that ends at `session_end_minute`, and the book holds
     /// some capital.
@@ -311,13 +326,6 @@ impl SleeveConfigs {
                 .any(|bps| !(1..=10_000).contains(&bps))
             {
                 return Err("sleeve_risk_limit_invalid".into());
-            }
-            // The daily loss latch must not fire before one trade's own stop.
-            if terms
-                .loss_bps
-                .is_some_and(|loss| terms.sizing.risk_per_trade_bps > loss)
-            {
-                return Err("sleeve_trade_risk_above_loss_limit".into());
             }
         }
         let window = self.mis_window();
@@ -762,11 +770,16 @@ mod tests {
             }))
             .unwrap()
         };
+        // Such a file still loads: the daily loss room below caps every buy,
+        // so a host already running one can install a release that checks it.
+        configs(2500).validate(930).unwrap();
         assert_eq!(
-            configs(2500).validate(930).unwrap_err().to_string(),
-            "sleeve_trade_risk_above_loss_limit"
+            configs(2500)
+                .trade_risk_above_loss_limit()
+                .collect::<Vec<_>>(),
+            [(SleeveId::Options, 2500, 1000)]
         );
-        configs(1000).validate(930).unwrap();
+        assert_eq!(configs(1000).trade_risk_above_loss_limit().count(), 0);
 
         // 1000 bps of a 30,000 sleeve is a 3,000 budget. A 12.35 stop
         // distance risks 802.75 a lot, so three 65-unit lots fit.

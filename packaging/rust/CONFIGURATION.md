@@ -163,7 +163,7 @@ without all three sleeves is invalid.
 | Key | Range | Meaning |
 | --- | --- | --- |
 | `capital` | >= 0 | Rupees allocated to the sleeve when a fresh book opens. `0` leaves it unfunded |
-| `sizing.risk_per_trade_bps` | 1 to 10000, and at most `loss_bps` | Sleeve equity one buy may lose if its stop fills, fees and exit slippage included |
+| `sizing.risk_per_trade_bps` | 1 to 10000, and at most `loss_bps` for `config-check` | Sleeve equity one buy may lose if its stop fills, fees and exit slippage included |
 | `sizing.max_position_bps` | 1 to 10000 | Largest single position, in bps of sleeve equity |
 | `sizing.max_positions` | >= 1 | Open positions the sleeve may hold |
 | `sizing.min_order_rupees` | >= 0 | A sized buy below this notional is refused with `size_below_min_order` |
@@ -181,10 +181,14 @@ bad day must not stop it buying. Setting `loss_bps` there fails the config
 with `unknown field loss_bps`. The MIS minutes must satisfy
 `entry_cutoff_minute <= square_off_minute < execution.session_end_minute`,
 or the config fails with `mis_window_invalid`. A limit outside 1 to 10000
-fails with `sleeve_risk_limit_invalid`. A sleeve whose
-`sizing.risk_per_trade_bps` is greater than its `loss_bps` fails with
+fails with `sleeve_risk_limit_invalid`. `nivra planner config-check` refuses
+a sleeve whose `sizing.risk_per_trade_bps` is greater than its `loss_bps` with
 `sleeve_trade_risk_above_loss_limit`, because one trade could then latch the
-sleeve's daily loss limit before its own stop fills. `cash_swing` has no
+sleeve's daily loss limit before its own stop fills. The controller still
+loads such a file, so a host that has one can install the release: at start
+and at each rollover it logs
+`sleeve_trade_risk_above_loss_limit sleeve=<sleeve> risk_per_trade_bps=<n> loss_bps=<n> capped_by=daily_loss_room`,
+and the daily loss room below caps every buy. `cash_swing` has no
 `loss_bps`, so this check does not apply to it.
 
 The runtime sizes every buy from these numbers and the live book. A buy must

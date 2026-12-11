@@ -847,6 +847,7 @@ fn successor(c: &Config) -> Result<Config> {
     };
     let next = Config::read(path)?;
     next.planner()?;
+    next.log_trade_risk_above_loss_limit();
     if root(&next)? != root(c)? {
         return Err(Fail::new("rollover_config_sessions_root_changed").into());
     }
