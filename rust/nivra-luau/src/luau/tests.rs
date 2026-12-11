@@ -32,12 +32,13 @@ fn runaway_scripts_stop_at_the_tick_budget_or_the_wall_deadline() {
         "local s = string.rep('a', 3000) string.find(s, 'a-a-a-a-b')",
         "local xs = table.create(60000, 1) for _ = 1, 100 do nivra.stats.mean(xs) end",
     ] {
-        assert_eq!(
-            failure(source).code,
-            LuauErrorCode::InstructionLimit,
-            "{source}"
-        );
+        let error = failure(source);
+        assert_eq!(error.code, LuauErrorCode::InstructionLimit, "{source}");
+        assert!(error.code.is_strategy_fault());
     }
+    // Limits or input the host got wrong are not the strategy's failure.
+    assert!(!LuauErrorCode::LimitsInvalid.is_strategy_fault());
+    assert!(!LuauErrorCode::InputInvalid.is_strategy_fault());
     for source in [
         "\nwhile true do end",
         "local t = table.create(60000, 1)\nwhile true do nivra.sorted_keys(t) end",

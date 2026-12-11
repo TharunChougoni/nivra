@@ -1240,8 +1240,10 @@ does no replay.
   `max_shortfall_bps`, and the book is marked at the official close. Each
   fill takes the cost stack's slippage off the open, as live prices a
   quote, and a buy the buying power cannot cover in full is sized down, as
-  live sizes it. An order the open cannot fill at all is a refusal. The step
-  waits until the archive holds the session's daily bars.
+  live sizes it. An order the open cannot fill at all is a refusal. A plan
+  the strategy itself fails to build (a Luau error or invalid output) is one
+  failed call; any other error building it leaves the session inconclusive.
+  The step waits until the archive holds the session's daily bars.
 
 Each version, sleeve, options slot and session gets one `scoreboard` row in
 `research.sqlite`: net P&L after costs, closed round trips, worst drawdown

@@ -347,17 +347,23 @@ function on_bars(at_ms, split, bars, execution, params, state)
 end
 "#;
     let library = Library::at(strategy_library::root(&c).unwrap());
-    let (entry, _) = library
-        .register_swing(
-            source.as_bytes(),
-            &json!({"lookback": 1}),
-            "2026-12-01".parse().unwrap(),
-            br#"{"ok":true}"#,
-            json!({"net_pnl": "0"}),
-            author(),
-            1,
-        )
-        .unwrap();
+    let register = |source: &str| {
+        library
+            .register_swing(
+                source.as_bytes(),
+                &json!({"lookback": 1}),
+                "2026-12-01".parse().unwrap(),
+                br#"{"ok":true}"#,
+                json!({"net_pnl": "0"}),
+                author(),
+                1,
+            )
+            .unwrap()
+            .0
+    };
+    let entry = register(source);
+    // A version whose strategy fails building the session's plan.
+    let failing = register(&source.replace("units = 95", "units = -95"));
     let policy = ChoicePolicy {
         sleeve: SleeveId::CashSwing,
         slot: None,
@@ -373,17 +379,39 @@ end
     let mut store = crate::runtime::autoresearch::open(&c).unwrap();
     let never = || false;
     let now = nivra_core::time::ist_midnight_ms(session) + 22 * 3_600_000;
-    assert_eq!(
-        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
-        Outcome::Scored("scoreboard_swing")
-    );
-    assert_eq!(
-        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
-        Outcome::Settled
-    );
+    let mut settle = |c: &Config, session: NaiveDate| {
+        let mut scored = 0;
+        while step(c, &cfg, &mut store, session, &never, now).unwrap() != Outcome::Settled {
+            scored += 1;
+            assert!(scored <= 2, "one step per version");
+        }
+        scored
+    };
+    // An error that is not the strategy's own records an inconclusive row:
+    // it neither counts nor demotes.
+    let mut no_costs = c.clone();
+    no_costs.paper_costs = None;
+    let earlier: NaiveDate = "2026-12-02".parse().unwrap();
+    assert_eq!(settle(&no_costs, earlier), 2);
+    assert_eq!(settle(&c, session), 2);
     let rows = store.scores(SleeveId::CashSwing).unwrap();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    let row = &rows[0];
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    for row in rows.iter().filter(|row| row.session == earlier) {
+        assert!(!row.conclusive && row.failures == 0, "{row:?}");
+        assert_eq!(row.reason.as_deref(), Some("swing_plan_costs_missing"));
+    }
+    // The strategy's own failure is a conclusive failed call.
+    let failed = rows
+        .iter()
+        .find(|row| row.version == failing.strategy_id && row.session == session)
+        .unwrap();
+    assert!(failed.conclusive, "{failed:?}");
+    assert_eq!((failed.calls, failed.failures), (1, 1), "{failed:?}");
+    assert_eq!(failed.reason.as_deref(), Some("output_invalid"));
+    let row = rows
+        .iter()
+        .find(|row| row.version == entry.strategy_id && row.session == session)
+        .unwrap();
     assert_eq!(row.evidence, Evidence::SwingDryRun);
     assert!(row.conclusive && row.failures == 0, "{row:?}");
     // Sell the first name, then buy the second, both at the open.
@@ -401,9 +429,20 @@ end
         nivra_core::finance::Amount::parse("21.54").unwrap(),
         "{row:?}"
     );
+    let rung = |version: &str| {
+        store
+            .qualifications()
+            .unwrap()
+            .into_iter()
+            .find(|q| q.version == version)
+            .unwrap()
+            .qualification
+    };
+    assert_eq!(rung(&entry.strategy_id).rung, Rung::Eligible);
+    let failed = rung(&failing.strategy_id);
     assert_eq!(
-        store.qualifications().unwrap()[0].qualification.rung,
-        Rung::Eligible
+        (failed.rung, failed.reason.as_str()),
+        (Rung::Candidate, "shadow_strategy_failures")
     );
 
     // Eligible: the desk may choose it and the sleeve runs it.

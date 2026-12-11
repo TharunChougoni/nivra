@@ -60,16 +60,16 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
             if transient(&code) {
                 return Ok(Outcome::Wait("scoreboard_data_unavailable"));
             }
-            let row = if code == "swing_plan_bars_incomplete" {
-                due.inconclusive(version, SLEEVE, &code)
-            } else {
-                // The plan step ran the strategy and it failed.
-                ScoreboardRow {
+            // Only the strategy's own failure counts against it; any other
+            // error leaves the session ungraded.
+            let row = match error.downcast_ref::<nivra_luau::luau::LuauError>() {
+                Some(failure) if failure.code.is_strategy_fault() => ScoreboardRow {
                     conclusive: true,
                     calls: 1,
                     failures: 1,
-                    ..due.inconclusive(version, SLEEVE, &code)
-                }
+                    ..due.inconclusive(version, SLEEVE, failure.code.as_str())
+                },
+                _ => due.inconclusive(version, SLEEVE, &code),
             };
             store.record_score(&row)?;
             return Ok(Outcome::Scored("scoreboard_swing"));

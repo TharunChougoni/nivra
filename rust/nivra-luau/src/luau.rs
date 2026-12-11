@@ -126,6 +126,12 @@ impl LuauErrorCode {
         Self::ALL.into_iter().find(|code| code.as_str() == name)
     }
 
+    /// Whether the strategy failed, rather than the host that ran it: only
+    /// limits or input the host got wrong are not the strategy's fault.
+    pub fn is_strategy_fault(self) -> bool {
+        !matches!(self, Self::LimitsInvalid | Self::InputInvalid)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::LimitsInvalid => "limits_invalid",
