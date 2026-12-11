@@ -12,17 +12,18 @@ use super::{ExitIntent, Portfolio, Quote, Result};
 use crate::book::{RiskScope, SleeveId};
 use crate::finance::{Amount, Price};
 use crate::risk::{
-    Equity, Revision, RiskAction, RiskBook, RiskMode, RiskPolicy, RiskRefusal, RiskReport,
-    RiskState, revision, trailed_stop,
+    Coverage, Equity, Revision, RiskAction, RiskBook, RiskMode, RiskPolicy, RiskRefusal,
+    RiskReport, RiskState, revision, trailed_stop,
 };
 use crate::sleeve::Allocation;
 use crate::time::ExchangeDate;
 use std::collections::BTreeMap;
 
 /// The book's equity as it stands: the ledger side exact and the marked side
-/// from each position's recorded mark, fresh or not. A risk session opens on
-/// this and a reviewed reset moves the baselines to it; neither is a gate
-/// quote, so a stale mark never changes what the book was worth.
+/// from each position's last recorded mark, fresh or not. A risk session opens
+/// on this, the loss limits measure it and a reviewed reset moves the
+/// baselines to it, so an old mark keeps the last loss or gain it showed and
+/// a mark going stale is never itself a loss.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BookEquity {
     pub book: Equity,
@@ -97,8 +98,9 @@ impl Portfolio {
         outcome
     }
 
-    /// The book's equity as it stands, both ways, with marks as carried. A
-    /// reviewed reset moves the risk baselines to this, never to a gate quote.
+    /// The book's equity as it stands, both ways, with marks as carried. The
+    /// loss limits measure this and a reviewed reset moves the risk baselines
+    /// to it.
     pub fn book_equity(&self) -> Result<BookEquity> {
         Ok(BookEquity {
             book: Equity {
@@ -120,67 +122,34 @@ impl Portfolio {
         })
     }
 
-    /// The book's equity both ways for the risk gate: `realised` exact from the
-    /// ledger, `marked` only while every held mark is fresh enough for the
-    /// policy. A stale aggregate never values the book.
-    pub fn risk_equity(&self, policy: &RiskPolicy, now: i64) -> Result<Equity> {
-        let marked = self
-            .marks_fresh(now, policy.quote_limit_ms())
-            .then(|| self.equity())
-            .transpose()?;
-        Ok(Equity {
-            realised: self.cash.checked_add(self.exposure()?)?,
-            marked,
-        })
-    }
-
-    /// Each sleeve's equity on the same pair as [`Self::risk_equity`].
-    pub fn risk_sleeves(
-        &self,
-        policy: &RiskPolicy,
-        now: i64,
-    ) -> Result<BTreeMap<SleeveId, Equity>> {
-        SleeveId::ALL
-            .into_iter()
-            .map(|sleeve| {
-                let marked = self
-                    .sleeve_marks_fresh(sleeve, now, policy.quote_limit_ms())
-                    .then(|| self.sleeve_equity(sleeve))
-                    .transpose()?;
-                Ok((
-                    sleeve,
-                    Equity {
-                        realised: self.sleeve_realised_equity(sleeve)?,
-                        marked,
-                    },
-                ))
-            })
-            .collect()
-    }
-
-    /// The book view one admission reads, on one basis: marked when every held
-    /// mark is fresh, else the exact ledger.
+    /// The book view one admission reads. A lot with a fresh mark counts at
+    /// that mark; a lot whose mark is older than the policy's quote limit
+    /// counts at the lower of its last mark and entry price, so an old gain
+    /// never buys more room and an old loss is never hidden. Only the traded
+    /// instrument needs a fresh quote, and the execution gate checks that.
     pub(super) fn risk_book(&self, policy: &RiskPolicy, now: i64) -> Result<RiskBook> {
-        let equity = self.risk_equity(policy, now)?;
-        let marked = equity.marked.is_some();
-        let held = self.positions.values().try_fold(
-            BTreeMap::new(),
-            |mut held, position| -> Result<_> {
-                let price = if marked {
-                    position.mark
-                } else {
-                    position.entry
-                };
-                held.insert(
-                    position.instrument.key.clone(),
-                    price
-                        .amount()
-                        .checked_mul(Amount::from_unsigned(position.units))?,
-                );
-                Ok(held)
+        let limit_ms = policy.quote_limit_ms();
+        let mut held = BTreeMap::new();
+        let mut value = self.cash;
+        for position in self.positions.values() {
+            let price = if fresh_mark(position.marked_at, now, limit_ms) {
+                position.mark
+            } else {
+                position.mark.min(position.entry)
+            };
+            let lot = price
+                .amount()
+                .checked_mul(Amount::from_unsigned(position.units))?;
+            value = value.checked_add(lot)?;
+            held.insert(position.instrument.key.clone(), lot);
+        }
+        Ok(RiskBook {
+            equity: Equity {
+                realised: self.cash.checked_add(self.exposure()?)?,
+                marked: Some(value),
             },
-        )?;
-        Ok(RiskBook { equity, held })
+            held,
+        })
     }
 
     /// Admit one action against the attached policy. `None` means no policy is
@@ -229,17 +198,17 @@ impl Portfolio {
         let Some(policy) = self.risk_policy.clone() else {
             return Ok(());
         };
-        let equity = self.risk_equity(&policy, now)?;
-        let sleeves = self.risk_sleeves(&policy, now)?;
+        let BookEquity { book, sleeves } = self.book_equity()?;
         let halted = self.halted;
+        let coverage = self.coverage(now, policy.quote_limit_ms());
         let state = self.risk.as_mut().ok_or("risk_state_missing")?;
-        let report = state.evaluate(&policy, halted, equity, &sleeves, now)?;
-        self.risk_report = Some(report);
+        let report = state.evaluate(&policy, halted, book, &sleeves, now)?;
+        self.risk_report = Some(RiskReport { coverage, ..report });
         Ok(())
     }
 
     /// Read-only risk report at `now` from `Portfolio::risk_mode()`,
-    /// `Portfolio::risk_equity()`, and `Coverage`, never mutating state or
+    /// `Portfolio::book_equity()`, and `Coverage`, never mutating state or
     /// fabricating a new latch. Returns `None` when risk is not attached.
     pub fn risk_snapshot(&self, now: i64) -> Result<Option<RiskReport>> {
         let Some(state) = self.risk.as_ref() else {
@@ -248,20 +217,23 @@ impl Portfolio {
                 ..report
             }));
         };
-        let equity = match self.risk_policy.as_ref() {
-            Some(policy) => self.risk_equity(policy, now)?,
-            None => Equity {
+        let Some(policy) = self.risk_policy.as_ref() else {
+            let equity = Equity {
                 realised: self.cash.checked_add(self.exposure()?)?,
                 marked: self
                     .positions
                     .is_empty()
                     .then(|| self.equity())
                     .transpose()?,
-            },
+            };
+            return Ok(Some(state.report(self.halted, equity)?));
         };
-        let report = state.report(self.halted, equity)?;
+        let report = state.report(self.halted, self.book_equity()?.book)?;
         debug_assert_eq!(report.mode, self.risk_mode());
-        Ok(Some(report))
+        Ok(Some(RiskReport {
+            coverage: self.coverage(now, policy.quote_limit_ms()),
+            ..report
+        }))
     }
 
     /// Ratchet each held stop to the policy's trail from a fresh bid. A stop
@@ -293,17 +265,17 @@ impl Portfolio {
         Ok(())
     }
 
-    fn marks_fresh(&self, now: i64, limit_ms: i64) -> bool {
-        self.positions
+    /// `Degraded` while any held mark is older than the policy's quote limit.
+    fn coverage(&self, now: i64, limit_ms: i64) -> Coverage {
+        if self
+            .positions
             .values()
             .all(|position| fresh_mark(position.marked_at, now, limit_ms))
-    }
-
-    fn sleeve_marks_fresh(&self, sleeve: SleeveId, now: i64, limit_ms: i64) -> bool {
-        self.positions
-            .values()
-            .filter(|position| position.sleeve == sleeve)
-            .all(|position| fresh_mark(position.marked_at, now, limit_ms))
+        {
+            Coverage::Complete
+        } else {
+            Coverage::Degraded
+        }
     }
 }
 

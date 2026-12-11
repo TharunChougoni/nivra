@@ -27,8 +27,8 @@ pub struct Equity {
     /// Cash plus holdings at their entry prices, fees included. Losses that
     /// are already realised show here without any mark.
     pub realised: Amount,
-    /// Cash plus holdings at fresh marks, or `None` while any held mark is
-    /// missing or older than the policy's quote limit.
+    /// Cash plus holdings at marks, or `None` when the book has no mark to
+    /// read. A portfolio fills it from each holding's last mark.
     pub marked: Option<Amount>,
 }
 
@@ -116,7 +116,7 @@ pub struct RiskState {
     /// Session opening equity: a fresh book's capital or the carried close,
     /// kept as a comparable pair so a stale mark never reads as a loss.
     pub baseline: Equity,
-    /// Highest marked equity seen with complete coverage.
+    /// Highest marked equity seen.
     pub high_water: Amount,
     /// Each sleeve's session opening equity, on the same comparable pair.
     pub sleeve_baselines: BTreeMap<SleeveId, Equity>,
@@ -319,7 +319,7 @@ impl RiskState {
         now: i64,
     ) -> Result<RiskReport> {
         self.prune(policy, now)?;
-        // A marked high-water mark needs a fresh mark for every holding.
+        // A marked high-water mark needs a mark for every holding.
         if let Some(marked) = book.marked {
             self.high_water = self.high_water.max(marked);
         }

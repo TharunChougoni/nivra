@@ -308,39 +308,6 @@ fn a_stale_mark_in_another_sleeve_does_not_block_an_entry() {
 }
 
 #[test]
-fn a_stale_mark_in_its_sleeve_blocks_an_entry_with_that_instrument_in_the_facts() {
-    let mut p = book();
-    hold(&mut p, "NSE_EQ|INE000000009", "EQ");
-    let (i, q) = stock();
-    let max = Price::parse("100").unwrap();
-    let refused = p
-        .execute_plan(
-            AT,
-            &i,
-            &q,
-            nivra_core::execution::PlanOrder {
-                sleeve: nivra_core::book::SleeveId::CashIntraday,
-                buy: true,
-                units: 10,
-                max_price: max,
-                exit: ExitIntent::default(),
-                decision: "d",
-            },
-        )
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(refused.reason, Refusal::StalePositionMark);
-    assert_eq!(refused.facts.max_age_ms, Some(2_000));
-    assert_eq!(refused.facts.mark_age_ms, Some(600_000));
-    assert_eq!(
-        refused.facts.stale_instrument_key.as_deref(),
-        Some("NSE_EQ|INE000000009")
-    );
-    assert_eq!(refused.facts.sleeve.as_deref(), Some("cash_intraday"));
-    assert!(!p.positions.contains_key(&i.key));
-}
-
-#[test]
 fn session_decision_pnl_attributes_an_option_decision_across_its_own_lots() {
     use nivra_core::sleeve::session_decision_pnl;
 

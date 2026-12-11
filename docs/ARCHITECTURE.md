@@ -62,12 +62,15 @@ committed buy and revision rates, and trailing stops.
   throttle.
 - Limits in basis points are of the book's equity; the per-order cap is rupees.
   A policy may demand fresher quotes than the 2 s executable limit, never wider.
-- A marked loss needs a fresh mark for every holding. While any mark is stale,
-  coverage reports `degraded`, the marked baselines stay frozen, and only the
-  ledger's realised loss can trip a limit.
+- The loss and drawdown limits read each holding at its last recorded mark,
+  fresh or not, so an old mark keeps the loss or gain it last showed and a
+  mark going stale is never itself a loss. While any mark is older than the
+  policy's quote limit, coverage reports `degraded`.
+- The exposure caps value a holding with an old mark at the lower of its last
+  mark and its entry price, both in its own value and in the book equity the
+  cap is a share of. Only the traded instrument needs a fresh quote.
 - Every baseline is a comparable pair: the ledger's exact equity and the marks
-  the session opened with, per sleeve as well. A loss compares like with like,
-  so a profitable marked carry never reads as a loss once its marks go stale.
+  the session opened with, per sleeve as well. A loss compares like with like.
 - Baselines follow capital transfers in the same call that appends the
   allocation, so a transfer is neither profit nor loss. Daily-loss latches,
   book and sleeve, lapse with the session; the marked high-water marks (the

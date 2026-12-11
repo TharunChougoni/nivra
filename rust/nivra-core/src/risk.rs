@@ -64,9 +64,10 @@ pub struct RateLimit {
     pub window_ms: i64,
 }
 
-/// Editable thresholds for the paper risk gate. Limits in basis points are of
-/// the book's marked equity when every held mark is fresh, else of its ledger
-/// equity; `max_order_rupees` is an absolute per-order cap.
+/// Editable thresholds for the paper risk gate. Exposure limits in basis
+/// points are of the book's equity with each old mark valued at the lower of
+/// that mark and the entry price; `max_order_rupees` is an absolute per-order
+/// cap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RiskPolicy {

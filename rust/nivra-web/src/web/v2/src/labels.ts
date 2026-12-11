@@ -1669,7 +1669,7 @@ export const RISK_MODE_LABELS: Record<RiskMode, string> = {
 
 export const RISK_COVERAGE_LABELS: Record<RiskCoverage, string> = {
   complete: "Complete marks",
-  degraded: "Degraded (settled ledger)",
+  degraded: "Old marks held",
 };
 
 export function riskReasonLabel(
@@ -1708,6 +1708,6 @@ export const RISK_TEXT = {
     `${loss} loss vs ${limit} limit`,
   noneLatch: "No limit breached",
   degradedNote:
-    "At least one holding lacks a fresh executable quote, so session loss uses settled cash and exposure and drawdown reads zero.",
+    "At least one holding's price is older than the quote limit. Loss and drawdown use its last price; new buys count it at the lower of that price and its entry price.",
   disabled: "No risk policy attached for this run.",
 };

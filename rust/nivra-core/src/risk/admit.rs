@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 /// The book facts one admission reads.
 #[derive(Clone, Copy, Debug)]
 pub struct BookView<'a> {
-    /// Book equity; limits in basis points are of the marked equity when every
-    /// held mark is fresh, else of the ledger.
+    /// Book equity; limits in basis points are of its marked side. A holding
+    /// with an old mark counts at the lower of that mark and its entry price.
     pub equity: Equity,
     /// Value of each held position, keyed by instrument key, on the same basis
     /// as `equity`.

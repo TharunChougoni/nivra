@@ -130,7 +130,7 @@ one scan share a desk turn.
   counted as `capacity_refusals`. They are not counted toward `refusals` or
   `idle`. The book journals each one once per strategy, instrument and code
   until an exit frees room. Sells, exits and every other refusal, such as
-  `stale_position_mark`, `stale_quote` or a risk refusal, are journaled and
+  `stale_quote` or a risk refusal, are journaled and
   counted on every call. An empty sleeve that cannot buy keeps its refusals
   visible.
 - `fallback_while_eligible` means a reviewed version meets current build
@@ -599,9 +599,8 @@ mark age against `max_age_ms`; `ask` and `price_with_costs` against
 or `held_units`; the minute against the session window. It never holds a
 quote payload, a credential or model text.
 
-A `stale_position_mark` refusal names the held instrument in
-`stale_instrument_key` and its `sleeve`. Only a stale mark in the order's own
-sleeve refuses it; a stale mark in the other sleeve does not (#66).
+An old mark on a held lot never refuses a buy. Only the traded instrument's
+own quote must be fresh (`stale_quote`).
 
 ## Failures
 

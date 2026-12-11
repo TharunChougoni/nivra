@@ -116,7 +116,7 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
   assert.equal(RISK_MODE_LABELS.reducing, "Reducing only");
   assert.equal(
     RISK_COVERAGE_LABELS.degraded,
-    "Degraded (settled ledger)",
+    "Old marks held",
   );
   assert.equal(riskReasonLabel("daily_loss"), "Daily loss limit reached");
   const latch = {

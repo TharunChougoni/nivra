@@ -254,7 +254,7 @@ test("risk reducing mode and degraded coverage render in plain language", async 
   await waitFor(() =>
     assert.match(riskPanel.textContent ?? "", /Reducing only/),
   );
-  assert.match(riskPanel.textContent ?? "", /Degraded \(settled ledger\)/);
+  assert.match(riskPanel.textContent ?? "", /Old marks held/);
   assert.match(
     riskPanel.textContent ?? "",
     /Nifty options: daily loss limit reached/,
