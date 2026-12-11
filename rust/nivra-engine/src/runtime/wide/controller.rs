@@ -9,6 +9,7 @@ use crate::runtime::{
 pub(super) use nivra_core::book::SleeveId;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(in crate::runtime) mod bench;
 pub(crate) mod choice_watch;
 mod close;
 mod dispatch;
