@@ -174,7 +174,10 @@ pub(super) fn submit(
     let mut exposure = None;
     let (manifest, runner, abi) = match stage {
         Stage::Bars => {
-            if store.holdout(campaign.id)?.is_some() {
+            if store
+                .holdout(campaign.id)?
+                .is_some_and(|holdout| holdout.state != "retired")
+            {
                 return Ok(json!({"status":"not_dispatched","reason":"research_finalist_frozen"}));
             }
             let mut manifest: BarManifest =

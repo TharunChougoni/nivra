@@ -441,3 +441,806 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
     );
     Ok(())
 }
+
+/// A confirmed daily swing finalist registers into `swing-entries/` without
+/// freezing subsequent `stage: bars` submissions or sealing its own selection
+/// window, while an active unretired holdout still freezes bar trials and
+/// records the blocker in `research_funnel`.
+#[test]
+fn e2e_confirmed_finalist_does_not_freeze_bar_research() -> Result<()> {
+    use crate::runtime::autoresearch::coordinator::{
+        Step, TurnEnd, TurnPlan, TurnResult, Turns, status, step,
+    };
+    use crate::runtime::autoresearch::{MemoryOp, SubmitArgs, execute};
+    use crate::runtime::strategy_library::{self, Library};
+    use crate::runtime::workspace::{WorkspaceRoot, ensure};
+    use nivra_core::autoresearch::{Comparator, Regime, Rule, Score, Stage, keep};
+    use nivra_core::finance::Amount;
+    use nivra_store::research_memory::{Outcome, Reserved, Submission};
+
+    let dir = tempfile::tempdir()?;
+    let mut c = config(dir.path());
+    let night = date("2026-12-10");
+    c.session = night;
+    c.previous_session = night;
+
+    let mut settings: AutoresearchSettings = serde_json::from_value(json!({
+        "enabled": true,
+        "paper_holdout": "selection_window",
+        "campaign": {
+            "name": "nse-daily-v2-swing-150k",
+            "trial_cap": 10
+        },
+        "goal": {
+            "target_incumbents": 1
+        }
+    }))?;
+    settings.skill_review = false;
+    let ws_settings: crate::runtime::workspace::WorkspaceSettings =
+        serde_json::from_value(json!({"enabled": true}))?;
+    let cfg = crate::runtime::planner::PlannerConfig {
+        autoresearch: Some(settings.clone()),
+        workspace: Some(ws_settings.clone()),
+        research_tools: Some(serde_json::from_value(json!({
+            "queue": dir.path().join("jobs.sqlite"),
+            "stage_root": dir.path().join("stage"),
+            "registrations": [],
+            "candidate_compute": {
+                "enabled": true,
+                "sandbox": nivra_luau::SandboxConfig::default(),
+                "max_source_bytes": 65536,
+                "max_params_bytes": 8192,
+                "wall_millis": 60000,
+                "datasets": [],
+                "strategy": {
+                    "enabled": true,
+                    "abi": "strategy_actions_luau_v1",
+                    "recent_archive_sessions": 3
+                }
+            }
+        }))?),
+        ..Default::default()
+    };
+
+    let manifest = jobs::campaign_manifest(&c, &cfg, &settings, night)?;
+    let manifest_bytes = serde_json::to_vec(&manifest)?;
+    let now = ist("2026-12-10", 22, 0);
+    let mut store = autoresearch::open(&c)?;
+    let campaign = store.ensure_campaign(&NewCampaign {
+        name: &settings.campaign.name,
+        segment: autoresearch::SEGMENT,
+        manifest: &manifest_bytes,
+        development_from: manifest.window.from,
+        development_to: manifest.window.to,
+        selection_from: date("2026-09-01"),
+        trial_cap: 10,
+        now,
+    })?;
+
+    // Seed one kept daily-bar incumbent and retire its selection_window holdout as keep.
+    let source = b"function on_bars(obs)\n    return {}\nend\n";
+    let params = b"{}";
+    let source_blob = store.put_object(source)?;
+    let params_blob = store.put_object(params)?;
+    let manifest_blob = store.put_object(&manifest_bytes)?;
+    let report_blob =
+        store.put_object(br#"{"verdict":"keep","confirmation_mode":"selection_window"}"#)?;
+    let lease = store
+        .acquire_lease(autoresearch::LEASE, "seed", 1, now, 60_000, &|_| true)?
+        .ok_or("seed_lease_failed")?;
+    let (idea1, _) = store.record_idea(&NewIdea {
+        campaign_id: Some(campaign.id),
+        origin_request_key: None,
+        family: "momentum",
+        regime: Regime::Trend,
+        mechanism: "daily swing baseline",
+        hypothesis: "top momentum names beat cash",
+        falsifier: "negative net after costs",
+        comparator: "cash",
+        parent_experiment_id: None,
+        now,
+    })?;
+    let Reserved::New(finalist, attempt) = store.reserve(&Submission {
+        campaign_id: campaign.id,
+        idea_id: idea1.id,
+        stage: Stage::Bars,
+        quote_window: None,
+        source_path: "strategies/swing_one/draft.luau",
+        source_blob: &source_blob,
+        params_blob: &params_blob,
+        manifest_blob: &manifest_blob,
+        evaluator_digest: nivra_core::autoresearch::EVALUATOR,
+        experiment_key: &"1".repeat(64),
+        lease_generation: lease.generation,
+        deadline_ms: now + 60_000,
+        day: night,
+        limits: settings.day_limits(),
+        now,
+    })?
+    else {
+        return Err("seed_reserve_failed".into());
+    };
+    let score = Score {
+        net_pnl: Amount::from_integer(5_000),
+        max_drawdown_bps: 120,
+        closed_trades: 24,
+        open_positions: 0,
+    };
+    let outcome = Outcome::Scored {
+        decision: keep(
+            &score,
+            &[Comparator::Cash],
+            Rule {
+                max_drawdown_bps: 1_500,
+                require_flat: false,
+            },
+        ),
+        score,
+        report_blob: report_blob.clone(),
+    };
+    assert!(store.finish(attempt.id, lease.generation, &outcome, now + 1)?);
+    assert!(store.freeze_finalist(
+        campaign.id,
+        finalist.id,
+        campaign.selection_from,
+        campaign.development_to,
+    )?);
+    assert!(store.open_holdout_once(campaign.id)?);
+    assert!(store.finish_holdout(campaign.id, "keep", Some(&report_blob))?);
+    store.release_lease(autoresearch::LEASE, "seed")?;
+
+    // Write a second candidate draft in the workspace and record a new idea.
+    let ws = ensure(&WorkspaceRoot::research(&c, &cfg)?, &ws_settings)?;
+    std::fs::create_dir_all(ws.join("strategies/swing_two"))?;
+    std::fs::write(ws.join("strategies/swing_two/draft.luau"), source)?;
+    let (idea2, _) = store.record_idea(&NewIdea {
+        campaign_id: Some(campaign.id),
+        origin_request_key: None,
+        family: "reversal",
+        regime: Regime::Range,
+        mechanism: "daily swing challenger",
+        hypothesis: "mean reversion adds orthogonal return",
+        falsifier: "negative net after costs",
+        comparator: "cash",
+        parent_experiment_id: None,
+        now: now + 2,
+    })?;
+    drop(store);
+
+    struct SubmitBarsTurn<'a> {
+        c: &'a Config,
+        cfg: &'a crate::runtime::planner::PlannerConfig,
+        idea_id: i64,
+        now: i64,
+        briefs: Vec<Value>,
+        answers: Vec<std::result::Result<Value, String>>,
+    }
+    impl Turns for SubmitBarsTurn<'_> {
+        fn run(&mut self, plan: &TurnPlan) -> Result<TurnEnd> {
+            self.briefs.push(plan.brief.clone());
+            let answer = execute(
+                self.c,
+                self.cfg,
+                Some(plan.grant),
+                MemoryOp::Submit(SubmitArgs {
+                    idea_id: self.idea_id,
+                    source_path: "strategies/swing_two/draft.luau".into(),
+                    params: "{}".into(),
+                    stage: "bars".into(),
+                }),
+                self.now,
+                &|| false,
+            )
+            .map_err(|e| crate::runtime::harness::failure_reason(e.as_ref()));
+            self.answers.push(answer);
+            Ok(TurnEnd {
+                result: TurnResult::Ok,
+                calls: 1,
+                cost_usd: 0.01,
+                skill_verdicts: Vec::new(),
+                text: "submitted next bar trial".into(),
+            })
+        }
+    }
+
+    let mut turns = SubmitBarsTurn {
+        c: &c,
+        cfg: &cfg,
+        idea_id: idea2.id,
+        now: ist("2026-12-10", 22, 30),
+        briefs: Vec::new(),
+        answers: Vec::new(),
+    };
+    let clock = || ist("2026-12-10", 22, 30);
+    let mut tape = |_| Ok(true);
+    let report = step(&mut Step {
+        c: &c,
+        cfg: &cfg,
+        owner: "test:swing",
+        clock: &clock,
+        turns: &mut turns,
+        stop: &|| false,
+        tape: &mut tape,
+        trading_today: false,
+        sealed_today: false,
+        last_sealed: night,
+    })?;
+    assert_eq!(report.state, "goal_step_finished");
+
+    // 1. Confirmed daily swing finalist auto-registered in `swing-entries/` and
+    //    counted in `research_funnel.registrations`.
+    let library = Library::at(strategy_library::root(&c)?);
+    assert_eq!(library.swing_entries()?.len(), 1);
+    let funnel_row = autoresearch::open(&c)?
+        .funnel(night)?
+        .ok_or("funnel_row_missing")?;
+    assert_eq!(funnel_row.registrations, 1);
+
+    // 2. Subsequent `stage: bars` submission is NOT refused with
+    //    `research_finalist_frozen` or `research_holdout_sealed`.
+    match &turns.answers[0] {
+        Ok(value) => {
+            let reason = value["reason"].as_str();
+            assert_ne!(
+                reason,
+                Some("research_finalist_frozen"),
+                "confirmed finalist must not freeze bar research: {value}"
+            );
+            assert_ne!(
+                reason,
+                Some("research_holdout_sealed"),
+                "selection_window confirmation must not seal development bars: {value}"
+            );
+        }
+        Err(reason) => {
+            // Without a live Postgres archive in the E2E fixture, passing both
+            // finalist-freeze and holdout-sealed guards reaches the runner/archive step.
+            assert!(
+                matches!(
+                    reason.as_str(),
+                    "archive_bars_worker_unavailable" | "archive_config_missing"
+                ),
+                "unexpected error after passing freeze/holdout guards: {reason}"
+            );
+        }
+    }
+
+    // 3. Goal brief reports `swing_registered` and does NOT claim bars are frozen.
+    assert_eq!(turns.briefs.len(), 1);
+    assert_eq!(
+        turns.briefs[0]["confirmed_finalist"]["promotion"],
+        "swing_registered"
+    );
+    assert_eq!(turns.briefs[0]["allowance"]["bar_trials_left"], 9);
+    assert!(
+        !turns.briefs[0]["instructions"]
+            .as_str()
+            .unwrap_or("")
+            .contains("stage: bars` is frozen"),
+        "brief must not freeze bars after swing registration: {}",
+        turns.briefs[0]["instructions"]
+    );
+
+    // 4. Status no longer reports a false `quote_replay` promotion blocker for a
+    //    registered daily swing finalist.
+    let shown = status(&c, &cfg, ist("2026-12-10", 22, 35));
+    assert_eq!(shown["promotion_blocker"], Value::Null, "{shown}");
+
+    // 5. Once `trials >= trial_cap`, a registered daily swing finalist finishes
+    //    cleanly (`goal_achieved` with `target_incumbents > 0`, `holdout_passed`
+    //    with `target_incumbents == 0`) instead of spinning forever for quote_replay.
+    let mut spent_cfg = cfg.clone();
+    spent_cfg.autoresearch.as_mut().unwrap().campaign.trial_cap = 1;
+    let mut noop_turns = SubmitBarsTurn {
+        c: &c,
+        cfg: &spent_cfg,
+        idea_id: idea2.id,
+        now: ist("2026-12-10", 22, 40),
+        briefs: Vec::new(),
+        answers: Vec::new(),
+    };
+    let clock = || ist("2026-12-10", 22, 40);
+    let mut tape = |_| Ok(true);
+    let done_report = step(&mut Step {
+        c: &c,
+        cfg: &spent_cfg,
+        owner: "test:swing-done",
+        clock: &clock,
+        turns: &mut noop_turns,
+        stop: &|| false,
+        tape: &mut tape,
+        trading_today: false,
+        sealed_today: false,
+        last_sealed: night,
+    })?;
+    assert_eq!(
+        (done_report.state, done_report.reason.as_deref()),
+        ("waiting", Some("goal_achieved"))
+    );
+    assert!(noop_turns.briefs.is_empty());
+
+    // 6. A confirmed minute-bar finalist genuinely needing unseen quote tape
+    //    tracks its `quote_replay` wait independently (in status + funnel)
+    //    without freezing `stage: bars` while bar trials remain.
+    let dir_min = tempfile::tempdir()?;
+    let mut c_min = config(dir_min.path());
+    c_min.session = night;
+    c_min.previous_session = night;
+    let mut min_settings: AutoresearchSettings = serde_json::from_value(json!({
+        "enabled": true,
+        "paper_holdout": "selection_window",
+        "campaign": {
+            "name": "nse-minute-v2",
+            "unit": "minute",
+            "trial_cap": 10
+        },
+        "goal": {
+            "target_incumbents": 1
+        }
+    }))?;
+    min_settings.skill_review = false;
+    let cfg_min = crate::runtime::planner::PlannerConfig {
+        autoresearch: Some(min_settings.clone()),
+        workspace: Some(ws_settings.clone()),
+        research_tools: cfg.research_tools.clone(),
+        ..Default::default()
+    };
+    let min_manifest = jobs::campaign_manifest(&c_min, &cfg_min, &min_settings, night)?;
+    let min_manifest_bytes = serde_json::to_vec(&min_manifest)?;
+    let mut min_store = autoresearch::open(&c_min)?;
+    let min_campaign = min_store.ensure_campaign(&NewCampaign {
+        name: &min_settings.campaign.name,
+        segment: autoresearch::SEGMENT,
+        manifest: &min_manifest_bytes,
+        development_from: min_manifest.window.from,
+        development_to: min_manifest.window.to,
+        selection_from: date("2026-09-01"),
+        trial_cap: 10,
+        now,
+    })?;
+    let min_src = min_store.put_object(source)?;
+    let min_params = min_store.put_object(params)?;
+    let min_mblob = min_store.put_object(&min_manifest_bytes)?;
+    let min_rblob =
+        min_store.put_object(br#"{"verdict":"keep","confirmation_mode":"selection_window"}"#)?;
+    let min_lease = min_store
+        .acquire_lease(autoresearch::LEASE, "seed", 1, now, 60_000, &|_| true)?
+        .ok_or("min_lease_failed")?;
+    let (min_idea1, _) = min_store.record_idea(&NewIdea {
+        campaign_id: Some(min_campaign.id),
+        origin_request_key: None,
+        family: "breakout",
+        regime: Regime::Trend,
+        mechanism: "minute breakout baseline",
+        hypothesis: "intraday breakouts beat cash",
+        falsifier: "negative net after costs",
+        comparator: "cash",
+        parent_experiment_id: None,
+        now,
+    })?;
+    let Reserved::New(min_finalist, min_attempt) = min_store.reserve(&Submission {
+        campaign_id: min_campaign.id,
+        idea_id: min_idea1.id,
+        stage: Stage::Bars,
+        quote_window: None,
+        source_path: "strategies/min_one/draft.luau",
+        source_blob: &min_src,
+        params_blob: &min_params,
+        manifest_blob: &min_mblob,
+        evaluator_digest: nivra_core::autoresearch::EVALUATOR,
+        experiment_key: &"2".repeat(64),
+        lease_generation: min_lease.generation,
+        deadline_ms: now + 60_000,
+        day: night,
+        limits: min_settings.day_limits(),
+        now,
+    })?
+    else {
+        return Err("min_reserve_failed".into());
+    };
+    let min_score = Score {
+        net_pnl: Amount::from_integer(3_000),
+        max_drawdown_bps: 100,
+        closed_trades: 30,
+        open_positions: 0,
+    };
+    let min_outcome = Outcome::Scored {
+        decision: keep(
+            &min_score,
+            &[Comparator::Cash],
+            Rule {
+                max_drawdown_bps: 1_500,
+                require_flat: false,
+            },
+        ),
+        score: min_score,
+        report_blob: min_rblob.clone(),
+    };
+    assert!(min_store.finish(min_attempt.id, min_lease.generation, &min_outcome, now + 1)?);
+    assert!(min_store.freeze_finalist(
+        min_campaign.id,
+        min_finalist.id,
+        min_campaign.selection_from,
+        min_campaign.development_to,
+    )?);
+    assert!(min_store.open_holdout_once(min_campaign.id)?);
+    assert!(min_store.finish_holdout(min_campaign.id, "keep", Some(&min_rblob))?);
+    // Mark tonight's held-out quote session already exposed (matching the host
+    // scenario where quote_replay waits for tomorrow's unseen close).
+    min_store.record_replay_exposure(night, night)?;
+    min_store.release_lease(autoresearch::LEASE, "seed")?;
+    let ws_min = ensure(&WorkspaceRoot::research(&c_min, &cfg_min)?, &ws_settings)?;
+    std::fs::create_dir_all(ws_min.join("strategies/min_trans"))?;
+    std::fs::write(
+        ws_min.join("strategies/min_trans/draft.luau"),
+        b"function on_observation(obs)\n    return {}\nend\n",
+    )?;
+    std::fs::create_dir_all(ws_min.join("strategies/min_two"))?;
+    std::fs::write(ws_min.join("strategies/min_two/draft.luau"), source)?;
+    let (min_trans_idea, _) = min_store.record_idea(&NewIdea {
+        campaign_id: Some(min_campaign.id),
+        origin_request_key: None,
+        family: "breakout",
+        regime: Regime::Trend,
+        mechanism: "minute breakout quote translation",
+        hypothesis: "action translation survives quotes",
+        falsifier: "negative net on quotes",
+        comparator: "parent",
+        parent_experiment_id: Some(min_finalist.id),
+        now: now + 2,
+    })?;
+    let (min_bar_idea, _) = min_store.record_idea(&NewIdea {
+        campaign_id: Some(min_campaign.id),
+        origin_request_key: None,
+        family: "reversal",
+        regime: Regime::Range,
+        mechanism: "minute challenger bars",
+        hypothesis: "reversion improves intraday",
+        falsifier: "negative net after costs",
+        comparator: "cash",
+        parent_experiment_id: None,
+        now: now + 3,
+    })?;
+    drop(min_store);
+
+    struct QuoteWaitThenBarsTurn<'a> {
+        c: &'a Config,
+        cfg: &'a crate::runtime::planner::PlannerConfig,
+        trans_idea: i64,
+        bar_idea: i64,
+        now: i64,
+        briefs: Vec<Value>,
+        quote_answer: Option<Value>,
+        bar_answer: Option<std::result::Result<Value, String>>,
+    }
+    impl Turns for QuoteWaitThenBarsTurn<'_> {
+        fn run(&mut self, plan: &TurnPlan) -> Result<TurnEnd> {
+            self.briefs.push(plan.brief.clone());
+            self.quote_answer = Some(execute(
+                self.c,
+                self.cfg,
+                Some(plan.grant),
+                MemoryOp::Submit(SubmitArgs {
+                    idea_id: self.trans_idea,
+                    source_path: "strategies/min_trans/draft.luau".into(),
+                    params: "{}".into(),
+                    stage: "quote_replay".into(),
+                }),
+                self.now,
+                &|| false,
+            )?);
+            self.bar_answer = Some(
+                execute(
+                    self.c,
+                    self.cfg,
+                    Some(plan.grant),
+                    MemoryOp::Submit(SubmitArgs {
+                        idea_id: self.bar_idea,
+                        source_path: "strategies/min_two/draft.luau".into(),
+                        params: "{}".into(),
+                        stage: "bars".into(),
+                    }),
+                    self.now + 1,
+                    &|| false,
+                )
+                .map_err(|e| crate::runtime::harness::failure_reason(e.as_ref())),
+            );
+            Ok(TurnEnd {
+                result: TurnResult::Ok,
+                calls: 1,
+                cost_usd: 0.01,
+                skill_verdicts: Vec::new(),
+                text: "checked quote tape and kept running bars".into(),
+            })
+        }
+    }
+
+    let mut min_turns = QuoteWaitThenBarsTurn {
+        c: &c_min,
+        cfg: &cfg_min,
+        trans_idea: min_trans_idea.id,
+        bar_idea: min_bar_idea.id,
+        now: ist("2026-12-10", 22, 30),
+        briefs: Vec::new(),
+        quote_answer: None,
+        bar_answer: None,
+    };
+    let min_clock = || ist("2026-12-10", 22, 30);
+    let mut min_tape = |_| Ok(true);
+    let min_report = step(&mut Step {
+        c: &c_min,
+        cfg: &cfg_min,
+        owner: "test:minute",
+        clock: &min_clock,
+        turns: &mut min_turns,
+        stop: &|| false,
+        tape: &mut min_tape,
+        trading_today: false,
+        sealed_today: false,
+        last_sealed: night,
+    })?;
+    assert_eq!(min_report.state, "goal_step_finished");
+    assert!(
+        Library::at(strategy_library::root(&c_min)?)
+            .swing_entries()?
+            .is_empty()
+    );
+    assert_eq!(
+        min_turns.briefs[0]["confirmed_finalist"]["promotion"],
+        "awaiting_quote_translation"
+    );
+    assert_eq!(
+        min_turns.quote_answer.as_ref().unwrap()["reason"],
+        "waiting_for_unseen_quote_tape"
+    );
+    // The quote-replay refusal is recorded as the night's blocker in `research_funnel`.
+    let min_funnel = autoresearch::open(&c_min)?
+        .funnel(night)?
+        .ok_or("min_funnel_missing")?;
+    assert_eq!(
+        min_funnel.blocking_reason.as_deref(),
+        Some("waiting_for_unseen_quote_tape")
+    );
+    // Bar submission in the same turn is NOT frozen while quote replay waits.
+    match min_turns.bar_answer.as_ref().unwrap() {
+        Ok(value) => {
+            assert_ne!(value["reason"].as_str(), Some("research_finalist_frozen"));
+            assert_ne!(value["reason"].as_str(), Some("research_holdout_sealed"));
+        }
+        Err(reason) => assert!(
+            matches!(
+                reason.as_str(),
+                "archive_bars_worker_unavailable" | "archive_config_missing"
+            ),
+            "{reason}"
+        ),
+    }
+    let min_status = status(&c_min, &cfg_min, ist("2026-12-10", 22, 35));
+    assert_eq!(
+        min_status["promotion_blocker"], "quote_replay",
+        "{min_status}"
+    );
+    // Even after bar `trial_cap` is reached, an untranslated intraday finalist
+    // keeps `TRANSLATION_TRIALS` open for `quote_replay` instead of closing early.
+    let mut min_cap_cfg = cfg_min.clone();
+    min_cap_cfg
+        .autoresearch
+        .as_mut()
+        .unwrap()
+        .campaign
+        .trial_cap = 1;
+    let mut cap_turns = QuoteWaitThenBarsTurn {
+        c: &c_min,
+        cfg: &min_cap_cfg,
+        trans_idea: min_trans_idea.id,
+        bar_idea: min_bar_idea.id,
+        now: ist("2026-12-10", 22, 40),
+        briefs: Vec::new(),
+        quote_answer: None,
+        bar_answer: None,
+    };
+    let cap_clock = || ist("2026-12-10", 22, 40);
+    let mut cap_tape = |_| Ok(true);
+    let cap_report = step(&mut Step {
+        c: &c_min,
+        cfg: &min_cap_cfg,
+        owner: "test:minute-cap",
+        clock: &cap_clock,
+        turns: &mut cap_turns,
+        stop: &|| false,
+        tape: &mut cap_tape,
+        trading_today: false,
+        sealed_today: false,
+        last_sealed: night,
+    })?;
+    assert_eq!(cap_report.state, "goal_step_finished");
+    assert_eq!(cap_turns.briefs[0]["allowance"]["bar_trials_left"], 0);
+    assert_eq!(
+        cap_turns.briefs[0]["allowance"]["trials_left"],
+        nivra_core::autoresearch::TRANSLATION_TRIALS
+    );
+
+    // 7. While a `future_months` finalist holdout is still unretired (`reserved`),
+    //    its future dates stay sealed, the loop waits on `waiting_for_future_holdout`,
+    //    bar submissions still return `research_finalist_frozen`, and `research_funnel`
+    //    records both blockers.
+    let dir_fut = tempfile::tempdir()?;
+    let mut c_fut = config(dir_fut.path());
+    c_fut.session = night;
+    c_fut.previous_session = night;
+    let mut fut_settings: AutoresearchSettings = serde_json::from_value(json!({
+        "enabled": true,
+        "paper_holdout": "future_months",
+        "campaign": {
+            "name": "nse-daily-future-v1",
+            "trial_cap": 10
+        },
+        "goal": {
+            "target_incumbents": 1
+        }
+    }))?;
+    fut_settings.skill_review = false;
+    let cfg_fut = crate::runtime::planner::PlannerConfig {
+        autoresearch: Some(fut_settings.clone()),
+        workspace: Some(ws_settings.clone()),
+        research_tools: cfg.research_tools.clone(),
+        ..Default::default()
+    };
+    let fut_manifest = jobs::campaign_manifest(&c_fut, &cfg_fut, &fut_settings, night)?;
+    let fut_manifest_bytes = serde_json::to_vec(&fut_manifest)?;
+    let mut fut_store = autoresearch::open(&c_fut)?;
+    let fut_campaign = fut_store.ensure_campaign(&NewCampaign {
+        name: &fut_settings.campaign.name,
+        segment: autoresearch::SEGMENT,
+        manifest: &fut_manifest_bytes,
+        development_from: fut_manifest.window.from,
+        development_to: fut_manifest.window.to,
+        selection_from: date("2026-09-01"),
+        trial_cap: 10,
+        now,
+    })?;
+    let fut_src = fut_store.put_object(source)?;
+    let fut_params = fut_store.put_object(params)?;
+    let fut_mblob = fut_store.put_object(&fut_manifest_bytes)?;
+    let fut_rblob = fut_store.put_object(br#"{"verdict":"keep"}"#)?;
+    let fut_lease = fut_store
+        .acquire_lease(autoresearch::LEASE, "seed", 1, now, 60_000, &|_| true)?
+        .ok_or("fut_lease_failed")?;
+    let (fut_idea1, _) = fut_store.record_idea(&NewIdea {
+        campaign_id: Some(fut_campaign.id),
+        origin_request_key: None,
+        family: "momentum",
+        regime: Regime::Trend,
+        mechanism: "future holdout baseline",
+        hypothesis: "beats cash",
+        falsifier: "loses to cash",
+        comparator: "cash",
+        parent_experiment_id: None,
+        now,
+    })?;
+    let Reserved::New(fut_finalist, fut_attempt) = fut_store.reserve(&Submission {
+        campaign_id: fut_campaign.id,
+        idea_id: fut_idea1.id,
+        stage: Stage::Bars,
+        quote_window: None,
+        source_path: "strategies/fut_one/draft.luau",
+        source_blob: &fut_src,
+        params_blob: &fut_params,
+        manifest_blob: &fut_mblob,
+        evaluator_digest: nivra_core::autoresearch::EVALUATOR,
+        experiment_key: &"3".repeat(64),
+        lease_generation: fut_lease.generation,
+        deadline_ms: now + 60_000,
+        day: night,
+        limits: fut_settings.day_limits(),
+        now,
+    })?
+    else {
+        return Err("fut_reserve_failed".into());
+    };
+    let fut_score = Score {
+        net_pnl: Amount::from_integer(4_000),
+        max_drawdown_bps: 110,
+        closed_trades: 20,
+        open_positions: 0,
+    };
+    let fut_outcome = Outcome::Scored {
+        decision: keep(
+            &fut_score,
+            &[Comparator::Cash],
+            Rule {
+                max_drawdown_bps: 1_500,
+                require_flat: false,
+            },
+        ),
+        score: fut_score,
+        report_blob: fut_rblob,
+    };
+    assert!(fut_store.finish(fut_attempt.id, fut_lease.generation, &fut_outcome, now + 1)?);
+    let (future_from, future_to) = (date("2027-01-01"), date("2027-02-28"));
+    assert!(fut_store.freeze_finalist(fut_campaign.id, fut_finalist.id, future_from, future_to)?);
+    assert!(fut_store.holdout_overlaps(future_from, future_to)?);
+    assert_eq!(fut_store.holdout_windows()?, vec![(future_from, future_to)]);
+    fut_store.release_lease(autoresearch::LEASE, "seed")?;
+    let ws_fut = ensure(&WorkspaceRoot::research(&c_fut, &cfg_fut)?, &ws_settings)?;
+    std::fs::create_dir_all(ws_fut.join("strategies/fut_two"))?;
+    std::fs::write(ws_fut.join("strategies/fut_two/draft.luau"), source)?;
+    let (fut_idea2, _) = fut_store.record_idea(&NewIdea {
+        campaign_id: Some(fut_campaign.id),
+        origin_request_key: None,
+        family: "reversal",
+        regime: Regime::Range,
+        mechanism: "future holdout blocked challenger",
+        hypothesis: "reversion",
+        falsifier: "loses to cash",
+        comparator: "cash",
+        parent_experiment_id: None,
+        now: now + 2,
+    })?;
+    drop(fut_store);
+
+    let mut fut_turns = SubmitBarsTurn {
+        c: &c_fut,
+        cfg: &cfg_fut,
+        idea_id: fut_idea2.id,
+        now: ist("2026-12-10", 22, 30),
+        briefs: Vec::new(),
+        answers: Vec::new(),
+    };
+    let fut_clock = || ist("2026-12-10", 22, 30);
+    let mut fut_tape = |_| Ok(true);
+    let fut_report = step(&mut Step {
+        c: &c_fut,
+        cfg: &cfg_fut,
+        owner: "test:future",
+        clock: &fut_clock,
+        turns: &mut fut_turns,
+        stop: &|| false,
+        tape: &mut fut_tape,
+        trading_today: false,
+        sealed_today: false,
+        last_sealed: night,
+    })?;
+    assert_eq!(
+        (fut_report.state, fut_report.reason.as_deref()),
+        ("waiting", Some("waiting_for_future_holdout"))
+    );
+    assert_eq!(
+        autoresearch::open(&c_fut)?
+            .funnel(night)?
+            .and_then(|row| row.blocking_reason)
+            .as_deref(),
+        Some("waiting_for_future_holdout")
+    );
+    // On a fresh night, a bar submission while holdout is still `reserved` is
+    // refused with `research_finalist_frozen` and recorded in `research_funnel`.
+    let next_night = date("2026-12-11");
+    let frozen = execute(
+        &c_fut,
+        &cfg_fut,
+        Some(autoresearch::AutoGrant {
+            generation: 1,
+            kind: autoresearch::TurnKind::Goal,
+            night: next_night,
+        }),
+        MemoryOp::Submit(SubmitArgs {
+            idea_id: fut_idea2.id,
+            source_path: "strategies/fut_two/draft.luau".into(),
+            params: "{}".into(),
+            stage: "bars".into(),
+        }),
+        ist("2026-12-11", 22, 30),
+        &|| false,
+    )?;
+    assert_eq!(frozen["status"], "not_dispatched");
+    assert_eq!(frozen["reason"], "research_finalist_frozen");
+    assert_eq!(
+        autoresearch::open(&c_fut)?
+            .funnel(next_night)?
+            .and_then(|row| row.blocking_reason)
+            .as_deref(),
+        Some("research_finalist_frozen")
+    );
+
+    Ok(())
+}

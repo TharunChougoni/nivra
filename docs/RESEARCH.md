@@ -177,8 +177,16 @@ only the lease's current generation may publish a result.
    starts a new attempt of the same frozen experiment up to `max_attempts`.
 3. Proposed skill drafts go to a review-lane turn.
 4. Once the campaign reaches `goal.target_incumbents` (when non-zero) or nears
-   `trial_cap`, confirmation advances and holds until the finalist is confirmed
-   and translated.
+   `trial_cap`, confirmation advances. While holdout confirmation is pending
+   (`reserved` or `opened`, for example waiting for `future_months`), `stage: bars`
+   is held with `research_finalist_frozen` until the holdout finishes. Once
+   confirmation passes (`retired` with verdict `keep`), a daily-bar finalist
+   registers directly in `swing-entries/` (no `quote_replay` translation
+   required), and an intraday finalist records its quote-replay wait on its own;
+   in either case, remaining bar trials below `trial_cap` stay open instead of
+   stalling the campaign. Once `trial_cap` is spent, a registered swing or
+   translated finalist finishes cleanly (`holdout_passed` or `goal_achieved`),
+   while an untranslated intraday finalist may still use its `TRANSLATION_TRIALS`.
 5. With `autoresearch.plan`, the night's first turn after those checks is
    one `plan` turn on the configured model, with no fallback and in its own
    pi session under `research/pi/plan/`. It reads the funnel of earlier
@@ -225,12 +233,19 @@ The same compute lock covers both research lanes and quote replay.
 
 **Confirmation.** The loop reserves the last trial for quote replay when
 possible. It freezes at most one discovery finalist and its comparator, then
-waits for the first two full months after the freeze month. Only the host can
-open this window, once. The report records an aggregate verdict and evidence
-digest. An interrupted read retires a `future_months` confirmation as
-inconclusive; a `selection_window` confirmation on a pinned `research_history`
-release reruns cleanly on restart. A passing confirmation still requires
-separate action evidence.
+waits for the first two full months after the freeze month (or confirms
+immediately on the already-seen selection months under
+`paper_holdout: selection_window`). Only the host can open this window, once.
+Future confirmation windows (`holdout_from > development_to`) stay sealed in
+`holdout_overlaps` and `holdout_windows` across campaigns; `selection_window`
+confirmations re-check already-seen dates and never seal development bars.
+The report records an aggregate verdict and evidence digest. An interrupted
+read retires a `future_months` confirmation as inconclusive; a
+`selection_window` confirmation on a pinned `research_history` release reruns
+cleanly on restart. A confirmed daily-bar finalist registers directly into the
+`cash_swing` library (`swing-entries/`); a confirmed intraday finalist still
+requires separate action evidence on unseen quote tape, tracked without
+freezing remaining bar trials.
 
 **Counting.** The experiment key hashes the protocol, evaluator, stage, ABI,
 exact source, canonical params, frozen manifest and runner image. A duplicate
@@ -303,7 +318,8 @@ reason detail, when the loop next works (`next_work_ms`) and the configured
 `promotion_blocker`: where the campaign's bar incumbents wait on their way to
 paper (`qualification` before a finalist is confirmed or after it is rejected,
 `holdout` while its confirmation window runs, `quote_replay` once confirmed
-until a quote-replay translation is kept, `null` otherwise). Each
+until a quote-replay translation is kept — unless a confirmed daily swing
+finalist is already registered in `swing-entries/`, `null` otherwise). Each
 change of state or reason is also appended to
 `SESSIONS_ROOT/research/loop.ndjson`, so you can read why the loop waited or
 failed overnight.
