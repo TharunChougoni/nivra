@@ -94,6 +94,8 @@ impl Store {
                    AND e.stage='bars' AND e.status='scored' AND e.verdict='keep'
              ) AND NOT EXISTS (
                  SELECT 1 FROM campaign other WHERE other.segment=campaign.segment
+                   AND other.holdout_from IS NOT NULL
+                   AND other.holdout_from > other.development_to
                    AND other.holdout_from<=?4 AND other.holdout_to>=?3
              )",
             params![campaign, finalist, from.to_string(), to.to_string()],
@@ -186,13 +188,16 @@ impl Store {
         Ok(())
     }
 
-    /// Every reserved confirmation window, whichever campaign segment owns it.
-    /// A diagnostic reads these dates as sealed: it checks dates, not
+    /// Every reserved future confirmation window, whichever campaign segment
+    /// owns it. `selection_window` confirmations (`holdout_from <= development_to`)
+    /// re-check already-seen dates and never seal them as unseen holdouts.
+    /// A diagnostic reads sealed dates as closed: it checks dates, not
     /// strategies, so a second caller cannot reach one either.
     pub fn holdout_windows(&self) -> Result<Vec<(NaiveDate, NaiveDate)>> {
         self.db
             .prepare(
-                "SELECT holdout_from, holdout_to FROM campaign WHERE holdout_from IS NOT NULL",
+                "SELECT holdout_from, holdout_to FROM campaign
+                 WHERE holdout_from IS NOT NULL AND holdout_from > development_to",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .map(|row| {
@@ -206,11 +211,17 @@ impl Store {
             .collect()
     }
 
-    /// Ordinary research can read older dates, but reserved confirmation
-    /// inputs remain sealed (including across campaign aliases).
+    /// Ordinary research can read older dates and already-seen selection
+    /// windows, but reserved future confirmation inputs (`holdout_from >
+    /// development_to`) remain sealed (including across campaign aliases).
     pub fn holdout_overlaps(&self, from: NaiveDate, to: NaiveDate) -> Result<bool> {
         Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM campaign WHERE holdout_from<=?2 AND holdout_to>=?1)",
+            "SELECT EXISTS(
+                 SELECT 1 FROM campaign
+                 WHERE holdout_from IS NOT NULL
+                   AND holdout_from > development_to
+                   AND holdout_from<=?2 AND holdout_to>=?1
+             )",
             params![from.to_string(), to.to_string()],
             |r| r.get(0),
         )?)

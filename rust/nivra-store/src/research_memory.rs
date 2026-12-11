@@ -30,7 +30,7 @@ pub use shadow::{ShadowPlan, ShadowState, ShadowWindow};
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// A bounded snake_case failure code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +104,9 @@ impl Store {
         db.execute_batch(SCHEMA)?;
         if (1..3).contains(&version) {
             migrate_v2_to_v3(&db)?;
+        }
+        if (1..4).contains(&version) {
+            migrate_v3_to_v4(&db)?;
         }
         db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
@@ -883,5 +886,18 @@ fn migrate_v2_to_v3(db: &Connection) -> Result<()> {
     {
         return Err(Error("research_store_record_invalid"));
     }
+    Ok(())
+}
+
+/// Narrow `campaign_holdout` so only future unseen holdout windows
+/// (`holdout_from > development_to`) are unique per segment; `selection_window`
+/// confirmations reuse already-seen dates and must not seal them.
+fn migrate_v3_to_v4(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "DROP INDEX IF EXISTS campaign_holdout;
+         CREATE UNIQUE INDEX IF NOT EXISTS campaign_holdout
+           ON campaign(segment, holdout_from, holdout_to)
+           WHERE holdout_from IS NOT NULL AND holdout_from > development_to;",
+    )?;
     Ok(())
 }

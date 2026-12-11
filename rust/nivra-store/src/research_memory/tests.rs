@@ -261,6 +261,7 @@ fn trial_sixty_one_is_refused_and_confirmation_opens_once_across_restarts() {
             .unwrap()
     );
     assert!(store.holdout_overlaps(from, to).unwrap());
+    assert_eq!(store.holdout_windows().unwrap(), vec![(from, to)]);
     assert!(store.open_holdout_once(campaign.id).unwrap());
     assert!(
         store
@@ -376,6 +377,44 @@ fn a_confirmed_finalist_translates_past_the_cap_and_a_sharpe_is_read_once() {
     assert!(
         store
             .freeze_finalist(campaign.id, finalist, from, to)
+            .unwrap()
+    );
+    // Selection-window confirmation reuses already-seen dates, so it does not
+    // seal the campaign's development window or block a second campaign from
+    // confirming on the same selection window.
+    assert!(!store.holdout_overlaps(from, to).unwrap());
+    assert!(store.holdout_windows().unwrap().is_empty());
+    let second_campaign = store
+        .ensure_campaign(&NewCampaign {
+            name: "bars-v2",
+            segment: "nse_eq",
+            manifest: b"{\"window\":\"frozen\"}",
+            development_from: "2025-11-01".parse().unwrap(),
+            development_to: "2026-11-26".parse().unwrap(),
+            selection_from: "2026-08-26".parse().unwrap(),
+            trial_cap: 2,
+            now: 1,
+        })
+        .unwrap();
+    let second_idea = idea(&mut store, Some(second_campaign.id), "bars second");
+    let Reserved::New(second_exp, second_att) = store
+        .reserve(&submit(
+            second_campaign.id,
+            second_idea.id,
+            &format!("{:064x}", 200),
+            &blob,
+            lease.generation,
+        ))
+        .unwrap()
+    else {
+        panic!("second campaign bar trial");
+    };
+    store
+        .finish(second_att.id, lease.generation, &scored(12, &blob), 4)
+        .unwrap();
+    assert!(
+        store
+            .freeze_finalist(second_campaign.id, second_exp.id, from, to)
             .unwrap()
     );
     assert!(store.open_holdout_once(campaign.id).unwrap());

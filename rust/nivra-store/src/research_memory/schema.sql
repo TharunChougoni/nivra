@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS campaign(
   created_at_ms INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS campaign_holdout ON campaign(segment, holdout_from, holdout_to)
-  WHERE holdout_from IS NOT NULL;
+  WHERE holdout_from IS NOT NULL AND holdout_from > development_to;
 CREATE TABLE IF NOT EXISTS idea(
   id INTEGER PRIMARY KEY,
   campaign_id INTEGER REFERENCES campaign(id),
