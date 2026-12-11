@@ -23,6 +23,8 @@ mod objects;
 mod qualification;
 pub use qualification::{BarSharpe, Holdout};
 mod records;
+mod scoreboard;
+pub use scoreboard::QualificationRecord;
 mod shadow;
 pub use lineage::Lineage;
 pub use objects::{BackupReport, verify};

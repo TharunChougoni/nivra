@@ -267,3 +267,43 @@ CREATE TABLE IF NOT EXISTS desk_decision(
   CHECK((state = 'pending') = (settled_ms IS NULL))
 );
 CREATE INDEX IF NOT EXISTS desk_decision_pending ON desk_decision(state) WHERE state='pending';
+-- One version's shadow result on one session: cash sleeves leave `slot`
+-- NULL, options name the slot. The nightly scoreboard writes it from a quote
+-- replay, a swing dry run or the option evidence replayer.
+CREATE TABLE IF NOT EXISTS scoreboard(
+  version TEXT NOT NULL,
+  sleeve TEXT NOT NULL CHECK(sleeve IN ('options','cash_intraday','cash_swing')),
+  slot TEXT CHECK(slot IN ('open','midday','afternoon')),
+  session TEXT NOT NULL,
+  evidence TEXT NOT NULL CHECK(evidence IN ('quote_replay','swing_dry_run','option_evidence')),
+  net_pnl TEXT NOT NULL,
+  trades INTEGER NOT NULL CHECK(trades >= 0),
+  drawdown_bps INTEGER NOT NULL CHECK(drawdown_bps >= 0),
+  actions INTEGER NOT NULL CHECK(actions >= 0),
+  refusals INTEGER NOT NULL CHECK(refusals >= 0),
+  calls INTEGER NOT NULL CHECK(calls >= 0),
+  failures INTEGER NOT NULL CHECK(failures >= 0),
+  regime_tags TEXT NOT NULL DEFAULT '[]',
+  conclusive INTEGER NOT NULL CHECK(conclusive IN (0,1)),
+  reason TEXT,
+  report_sha256 TEXT,
+  recorded_ms INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS scoreboard_key
+  ON scoreboard(version, sleeve, ifnull(slot,''), session);
+-- The rung each version reached, derived by code from its scoreboard rows.
+-- `at_ms` is when it reached that rung; `updated_ms` when it was last derived.
+CREATE TABLE IF NOT EXISTS qualification(
+  version TEXT NOT NULL,
+  sleeve TEXT NOT NULL CHECK(sleeve IN ('options','cash_intraday','cash_swing')),
+  slot TEXT CHECK(slot IN ('open','midday','afternoon')),
+  rung TEXT NOT NULL CHECK(rung IN ('candidate','eligible','demoted')),
+  reason TEXT NOT NULL,
+  clean_sessions INTEGER NOT NULL CHECK(clean_sessions >= 0),
+  required_sessions INTEGER NOT NULL CHECK(required_sessions > 0),
+  session TEXT,
+  at_ms INTEGER NOT NULL,
+  updated_ms INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS qualification_key
+  ON qualification(version, sleeve, ifnull(slot,''));
