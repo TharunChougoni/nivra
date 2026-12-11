@@ -240,7 +240,7 @@ pub(crate) struct Observation<'a> {
     pub regime: Option<&'a str>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct TriggerEngine {
     settings: TriggerSettings,
     fills_seen: Option<usize>,

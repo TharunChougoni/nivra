@@ -294,6 +294,8 @@ impl Coordinator {
             .running
             .as_ref()
             .is_some_and(|running| running.lane == Lane::Review);
+        // A trigger is spent only once its job is journalled.
+        let unspent = self.engine.clone();
         let fired = self.engine.observe(&Observation {
             now,
             minute: s.minute,
@@ -318,11 +320,20 @@ impl Coordinator {
             regime: regime.as_ref().map(|r| r.label.as_str()),
         });
         let settings = self.engine.settings().clone();
+        let mut journalled = 0;
         let store = self.store(now)?;
-        for trigger in &fired {
+        let enqueued = fired.iter().try_for_each(|trigger| {
             jobs::enqueue(store, &c, &settings, trigger, now)?;
+            journalled += 1;
+            Result::Ok(())
+        });
+        if let Err(error) = enqueued {
+            // The rest fire again on the next pass.
+            self.engine = unspent;
+            self.engine.restore(&fired[..journalled]);
+            return Err(error);
         }
-        store.expire_jobs(now)?;
+        self.store(now)?.expire_jobs(now)?;
         self.rotation(s, phase, &fired, supervision.active_id.as_deref())?;
         self.dispatch(s, phase, &spent, regime)?;
         let store = self.store(now)?;

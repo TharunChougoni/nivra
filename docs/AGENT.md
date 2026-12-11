@@ -315,7 +315,9 @@ turn.
 
 Every trigger is a row in the `lane_job` table of
 `<sessions_root>/research/research.sqlite` before any turn runs
-([jobs.rs](../rust/nivra-engine/src/runtime/agent/jobs.rs)). A row has its
+([jobs.rs](../rust/nivra-engine/src/runtime/agent/jobs.rs)). A trigger counts
+as fired only after its row commits: one that cannot be written, for example
+while another writer holds the record, fires again on the next pass. A row has its
 session, lane, trigger, state (`queued`, `running`, `done`, `failed` or
 `expired`), attempts (3 at most), deadline and an idempotency key. A second
 trigger with the same key (kind, reason and instrument) supersedes the queued

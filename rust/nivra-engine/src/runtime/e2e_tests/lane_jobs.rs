@@ -5,6 +5,7 @@ use super::*;
 use crate::runtime::agent::Lane;
 use crate::runtime::agent::jobs;
 use crate::runtime::agent::mailbox::{self, Book};
+use crate::runtime::agent::service::LaneSnapshot;
 use crate::runtime::agent::triggers::{Trigger, TriggerKind};
 use crate::runtime::lane_queue::{self, MessageBody, MessageState};
 use nivra_core::book::SleeveId;
@@ -193,28 +194,55 @@ fn e2e_research_request_cut_off_by_a_crash_is_answered_on_the_next_attempt() {
     service.stop();
 }
 
+/// Hold `research.sqlite`'s write lock, as a long write by another process
+/// does.
+fn hold_research_record(lanes: &Lanes) -> rusqlite::Connection {
+    let db = lanes.store().into_connection();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    db
+}
+
 #[test]
-fn e2e_lane_job_expires_at_its_deadline_with_an_alert() {
-    // 1.5 s before the open: the pre-open choice must be made by then.
-    let lanes = Lanes::new(SESSION, OPEN, -1_500);
+fn e2e_lane_jobs_survive_a_busy_research_record() {
+    // Six seconds before the open: the pre-open choice must be made by then.
+    let lanes = Lanes::new(SESSION, OPEN, -6_000);
     let mut service = lanes.start(&Script::new([Act::Hang]));
+    // History is not prepared yet: nothing fires, the record opens.
+    for _ in 0..10 {
+        service.offer(LaneSnapshot {
+            prepared: false,
+            ..lanes.snapshot()
+        });
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The pre-open trigger fires while another writer holds the record.
+    let busy = hold_research_record(&lanes);
+    service.offer(lanes.snapshot());
+    std::thread::sleep(Duration::from_millis(3_000));
+    drop(busy);
     assert!(
         lanes.drive(
             &mut service,
-            |l| l.jobs().iter().any(|job| job.state == JobState::Expired),
-            Duration::from_secs(20),
+            |l| l.jobs().iter().any(|job| job.state == JobState::Running),
+            Duration::from_secs(2),
+        ),
+        "the pre-open trigger was never journalled: {:?}",
+        lanes.jobs()
+    );
+    // The turn hangs until the deadline aborts it.
+    assert!(
+        lanes.drive(
+            &mut service,
+            |l| l.jobs()[0].alerted_ms.is_some(),
+            Duration::from_secs(10),
         ),
         "{:?}",
         lanes.jobs()
     );
     let job = lanes.jobs().into_iter().next().unwrap();
     assert_eq!(job.kind, "pre_open");
+    assert_eq!(job.state, JobState::Expired);
     assert_eq!(job.reason.as_deref(), Some("lane_job_deadline_passed"));
-    assert!(lanes.drive(
-        &mut service,
-        |l| l.jobs()[0].alerted_ms.is_some(),
-        Duration::from_secs(5),
-    ));
     assert!(lanes.diagnostics().contains("lane_job_lost"));
     // The turn was aborted at the deadline, not left running.
     assert_eq!(lanes.turns()[0]["error"], "agent_turn_timeout");
