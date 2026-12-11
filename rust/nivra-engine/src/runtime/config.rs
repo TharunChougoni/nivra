@@ -363,6 +363,16 @@ impl MarketArchiveSettings {
     }
 }
 
+/// A book closed before its paper config was edited, opened by the binding
+/// in its own identity anchor. Only [`super::rollover::controller_config`]
+/// sets it, so the controller can run the rollover that binds the edit to
+/// the next session.
+#[derive(Clone)]
+pub(crate) struct ClosedBookBinding {
+    pub(crate) directory: PathBuf,
+    pub(crate) binding: String,
+}
+
 /// Largest paper config the binary reads: the paper settings and the inline
 /// planner.
 pub const CONFIG_MAX_BYTES: u64 = 262_144;
@@ -443,6 +453,10 @@ pub struct Config {
     /// turn re-reads it to refuse a planner that changed under the turn.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+    /// The binding of the closed book in its `directory` when the file was
+    /// edited after that close. It applies to no other directory.
+    #[serde(skip)]
+    pub(crate) closed_book: Option<ClosedBookBinding>,
     #[serde(default, skip_serializing)]
     pub alert_webhook_file: Option<PathBuf>,
     #[serde(default = "default_stale_minutes", skip_serializing)]

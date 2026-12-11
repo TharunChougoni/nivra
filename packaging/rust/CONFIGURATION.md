@@ -115,7 +115,9 @@ be up to 256 KiB.
 `config-apply` changes only the planner. Every other setting, such as
 `sleeves`, binds the session's book. `config-check` reports
 `book_binding: "changed"` for such an edit, which takes effect when the
-controller's next rollover reads the file again. See
+controller's next rollover reads the file again. `config-apply` cannot
+apply it: on an open book it refuses with `book_config_changed_restore_backup`.
+See
 [change settings outside the planner](../../docs/OPERATIONS.md#change-settings-outside-the-planner).
 
 ## Capital sleeves and sizing

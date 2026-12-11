@@ -167,6 +167,29 @@ fn book_anchor(c: &Config) -> Result<Value> {
     };
     serde_json::from_slice(&bytes).map_err(|_| Fail::new("book_identity_invalid").into())
 }
+/// The current session's config as the controller starts on it. A book
+/// closed before the file was edited opens by its own anchor, so the
+/// controller can run the rollover that binds the edit to the next session.
+/// An open book keeps the file's binding, and opening it refuses an edit.
+pub(super) fn controller_config(c: &Config) -> Result<Config> {
+    let mut c = current(c)?;
+    if !c.directory.join("book-identity.json").try_exists()? {
+        return Ok(c);
+    }
+    let anchored = anchored_binding(&c)?;
+    if anchored == book_binding(&c)? {
+        return Ok(c);
+    }
+    let (_, body) = bound_as(&c, &anchored, read_only)?;
+    let (_, _, _, closed) = book_flags(&body)?;
+    if closed {
+        c.closed_book = Some(super::config::ClosedBookBinding {
+            directory: c.directory.clone(),
+            binding: anchored,
+        });
+    }
+    Ok(c)
+}
 /// Whether `c` still matches the binding of the book its sessions root
 /// points at: `unchanged`, `changed`, or `no_book` before the first book.
 /// The planner never enters the binding. Any other edit binds the next
@@ -851,14 +874,6 @@ fn successor(c: &Config) -> Result<Config> {
     if root(&next)? != root(c)? {
         return Err(Fail::new("rollover_config_sessions_root_changed").into());
     }
-    // Sleeve capital funds a fresh book only; a carried book keeps its
-    // allocation ledger, and its store refuses other capitals.
-    if nivra_core::book::SleeveId::ALL
-        .iter()
-        .any(|sleeve| next.sleeves.terms(*sleeve).capital != c.sleeves.terms(*sleeve).capital)
-    {
-        return Err(Fail::new("rollover_sleeve_capital_changed").into());
-    }
     Ok(next)
 }
 pub(super) fn advance(c: &Config, now: i64) -> Result<Option<Config>> {
@@ -909,6 +924,14 @@ fn advance_checked(c: &Config, now: i64, require_pi: bool) -> Result<Option<Conf
     next.previous_session = serde_json::from_value(plan["previous_session"].clone())?;
     next.directory = root(c)?.join(next.session.to_string());
     next.validate()?;
+    // Sleeve capital funds a fresh book only. A carried book keeps the
+    // closed book's allocation ledger, and its store refuses other capitals.
+    let source_book: Portfolio = serde_json::from_str(&body)?;
+    if super::book_db::config_capitals(&next)?
+        != super::book_db::allocations_capitals(&source_book.allocations)?
+    {
+        return Err(Fail::new("rollover_sleeve_capital_changed").into());
+    }
     fs::create_dir_all(root(c)?)?;
     if next.directory.exists() {
         // A crash may leave only the decision before the pointer commit. Anything
@@ -1158,7 +1181,9 @@ pub struct BookAdmission {
 pub(super) fn update_book(path: &Path) -> Result<BookAdmission> {
     let c: Config = serde_json::from_slice(&fs::read(path)?)?;
     c.validate()?;
-    let c = current(&c)?;
+    // The book as the controller would start on it: a closed book by its own
+    // anchor even after the file was edited, an open one only by the file.
+    let c = controller_config(&c)?;
     let (_, body) = bound_state(&c)?;
     let (open, stopped, halted, closed) = book_flags(&body)?;
     let portfolio = serde_json::from_str::<Portfolio>(&body).ok();
@@ -1185,9 +1210,12 @@ pub(super) fn update_book(path: &Path) -> Result<BookAdmission> {
         // needs no restart either, even when a planner halt remains: this is the
         // reviewed path that deploys first and clears the halt with the new
         // release, avoiding a cross-version authority rebind (#158).
-        stopped_safe: portfolio
-            .as_ref()
-            .is_some_and(|p| (p.stopped && !p.halted) || (p.closed && p.positions.is_empty())),
+        // A closed book that carries positions is safe too: with the service
+        // stopped nothing trades, and the next start rolls it over.
+        stopped_safe: carried_safe
+            || portfolio
+                .as_ref()
+                .is_some_and(|p| (p.stopped && !p.halted) || (p.closed && p.positions.is_empty())),
         carried_safe,
     })
 }
@@ -1201,9 +1229,10 @@ pub(super) fn market_closed(path: &Path, now: i64) -> Result<bool> {
         .is_open(nivra_core::time::Timestamp::from_epoch_millis(now)?)?)
 }
 
-/// Operator-stopped deployment admission: a stopped, non-halted book. Carried
+/// Operator-stopped deployment admission: a stopped, non-halted book, a closed
+/// flat book, or a closed book carrying settled model-led positions. Carried
 /// holdings are allowed because the book is preserved byte-for-byte and the
-/// controller stays stopped until an explicit resume.
+/// controller stays stopped until the operator starts it.
 pub(super) fn stopped_book_safe(path: &Path) -> Result<bool> {
     if let Ok(book) = update_book(path) {
         return Ok(book.stopped_safe);

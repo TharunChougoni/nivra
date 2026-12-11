@@ -212,6 +212,13 @@ fn token_file_parent(path: &Path) -> Result<(fs::File, std::ffi::OsString)> {
     Ok((current, name))
 }
 fn book_binding(c: &Config) -> Result<String> {
+    if let Some(closed) = c
+        .closed_book
+        .as_ref()
+        .filter(|closed| closed.directory == c.directory)
+    {
+        return Ok(closed.binding.clone());
+    }
     Ok(digest(&serde_json::to_vec(&rollover::original_config(c)?)?))
 }
 // Recognize only an otherwise identical existing binding with a different
@@ -620,7 +627,7 @@ fn run(path: &Path, probe: bool) -> Result<()> {
         );
         return Ok(());
     }
-    wide::run(&rollover::current(&c)?)
+    wide::run(&rollover::controller_config(&c)?)
 }
 
 #[cfg(test)]

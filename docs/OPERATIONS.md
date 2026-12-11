@@ -383,24 +383,31 @@ step 1 reports it as `book_binding`:
 
 A `changed` edit takes effect at the next rollover. The controller reads
 `PAPER_CONFIG` from disk again, checks it, and binds the next session's book
-to it. The current book keeps the config it was bound to:
+to it. The current book keeps the config it was bound to, so make the edit
+after the close:
 
-- Do not restart the controller while the edited file is in place. A
-  restart refuses with `book_config_changed_restore_backup`, and the updater
-  defers with `deferred_book_unreadable`. To restart before the rollover,
-  restore the `*.pre-<reason>` backup, start the service, then move the
-  edited file back into place. The rollover reads the file when it runs.
-- On a closed book you can also stop the service and, on the next trading
-  day before 15:00, run the reviewed advance from [rollover](#rollover) with
-  the edited file. It checks the closed book against its own
-  `book-identity.json` and binds the new session to the file. Then start
-  the service. Use this to install a release that refuses the old file.
+- On a closed book, put the edited file in place and leave the controller
+  running. A restart or a release install before the rollover is safe: the
+  controller and the updater read the closed book by its own
+  `book-identity.json`, and the controller's rollover then binds the edit.
+- On an open book, `config-apply` refuses the edit with
+  `book_config_changed_restore_backup`, a restart refuses with the same
+  code, and the updater defers with `deferred_book_unreadable`. Restore the
+  `*.pre-<reason>` backup, start the service if it stopped, and move the
+  edited file back into place after the close.
+- With the service stopped, you can instead run the reviewed advance from
+  [rollover](#rollover) with the edited file on the next trading day before
+  15:00. It checks the closed book against its own `book-identity.json` and
+  binds the new session to the file. Then start the service.
 - A rollover that cannot use the file keeps the closed book as it is. The
   controller logs `rollover_failed reason=<code>` once and the dashboard
   shows `rollover_failed_original_book_preserved_human_required`. Fix the
   file and the next pass retries.
 - Sleeve `capital` funds a fresh book only. A capital edit refuses the
-  rollover with `rollover_sleeve_capital_changed`. Use
+  rollover, in the controller and in the reviewed advance, with
+  `rollover_sleeve_capital_changed`: the next book must open with the closed
+  book's allocations. A restart with that file refuses with
+  `sleeve_capital_mismatch`, so restore the backup. Use
   [open a fresh book](#open-a-fresh-book-beside-a-closed-one) instead.
 - `sessions_root` cannot change. The rollover refuses with
   `rollover_config_sessions_root_changed`.
@@ -847,6 +854,11 @@ systemctl --user stop nivra-paper.service
 nivra update --tag vX.Y.Z --operator-stopped --confirm-paper-review --config UPDATER_CONFIG
 systemctl --user start nivra-paper.service
 ```
+
+`--operator-stopped` admits an operator-stopped book that is not halted and
+any closed book that is flat or carries settled model-led positions. Both
+paths read a closed book by its own `book-identity.json`, so a config edit
+made after the close does not defer the install.
 
 `--force-unwatched-window --confirm-paper-review` accepts a brief unwatched
 restart of a running flat or open book without stopping first. Force never

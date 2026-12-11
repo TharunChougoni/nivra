@@ -94,6 +94,7 @@ pub(super) fn config(dir: &Path) -> Config {
         model_readiness_check_interval_ms: default_model_readiness_check_interval_ms(),
         planner: None,
         source: None,
+        closed_book: None,
         token_file: dir.join("not-read"),
         dashboard_token_file: dir.join("not-read-dashboard"),
         dashboard_public_host: None,

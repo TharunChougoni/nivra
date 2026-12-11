@@ -197,7 +197,7 @@ pub(super) fn price_to_paise(price: Price) -> Result<i64> {
     amount_to_paise(price.amount())
 }
 
-fn config_capitals(c: &Config) -> Result<BTreeMap<SleeveId, i64>> {
+pub(super) fn config_capitals(c: &Config) -> Result<BTreeMap<SleeveId, i64>> {
     Ok(BTreeMap::from([
         (
             SleeveId::Options,
@@ -214,7 +214,7 @@ fn config_capitals(c: &Config) -> Result<BTreeMap<SleeveId, i64>> {
     ]))
 }
 
-fn allocations_capitals(allocations: &[Allocation]) -> Result<BTreeMap<SleeveId, i64>> {
+pub(super) fn allocations_capitals(allocations: &[Allocation]) -> Result<BTreeMap<SleeveId, i64>> {
     let mut totals = BTreeMap::from([
         (SleeveId::Options, Amount::ZERO),
         (SleeveId::CashIntraday, Amount::ZERO),
