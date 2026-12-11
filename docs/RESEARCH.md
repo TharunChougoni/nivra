@@ -1236,10 +1236,12 @@ does no replay.
 - **Swing.** The version's plan for the session is built as the controller
   builds it before the open, from daily bars through the previous session.
   Its orders run at the session's official open from the replay book's
-  holdings, with sells first, the sleeve's `sale_credit_bps` and
-  `max_shortfall_bps`, and the book is marked at the official close. An
-  order the open cannot fill is a refusal. The step waits until the archive
-  holds the session's daily bars.
+  holdings and cash, with sells first, the sleeve's `sale_credit_bps` and
+  `max_shortfall_bps`, and the book is marked at the official close. Each
+  fill takes the cost stack's slippage off the open, as live prices a
+  quote, and a buy the buying power cannot cover in full is sized down, as
+  live sizes it. An order the open cannot fill at all is a refusal. The step
+  waits until the archive holds the session's daily bars.
 
 Each version, sleeve, options slot and session gets one `scoreboard` row in
 `research.sqlite`: net P&L after costs, closed round trips, worst drawdown

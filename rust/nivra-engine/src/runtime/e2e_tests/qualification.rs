@@ -319,17 +319,22 @@ fn e2e_swing_candidate_becomes_eligible_after_one_clean_dry_run() {
     let mut db =
         crate::runtime::market_archive::connect(c.market_archive.as_ref().unwrap()).unwrap();
     nivra_store::market_archive::init(&mut db).unwrap();
-    // Three sessions of two names; the session opens where the basis closed
-    // and closes one rupee higher.
+    // Three sessions of two names. The replay buys the first at the second
+    // open, and it closes half again higher; the session opens where the
+    // basis closed and the second name closes one rupee higher.
     db.batch_execute(
         "INSERT INTO instruments(key) VALUES ('NSE_EQ|SWING_A'), ('NSE_EQ|SWING_B');
          INSERT INTO receipts(kind, requested_ms, received_ms, sha256, body)
          VALUES (2, 0, 0, decode(repeat('00', 32), 'hex'), '');
          INSERT INTO daily_bars(instrument_id, day, o, h, l, c, volume, oi, receipt_id)
-         SELECT i.id, day, 10000, 10200, 9900, close, 150000, 0, r.id
-         FROM (VALUES (DATE '2026-12-01', 10000), (DATE '2026-12-02', 10000),
-                      (DATE '2026-12-03', 10100)) d(day, close)
-         CROSS JOIN instruments i CROSS JOIN receipts r",
+         SELECT i.id, day, o, greatest(o, c) + 100, least(o, c) - 100, c, 150000, 0, r.id
+         FROM (VALUES ('NSE_EQ|SWING_A', DATE '2026-12-01', 10000, 10000),
+                      ('NSE_EQ|SWING_A', DATE '2026-12-02', 10000, 15000),
+                      ('NSE_EQ|SWING_A', DATE '2026-12-03', 15000, 15000),
+                      ('NSE_EQ|SWING_B', DATE '2026-12-01', 10000, 10000),
+                      ('NSE_EQ|SWING_B', DATE '2026-12-02', 10000, 10000),
+                      ('NSE_EQ|SWING_B', DATE '2026-12-03', 10000, 10100)) d(key, day, o, c)
+         JOIN instruments i ON i.key = d.key CROSS JOIN receipts r",
     )
     .unwrap();
     let source = r#"
@@ -338,7 +343,7 @@ function on_bars(at_ms, split, bars, execution, params, state)
     if state.calls == 1 then
         return { { id = 1, units = 40 } }
     end
-    return { { id = 1, units = 0 }, { id = 2, units = 30 } }
+    return { { id = 1, units = 0 }, { id = 2, units = 95 } }
 end
 "#;
     let library = Library::at(strategy_library::root(&c).unwrap());
@@ -387,9 +392,15 @@ end
         (2, 0, 2),
         "{row:?}"
     );
-    // P&L after delivery costs is recorded, never graded: a one-rupee rise
-    // on 30 shares does not cover the round trip's costs.
-    assert!(row.net_pnl < nivra_core::finance::Amount::ZERO, "{row:?}");
+    // The book starts from the replay's own cash, ₹5,968.99 after its
+    // first buy, not the capital less the held value (₹2,500): with 80% of
+    // the sale it buys all 95 of the second name, and a one-rupee rise on 95
+    // shares is ₹21.54 after costs.
+    assert_eq!(
+        row.net_pnl,
+        nivra_core::finance::Amount::parse("21.54").unwrap(),
+        "{row:?}"
+    );
     assert_eq!(
         store.qualifications().unwrap()[0].qualification.rung,
         Rung::Eligible

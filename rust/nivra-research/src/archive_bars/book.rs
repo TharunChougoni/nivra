@@ -391,6 +391,11 @@ impl<'a> Book<'a> {
             .collect()
     }
 
+    /// Settled cash and unsettled sale proceeds.
+    pub(super) fn cash(&self) -> (Amount, Amount) {
+        (self.cash, self.unsettled_proceeds)
+    }
+
     pub(super) fn held_units(&self) -> BTreeMap<String, u64> {
         self.held
             .values()

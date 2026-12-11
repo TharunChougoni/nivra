@@ -107,6 +107,7 @@ impl<'a> SwingPlanReplay<'a> {
         }
         let snapshot = self.snapshot.finish();
         let replay_holdings = self.book.held_units();
+        let (replay_cash, replay_unsettled) = self.book.cash();
         let mut orders = Vec::new();
         for (instrument, target_units) in self.book.pending_targets() {
             let symbol = self
@@ -170,6 +171,8 @@ impl<'a> SwingPlanReplay<'a> {
             plan_digest,
             orders,
             replay_holdings,
+            replay_cash,
+            replay_unsettled,
             tracking_diffs,
         })
     }

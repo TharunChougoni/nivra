@@ -960,6 +960,8 @@ end
             },
         ],
         replay_holdings: plan.replay_holdings.clone(),
+        replay_cash: plan.replay_cash,
+        replay_unsettled: plan.replay_unsettled,
         tracking_diffs: Vec::new(),
     };
     let d3_0916 = ist_midnight_ms(plan_date) + 9 * 3_600_000 + 16 * 60_000;

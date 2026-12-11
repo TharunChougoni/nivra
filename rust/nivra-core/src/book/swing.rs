@@ -125,6 +125,10 @@ pub struct SwingRebalancePlan {
     pub plan_digest: String,
     pub orders: Vec<SwingRebalanceOrder>,
     pub replay_holdings: BTreeMap<String, u64>,
+    /// The replay book's settled cash at the basis close.
+    pub replay_cash: crate::finance::Amount,
+    /// The replay book's sale proceeds not yet settled at the basis close.
+    pub replay_unsettled: crate::finance::Amount,
     pub tracking_diffs: Vec<SwingTrackingDiff>,
 }
 
@@ -181,8 +185,12 @@ pub struct SwingOpenRun<'a> {
     pub orders: &'a [SwingRebalanceOrder],
     /// The replay book's holdings the orders start from.
     pub holdings: &'a BTreeMap<String, u64>,
-    /// Settled cash beside those holdings, in paise.
+    /// The replay book's cash at the basis close, in paise, its unsettled
+    /// sale proceeds included: they settle before the next open.
     pub cash_paise: i64,
+    /// Each held symbol's official close on the basis session, in paise,
+    /// which values the starting book.
+    pub basis_close: &'a BTreeMap<String, i64>,
     /// Each symbol's official `(open, close)` on the session, in paise.
     pub bars: &'a BTreeMap<String, (i64, i64)>,
     pub costs: &'a crate::finance::CostStack,
@@ -196,35 +204,59 @@ pub struct SwingOpenRun<'a> {
 pub struct SwingOpenResult {
     pub fills: u64,
     /// Orders not filled: no bar, shortfall past the limit, units not held or
-    /// not enough buying power.
+    /// not even one unit affordable.
     pub refusals: u64,
     pub holdings: BTreeMap<String, u64>,
     pub cash_paise: i64,
+    /// Cash plus holdings at the basis close, before the open.
+    pub opening_paise: i64,
     /// Cash plus holdings at the session's official close.
     pub marked_paise: i64,
 }
 
+impl SwingOpenResult {
+    /// The session's P&L after costs, in paise.
+    pub fn net_paise(&self) -> i64 {
+        self.marked_paise - self.opening_paise
+    }
+}
+
 /// Execute `run.orders` at the open as the live executor does: sells first,
 /// then buys funded by cash and `sale_credit_bps` of the session's sale
-/// proceeds, each order all or nothing and gated by `max_shortfall_bps`
-/// against its reference price. The fill price is the official open; costs
-/// settle as delivery.
+/// proceeds, each gated by `max_shortfall_bps` against its reference price.
+/// Each fill is priced from the official open with the cost stack's
+/// slippage, as live prices a quote, and settles as delivery. A sale closes
+/// the whole lot; a buy sizes down to what its buying power affords.
 pub fn simulate_swing_open(
     run: &SwingOpenRun<'_>,
 ) -> Result<SwingOpenResult, crate::finance::FinancialError> {
-    use crate::finance::{CostClass, CostOrder, FinancialError, Money};
-    let fee = |side, notional: i64| {
-        run.costs.settle(CostOrder::delivery(
-            side,
-            CostClass::Equity,
-            Money::from_paise(notional)?,
-        ))
+    use crate::execution::Portfolio;
+    use crate::finance::{Amount, CostClass, CostKind, CostOrder, FinancialError, Money, Price};
+    let range = || FinancialError::DecimalRange;
+    let value = |holdings: &BTreeMap<String, u64>, price: &dyn Fn(&str) -> i64| {
+        holdings.iter().try_fold(0_i64, |sum, (symbol, units)| {
+            let units = i64::try_from(*units).map_err(|_| range())?;
+            price(symbol)
+                .checked_mul(units)
+                .and_then(|v| sum.checked_add(v))
+                .ok_or_else(range)
+        })
     };
+    // A held name with no bar is valued at nothing.
+    let opening_paise = run
+        .cash_paise
+        .checked_add(value(run.holdings, &|symbol| {
+            run.basis_close.get(symbol).copied().unwrap_or(0)
+        })?)
+        .ok_or_else(range)?;
+    // The replay book's precision unit, not an exchange tick.
+    let tick = Price::try_from(Amount::from_paise(1))?;
     let mut result = SwingOpenResult {
         fills: 0,
         refusals: 0,
         holdings: run.holdings.clone(),
         cash_paise: run.cash_paise,
+        opening_paise,
         marked_paise: 0,
     };
     let mut buying_power = run.cash_paise;
@@ -246,47 +278,60 @@ pub fn simulate_swing_open(
             result.refusals += 1;
             continue;
         }
-        let units = i64::try_from(order.units).map_err(|_| FinancialError::DecimalRange)?;
-        let notional = open
-            .checked_mul(units)
-            .ok_or(FinancialError::DecimalRange)?;
-        let cost = fee(order.side, notional)?;
+        let buy = order.side == Side::Buy;
+        let price = Portfolio::execution_with_costs(
+            Price::try_from(Amount::from_paise(open))?,
+            tick,
+            buy,
+            run.costs,
+        )
+        .map_err(|_| range())?;
         let held = result.holdings.entry(order.symbol.clone()).or_default();
-        match order.side {
-            Side::Sell if *held < order.units => {
-                result.refusals += 1;
-                continue;
-            }
-            Side::Sell => {
-                *held -= order.units;
-                let credit =
-                    i64::try_from(i128::from(notional) * i128::from(run.sale_credit_bps) / 10_000)
-                        .map_err(|_| FinancialError::DecimalRange)?;
-                result.cash_paise += notional - cost;
-                buying_power += credit - cost;
-            }
-            Side::Buy if notional + cost > buying_power => {
-                result.refusals += 1;
-                continue;
-            }
-            Side::Buy => {
-                *held += order.units;
-                result.cash_paise -= notional + cost;
-                buying_power -= notional + cost;
-            }
+        let units = if buy {
+            let affordable = run.costs.affordable_cash_lots(
+                price,
+                Amount::from_paise(buying_power.max(0)),
+                i64::try_from(order.units).map_err(|_| range())?,
+                CostKind::delivery(CostClass::Equity),
+                false,
+                0,
+            )?;
+            order.units.min(affordable)
+        } else if *held < order.units {
+            0
+        } else {
+            order.units
+        };
+        if units == 0 {
+            result.refusals += 1;
+            continue;
+        }
+        let notional = Money::try_from(price.amount().checked_mul(Amount::from_unsigned(units))?)?;
+        let cost =
+            run.costs
+                .settle(CostOrder::delivery(order.side, CostClass::Equity, notional))?;
+        let notional = notional.to_paise().ok_or_else(range)?;
+        if buy {
+            *held += units;
+            result.cash_paise -= notional + cost;
+            buying_power -= notional + cost;
+        } else {
+            *held -= units;
+            let credit =
+                i64::try_from(i128::from(notional) * i128::from(run.sale_credit_bps) / 10_000)
+                    .map_err(|_| range())?;
+            result.cash_paise += notional - cost;
+            buying_power += credit - cost;
         }
         result.fills += 1;
     }
     result.holdings.retain(|_, units| *units > 0);
-    result.marked_paise = result.cash_paise;
-    for (symbol, units) in &result.holdings {
-        // A held name with no bar on the session is marked at nothing.
-        let close = run.bars.get(symbol).map_or(0, |bar| bar.1);
-        let units = i64::try_from(*units).map_err(|_| FinancialError::DecimalRange)?;
-        result.marked_paise += close
-            .checked_mul(units)
-            .ok_or(FinancialError::DecimalRange)?;
-    }
+    result.marked_paise = result
+        .cash_paise
+        .checked_add(value(&result.holdings, &|symbol| {
+            run.bars.get(symbol).map_or(0, |bar| bar.1)
+        })?)
+        .ok_or_else(range)?;
     Ok(result)
 }
 
@@ -295,10 +340,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dry_run_open_fills_within_shortfall_and_buying_power_and_marks_at_close() {
-        let costs: crate::finance::CostStack =
+    fn dry_run_open_prices_like_live_sizes_buys_down_and_starts_from_replay_cash() {
+        let mut costs: serde_json::Value =
             serde_json::from_str(include_str!("../../../../fixtures/paper-costs-zero.json"))
                 .unwrap();
+        costs["slippage_bps"] = "100".into();
+        let costs: crate::finance::CostStack = serde_json::from_value(costs).unwrap();
         let order = |symbol: &str, side, units, reference_paise| SwingRebalanceOrder {
             symbol: symbol.into(),
             side,
@@ -314,32 +361,36 @@ mod tests {
             order("A", Side::Buy, 5, 10_000),
             // 100 bps over its reference with a 50 bps limit.
             order("C", Side::Buy, 1, 19_800),
+            // Affordable only in part after A: live sizes it down.
             order("B", Side::Buy, 5, 10_000),
-            // Not affordable after A and B, and not on the tape.
-            order("B", Side::Buy, 1, 10_000),
             order("Z", Side::Buy, 1, 10_000),
             // More units than the book holds, then a sale that funds 80%.
             order("A", Side::Sell, 9, 10_000),
             order("B", Side::Sell, 2, 10_000),
         ];
         let held = BTreeMap::from([("B".to_string(), 2)]);
+        let basis_close = BTreeMap::from([("B".to_string(), 9_500)]);
         let run = SwingOpenRun {
             orders: &orders,
             holdings: &held,
-            bars: &bars,
             cash_paise: 84_000,
+            basis_close: &basis_close,
+            bars: &bars,
             costs: &costs,
             sale_credit_bps: 8_000,
             max_shortfall_bps: 50,
         };
         let result = simulate_swing_open(&run).unwrap();
-        // Sale credit 16_000 + 84_000 cash buys A and B; the last B is short.
-        assert_eq!((result.fills, result.refusals), (3, 4));
+        // B sells at 99.00 (19_800, 15_840 of it spendable); A buys at
+        // 101.00; 49_340 left buys four of B's five.
+        assert_eq!((result.fills, result.refusals), (3, 3));
         assert_eq!(
             result.holdings,
-            BTreeMap::from([("A".to_string(), 5), ("B".to_string(), 5)])
+            BTreeMap::from([("A".to_string(), 5), ("B".to_string(), 4)])
         );
-        assert_eq!(result.cash_paise, 4_000);
-        assert_eq!(result.marked_paise, 4_000 + 5 * 11_000 + 5 * 9_000);
+        assert_eq!(result.cash_paise, 84_000 + 19_800 - 50_500 - 40_400);
+        assert_eq!(result.opening_paise, 84_000 + 2 * 9_500);
+        assert_eq!(result.marked_paise, 12_900 + 5 * 11_000 + 4 * 9_000);
+        assert_eq!(result.net_paise(), 900);
     }
 }

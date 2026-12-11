@@ -2,9 +2,10 @@
 //! is built as the controller builds it before the open, from official daily
 //! bars through the previous session, as if the live book held exactly the
 //! replay book. Its orders are then executed at the session's official open
-//! from the replay book's holdings, with sells first, sale credit and the
-//! shortfall gate, and the book is marked at the official close against its
-//! value at the previous close. An order the open could not fill is a
+//! from the replay book's holdings and cash, with sells first, sale credit,
+//! the shortfall gate, the cost stack's slippage and the live size-down, and
+//! the book is marked at the official close against its value at the
+//! previous close. An order the open could not fill is a
 //! refusal: the simulated book then differs from the replay book the plan
 //! targeted.
 use super::{Due, Outcome, bps_of, transient};
@@ -98,30 +99,24 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
         }
     };
     let capital = c.sleeves.cash_swing.capital;
-    let capital_paise = nivra_core::finance::Money::try_from(capital)
-        .ok()
-        .and_then(|money| money.to_paise())
-        .ok_or("swing_capital_invalid")?;
-    // The replay book at the basis close: its holdings at that close, and
-    // the cash the capital leaves beside them.
-    let mut held_paise = 0i64;
-    for (symbol, units) in &plan.replay_holdings {
-        let close = bars.basis_close.get(symbol).copied().unwrap_or(0);
-        held_paise = held_paise.saturating_add(close.saturating_mul(*units as i64));
-    }
-    let cash_paise = capital_paise.saturating_sub(held_paise).max(0);
+    let cash_paise =
+        nivra_core::finance::Money::try_from(plan.replay_cash.checked_add(plan.replay_unsettled)?)
+            .ok()
+            .and_then(|money| money.to_paise())
+            .ok_or("swing_dry_run_invalid")?;
     let costs = c.paper_costs.as_ref().ok_or("paper_costs_required")?;
     let result = simulate_swing_open(&SwingOpenRun {
         orders: &plan.orders,
         holdings: &plan.replay_holdings,
         cash_paise,
+        basis_close: &bars.basis_close,
         bars: &bars.session,
         costs,
         sale_credit_bps: c.sleeves.cash_swing.sale_credit_bps,
         max_shortfall_bps: c.sleeves.cash_swing.max_shortfall_bps,
     })
     .map_err(|_| "swing_dry_run_invalid")?;
-    let net = result.marked_paise - (cash_paise + held_paise);
+    let net = result.net_paise();
     store.record_score(&ScoreboardRow {
         version: version.to_owned(),
         sleeve: SLEEVE,
