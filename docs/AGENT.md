@@ -644,7 +644,7 @@ Build and test the agent with the [pi agent gate](../AGENTS.md). Then:
 
 | Command | What it does |
 | --- | --- |
-| `nivra preflight --config PAPER_CONFIG` | Checks node, entry, modules, prompts and the agent directory, and that pi knows every lane model and fallback and has a credential for each. It does not read credentials. |
+| `nivra preflight --config PAPER_CONFIG` | Checks node, entry, modules, prompts and the agent directory, and that pi knows every lane model and fallback, and the autoresearch plan model, and has a credential for each. It does not read credentials. |
 | `nivra agent-check --config AGENT_SETTINGS --fixture fixtures/agent-check.json` | Runs a desk turn, its research request and the next desk turn through the real agent against pi's scripted fake provider. Each desk turn selects a strategy on a scratch book, and the research turn writes a file and runs a shell command in a scratch workspace. No network, no stored book. |
 | `nivra agent-turn --config PAPER_CONFIG --lane desk --dry` | Prints the brief and published tools. Starts no agent. |
 | `nivra agent-turn --config PAPER_CONFIG --lane research --research-question 'QUESTION'` | Runs one real research turn on that question against the current book. Needs the controller stopped. Uses the lane budget. |

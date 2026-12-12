@@ -8,7 +8,7 @@
 //! missing install, prompt, model or credential only degrades the lanes that
 //! need it. A restarted controller with open positions must reach its
 //! deterministic exits; it never waits for a model credential.
-use crate::runtime::agent::AgentSettings;
+use crate::runtime::agent::{AgentSettings, ModelSpec};
 
 use serde::Deserialize;
 use std::{
@@ -162,83 +162,99 @@ fn agent_install(settings: &AgentSettings) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Which configured lanes depend on each model. The agent answers one query
-/// per distinct model, and a missing credential names the lanes it strands.
-fn lane_models(settings: &AgentSettings) -> BTreeMap<(String, String), BTreeSet<&'static str>> {
+/// What a model failure strands: the night's autoresearch plan step, which
+/// runs on its own model rather than a lane's.
+const PLAN_STEP: &str = "autoresearch_plan";
+
+/// Which configured lanes depend on each model, plus the autoresearch plan
+/// step. The agent answers one query per distinct model, and a missing
+/// credential names the lanes it strands.
+fn lane_models(
+    settings: &AgentSettings,
+    plan: Option<&ModelSpec>,
+) -> BTreeMap<(String, String), BTreeSet<&'static str>> {
     let mut models = BTreeMap::new();
-    for (lane, settings) in &settings.lanes {
-        for model in std::iter::once(&settings.model).chain(&settings.fallback) {
-            models
-                .entry((model.provider.clone(), model.id.clone()))
-                .or_insert_with(BTreeSet::new)
-                .insert(lane.as_str());
-        }
+    let lanes = settings.lanes.iter().flat_map(|(lane, settings)| {
+        std::iter::once(&settings.model)
+            .chain(&settings.fallback)
+            .map(|model| (lane.as_str(), model))
+    });
+    for (user, model) in lanes.chain(plan.map(|model| (PLAN_STEP, model))) {
+        models
+            .entry((model.provider.clone(), model.id.clone()))
+            .or_insert_with(BTreeSet::new)
+            .insert(user);
     }
     models
 }
 
 /// Ask the agent which configured models it knows and has a credential for.
-/// A model without one strands exactly the lanes that use it. The reply is
-/// positional: the agent answers one entry per queried model, in order.
-fn agent_credentials(settings: &AgentSettings) -> Result<(), Degraded> {
-    let models = lane_models(settings);
+/// A failed plan model check refuses the config. Credential failures for
+/// lane-only models degrade the lanes that use them. The agent answers one
+/// entry per queried model, in order.
+fn agent_credentials(
+    settings: &AgentSettings,
+    plan: Option<&ModelSpec>,
+) -> Result<Option<Degraded>, &'static str> {
+    let models = lane_models(settings, plan);
     let every_lane = || Degraded::every_lane("preflight_agent_check_failed", settings);
     let query: Vec<_> = models
         .keys()
         .map(|(provider, id)| serde_json::json!({"provider":provider,"id":id}))
         .collect();
-    let output = crate::runtime::agent::command(settings)
+    let check = crate::runtime::agent::command(settings)
         .arg("--check")
         .arg(serde_json::Value::from(query).to_string())
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
-        .map_err(|_| every_lane())?;
-    let check: AgentCheckReply = serde_json::from_slice(&output.stdout)
         .ok()
-        .filter(|check: &AgentCheckReply| {
-            output.status.success() && check.models.len() == models.len()
-        })
-        .ok_or_else(every_lane)?;
+        .filter(|output| output.status.success())
+        .and_then(|output| serde_json::from_slice::<AgentCheckReply>(&output.stdout).ok())
+        .filter(|check| check.models.len() == models.len());
+    let Some(check) = check else {
+        return Ok(Some(every_lane()));
+    };
     let mut degraded: Option<Degraded> = None;
     for (((_, _), lanes), reply) in models.iter().zip(check.models.iter()) {
-        let code = match (reply.known, reply.auth) {
-            (true, true) => continue,
-            (false, _) => "preflight_agent_model_unknown",
-            (true, false) => "preflight_agent_auth_missing",
+        let code = match (reply.known, reply.auth, lanes.contains(PLAN_STEP)) {
+            (true, true, _) => continue,
+            (false, _, true) => return Err("preflight_autoresearch_plan_model_unknown"),
+            (true, false, true) => return Err("preflight_autoresearch_plan_auth_missing"),
+            (false, _, false) => "preflight_agent_model_unknown",
+            (true, false, false) => "preflight_agent_auth_missing",
         };
         let entry = degraded.get_or_insert(Degraded::new(code));
         entry
             .lanes
             .extend(lanes.iter().map(|lane| (*lane).to_owned()));
     }
-    match degraded {
-        Some(mut degraded) => {
-            degraded.lanes.sort();
-            degraded.lanes.dedup();
-            Err(degraded)
-        }
-        None => Ok(()),
+    if let Some(finding) = &mut degraded {
+        finding.lanes.sort();
+        finding.lanes.dedup();
     }
+    Ok(degraded)
 }
 
 /// Every lane needs the install, its prompt and a writable agent directory.
-/// A missing one degrades the lanes; the controller still protects the book.
-fn agent(settings: &AgentSettings) -> AgentCheck {
+fn agent(settings: &AgentSettings, plan: Option<&ModelSpec>) -> Result<AgentCheck, &'static str> {
     if let Err(code) = agent_install(settings) {
-        return AgentCheck::degraded(settings, code);
+        return Ok(AgentCheck::degraded(settings, code));
     }
     let (dir, uid) = match writable(&settings.agent_dir, "preflight_agent_dir_not_writable") {
         Ok(found) => found,
-        Err(code) => return AgentCheck::degraded(settings, code),
+        Err(code) => return Ok(AgentCheck::degraded(settings, code)),
     };
     if !fs::metadata(&dir).is_ok_and(|meta| meta.uid() == uid) {
-        return AgentCheck::degraded(settings, "preflight_agent_dir_not_owned");
+        return Ok(AgentCheck::degraded(
+            settings,
+            "preflight_agent_dir_not_owned",
+        ));
     }
-    AgentCheck {
+    Ok(AgentCheck {
         dir: Some(dir),
-        degraded: agent_credentials(settings).err(),
-    }
+        degraded: agent_credentials(settings, plan)?,
+    })
 }
 
 fn inspect(config: &Path, unit: Option<&Path>) -> Result<Vec<Degraded>, &'static str> {
@@ -262,9 +278,8 @@ fn inspect(config: &Path, unit: Option<&Path>) -> Result<Vec<Degraded>, &'static
     for (path, code) in required {
         resolved.push((writable(path, code)?.0, false));
     }
-    // Everything below runs one lane or one research turn. The controller
-    // protects open positions at its deterministic exits without any of it, so
-    // a missing model, prompt or credential is reported and never fatal.
+    // Agent issues normally degrade the lanes. A credential check that
+    // rejects the configured night plan model refuses the config.
     let mut degraded = Vec::new();
     if let Some(planner) = paths.planner {
         let loaded = serde_json::from_value::<crate::runtime::planner::PlannerConfig>(planner)
@@ -285,7 +300,8 @@ fn inspect(config: &Path, unit: Option<&Path>) -> Result<Vec<Degraded>, &'static
             }
         }
         if let Some(settings) = planner.as_ref().and_then(|p| p.agent.as_ref()) {
-            let check = agent(settings);
+            let plan = planner.as_ref().and_then(|p| p.autoresearch_plan_model());
+            let check = agent(settings, plan)?;
             if let Some(dir) = check.dir {
                 resolved.push((dir, true));
             }
@@ -493,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_agent_or_credential_degrades_lanes_and_never_stops_the_controller() {
+    fn preflight_degrades_unavailable_lanes_and_refuses_an_invalid_plan_model() {
         let dir = tempfile::tempdir().unwrap();
         let pi = tempfile::tempdir().unwrap();
         let (root, agent_dir) = (dir.path(), pi.path());
@@ -526,7 +542,8 @@ mod tests {
                 &config,
                 serde_json::json!({"directory":root,"sessions_root":root,"read_journal":journal,
                     "planner":{"enabled":true,"agent":{"mode":"paper","node":node,"entry":entry,
-                    "agent_dir":agent_dir,"lanes":{"desk":lane,"review":lane}}}})
+                    "agent_dir":agent_dir,"lanes":{"desk":lane,"review":lane}},
+                    "autoresearch":{"plan":{"model":{"provider":"openai-codex","id":"gpt-6.3-astra"}}}}})
                 .to_string(),
             )
             .unwrap();
@@ -542,14 +559,21 @@ mod tests {
             .unwrap();
         };
         grant(&[root, agent_dir]);
-        let reply = |known: bool, auth: bool| {
+        // One reply per queried model, in query order: the fallback, the lane
+        // model, then the autoresearch plan model.
+        let reply_each = |models: [(bool, bool); 3]| {
+            let models: Vec<_> = models
+                .iter()
+                .map(|(known, auth)| serde_json::json!({"known":known,"auth":auth}))
+                .collect();
             fs::write(
                 agent_dir.join("check.json"),
-                serde_json::json!({"models":[{"known":true,"auth":true},{"known":known,"auth":auth}]})
-                    .to_string(),
+                serde_json::json!({ "models": models }).to_string(),
             )
             .unwrap();
         };
+        let reply =
+            |known: bool, auth: bool| reply_each([(true, true), (known, auth), (true, true)]);
         reply(true, true);
         assert_eq!(inspect(&config, Some(&unit)), Ok(vec![]));
         let query: serde_json::Value =
@@ -557,8 +581,18 @@ mod tests {
         assert_eq!(
             query,
             serde_json::json!([{"provider":"mistral","id":"deepseek-v4-1-flash-1017"},
-                {"provider":"openai-codex","id":"gpt-6.1-sol"}])
+                {"provider":"openai-codex","id":"gpt-6.1-sol"},
+                {"provider":"openai-codex","id":"gpt-6.3-astra"}])
         );
+        // An unknown or unauthenticated plan model refuses the config.
+        for (reply, code) in [
+            ((false, true), "preflight_autoresearch_plan_model_unknown"),
+            ((true, false), "preflight_autoresearch_plan_auth_missing"),
+        ] {
+            reply_each([(true, true), (true, true), reply]);
+            assert_eq!(inspect(&config, Some(&unit)), Err(code));
+        }
+        reply(true, true);
         // The book's directories are what protection needs; a unit that does not
         // grant them still refuses to start.
         grant(&[agent_dir]);

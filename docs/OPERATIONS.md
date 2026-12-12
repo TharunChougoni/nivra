@@ -200,24 +200,27 @@ nivra rollover --config PAPER_CONFIG --now RFC3339_TIME --dry-run
 ```
 
 `preflight` checks writable paths and the pi agent files, then runs the agent
-with `--check` to confirm that pi knows each lane model and has a credential
-for each provider. It never reads `auth.json`. Under systemd it refuses a path
+with `--check` to confirm that pi knows each lane model, and the
+`planner.autoresearch.plan.model` when one is set, and has a credential for
+each provider. It never reads `auth.json`. Under systemd it refuses a path
 the unit does not grant (`preflight_unit_path_uncovered`). From a shell, set
 `INVOCATION_ID=manual` or pass `--unit-file FILE` to run that check. A changed
 registered research file reports `research_registered_bytes_changed`. See
 [research](RESEARCH.md).
 
-`preflight` exits non-zero only for what protection needs: a config that
-parses, and a book, sessions root and ledger directory this user can write and
-the unit grants. Everything else runs one lane or one research turn. A missing
-binary, prompt, model or credential prints one line per finding and exits
-zero, for example:
+`preflight` exits non-zero when config parsing, the required writable paths
+or the autoresearch plan model check fail. An unavailable lane prints one line
+per finding and preflight can still succeed.
 
 ```text
 preflight_degraded code=preflight_agent_auth_missing lanes=research
 preflight_degraded code=preflight_agent_model_unknown lanes=desk,review
 preflight_ok
 ```
+
+A configured plan model that pi does not know refuses the config with
+`preflight_autoresearch_plan_model_unknown`. A missing credential for that
+model refuses it with `preflight_autoresearch_plan_auth_missing`.
 
 Those lanes degrade; the controller still protects open positions at their
 deterministic exits, refuses new risk and reports the lane failure on the
