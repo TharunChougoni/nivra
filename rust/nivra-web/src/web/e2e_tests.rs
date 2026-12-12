@@ -507,19 +507,30 @@ fn e2e_series_equity_and_archive_bounds() {
         row["buy"] = json!(buy);
         row["units"] = json!(units);
         row["price"] = json!(price);
+        row["fee"] = json!("0");
         row["at"] = json!(at);
         row
     };
-    let mut lot = holding.clone();
-    lot["units"] = json!(6);
-    ctx.view.lock().unwrap()["portfolio"] = json!({"positions":{"NSE_EQ|INE000000001":lot},
-        "fills":[fill(true,4,"100"),fill(true,3,"102"),fill(false,1,"103")]});
-    let portfolio = ctx.respond(&req("GET /api/v1/portfolio", ""), b"");
-    let body: Value = serde_json::from_slice(&portfolio.body).unwrap();
-    assert_eq!(
-        body["positions"][0]["opening_fill"],
-        json!({"at":at,"price":"100"})
-    );
+    let opening = |units, adjustments| {
+        let mut lot = holding.clone();
+        lot["units"] = json!(units);
+        ctx.view.lock().unwrap()["portfolio"] = json!({"positions":{"NSE_EQ|INE000000001":lot},
+            "fills":[fill(true,4,"100"),fill(true,3,"102"),fill(false,1,"103")],
+            "corporate_adjustments":adjustments});
+        let portfolio = ctx.respond(&req("GET /api/v1/portfolio", ""), b"");
+        let body: Value = serde_json::from_slice(&portfolio.body).unwrap();
+        body["positions"][0]["opening_fill"].clone()
+    };
+    assert_eq!(opening(6, json!([])), json!({"at":at,"price":"100"}));
+    // A 1:2 split doubles the held units without a fill. The trace still
+    // finds the opening fill, and its price is halved to read against the
+    // post-split marks.
+    let split = json!([{"at":at + 1,"action_id":"split","instrument_key":"NSE_EQ|INE000000001",
+        "sleeve":"cash_swing","product":"cnc","units_before":6,"units_after":12,
+        "entry_after":"50.5","cash_delta":"0","note":"split"}]);
+    assert_eq!(opening(12, split.clone()), json!({"at":at,"price":"50"}));
+    // A ledger that does not account for the held units names no opening.
+    assert_eq!(opening(13, split), Value::Null);
 
     let bar_reply = ctx.respond(
         &req(

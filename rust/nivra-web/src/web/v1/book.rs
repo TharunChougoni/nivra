@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 pub(crate) fn portfolio(head: &str, view: &Arc<Mutex<serde_json::Value>>) -> Response {
     let Ok(view) = view.lock() else {
@@ -43,6 +44,7 @@ pub(crate) fn portfolio(head: &str, view: &Arc<Mutex<serde_json::Value>>) -> Res
 /// position records its origin directly; a legacy lot's opening fill carries
 /// it, and a book that cannot be read leaves the origin unreported.
 fn held_lots(p: &serde_json::Value, origins: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut openings = BTreeMap::new();
     portfolio_positions(p)
         .into_iter()
         .map(|mut lot| {
@@ -52,33 +54,31 @@ fn held_lots(p: &serde_json::Value, origins: &serde_json::Value) -> Vec<serde_js
                 .cloned()
                 .unwrap_or_else(|| lot["strategy_origin"].clone());
             lot["origin"] = origin;
-            lot["opening_fill"] = opening_fill(&lot, &p["fills"]).unwrap_or_default();
+            lot["opening_fill"] = opening_fill(&lot, p, &mut openings).unwrap_or_default();
             lot
         })
         .collect()
 }
 
-/// Walk back to flat, including partial sales and add-ons. The current
-/// average cost is not necessarily the price paid on the first fill.
-fn opening_fill(lot: &serde_json::Value, fills: &serde_json::Value) -> Option<serde_json::Value> {
+/// The fill that took the lot from flat, through partial sales, add-ons,
+/// splits and bonuses. The current average cost is not necessarily the price
+/// paid on the first fill, and a split or bonus scales that price to the
+/// lot's current units. A ledger that does not account for the held units
+/// names none. Each sleeve's events are folded once per reply.
+fn opening_fill(
+    lot: &serde_json::Value,
+    p: &serde_json::Value,
+    openings: &mut BTreeMap<String, Option<BTreeMap<String, performance::Opening>>>,
+) -> Option<serde_json::Value> {
     let key = lot["instrument"]["key"].as_str()?;
     let sleeve = lot["sleeve"].as_str()?;
-    let mut units = lot["units"].as_u64()?;
-    for fill in fills.as_array()?.iter().rev() {
-        if fill["instrument"]["key"] != key || fill["sleeve"] != sleeve {
-            continue;
-        }
-        let quantity = fill["units"].as_u64()?;
-        units = if fill["buy"].as_bool()? {
-            units.checked_sub(quantity)?
-        } else {
-            units.checked_add(quantity)?
-        };
-        if units == 0 {
-            return Some(serde_json::json!({"at":fill["at"], "price":fill["price"]}));
-        }
-    }
-    None
+    let opening = openings
+        .entry(sleeve.to_owned())
+        .or_insert_with(|| performance::openings(p, sleeve))
+        .as_ref()?
+        .get(key)?;
+    (lot["units"].as_u64() == Some(opening.units))
+        .then(|| serde_json::json!({"at":opening.at, "price":opening.price}))
 }
 
 pub(crate) fn fills(

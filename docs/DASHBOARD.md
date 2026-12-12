@@ -225,8 +225,9 @@ current run did not open is one an earlier version left behind. Each lot also
 carries its recorded `exit_intent` and the `mark` with `marked_at`.
 
 Expand a holding under its sleeve for **Price since entry**. The first point
-is the lot’s `opening_fill` (`at` and `price`), traced back through additions
-and partial sales. The last point uses the book’s mark and its receipt time.
+is the lot’s `opening_fill` (`at` and `price`), traced through additions,
+partial sales, splits and bonuses. A split or bonus scales the opening price
+to the lot's current units, so it reads against post-split marks. The last point uses the book’s mark and its receipt time.
 Same-day charts use receipt minutes, with archive history when the feed
 started late. Overnight charts use archived minute bars, switching to daily
 bars after five days. The chart flags truncated history and missing bars.

@@ -62,6 +62,18 @@ struct Lot {
     units: u64,
     net: Amount,
     slot: Option<String>,
+    /// When the fill that opened it landed.
+    opened_at: i64,
+    /// That fill's price, scaled through every later split or bonus so it
+    /// reads against the lot's current units.
+    opening_price: Amount,
+}
+
+/// The fill that opened a lot a sleeve still holds.
+pub(super) struct Opening {
+    pub units: u64,
+    pub at: i64,
+    pub price: Amount,
 }
 
 #[derive(Default)]
@@ -90,16 +102,49 @@ impl Trades {
     }
 }
 
-/// Completed trades of `sleeve`: each instrument's run from flat to flat,
-/// net of fees, with expiry settlements closing a lot and corporate actions
-/// changing its units. A sale or settlement larger than the tracked lot (a
-/// fill the book carried from before an adjustment it does not show) drops
-/// that lot uncounted instead of failing every sleeve's statistics.
+/// Completed trades of `sleeve`.
 fn trades(
     ledger: &Ledger,
     sleeve: &str,
     session: &str,
 ) -> std::result::Result<Trades, nivra_core::finance::FinancialError> {
+    let mut totals = Trades::default();
+    fold(ledger, sleeve, session, &mut totals)?;
+    Ok(totals)
+}
+
+/// The fill that opened each lot `sleeve` still holds, keyed by instrument,
+/// from the same fold as the completed trades. None when the book's events
+/// cannot be read.
+pub(super) fn openings(p: &Value, sleeve: &str) -> Option<BTreeMap<String, Opening>> {
+    let ledger = Ledger::deserialize(p).ok()?;
+    let open = fold(&ledger, sleeve, "", &mut Trades::default()).ok()?;
+    Some(
+        open.into_iter()
+            .map(|(key, lot)| {
+                let opening = Opening {
+                    units: lot.units,
+                    at: lot.opened_at,
+                    price: lot.opening_price,
+                };
+                (key.to_owned(), opening)
+            })
+            .collect(),
+    )
+}
+
+/// Fold `sleeve`'s book events into each instrument's run from flat to flat,
+/// net of fees, with expiry settlements closing a lot and corporate actions
+/// changing its units. Each completed lot goes to `totals`; the lots still
+/// open are returned. A sale or settlement larger than the tracked lot (a
+/// fill the book carried from before an adjustment it does not show) drops
+/// that lot uncounted instead of failing every sleeve's statistics.
+fn fold<'a>(
+    ledger: &'a Ledger,
+    sleeve: &str,
+    session: &str,
+    totals: &mut Trades,
+) -> std::result::Result<BTreeMap<&'a str, Lot>, nivra_core::finance::FinancialError> {
     let mut events = ledger
         .fills
         .iter()
@@ -121,7 +166,6 @@ fn trades(
         .collect::<Vec<_>>();
     events.sort_by_key(|(at, kind, _)| (*at, *kind));
     let mut lots: BTreeMap<&str, Lot> = BTreeMap::new();
-    let mut totals = Trades::default();
     for (at, _, event) in events {
         match event {
             Event::Fill(fill) => {
@@ -131,6 +175,8 @@ fn trades(
                     units: 0,
                     net: Amount::ZERO,
                     slot: None,
+                    opened_at: fill.at,
+                    opening_price: fill.price,
                 });
                 lot.net = lot.net.checked_sub(fill.fee)?;
                 lot.slot = fill.slot.clone();
@@ -179,7 +225,13 @@ fn trades(
                     .saturating_add(a.units_after)
                     .checked_sub(a.units_before)
                 {
-                    Some(units) if units > 0 => lot.units = units,
+                    Some(units) if units > 0 && a.units_after > 0 => {
+                        lot.units = units;
+                        lot.opening_price = lot
+                            .opening_price
+                            .checked_mul(Amount::from_unsigned(a.units_before))?
+                            .checked_div(Amount::from_unsigned(a.units_after))?;
+                    }
                     _ => {
                         lots.remove(a.instrument_key.as_str());
                     }
@@ -187,7 +239,7 @@ fn trades(
             }
         }
     }
-    Ok(totals)
+    Ok(lots)
 }
 
 /// One session's daily row, as its `equity.sqlite` kept it. A day that could
