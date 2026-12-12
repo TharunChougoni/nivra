@@ -9,6 +9,7 @@ mod book;
 mod journal;
 mod market;
 mod ops;
+mod progress;
 mod research;
 mod revision;
 mod selection;
@@ -62,6 +63,9 @@ pub(crate) fn dispatch(
         Ok(Route::Agent(query)) => agent_turns(head, query, session_root),
         Ok(Route::AgentTranscript(query)) => {
             transcript::agent_transcript(head, query, session_root, settings)
+        }
+        Ok(route @ (Route::Progress | Route::Qualification | Route::Scoreboard(_))) => {
+            progress::read(head, route, session_root, view)
         }
         Ok(Route::Research) => research::research(head, session_root),
         Ok(Route::ResearchFiles(query)) => research::research_files(head, query, session_root),

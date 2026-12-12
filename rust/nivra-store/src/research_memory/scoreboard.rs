@@ -192,3 +192,31 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 }
+
+impl Store {
+    pub fn score_sessions(&self, limit: i64) -> Result<Vec<NaiveDate>> {
+        Ok(self
+            .db
+            .prepare("SELECT DISTINCT session FROM scoreboard ORDER BY session DESC LIMIT ?")?
+            .query_map([limit], |r| date(r.get(0)?))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn recent_scores(
+        &self,
+        key: &QualificationRecord,
+        limit: i64,
+    ) -> Result<Vec<ScoreboardRow>> {
+        Ok(self.db.prepare(&format!("{SCORE} WHERE version=? AND sleeve=? AND ifnull(slot,'')=? ORDER BY session DESC LIMIT ?"))?
+          .query_map(params![key.version,key.sleeve.as_str(),key.slot.map(SessionSlot::as_str).unwrap_or(""),limit],score_row)?
+          .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn job_counts(&self) -> Result<std::collections::BTreeMap<String, i64>> {
+        Ok(self
+            .db
+            .prepare("SELECT state,count(*) FROM lane_job WHERE state!='done' GROUP BY state")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}

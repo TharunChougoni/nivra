@@ -19,6 +19,7 @@ export const ROUTE_ICONS: Record<RouteName, LucideIcon> = {
   portfolio: Wallet,
   instruments: Layers,
   lanes: MessagesSquare,
+  progress: Activity, scoreboard: Layers,
   research: Microscope,
   scanner: Radar,
   strategies: FlaskConical,

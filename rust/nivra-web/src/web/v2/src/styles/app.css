@@ -404,3 +404,10 @@
     color: var(--c-text-2);
   }
 }
+
+.desk-grid {width:100%;text-align:left;font-variant-numeric:tabular-nums;font-size:13px}
+.desk-grid th,.desk-grid td {padding:.55rem;border-bottom:1px solid var(--c-line-subtle);vertical-align:top}
+.desk-grid th {font-weight:500;color:var(--c-text-3);white-space:nowrap}
+.desk-grid button {cursor:pointer;width:100%;border-radius:.3rem;min-width:3rem;padding:.45rem .25rem}
+.desk-grid button:is(:hover,:focus-visible,[aria-pressed=true]) {outline:1px solid var(--c-accent)}
+.desk-filter {background:var(--c-raised);color:var(--c-text);border:1px solid var(--c-line);padding:.4rem .65rem;border-radius:.4rem}

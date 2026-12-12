@@ -812,6 +812,7 @@ export function stalledText(lastUpdateMs: number | null) {
 
 /** Navigation: route → label, group and a one-line description for the palette. */
 export const NAV = {
+  progress:{label:"Progress & qualification",group:"Research",hint:"Overnight work and the path to paper trading"},scoreboard:{label:"Scoreboard",group:"Research",hint:"How each version performed in shadow sessions"},
   overview: {
     label: "Overview",
     group: "Trade",
@@ -1812,3 +1813,10 @@ export const RISK_TEXT = {
     "At least one holding's price is older than the quote limit. Loss and drawdown use its last price; new buys count it at the lower of that price and its entry price.",
   disabled: "No risk policy attached for this run.",
 };
+
+export const desks={options:"Options",cash_intraday:"Intraday cash",cash_swing:"Swing"};
+export const stages={candidate:"Trying out",eligible:"Qualified",running:"Running on paper",demoted:"Demoted",retired:"Retired"};
+export const progressText={
+plan:"Night plan", written:"Written", failed:"Failed", unavailable:"Model unavailable",jobs:"Lane jobs",night:"Research last night",history:"Backtests over 14 nights",board:"Qualification",near:"Closest to qualifying",pin:"Owner pin",disabled:"Disabled",version:"Version",clean:"Clean sessions",last:"Last result",waiting:"Days waiting",test:"Backtest",passed:"Passed",empty:"No results yet",error:"Could not load results",loading:"Loading…",all:"All sleeves",any:"All stages",sessions:"Sessions",next:"Next",prev:"Previous",details:"Session details",missing:"Not scored",breach:"Broke a rule",unknown:"Inconclusive",registered:"Registered",holdout:"Passed holdout and registered",turns:"Model turns",verdicts:"Verdicts",block:"First blocker",trades:"Trades",drawdown:"Drawdown",actions:"Actions",refusals:"Refusals",failures:"Failures",net:"After fees",tags:"Market conditions",sleeve:"Sleeve",
+kinds:{bars:"Bars",minute:"Minute",quote_replay:"Quote replay",option:"Options"},states:{queued:"Queued",running:"Running",failed:"Failed",expired:"Expired"}
+}

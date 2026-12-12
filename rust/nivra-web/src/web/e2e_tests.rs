@@ -769,3 +769,39 @@ fn e2e_stateless_offline_backtest_route() {
     assert!(report.get("manifest_hash").is_some(), "{report}");
     assert_eq!(report["report"]["promotion_authorized"], false, "{report}");
 }
+
+#[test]
+fn e2e_dashboard_research_projections() {
+    let tmp = tempfile::tempdir().unwrap();
+    let day = tmp.path().join("2026-10-29");
+    fs::create_dir(&day).unwrap();
+    let view = Arc::new(Mutex::new(json!({})));
+    let ctx = Ctx::new("fixture".into(), None, view, DashboardSettings::default())
+        .with_session_root(SessionRoot::new(day));
+    let read = |path: &str| {
+        let reply = ctx.respond(&req(&format!("GET /api/v1/{path}"), ""), b"");
+        assert_eq!(reply.code, "200 OK");
+        let text = String::from_utf8(reply.body).unwrap();
+        assert!(!text.contains("private-marker"));
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    for path in ["qualification", "scoreboard", "research/progress"] {
+        assert_eq!(read(path)["rows"], json!([]));
+    }
+    let root = tmp.path().join("research");
+    drop(nivra_store::research_memory::Store::open(&root).unwrap());
+    let db = rusqlite::Connection::open(root.join("research.sqlite")).unwrap();
+    db.execute_batch("INSERT INTO qualification VALUES('v1','cash_swing',NULL,'candidate','shadow_pending',1,2,'2026-10-29',1,2);
+ INSERT INTO scoreboard VALUES('v1','cash_swing',NULL,'2026-10-29','swing_dry_run','10',1,20,2,0,2,0,'[]',NULL,'private-marker',1);
+ INSERT INTO research_funnel(night,updated_at_ms,goal_turns) VALUES('2026-10-29',1,3);").unwrap();
+    let lib = tmp.path().join("strategy-library");
+    fs::create_dir(&lib).unwrap();
+    fs::write(lib.join("controls.json"),r#"{"controls":[{"control":{"action":"pin","sleeve":"cash_swing","strategy_id":"v1","turn_id":"private-marker"}}]}"#).unwrap();
+    assert_eq!(read("qualification")["rows"][0]["pinned"], true);
+    assert_eq!(
+        read("scoreboard?stage=candidate&sessions=20")["rows"][0]["scores"][0]["trades"],
+        1
+    );
+    assert_eq!(read("scoreboard?sleeve=options")["rows"], json!([]));
+    assert_eq!(read("research/progress")["nights"][0]["goal_turns"], 3);
+}

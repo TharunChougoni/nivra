@@ -129,6 +129,7 @@ export function createApi({ fetchImpl, getToken, onUnauthorized }: ApiOptions) {
       get<AgentResponse>("/api/v1/agent" + query(parameters)),
     agentTranscript: (parameters: Query) =>
       get<AgentTranscript>("/api/v1/agent/transcript" + query(parameters)),
+    progress:()=>get<import("./types").Progress>("/api/v1/research/progress"),qualification:()=>get<import("./types").Board>("/api/v1/qualification"),scoreboard:(q:Query)=>get<import("./types").Board>("/api/v1/scoreboard"+query(q)),
     research: () => get<ResearchResponse>("/api/v1/research"),
     selection: (parameters?: Query) =>
       get<SelectionResponse>("/api/v1/selection" + query(parameters)),

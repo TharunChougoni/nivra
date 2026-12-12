@@ -1451,3 +1451,10 @@ export interface AgentTranscript extends Availability {
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "request_failed";
 }
+
+export type Desk=keyof typeof import("./labels").desks
+export type Stage=keyof typeof import("./labels").stages
+export interface Score {session:string; net_pnl:string; trades:number; drawdown_bps:number;actions:number;refusals:number;failures:number;regime_tags:string[];inconclusive:string|null;breach:boolean}
+export interface Version {version:string;sleeve:Desk;slot:string|null;stage:Stage;rung:Stage;reason:string;clean_sessions:number;required_sessions:number;at_ms:number;pinned:boolean;disabled:boolean;scores:Score[]}
+export interface Board extends Availability {rows:Version[];sessions:string[];next:string|null}
+export interface Progress extends Availability {nights:ResearchNight[];jobs:Record<string,number>}

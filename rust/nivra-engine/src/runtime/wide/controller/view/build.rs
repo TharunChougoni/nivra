@@ -291,6 +291,8 @@ impl ViewBuilder {
             v_json["research_loop"] = research_loop;
         }
         v_json["strategy_execution"] = strategy_execution;
+        v_json["qualification_policy"] =
+            serde_json::json!(c.planner.as_ref().map(|p| p.qualification_policy()));
         v_json["options_authority"] = options_authority(&p, slots);
         v_json["swing_plan"] = swing_plan;
         v_json["risk"] = risk;

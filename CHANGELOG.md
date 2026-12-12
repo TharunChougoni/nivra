@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dashboard research now shows nightly progress, qualification and a session scoreboard. Upgrade by restarting the new binary and refreshing the dashboard. No database migration is required.
+
 ### Changed (breaking)
 
 - **Desk sleeve management and nightly grading (Stages 4–5).** Cash and options losses now prompt desk decisions. Cash stand-down blocks new entries even with fallbacks. When a strategy fails, the host posts the next fallback or stand-down through the mailbox. The handover passes risk latches, skips the grading snapshot, and is posted again after a minute if refused and the strategy is still failing. The swing pre-open choice closes one minute before the open, the pre-open options choice covers the opening slot, and crossing several loss levels at once starts one desk turn. Manual `agent-turn` inspections omit `strategy_select`. After the seal, the shared nightly scoreboard grades applied desk choices before research. Keeps record zero advantage without replay. Switches and stand-downs pay the fees modeled by each replay. The owner gets one alert per losing streak based on the latest ten sessions with comparable switches or stand-downs.

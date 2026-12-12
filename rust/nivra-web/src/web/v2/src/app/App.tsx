@@ -1,3 +1,4 @@
+import {ProgressPage, ScoreboardPage} from "../pages/Progress";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { LazyMotion, MotionConfig, domAnimation } from "motion/react";
 import { Compass } from "lucide-react";
@@ -29,6 +30,7 @@ const PAGES: Record<RouteName, ComponentType> = {
   portfolio: PortfolioPage,
   instruments: InstrumentsPage,
   lanes: LanesPage,
+  progress: ProgressPage, scoreboard: ScoreboardPage,
   research: ResearchPage,
   scanner: ScannerPage,
   strategies: StrategiesPage,

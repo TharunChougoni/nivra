@@ -116,10 +116,7 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
   );
 
   assert.equal(RISK_MODE_LABELS.reducing, "Reducing only");
-  assert.equal(
-    RISK_COVERAGE_LABELS.degraded,
-    "Old marks held",
-  );
+  assert.equal(RISK_COVERAGE_LABELS.degraded, "Old marks held");
   assert.equal(riskReasonLabel("daily_loss"), "Daily loss limit reached");
   const latch = {
     reason: "daily_loss" as const,
@@ -159,7 +156,11 @@ test("labels humanize codes, shorten ids and drop instrument segment prefixes", 
 
 test("a sleeve writer reads in plain language and unknown states stay honest", () => {
   assert.equal(
-    writerLabel({ kind: "strategy_run", id: "a".repeat(64), basis: "accepted" }),
+    writerLabel({
+      kind: "strategy_run",
+      id: "a".repeat(64),
+      basis: "accepted",
+    }),
     "Strategy runner, accepted version aaaaaaaa",
   );
   assert.equal(
@@ -176,7 +177,10 @@ test("a sleeve writer reads in plain language and unknown states stay honest", (
     "Model plan plan-7f2",
   );
   assert.equal(writerLabel(null), SLEEVE_TEXT.noWriter);
-  assert.equal(SLEEVE_TEXT.inherited(1), "1 lot was opened by an earlier version");
+  assert.equal(
+    SLEEVE_TEXT.inherited(1),
+    "1 lot was opened by an earlier version",
+  );
   assert.equal(
     SLEEVE_TEXT.inherited(2),
     "2 lots were opened by an earlier version",
@@ -186,7 +190,10 @@ test("a sleeve writer reads in plain language and unknown states stay honest", (
     "1 mark is older than the executable bound",
   );
   assert.equal(SLEEVE_TEXT.markAge("1.2 s"), "oldest 1.2 s old");
-  assert.equal(plain("strategy_execution_active"), "Strategy execution is active");
+  assert.equal(
+    plain("strategy_execution_active"),
+    "Strategy execution is active",
+  );
   assert.equal(
     plain("strategy_execution_off"),
     "Strategy execution is off; no new entries open",
@@ -195,7 +202,10 @@ test("a sleeve writer reads in plain language and unknown states stay honest", (
     plain("no_strategy_run_here"),
     "No strategy runner is configured for this sleeve",
   );
-  assert.equal(plain("plan_has_no_action_here"), "The current plan names nothing in this sleeve");
+  assert.equal(
+    plain("plan_has_no_action_here"),
+    "The current plan names nothing in this sleeve",
+  );
   assert.equal(
     plain("no_swing_plan_today"),
     "No swing plan for today, so no new swing entries open",
@@ -251,17 +261,20 @@ test("lane turns show the request beside the host's recorded decision", () => {
       ],
     },
   };
-  assert.equal(
-    requestedText(plan),
-    "Buy 2 of 58743; Buy 58744",
-  );
+  assert.equal(requestedText(plan), "Buy 2 of 58743; Buy 58744");
   // The paper desk's decision for the plan.
   assert.equal(
-    hostDecision({ ...plan, paper: { status: "committed_for_paper_execution" } }),
+    hostDecision({
+      ...plan,
+      paper: { status: "committed_for_paper_execution" },
+    }),
     "Paper desk: Queued for paper execution",
   );
   assert.equal(
-    hostDecision({ ...plan, paper: { status: "agent_paper_portfolio_changed" } }),
+    hostDecision({
+      ...plan,
+      paper: { status: "agent_paper_portfolio_changed" },
+    }),
     "Paper desk: Refused: the portfolio changed",
   );
   // A validated request whose outcome the journal does not hold is reported
@@ -295,9 +308,15 @@ test("lane turns show the request beside the host's recorded decision", () => {
     "Applied vwap_trend",
   );
   assert.equal(
-    hostDecision({ turn_id: "e", lane: "desk", selection: {
-      status: "applied", strategy_id: "challenger", active: "pinned",
-    } }),
+    hostDecision({
+      turn_id: "e",
+      lane: "desk",
+      selection: {
+        status: "applied",
+        strategy_id: "challenger",
+        active: "pinned",
+      },
+    }),
     "Kept pinned",
   );
   assert.equal(
@@ -323,7 +342,12 @@ test("desk refusals read as sentences, not codes", () => {
     "desk_decision_session_ended",
     "strategy_not_found",
   ]) {
-    const text = deskLabel({ sleeve: "options", choice: null, state: "refused", refusal });
+    const text = deskLabel({
+      sleeve: "options",
+      choice: null,
+      state: "refused",
+      refusal,
+    });
     assert.doesNotMatch(text, /_|Policy unavailable|Strategy not found/);
   }
   assert.equal(
@@ -335,4 +359,14 @@ test("desk refusals read as sentences, not codes", () => {
     }),
     "Stand down · Refused · This sleeve has no strategy policy",
   );
+});
+
+import { desks, stages } from "./labels";
+import { heat, colour } from "./pages/Progress";
+test("qualification and chart keys use the desk vocabulary and theme", () => {
+  assert.equal(stages.eligible, "Qualified");
+  assert.equal(desks.cash_swing, "Swing");
+  assert.equal(colour("options"), "var(--c-series-4)");
+  assert.match(heat(-1, 3), /loss/);
+  assert.match(heat(1, 3), /gain/);
 });

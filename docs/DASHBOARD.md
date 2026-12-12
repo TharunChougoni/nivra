@@ -418,3 +418,18 @@ token. The fixture API never enters the built bundle.
 ```sh
 npm run dev:mock --prefix rust/nivra-web/src/web/v2
 ```
+
+## Research progress and scores
+
+Open **Progress & qualification** for the latest 14 recorded nights, the
+latest plan and outstanding or lost lane jobs across the ledger. Registrations
+count versions that passed holdout and entered the library. The running count
+is current. A pin belongs to one cash sleeve. A disabled version keeps its
+historical stage. Waiting days start when the version reached its stage.
+
+**Scoreboard** shows 12 or 20 scored session dates, newest first. Select a
+cell for costs-adjusted results and market conditions. A question mark means
+inconclusive, a cross marks a strategy failure or recorded rule breach, and a
+dash means no score. The read-only routes are `/api/v1/research/progress`,
+`/api/v1/qualification` and `/api/v1/scoreboard`. The last accepts sleeve,
+stage, sessions, limit (up to 100 versions) and cursor.
