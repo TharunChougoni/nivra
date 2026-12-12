@@ -135,7 +135,7 @@ impl Store {
         self.touch_night(night, now)?;
         self.db.execute(
             &format!(
-                "UPDATE research_funnel SET {column}={column}+1 WHERE night=?1",
+                "UPDATE research_funnel SET {column}=coalesce({column},0)+1 WHERE night=?1",
                 column = count.column()
             ),
             [night.to_string()],

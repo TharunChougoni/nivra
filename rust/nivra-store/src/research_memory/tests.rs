@@ -828,3 +828,60 @@ fn v2_migrates_in_place_and_unassigned_ideas_and_findings_are_retained() {
         Some(1)
     );
 }
+
+/// Schema 5 from schema 4, and from a schema 5 dev record that added only
+/// one of its two columns: every writable open ends with both, and a night
+/// in progress at the upgrade starts counting holdout passes.
+#[test]
+fn schema_5_is_completed_from_v4_or_from_either_half() {
+    let funnel = "  passed_holdout INTEGER,\n";
+    let decision = "  incumbent TEXT,\n";
+    for (version, dropped) in [
+        (4_i64, vec![funnel, decision]),
+        (5, vec![funnel]),
+        (5, vec![decision]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("research.sqlite")).unwrap();
+            let schema = dropped
+                .iter()
+                .fold(SCHEMA.to_owned(), |s, column| s.replacen(column, "", 1));
+            assert_ne!(schema, SCHEMA);
+            conn.execute_batch(&schema).unwrap();
+            conn.execute_batch(
+                "INSERT INTO research_funnel(night,updated_at_ms) VALUES('2026-10-29',1)",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", version).unwrap();
+        }
+        let store = Store::open(dir.path()).unwrap();
+        for (table, column) in [
+            ("research_funnel", "passed_holdout"),
+            ("desk_decision", "incumbent"),
+        ] {
+            let has: bool = store
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                    [table, column],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(has, "{version} {dropped:?} {column}");
+        }
+        let night = "2026-10-29".parse().unwrap();
+        store
+            .funnel_count(night, FunnelCount::PassedHoldout, 2)
+            .unwrap();
+        assert_eq!(
+            store.funnel(night).unwrap().unwrap().passed_holdout,
+            Some(1)
+        );
+        let version: i64 = store
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+}

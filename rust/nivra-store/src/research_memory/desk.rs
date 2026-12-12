@@ -173,7 +173,7 @@ impl Store {
             .prepare(
                 "SELECT d.created_ms,d.session,d.sleeve,d.slot,d.choice,d.state,
         coalesce(json_extract(g.body,'$.action'),CASE WHEN d.choice IS NULL THEN 'stand_down'
-        WHEN d.choice=b.incumbent THEN 'keep' WHEN b.decision_id IS NOT NULL THEN 'switch' END),
+        WHEN d.choice=coalesce(d.incumbent,b.incumbent) THEN 'keep' WHEN b.decision_id IS NOT NULL THEN 'switch' END),
         CAST(json_extract(g.body,'$.advantage') AS TEXT),g.verdict
         FROM desk_decision d LEFT JOIN desk_grade g ON g.decision_id=d.id
         LEFT JOIN desk_basis b ON b.decision_id=d.id ORDER BY d.id DESC LIMIT 150",
