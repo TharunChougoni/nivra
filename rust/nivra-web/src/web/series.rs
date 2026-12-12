@@ -1,7 +1,14 @@
 //! Bounded account-equity observations for the authenticated workspace.
 //! Display evidence only; original portfolio checkpoints remain authoritative.
+use nivra_core::{book::SleeveId, finance::Amount};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SleeveCheckpoint {
+    pub equity: Amount,
+    pub stale_marks: usize,
+}
 
 /// One recorded equity checkpoint. Cash and equity are exact decimal strings;
 /// `stale_marks` counts held marks that were already older than the executable
@@ -12,6 +19,7 @@ pub struct EquityCheckpoint<'a> {
     pub cash: &'a str,
     pub equity: &'a str,
     pub stale_marks: Option<usize>,
+    pub sleeves: Option<&'a BTreeMap<SleeveId, SleeveCheckpoint>>,
 }
 
 pub struct EquitySeries {
@@ -36,6 +44,14 @@ impl EquitySeries {
         self.last_at = 0;
     }
 
+    /// Let the publisher skip valuing sleeves between sample times.
+    pub fn accepts(&self, at: i64) -> bool {
+        at > 0
+            && (self.last_at == 0
+                || at == self.last_at
+                || at.saturating_sub(self.last_at) >= self.interval_ms)
+    }
+
     /// Append one recorded checkpoint. A repeated checkpoint replaces only the
     /// tail; an older one is ignored and never rewrites earlier observations.
     /// True when the tail changed, so the caller can record the same checkpoint
@@ -46,30 +62,26 @@ impl EquitySeries {
             cash,
             equity,
             stale_marks,
+            sleeves,
         } = checkpoint;
-        if at <= 0 || cash.is_empty() || equity.is_empty() {
+        if !self.accepts(at) || cash.is_empty() || equity.is_empty() {
             return false;
         }
         let point = json!({
             "at": at,
             "cash": cash,
+            "sleeves": sleeves,
             "equity": equity,
             "marks_stale": stale_marks.map(|count| count > 0),
             "stale_mark_count": stale_marks,
             "mark_basis": "recorded_position_marks",
             "execution_authority": false,
         });
-        if let Some(last) = self.points.back_mut() {
-            if at == self.last_at {
-                *last = point;
-                return true;
-            }
-            if at < self.last_at {
-                return false;
-            }
-        }
-        if self.last_at > 0 && at.saturating_sub(self.last_at) < self.interval_ms {
-            return false;
+        if at == self.last_at
+            && let Some(last) = self.points.back_mut()
+        {
+            *last = point;
+            return true;
         }
         self.last_at = at;
         self.points.push_back(point);

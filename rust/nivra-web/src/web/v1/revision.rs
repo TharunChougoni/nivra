@@ -108,6 +108,8 @@ pub(crate) fn revisions(view: &Value, root: Option<&Path>) -> Value {
     };
     let positions = json!(p["positions"].as_object().map(|v| v.len()));
     let fills = json!(p["fills"].as_array().map(Vec::len));
+    let mut sleeves = view["sleeves"].clone();
+    strip_clocks(&mut sleeves);
     let mut alerts = json!(derived_alerts(view));
     strip_clocks(&mut alerts);
     // Liveness is judged at the loop's own completion, so only a malformed or
@@ -135,6 +137,7 @@ pub(crate) fn revisions(view: &Value, root: Option<&Path>) -> Value {
     json!({
         "portfolio": with_identity(&[
             &view["capital"],
+            &sleeves,
             p,
             &view["realised_net_pnl_by_fill"],
             &view["fee_policy"],

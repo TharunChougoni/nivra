@@ -422,18 +422,27 @@ fn e2e_series_equity_and_archive_bounds() {
     let mut equity = EquitySeries::new(15_000, 16);
     assert!(equity.observe(EquityCheckpoint {
         at,
+        sleeves: None,
         cash: "10000",
         equity: "10050",
         stale_marks: Some(0),
     }));
     assert!(!equity.observe(EquityCheckpoint {
         at: at + 5_000,
+        sleeves: None,
         cash: "10000",
         equity: "10060",
         stale_marks: Some(0),
     }));
     assert!(equity.observe(EquityCheckpoint {
         at: at + 20_000,
+        sleeves: Some(&std::collections::BTreeMap::from([(
+            nivra_core::book::SleeveId::Options,
+            SleeveCheckpoint {
+                equity: nivra_core::finance::Amount::parse("812.25").unwrap(),
+                stale_marks: 1
+            }
+        )])),
         cash: "10000",
         equity: "10120",
         stale_marks: Some(1),
@@ -471,6 +480,31 @@ fn e2e_series_equity_and_archive_bounds() {
     assert_eq!(eq_reply.code, "200 OK");
     let eq_body: Value = serde_json::from_slice(&eq_reply.body).unwrap();
     assert_eq!(eq_body["points"].as_array().unwrap().len(), 2);
+    assert!(eq_body["points"][0]["sleeves"].is_null());
+    assert_eq!(
+        eq_body["points"][1]["sleeves"]["options"],
+        json!({"equity":"812.25","stale_marks":1})
+    );
+
+    let holding = json!({"instrument":{"key":"NSE_EQ|INE000000001"},"sleeve":"cash_swing"});
+    let fill = |buy, units, price| {
+        let mut row = holding.clone();
+        row["buy"] = json!(buy);
+        row["units"] = json!(units);
+        row["price"] = json!(price);
+        row["at"] = json!(at);
+        row
+    };
+    let mut lot = holding.clone();
+    lot["units"] = json!(6);
+    ctx.view.lock().unwrap()["portfolio"] = json!({"positions":{"NSE_EQ|INE000000001":lot},
+        "fills":[fill(true,4,"100"),fill(true,3,"102"),fill(false,1,"103")]});
+    let portfolio = ctx.respond(&req("GET /api/v1/portfolio", ""), b"");
+    let body: Value = serde_json::from_slice(&portfolio.body).unwrap();
+    assert_eq!(
+        body["positions"][0]["opening_fill"],
+        json!({"at":at,"price":"100"})
+    );
 
     let bar_reply = ctx.respond(
         &req(
@@ -526,7 +560,9 @@ fn e2e_agent_selection_research_workspace_jail_and_rollover() {
     fs::write(
         agent_dir.join("triggers.ndjson"),
         format!(
-            "{}\n",
+            "{}\n{}\n{}\n",
+            json!({"event":"desk_decision","sleeve":"options","at_ms":900,"choice":"earlier","state":"applied"}),
+            json!({"event":"desk_decision","sleeve":"options","at_ms":1000,"choice":null,"state":"refused","rationale":"not-for-display"}),
             json!({"event": "selection", "at_ms": 1500, "record": {"sleeve": "cash_intraday", "session": "2026-10-29", "decision": "keep"}})
         ),
     )
@@ -573,6 +609,11 @@ fn e2e_agent_selection_research_workspace_jail_and_rollover() {
     assert_eq!(sel.code, "200 OK");
     let sel_body: Value = serde_json::from_slice(&sel.body).unwrap();
     assert_eq!(sel_body["latest"].as_array().unwrap().len(), 1);
+    assert_eq!(sel_body["total"], 1);
+    assert_eq!(
+        sel_body["desk"],
+        json!([{"sleeve":"options","at_ms":1000,"state":"refused","choice":null,"refusal":null}])
+    );
 
     let note = ctx.respond(&req("GET /api/v1/research/files?path=notes.md", ""), b"");
     assert_eq!(note.code, "200 OK");

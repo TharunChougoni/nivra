@@ -9,10 +9,18 @@ const MAX_HISTORY: usize = 100;
 const MAX_RECORD_BYTES: u64 = 1_048_576;
 
 fn selection_row(line: Value) -> Value {
-    if line["event"] != "selection" {
-        return Value::Null;
+    match line["event"].as_str() {
+        Some("selection") => json!({"record":line["record"]}),
+        Some("desk_decision")
+            if matches!(line.get("choice"), Some(Value::String(_) | Value::Null)) =>
+        {
+            json!({"desk":{
+                "at_ms":line["at_ms"].as_i64(), "sleeve":line["sleeve"].as_str(), "state":line["state"].as_str(),
+                "choice":line["choice"], "refusal":line["refusal"].as_str(),
+            }})
+        }
+        _ => Value::Null,
     }
-    line["record"].clone()
 }
 
 fn read_selection_record(
@@ -75,13 +83,28 @@ pub(super) fn selection(head: &str, query: router::Query, root: Option<&Path>) -
         [(dir.join(AGENT_FILES[1]), selection_row as journal::Project)],
         AGENT_JOURNAL_MAX_BYTES,
         |[triggers]| {
-            let rows = || triggers.rows().rev().filter(|row| row.is_object());
+            let rows = || {
+                triggers
+                    .rows()
+                    .rev()
+                    .filter_map(|row| row.get("record"))
+                    .filter(|row| row.is_object())
+            };
+            let desk = SleeveId::ALL
+                .into_iter()
+                .filter_map(|sleeve| {
+                    triggers.rows().rev().find_map(|row| {
+                        let decision = &row["desk"];
+                        (decision["sleeve"] == sleeve.as_str()).then(|| decision.clone())
+                    })
+                })
+                .collect::<Vec<_>>();
             let total = rows().count();
             let page = rows().skip(offset).take(limit).cloned().collect::<Vec<_>>();
-            (page, total, triggers.not_loaded)
+            (page, total, triggers.not_loaded, desk)
         },
     );
-    let Ok((page, total, not_loaded)) = read else {
+    let Ok((page, total, not_loaded, desk)) = read else {
         return error("503 Service Unavailable", "agent_journal_unavailable");
     };
     let latest = match latest(root) {
@@ -92,7 +115,7 @@ pub(super) fn selection(head: &str, query: router::Query, root: Option<&Path>) -
     json_reply(
         head,
         json!({
-            "v":1,"latest":latest,"history":page,"total":total,"next":next,
+            "v":1,"desk":desk,"latest":latest,"history":page,"total":total,"next":next,
             "truncated":not_loaded > 0,"rows_not_loaded":not_loaded,
             "execution_authorized":false
         }),

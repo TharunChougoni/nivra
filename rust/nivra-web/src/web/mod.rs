@@ -14,7 +14,7 @@ mod router;
 mod series;
 mod v1;
 use nivra_core::feature_store::FeatureStore;
-pub use series::{EquityCheckpoint, EquitySeries};
+pub use series::{EquityCheckpoint, EquitySeries, SleeveCheckpoint};
 use std::{
     borrow::Cow,
     io::{Read, Write},

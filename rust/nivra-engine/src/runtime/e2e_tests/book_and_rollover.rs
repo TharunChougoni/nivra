@@ -128,16 +128,29 @@ fn e2e_rollover_admission_and_equity_checkpoint_restore() {
         persist(&mut db, &c, &p, at, None, None, "e2e_open").unwrap();
 
         let mut series = EquitySeries::new(15_000, 16);
+        // A pre-upgrade session has account history only.
+        let old = rusqlite::Connection::open(c.directory.join("equity.sqlite")).unwrap();
+        old.execute_batch("CREATE TABLE equity_point(at INTEGER,session TEXT,cash TEXT,equity TEXT,stale_marks INTEGER,PRIMARY KEY(session,at))").unwrap();
+        old.execute(
+            "INSERT INTO equity_point VALUES(?,?,'5000','5000',0)",
+            rusqlite::params![at, c.session.to_string()],
+        )
+        .unwrap();
+        drop(old);
         let equity_db = equity::open(&c.directory).unwrap();
-        let cp1 = EquityCheckpoint {
-            at,
-            cash: "5000",
-            equity: "5000",
-            stale_marks: Some(0),
-        };
-        equity::sample(&equity_db, c.session, &mut series, cp1).unwrap();
+        equity::restore(&equity_db, c.session, &mut series).unwrap();
 
+        let sleeves = std::collections::BTreeMap::from_iter(SleeveId::ALL.map(|sleeve| {
+            (
+                sleeve,
+                web::SleeveCheckpoint {
+                    equity: p.sleeve_equity(sleeve).unwrap(),
+                    stale_marks: 0,
+                },
+            )
+        }));
         let cp2 = EquityCheckpoint {
+            sleeves: Some(&sleeves),
             at: at + 20_000,
             cash: "5000",
             equity: "5042.50",
@@ -163,6 +176,9 @@ fn e2e_rollover_admission_and_equity_checkpoint_restore() {
         let pts = restored.points(None, None, 16);
         assert_eq!(pts.len(), 2);
         assert_eq!(pts[0]["equity"], "5000");
+        assert!(pts[0]["sleeves"].is_null());
+        assert_eq!(pts[1]["sleeves"].as_object().unwrap().len(), 3);
+        assert_eq!(pts[1]["sleeves"]["cash_swing"]["stale_marks"], 0);
         assert_eq!(pts[1]["equity"], "5042.50");
     }
 

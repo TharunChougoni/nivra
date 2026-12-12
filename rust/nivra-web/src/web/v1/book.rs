@@ -52,9 +52,33 @@ fn held_lots(p: &serde_json::Value, origins: &serde_json::Value) -> Vec<serde_js
                 .cloned()
                 .unwrap_or_else(|| lot["strategy_origin"].clone());
             lot["origin"] = origin;
+            lot["opening_fill"] = opening_fill(&lot, &p["fills"]).unwrap_or_default();
             lot
         })
         .collect()
+}
+
+/// Walk back to flat, including partial sales and add-ons. The current
+/// average cost is not necessarily the price paid on the first fill.
+fn opening_fill(lot: &serde_json::Value, fills: &serde_json::Value) -> Option<serde_json::Value> {
+    let key = lot["instrument"]["key"].as_str()?;
+    let sleeve = lot["sleeve"].as_str()?;
+    let mut units = lot["units"].as_u64()?;
+    for fill in fills.as_array()?.iter().rev() {
+        if fill["instrument"]["key"] != key || fill["sleeve"] != sleeve {
+            continue;
+        }
+        let quantity = fill["units"].as_u64()?;
+        units = if fill["buy"].as_bool()? {
+            units.checked_sub(quantity)?
+        } else {
+            units.checked_add(quantity)?
+        };
+        if units == 0 {
+            return Some(serde_json::json!({"at":fill["at"], "price":fill["price"]}));
+        }
+    }
+    None
 }
 
 pub(crate) fn fills(

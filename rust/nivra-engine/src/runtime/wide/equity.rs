@@ -12,7 +12,7 @@ use super::super::*;
 use crate::runtime::web::{EquityCheckpoint, EquitySeries};
 use chrono::NaiveDate;
 
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS equity_point(at INTEGER NOT NULL,session TEXT NOT NULL,cash TEXT NOT NULL,equity TEXT NOT NULL,stale_marks INTEGER,PRIMARY KEY(session,at));";
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS equity_point(at INTEGER NOT NULL,session TEXT NOT NULL,cash TEXT NOT NULL,equity TEXT NOT NULL,stale_marks INTEGER,sleeves TEXT,PRIMARY KEY(session,at));";
 
 /// Open the session's checkpoint store, creating it on first use. A lost
 /// last checkpoint costs the curve one point, so commits do not wait for the
@@ -25,6 +25,15 @@ pub(crate) fn open(directory: &std::path::Path) -> Result<Connection> {
     db.pragma_update(None, "synchronous", "NORMAL")?;
     db.execute_batch(SCHEMA)
         .map_err(|_| "equity_checkpoint_open_failed")?;
+    // Older checkpoints have no per-sleeve evidence. Leave them NULL.
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('equity_point') WHERE name='sleeves')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        db.execute("ALTER TABLE equity_point ADD COLUMN sleeves TEXT", [])
+            .map_err(|_| "equity_checkpoint_upgrade_failed")?;
+    }
     Ok(db)
 }
 
@@ -39,7 +48,7 @@ pub(crate) fn sample(
         return Ok(false);
     }
     db.execute(
-        "INSERT OR REPLACE INTO equity_point(at,session,cash,equity,stale_marks) VALUES(?,?,?,?,?)",
+        "INSERT OR REPLACE INTO equity_point(at,session,cash,equity,stale_marks,sleeves) VALUES(?,?,?,?,?,?)",
         rusqlite::params![
             checkpoint.at,
             session.to_string(),
@@ -47,7 +56,8 @@ pub(crate) fn sample(
             checkpoint.equity,
             checkpoint
                 .stale_marks
-                .map(|count| i64::try_from(count).unwrap_or(i64::MAX))
+                .map(|count| i64::try_from(count).unwrap_or(i64::MAX)),
+            checkpoint.sleeves.map(serde_json::to_string).transpose()?
         ],
     )
     .map_err(|_| "equity_checkpoint_write_failed")?;
@@ -61,7 +71,7 @@ pub(crate) fn restore(
     series: &mut EquitySeries,
 ) -> Result<()> {
     let mut statement = db.prepare(
-        "SELECT at,cash,equity,stale_marks FROM equity_point WHERE session=? ORDER BY at",
+        "SELECT at,cash,equity,stale_marks,sleeves FROM equity_point WHERE session=? ORDER BY at",
     )?;
     let mut rows = statement.query(rusqlite::params![session.to_string()])?;
     while let Some(row) = rows.next()? {
@@ -69,6 +79,12 @@ pub(crate) fn restore(
         let equity = row.get::<_, String>(2)?;
         series.observe(EquityCheckpoint {
             at: row.get(0)?,
+            sleeves: row
+                .get::<_, Option<String>>(4)?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .as_ref(),
             cash: &cash,
             equity: &equity,
             stale_marks: row

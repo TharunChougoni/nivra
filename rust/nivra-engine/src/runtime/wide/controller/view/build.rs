@@ -170,12 +170,26 @@ impl ViewBuilder {
             .equity_series
             .lock()
             .map_err(|_| Fail::new("equity_series_lock"))?;
+        if !series.accepts(s.sampled_at_ms) {
+            return Ok(());
+        }
+        let mut sleeves = BTreeMap::new();
+        for sleeve in nivra_core::book::SleeveId::ALL {
+            sleeves.insert(
+                sleeve,
+                web::SleeveCheckpoint {
+                    equity: s.p.sleeve_equity(sleeve)?,
+                    stale_marks: s.p.sleeve_evidence(sleeve, s.sampled_at_ms).stale_marks,
+                },
+            );
+        }
         equity::sample(
             db,
             s.config.session,
             &mut series,
             web::EquityCheckpoint {
                 at: s.sampled_at_ms,
+                sleeves: Some(&sleeves),
                 cash: &s.p.cash.to_string(),
                 equity: &equity.to_string(),
                 // The valuation is only as fresh as its oldest mark.
