@@ -2,7 +2,7 @@
 //! recorded quotes through the comparison's tape path, one batch of versions
 //! per pass. The scoreboard grades versions frozen before the session, so the
 //! comparison's date seals do not apply to it.
-use super::{Due, Outcome, bps_of, transient};
+use super::{Due, Outcome, transient};
 use crate::runtime::harness::research::CandidateStrategySettings;
 use crate::runtime::harness::research::backtest::comparison::{self, Data, LegOutcome, Protection};
 use crate::runtime::planner::PlannerConfig;
@@ -11,7 +11,7 @@ use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
 use nivra_core::book::SleeveId;
 use nivra_core::finance::Amount;
-use nivra_core::qualification::{Evidence, ScoreboardRow};
+use nivra_core::qualification::{Evidence, ScoreboardRow, bps_of};
 use nivra_store::research_memory::Store;
 use serde_json::Value;
 

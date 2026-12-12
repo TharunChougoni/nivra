@@ -19,7 +19,7 @@ use chrono::NaiveDate;
 use nivra_core::book::SleeveId;
 use nivra_core::finance::Amount;
 use nivra_core::qualification::{
-    self as rules, QualificationPolicy, RosterEntry, Rung, ScoreboardRow,
+    self as rules, Baseline, QualificationPolicy, RosterEntry, Rung, ScoreboardRow,
 };
 use nivra_store::research_memory::Store;
 use std::collections::BTreeMap;
@@ -159,14 +159,6 @@ impl Due<'_> {
     }
 }
 
-/// `amount` in whole bps of `capital`, floored and never negative.
-fn bps_of(amount: Amount, capital: Amount) -> u64 {
-    amount
-        .checked_mul(Amount::from_integer(10_000))
-        .and_then(|scaled| scaled.checked_floor_ratio(capital))
-        .map_or(0, |bps| u64::try_from(bps.max(0)).unwrap_or(u64::MAX))
-}
-
 /// A transient failure the next step retries instead of recording.
 fn transient(code: &str) -> bool {
     code.starts_with("archive_") || code == "research_compute_busy"
@@ -189,27 +181,34 @@ fn settle(
             let holdout = serde_json::from_value::<Amount>(entry.summary["worst_drawdown"].clone())
                 .ok()
                 .filter(|_| capital > Amount::ZERO)
-                .map(|drawdown| bps_of(drawdown, capital));
+                .map(|drawdown| rules::bps_of(drawdown, capital));
             (entry.strategy_id, holdout)
         })
         .collect();
     let swing: Vec<(String, Option<u64>)> = library
         .swing_entries()?
         .into_iter()
-        .map(|entry| (entry.strategy_id, None))
+        .map(|entry| {
+            let holdout = library.swing_holdout_drawdown_bps(&entry);
+            (entry.strategy_id, holdout)
+        })
         .collect();
     for (sleeve, versions) in [
         (SleeveId::CashIntraday, intraday),
         (SleeveId::CashSwing, swing),
     ] {
         let rows = store.scores(sleeve)?;
-        for (version, holdout) in versions {
+        for (version, holdout_drawdown_bps) in versions {
             let mine: Vec<ScoreboardRow> = rows
                 .iter()
                 .filter(|row| row.version == version)
                 .cloned()
                 .collect();
-            let q = rules::derive(policy, sleeve, holdout, &mine);
+            let baseline = Baseline {
+                holdout_drawdown_bps,
+                capital: c.sleeves.terms(sleeve).capital,
+            };
+            let q = rules::derive(policy, sleeve, &baseline, &mine);
             store.set_qualification(&version, sleeve, None, &q, now)?;
         }
     }

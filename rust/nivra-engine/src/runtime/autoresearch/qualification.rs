@@ -221,10 +221,18 @@ fn register_confirmed_swing_finalist(
         }))?;
         &owned_report
     };
+    // The holdout's worst drawdown is the baseline the version's later
+    // sessions are judged against; the finalist's own score stands in when
+    // the confirmation reported none.
+    let holdout_max_drawdown_bps = serde_json::from_slice::<Value>(report_slice)
+        .ok()
+        .and_then(|report| report["score"]["max_drawdown_bps"].as_i64())
+        .or(finalist.score.as_ref().map(|s| s.max_drawdown_bps));
     let summary = json!({
         "campaign": campaign.name,
         "experiment_id": finalist.id,
         "net_pnl": finalist.score.as_ref().map(|s| s.net_pnl),
+        "holdout_max_drawdown_bps": holdout_max_drawdown_bps,
         "anchor_date": manifest.window.from,
     });
     let root = crate::runtime::strategy_library::root(c)?;

@@ -8,11 +8,11 @@
 //! previous close. An order the open could not fill is a
 //! refusal: the simulated book then differs from the replay book the plan
 //! targeted.
-use super::{Due, Outcome, bps_of, transient};
+use super::{Due, Outcome, transient};
 use crate::runtime::Result;
 use nivra_core::book::{SleeveId, SwingOpenRun, simulate_swing_open};
 use nivra_core::finance::Amount;
-use nivra_core::qualification::{Evidence, ScoreboardRow};
+use nivra_core::qualification::{Evidence, ScoreboardRow, bps_of};
 use nivra_store::market_archive::{BarUnit, BarWindow, read_source_batches};
 use nivra_store::research_memory::Store;
 use std::collections::BTreeMap;

@@ -1261,7 +1261,14 @@ an unclean conclusive session starts the count again, and an inconclusive
 one neither counts nor resets it. An eligible version is demoted by the
 first later session whose failures exceed `demote.max_failure_bps` of its
 calls, or whose drawdown exceeds the larger of `demote.min_drawdown_bps`
-and `demote.drawdown_multiple_of_holdout` times its holdout drawdown. A
+and `demote.drawdown_multiple_of_holdout` times its holdout drawdown. An
+intraday session's drawdown is its own. A swing version holds positions
+across sessions, so its drawdown is the largest fall of its summed shadow
+P&L over its latest `demote.swing_drawdown_sessions` sessions since it
+became eligible, never one close. A version with no holdout drawdown on
+record is demoted only for failures. A swing version's holdout drawdown is
+the `holdout_max_drawdown_bps` in its library summary, written at
+registration, or the `score.max_drawdown_bps` of its kept holdout report. A
 demoted version stays demoted. The choice watch notices a new
 `qualification.json`, so the controller resolves its choice again. See
 [configuration](../packaging/rust/CONFIGURATION.md#strategy-qualification).

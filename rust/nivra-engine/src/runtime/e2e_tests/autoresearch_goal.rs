@@ -671,6 +671,10 @@ fn e2e_confirmed_finalist_does_not_freeze_bar_research() -> Result<()> {
     //    counted in `research_funnel.registrations`.
     let library = Library::at(strategy_library::root(&c)?);
     assert_eq!(library.swing_entries()?.len(), 1);
+    // Its later shadow sessions are judged against the finalist's drawdown.
+    let entry = &library.swing_entries()?[0];
+    assert_eq!(entry.summary["holdout_max_drawdown_bps"], 120);
+    assert_eq!(library.swing_holdout_drawdown_bps(entry), Some(120));
     let funnel_row = autoresearch::open(&c)?
         .funnel(night)?
         .ok_or("funnel_row_missing")?;
