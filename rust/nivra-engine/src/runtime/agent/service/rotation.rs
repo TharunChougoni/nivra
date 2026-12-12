@@ -141,7 +141,7 @@ impl Coordinator {
                         .check_lane_choice(incumbent.as_deref(), &policy)
                         .is_ok()
                 {
-                    (incumbent, "deadline_keep")
+                    (incumbent.clone(), "deadline_keep")
                 } else if fallback.is_some() {
                     (fallback, "deadline_fallback")
                 } else {
@@ -163,6 +163,7 @@ impl Coordinator {
                     rationale: reason,
                     expected_outcome: None,
                     generation,
+                    incumbent: incumbent.as_deref(),
                     valid_until_ms: now + 60_000,
                     now_ms: now,
                 })?;

@@ -161,6 +161,9 @@ pub struct NewDeskDecision<'a> {
     pub expected_outcome: Option<&'a str>,
     /// The sleeve's writer generation the desk read before it chose.
     pub generation: i64,
+    /// What the sleeve ran when the choice was made; `None` when it ran
+    /// nothing.
+    pub incumbent: Option<&'a str>,
     pub valid_until_ms: i64,
     pub now_ms: i64,
 }
@@ -179,6 +182,7 @@ pub struct DeskDecision {
     pub rationale: String,
     pub expected_outcome: Option<String>,
     pub generation: i64,
+    pub incumbent: Option<String>,
     pub valid_until_ms: i64,
     pub state: DecisionState,
     pub refusal: Option<String>,
@@ -187,7 +191,7 @@ pub struct DeskDecision {
 }
 
 const DECISION: &str = "SELECT id,session,sleeve,slot,job_id,turn_id,trigger,menu_sha256,choice,
-    rationale,expected_outcome,generation,valid_until_ms,state,refusal,created_ms,settled_ms
+    rationale,expected_outcome,generation,valid_until_ms,state,refusal,created_ms,settled_ms,incumbent
     FROM desk_decision";
 
 fn decision_row(row: &Row<'_>) -> rusqlite::Result<DeskDecision> {
@@ -210,6 +214,7 @@ fn decision_row(row: &Row<'_>) -> rusqlite::Result<DeskDecision> {
         refusal: row.get(14)?,
         created_ms: row.get(15)?,
         settled_ms: row.get(16)?,
+        incumbent: row.get(17)?,
     })
 }
 
@@ -454,8 +459,8 @@ impl Store {
         }
         self.db.execute(
             "INSERT INTO desk_decision(session,sleeve,slot,job_id,turn_id,trigger,menu_sha256,choice,
-             rationale,expected_outcome,generation,valid_until_ms,state,created_ms)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'pending',?13)",
+             rationale,expected_outcome,generation,valid_until_ms,state,created_ms,incumbent)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'pending',?13,?14)",
             params![
                 new.session.to_string(),
                 new.sleeve,
@@ -469,7 +474,8 @@ impl Store {
                 new.expected_outcome,
                 new.generation,
                 new.valid_until_ms,
-                new.now_ms
+                new.now_ms,
+                new.incumbent
             ],
         )?;
         let id = self.db.last_insert_rowid();

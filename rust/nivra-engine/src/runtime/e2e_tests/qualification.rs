@@ -384,7 +384,7 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
     let mut book = config(&dir.join("book"));
     book.session = session;
     let mut db = open_book(&book).unwrap();
-    let mut desk = |db: &mut rusqlite::Connection| {
+    let mut desk = |db: &mut rusqlite::Connection, incumbent: Option<&str>| {
         let id = store
             .post_decision(&nivra_store::research_memory::NewDeskDecision {
                 session,
@@ -398,6 +398,7 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
                 rationale: "stand the swing sleeve down",
                 expected_outcome: None,
                 generation: 0,
+                incumbent,
                 valid_until_ms: now + 60_000,
                 now_ms: now,
             })
@@ -416,7 +417,10 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
         .unwrap();
         store.decision(id).unwrap().unwrap().refusal
     };
-    assert_eq!(desk(&mut db).as_deref(), Some("desk_owner_pinned"));
+    assert_eq!(
+        desk(&mut db, Some(&swing.strategy_id)).as_deref(),
+        Some("desk_owner_pinned")
+    );
     command(strategy_library::Command::Unpin { swing: true });
     assert!(swing_choice().refused());
     let plan = nivra_core::book::SwingRebalancePlan {
@@ -432,7 +436,7 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
         tracking_diffs: Vec::new(),
     };
     assert!(crate::runtime::swing::store_plan(&mut db, &plan, now).unwrap());
-    assert_eq!(desk(&mut db).as_deref(), Some("swing_plan_frozen"));
+    assert_eq!(desk(&mut db, None).as_deref(), Some("swing_plan_frozen"));
 }
 
 /// Needs a disposable TimescaleDB, as in `docs/TESTING.md`: the swing dry run
@@ -684,6 +688,7 @@ fn e2e_nightly_desk_grades_use_applied_windows_and_alert_once_on_losses() {
                 rationale: "review the fixture",
                 expected_outcome: None,
                 generation: 0,
+                incumbent: Some("fallback:vwap_trend"),
                 valid_until_ms: at + 1000,
                 now_ms: at,
             })
@@ -720,6 +725,7 @@ fn e2e_nightly_desk_grades_use_applied_windows_and_alert_once_on_losses() {
                 rationale: "an earlier session",
                 expected_outcome: None,
                 generation: 0,
+                incumbent: None,
                 valid_until_ms: 0,
                 now_ms: 0,
             })

@@ -2,12 +2,16 @@
 //! `strategy_select` of a turn that completed ok becomes a `pending` row in
 //! `desk_decision`. At the top of a pass the controller applies or refuses
 //! every pending row. It refuses one whose session ended, whose window
-//! closed, whose sleeve's writer generation moved since the desk read it, or
-//! that the book, the risk latches, the strategy library's eligibility or
-//! the owner's controls no longer allow. A host stand-down or fallback
-//! passes a risk latch, since it only lowers risk. The book records the applied switch
-//! with the decision id in the transaction that checks the generation; the
-//! research row is reconciled by that id.
+//! closed, whose sleeve's writer generation moved since the desk read it,
+//! whose sleeve no longer runs the incumbent it was made against (another
+//! decision applied first, before the executor moved the writer), or that
+//! the book, the risk latches, the strategy library's eligibility or the
+//! owner's controls no longer allow. A host stand-down or fallback passes a
+//! risk latch, since it only lowers risk. The book records the applied
+//! switch with the decision id in the transaction that checks the
+//! generation, before the strategy library is written; a decision the book
+//! holds whose library write a crash cut off is written on the next pass,
+//! and the research row is reconciled by that id.
 use super::service::record_selection;
 use super::tools::Selection;
 use crate::runtime::planner::PlannerConfig;
@@ -79,6 +83,7 @@ pub(crate) fn post(
         },
         expected_outcome: None,
         generation: terms.generations.get(&sleeve).copied().unwrap_or(0),
+        incumbent: selection.previous.as_deref(),
         valid_until_ms: terms.valid_until_ms,
         now_ms: now,
     })?)
@@ -123,7 +128,7 @@ fn apply(store: &Store, book: &mut Book<'_>, d: &DeskDecision) -> std::result::R
     let applied = sleeve_writer::applied(book.db, d.id)
         .map_err(|_| "desk_decision_book_unavailable".to_owned())?;
     if applied {
-        return Ok(());
+        return heal(book, d);
     }
     if d.session != book.c.session {
         return Err("desk_decision_session_ended".to_owned());
@@ -181,6 +186,9 @@ fn apply(store: &Store, book: &mut Book<'_>, d: &DeskDecision) -> std::result::R
         .map_err(|_| "desk_decision_library_unavailable".to_owned())?;
     let prior_refused = current.refused();
     let incumbent = current.running.map(|r| r.run_id());
+    if incumbent != d.incumbent {
+        return Err("desk_decision_superseded".into());
+    }
     if current.resolved.pinned.is_some() && incumbent != d.choice {
         return Err("desk_owner_pinned".into());
     }
@@ -288,6 +296,49 @@ fn apply(store: &Store, book: &mut Book<'_>, d: &DeskDecision) -> std::result::R
         return Err(failure_code(error.as_ref()));
     }
     record_selection(book.c, &record).map_err(|_| "desk_decision_record_failed".to_owned())?;
+    Ok(())
+}
+
+/// A decision the book took whose strategy library write a crash cut off:
+/// write it now. The library's latest choice for the sleeve names the turn
+/// that made it, and pending decisions settle oldest first, so no later
+/// decision has written the library over this one.
+fn heal(book: &Book<'_>, d: &DeskDecision) -> std::result::Result<(), String> {
+    let sleeve: SleeveId = d
+        .sleeve
+        .parse()
+        .map_err(|_| "desk_decision_invalid".to_owned())?;
+    let slot = d
+        .slot
+        .as_deref()
+        .map(str::parse::<SessionSlot>)
+        .transpose()
+        .map_err(|_| "desk_decision_invalid".to_owned())?;
+    let policy = book
+        .cfg
+        .sleeve_policy(sleeve)
+        .map_err(|_| "desk_decision_policy_unavailable".to_owned())?
+        .with_slot(slot);
+    let library = Library::at(
+        strategy_library::root(book.c)
+            .map_err(|_| "desk_decision_library_unavailable".to_owned())?,
+    );
+    let written = library
+        .resolve_for(&policy)
+        .map_err(|_| "desk_decision_library_unavailable".to_owned())?
+        .lane_selection
+        .is_some_and(|choice| choice.turn_id.as_deref() == Some(d.turn_id.as_str()));
+    if !written {
+        library
+            .select_by_lane(
+                d.choice.as_deref(),
+                &policy,
+                &d.rationale,
+                Some(&d.turn_id),
+                book.now,
+            )
+            .map_err(|error| failure_code(error.as_ref()))?;
+    }
     Ok(())
 }
 

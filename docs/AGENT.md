@@ -305,15 +305,19 @@ no write:
 | `desk_decision_book_not_trading` | The book is halted, stopped or closed |
 | `desk_decision_risk_latched` | A book or sleeve risk latch blocks the sleeve. A host stand-down or fallback is not refused for a latch |
 | The library's own code, such as `strategy_fallback_not_configured` | The choice is no longer on the menu or eligible, or an owner control overrides it |
+| `desk_decision_superseded` | The sleeve no longer runs the strategy the decision was made against: another decision for it applied first, or an owner control moved it |
 | `swing_plan_frozen` | The swing plan already exists |
-| `desk_decision_stale_generation` | The sleeve's writer moved since the desk read it, for example after a risk latch or the host rotation |
+| `desk_decision_stale_generation` | The sleeve's executor took a new writer since the desk read it |
 
 An applied decision is written to the book's `desk_applied` table, keyed by
 the decision ID, in the transaction that checks the generation in
 `sleeve_writer`; then the library records the lane selection. The research
 row becomes `applied` or `refused` with its code, and `triggers.ndjson` gets a
-`desk_decision` line. A crash between the two writes leaves the row pending,
-and the next pass reconciles it from `desk_applied`.
+`desk_decision` line. A crash between the two writes leaves the row pending;
+the next pass finds it in `desk_applied`, records the lane selection if the
+library does not hold it yet, and settles the row `applied`. Each decision
+records the incumbent it was made against (`incumbent`): the desk's from its
+`strategy_select` call, the host's when it posts.
 
 ### Who enters option positions
 

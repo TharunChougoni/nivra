@@ -577,6 +577,7 @@ fn e2e_host_failing_fallback_is_posted_again_after_a_refusal() {
                 rationale: "the reference strategy carries the sleeve",
                 expected_outcome: None,
                 generation,
+                incumbent: Some("fallback:bollinger_reversion"),
                 valid_until_ms,
                 now_ms: now,
             })
@@ -650,4 +651,130 @@ fn e2e_host_failing_fallback_is_posted_again_after_a_refusal() {
         )
     );
     assert_eq!(kept.rationale, "deadline_keep");
+}
+
+/// Apply every pending decision to the paper book at `now`.
+fn apply_all(
+    lanes: &Lanes,
+    db: &mut rusqlite::Connection,
+    portfolio: &nivra_core::execution::Portfolio,
+    now: i64,
+) -> usize {
+    mailbox::apply_pending(
+        &mut lanes.store(),
+        &mut Book {
+            c: &lanes.c,
+            cfg: &lanes.cfg,
+            db,
+            portfolio,
+            now,
+        },
+    )
+    .unwrap()
+}
+
+/// What the cash intraday sleeve runs now.
+fn cash_running(lanes: &Lanes) -> Option<String> {
+    let library = crate::runtime::strategy_library::Library::at(
+        crate::runtime::strategy_library::root(&lanes.c).unwrap(),
+    );
+    let policy = lanes.cfg.sleeve_policy(SleeveId::CashIntraday).unwrap();
+    crate::runtime::strategy_library::choice::choose(&library, &policy)
+        .unwrap()
+        .running
+        .map(|r| r.run_id())
+}
+
+/// A decision made against one incumbent never applies after the sleeve
+/// moved to another, even when the executor has not taken the move yet and
+/// the writer generation still matches (`DeskMailbox.tla`, Supersede). A
+/// decision the book recorded before the controller died still reaches the
+/// strategy library on the next pass (`DeskMailbox.tla`, Reconcile).
+#[test]
+fn e2e_mailbox_refuses_a_superseded_decision_and_heals_an_interrupted_apply() {
+    let mut lanes = Lanes::new(SESSION, 10 * 60, 0);
+    let exec = lanes.cfg.strategy_execution.as_mut().unwrap();
+    exec.fallback.push("bollinger_reversion".into());
+    let now = (lanes.clock)();
+    let mut db = rusqlite::Connection::open(lanes.c.directory.join("paper.sqlite")).unwrap();
+    sleeve_writer::ensure(&db).unwrap();
+    let vwap = "fallback:vwap_trend";
+    let bollinger = "fallback:bollinger_reversion";
+    assert_eq!(cash_running(&lanes).as_deref(), Some(vwap));
+    let post = |turn_id: &str, trigger: &str, incumbent: &str, choice: Option<&str>| {
+        lanes
+            .store()
+            .post_decision(&NewDeskDecision {
+                session: lanes.c.session,
+                sleeve: SleeveId::CashIntraday.as_str(),
+                slot: None,
+                job_id: None,
+                turn_id,
+                trigger,
+                menu_sha256: None,
+                choice,
+                rationale: "the fixture's choice",
+                expected_outcome: None,
+                generation: 0,
+                incumbent: Some(incumbent),
+                valid_until_ms: now + 60_000,
+                now_ms: now,
+            })
+            .unwrap()
+    };
+    // The desk and the host both answer while vwap_trend runs: the desk
+    // moves to bollinger_reversion, the host's failing handover stands the
+    // sleeve down. Both read generation 0, and the executor takes nothing
+    // between them, so the generation still matches when the second applies.
+    let desk = post("desk-1", "losing", vwap, Some(bollinger));
+    let host = post(
+        "host-failing-0-fallback:vwap_trend",
+        "host_failing",
+        vwap,
+        None,
+    );
+    assert_eq!(apply_all(&lanes, &mut db, &test_portfolio(), now), 2);
+    let store = lanes.store();
+    assert_eq!(
+        store.decision(desk.id).unwrap().unwrap().state,
+        DecisionState::Applied
+    );
+    let refused = store.decision(host.id).unwrap().unwrap();
+    assert_eq!(
+        (refused.state, refused.refusal.as_deref()),
+        (DecisionState::Refused, Some("desk_decision_superseded")),
+        "{refused:?}"
+    );
+    assert!(!sleeve_writer::applied(&db, host.id).unwrap());
+    assert_eq!(cash_running(&lanes).as_deref(), Some(bollinger));
+
+    // The controller recorded the next switch in the book and died before
+    // the strategy library heard of it: the row is still pending.
+    let back = post("desk-2", "losing", bollinger, Some(vwap));
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(
+        sleeve_writer::record_switch(
+            &tx,
+            &sleeve_writer::DeskSwitch {
+                decision_id: back.id,
+                sleeve: SleeveId::CashIntraday,
+                slot: None,
+                choice: Some(vwap),
+                generation: 0,
+                now_ms: now,
+            },
+        )
+        .unwrap(),
+        None
+    );
+    tx.commit().unwrap();
+    assert_eq!(cash_running(&lanes).as_deref(), Some(bollinger));
+    assert_eq!(apply_all(&lanes, &mut db, &test_portfolio(), now + 1), 1);
+    assert_eq!(
+        lanes.store().decision(back.id).unwrap().unwrap().state,
+        DecisionState::Applied
+    );
+    assert_eq!(cash_running(&lanes).as_deref(), Some(vwap));
 }

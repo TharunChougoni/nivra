@@ -264,6 +264,7 @@ CREATE TABLE IF NOT EXISTS desk_decision(
   refusal TEXT,
   created_ms INTEGER NOT NULL,
   settled_ms INTEGER,
+  incumbent TEXT,
   CHECK((state = 'refused') = (refusal IS NOT NULL)),
   CHECK((state = 'pending') = (settled_ms IS NULL))
 );

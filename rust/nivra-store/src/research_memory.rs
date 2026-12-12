@@ -139,10 +139,8 @@ impl Store {
         if (1..4).contains(&version) {
             migrate_v3_to_v4(&db)?;
         }
-        if version < 5 && !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('research_funnel') WHERE name='passed_holdout')",[],|r|r.get::<_,bool>(0))? {
-            // Old nights have no separate count. Leave those values unknown.
-            db.execute_batch("ALTER TABLE research_funnel ADD COLUMN passed_holdout INTEGER")?;
-        }
+        // Every writable open, so a dev record that ran half of schema 5 is repaired.
+        migrate_to_v5(&db)?;
         db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             root: root.to_path_buf(),
@@ -934,5 +932,24 @@ fn migrate_v3_to_v4(db: &Connection) -> Result<()> {
            ON campaign(segment, holdout_from, holdout_to)
            WHERE holdout_from IS NOT NULL AND holdout_from > development_to;",
     )?;
+    Ok(())
+}
+
+/// Schema 5 adds two columns. Each is guarded, so the step is safe to run on
+/// every open: a record from schema 4, or from a schema 5 build that added
+/// only one of them, ends with both. Old nights keep an unknown
+/// `passed_holdout`; decisions made before the upgrade have no `incumbent`.
+fn migrate_to_v5(db: &Connection) -> Result<()> {
+    for (table, column, ty) in [
+        ("research_funnel", "passed_holdout", "INTEGER"),
+        ("desk_decision", "incumbent", "TEXT"),
+    ] {
+        let has = db
+            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?
+            .exists([table, column])?;
+        if !has {
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"))?;
+        }
+    }
     Ok(())
 }
