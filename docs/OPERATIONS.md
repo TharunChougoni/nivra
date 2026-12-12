@@ -888,6 +888,48 @@ To publish a new release from the development host, run
 `scripts/release.sh vX.Y.Z` after tagging and pushing (see
 [development](DEVELOPMENT.md#cutting-a-release)).
 
+## Update the pi agent on the host
+
+After [updating pi](DEVELOPMENT.md#update-pi), deploy from a clean `agent/`
+on a development PC matching the host OS and CPU for native npm dependencies.
+Schedule the restart outside market hours. Load the target and paths from
+private inventory in `.vm/`. Use absolute host paths. `AGENT_DIR` is the
+installed package root containing `dist/src/main.js`. `PI_DIR` is the separate
+application directory used for credentials and the model catalog. The host
+needs Node 22.19 or later on the SSH path, Bash, GNU coreutils, tar, flock
+and the user systemd service. All npm work runs locally.
+
+```sh
+scripts/deploy-agent.sh --host "$PAPER_HOST" --identity "$SSH_KEY" \
+  --agent-dir "$AGENT_DIR" --pi-dir "$PI_DIR" --config "$PAPER_CONFIG" \
+  --reason pi-update --dry-run
+```
+
+Review the offline plan, then repeat without `--dry-run`. The script builds
+and tests the committed agent, installs production dependencies in a scratch
+directory and copies the bundle to a private staging directory. Before
+stopping the service it runs the same offline `--check` as preflight against
+every `planner.agent.lanes` model and fallback and
+`planner.autoresearch.plan.model`. Deployment requires all of them to be
+known and have credentials.
+
+An old pi catalog can lack new models. The running agent disables catalog
+network access. To introduce a new model, leave the current config in place
+and add `--models '[{"provider":"openai-codex","id":"gpt-6.3-astra"}]'`
+to the deployment. After backing up the package and catalog, the script
+swaps the package, runs `pi update --models`, checks the configured and extra
+models together, starts the service and verifies it is active. Change the
+planner only after that succeeds. Without `--config`, the explicit list
+applies to both checks. Omitting both options tests startup only.
+
+Record the printed rollback command in `.vm/`. Each run uses a unique
+`.pre-<reason>-<suffix>` backup. A failed swap, refresh, check or restart
+runs the rollback automatically. For a later rollback, restore any changed
+model settings first, then run the printed `bash` command on the host as
+the service user. It stops the service, moves the replaced package aside
+with a `.failed` suffix, restores the previous package and catalog, and
+starts and checks the service. The command consumes that package backup.
+
 ## Dashboard and alerts
 
 The paper controller serves a read-only dashboard on `127.0.0.1:8771`. Enter

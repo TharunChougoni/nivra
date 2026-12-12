@@ -39,6 +39,26 @@ npm test --prefix agent
 
 Commit `agent/src`, `agent/test` and the lockfile, but not `agent/dist`.
 
+## Update pi
+
+From the repository root on the development PC, run one of these commands.
+
+```sh
+scripts/update-pi.sh latest
+scripts/update-pi.sh 1.10.0 --pi-dir "$PI_DIR" --check-models '[{"provider":"openai-codex","id":"gpt-6.3-astra"}]'
+```
+
+The script resolves `latest` through npm, pins pi-agent-core, pi-ai and
+pi-coding-agent to the same exact version, verifies the installed versions,
+then builds and tests the agent. The optional offline check uses the agent's
+`--check` against the application's pi directory (default `~/.pi/agent`).
+It requires a known model and a credential for each provider.
+
+Review the diff and commit both manifests under `agent/`. Add `--commit` to
+commit just those files automatically after success. This option requires
+clean manifests and skips an empty commit. Then follow
+[the paper host procedure](OPERATIONS.md#update-the-pi-agent-on-the-host).
+
 ## Dashboard client
 
 Rust embeds the committed `bundle/` with `include_bytes!`, so Node is not a

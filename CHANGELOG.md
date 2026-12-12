@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- [Update pi](docs/DEVELOPMENT.md#update-pi) with `scripts/update-pi.sh latest` and commit the tested pins. On an installed paper host, use [the agent deployment procedure](docs/OPERATIONS.md#update-the-pi-agent-on-the-host) with `scripts/deploy-agent.sh --config "$PAPER_CONFIG"` and the host arguments to refresh the catalog and verify configured models with automatic rollback. No host npm installation or config migration is needed.
+
 ### Changed (breaking)
 
 - **Desk sleeve management and nightly grading (Stages 4–5).** Cash and options losses now prompt desk decisions. Cash stand-down blocks new entries even with fallbacks. When a strategy fails, the host posts the next fallback or stand-down through the mailbox. The handover passes risk latches, skips the grading snapshot, and is posted again after a minute if refused and the strategy is still failing. The swing pre-open choice closes one minute before the open, the pre-open options choice covers the opening slot, and crossing several loss levels at once starts one desk turn. Manual `agent-turn` inspections omit `strategy_select`. After the seal, the shared nightly scoreboard grades applied desk choices before research. Keeps record zero advantage without replay. Switches and stand-downs pay the fees modeled by each replay. The owner gets one alert per losing streak based on the latest ten sessions with comparable switches or stand-downs.
