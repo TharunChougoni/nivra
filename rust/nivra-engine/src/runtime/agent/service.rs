@@ -260,6 +260,8 @@ impl LaneService {
         if let Ok((notices, handle)) =
             coordinator::spawn(self.start.clone(), Arc::clone(&self.shared))
         {
+            // A snapshot left in the slot had a notice on the old channel.
+            let _ = notices.send(Notice::Snapshot);
             self.notices = notices;
             self.coordinator = Some(handle);
         }

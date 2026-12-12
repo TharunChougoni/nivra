@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,8 @@ pub(super) enum Act {
     Answer,
     /// Exit mid-turn, as a crashed process does.
     Exit,
+    /// The primary provider refused the turn because it ran out of quota.
+    Quota,
     /// Never answer until the turn is aborted.
     Hang,
     /// Panic in the worker thread while starting the agent.
@@ -33,21 +36,35 @@ pub(super) enum Act {
 }
 
 #[derive(Clone)]
-pub(super) struct Script(Arc<Mutex<VecDeque<Act>>>);
+pub(super) struct Script {
+    acts: Arc<Mutex<VecDeque<Act>>>,
+    shutdowns: Arc<AtomicUsize>,
+}
 
 impl Script {
     pub(super) fn new(acts: impl IntoIterator<Item = Act>) -> Self {
-        Self(Arc::new(Mutex::new(acts.into_iter().collect())))
+        Self {
+            acts: Arc::new(Mutex::new(acts.into_iter().collect())),
+            shutdowns: Arc::default(),
+        }
     }
 
     fn next(&self) -> Act {
-        self.0.lock().unwrap().pop_front().unwrap_or(Act::Answer)
+        self.acts.lock().unwrap().pop_front().unwrap_or(Act::Answer)
+    }
+
+    pub(super) fn remaining(&self) -> usize {
+        self.acts.lock().unwrap().len()
+    }
+
+    pub(super) fn shutdowns(&self) -> usize {
+        self.shutdowns.load(Ordering::Acquire)
     }
 
     pub(super) fn spawner(&self) -> SpawnAgent {
         let script = self.clone();
         Arc::new(move |_| {
-            if matches!(script.0.lock().unwrap().front(), Some(Act::PanicOnSpawn)) {
+            if matches!(script.acts.lock().unwrap().front(), Some(Act::PanicOnSpawn)) {
                 script.next();
                 panic!("fake_pi_spawn_panicked");
             }
@@ -89,6 +106,7 @@ fn serve(stream: UnixStream, script: &Script) {
                 match script.next() {
                     Act::Answer | Act::PanicOnSpawn => send(result(&id, &model, "ok", None)),
                     Act::Exit => return,
+                    Act::Quota => send(result(&id, &model, "error", Some("quota_exhausted"))),
                     Act::Hang => {
                         waiting = Some((id, model));
                         true
@@ -129,7 +147,11 @@ fn serve(stream: UnixStream, script: &Script) {
                 Some((id, model)) => send(result(&id, &model, "aborted", Some("aborted"))),
                 None => true,
             },
-            Some("shutdown") | None => return,
+            Some("shutdown") => {
+                script.shutdowns.fetch_add(1, Ordering::Release);
+                return;
+            }
+            None => return,
             Some(_) => true,
         };
         if !sent {

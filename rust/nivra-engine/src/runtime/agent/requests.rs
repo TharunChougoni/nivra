@@ -142,23 +142,28 @@ impl Requests {
             let stale = owner.is_none_or(|pid| {
                 pid == std::process::id() || !Path::new(&format!("/proc/{pid}")).exists()
             });
-            if stale && self.requeue(&message.id, message.turn_id.as_deref(), now)? {
+            if stale
+                && self.interrupt(&message.id, message.turn_id.as_deref(), now)?
+                    == Some(TransitionReason::Interrupted)
+            {
                 requeued += 1;
             }
         }
         Ok(requeued)
     }
 
-    /// Put a running request back in the queue: the turn answering it was
-    /// cut off by a crash or a shutdown, not by anything the request asked.
-    pub(crate) fn requeue(&self, id: &str, turn_id: Option<&str>, now: i64) -> Result<bool> {
-        lane_queue::transition(
+    /// Requeue an interrupted request while it still has attempts left.
+    pub(crate) fn interrupt(
+        &self,
+        id: &str,
+        turn_id: Option<&str>,
+        now: i64,
+    ) -> Result<Option<TransitionReason>> {
+        lane_queue::interrupt_request(
             &mut self.open()?,
             id,
-            MessageState::Running,
-            MessageState::Queued,
-            TransitionReason::Interrupted,
             turn_id,
+            super::jobs::MAX_ATTEMPTS,
             now,
         )
     }

@@ -259,7 +259,10 @@ and queues one `lane_job_lost` alert through `alert_webhook_file`. A stop
 leaves running jobs `running`. The next start puts this session's running
 jobs back in the queue without spending an attempt, expires every earlier
 session's open jobs with an alert, and keeps the once-a-session triggers
-and each loss step spent from the session's jobs.
+and each loss step spent from the session's jobs. A coordinator that exits
+stops and joins both workers before its replacement resumes those jobs.
+After a request job settles, the coordinator counts the remaining requests
+again before starting another job.
 
 The coordinator restarts a worker whose thread died and runs its batch
 again. A circuit breaker per model provider, shared by all lanes,
@@ -484,12 +487,13 @@ Requests sit in the `lane_messages` and `lane_message_events` tables of
 `max_open_requests` (4)
 are open, and each expires after `request_ttl_ms` (2 hours). One research pass
 answers up to four requests, one turn each. A finished answer goes into the
-next desk brief. A turn the agent's crash or a shutdown cut off puts its
-request back in the queue (`interrupted`); any other failed turn fails its
-request, which never runs again. A request still expires by its own time to
-live. The queue event records the turn ID, and the session's
-`diagnostics.ndjson` gets a `research_request_failed` line with the turn ID,
-request ID, turn error and the queue outcome (`queued` or `failed`). If publishing an answer fails, the turn reports
+next desk brief. A crash or shutdown puts the request back in the queue with
+reason `interrupted`. The third interruption across jobs and restarts fails
+the request with `attempts_exhausted`. Other failed turns end their requests
+immediately. Requests can still expire before their next turn. The queue
+event records the turn ID, and the session's `diagnostics.ndjson` gets a
+`research_request_failed` line with the turn ID, request ID, error and queue
+outcome. If publishing an answer fails, the turn reports
 `agent_research_answer_failed` and the artifact stays for audit.
 
 The review lane runs once per session, after the seal. Its job claims

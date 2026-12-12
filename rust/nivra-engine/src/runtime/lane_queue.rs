@@ -71,6 +71,7 @@ pub(crate) enum TransitionReason {
     Delivered,
     TurnFailed,
     Interrupted,
+    AttemptsExhausted,
     Expired,
     SessionEnded,
     Cancelled,
@@ -93,7 +94,7 @@ text_enum!(MessageState { Queued => "queued", Running => "running", Done => "don
 text_enum!(TransitionReason {
     Posted => "posted", Claimed => "claimed", Completed => "completed", Delivered => "delivered",
     TurnFailed => "turn_failed", Interrupted => "interrupted", Expired => "expired", SessionEnded => "session_ended",
-    Cancelled => "cancelled",
+    AttemptsExhausted => "attempts_exhausted", Cancelled => "cancelled",
 });
 
 impl MessageState {
@@ -443,6 +444,32 @@ pub(crate) fn transition_in_transaction(
     }
     event(tx, id, Some(from), to, reason, turn_id, now)?;
     Ok(!expired)
+}
+
+/// Record the interrupted attempt. The existing claim events carry the
+/// budget across restarts without a schema change.
+pub(crate) fn interrupt_request(
+    db: &mut Connection,
+    id: &str,
+    turn_id: Option<&str>,
+    max_attempts: u32,
+    now: i64,
+) -> Result<Option<TransitionReason>> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let attempts: u32 = tx.query_row(
+        "SELECT count(*) FROM lane_message_events WHERE message_id=?1 AND reason='claimed'",
+        [id],
+        |row| row.get(0),
+    )?;
+    let (state, reason) = if attempts >= max_attempts {
+        (MessageState::Failed, TransitionReason::AttemptsExhausted)
+    } else {
+        (MessageState::Queued, TransitionReason::Interrupted)
+    };
+    let changed =
+        transition_in_transaction(&tx, id, MessageState::Running, state, reason, turn_id, now)?;
+    tx.commit()?;
+    Ok(changed.then_some(reason))
 }
 
 /// Cancel queued messages that expired or belong to another session. Running

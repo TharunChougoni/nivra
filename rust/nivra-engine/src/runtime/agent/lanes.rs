@@ -885,18 +885,14 @@ impl<'a> LaneRunner<'a> {
                 Ok(turn) => {
                     if turn.outcome.status != TurnStatus::Ok {
                         let error = turn.outcome.error.as_deref().unwrap_or("turn_not_ok");
-                        let interrupted = super::client::interrupted(error);
-                        let reason = if interrupted {
-                            TransitionReason::Interrupted
-                        } else {
-                            TransitionReason::TurnFailed
-                        };
-                        let failed = if interrupted {
+                        let reason = if super::client::interrupted(error) {
                             self.requests
-                                .requeue(&request.id, Some(&turn.outcome.id), at)?
+                                .interrupt(&request.id, Some(&turn.outcome.id), at)?
                         } else {
+                            let reason = TransitionReason::TurnFailed;
                             self.requests
                                 .fail(&request.id, reason, Some(&turn.outcome.id), at)?
+                                .then_some(reason)
                         };
                         // Ties the aborted turn to the request's durable queue outcome.
                         crate::runtime::diagnostics::note(
@@ -905,19 +901,19 @@ impl<'a> LaneRunner<'a> {
                             "research_request_failed",
                             json!({"turn_id":turn.outcome.id,"request_id":request.id,
                                 "turn_error":crate::runtime::diagnostics::code(error),
-                                "queue_state":match (failed, interrupted) {
-                                (true, true) => "queued",
-                                (true, false) => "failed",
-                                (false, _) => "unchanged",
+                                "queue_state":match reason {
+                                Some(TransitionReason::Interrupted) => "queued",
+                                Some(_) => "failed",
+                                None => "unchanged",
                             },
-                                "queue_reason":reason.as_str()}),
+                                "queue_reason":reason.map(TransitionReason::as_str)}),
                         );
                     }
                     turns.push(turn);
                 }
                 Err(error) => {
                     if super::client::interrupted(&error.to_string()) {
-                        self.requests.requeue(&request.id, None, at)?;
+                        self.requests.interrupt(&request.id, None, at)?;
                     } else {
                         self.requests
                             .fail(&request.id, TransitionReason::TurnFailed, None, at)?;

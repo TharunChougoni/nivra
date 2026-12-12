@@ -119,6 +119,14 @@ pub(super) struct Coordinator {
     snapshot: Option<Arc<LaneSnapshot>>,
 }
 
+impl Drop for Coordinator {
+    fn drop(&mut self) {
+        self.spawn.stop.store(true, Ordering::Release);
+        self.desk.stop();
+        self.background.stop();
+    }
+}
+
 impl Coordinator {
     fn new(start: Start, shared: Arc<Shared>, notices: Sender<Notice>) -> Result<Self> {
         let spawn = Spawn {
@@ -174,9 +182,6 @@ impl Coordinator {
             };
             self.report(result);
         }
-        self.spawn.stop.store(true, Ordering::Release);
-        self.desk.stop();
-        self.background.stop();
     }
 
     fn report(&mut self, result: Result<()>) {
@@ -275,12 +280,6 @@ impl Coordinator {
         let spent = self.reads.spend.read(&c).unwrap_or_default();
         let phase = phase(&c, &self.settings, s);
         let research = self.settings.lanes.contains_key(&Lane::Research);
-        if research && now.saturating_sub(self.requests.0) >= REQUESTS_EVERY_MS {
-            let queued = Requests::new(&c, &self.engine.settings().research)
-                .queued(now, 1)?
-                .len();
-            self.requests = (now, queued);
-        }
         let supervision = self.reads.supervision.read(&c, &cfg);
         let regime = s.regime.clone().or_else(|| {
             s.scanner.as_ref().and_then(|scanner| {
@@ -293,6 +292,16 @@ impl Coordinator {
             .iter()
             .filter_map(|kind| serde_json::from_value(json!(kind)).ok())
             .collect();
+        // A running or queued job owns this observation. Count again when it
+        // settles because its turns may have drained the request queue.
+        if open.contains(&TriggerKind::Request) {
+            self.requests = (i64::MIN, 0);
+        } else if research && now.saturating_sub(self.requests.0) >= REQUESTS_EVERY_MS {
+            let queued = Requests::new(&c, &self.engine.settings().research)
+                .queued(now, 1)?
+                .len();
+            self.requests = (now, queued);
+        }
         let review_running = self
             .background
             .running
@@ -343,6 +352,12 @@ impl Coordinator {
             journalled += 1;
             Result::Ok(())
         });
+        if fired[..journalled]
+            .iter()
+            .any(|t| t.kind == TriggerKind::Request)
+        {
+            self.requests = (i64::MIN, 0);
+        }
         if let Err(error) = enqueued {
             // The rest fire again on the next pass.
             self.engine = unspent;

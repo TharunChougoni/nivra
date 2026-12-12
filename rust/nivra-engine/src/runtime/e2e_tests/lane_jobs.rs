@@ -76,57 +76,161 @@ fn e2e_desk_job_runs_again_after_its_agent_crashes_and_its_choice_reaches_the_bo
     let decision = store.decision(pending[0].id).unwrap().unwrap();
     assert_eq!(decision.state, DecisionState::Applied, "{decision:?}");
     assert!(sleeve_writer::applied(&db, decision.id).unwrap());
+    // A pre-open answer left pending at the open is refused at the boundary.
+    let mut store = store;
+    let pending_at_open = store
+        .post_decision(&NewDeskDecision {
+            session: lanes.c.session,
+            sleeve: SleeveId::CashIntraday.as_str(),
+            slot: None,
+            job_id: Some(job.id),
+            turn_id: "late-pre-open",
+            trigger: "choose_strategy",
+            menu_sha256: None,
+            choice: None,
+            rationale: "stand down",
+            expected_outcome: None,
+            generation: decision.generation,
+            incumbent: decision.choice.as_deref(),
+            valid_until_ms: job.deadline_ms,
+            now_ms: job.deadline_ms - 1,
+        })
+        .unwrap();
+    assert_eq!(
+        apply_all(&lanes, &mut db, &test_portfolio(), job.deadline_ms),
+        1
+    );
+    let refused = store.decision(pending_at_open.id).unwrap().unwrap();
+    assert_eq!(refused.state, DecisionState::Refused);
+    assert_eq!(
+        refused.refusal.as_deref(),
+        Some("desk_decision_out_of_window")
+    );
+    assert!(!sleeve_writer::applied(&db, refused.id).unwrap());
     service.stop();
 }
 
 #[test]
-fn e2e_lane_worker_restarts_after_its_thread_dies() {
+fn e2e_lane_worker_and_coordinator_recover_a_running_job() {
+    use crate::runtime::agent::service::LaneService;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     let lanes = Lanes::new(SESSION, PRE_OPEN, 0);
-    let script = Script::new([Act::PanicOnSpawn, Act::Answer]);
-    let mut service = lanes.start(&script);
-    assert!(
-        lanes.drive(&mut service, pre_open_done, Duration::from_secs(20)),
-        "{:?}",
-        lanes.jobs()
-    );
+    let panic_next = Arc::new(AtomicBool::new(false));
+    let clock = {
+        let panic_next = Arc::clone(&panic_next);
+        let clock = Arc::clone(&lanes.clock);
+        Arc::new(move || {
+            if std::thread::current().name() == Some("nivra-agent-lanes") {
+                assert!(
+                    !panic_next.swap(false, Ordering::AcqRel),
+                    "fake_coordinator_panicked"
+                );
+            }
+            clock()
+        })
+    };
+    let starts = Arc::new(AtomicUsize::new(0));
+    let old_turn_stopped = Arc::new(AtomicBool::new(false));
+    let script = Script::new([Act::PanicOnSpawn, Act::Hang, Act::Answer]);
+    let spawner = {
+        let starts = Arc::clone(&starts);
+        let old_turn_stopped = Arc::clone(&old_turn_stopped);
+        let journal = lanes.c.directory.join("model/agent/turns.ndjson");
+        let spawn = script.spawner();
+        Arc::new(move |kind| {
+            if starts.fetch_add(1, Ordering::AcqRel) == 2 {
+                old_turn_stopped.store(
+                    std::fs::read_to_string(&journal)
+                        .is_ok_and(|text| text.contains("agent_preempted")),
+                    Ordering::Release,
+                );
+            }
+            spawn(kind)
+        })
+    };
+    let mut service = LaneService::start_with(&lanes.c, &lanes.cfg, spawner, clock).unwrap();
+    assert!(lanes.drive(
+        &mut service,
+        |_| script.remaining() == 1,
+        Duration::from_secs(10),
+    ));
+
     assert!(lanes.diagnostics().contains("agent_worker_restarted"));
-    let job = lanes
+    assert_eq!(service.status()["workers"]["desk"]["restarts"], 1);
+    panic_next.store(true, Ordering::Release);
+    assert!(lanes.drive(&mut service, pre_open_done, Duration::from_secs(15)));
+    service.stop();
+    assert!(
+        old_turn_stopped.load(Ordering::Acquire),
+        "the job was replayed before its old turn stopped"
+    );
+    assert!(lanes.diagnostics().contains("agent_coordinator_restarted"));
+    let jobs = lanes.jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].attempts, 2);
+}
+
+#[test]
+fn e2e_provider_breaker_parks_desk_and_review_retries_on_fallback_then_stops_idle() {
+    use crate::runtime::agent::ModelSpec;
+
+    let mut lanes = Lanes::new(SESSION, PRE_OPEN, 0).with_lane(Lane::Review);
+    let agent = lanes.cfg.agent.as_mut().unwrap();
+    agent.background_idle_ms = 10_000;
+    agent.lanes.get_mut(&Lane::Review).unwrap().fallback = Some(ModelSpec {
+        provider: "backup".into(),
+        id: "alternate".into(),
+        thinking: None,
+    });
+    let settings = agent.triggers();
+    let script = Script::new([Act::Quota, Act::Exit, Act::Answer]);
+    let mut service = lanes.start(&script);
+    assert!(lanes.drive(
+        &mut service,
+        |l| {
+            l.jobs()
+                .iter()
+                .any(|job| job.reason.as_deref() == Some("lane_provider_parked"))
+        },
+        Duration::from_secs(10),
+    ));
+    let now = (lanes.clock)();
+    let mut store = lanes.store();
+    let seal = Trigger::new(TriggerKind::Seal, "session_sealed", now - 1000);
+    let oldest = jobs::enqueue(&mut store, &lanes.c, &settings, &seal, now).unwrap();
+    let seal = Trigger::new(TriggerKind::Seal, "session_sealed", now);
+    let recent = jobs::enqueue(&mut store, &lanes.c, &settings, &seal, now).unwrap();
+    assert_eq!(oldest.id, recent.id);
+    assert!(recent.deadline_ms > oldest.deadline_ms);
+    assert_eq!(jobs::trigger(&recent).unwrap().observed_ms, now);
+
+    assert!(lanes.drive(
+        &mut service,
+        |_| script.shutdowns() == 1,
+        Duration::from_secs(20),
+    ));
+    let desk = lanes
         .jobs()
         .into_iter()
-        .find(|j| j.kind == "pre_open")
+        .find(|job| job.kind == "pre_open")
         .unwrap();
-    assert_eq!(job.attempts, 2);
-    assert_eq!(service.status()["workers"]["desk"]["restarts"], 1);
+    assert_eq!((desk.state, desk.attempts), (JobState::Queued, 0));
+    assert!(desk.not_before_ms > (lanes.clock)());
+    let review = store.job(recent.id).unwrap().unwrap();
+    assert_eq!((review.state, review.attempts), (JobState::Done, 2));
+    let turns = lanes.turns();
+    assert_eq!(turns.len(), 3, "{turns:?}");
+    assert_eq!(turns[0]["provider"], "fake");
+    assert_eq!(turns[1]["status"], "error");
+    assert_eq!(turns[1]["error"], "agent_exited");
+    assert_eq!(turns[2]["status"], "ok");
+    for turn in &turns[1..] {
+        assert_eq!(turn["lane"], "review");
+        assert_eq!(turn["provider"], "backup");
+        assert_eq!(turn["model"], "alternate");
+    }
     service.stop();
-}
-
-#[test]
-fn e2e_review_cut_off_by_a_crash_runs_on_its_next_attempt() {
-    let lanes = Lanes::new(SESSION, 10 * 60, 0).with_lane(Lane::Review);
-    let now = (lanes.clock)();
-    let seal = Trigger::new(TriggerKind::Seal, "session_sealed", now);
-    let settings = lanes.cfg.agent.as_ref().unwrap().triggers();
-    jobs::enqueue(&mut lanes.store(), &lanes.c, &settings, &seal, now).unwrap();
-    let mut service = lanes.start(&Script::new([Act::Exit, Act::Answer]));
-    assert!(
-        lanes.drive(
-            &mut service,
-            |l| l.jobs()[0].state == JobState::Done,
-            Duration::from_secs(20),
-        ),
-        "{:?}",
-        lanes.jobs()
-    );
-    service.stop();
-    // The first attempt claimed the session's review; its retry still ran.
-    assert_eq!(lanes.jobs()[0].attempts, 2);
-    let reviews: Vec<_> = lanes
-        .turns()
-        .into_iter()
-        .filter(|turn| turn["lane"] == "review")
-        .map(|turn| turn["status"].clone())
-        .collect();
-    assert_eq!(reviews, [json!("error"), json!("ok")]);
 }
 
 #[test]
@@ -176,7 +280,8 @@ fn e2e_research_request_cut_off_by_a_crash_is_answered_on_the_next_attempt() {
         4,
     )
     .unwrap();
-    let mut service = lanes.start(&Script::new([Act::Exit, Act::Answer]));
+    let script = [Act::Exit, Act::Answer, Act::Exit, Act::Exit, Act::Exit];
+    let mut service = lanes.start(&Script::new(script));
     assert!(
         lanes.drive(
             &mut service,
@@ -198,7 +303,53 @@ fn e2e_research_request_cut_off_by_a_crash_is_answered_on_the_next_attempt() {
         .find(|j| j.kind == "request")
         .unwrap();
     assert_eq!(job.attempts, 2);
+
+    // A request that crashes the agent on every attempt fails with its job:
+    // one alert, and no later job answers it or runs empty.
+    let question = MessageBody::ResearchRequest {
+        question: "Why did the swing sleeve skip its entry?".into(),
+        refs: Vec::new(),
+    };
+    let crashing = lane_queue::post(
+        &mut db,
+        SESSION,
+        "ask-2",
+        &question,
+        (lanes.clock)(),
+        3_600_000,
+        4,
+    )
+    .unwrap();
+    let requests = |l: &Lanes| -> Vec<_> {
+        l.jobs()
+            .into_iter()
+            .filter(|job| job.kind == "request")
+            .collect()
+    };
+    assert!(
+        lanes.drive(
+            &mut service,
+            |l| requests(l).iter().any(|job| job.state == JobState::Failed),
+            Duration::from_secs(30),
+        ),
+        "{:?}",
+        lanes.jobs()
+    );
+    let request = lane_queue::load(&db, &crashing.message.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(request.state, MessageState::Failed);
+    assert_eq!(
+        request.reason,
+        Some(lane_queue::TransitionReason::AttemptsExhausted)
+    );
+    // Long enough for the coordinator to count the queued requests again.
+    lanes.drive(&mut service, |_| false, Duration::from_secs(6));
     service.stop();
+    let jobs = requests(&lanes);
+    assert_eq!(jobs.len(), 2, "{jobs:?}");
+    assert_eq!(jobs[1].attempts, jobs::MAX_ATTEMPTS);
+    assert_eq!(lanes.diagnostics().matches("lane_job_lost").count(), 1);
 }
 
 /// Hold `research.sqlite`'s write lock, as a long write by another process
@@ -587,6 +738,7 @@ fn e2e_host_failing_fallback_is_posted_again_after_a_refusal() {
     let late = desk("losing", generation, now - 1);
     let wrong = desk("choose_swing", generation, now + 60_000);
     let latched_choice = desk("losing", generation, now + 60_000);
+    latched.risk.as_mut().unwrap().latches[0].scope = RiskScope::Sleeve(SleeveId::CashIntraday);
     assert_eq!(apply(&mut db, &latched, now), 3);
     let stale = desk("losing", generation - 1, now + 60_000);
     let fresh = desk("losing", generation, now + 60_000);
