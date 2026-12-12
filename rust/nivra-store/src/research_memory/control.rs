@@ -201,8 +201,8 @@ impl Store {
         let generation = match current {
             None => 1,
             Some((held, _, generation, _)) if held == owner => generation,
-            Some((_, held_pid, generation, expires))
-                if held_pid == 0 || (now >= expires && held_pid != pid && !alive(held_pid)) =>
+            Some((_, held_pid, generation, _))
+                if held_pid == 0 || (held_pid != pid && !alive(held_pid)) =>
             {
                 generation + 1
             }

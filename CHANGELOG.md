@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- **A dead research process frees the research lease at once.** A controller restarted during a research turn left the `coordinator` lease held by its dead process until the lease expired, which is twice the turn timeout plus 15 minutes (10h15m with a 5-hour timeout). Every step until then waited with `lease_held`. Now a holder whose process no longer exists loses the lease on the next step. A live holder still keeps it past expiry. Upgrade: nothing to migrate.
 - **Lane job recovery (#111).** A research request fails with `attempts_exhausted` on its third interruption. The coordinator checks the queue again after the job settles, so a stale count cannot start an empty request job. A replacement coordinator waits for both old workers to stop before recovering running jobs.
 
 - **A swing version switch no longer strands the outgoing version's lots.** The swing plan came only from the new version's replay book, so a lot the previous version bought, and the new one never held, got no order and no exit. The plan now also sells every held `cash_swing` lot its replay book does not hold, whole at the open, gated by `max_shortfall_bps` against the symbol's basis close. A lot a failed sell left behind under the same version is retried the same way. With no swing choice made yet, held lots still wait as before.

@@ -504,6 +504,13 @@ fn leases_survive_expiry_while_their_holder_lives_and_budgets_settle_once() {
         .unwrap()
         .unwrap();
     assert_eq!(taken.generation, held.generation + 1);
+    // A holder that died mid-turn frees the lease at once, not at its expiry,
+    // so a restarted controller does not wait out a multi-hour turn timeout.
+    let reclaimed = store
+        .acquire_lease("coordinator", "controller:12", 12, 501, 100, &|_| false)
+        .unwrap()
+        .expect("a dead holder's unexpired lease is taken over");
+    assert_eq!(reclaimed.generation, taken.generation + 1);
 
     let limits = limits(1);
     assert_eq!(
