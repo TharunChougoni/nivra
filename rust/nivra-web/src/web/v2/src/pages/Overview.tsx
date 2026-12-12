@@ -1,3 +1,4 @@
+import { HoldingChart, SleeveCurve } from "./SleeveCharts";
 import { ArrowRight } from "lucide-react";
 import { useMemo } from "react";
 import { useWorkspace } from "../app/workspace";
@@ -25,6 +26,9 @@ import {
   instrumentName,
   laneLabel,
   latchSleeve,
+  riskLatchLabel,
+  deskLabel,
+  RISK_TEXT,
   plain,
   selectionReason,
   sleeveLabel,
@@ -238,122 +242,6 @@ export function OverviewPage() {
           </Panel>
         </Rise>
         <Rise className="space-y-4 xl:col-span-4">
-          <Panel title={OVERVIEW.sleeves} flush>
-            {sleeves?.length ? (
-              <ul className="divide-y divide-line-subtle">
-                {sleeves.map((s) => {
-                  const cap = numeric(s.capital),
-                    eq = numeric(s.equity),
-                    pnl = numeric(s.pnl),
-                    decision = latestDecision(s.sleeve);
-                  const entries = s.entries;
-                  const writers = entries?.writers ?? [];
-                  const standingDown = entries?.status === "standing_down";
-                  const risk = s.risk;
-                  const mode = risk?.mode;
-                  const latchNames = (risk?.latches ?? []).some(
-                    (latch) => latchSleeve(latch) === s.sleeve,
-                  );
-                  const evidence = s.evidence;
-                  return (
-                    <li key={s.sleeve} className="space-y-2 px-4 py-3">
-                      <div className="flex items-baseline justify-between gap-3">
-                        <span className="text-body font-medium text-text">
-                          {sleeveLabel(s.sleeve)}
-                        </span>
-                        <Signed value={pnl} className="text-dense" />
-                      </div>
-                      <Meter
-                        value={cap}
-                        max={capital}
-                        tone="neutral"
-                        label={`${sleeveLabel(s.sleeve)} ${OVERVIEW.sleeveCapital}`}
-                      />
-                      <div className="num flex justify-between gap-3 text-caption text-text-3">
-                        <span className="truncate">
-                          {OVERVIEW.sleeveEquity} {compactInr(eq)} ·{" "}
-                          {count(s.open_positions)}{" "}
-                          {OVERVIEW.sleeveOpen.toLowerCase()}
-                        </span>
-                        <span className="shrink-0">
-                          {OVERVIEW.sleeveShare(cap, capital)}
-                        </span>
-                      </div>
-                      {entries && (
-                        <p className="text-caption text-text-2">
-                          <span className="text-text-3">
-                            {SLEEVE_TEXT.entries}:{" "}
-                          </span>
-                          {standingDown ? (
-                            <span className="text-warn">
-                              {SLEEVE_TEXT.standingDown} —{" "}
-                              {plain(entries.reason)}
-                            </span>
-                          ) : (
-                            writers.map(writerLabel).join(" · ")
-                          )}
-                        </p>
-                      )}
-                      {entries?.assignment && (
-                        <p className="text-caption text-text-3">
-                          {SLEEVE_TEXT.assignment(
-                            entries.assignment.writer,
-                            entries.assignment.generation,
-                          )}
-                        </p>
-                      )}
-                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-caption text-text-3">
-                        {mode && (
-                          <span>
-                            {SLEEVE_TEXT.risk} {plain(mode, RISK_MODE_LABELS)}
-                            {latchNames && ` · ${SLEEVE_TEXT.riskNamesSleeve}`}
-                          </span>
-                        )}
-                        {numeric(s.exposure) !== null && (
-                          <span>
-                            {SLEEVE_TEXT.exposure}{" "}
-                            {compactInr(numeric(s.exposure))}
-                          </span>
-                        )}
-                        {evidence &&
-                          (evidence.open_positions ? (
-                            <span>
-                              {SLEEVE_TEXT.marks}:{" "}
-                              {SLEEVE_TEXT.markAge(
-                                duration(evidence.oldest_mark_age_ms),
-                              )}
-                              {evidence.stale_marks
-                                ? ` · ${SLEEVE_TEXT.stale(evidence.stale_marks)}`
-                                : ""}
-                            </span>
-                          ) : (
-                            <span>
-                              {SLEEVE_TEXT.marks}: {SLEEVE_TEXT.noMarks}
-                            </span>
-                          ))}
-                      </div>
-                      {s.inherited_positions ? (
-                        <p className="text-caption text-warn">
-                          {SLEEVE_TEXT.inherited(s.inherited_positions)}
-                        </p>
-                      ) : null}
-                      {decision?.decision?.reason && (
-                        <p
-                          className="text-caption text-text-3"
-                          title={OVERVIEW.lastDecisionHint}
-                        >
-                          {OVERVIEW.lastDecision}:{" "}
-                          {selectionReason(decision.decision.reason)}
-                        </p>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <Empty title={plain(null)} />
-            )}
-          </Panel>
           <Panel
             title={OVERVIEW.strategy}
             actions={
@@ -400,6 +288,169 @@ export function OverviewPage() {
           <RiskPanel risk={state.summary?.risk} />
         </Rise>
       </div>
+
+      {current && (
+        <Rise>
+          <Panel title={OVERVIEW.sleeves} flush>
+            {sleeves?.length ? (
+              <ul className="grid divide-y divide-line-subtle xl:grid-cols-3 xl:divide-x xl:divide-y-0">
+                {sleeves.map((s) => {
+                  const cap = numeric(s.capital),
+                    eq = numeric(s.equity),
+                    pnl = numeric(s.pnl),
+                    decision = latestDecision(s.sleeve);
+                  const desk = selection.value?.desk?.find(
+                    (row) => row.sleeve === s.sleeve,
+                  );
+                  const entries = s.entries;
+                  const writers = entries?.writers ?? [];
+                  const standingDown = entries?.status === "standing_down";
+                  const risk = s.risk;
+                  const mode = risk?.mode;
+                  const latchNames = (risk?.latches ?? []).some(
+                    (latch) => latchSleeve(latch) === s.sleeve,
+                  );
+                  const evidence = s.evidence;
+                  return (
+                    <li
+                      key={s.sleeve}
+                      aria-label={sleeveLabel(s.sleeve)}
+                      className="min-w-0 space-y-2 px-4 py-3"
+                    >
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="text-body font-medium text-text">
+                          {sleeveLabel(s.sleeve)}
+                        </span>
+                        <Signed value={pnl} className="text-dense" />
+                      </div>
+                      <Meter
+                        value={cap}
+                        max={capital}
+                        tone="neutral"
+                        label={`${sleeveLabel(s.sleeve)} ${OVERVIEW.sleeveCapital}`}
+                      />
+                      <div className="num flex justify-between gap-3 text-caption text-text-3">
+                        <span className="truncate">
+                          {OVERVIEW.sleeveEquity} {compactInr(eq)} ·{" "}
+                          {count(s.open_positions)}{" "}
+                          {OVERVIEW.sleeveOpen.toLowerCase()}
+                        </span>
+                        <span className="shrink-0">
+                          {OVERVIEW.sleeveShare(cap, capital)}
+                        </span>
+                      </div>
+                      <SleeveCurve
+                        series={plotted}
+                        sleeve={s.sleeve}
+                        capital={cap}
+                      />
+                      {entries && (
+                        <p className="text-caption text-text-2">
+                          <span className="text-text-3">
+                            {SLEEVE_TEXT.entries}:{" "}
+                          </span>
+                          {standingDown ? (
+                            <span className="text-warn">
+                              {SLEEVE_TEXT.standingDown} —{" "}
+                              {plain(entries.reason)}
+                            </span>
+                          ) : (
+                            writers.map(writerLabel).join(" · ")
+                          )}
+                        </p>
+                      )}
+                      {standingDown && writers.length > 0 && (
+                        <p className="text-caption text-text-2">
+                          {writers.map(writerLabel).join(" · ")}
+                        </p>
+                      )}
+                      {entries?.assignment && (
+                        <p className="text-caption text-text-3">
+                          {SLEEVE_TEXT.assignment(
+                            entries.assignment.writer,
+                            entries.assignment.generation,
+                          )}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-caption text-text-3">
+                        {mode && (
+                          <span>
+                            {SLEEVE_TEXT.risk} {plain(mode, RISK_MODE_LABELS)}
+                            {latchNames && ` · ${SLEEVE_TEXT.riskNamesSleeve}`}
+                          </span>
+                        )}
+                        {numeric(s.exposure) !== null && (
+                          <span>
+                            {SLEEVE_TEXT.exposure}{" "}
+                            {compactInr(numeric(s.exposure))}
+                          </span>
+                        )}
+                        {evidence &&
+                          (evidence.open_positions ? (
+                            <span>
+                              {SLEEVE_TEXT.marks}:{" "}
+                              {SLEEVE_TEXT.markAge(
+                                duration(evidence.oldest_mark_age_ms),
+                              )}
+                              {evidence.stale_marks
+                                ? ` · ${SLEEVE_TEXT.stale(evidence.stale_marks)}`
+                                : ""}
+                            </span>
+                          ) : (
+                            <span>
+                              {SLEEVE_TEXT.marks}: {SLEEVE_TEXT.noMarks}
+                            </span>
+                          ))}
+                      </div>
+                      {risk?.latches?.map((latch) => (
+                        <p
+                          className="text-caption text-warn"
+                          key={riskLatchLabel(latch)}
+                        >
+                          {latch.scope === "book" && `${SLEEVE_TEXT.book} · `}
+                          {riskLatchLabel(latch)} ·{" "}
+                          {RISK_TEXT.latchDetail(
+                            amount(numeric(latch.loss)),
+                            amount(numeric(latch.limit)),
+                          )}
+                        </p>
+                      ))}
+                      <p className="text-caption text-text-2">
+                        {SLEEVE_TEXT.desk}: {deskLabel(desk)}
+                        {desk?.at_ms && ` · ${clock(desk.at_ms)}`}
+                      </p>
+                      {s.inherited_positions ? (
+                        <p className="text-caption text-warn">
+                          {SLEEVE_TEXT.inherited(s.inherited_positions)}
+                        </p>
+                      ) : null}
+                      {decision?.decision?.reason && (
+                        <p
+                          className="text-caption text-text-3"
+                          title={OVERVIEW.lastDecisionHint}
+                        >
+                          {OVERVIEW.lastDecision}:{" "}
+                          {selectionReason(decision.decision.reason)}
+                        </p>
+                      )}
+                      {f.positions
+                        .filter((p) => p.sleeve === s.sleeve)
+                        .map((p) => (
+                          <HoldingChart
+                            key={`${p.instrument?.key}-${p.opening_fill?.at}`}
+                            position={p}
+                          />
+                        ))}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <Empty title={plain(null)} />
+            )}
+          </Panel>
+        </Rise>
+      )}
 
       <div className="grid gap-4 xl:grid-cols-12">
         <Rise className="xl:col-span-8">

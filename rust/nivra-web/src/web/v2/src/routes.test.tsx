@@ -532,3 +532,67 @@ test("the equity chart starts at the open for a book opened overnight", async ()
     ),
   );
 });
+
+test("Overview separates sleeve curves, holdings and desk outcomes", async () => {
+  await mountWorkspace({
+    patch: {
+      portfolio: (b) => ({
+        ...b,
+        positions: [
+          {
+            instrument: { key: "NSE_EQ|SYN", symbol: "SYN" },
+            sleeve: "cash_intraday",
+            units: 3,
+            opening_fill: { at: 1732074000000, price: "100" },
+            mark: "105",
+            marked_at: 1732074090000,
+          },
+        ],
+      }),
+      series: (b) =>
+        b.kind === "account-equity"
+          ? {
+              ...b,
+              points: [
+                {
+                  at: 1732074000000,
+                  equity: 400,
+                  sleeves: {
+                    cash_intraday: { equity: 300 },
+                    options: { equity: 100 },
+                  },
+                },
+              ],
+            }
+          : b,
+      selection: (b) => ({
+        ...b,
+        desk: [
+          {
+            sleeve: "cash_intraday",
+            choice: null,
+            state: "refused",
+            refusal: "desk_decision_risk_latched",
+            at_ms: 1732074050000,
+          },
+        ],
+      }),
+    },
+  });
+  const stocks = await screen.findByRole("listitem", {
+    name: "Intraday stocks",
+  });
+  const options = await screen.findByRole("listitem", {
+    name: "Nifty options",
+  });
+  await within(stocks).findByRole("figure", { name: "Intraday stocks equity" });
+  await within(options).findByRole("figure", { name: "Nifty options equity" });
+  assert.match(
+    stocks.textContent ?? "",
+    /Last desk decision: Stand down · Refused · A risk limit paused new entries/,
+  );
+  assert.match(options.textContent ?? "", /Last desk decision: Not reported/);
+  assert.doesNotMatch(options.textContent ?? "", /SYN/);
+  fireEvent.click(within(stocks).getByText("Price since entry"));
+  await within(stocks).findByRole("figure", { name: "SYN price since entry" });
+});

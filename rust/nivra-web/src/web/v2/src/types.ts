@@ -77,6 +77,8 @@ export interface Greeks {
   vega?: Decimal | null;
 }
 export interface Position {
+  sleeve?: string;
+  opening_fill?: { at: number; price: Decimal } | null;
   instrument?: Instrument;
   /** Only when the source recorded them; never computed here. */
   greeks?: Greeks | null;
@@ -853,6 +855,7 @@ export interface SeriesCoverage {
   store_started_after_open?: boolean;
 }
 export interface SeriesRow {
+  sleeves?: Record<string, { equity: Decimal; stale_marks?: number }> | null;
   at?: number;
   day?: string;
   equity?: Decimal | null;
@@ -890,6 +893,7 @@ export interface SeriesResponse extends Envelope {
   truncated?: boolean;
 }
 export interface Point {
+  sleeves?: SeriesRow["sleeves"];
   at: number;
   value: number | null;
   open?: number | null;
@@ -1244,7 +1248,15 @@ export interface SelectionRecord {
   at_ms?: number;
 }
 /** `/api/v1/selection`: the latest record per sleeve and its history. */
+export interface DeskDecision {
+  sleeve: string;
+  at_ms?: number;
+  choice?: string | null;
+  state?: string;
+  refusal?: string | null;
+}
 export interface SelectionResponse extends Availability {
+  desk?: DeskDecision[] | null;
   v?: number;
   latest?: SelectionRecord[] | null;
   history?: SelectionRecord[] | null;

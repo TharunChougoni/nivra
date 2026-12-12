@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fromMarketOpen, liveEquityPoint, withLivePoint } from "./series";
+import {
+  fromMarketOpen,
+  liveEquityPoint,
+  withLivePoint,
+  sleeveCurve,
+  holdingCurve,
+} from "./series";
 
 const SESSION = "2026-12-04";
 const ist = (time: string) => Date.parse(`${SESSION}T${time}+05:30`);
@@ -82,4 +88,45 @@ test("the session chart starts at the open once it has market-hours values", () 
     ...night,
     ...day,
   ]);
+});
+
+test("sleeve checkpoints preserve their own freshness and gaps", () => {
+  const points = sleeveCurve(
+    [
+      { at: 1, value: 900 },
+      {
+        at: 2,
+        value: 930,
+        marksStale: true,
+        sleeves: {
+          options: { equity: "310.50", stale_marks: 0 },
+          cash_swing: { equity: 20, stale_marks: 1 },
+        },
+      },
+      { at: 3, value: null, gap: true },
+      {
+        at: 4,
+        value: 960,
+        sleeves: { options: { equity: 0, stale_marks: 1 } },
+      },
+      { at: 5, value: 970, source: "price_batch" },
+    ],
+    "options",
+  );
+  assert.deepEqual(
+    points.map((p) => [p.at, p.value, p.marksStale]),
+    [
+      [2, 310.5, false],
+      [3, null, false],
+      [4, 0, true],
+    ],
+  );
+});
+
+test("the holding chart starts at the opening fill and ends at the recorded mark", () => {
+  const first = { at: 100, value: 10 },
+    last = { at: 300, value: 12 };
+  const bars = [50, 100, 200, 300, 400].map((at) => ({ at, value: 11 }));
+  assert.deepEqual(holdingCurve(first, bars, last), [first, bars[2], last]);
+  assert.equal(holdingCurve(first, [], last, 120)[1].gap, true);
 });

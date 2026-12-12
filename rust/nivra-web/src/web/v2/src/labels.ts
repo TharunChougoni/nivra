@@ -6,6 +6,7 @@ import { instrumentLabel } from "./model";
 import type { InstrumentRecord } from "./model";
 import type {
   AgentTurn,
+  DeskDecision,
   GateProspect,
   RequestedAction,
   RiskCoverage,
@@ -105,6 +106,18 @@ export function writerLabel(writer: SleeveWriter | null | undefined): string {
 
 /** One sleeve row: who opens risk there, what it holds and how old its marks are. */
 export const SLEEVE_TEXT = {
+  curve: (sleeve: string) => `${sleeveLabel(sleeve)} equity`,
+  desk: "Last desk decision",
+  chart: (name: string) => `${name} price since entry`,
+  chartSummary: (name: string, first: string, last: string) =>
+    `${name} opened at ${first}. Last mark ${last}.`,
+  noEntry: "Opening fill not recorded",
+  noMark: "Waiting for a price after entry",
+  since: "Price since entry",
+  book: "Whole book",
+  partial: "Some earlier prices are missing",
+  noBars: "No price history between the fill and the latest mark",
+
   entries: "Who can open new risk",
   noWriter: "No strategy run or plan may open risk here",
   standingDown: "Standing down",
@@ -123,6 +136,32 @@ export const SLEEVE_TEXT = {
   inherited: (count: number) =>
     `${count === 1 ? "1 lot was" : `${count} lots were`} opened by an earlier version`,
 };
+
+export function deskLabel(decision?: DeskDecision) {
+  if (!decision || decision.choice === undefined) return STATE_TEXT.notReported;
+  const choice =
+    decision.choice === null
+      ? "Stand down"
+      : decision.choice.startsWith("fallback:")
+        ? plain(decision.choice.slice(9), REFERENCE_STRATEGY_LABELS)
+        : /^[a-f0-9]{64}$/i.test(decision.choice)
+          ? `Strategy ${shortId(decision.choice).text}`
+          : plain(decision.choice);
+  const status = plain(decision.state, {
+    applied: "Applied",
+    refused: "Refused",
+    pending: "Waiting",
+  });
+  const reason = decision.refusal
+    ? plain(decision.refusal.replace(/^desk_decision_/, ""), {
+        risk_latched: "A risk limit paused new entries",
+        out_of_window: "The decision arrived too late",
+        stale_generation: "The strategy had already changed",
+        comparison_held: "The comparison kept the current strategy",
+      })
+    : null;
+  return [choice, status, reason].filter(Boolean).join(" · ");
+}
 
 /** Lane tool names. */
 export const TOOL_LABELS: Record<string, string> = {

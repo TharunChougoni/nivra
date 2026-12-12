@@ -477,6 +477,7 @@ export function projectSeries(
         at,
         value,
         cash: numeric(row?.cash),
+        sleeves: row.sleeves,
         marksStale: row?.marks_stale ?? undefined,
         staleMarkCount: numeric(row?.stale_mark_count) ?? undefined,
         markBasis: row?.mark_basis || null,

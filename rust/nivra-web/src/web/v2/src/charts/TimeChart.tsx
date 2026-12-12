@@ -149,7 +149,19 @@ export function TimeChart({
               stroke: line,
               width: 1.5,
               spanGaps: false,
-              points: { show: false },
+              // A lone checkpoint or fill beside a gap has no line segment.
+              points: {
+                show: true,
+                size: 5,
+                filter: (u, i) => {
+                  const values = u.data[i];
+                  const isolated: number[] = [];
+                  for (let j = 0; j < values.length; j++)
+                    if (values[j] != null && values[j - 1] == null && values[j + 1] == null)
+                      isolated.push(j);
+                  return isolated;
+                },
+              },
               fill: fill
                 ? (u: uPlot) => {
                     const g = u.ctx.createLinearGradient(

@@ -64,3 +64,55 @@ export function fromMarketOpen(
   );
   return first > 0 ? points.slice(first) : points;
 }
+
+/** Only the requested sleeve's marks. Keep transport gaps but never substitute
+ * the account's equity or stale flag for a missing sleeve. */
+export function sleeveCurve(series: Point[], sleeve: string): Point[] {
+  const points: Point[] = [];
+  for (const row of series) {
+    if (!isCheckpoint(row)) continue;
+    const sample = row.sleeves?.[sleeve];
+    const value = numeric(sample?.equity);
+    if (value === null && !points.length) continue;
+    points.push({
+      at: row.at,
+      value,
+      marksStale: (sample?.stale_marks ?? 0) > 0,
+      gap: row.gap,
+      gapTo: row.gapTo,
+    });
+  }
+  return points;
+}
+
+/** Restrict bars to the open lot. Never replace its actual fill or final mark
+ * with a bar sharing that timestamp. */
+export function holdingCurve(
+  first: Point,
+  bars: Point[],
+  last: Point,
+  maxGap = 120_000,
+): Point[] {
+  if (last.at <= first.at) return [first];
+  const points = [first];
+  for (const next of [
+    ...bars.filter((p) => p.at > first.at && p.at < last.at),
+    last,
+  ]) {
+    const previous = points.at(-1)!;
+    if (
+      previous.value !== null &&
+      next.value !== null &&
+      next.at - previous.at > maxGap
+    ) {
+      points.push({
+        at: previous.at + 1,
+        value: null,
+        gap: true,
+        gapTo: next.at,
+      });
+    }
+    points.push(next);
+  }
+  return points;
+}

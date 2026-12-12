@@ -303,6 +303,12 @@ export function createController(
             marksStale,
             staleMarkCount,
             source: "snapshot_checkpoint",
+            sleeves: Object.fromEntries(
+              (summary?.sleeves ?? portfolio?.sleeves ?? []).map((s) => [
+                s.sleeve,
+                { equity: s.equity, stale_marks: s.evidence?.stale_marks },
+              ]),
+            ),
           },
           gap,
         )

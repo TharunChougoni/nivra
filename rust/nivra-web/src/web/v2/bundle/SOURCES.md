@@ -5,8 +5,8 @@ Built locally with pinned package-lock.json. No runtime CDN or Node service.
 | package | version | file | source | sha-256 |
 |---|---|---|---|---|
 | workspace | source | LICENSES.txt | local React source | 5dba9b6c112c034d9791e89d9efedd03b03b5e34a3c4c1f7b516693d0c3f79d1 |
-| workspace | source | app.css | local React source | 04e6eeb2a1b6eaa9b476fb40e54f983fcb1e8f2d163300715eecbe96df4e9eff |
-| workspace | source | app.js | local React source | d0135f203c15ce95d96ef5037c78bb4f8c45ddafea892b64e64f0a62a4544bd4 |
+| workspace | source | app.css | local React source | ad144ffb8a162f77dc0de63831fdf3111c8e02e36535979e478a3f6d3eb69be3 |
+| workspace | source | app.js | local React source | 1f39c768f0a28296731efa462e1be3b4ecb5fa6e7b5113e752c5479f2566cb9a |
 | workspace | source | index.html | local React source | a75b8d41facbde06eb81e1addc1273dfb05db5f2f212be00e4a51db9ec63f3a8 |
 | workspace | source | inter.woff2 | local React source | 3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62 |
 | workspace | source | uPlot.esm.js | local React source | 068506d72590b07d0e53e012ff1541813c52c09bded848b3f97fcd1d4b0fd3b2 |

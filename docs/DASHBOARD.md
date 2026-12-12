@@ -173,20 +173,24 @@ All routes live in `rust/nivra-web/src/web/` and return JSON with
 | `GET /api/v1/series?kind=receipt-minute-bar&instrument=&from=&to=` | Minute bars from quote receipts, with classified gaps and `watermark_ms`. |
 | `GET /api/v1/series?kind=archive-minute-bar&instrument=&from=&to=&limit=` | Paged minute bars from the market archive (`minute_bars` where present or `quote_obs` bucketed by minute). Max range 14 days; max `limit` is `series_max_points`. |
 | `GET /api/v1/series?kind=archive-daily-bar&instrument=&from=&to=&limit=` | Paged daily bars from `daily_bars` in the market archive. Max range 366 days; max `limit` is `series_max_points`. |
-| `GET /api/v1/series?kind=account-equity&from=&to=` | The current session's recorded cash, equity, mark basis and whether that checkpoint used older held marks. The controller restores checkpoints from the paper book on restart. Freshness is unknown for older checkpoints that lack the metadata. |
+| `GET /api/v1/series?kind=account-equity&from=&to=` | The current session's recorded cash, equity, mark basis and whether that checkpoint used older held marks. Each point includes `sleeves`, a map from sleeve to `equity` and `stale_marks`. Restart restores checkpoints from the session’s `equity.sqlite`. Rows from before the upgrade have null `sleeves`. Freshness is unknown for older checkpoints that lack the metadata. |
 | `GET /api/v1/agent` | pi lane turns, newest first, with tool calls, usage, restarts, trigger counts and per-lane totals. Each turn carries its canonical `role` (`portfolio`, `researcher` or `reviewer`; `null` on older rows) and the evidence the journal recorded: the plan's requested actions with the host's per-action verdicts, the desk lane's recorded strategy choice, the paper desk's decision joined from `plans.ndjson` by turn id, and the book, campaign or review ID, the evidence cutoff, the remaining lane or autonomous research budget after the turn, and the recorded hashes. A fact the journal does not hold is null, never inferred. `limit` is 1 to 200, default 50. |
 | `GET /api/v1/research` | Research-lane turns (newest 50), the trigger journal (newest 100 rows: event, lane, time and the trigger kinds and reasons), and the research record's newest 30 ideas with their experiments and findings, read from `research.sqlite` opened read only. `memory.unavailable` with a reason when the record does not exist. The `lineage` block follows each idea to its status: campaigns with trial use and holdout metadata only (window, state and a verdict after retirement), the experiments' attempts and frozen source, params, tape and evaluator digests, shadow windows and incumbent cells, plus the newest ten diagnostic comparisons from `strategy-comparison-jobs` as job status metadata. |
 | `GET /api/v1/research/files?path=` | One folder listing or one text file under `<sessions_root>/research/workspace`. The path is relative; hidden names, `..` and symbolic links are refused. Folders list up to 500 entries, folders first. Text files (`.md`, `.txt`, `.json`, `.luau`, `.py`, `.csv`, `.yaml`, `.yml`, `.toml`, `.ndjson`) return up to 512 KiB; other files return no text. |
 | `GET /api/v1/agent/transcript?lane=` | One lane's newest eight session files as chat exchanges. `limit` is 1 to 50, default 20. System prompts are not served. |
-| `GET /api/v1/selection?cursor=&limit=` | The per-sleeve selection record: `latest` is the record file the next scan and a restart read, one per sleeve, and `history` is every decision the host rotation or a desk lane turn journalled to `triggers.ndjson`, newest first. Each row carries the cutoff, incumbent and challenger, each leg's after-cost result, drawdown and fees on the legs' common dates, the cash baseline, the decision and its durable reason, the lane `turn_id` when a lane made the call, and the next review. Read only: a refresh never starts a replay, a comparison or a model turn. `limit` is 1 to 100, default 50. |
+| `GET /api/v1/selection?cursor=&limit=` | The `desk` array gives the newest settled desk decision per sleeve in the current session’s retained trigger journal. It is independent of selection pagination. The per-sleeve selection record: `latest` is the record file the next scan and a restart read, one per sleeve, and `history` is every decision the host rotation or a desk lane turn journalled to `triggers.ndjson`, newest first. Each row carries the cutoff, incumbent and challenger, each leg's after-cost result, drawdown and fees on the legs' common dates, the cash baseline, the decision and its durable reason, the lane `turn_id` when a lane made the call, and the next review. Read only: a refresh never starts a replay, a comparison or a model turn. `limit` is 1 to 100, default 50. |
 | `GET /api/v1/events` | The event stream. `?poll=1&after=N` is the long-poll fallback. |
 | `GET /api/v1/backtest/example` | A labelled synthetic backtest input. |
 | `POST /api/v1/backtest` | Runs an offline replay. Returns `409 backtest_paused_for_trading` unless the research-only dashboard serves it. |
 
-`sleeves` lists each capital sleeve (`cash`, `options`) with its allocated
-`capital`, `cash`, marked `equity`, `pnl`, `exposure` and `open_positions`. The
-Paper account panel on the overview shows them as "Stock strategies" and "Nifty
-options". Each row also answers who may open new risk there and what it holds:
+The **Capital sleeves** panel on Overview shows Nifty options (`options`),
+Intraday stocks (`cash_intraday`) and Swing stocks (`cash_swing`). Each
+section has its own session equity curve, holdings, strategy, applicable risk
+limits and last desk decision. A missing desk record reads **Not reported**.
+The selection result appears separately because a desk request can be refused.
+
+Each row of `sleeves` reports allocated `capital`, `cash`, marked `equity`,
+`pnl`, `exposure` and `open_positions`, plus these details:
 
 - `entries` says whether any writer may open new risk in that sleeve
   (`status` is `active` or `standing_down`). `reason` is the host's own code
@@ -214,6 +218,14 @@ that opened it, read from the position or its opening fill. A lot that the
 current run did not open is one an earlier version left behind. Each lot also
 carries its recorded `exit_intent` and the `mark` with `marked_at`.
 
+Expand a holding under its sleeve for **Price since entry**. The first point
+is the lot’s `opening_fill` (`at` and `price`), traced back through additions
+and partial sales. The last point uses the book’s mark and its receipt time.
+Same-day charts use receipt minutes, with archive history when the feed
+started late. Overnight charts use archived minute bars, switching to daily
+bars after five days. The chart flags truncated history and missing bars.
+If the opening fill cannot be traced, the chart reports it missing.
+
 `valuation` says whether the reported equity is a fresh valuation. Its
 `marks_fresh` is false when a held mark sits outside the two-second executable
 bound, and it lists the `stale_instruments`, `stale_mark_count`,
@@ -226,7 +238,7 @@ older marks as an older valuation instead of drawing it as fresh.
 projections are `no-store` or `private, no-cache`.
 
 The controller journal records `equity_checkpoint_write_failed` when a
-checkpoint stays in memory but cannot be saved to the paper book. If a restore
+checkpoint stays in memory but cannot be saved to `equity.sqlite`. If a restore
 fails, the journal records `equity_checkpoint_restore_failed` and the dashboard
 continues with the checkpoints it could load.
 
