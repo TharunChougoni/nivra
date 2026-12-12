@@ -60,6 +60,7 @@ export interface InstrumentMargin {
   display_only: true;
 }
 export interface Fill {
+  sleeve?:string;slot?:string;
   instrument?: Instrument;
   buy?: boolean;
   units?: Decimal;
@@ -124,6 +125,7 @@ export interface SleeveEntries {
 }
 /** One capital sleeve's derived state: what it was given and what it holds. */
 export interface SleeveView {
+  opening_equity?:Decimal|null;loss_room?:Decimal|null;loss_bps?:number|null;
   sleeve: "cash" | "options" | string;
   capital: Decimal;
   cash: Decimal;
@@ -491,6 +493,7 @@ export interface StrategyExecution {
   } | null;
 }
 export interface SummaryResponse extends Envelope {
+  options_authority?:{slots:Record<string,{entry_from:number;entry_until:number;flatten_at:number}>;observed?:Record<string,string[]>};swing_plan?:{present:boolean;strategy_id?:string;pending:number;filled:number;orders_total:number};
   revisions?: Revisions;
   strategy_execution?: StrategyExecution | null;
   research_library?: {
@@ -1458,3 +1461,7 @@ export interface Score {session:string; net_pnl:string; trades:number; drawdown_
 export interface Version {version:string;sleeve:Desk;slot:string|null;stage:Stage;rung:Stage;reason:string;clean_sessions:number;required_sessions:number;at_ms:number;pinned:boolean;disabled:boolean;scores:Score[]}
 export interface Board extends Availability {rows:Version[];sessions:string[];next:string|null}
 export interface Progress extends Availability {nights:ResearchNight[];jobs:Record<string,number>}
+export interface Daily {date:string;net:number|null;equity:number|null}
+export interface PerformanceRow {sleeve:Desk;daily:Daily[];today:number|null;five:number|null;since_start:number|null;fees:number;drawdown:number;trades:number;avg_win:number|null;avg_loss:number|null;win_rate:number|null;slot_net:Record<string,number>}
+export interface DeskResult {sleeve:Desk;at_ms:number;slot:string|null;choice:string|null;state:string;action:string|null;advantage:string|null;verdict:string|null}
+export interface ResultRows<T> extends Availability {rows:T[]}

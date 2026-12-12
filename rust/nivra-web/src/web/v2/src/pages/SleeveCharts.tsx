@@ -1,3 +1,5 @@
+import { series as seriesIndex } from "./Progress";
+import type { Desk } from "../types";
 import { useMemo, useState } from "react";
 import type { Point, Position, SeriesKind } from "../types";
 import {
@@ -19,9 +21,11 @@ export function SleeveCurve({
   series,
   sleeve,
   capital,
+  floor = null,
 }: {
   series: Point[];
   sleeve: string;
+  floor?: number | null;
   capital: number | null;
 }) {
   const points = useMemo(() => sleeveCurve(series, sleeve), [series, sleeve]);
@@ -30,6 +34,8 @@ export function SleeveCurve({
       points={points}
       height={125}
       baseline={capital}
+      floor={floor}
+      color={seriesIndex[sleeve as Desk]}
       format={compactInr}
       label={SLEEVE_TEXT.curve(sleeve)}
       summary={OVERVIEW.equitySummary(
@@ -47,11 +53,13 @@ function PriceHistory({
   instrument,
   name,
   first,
+  stop,
   last,
 }: {
   instrument: string;
   name: string;
   first: Point;
+  stop: number | null;
   last: Point;
 }) {
   const from = first.at,
@@ -109,6 +117,7 @@ function PriceHistory({
         color={2}
         fill={false}
         baseline={first.value}
+        floor={stop}
         format={price}
         label={SLEEVE_TEXT.chart(name)}
         summary={SLEEVE_TEXT.chartSummary(
@@ -129,7 +138,13 @@ function PriceHistory({
   );
 }
 
-export function HoldingChart({ position: p }: { position: Position }) {
+export function HoldingChart({
+  position: p,
+  always = false,
+}: {
+  position: Position;
+  always?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const key = p.instrument?.key,
     name = p.instrument
@@ -141,10 +156,14 @@ export function HoldingChart({ position: p }: { position: Position }) {
     mark = numeric(p.mark);
   return (
     <details
+      open={always || undefined}
       className="border-t border-line-subtle pt-2 text-dense"
       onToggle={(e) => setExpanded(e.currentTarget.open)}
     >
-      <summary className="cursor-pointer text-text-2">
+      <summary
+        onClick={always ? (e) => e.preventDefault() : undefined}
+        className="cursor-pointer text-text-2"
+      >
         <span className="num float-right">
           {count(p.units)} × {price(mark)}
         </span>
@@ -153,10 +172,11 @@ export function HoldingChart({ position: p }: { position: Position }) {
           {SLEEVE_TEXT.since}
         </span>
       </summary>
-      {expanded &&
+      {(always || expanded) &&
         (key && from && entry !== null && to && to >= from && mark !== null ? (
           <PriceHistory
             instrument={key}
+            stop={numeric(p.exit_intent?.stop)}
             name={name}
             first={{ at: from, value: entry }}
             last={{ at: to, value: mark }}

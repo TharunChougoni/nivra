@@ -16,6 +16,7 @@ import { NAV, NAV_GROUPS } from "../labels";
 
 export const ROUTE_ICONS: Record<RouteName, LucideIcon> = {
   overview: LayoutDashboard,
+  "sleeve/options":Layers,"sleeve/intraday":Activity,"sleeve/swing":History,
   portfolio: Wallet,
   instruments: Layers,
   lanes: MessagesSquare,

@@ -644,6 +644,7 @@ export function downsamplePoints(points: Point[], maxPoints = 1200): Point[] {
 }
 export const ROUTES = [
   "overview",
+  "sleeve/options","sleeve/intraday","sleeve/swing",
   "portfolio",
   "instruments",
   "lanes",

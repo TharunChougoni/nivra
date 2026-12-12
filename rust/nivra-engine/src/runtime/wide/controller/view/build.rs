@@ -123,7 +123,12 @@ impl ViewBuilder {
             eprintln!("{error}");
         }
         match self.build(s) {
-            Ok(view) => {
+            Ok(mut view) => {
+                if let Some(db) = &self.equity
+                    && let Err(error) = equity::record_slots(db, &mut view)
+                {
+                    eprintln!("slot_history_failed reason={error}");
+                }
                 self.failure = None;
                 Some(view)
             }
@@ -177,6 +182,22 @@ impl ViewBuilder {
         let sleeves = equity::sleeves(&s.p, s.sampled_at_ms)
             .inspect_err(|error| eprintln!("equity_checkpoint_sleeves_failed reason={error}"))
             .ok();
+        if let Some(marks) = sleeves.as_ref() {
+            let opening = s.p.risk.as_ref().map(|r| {
+                r.sleeve_baselines
+                    .iter()
+                    .map(|(id, b)| (*id, b.observed()))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            });
+            db.execute(
+                "INSERT OR REPLACE INTO sleeve_day VALUES(?,?,?)",
+                rusqlite::params![
+                    s.config.session.to_string(),
+                    serde_json::to_string(&opening)?,
+                    serde_json::to_string(marks)?
+                ],
+            )?;
+        }
         equity::sample(
             db,
             s.config.session,

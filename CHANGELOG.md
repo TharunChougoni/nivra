@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The dashboard now separates sleeve money, execution and daily history. Restart the new binary and refresh the page. The dashboard automatically adds sleeve_day and slot_runner to each session’s equity.sqlite when opened. Earlier sessions retain their existing checkpoints.
+
 - Dashboard research now shows nightly progress, qualification and a session scoreboard. Upgrade by restarting the new binary and refreshing the dashboard. No database migration is required.
 
 ### Changed (breaking)

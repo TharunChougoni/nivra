@@ -19,6 +19,8 @@ pub(super) enum Route {
     AgentTranscript(Query),
     /// Research turns, the trigger journal and the research record.
     Research,
+    Performance,
+    Decisions,
     Progress,
     Qualification,
     Scoreboard(Query),
@@ -161,6 +163,14 @@ pub(super) fn parse(line: &str) -> Result<Route, &'static str> {
             "/api/v1/research" => {
                 Query::parse(raw, &[])?;
                 Ok(Route::Research)
+            }
+            "/api/v1/sleeves/performance" => {
+                Query::parse(raw, &[])?;
+                Ok(Route::Performance)
+            }
+            "/api/v1/desk-decisions" => {
+                Query::parse(raw, &[])?;
+                Ok(Route::Decisions)
             }
             "/api/v1/research/progress" => {
                 Query::parse(raw, &[])?;

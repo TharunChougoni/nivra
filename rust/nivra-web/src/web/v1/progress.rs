@@ -95,6 +95,9 @@ pub(super) fn read(
     }
     let result = (|| {
         let store = Store::open_read_only(&path).map_err(|e| e.0)?;
+        if matches!(route, Route::Decisions) {
+            return Ok(json!({"v":1,"rows":store.decision_results().map_err(|e|e.0)?}));
+        }
         if matches!(route, Route::Progress) {
             let nights=store.funnel_before(NaiveDate::from_ymd_opt(9999,12,31).ok_or("date_invalid")?,14).map_err(|e|e.0)?.into_iter().map(|n|json!({
                 "night":n.night,"plan_state":n.plan_state,"goal_turns":n.goal_turns,"blocking_reason":n.blocking_reason,

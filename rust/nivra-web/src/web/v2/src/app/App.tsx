@@ -1,3 +1,4 @@
+import {SleevePage} from "../pages/Sleeve";
 import {ProgressPage, ScoreboardPage} from "../pages/Progress";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { LazyMotion, MotionConfig, domAnimation } from "motion/react";
@@ -27,6 +28,7 @@ import { WorkspaceProvider, useWindow, useWorkspace } from "./workspace";
 
 const PAGES: Record<RouteName, ComponentType> = {
   overview: OverviewPage,
+  "sleeve/options":()=> <SleevePage desk="options"/>,"sleeve/intraday":()=> <SleevePage desk="cash_intraday"/>,"sleeve/swing":()=> <SleevePage desk="cash_swing"/>,
   portfolio: PortfolioPage,
   instruments: InstrumentsPage,
   lanes: LanesPage,

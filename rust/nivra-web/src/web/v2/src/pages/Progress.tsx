@@ -17,7 +17,7 @@ import { Markdown } from "../ui/Markdown";
 export const deskIds = Object.keys(desks) as Desk[];
 const stageIds = Object.keys(stages) as Stage[];
 const kinds = Object.keys(t.kinds) as (keyof typeof t.kinds)[];
-export const series: Record<Desk, number> = {
+export const series: Record<Desk, import("../charts/theme").SeriesIndex> = {
   options: 4,
   cash_intraday: 1,
   cash_swing: 3,

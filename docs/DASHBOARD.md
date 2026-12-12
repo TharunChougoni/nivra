@@ -433,3 +433,23 @@ inconclusive, a cross marks a strategy failure or recorded rule breach, and a
 dash means no score. The read-only routes are `/api/v1/research/progress`,
 `/api/v1/qualification` and `/api/v1/scoreboard`. The last accepts sleeve,
 stage, sessions, limit (up to 100 versions) and cursor.
+
+## Sleeve money and execution
+
+Open a sleeve from Overview or use `#/sleeve/options`, `#/sleeve/intraday`
+or `#/sleeve/swing`. Money shows the session change from opening equity,
+the last five sessions when known, and the result since allocation. The
+account and sleeve curves retain their recorded marks. The loss line uses
+the session baseline. Swing has no daily limit. Execution shows the sleeve
+runner or swing rebalance. History shows daily results by exchange date.
+
+`/api/v1/sleeves/performance` reads up to 366 prior session directories.
+The dashboard worker saves opening equity and the latest marks in
+`sleeve_day` and observed options runners in `slot_runner` in the session's
+`equity.sqlite`. A later session's carried opening takes precedence over the
+last sample. Older sessions fall back to their last sleeve checkpoint.
+Daily drawdown uses closing values and the current mark. Completed trades
+include all buys and sales with fees from flat to flat. Partial sales and
+open lots stay out of the win rate. Slot results are completed trades
+closed in that window. `/api/v1/desk-decisions` lists the latest 150 choices
+with available replay grades.

@@ -29,6 +29,7 @@ export interface TimeChartProps {
   stretch?: boolean;
   color?: SeriesIndex;
   /** A dashed reference level, such as the starting capital. */
+  floor?: number | null;
   baseline?: number | null;
   fill?: boolean;
   loading?: boolean;
@@ -65,6 +66,7 @@ export function TimeChart({
   stretch = false,
   color = 1,
   baseline = null,
+  floor = null,
   fill = true,
   loading = false,
   empty,
@@ -93,8 +95,8 @@ export function TimeChart({
   );
   const hasData = shown.some((p) => p.value !== null);
   const stale = useMemo(() => shown.map((p) => p.marksStale === true), [shown]);
-  const latest = useRef({ data, gaps, baseline, format, stale });
-  latest.current = { data, gaps, baseline, format, stale };
+  const latest = useRef({ data, gaps, floor, baseline, format, stale });
+  latest.current = { data, gaps, floor, baseline, format, stale };
 
   // Create once per mount and colour; later data only calls setData.
   useEffect(() => {
@@ -134,6 +136,11 @@ export function TimeChart({
                   hi = max;
                 const base = latest.current.baseline;
                 const span = hi - lo;
+                const floor = latest.current.floor;
+                if (floor !== null) {
+                  lo = Math.min(lo, floor, base ?? lo);
+                  hi = Math.max(hi, floor, base ?? hi);
+                }
                 if (base !== null && base >= lo - span && base <= hi + span) {
                   lo = Math.min(lo, base);
                   hi = Math.max(hi, base);
@@ -157,7 +164,11 @@ export function TimeChart({
                   const values = u.data[i];
                   const isolated: number[] = [];
                   for (let j = 0; j < values.length; j++)
-                    if (values[j] != null && values[j - 1] == null && values[j + 1] == null)
+                    if (
+                      values[j] != null &&
+                      values[j - 1] == null &&
+                      values[j + 1] == null
+                    )
                       isolated.push(j);
                   return isolated;
                 },
@@ -213,6 +224,21 @@ export function TimeChart({
                   ctx.fillRect(x0, bbox.top, Math.max(2, x1 - x0), bbox.height);
                 }
                 const base = latest.current.baseline;
+                if (latest.current.floor !== null) {
+                  const y = u.valToPos(latest.current.floor, "y", true);
+                  ctx.fillStyle = withAlpha(theme.loss, 0.12);
+                  ctx.fillRect(
+                    bbox.left,
+                    y,
+                    bbox.width,
+                    Math.max(0, bbox.top + bbox.height - y),
+                  );
+                  ctx.strokeStyle = theme.loss;
+                  ctx.beginPath();
+                  ctx.moveTo(bbox.left, y);
+                  ctx.lineTo(bbox.left + bbox.width, y);
+                  ctx.stroke();
+                }
                 if (base !== null) {
                   const y = u.valToPos(base, "y", true);
                   if (y >= bbox.top && y <= bbox.top + bbox.height) {
@@ -269,7 +295,7 @@ export function TimeChart({
 
   useEffect(() => {
     plot.current?.setData(data);
-  }, [data, gaps, baseline]);
+  }, [data, gaps, floor, baseline]);
 
   if (loading && !hasData)
     return <Skeleton className={cn("w-full rounded-panel", className)} />;

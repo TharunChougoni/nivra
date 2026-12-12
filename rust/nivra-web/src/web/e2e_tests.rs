@@ -776,8 +776,13 @@ fn e2e_dashboard_research_projections() {
     let day = tmp.path().join("2026-10-29");
     fs::create_dir(&day).unwrap();
     let view = Arc::new(Mutex::new(json!({})));
-    let ctx = Ctx::new("fixture".into(), None, view, DashboardSettings::default())
-        .with_session_root(SessionRoot::new(day));
+    let ctx = Ctx::new(
+        "fixture".into(),
+        None,
+        view.clone(),
+        DashboardSettings::default(),
+    )
+    .with_session_root(SessionRoot::new(day));
     let read = |path: &str| {
         let reply = ctx.respond(&req(&format!("GET /api/v1/{path}"), ""), b"");
         assert_eq!(reply.code, "200 OK");
@@ -785,15 +790,37 @@ fn e2e_dashboard_research_projections() {
         assert!(!text.contains("private-marker"));
         serde_json::from_str::<Value>(&text).unwrap()
     };
-    for path in ["qualification", "scoreboard", "research/progress"] {
+    for path in [
+        "qualification",
+        "scoreboard",
+        "research/progress",
+        "desk-decisions",
+        "sleeves/performance",
+    ] {
         assert_eq!(read(path)["rows"], json!([]));
     }
+    let fill = |buy: bool, units: i64, price: &str| json!({"instrument":{"key":"fixture","extra":"private-marker"},"sleeve":"cash_swing","buy":buy,"units":units,"price":price,"at":1,"fee":"1"});
+    *view.lock().unwrap() = json!({"authorized_session":"2026-10-29","sleeves":[{"sleeve":"cash_swing","opening_equity":"109","capital":"100","equity":"112","pnl":"12"}],"portfolio":{"fills":[fill(true,3,"10"),fill(false,1,"15")]}});
+    assert_eq!(read("sleeves/performance")["rows"][0]["trades"], 0);
+    view.lock().unwrap()["portfolio"]["fills"]
+        .as_array_mut()
+        .unwrap()
+        .push(fill(false, 2, "15"));
+    let stats = read("sleeves/performance");
+    assert_eq!(stats["rows"][0]["trades"], 1);
+    assert_eq!(stats["rows"][0]["avg_win"], 12.0);
+    assert_eq!(stats["rows"][0]["today"], 3.0);
     let root = tmp.path().join("research");
     drop(nivra_store::research_memory::Store::open(&root).unwrap());
     let db = rusqlite::Connection::open(root.join("research.sqlite")).unwrap();
     db.execute_batch("INSERT INTO qualification VALUES('v1','cash_swing',NULL,'candidate','shadow_pending',1,2,'2026-10-29',1,2);
  INSERT INTO scoreboard VALUES('v1','cash_swing',NULL,'2026-10-29','swing_dry_run','10',1,20,2,0,2,0,'[]',NULL,'private-marker',1);
  INSERT INTO research_funnel(night,updated_at_ms,goal_turns) VALUES('2026-10-29',1,3);").unwrap();
+    db.execute_batch("INSERT INTO desk_decision(id,session,sleeve,turn_id,trigger,rationale,generation,valid_until_ms,state,created_ms,settled_ms)
+    VALUES(1,'2026-10-29','cash_swing','private-marker','loss','private-marker',1,100,'applied',2,3);
+    INSERT INTO desk_basis VALUES(1,NULL,2,X'707269766174652D6D61726B6572');
+    INSERT INTO desk_grade VALUES(1,'2026-10-29','better','{\"action\":\"stand_down\",\"advantage\":\"3\",\"extra\":\"private-marker\"}');").unwrap();
+    assert_eq!(read("desk-decisions")["rows"][0]["advantage"], "3");
     let lib = tmp.path().join("strategy-library");
     fs::create_dir(&lib).unwrap();
     fs::write(lib.join("controls.json"),r#"{"controls":[{"control":{"action":"pin","sleeve":"cash_swing","strategy_id":"v1","turn_id":"private-marker"}}]}"#).unwrap();

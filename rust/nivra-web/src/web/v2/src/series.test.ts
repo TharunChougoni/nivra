@@ -130,3 +130,10 @@ test("the holding chart starts at the opening fill and ends at the recorded mark
   assert.deepEqual(holdingCurve(first, bars, last), [first, bars[2], last]);
   assert.equal(holdingCurve(first, [], last, 120)[1].gap, true);
 });
+
+import {rebased} from "./series"
+test("sleeve returns use allocation and retain missing marks",()=>{
+const p=[{at:1,value:120},{at:2,value:null}]
+assert.deepEqual(rebased(p,100).map(x=>x.value),[20,null])
+assert.equal(rebased(p,0)[0].value,null)
+})

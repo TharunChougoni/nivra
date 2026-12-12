@@ -131,3 +131,45 @@ impl Store {
             .collect()
     }
 }
+
+/// Display fields only. Neither the turn nor the frozen book is read.
+#[derive(Serialize)]
+pub struct DecisionResult {
+    at_ms: i64,
+    session: String,
+    sleeve: String,
+    slot: Option<String>,
+    choice: Option<String>,
+    state: String,
+    action: Option<String>,
+    advantage: Option<String>,
+    verdict: Option<String>,
+}
+impl Store {
+    pub fn decision_results(&self) -> Result<Vec<DecisionResult>> {
+        Ok(self
+            .db
+            .prepare(
+                "SELECT d.created_ms,d.session,d.sleeve,d.slot,d.choice,d.state,
+        coalesce(json_extract(g.body,'$.action'),CASE WHEN d.choice IS NULL THEN 'stand_down'
+        WHEN d.choice=b.incumbent THEN 'keep' WHEN b.decision_id IS NOT NULL THEN 'switch' END),
+        CAST(json_extract(g.body,'$.advantage') AS TEXT),g.verdict
+        FROM desk_decision d LEFT JOIN desk_grade g ON g.decision_id=d.id
+        LEFT JOIN desk_basis b ON b.decision_id=d.id ORDER BY d.id DESC LIMIT 150",
+            )?
+            .query_map([], |r| {
+                Ok(DecisionResult {
+                    at_ms: r.get(0)?,
+                    session: r.get(1)?,
+                    sleeve: r.get(2)?,
+                    slot: r.get(3)?,
+                    choice: r.get(4)?,
+                    state: r.get(5)?,
+                    action: r.get(6)?,
+                    advantage: r.get(7)?,
+                    verdict: r.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}

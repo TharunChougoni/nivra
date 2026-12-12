@@ -818,6 +818,7 @@ export const NAV = {
     group: "Trade",
     hint: "Equity, today's result and what is open",
   },
+  "sleeve/options":{label:"Options",group:"Trade",hint:"Nifty options by trading window"},"sleeve/intraday":{label:"Intraday cash",group:"Trade",hint:"Cash positions for this session"},"sleeve/swing":{label:"Swing",group:"Trade",hint:"Delivery positions held across sessions"},
   portfolio: {
     label: "Portfolio",
     group: "Trade",
@@ -1820,3 +1821,4 @@ export const progressText={
 plan:"Night plan", written:"Written", failed:"Failed", unavailable:"Model unavailable",jobs:"Lane jobs",night:"Research last night",history:"Backtests over 14 nights",board:"Qualification",near:"Closest to qualifying",pin:"Owner pin",disabled:"Disabled",version:"Version",clean:"Clean sessions",last:"Last result",waiting:"Days waiting",test:"Backtest",passed:"Passed",empty:"No results yet",error:"Could not load results",loading:"Loading…",all:"All sleeves",any:"All stages",sessions:"Sessions",next:"Next",prev:"Previous",details:"Session details",missing:"Not scored",breach:"Broke a rule",unknown:"Inconclusive",registered:"Registered",holdout:"Passed holdout and registered",turns:"Model turns",verdicts:"Verdicts",block:"First blocker",trades:"Trades",drawdown:"Drawdown",actions:"Actions",refusals:"Refusals",failures:"Failures",net:"After fees",tags:"Market conditions",sleeve:"Sleeve",
 kinds:{bars:"Bars",minute:"Minute",quote_replay:"Quote replay",option:"Options"},states:{queued:"Queued",running:"Running",failed:"Failed",expired:"Expired"}
 }
+export const moneyText={tabs:{money:"Money",execution:"Execution",history:"History"},today:"Today after fees",five:"Five sessions",since:"Since start",rate:"Win rate",avgWin:"Average win",avgLoss:"Average loss",fees:"Fees",drawdown:"Deepest daily drawdown",trades:"Completed trades",room:"Loss room left",open:"Open positions",returns:"Return on allocated capital",curve:"Sleeve equity",limit:"Daily loss limit",stop:"Stop",capital:"Capital",windows:"Options windows",holdings:"Holdings",timeline:"Desk decisions",fills:"Today’s fills",history:"Daily results",needs:"Needs you",exit:"Protective exit",noLimit:"No daily limit",stand:"Stand down",plan:"Opening rebalance",pending:"Pending",filled:"Filled",abandoned:"Abandoned",grade:"Advantage",noTrades:"No fills today",clear:"No active latches",active:"Entries paused",days:["Sun","Mon","Tue","Wed","Thu","Fri","Sat"],fallback:"Fallback",waiting:"Awaiting grade",slotWindow:(from:string,until:string,flat:string)=>from+"–"+until+" · Close by "+flat}

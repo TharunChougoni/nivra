@@ -18,6 +18,7 @@ export function withAlpha(color: string, alpha: number): string {
 export function chartTheme(doc?: Document | null) {
   const read = (name: string, fallback: string) => token(name, doc) || fallback;
   return {
+    loss: read("--c-loss","currentColor"),
     grid: read("--c-line-subtle", "#282522"),
     axis: read("--c-line-strong", "#4b4742"),
     tick: read("--c-text-3", "#97938d"),

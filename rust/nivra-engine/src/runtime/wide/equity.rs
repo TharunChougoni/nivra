@@ -23,6 +23,8 @@ pub(crate) fn open(directory: &std::path::Path) -> Result<Connection> {
     db.busy_timeout(Duration::from_secs(1))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.pragma_update(None, "synchronous", "NORMAL")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS sleeve_day(session TEXT PRIMARY KEY,opening TEXT NOT NULL,marks TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS slot_runner(slot TEXT NOT NULL,runner TEXT NOT NULL,PRIMARY KEY(slot,runner));")?;
     db.execute_batch(SCHEMA)
         .map_err(|_| "equity_checkpoint_open_failed")?;
     // Older checkpoints have no per-sleeve evidence. Leave them NULL.
@@ -120,5 +122,33 @@ pub(crate) fn restore(
                 .transpose()?,
         });
     }
+    Ok(())
+}
+
+/// Record observed writers separately from the library's next choices.
+pub(super) fn record_slots(db: &Connection, view: &mut serde_json::Value) -> Result<()> {
+    let authority = &view["options_authority"];
+    let Some(slots) = authority["slots"].as_object() else {
+        return Ok(());
+    };
+    let active = authority["authority"]["slot"].as_str();
+    let writer = view["sleeves"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["sleeve"] == "options")
+        .and_then(|r| r["entries"]["writers"][0]["id"].as_str());
+    if let (Some(slot), Some(id)) = (active, writer) {
+        db.execute("INSERT OR IGNORE INTO slot_runner VALUES(?,?)", [slot, id])?;
+    }
+    let mut observed = serde_json::json!({});
+    let mut stmt = db.prepare("SELECT runner FROM slot_runner WHERE slot=? ORDER BY rowid")?;
+    for slot in slots.keys() {
+        observed[slot] = serde_json::json!(
+            stmt.query_map([slot], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        );
+    }
+    view["options_authority"]["observed"] = observed;
     Ok(())
 }

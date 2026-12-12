@@ -116,3 +116,7 @@ export function holdingCurve(
   }
   return points;
 }
+
+export function rebased(points: Point[], capital:number|null) {
+  return points.map(p=>({...p,value:capital&&p.value!==null?100*(p.value-capital)/capital:null}))
+}

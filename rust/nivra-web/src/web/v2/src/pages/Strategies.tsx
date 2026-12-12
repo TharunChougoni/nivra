@@ -54,7 +54,6 @@ import type { Status } from "../ui/primitives";
 import { Table } from "../ui/Table";
 import { FillsTable, Signed } from "./shared";
 
-
 const RUN_STATUS: Record<string, Status> = {
   ready: "ok",
   calling: "info",
@@ -373,7 +372,11 @@ const DECISION_STATUS: Record<string, Status> = {
 /** What the comparison measured, in the owner's words, with its paired nets. */
 function PairedResult({ record }: { record: SelectionRecord }) {
   const reading = comparisonReading(record);
-  if (reading === "inconclusive" || reading === "rejected" || reading === "none") {
+  if (
+    reading === "inconclusive" ||
+    reading === "rejected" ||
+    reading === "none"
+  ) {
     return (
       <p className="text-dense text-text-3">
         {reading === "inconclusive"
@@ -408,7 +411,9 @@ function PairedResult({ record }: { record: SelectionRecord }) {
         />
       </div>
       <p className="text-caption text-text-3">
-        {reading === "zero" ? SELECTION.pairedZero : SELECTION.commonDates(days)}
+        {reading === "zero"
+          ? SELECTION.pairedZero
+          : SELECTION.commonDates(days)}
       </p>
       {costs && (
         <dl className="num flex flex-wrap gap-x-4 gap-y-1 text-caption text-text-3">
@@ -451,8 +456,12 @@ function SelectionRow({
   return (
     <li className="space-y-2 px-4 py-3">
       <div className="flex flex-wrap items-baseline gap-2">
-        <StatusMark status={decision ? (DECISION_STATUS[decision] ?? "idle") : "idle"}>
-          {decision ? (SELECTION_DECISION_LABELS[decision] ?? plain(decision)) : plain(null)}
+        <StatusMark
+          status={decision ? (DECISION_STATUS[decision] ?? "idle") : "idle"}
+        >
+          {decision
+            ? (SELECTION_DECISION_LABELS[decision] ?? plain(decision))
+            : plain(null)}
         </StatusMark>
         {record.decision?.to && (
           <span className="font-mono text-caption text-text-2">
@@ -483,7 +492,10 @@ function SelectionRow({
           <div className="flex items-center gap-2">
             <dt>{SELECTION.challenger}</dt>
             <dd className="font-mono">{record.challenger}</dd>
-            {identity(record.challenger, record.decision?.to === record.challenger)}
+            {identity(
+              record.challenger,
+              record.decision?.to === record.challenger,
+            )}
           </div>
         )}
         {record.cash_baseline?.net_pnl_after_costs != null && (
@@ -595,10 +607,13 @@ function ActionsTable({
   );
 }
 
-export function StrategiesPage() {
+export function StrategiesPage({
+  desk,
+}: { desk?: import("../types").Desk } = {}) {
   const [state] = useWorkspace();
-  const run = state.summary?.strategy_execution;
-  const options = run?.options;
+  const primary = state.summary?.strategy_execution;
+  const run = desk === "options" ? primary?.options : primary;
+  const options = desk ? undefined : run?.options;
   // Both runners share the tables below; the instrument tells them apart.
   const newest = <T,>(rows: T[], at: (row: T) => unknown) =>
     [...rows].sort((a, b) => (Number(at(b)) || 0) - (Number(at(a)) || 0));
@@ -625,7 +640,9 @@ export function StrategiesPage() {
   // refresh reads the journalled decisions and never starts a turn.
   const revision = useRevision("agent");
   const selection = useRead((api) => api.selection({ limit: 20 }), revision);
-  const records = selection.value?.history ?? [];
+  const records = (selection.value?.history ?? []).filter(
+    (r) => !desk || r.sleeve === desk,
+  );
   const book = {
     active: run?.strategy?.strategy_id ?? null,
     shadow: run?.forward_shadow?.strategy_id ?? null,
@@ -633,9 +650,7 @@ export function StrategiesPage() {
 
   return (
     <Stagger className="space-y-4">
-      <Rise>
-        <PageHeader route="strategies" />
-      </Rise>
+      <Rise>{!desk && <PageHeader route="strategies" />}</Rise>
       <Rise>
         <Panel
           fill
@@ -683,7 +698,10 @@ export function StrategiesPage() {
             ) : run.enabled === false ? (
               <Empty title={STRATEGIES.off} />
             ) : (
-              <StrategyRun run={run} />
+              <>
+                {desk === "options" && <OptionCoverage run={run} />}
+                <StrategyRun run={run} />
+              </>
             )}
           </Panel>
         </Rise>
@@ -761,76 +779,78 @@ export function StrategiesPage() {
           </Panel>
         </Rise>
       )}
-      <div className="grid gap-4 xl:grid-cols-12">
-        <Rise className="xl:col-span-12">
-          <Panel fill title={STRATEGIES.library} flush>
-            <Table<ResearchCandidate>
-              caption={STRATEGIES.library}
-              rows={library?.items ?? []}
-              rowKey={(c) => c.candidate_id}
-              empty={<Empty title={STRATEGIES.libraryEmpty} />}
-              columns={[
-                {
-                  key: "hyp",
-                  header: STRATEGIES.hypothesis,
-                  className:
-                    "min-w-[240px] max-w-[520px] whitespace-normal py-2",
-                  render: (c) => (
-                    <div>
-                      <div className="text-text">
-                        {c.hypothesis ?? plain(null)}
+      {!desk && (
+        <div className="grid gap-4 xl:grid-cols-12">
+          <Rise className="xl:col-span-12">
+            <Panel fill title={STRATEGIES.library} flush>
+              <Table<ResearchCandidate>
+                caption={STRATEGIES.library}
+                rows={library?.items ?? []}
+                rowKey={(c) => c.candidate_id}
+                empty={<Empty title={STRATEGIES.libraryEmpty} />}
+                columns={[
+                  {
+                    key: "hyp",
+                    header: STRATEGIES.hypothesis,
+                    className:
+                      "min-w-[240px] max-w-[520px] whitespace-normal py-2",
+                    render: (c) => (
+                      <div>
+                        <div className="text-text">
+                          {c.hypothesis ?? plain(null)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-caption text-text-3">
+                          {c.candidate_id}
+                        </div>
                       </div>
-                      <div className="mt-0.5 font-mono text-caption text-text-3">
-                        {c.candidate_id}
-                      </div>
-                    </div>
-                  ),
-                },
-                {
-                  key: "state",
-                  header: STRATEGIES.state,
-                  render: (c) => plain(c.state),
-                },
-                {
-                  key: "evidence",
-                  header: STRATEGIES.evidence,
-                  hideBelow: "md",
-                  render: (c) => plain(c.scientific_state),
-                },
-                {
-                  key: "session",
-                  header: STRATEGIES.session,
-                  numeric: true,
-                  hideBelow: "lg",
-                  render: (c) => c.session ?? "—",
-                },
-                {
-                  key: "source",
-                  header: STRATEGIES.source,
-                  hideBelow: "lg",
-                  render: (c) => <Hash value={c.source_sha256} />,
-                },
-                {
-                  key: "result",
-                  header: STRATEGIES.result,
-                  hideBelow: "lg",
-                  render: (c) =>
-                    c.result_sha256 ? (
-                      <Hash value={c.result_sha256} />
-                    ) : (
-                      <span className="text-text-4">—</span>
                     ),
-                },
-              ]}
-            />
-            {library?.truncated && (
-              <p className="px-4 py-2 text-caption text-text-3">
-                {STRATEGIES.libraryTruncated}
-              </p>
-            )}
-          </Panel>
-        </Rise>
-      </div>
+                  },
+                  {
+                    key: "state",
+                    header: STRATEGIES.state,
+                    render: (c) => plain(c.state),
+                  },
+                  {
+                    key: "evidence",
+                    header: STRATEGIES.evidence,
+                    hideBelow: "md",
+                    render: (c) => plain(c.scientific_state),
+                  },
+                  {
+                    key: "session",
+                    header: STRATEGIES.session,
+                    numeric: true,
+                    hideBelow: "lg",
+                    render: (c) => c.session ?? "—",
+                  },
+                  {
+                    key: "source",
+                    header: STRATEGIES.source,
+                    hideBelow: "lg",
+                    render: (c) => <Hash value={c.source_sha256} />,
+                  },
+                  {
+                    key: "result",
+                    header: STRATEGIES.result,
+                    hideBelow: "lg",
+                    render: (c) =>
+                      c.result_sha256 ? (
+                        <Hash value={c.result_sha256} />
+                      ) : (
+                        <span className="text-text-4">—</span>
+                      ),
+                  },
+                ]}
+              />
+              {library?.truncated && (
+                <p className="px-4 py-2 text-caption text-text-3">
+                  {STRATEGIES.libraryTruncated}
+                </p>
+              )}
+            </Panel>
+          </Rise>
+        </div>
+      )}
     </Stagger>
   );
 }

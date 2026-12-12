@@ -9,6 +9,7 @@ mod book;
 mod journal;
 mod market;
 mod ops;
+mod performance;
 mod progress;
 mod research;
 mod revision;
@@ -49,6 +50,7 @@ pub(crate) fn dispatch(
     match route {
         Ok(Route::Meta) => meta(head, view, settings, archive),
         Ok(Route::Summary) => summary(head, view, session_root),
+        Ok(Route::Performance) => performance::read(head, session_root, view),
         Ok(Route::Portfolio) => portfolio(head, view),
         Ok(Route::Fills(query)) => fills(head, query, view),
         Ok(Route::Plans(query)) => plans(head, query, view),
@@ -64,9 +66,12 @@ pub(crate) fn dispatch(
         Ok(Route::AgentTranscript(query)) => {
             transcript::agent_transcript(head, query, session_root, settings)
         }
-        Ok(route @ (Route::Progress | Route::Qualification | Route::Scoreboard(_))) => {
-            progress::read(head, route, session_root, view)
-        }
+        Ok(
+            route @ (Route::Decisions
+            | Route::Progress
+            | Route::Qualification
+            | Route::Scoreboard(_)),
+        ) => progress::read(head, route, session_root, view),
         Ok(Route::Research) => research::research(head, session_root),
         Ok(Route::ResearchFiles(query)) => research::research_files(head, query, session_root),
         Ok(Route::Selection(query)) => selection::selection(head, query, session_root),

@@ -1,3 +1,14 @@
+import {
+  Figures,
+  Counts,
+  Returns,
+  paths,
+  Attention,
+  useDeskData,
+} from "./Sleeve";
+import { colour } from "./Progress";
+import { moneyText, stages } from "../labels";
+import type { Desk } from "../types";
 import { HoldingChart, SleeveCurve } from "./SleeveCharts";
 import { ArrowRight } from "lucide-react";
 import { useMemo } from "react";
@@ -52,7 +63,6 @@ import {
   signTone,
 } from "../ui/primitives";
 import {
-  AlertList,
   PositionsTable,
   RiskPanel,
   Signed,
@@ -110,6 +120,8 @@ export function OverviewPage() {
     [f.positions, state.fills, state.scanner],
   );
   const sleeves = state.portfolio?.sleeves ?? state.summary?.sleeves ?? null;
+  const { stats: performance, versions } = useDeskData();
+  const dayNet=current&&sleeves?.length&&sleeves.every(s=>numeric(s.opening_equity)!==null&&numeric(s.equity)!==null)?sleeves.reduce((n,s)=>n+Number(s.equity)-Number(s.opening_equity),0):stats.dayNet;
   const strategy = state.summary?.strategy_execution;
   // The last selection decision per sleeve, read from the record file and the
   // trigger journal. A refresh reads them and starts no turn.
@@ -158,17 +170,17 @@ export function OverviewPage() {
           <Stat
             className="bg-surface p-4 min-[1440px]:p-5"
             size="title"
-            label={OVERVIEW.today}
+            label={moneyText.today}
             hint={OVERVIEW.todayHint}
-            value={<Tween value={stats.dayNet} format={signed} />}
-            tone={signTone(tone(stats.dayNet))}
+            value={<Tween value={dayNet} format={signed} />}
+            tone={signTone(tone(dayNet))}
             sub={stats.last ? clock(stats.last.at) : plain(null)}
           />
           <Stat
             className="bg-surface p-4 min-[1440px]:p-5"
             size="title"
-            label={OVERVIEW.cash}
-            value={<Tween value={f.cash} format={amount} />}
+            label={moneyText.since}
+            value={<Tween value={vsCapital} format={signed} />}
             sub={`${OVERVIEW.exposure} ${compactInr(f.gross)}`}
           />
           <Stat
@@ -198,97 +210,7 @@ export function OverviewPage() {
         </section>
       </Rise>
 
-      <div className="grid gap-4 xl:grid-cols-12">
-        <Rise className="xl:col-span-8">
-          <Panel
-            fill
-            bodyClassName="flex flex-col"
-            title={OVERVIEW.equityChart}
-            actions={
-              <>
-                {marksStale && (
-                  <Chip tone="warn" title={OVERVIEW.staleValuationHint}>
-                    {CHART_TEXT.staleValuation}
-                  </Chip>
-                )}
-                {capital !== null && (
-                  <span className="text-caption text-text-3 max-sm:hidden">
-                    {CHART_TEXT.baseline}
-                  </span>
-                )}
-              </>
-            }
-          >
-            <TimeChart
-              points={plotted}
-              label={OVERVIEW.equityChart}
-              summary={`${OVERVIEW.equitySummary(
-                plottedStats.count,
-                clock(plottedStats.first?.at),
-                clock(plottedStats.last?.at),
-              )}${marksStale ? ` ${OVERVIEW.staleValuation(staleMarks)}` : ""}`}
-              format={compactInr}
-              baseline={capital}
-              height={240}
-              stretch
-              loading={
-                state.series.equityState === "loading" ||
-                state.series.equityState === "idle"
-              }
-              empty={
-                <Empty title={current ? CHART_TEXT.empty : OVERVIEW.archived} />
-              }
-            />
-          </Panel>
-        </Rise>
-        <Rise className="space-y-4 xl:col-span-4">
-          <Panel
-            title={OVERVIEW.strategy}
-            actions={
-              <PanelLink href={hrefFor("strategies")}>
-                {OVERVIEW.strategyLink}
-              </PanelLink>
-            }
-          >
-            {strategy ? (
-              <div className="space-y-2">
-                <StatusMark
-                  status={
-                    strategy.state === "ready"
-                      ? "ok"
-                      : strategy.state === "blocked"
-                        ? "warn"
-                        : "info"
-                  }
-                >
-                  {plain(strategy.state, STRATEGY_LABELS)}
-                </StatusMark>
-                <p className="text-body text-text">
-                  {strategy.strategy?.name ??
-                    plain(strategy.reason, STRATEGY_LABELS)}
-                </p>
-                {strategy.strategy?.basis && (
-                  <Chip
-                    tone={
-                      strategy.strategy.basis === "accepted" ? "gain" : "warn"
-                    }
-                  >
-                    {
-                      plain(strategy.strategy.basis, STRATEGY_LABELS).split(
-                        ":",
-                      )[0]
-                    }
-                  </Chip>
-                )}
-              </div>
-            ) : (
-              <p className="text-dense text-text-3">{OVERVIEW.noStrategy}</p>
-            )}
-          </Panel>
-          <RiskPanel risk={state.summary?.risk} />
-        </Rise>
-      </div>
-
+      {current && <Returns points={plotted} sleeves={sleeves ?? []} />}
       {current && (
         <Rise>
           <Panel title={OVERVIEW.sleeves} flush>
@@ -302,6 +224,8 @@ export function OverviewPage() {
                   const desk = selection.value?.desk?.find(
                     (row) => row.sleeve === s.sleeve,
                   );
+                  const id = s.sleeve as Desk,
+                    rows = versions.filter((v) => v.sleeve === id);
                   const entries = s.entries;
                   const writers = entries?.writers ?? [];
                   const standingDown = entries?.status === "standing_down";
@@ -319,7 +243,13 @@ export function OverviewPage() {
                     >
                       <div className="flex items-baseline justify-between gap-3">
                         <span className="text-body font-medium text-text">
-                          {sleeveLabel(s.sleeve)}
+                          <a
+                            className="text-title"
+                            style={{ color: colour(id) }}
+                            href={"#/" + paths[id]}
+                          >
+                            {sleeveLabel(s.sleeve)} ↗
+                          </a>
                         </span>
                         <Signed value={pnl} className="text-dense" />
                       </div>
@@ -344,6 +274,29 @@ export function OverviewPage() {
                         sleeve={s.sleeve}
                         capital={cap}
                       />
+                      <Figures
+                        compact
+                        s={s}
+                        p={performance.find((p) => p.sleeve === id)}
+                      />
+                      <Counts rows={rows} />
+                      <div className="flex flex-wrap gap-1">
+                        <Chip tone={risk?.latches?.length ? "warn" : "neutral"}>
+                          {risk?.latches?.length
+                            ? moneyText.active
+                            : moneyText.clear}
+                        </Chip>
+                        {writers.map((w) => (
+                          <Chip key={w.id}>
+                            {w.basis === "fallback"
+                              ? moneyText.fallback
+                              : stages[
+                                  rows.find((v) => v.version === w.id)?.stage ??
+                                    "running"
+                                ]}
+                          </Chip>
+                        ))}
+                      </div>
                       {entries && (
                         <p className="text-caption text-text-2">
                           <span className="text-text-3">
@@ -452,8 +405,100 @@ export function OverviewPage() {
         </Rise>
       )}
 
+      {current && <Attention />}
       <div className="grid gap-4 xl:grid-cols-12">
         <Rise className="xl:col-span-8">
+          <Panel
+            fill
+            bodyClassName="flex flex-col"
+            title={OVERVIEW.equityChart}
+            actions={
+              <>
+                {marksStale && (
+                  <Chip tone="warn" title={OVERVIEW.staleValuationHint}>
+                    {CHART_TEXT.staleValuation}
+                  </Chip>
+                )}
+                {capital !== null && (
+                  <span className="text-caption text-text-3 max-sm:hidden">
+                    {CHART_TEXT.baseline}
+                  </span>
+                )}
+              </>
+            }
+          >
+            <TimeChart
+              points={plotted}
+              label={OVERVIEW.equityChart}
+              summary={`${OVERVIEW.equitySummary(
+                plottedStats.count,
+                clock(plottedStats.first?.at),
+                clock(plottedStats.last?.at),
+              )}${marksStale ? ` ${OVERVIEW.staleValuation(staleMarks)}` : ""}`}
+              format={compactInr}
+              baseline={capital}
+              height={240}
+              stretch
+              loading={
+                state.series.equityState === "loading" ||
+                state.series.equityState === "idle"
+              }
+              empty={
+                <Empty title={current ? CHART_TEXT.empty : OVERVIEW.archived} />
+              }
+            />
+          </Panel>
+        </Rise>
+        <Rise className="space-y-4 xl:col-span-4">
+          <Panel
+            title={OVERVIEW.strategy}
+            actions={
+              <PanelLink href={hrefFor("strategies")}>
+                {OVERVIEW.strategyLink}
+              </PanelLink>
+            }
+          >
+            {strategy ? (
+              <div className="space-y-2">
+                <StatusMark
+                  status={
+                    strategy.state === "ready"
+                      ? "ok"
+                      : strategy.state === "blocked"
+                        ? "warn"
+                        : "info"
+                  }
+                >
+                  {plain(strategy.state, STRATEGY_LABELS)}
+                </StatusMark>
+                <p className="text-body text-text">
+                  {strategy.strategy?.name ??
+                    plain(strategy.reason, STRATEGY_LABELS)}
+                </p>
+                {strategy.strategy?.basis && (
+                  <Chip
+                    tone={
+                      strategy.strategy.basis === "accepted" ? "gain" : "warn"
+                    }
+                  >
+                    {
+                      plain(strategy.strategy.basis, STRATEGY_LABELS).split(
+                        ":",
+                      )[0]
+                    }
+                  </Chip>
+                )}
+              </div>
+            ) : (
+              <p className="text-dense text-text-3">{OVERVIEW.noStrategy}</p>
+            )}
+          </Panel>
+          <RiskPanel risk={state.summary?.risk} />
+        </Rise>
+      </div>
+
+      <div className="grid gap-4 xl:grid-cols-12">
+        <Rise className="xl:col-span-12">
           <Panel fill title={OVERVIEW.positions} flush>
             <Loadable
               state={current ? state.portfolioState : "ready"}
@@ -466,14 +511,7 @@ export function OverviewPage() {
             </Loadable>
           </Panel>
         </Rise>
-        <Rise className="xl:col-span-4">
-          <Panel fill title={OVERVIEW.alerts} flush>
-            <AlertList
-              alerts={state.summary?.alerts ?? []}
-              empty={OVERVIEW.noAlerts}
-            />
-          </Panel>
-        </Rise>
+
       </div>
 
       <div className="grid gap-4 xl:grid-cols-12">
