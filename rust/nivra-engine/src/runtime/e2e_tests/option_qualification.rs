@@ -20,6 +20,7 @@ use nivra_store::market_archive::options::{
     ContractMaster, OptionObservation, OptionPoll, OptionSpot, OptionTape, TapePoll,
 };
 use nivra_store::research_memory::Store;
+use std::fs;
 
 /// Buy the at-the-money call once, sized by the book, with a stop, and hold
 /// it.
@@ -418,15 +419,32 @@ fn e2e_failing_candidates_retire_and_never_crowd_out_a_newer_one() {
         session: None,
     };
     // Ten versions that fail on live chains, then a sound one, all frozen
-    // before the first shadow session: eleven versions for ten places.
+    // before the first shadow session: eleven versions for ten places. Half
+    // of the failing ones run a source whose file is later lost.
+    let lost = format!("{FAILS}-- this source file goes missing\n");
     let evening = at("2026-12-07".parse().unwrap(), 20 * 60);
+    let mut unreadable = Vec::new();
     for n in 0..10 {
         let params = serde_json::json!({"n": n});
-        let report = accepted_report(&c, FAILS, &params);
-        library
-            .register_options(FAILS.as_bytes(), &params, &report, author(), evening + n)
+        let source = if n % 2 == 0 { FAILS } else { lost.as_str() };
+        let report = accepted_report(&c, source, &params);
+        let (entry, _) = library
+            .register_options(source.as_bytes(), &params, &report, author(), evening + n)
             .unwrap();
+        if n % 2 == 1 {
+            unreadable.push(entry);
+        }
     }
+    // One unreadable source does not hide the rest of the library: the
+    // others still load, and each version that lost its source is scored
+    // with its own failure code.
+    let root = strategy_library::root(&c).unwrap();
+    fs::remove_file(
+        root.join("sources")
+            .join(format!("{}.luau", unreadable[0].source_sha256)),
+    )
+    .unwrap();
+    assert_eq!(library.options_entries().unwrap().len(), 5);
     let params = serde_json::json!({"stop_paise": 9_500});
     let report = accepted_report(&c, BUY_ONCE, &params);
     let (sound, _) = library
@@ -453,11 +471,24 @@ fn e2e_failing_candidates_retire_and_never_crowd_out_a_newer_one() {
     // second failed session and is not replayed again.
     assert_eq!(sound_rows, vec![1, 2, 3, 4]);
     assert_eq!(replayed, vec![10, 10, 3, 1]);
+    for entry in &unreadable {
+        let rows = midday_rows(&store, &entry.strategy_id);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.failures == 1
+            && row.inconclusive.as_deref() == Some("strategy_library_source_unreadable")));
+    }
     // The last night's rungs are derived on its final step.
     let retired = at_rung(&store, Rung::Retired);
     assert_eq!(retired.len(), 10);
     assert_eq!(
         at_rung(&store, Rung::Eligible),
-        vec![(sound.strategy_id, Some(SessionSlot::Midday))]
+        vec![(sound.strategy_id.clone(), Some(SessionSlot::Midday))]
     );
+    let selectable: Vec<_> = library
+        .selectable_options(Some(SessionSlot::Midday))
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.strategy_id)
+        .collect();
+    assert_eq!(selectable, vec![sound.strategy_id]);
 }

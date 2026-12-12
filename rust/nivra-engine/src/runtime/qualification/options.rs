@@ -22,20 +22,28 @@ const SLEEVE: SleeveId = SleeveId::Options;
 
 /// The options versions still to score on the session, in roster order. None
 /// when the options sleeve is off or there is no market archive to hold its
-/// tape. A version whose review cannot be read is kept, so its replay records
-/// why.
+/// tape. A version whose review, entry, source or report cannot be read is
+/// kept, so its replay records why and repeated failures retire it.
 pub(super) fn due(due: &Due<'_>, store: &Store) -> Result<Vec<Key>> {
     if !due.c.nifty_options.enabled || due.c.market_archive.is_none() {
         return Ok(Vec::new());
     }
+    let roster = due.library.options_roster()?;
     let mut versions = Vec::new();
-    for entry in due.library.options_entries()? {
+    for entry in roster.entries {
         if !matches!(due.library.options_refusal(&entry), Ok(Some(_))) {
             versions.push((
                 (entry.strategy_id, Some(entry.slot)),
                 entry.registered_at_ms,
             ));
         }
+    }
+    // An entry file that cannot be read was still registered before now.
+    for broken in roster.broken {
+        versions.push((
+            (broken.strategy_id, Some(broken.slot)),
+            broken.registered_at_ms.unwrap_or(0),
+        ));
     }
     // The version each slot runs is always scored, so it can be demoted.
     let policy = due.cfg.sleeve_policy(SLEEVE).ok();

@@ -244,14 +244,22 @@ fn settle(
         })
         .collect();
     // An options version's baseline is its accepted backtest's worst
-    // drawdown at the normal spread.
-    let options: Vec<(Key, Option<u64>)> = library
-        .options_entries()?
+    // drawdown at the normal spread. One that no longer loads has none, but
+    // still takes its rung from its failed rows.
+    let roster = library.options_roster()?;
+    let options: Vec<(Key, Option<u64>)> = roster
+        .entries
         .into_iter()
         .map(|entry| {
             let holdout = entry.summary["normal_spread"]["max_drawdown_bps"].as_u64();
             ((entry.strategy_id, Some(entry.slot)), holdout)
         })
+        .chain(
+            roster
+                .broken
+                .into_iter()
+                .map(|broken| ((broken.strategy_id, Some(broken.slot)), None)),
+        )
         .collect();
     for (sleeve, versions) in [
         (SleeveId::CashIntraday, intraday),

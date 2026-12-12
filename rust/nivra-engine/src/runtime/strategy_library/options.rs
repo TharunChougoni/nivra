@@ -135,6 +135,25 @@ fn entry_file_name(slot: SessionSlot, id: &str) -> String {
     format!("{}-{id}.json", slot.as_str())
 }
 
+/// The options library split by whether each entry loads.
+#[derive(Debug, Default)]
+pub(crate) struct OptionsRoster {
+    pub entries: Vec<OptionsEntry>,
+    pub broken: Vec<BrokenOptionsEntry>,
+}
+
+/// An options version whose entry, source or report cannot be read or no
+/// longer verifies. It is never selectable; qualification scores it
+/// inconclusive, so repeated failures retire it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BrokenOptionsEntry {
+    pub slot: SessionSlot,
+    pub strategy_id: String,
+    /// None when the entry file itself cannot be read.
+    pub registered_at_ms: Option<i64>,
+    pub code: String,
+}
+
 fn parse_entry_file_name(name: &str) -> Option<(SessionSlot, &str)> {
     let stem = name.strip_suffix(".json")?;
     let (slot, id) = stem.split_once('-')?;
@@ -214,6 +233,15 @@ impl Library {
         slot: SessionSlot,
         id: &str,
     ) -> Result<Option<OptionsEntry>> {
+        let Some(entry) = self.read_options_entry(slot, id)? else {
+            return Ok(None);
+        };
+        self.verify_options_entry(&entry, slot, id)?;
+        Ok(Some(entry))
+    }
+
+    /// Parse one slot-bound options entry file without checking what it names.
+    fn read_options_entry(&self, slot: SessionSlot, id: &str) -> Result<Option<OptionsEntry>> {
         if !nivra_core::hash::is_sha256_hex(id) {
             return Err("strategy_id_invalid".into());
         }
@@ -226,6 +254,18 @@ impl Library {
             &crate::read_bounded(&path, MAX_ENTRY_BYTES).map_err(|_| invalid())?,
         )
         .map_err(|_| invalid())?;
+        Ok(Some(entry))
+    }
+
+    /// Check a parsed options entry against its file name, source, review
+    /// and report.
+    fn verify_options_entry(
+        &self,
+        entry: &OptionsEntry,
+        slot: SessionSlot,
+        id: &str,
+    ) -> Result<()> {
+        let invalid = || "strategy_library_entry_invalid";
         let report_ok = crate::read_bounded(
             &self
                 .root
@@ -245,18 +285,25 @@ impl Library {
         {
             return Err(invalid().into());
         }
-        Ok(Some(entry))
+        Ok(())
     }
 
-    /// Every slot-bound options entry, oldest registration first. Pre-slot v1
-    /// files without a `<slot>-` prefix are ignored; an invalid v2 entry fails
-    /// the read.
+    /// Every slot-bound options entry that loads, oldest registration first.
     pub(crate) fn options_entries(&self) -> Result<Vec<OptionsEntry>> {
+        Ok(self.options_roster()?.entries)
+    }
+
+    /// Every slot-bound options entry, oldest registration first, split into
+    /// those that load and those that do not. Pre-slot v1 files without a
+    /// `<slot>-` prefix are ignored. One entry whose file, source or report
+    /// cannot be read or verified is set aside with its own failure code; the
+    /// rest still load.
+    pub(crate) fn options_roster(&self) -> Result<OptionsRoster> {
         let dir = self.root.join(ENTRIES);
+        let mut roster = OptionsRoster::default();
         if !dir.exists() {
-            return Ok(Vec::new());
+            return Ok(roster);
         }
-        let mut entries = Vec::new();
         for item in fs::read_dir(dir)? {
             let name = item?.file_name();
             let name = name.to_str().ok_or("strategy_library_entry_invalid")?;
@@ -268,19 +315,32 @@ impl Library {
                 // SessionSlot joined acceptance identity; ignore them cleanly.
                 continue;
             };
-            entries.push(
-                self.options_entry_for_slot(slot, id)?
-                    .ok_or("strategy_library_entry_invalid")?,
-            );
+            let broken = |registered_at_ms, error: Box<dyn std::error::Error>| BrokenOptionsEntry {
+                slot,
+                strategy_id: id.to_owned(),
+                registered_at_ms,
+                code: crate::runtime::failure_code(error.as_ref()),
+            };
+            match self.read_options_entry(slot, id) {
+                Ok(Some(entry)) => match self.verify_options_entry(&entry, slot, id) {
+                    Ok(()) => roster.entries.push(entry),
+                    Err(error) => roster
+                        .broken
+                        .push(broken(Some(entry.registered_at_ms), error)),
+                },
+                // Removed between the listing and the read.
+                Ok(None) => {}
+                Err(error) => roster.broken.push(broken(None, error)),
+            }
         }
-        entries.sort_by(|a, b| {
+        roster.entries.sort_by(|a, b| {
             (a.registered_at_ms, a.slot.as_str(), &a.strategy_id).cmp(&(
                 b.registered_at_ms,
                 b.slot.as_str(),
                 &b.strategy_id,
             ))
         });
-        Ok(entries)
+        Ok(roster)
     }
 
     /// The options entries the lane may select now, newest first: eligible

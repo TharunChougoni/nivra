@@ -484,6 +484,12 @@ and its static review, and the tool returns `library: { status, strategy_id }`.
 It is now a candidate for its slot, in shadow. See
 [who enters option positions](AGENT.md#who-enters-option-positions).
 
+An entry whose file, source or report can no longer be read or verified is
+set aside on its own: the other options versions still load, select and
+qualify. The scoreboard records the set-aside version's failure code (for
+example `strategy_library_source_unreadable`) as an inconclusive row each
+night, so it retires under the usual failed-session rule.
+
 #### Options shadow sessions
 
 A candidate becomes eligible for its slot after clean shadow sessions on the
