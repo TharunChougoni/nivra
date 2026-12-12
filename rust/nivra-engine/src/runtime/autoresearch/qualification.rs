@@ -137,6 +137,11 @@ pub(super) fn advance(
     if verdict != "keep" {
         return Ok("holdout_finished");
     }
+    store.funnel_count(
+        last_sealed,
+        nivra_store::research_memory::FunnelCount::PassedHoldout,
+        now,
+    )?;
     Ok(registered(
         c,
         store,

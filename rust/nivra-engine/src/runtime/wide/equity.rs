@@ -23,8 +23,6 @@ pub(crate) fn open(directory: &std::path::Path) -> Result<Connection> {
     db.busy_timeout(Duration::from_secs(1))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.pragma_update(None, "synchronous", "NORMAL")?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS sleeve_day(session TEXT PRIMARY KEY,opening TEXT NOT NULL,marks TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS slot_runner(slot TEXT NOT NULL,runner TEXT NOT NULL,PRIMARY KEY(slot,runner));")?;
     db.execute_batch(SCHEMA)
         .map_err(|_| "equity_checkpoint_open_failed")?;
     // Older checkpoints have no per-sleeve evidence. Leave them NULL.

@@ -81,6 +81,14 @@ pub(crate) fn minute_to_millis(date: NaiveDate, minute: u32) -> Option<i64> {
     base.checked_add(i64::from(minute).checked_mul(60_000)?)
 }
 pub(crate) fn valid_instrument_key(key: &str) -> bool {
+    if let Some(id) = key.strip_prefix("NSE_INDEX|") {
+        return key.len() <= 160
+            && !id.is_empty()
+            && id.trim() == id
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_'));
+    }
     !key.is_empty()
         && key.len() <= 160
         && key

@@ -102,7 +102,7 @@ pub(super) fn read(
             let nights=store.funnel_before(NaiveDate::from_ymd_opt(9999,12,31).ok_or("date_invalid")?,14).map_err(|e|e.0)?.into_iter().map(|n|json!({
                 "night":n.night,"plan_state":n.plan_state,"goal_turns":n.goal_turns,"blocking_reason":n.blocking_reason,
                 "backtests":{"bars":n.bar_backtests,"minute":n.minute_backtests,"quote_replay":n.quote_replay_backtests,"option":n.option_backtests,"total":n.backtests()},
-                "verdicts":n.verdicts,"registrations":n.registrations,"progressed":n.progressed()
+                "passed_holdout":n.passed_holdout,"verdicts":n.verdicts,"registrations":n.registrations,"progressed":n.progressed()
             })).collect::<Vec<_>>();
             return Ok(json!({"v":1,"nights":nights,"jobs":store.job_counts().map_err(|e|e.0)?}));
         }

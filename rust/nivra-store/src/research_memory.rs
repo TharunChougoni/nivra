@@ -39,7 +39,7 @@ pub use shadow::{ShadowPlan, ShadowState, ShadowWindow};
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// A bounded snake_case failure code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +138,10 @@ impl Store {
         }
         if (1..4).contains(&version) {
             migrate_v3_to_v4(&db)?;
+        }
+        if version < 5 && !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('research_funnel') WHERE name='passed_holdout')",[],|r|r.get::<_,bool>(0))? {
+            // Old nights have no separate count. Leave those values unknown.
+            db.execute_batch("ALTER TABLE research_funnel ADD COLUMN passed_holdout INTEGER")?;
         }
         db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {

@@ -165,7 +165,10 @@ impl ViewBuilder {
             return Ok(());
         };
         if self.equity.is_none() {
-            self.equity = Some(equity::open(&self.directory)?);
+            let db = equity::open(&self.directory)?;
+            db.execute_batch("CREATE TABLE IF NOT EXISTS sleeve_day(session TEXT PRIMARY KEY,opening TEXT NOT NULL,marks TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS slot_runner(slot TEXT NOT NULL,runner TEXT NOT NULL,PRIMARY KEY(slot,runner));")?;
+            self.equity = Some(db);
         }
         let db = self
             .equity
@@ -315,6 +318,7 @@ impl ViewBuilder {
         v_json["qualification_policy"] =
             serde_json::json!(c.planner.as_ref().map(|p| p.qualification_policy()));
         v_json["options_authority"] = options_authority(&p, slots);
+        v_json["chart_indices"] = serde_json::json!({"nifty":c.nifty_options.underlying_key,"indices":c.index_feeds.keys});
         v_json["swing_plan"] = swing_plan;
         v_json["risk"] = risk;
         v_json["position_origins"] = serde_json::json!(

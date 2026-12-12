@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+- The dashboard groups pages under Trade, Research, Look and System. Charts loads on demand and compares holdings and a browser watchlist with Nifty. Restart the new binary and refresh the dashboard. Existing links still open.
+
 - The dashboard now separates sleeve money, execution and daily history. Restart the new binary and refresh the page. The dashboard automatically adds sleeve_day and slot_runner to each session’s equity.sqlite when opened. Earlier sessions retain their existing checkpoints.
 
-- Dashboard research now shows nightly progress, qualification and a session scoreboard. Upgrade by restarting the new binary and refreshing the dashboard. No database migration is required.
+- Dashboard research now shows nightly progress, qualification and a session scoreboard. Upgrade by restarting the new binary and refreshing the dashboard. The first writable research-store open upgrades research.sqlite to v5, adding research_funnel.passed_holdout. Older nights keep an unknown pass count. Restart the paper worker before using a read-only dashboard.
 
 ### Changed (breaking)
 

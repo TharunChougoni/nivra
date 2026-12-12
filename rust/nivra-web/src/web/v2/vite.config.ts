@@ -10,7 +10,7 @@ async function mockPlugins(
   return [(await import("./scripts/mock-api")).mockApi()];
 }
 // The bundle is exactly what web/mod.rs embeds: index.html, app.js, app.css,
-// inter.woff2 and the lazily loaded uPlot.esm.js chunk.
+// inter.woff2 and the lazy uPlot.esm.js and Charts.js chunks.
 export default defineConfig(async ({ command }) => ({
   base: "/",
   plugins: [react(), tailwindcss(), ...(await mockPlugins(command))],

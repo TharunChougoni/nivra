@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { useRead, useRevision } from "../reads";
-import { desks, stages, progressText as t, plain } from "../labels";
+import {
+  desks,
+  stages,
+  progressText as t,
+  versionName,
+  plain,
+} from "../labels";
 import { amount, count, percentPoints } from "../data";
 import type {
   Desk,
@@ -41,7 +47,7 @@ export function Identity({ v }: { v: Version }) {
       title={plain(v.reason)}
     >
       <span style={{ color: colour(v.sleeve) }}>
-        {plain(v.version)} {v.slot && plain(v.slot)}
+        {versionName(v.version)} {v.slot && plain(v.slot)}
       </span>
       {v.pinned && <Chip tone="accent">{t.pin}</Chip>}
       {v.disabled && <Chip tone="warn">{t.disabled}</Chip>}
@@ -71,7 +77,8 @@ export function Funnel({
         [t.turns, n.goal_turns],
         ...kinds.map((k) => [t.kinds[k], n.backtests[k]]),
         [t.verdicts, n.verdicts],
-        [t.holdout, n.registrations],
+        [t.holdout, n.passed_holdout ?? "—"],
+        [t.registered, n.registrations],
         ...(running == null ? [] : [[stages.running, running]]),
       ].map(([label, value]) => (
         <div
@@ -104,8 +111,9 @@ function Plan({ night: n }: { night: ResearchNight }) {
   );
 }
 export function ProgressPage() {
-  const revision=useRevision("agent"),p = useRead((a) => a.progress(),revision),
-    q = useRead((a) => a.qualification(),revision),
+  const revision = useRevision("agent"),
+    p = useRead((a) => a.progress(), revision),
+    q = useRead((a) => a.qualification(), revision),
     rows = q.value?.rows ?? [],
     nights = p.value?.nights ?? [],
     n = nights[0],
@@ -161,7 +169,10 @@ export function ProgressPage() {
       <div className="grid gap-4 lg:grid-cols-3">
         <Panel className="lg:col-span-2" title={t.plan} eyebrow={n?.night}>
           {n?.plan_state === "written" ? (
-            <><Chip tone="gain">{t.written}</Chip><Plan key={n.night} night={n} /></>
+            <>
+              <Chip tone="gain">{t.written}</Chip>
+              <Plan key={n.night} night={n} />
+            </>
           ) : n?.plan_state === "plan_model_unavailable" ? (
             t.unavailable
           ) : n?.plan_state ? (
@@ -276,7 +287,10 @@ export function ScoreboardPage() {
     cursor: "",
   });
   const [pick, select] = useState<{ v: Version; date: string; s?: Score }>();
-  const result = useRead((a) => a.scoreboard(filters), JSON.stringify(filters)+useRevision("agent")),
+  const result = useRead(
+      (a) => a.scoreboard(filters),
+      JSON.stringify(filters) + useRevision("agent"),
+    ),
     b = result.value;
   const max = Math.max(
     1,

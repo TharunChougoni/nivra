@@ -66,12 +66,18 @@ test("navigation reaches every page and the command palette runs commands", asyn
   await screen.findByRole("heading", { name: "Overview" });
   const nav = screen.getAllByRole("navigation", { name: "Pages" })[0];
   for (const [label, heading] of [
-    ["Portfolio", "Portfolio"],
+    ["Portfolio & fills", "Portfolio & fills"],
     ["Instruments", "Instruments"],
     ["Model lanes", "Model lanes"],
     ["Scanner", "Scanner"],
-    ["Strategies", "Strategies"],
-    ["Backtest", "Backtest"],
+    ["Options", "Options"],
+    ["Intraday cash", "Intraday cash"],
+    ["Swing", "Swing"],
+    ["Progress & qualification", "Progress & qualification"],
+    ["Scoreboard", "Scoreboard"],
+    ["Idea lineage & notes", "Idea lineage & notes"],
+    ["Charts", "Charts"],
+    ["Backtest lab", "Backtest lab"],
     ["Sessions", "Sessions"],
     ["Health", "Health"],
   ]) {

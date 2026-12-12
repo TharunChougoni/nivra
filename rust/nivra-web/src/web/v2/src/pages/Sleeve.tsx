@@ -9,6 +9,7 @@ import {
   plain,
   OVERVIEW,
   riskLatchLabel,
+  versionName,
 } from "../labels";
 import {
   amount,
@@ -343,8 +344,9 @@ function Money({ desk }: { desk: Desk }) {
                     )}
                   </div>
                   <p>
-                    {slots?.observed?.[k]?.map((v) => plain(v)).join(" · ") ||
-                      "—"}
+                    {slots?.observed?.[k]
+                      ?.map((v) => versionName(v))
+                      .join(" · ") || "—"}
                   </p>
                   {amount(p?.slot_net[k])}
                 </div>
@@ -375,7 +377,8 @@ function Money({ desk }: { desk: Desk }) {
                 <div className="text-caption text-text-3">
                   {datetime(v.at_ms)} {v.slot && plain(v.slot)}
                 </div>
-                {plain(v.action ?? v.state)} · {v.choice && plain(v.choice)}{" "}
+                {plain(v.action ?? v.state)} ·{" "}
+                {v.choice && versionName(v.choice)}{" "}
                 <Chip>{plain(v.verdict ?? v.state)}</Chip>
                 {v.advantage != null && (
                   <span className="num">
@@ -447,9 +450,11 @@ export function SleevePage({ desk }: { desk: Desk }) {
             <Panel title={t.plan}>
               {plan?.present ? (
                 <>
-                  {plain(plan.strategy_id)} · {t.pending} {plan.pending} ·{" "}
-                  {t.filled} {plan.filled} · {t.abandoned}{" "}
-                  {plan.orders_total - plan.pending - plan.filled}
+                  {plan.strategy_id
+                    ? versionName(plan.strategy_id)
+                    : plain(null)}{" "}
+                  · {t.pending} {plan.pending} · {t.filled} {plan.filled} ·{" "}
+                  {t.abandoned} {plan.orders_total - plan.pending - plan.filled}
                 </>
               ) : (
                 r.empty

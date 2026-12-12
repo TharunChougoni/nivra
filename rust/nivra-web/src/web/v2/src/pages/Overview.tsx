@@ -62,13 +62,7 @@ import {
   StatusMark,
   signTone,
 } from "../ui/primitives";
-import {
-  PositionsTable,
-  RiskPanel,
-  Signed,
-  compactInr,
-  price,
-} from "./shared";
+import { PositionsTable, RiskPanel, Signed, compactInr, price } from "./shared";
 
 function PanelLink({ href, children }: { href: string; children: string }) {
   return (
@@ -121,7 +115,17 @@ export function OverviewPage() {
   );
   const sleeves = state.portfolio?.sleeves ?? state.summary?.sleeves ?? null;
   const { stats: performance, versions } = useDeskData();
-  const dayNet=current&&sleeves?.length&&sleeves.every(s=>numeric(s.opening_equity)!==null&&numeric(s.equity)!==null)?sleeves.reduce((n,s)=>n+Number(s.equity)-Number(s.opening_equity),0):stats.dayNet;
+  const dayNet =
+    current &&
+    sleeves?.length &&
+    sleeves.every(
+      (s) => numeric(s.opening_equity) !== null && numeric(s.equity) !== null,
+    )
+      ? sleeves.reduce(
+          (n, s) => n + Number(s.equity) - Number(s.opening_equity),
+          0,
+        )
+      : stats.dayNet;
   const strategy = state.summary?.strategy_execution;
   // The last selection decision per sleeve, read from the record file and the
   // trigger journal. A refresh reads them and starts no turn.
@@ -511,7 +515,6 @@ export function OverviewPage() {
             </Loadable>
           </Panel>
         </Rise>
-
       </div>
 
       <div className="grid gap-4 xl:grid-cols-12">

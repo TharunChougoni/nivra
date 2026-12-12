@@ -19,6 +19,7 @@ pub enum FunnelCount {
     OptionBacktest,
     /// An experiment or an option backtest was graded keep or reject.
     Verdict,
+    PassedHoldout,
     /// A new strategy version entered the library.
     Registration,
 }
@@ -31,6 +32,7 @@ impl FunnelCount {
             Self::QuoteReplayBacktest => "quote_replay_backtests",
             Self::MinuteBacktest => "minute_backtests",
             Self::OptionBacktest => "option_backtests",
+            Self::PassedHoldout => "passed_holdout",
             Self::Verdict => "verdicts",
             Self::Registration => "registrations",
         }
@@ -56,6 +58,7 @@ pub struct FunnelNight {
     pub quote_replay_backtests: u32,
     pub minute_backtests: u32,
     pub option_backtests: u32,
+    pub passed_holdout: Option<u32>,
     pub verdicts: u32,
     pub registrations: u32,
     pub runnable: Option<Runnable>,
@@ -80,7 +83,7 @@ impl FunnelNight {
     }
 }
 
-const FUNNEL: &str = "SELECT night,plan_state,goal_turns,bar_backtests,quote_replay_backtests,minute_backtests,option_backtests,verdicts,registrations,runnable_cash_intraday,runnable_options,runnable_cash_swing,blocking_reason,blocking_at_ms,alerted_at_ms,updated_at_ms FROM research_funnel";
+const FUNNEL: &str = "SELECT night,plan_state,goal_turns,bar_backtests,quote_replay_backtests,minute_backtests,option_backtests,verdicts,registrations,runnable_cash_intraday,runnable_options,runnable_cash_swing,blocking_reason,blocking_at_ms,alerted_at_ms,updated_at_ms,passed_holdout FROM research_funnel";
 
 fn funnel_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FunnelNight> {
     let night: String = row.get(0)?;
@@ -113,13 +116,14 @@ fn funnel_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FunnelNight> {
         blocking_at_ms: row.get(13)?,
         alerted_at_ms: row.get(14)?,
         updated_at_ms: row.get(15)?,
+        passed_holdout: row.get(16)?,
     })
 }
 
 impl Store {
     fn touch_night(&self, night: NaiveDate, now: i64) -> Result<()> {
         self.db.execute(
-            "INSERT INTO research_funnel(night,updated_at_ms) VALUES(?1,?2)
+            "INSERT INTO research_funnel(night,updated_at_ms,passed_holdout) VALUES(?1,?2,0)
              ON CONFLICT(night) DO UPDATE SET updated_at_ms=excluded.updated_at_ms",
             params![night.to_string(), now],
         )?;

@@ -655,7 +655,12 @@ fn v2_migrates_in_place_and_unassigned_ideas_and_findings_are_retained() {
             "campaign_id INTEGER NOT NULL REFERENCES campaign(id),",
             1,
         );
-        conn.execute_batch(&v2_schema).unwrap();
+        conn.execute_batch(&v2_schema.replace("  passed_holdout INTEGER,", ""))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO research_funnel(night,updated_at_ms) VALUES('2026-10-29',1)",
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO campaign(id,name,segment,protocol_version,manifest_digest,development_from,development_to,selection_from,trial_cap,status,created_at_ms)
              VALUES(1,'bars-v2','nse_eq',2,'m','2025-11-01','2026-11-26','2026-08-26',10,'active',1)",
@@ -689,6 +694,14 @@ fn v2_migrates_in_place_and_unassigned_ideas_and_findings_are_retained() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
+    let old = "2026-10-29".parse().unwrap();
+    let new = "2026-10-30".parse().unwrap();
+    assert_eq!(store.funnel(old).unwrap().unwrap().passed_holdout, None);
+    store
+        .funnel_count(new, FunnelCount::PassedHoldout, 2)
+        .unwrap();
+    let night = store.funnel(new).unwrap().unwrap();
+    assert_eq!((night.passed_holdout, night.registrations), (Some(1), 0));
     assert_eq!(store.idea(1).unwrap().unwrap().campaign_id, Some(1));
     assert_eq!(store.finding(1).unwrap().unwrap().experiment_id, Some(1));
 

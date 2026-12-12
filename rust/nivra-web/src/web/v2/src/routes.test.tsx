@@ -28,7 +28,7 @@ test("every route shows its recorded data from the fixture day", async () => {
   assert.match(text(), /Paper risk/);
   assert.match(text(), /Complete marks/);
 
-  await page("#/portfolio", "Portfolio");
+  await page("#/portfolio", "Portfolio & fills");
   await waitFor(() => assert.match(text(), /RELIANCE/));
   assert.match(text(), /Order lifecycle/);
   assert.match(text(), /Quote older than the freshness gate/);
@@ -67,7 +67,10 @@ test("every route shows its recorded data from the fixture day", async () => {
 
 test("research shows the loop, its turns, record, workspace and trigger journal", async () => {
   await mountWorkspace({ hash: "#/research" });
-  await screen.findByRole("heading", { level: 1, name: "Research" });
+  await screen.findByRole("heading", {
+    level: 1,
+    name: "Idea lineage & notes",
+  });
   await waitFor(() => assert.match(text(), /Waiting for the session to close/));
   assert.match(text(), /17 \/ 40/);
   await waitFor(() =>
@@ -138,7 +141,10 @@ test("strategies show the run with its forward test beside it", async () => {
   assert.match(body, /The strategy ran past its time limit/);
   assert.match(text(), /Refused: no fresh quote/);
   const options = screen.getByRole("region", { name: "Options strategy" });
-  assert.match(options.textContent ?? "", /Nifty option opening range breakout/);
+  assert.match(
+    options.textContent ?? "",
+    /Nifty option opening range breakout/,
+  );
   assert.match(
     options.textContent ?? "",
     /Watching 14 contracts near the money; 9 affordable/,
@@ -173,7 +179,7 @@ test("strategies show the run with its forward test beside it", async () => {
 
 test("backtest loads the example, replays it and keeps the hashes", async () => {
   await mountWorkspace({ hash: "#/backtest" });
-  await screen.findByRole("heading", { level: 1, name: "Backtest" });
+  await screen.findByRole("heading", { level: 1, name: "Backtest lab" });
   await act(async () =>
     fireEvent.click(screen.getByRole("button", { name: "Load the example" })),
   );
@@ -259,10 +265,7 @@ test("risk reducing mode and degraded coverage render in plain language", async 
     riskPanel.textContent ?? "",
     /Nifty options: daily loss limit reached/,
   );
-  assert.match(
-    text(),
-    /New entries are paused by the risk limit/,
-  );
+  assert.match(text(), /New entries are paused by the risk limit/);
 });
 
 /** One selection history row with the fixture's own ids. */
@@ -311,9 +314,7 @@ test("strategies render the selection record: decision, evidence, statuses", asy
   // A configured fallback is a distinct status from the active strategy.
   assert.match(body, /Configured fallback/);
   // The lane-authored record links to the turn that made it.
-  assert.ok(
-    screen.getByRole("link", { name: "Read the turn that decided" }),
-  );
+  assert.ok(screen.getByRole("link", { name: "Read the turn that decided" }));
 });
 
 test("selection history keeps no-history, deferred, rejected, zero and identity statuses distinct", async () => {
@@ -324,8 +325,14 @@ test("selection history keeps no-history, deferred, rejected, zero and identity 
       challenger: "strat-vwap-v1-ea2cc5b8",
       evidence: { status: "completed" },
       comparable: {
-        incumbent: { run_id: "strat-orb-v3-2faedb3a", net_pnl_after_costs: "0" },
-        challenger: { run_id: "strat-vwap-v1-ea2cc5b8", net_pnl_after_costs: "0" },
+        incumbent: {
+          run_id: "strat-orb-v3-2faedb3a",
+          net_pnl_after_costs: "0",
+        },
+        challenger: {
+          run_id: "strat-vwap-v1-ea2cc5b8",
+          net_pnl_after_costs: "0",
+        },
         common_dates: 0,
       },
       decision: {
@@ -436,7 +443,11 @@ test("the sleeve row names its writer, risk, marks and inherited lots", async ()
             entries: {
               status: "active",
               reason: null,
-              assignment: { sleeve: "cash_intraday", writer: "strat-abc", generation: 4 },
+              assignment: {
+                sleeve: "cash_intraday",
+                writer: "strat-abc",
+                generation: 4,
+              },
               writers: [
                 { kind: "strategy_run", id: "strat-abc", basis: "accepted" },
               ],
@@ -595,4 +606,70 @@ test("Overview separates sleeve curves, holdings and desk outcomes", async () =>
   assert.doesNotMatch(options.textContent ?? "", /SYN/);
   fireEvent.click(within(stocks).getByText("Price since entry"));
   await within(stocks).findByRole("figure", { name: "SYN price since entry" });
+});
+
+test("a shadow score opens its evidence and sleeve tabs stay scoped", async () => {
+  await mountWorkspace({
+    hash: "#/scoreboard",
+    patch: {
+      scoreboard: () => ({
+        sessions: ["2026-10-29", "2026-10-28"],
+        rows: [
+          {
+            sleeve: "options",
+            slot: "midday",
+            version: "breakout",
+            stage: "candidate",
+            scores: [
+              {
+                session: "2026-10-29",
+                inconclusive: "option_chain_missing",
+                net_pnl: "0",
+                trades: 0,
+                regime_tags: ["range_bound"],
+              },
+            ],
+          },
+        ],
+      }),
+    },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "?" }));
+  await screen.findByText("Option chain missing");
+  assert.match(text(), /Range bound/);
+  await page("#/sleeve/options", "Options");
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Execution" }), {
+    button: 0,
+  });
+  await screen.findByText(/Watching 14 contracts near the money/);
+  assert.doesNotMatch(text(), /strat-vwap-v1-ea2cc5b8/);
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "History" }), {
+    button: 0,
+  });
+  await screen.findByText("Daily results");
+});
+
+test("the lazy chart wall renders the configured index candles", async () => {
+  await mountWorkspace({
+    hash: "#/charts",
+    patch: {
+      summary: (b) => ({
+        ...b,
+        chart_indices: { nifty: "NSE_INDEX|Nifty 50", indices: [] },
+      }),
+      series: (b) =>
+        b.kind === "account-equity"
+          ? b
+          : {
+              ...b,
+              unavailable: false,
+              points: [
+                { at: 1761729300000, open: 10, high: 12, low: 9, close: 11 },
+              ],
+            },
+    },
+  });
+  await screen.findByRole("img", { name: "Nifty 50" });
+  fireEvent.click(screen.getByRole("button", { name: "1Y" }));
+  await screen.findByRole("img", { name: "Nifty 50" });
 });

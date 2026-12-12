@@ -131,9 +131,46 @@ test("the holding chart starts at the opening fill and ends at the recorded mark
   assert.equal(holdingCurve(first, [], last, 120)[1].gap, true);
 });
 
-import {rebased} from "./series"
-test("sleeve returns use allocation and retain missing marks",()=>{
-const p=[{at:1,value:120},{at:2,value:null}]
-assert.deepEqual(rebased(p,100).map(x=>x.value),[20,null])
-assert.equal(rebased(p,0)[0].value,null)
-})
+import { rebased } from "./series";
+test("sleeve returns use allocation and retain missing marks", () => {
+  const p = [
+    { at: 1, value: 120 },
+    { at: 2, value: null },
+  ];
+  assert.deepEqual(
+    rebased(p, 100).map((x) => x.value),
+    [20, null],
+  );
+  assert.equal(rebased(p, 0)[0].value, null);
+});
+
+import { relative, windowFor, parallelReads, day } from "./wall";
+test("charts only compare shared bars and bound archive ranges and concurrent reads", async () => {
+  const points = [
+    { at: 1, value: 10 },
+    { at: 2, value: 11 },
+    { at: 3, value: 12 },
+  ];
+  const compared = relative(points, [
+    { at: 1, value: 20 },
+    { at: 3, value: 22 },
+  ]);
+  assert.equal(compared[1].value, null);
+  assert.equal(compared[2].value?.toFixed(1), "10.0");
+  assert.equal(windowFor("entry", 400 * day, 1).from, 34 * day);
+  assert.equal(windowFor("week", 400 * day).kind, "archive-minute-bar");
+  assert.equal(windowFor("month", 400 * day).kind, "archive-daily-bar");
+  const run = parallelReads(3);
+  let active = 0,
+    peak = 0;
+  await Promise.all(
+    points.concat(points).map(() =>
+      run(async () => {
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+      }),
+    ),
+  );
+  assert.equal(peak, 3);
+});

@@ -367,6 +367,7 @@ export interface ResearchLoopStatus {
 }
 /** One research night's funnel: from goal turns to runnable library versions. */
 export interface ResearchNight {
+  passed_holdout?:number|null;
   night: string;
   plan_state?: string | null;
   goal_turns: number;
@@ -493,6 +494,7 @@ export interface StrategyExecution {
   } | null;
 }
 export interface SummaryResponse extends Envelope {
+  chart_indices?:{nifty:string;indices:string[]};
   options_authority?:{slots:Record<string,{entry_from:number;entry_until:number;flatten_at:number}>;observed?:Record<string,string[]>};swing_plan?:{present:boolean;strategy_id?:string;pending:number;filled:number;orders_total:number};
   revisions?: Revisions;
   strategy_execution?: StrategyExecution | null;

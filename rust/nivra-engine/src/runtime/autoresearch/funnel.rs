@@ -60,6 +60,7 @@ pub(super) fn record_answer(
     match tool {
         Tool::Experiment => {
             let experiment = &answer["experiment"];
+            record_quote_acceptance(store, night, answer, now)?;
             counts.push(match experiment["stage"].as_str() {
                 Some("quote_replay") => FunnelCount::QuoteReplayBacktest,
                 _ => FunnelCount::BarBacktest,
@@ -71,6 +72,9 @@ pub(super) fn record_answer(
         Tool::Minute => counts.push(FunnelCount::MinuteBacktest),
         Tool::Option => {
             counts.push(FunnelCount::OptionBacktest);
+            if answer["acceptance"]["passed"] == true {
+                counts.push(FunnelCount::PassedHoldout);
+            }
             if !answer["acceptance"].is_null() {
                 counts.push(FunnelCount::Verdict);
             }
@@ -84,6 +88,25 @@ pub(super) fn record_answer(
     }
     for count in counts {
         store.funnel_count(night, count, now)?;
+    }
+    Ok(())
+}
+
+/// A replay can pass the held-out window while its library write fails.
+pub(super) fn record_quote_acceptance(
+    store: &Store,
+    night: NaiveDate,
+    answer: &Value,
+    now: i64,
+) -> Result<()> {
+    if answer["acceptance"]["verdict"] == "accepted" {
+        store.funnel_count(night, FunnelCount::PassedHoldout, now)?;
+        if matches!(
+            answer["acceptance"]["registration"].as_str(),
+            Some("registered" | "reaccepted")
+        ) {
+            store.funnel_count(night, FunnelCount::Registration, now)?;
+        }
     }
     Ok(())
 }

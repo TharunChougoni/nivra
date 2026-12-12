@@ -107,6 +107,15 @@ export function fixtureFetch(options: FixtureOptions = {}): Fetch {
       case "backtest/example":
         body = data.example;
         break;
+      case "research/progress":
+        body = { nights: [], jobs: {} };
+        break;
+      case "qualification":
+      case "scoreboard":
+      case "desk-decisions":
+      case "sleeves/performance":
+        body = { rows: [], sessions: [], next: null };
+        break;
       case "research":
         body = researchAt(data, now);
         break;

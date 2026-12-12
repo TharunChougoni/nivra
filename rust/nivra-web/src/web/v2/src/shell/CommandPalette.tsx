@@ -94,14 +94,16 @@ export function CommandPalette({
   }, [query, open, app]);
 
   const commands = useMemo<PaletteCommand[]>(() => {
-    const pages = (Object.keys(NAV) as RouteName[]).map((name) => ({
-      id: `page:${name}`,
-      group: SHELL.paletteGroups.pages,
-      label: NAV[name].label,
-      hint: NAV[name].hint,
-      icon: ROUTE_ICONS[name],
-      run: () => navigate(win, name),
-    }));
+    const pages = (Object.keys(NAV) as RouteName[])
+      .filter((n) => n !== "strategies")
+      .map((name) => ({
+        id: `page:${name}`,
+        group: SHELL.paletteGroups.pages,
+        label: NAV[name].label,
+        hint: NAV[name].hint,
+        icon: ROUTE_ICONS[name],
+        run: () => navigate(win, name),
+      }));
     const actions: PaletteCommand[] = [
       {
         id: "refresh",

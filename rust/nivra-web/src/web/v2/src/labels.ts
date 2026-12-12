@@ -820,28 +820,29 @@ export const NAV = {
   },
   "sleeve/options":{label:"Options",group:"Trade",hint:"Nifty options by trading window"},"sleeve/intraday":{label:"Intraday cash",group:"Trade",hint:"Cash positions for this session"},"sleeve/swing":{label:"Swing",group:"Trade",hint:"Delivery positions held across sessions"},
   portfolio: {
-    label: "Portfolio",
+    label: "Portfolio & fills",
     group: "Trade",
     hint: "Positions, orders, fills and plans",
   },
+  charts:{label:"Charts",group:"Look",hint:"Nifty, holdings and your watchlist"},
   instruments: {
     label: "Instruments",
-    group: "Trade",
+    group: "Look",
     hint: "Catalog, option chains and price history",
   },
   lanes: {
     label: "Model lanes",
-    group: "Agents",
+    group: "System",
     hint: "What the equity, review and research lanes did and said",
   },
   research: {
-    label: "Research",
-    group: "Agents",
+    label: "Idea lineage & notes",
+    group: "Research",
     hint: "The research loop, its turns, record, notes and strategy documents",
   },
   scanner: {
     label: "Scanner",
-    group: "Market",
+    group: "Look",
     hint: "Prospects, coverage and missing instruments",
   },
   strategies: {
@@ -850,8 +851,8 @@ export const NAV = {
     hint: "The running strategy, its forward test and research",
   },
   backtest: {
-    label: "Backtest",
-    group: "Research",
+    label: "Backtest lab",
+    group: "System",
     hint: "Replay a manifest and its quotes offline",
   },
   sessions: {
@@ -867,9 +868,8 @@ export const NAV = {
 } as const;
 export const NAV_GROUPS = [
   "Trade",
-  "Agents",
-  "Market",
   "Research",
+  "Look",
   "System",
 ] as const;
 
@@ -1076,7 +1076,7 @@ export const OVERVIEW = {
   vsCapital: "vs capital",
   capital: "Capital",
   today: "Today's change",
-  todayHint: "Last recorded equity checkpoint minus the first one today",
+  todayHint: "Change from opening equity, or the first checkpoint when opening equity is unavailable",
   cash: "Cash",
   exposure: "Exposure",
   fees: "Fees paid",
@@ -1818,7 +1818,13 @@ export const RISK_TEXT = {
 export const desks={options:"Options",cash_intraday:"Intraday cash",cash_swing:"Swing"};
 export const stages={candidate:"Trying out",eligible:"Qualified",running:"Running on paper",demoted:"Demoted",retired:"Retired"};
 export const progressText={
-plan:"Night plan", written:"Written", failed:"Failed", unavailable:"Model unavailable",jobs:"Lane jobs",night:"Research last night",history:"Backtests over 14 nights",board:"Qualification",near:"Closest to qualifying",pin:"Owner pin",disabled:"Disabled",version:"Version",clean:"Clean sessions",last:"Last result",waiting:"Days waiting",test:"Backtest",passed:"Passed",empty:"No results yet",error:"Could not load results",loading:"Loading…",all:"All sleeves",any:"All stages",sessions:"Sessions",next:"Next",prev:"Previous",details:"Session details",missing:"Not scored",breach:"Broke a rule",unknown:"Inconclusive",registered:"Registered",holdout:"Passed holdout and registered",turns:"Model turns",verdicts:"Verdicts",block:"First blocker",trades:"Trades",drawdown:"Drawdown",actions:"Actions",refusals:"Refusals",failures:"Failures",net:"After fees",tags:"Market conditions",sleeve:"Sleeve",
+plan:"Night plan", written:"Written", failed:"Failed", unavailable:"Model unavailable",jobs:"Lane jobs",night:"Research last night",history:"Backtests over 14 nights",board:"Qualification",near:"Closest to qualifying",pin:"Owner pin",disabled:"Disabled",version:"Version",clean:"Clean sessions",last:"Last result",waiting:"Days waiting",test:"Backtest",passed:"Passed",empty:"No results yet",error:"Could not load results",loading:"Loading…",all:"All sleeves",any:"All stages",sessions:"Sessions",next:"Next",prev:"Previous",details:"Session details",missing:"Not scored",breach:"Broke a rule",unknown:"Inconclusive",registered:"Registered",holdout:"Passed holdout",turns:"Model turns",verdicts:"Verdicts",block:"First blocker",trades:"Trades",drawdown:"Drawdown",actions:"Actions",refusals:"Refusals",failures:"Failures",net:"After fees",tags:"Market conditions",sleeve:"Sleeve",
 kinds:{bars:"Bars",minute:"Minute",quote_replay:"Quote replay",option:"Options"},states:{queued:"Queued",running:"Running",failed:"Failed",expired:"Expired"}
 }
 export const moneyText={tabs:{money:"Money",execution:"Execution",history:"History"},today:"Today after fees",five:"Five sessions",since:"Since start",rate:"Win rate",avgWin:"Average win",avgLoss:"Average loss",fees:"Fees",drawdown:"Deepest daily drawdown",trades:"Completed trades",room:"Loss room left",open:"Open positions",returns:"Return on allocated capital",curve:"Sleeve equity",limit:"Daily loss limit",stop:"Stop",capital:"Capital",windows:"Options windows",holdings:"Holdings",timeline:"Desk decisions",fills:"Today’s fills",history:"Daily results",needs:"Needs you",exit:"Protective exit",noLimit:"No daily limit",stand:"Stand down",plan:"Opening rebalance",pending:"Pending",filled:"Filled",abandoned:"Abandoned",grade:"Advantage",noTrades:"No fills today",clear:"No active latches",active:"Entries paused",days:["Sun","Mon","Tue","Wed","Thu","Fri","Sat"],fallback:"Fallback",waiting:"Awaiting grade",slotWindow:(from:string,until:string,flat:string)=>from+"–"+until+" · Close by "+flat}
+export const wallText={nifty:"Nifty 50",ranges:{day:"1D",week:"5D",month:"1M",year:"1Y",entry:"Since entry"},range:"Time range",relative:"% vs Nifty",price:"Price",watch:"Watchlist",search:"Find a symbol",remove:"Remove",add:"Add",indices:"Indices",portfolio:"Holdings",entry:"Options entry",exit:"Options exit",open:"Open",high:"High",low:"Low",close:"Close",limited:"Showing the available part of this range",noEntry:"No open position",noStorage:"Watchlist changes will last for this visit",bar:"Prices",unknown:"Unnamed instrument"}
+
+export function versionName(id:string){
+ if (/^[a-f0-9]{32,}$/i.test(id)) return `Strategy ${shortId(id).text}`
+ return plain(id.replace(/^fallback:/,""),REFERENCE_STRATEGY_LABELS)
+}

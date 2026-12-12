@@ -502,6 +502,7 @@ pub(crate) fn build_summary_envelope(view: &serde_json::Value) -> serde_json::Va
     body["model_led"] = view["model_led"].clone();
     body["capital"] = view["capital"].clone();
     body["sleeves"] = view["sleeves"].clone();
+    body["chart_indices"] = view["chart_indices"].clone();
     body["cash"] = portfolio["cash"].clone();
     body["equity"] = view_equity(view)
         .map(serde_json::Value::String)

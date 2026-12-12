@@ -75,7 +75,17 @@ pub(crate) fn dispatch(
         Ok(Route::Research) => research::research(head, session_root),
         Ok(Route::ResearchFiles(query)) => research::research_files(head, query, session_root),
         Ok(Route::Selection(query)) => selection::selection(head, query, session_root),
-        Ok(Route::Series(query)) => series(head, query, view, settings, features, equity, archive),
+        Ok(Route::Series(query)) => {
+            let source = if query
+                .get("instrument")
+                .is_some_and(|id| id.starts_with("NSE_INDEX|"))
+            {
+                ctx.index_features.as_ref().or(features)
+            } else {
+                features
+            };
+            series(head, query, view, settings, source, equity, archive)
+        }
         Ok(Route::Events(query)) => poll_source(head, query, EventSource::Global, settings),
         Ok(_) => error("404 Not Found", "route_not_found"),
         Err("method_not_allowed") => error("405 Method Not Allowed", "method_not_allowed"),

@@ -16,11 +16,15 @@ import { NAV, NAV_GROUPS } from "../labels";
 
 export const ROUTE_ICONS: Record<RouteName, LucideIcon> = {
   overview: LayoutDashboard,
-  "sleeve/options":Layers,"sleeve/intraday":Activity,"sleeve/swing":History,
+  charts: Activity,
+  "sleeve/options": Layers,
+  "sleeve/intraday": Activity,
+  "sleeve/swing": History,
   portfolio: Wallet,
   instruments: Layers,
   lanes: MessagesSquare,
-  progress: Activity, scoreboard: Layers,
+  progress: Activity,
+  scoreboard: Layers,
   research: Microscope,
   scanner: Radar,
   strategies: FlaskConical,
@@ -33,6 +37,6 @@ export const ROUTE_ICONS: Record<RouteName, LucideIcon> = {
 export const NAV_TREE = NAV_GROUPS.map((group) => ({
   group,
   routes: (Object.keys(NAV) as RouteName[]).filter(
-    (r) => NAV[r].group === group,
+    (r) => r !== "strategies" && NAV[r].group === group,
   ),
 }));

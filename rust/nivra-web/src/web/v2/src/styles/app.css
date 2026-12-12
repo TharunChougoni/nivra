@@ -411,3 +411,4 @@
 .desk-grid button {cursor:pointer;width:100%;border-radius:.3rem;min-width:3rem;padding:.45rem .25rem}
 .desk-grid button:is(:hover,:focus-visible,[aria-pressed=true]) {outline:1px solid var(--c-accent)}
 .desk-filter {background:var(--c-raised);color:var(--c-text);border:1px solid var(--c-line);padding:.4rem .65rem;border-radius:.4rem}
+.desk-filter[aria-pressed=true] {color:var(--c-accent);border-color:var(--c-accent)}

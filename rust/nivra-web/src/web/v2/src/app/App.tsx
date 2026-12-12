@@ -1,5 +1,6 @@
-import {SleevePage} from "../pages/Sleeve";
-import {ProgressPage, ScoreboardPage} from "../pages/Progress";
+import { lazy, Suspense } from "react";
+import { SleevePage } from "../pages/Sleeve";
+import { ProgressPage, ScoreboardPage } from "../pages/Progress";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { LazyMotion, MotionConfig, domAnimation } from "motion/react";
 import { Compass } from "lucide-react";
@@ -26,13 +27,22 @@ import { StrategiesPage } from "../pages/Strategies";
 import { hrefFor, useRoute } from "./router";
 import { WorkspaceProvider, useWindow, useWorkspace } from "./workspace";
 
+const Charts = lazy(() => import("../pages/Charts"));
 const PAGES: Record<RouteName, ComponentType> = {
   overview: OverviewPage,
-  "sleeve/options":()=> <SleevePage desk="options"/>,"sleeve/intraday":()=> <SleevePage desk="cash_intraday"/>,"sleeve/swing":()=> <SleevePage desk="cash_swing"/>,
+  charts: () => (
+    <Suspense>
+      <Charts />
+    </Suspense>
+  ),
+  "sleeve/options": () => <SleevePage desk="options" />,
+  "sleeve/intraday": () => <SleevePage desk="cash_intraday" />,
+  "sleeve/swing": () => <SleevePage desk="cash_swing" />,
   portfolio: PortfolioPage,
   instruments: InstrumentsPage,
   lanes: LanesPage,
-  progress: ProgressPage, scoreboard: ScoreboardPage,
+  progress: ProgressPage,
+  scoreboard: ScoreboardPage,
   research: ResearchPage,
   scanner: ScannerPage,
   strategies: StrategiesPage,

@@ -733,6 +733,7 @@ impl Controller {
                     c.dashboard.clone(),
                 )
                 .with_session_root(session_root.clone())
+                .with_index_series(Arc::clone(&index_features))
                 .with_series(
                     Arc::clone(&feature_store),
                     Arc::clone(&equity_series),

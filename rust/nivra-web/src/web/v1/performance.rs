@@ -150,6 +150,9 @@ fn performance(
             .or_else(|| number(&day.values[sleeve]["equity"]));
         let opening = number(&day.open[sleeve]).or(previous);
         let net = close.zip(opening).map(|(c, o)| c - o);
+        if let Some(o) = opening {
+            peak = peak.max(o);
+        }
         if let Some(c) = close {
             peak = peak.max(c);
             drawdown = drawdown.max(peak - c);
@@ -164,9 +167,16 @@ fn performance(
         .and_then(|i| results[i..].iter().copied().sum::<Option<f64>>());
     let t = trades(fills, sleeve, session)?;
     let avg = |xs: &[f64]| (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64);
-    Ok(
-        json!({"sleeve":sleeve,"daily":daily,"today":results.last(),"five":five,"since_start":number(&row["pnl"]),"drawdown":drawdown,"fees":t.fees,"trades":t.count,"win_rate":(t.count>0).then(||100.*t.wins.len() as f64/t.count as f64),"avg_win":avg(&t.wins),"avg_loss":avg(&t.losses),"slot_net":t.slots}),
-    )
+    let today = results.last().copied().flatten();
+    let since = number(&row["pnl"]);
+    let pct = |net: Option<f64>| net.filter(|_| capital > 0.).map(|v| v * 100. / capital);
+    Ok(json!({
+        "sleeve":sleeve,"daily":daily,"today":today,"five":five,"since_start":since,
+        "return_pct":{"today":pct(today),"five":pct(five),"since_start":pct(since)},
+        "drawdown":drawdown,"fees":t.fees,"trades":t.count,
+        "win_rate":(t.count>0).then(||100.*t.wins.len() as f64/t.count as f64),
+        "avg_win":avg(&t.wins),"avg_loss":avg(&t.losses),"slot_net":t.slots
+    }))
 }
 
 pub(super) fn read(head: &str, root: Option<&Path>, view: &Arc<Mutex<Value>>) -> Response {

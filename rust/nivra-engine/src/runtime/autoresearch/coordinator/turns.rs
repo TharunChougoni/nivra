@@ -189,8 +189,11 @@ pub(super) fn drive(
             match jobs::evaluate(
                 s.c, s.cfg, store, experiment, attempt.id, generation, now, s.stop,
             )? {
-                Some((outcome, _)) => {
+                Some((outcome, detail)) => {
                     let night = s.last_sealed;
+                    if matches!(experiment.stage, Stage::QuoteReplay) {
+                        super::super::funnel::record_quote_acceptance(store, night, &detail, now)?;
+                    }
                     store.funnel_count(
                         night,
                         match experiment.stage {

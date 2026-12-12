@@ -212,6 +212,7 @@ CREATE TABLE IF NOT EXISTS research_funnel(
   option_backtests INTEGER NOT NULL DEFAULT 0,
   verdicts INTEGER NOT NULL DEFAULT 0,
   registrations INTEGER NOT NULL DEFAULT 0,
+  passed_holdout INTEGER,
   runnable_cash_intraday INTEGER,
   runnable_options INTEGER,
   runnable_cash_swing INTEGER,

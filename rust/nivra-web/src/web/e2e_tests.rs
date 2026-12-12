@@ -467,6 +467,21 @@ fn e2e_series_equity_and_archive_bounds() {
         )
         .with_archive(Some(unreachable));
 
+    let mut indices = FeatureStore::new(FeatureStoreSettings::default()).unwrap();
+    indices.reset_for_session(chrono::NaiveDate::from_ymd_opt(2025, 10, 29).unwrap());
+    indices.observe("NSE_INDEX|Nifty 50", 100.0, at).unwrap();
+    let ctx = ctx.with_index_series(Arc::new(Mutex::new(indices)));
+    let received = ctx.respond(
+        &req(
+            "GET /api/v1/series?kind=receipt-minute-bar&instrument=NSE_INDEX%7CNifty%2050",
+            "",
+        ),
+        b"",
+    );
+    let data: Value = serde_json::from_slice(&received.body).unwrap();
+    assert_eq!(data["points"].as_array().map(Vec::len), Some(1));
+    let index=ctx.respond(&req("GET /api/v1/series?kind=archive-minute-bar&instrument=NSE_INDEX%7CNifty%2050&from=1761729300000&to=1761729360000",""),b"");
+    assert_eq!(index.code, "200 OK");
     let eq_reply = ctx.respond(
         &req(
             &format!(
@@ -810,6 +825,15 @@ fn e2e_dashboard_research_projections() {
     assert_eq!(stats["rows"][0]["trades"], 1);
     assert_eq!(stats["rows"][0]["avg_win"], 12.0);
     assert_eq!(stats["rows"][0]["today"], 3.0);
+    assert_eq!(stats["rows"][0]["return_pct"]["today"], 3.0);
+    let previous = tmp.path().join("2026-10-28");
+    fs::create_dir(&previous).unwrap();
+    let history = rusqlite::Connection::open(previous.join("equity.sqlite")).unwrap();
+    history.execute_batch(r#"CREATE TABLE sleeve_day(session TEXT,opening TEXT,marks TEXT);
+    INSERT INTO sleeve_day VALUES('2026-10-28','{"cash_swing":"100"}','{"cash_swing":{"equity":"106"}}');"#).unwrap();
+    let daily = read("sleeves/performance");
+    assert_eq!(daily["rows"][0]["daily"][0]["net"], 9.0);
+    assert_eq!(daily["rows"][0]["five"], Value::Null);
     let root = tmp.path().join("research");
     drop(nivra_store::research_memory::Store::open(&root).unwrap());
     let db = rusqlite::Connection::open(root.join("research.sqlite")).unwrap();

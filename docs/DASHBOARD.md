@@ -71,13 +71,17 @@ A missing or contradictory report shows **Mode unknown**.
 | Group | Section | Route | Shows |
 |---|---|---|---|
 | Trade | Overview | `#/overview` | Equity, day P&L net of fees, fees, cash, exposure, drawdown, fills and model spend. Equity chart, lane activity, positions and alerts. Each capital sleeve names who may open new risk there (or why it stands down), its risk mode, exposure, how old its held marks are, and any lots an earlier version left behind. |
+| Trade | Options, Intraday cash, Swing | `#/sleeve/options`, `#/sleeve/intraday`, `#/sleeve/swing` | Money, execution and history for one sleeve. |
 | Trade | Portfolio & fills | `#/portfolio` | Positions, order lifecycle, fills and plans with their validation verdicts. |
-| Trade | Instruments & F&O | `#/instruments` | The verified cash catalog, captured instrument metadata and option chains. |
-| Agents | Model lanes | `#/lanes` | Cards for the desk, review and research lanes, and for any other lane an older journal holds turns of, with each role's budget left today, a timeline of turns, why lanes woke up and recent turns grouped by role and book, research campaign or review. Each turn row shows what the model asked for beside what the host did about it: the desk lane's applied or discarded strategy choice, or, in an older journal, a plan's actions with the paper desk's decision. A request whose outcome the journal does not hold reads **Not reported**. Hovering a row shows the per-action verdicts and the turn's recorded hashes (pi session file, prompt and answer SHA-256). Choosing a lane or turn opens `#/lanes/<lane>`: a full-height reader of that lane's conversation (the brief as labelled rows when it is JSON, with the raw JSON one toggle away; reasoning; grouped tool calls; the answer as formatted text; and turn details). Close, Escape or Back return to the overview. |
-| Agents | Research | `#/research` | The research loop with its step, when it next works, today's budget, campaign and latest experiment; research turns, each opening the research conversation; the idea lineage view, which traces each idea from its hypothesis through its graded qualifying trials (version digests, frozen tape and evaluator, attempts, review, registration, shadow and selection) beside the campaign's trials and holdout metadata, plus the newest diagnostic comparisons as metadata; a read-only browser over the research workspace that lists folders and renders Markdown files (strategy documents, notes, journals); and the trigger journal, newest first. |
-| Market | Scanner | `#/scanner` | The current prospects, missing or stale instruments and screen totals for NSE cash equities. |
-| Research | Strategies | `#/strategies` | The strategy run on each scan: its author, accepted result, recent actions, gate refusals and fills. A forward test beside it, with coverage, skipped scans and the two books' outcomes side by side. An options strategy panel, when one is configured, with what it watches and why it waits. Also strategy references from the scanner and the registered research library. The research loop moved to `#/research`. |
-| Research | Backtest lab | `#/backtest` | Offline replay of a manifest and its quote events. |
+| Research | Progress & qualification | `#/progress` | Research nights, jobs and qualification by sleeve. |
+| Research | Scoreboard | `#/scoreboard` | Shadow outcomes by version and session. |
+| Look | Charts | `#/charts` | Nifty, holdings, local watchlist, indices and results calendars. |
+| Look | Instruments | `#/instruments` | The verified cash catalog, captured instrument metadata and option chains. |
+| System | Model lanes | `#/lanes` | Cards for the desk, review and research lanes, and for any other lane an older journal holds turns of, with each role's budget left today, a timeline of turns, why lanes woke up and recent turns grouped by role and book, research campaign or review. Each turn row shows what the model asked for beside what the host did about it: the desk lane's applied or discarded strategy choice, or, in an older journal, a plan's actions with the paper desk's decision. A request whose outcome the journal does not hold reads **Not reported**. Hovering a row shows the per-action verdicts and the turn's recorded hashes (pi session file, prompt and answer SHA-256). Choosing a lane or turn opens `#/lanes/<lane>`: a full-height reader of that lane's conversation (the brief as labelled rows when it is JSON, with the raw JSON one toggle away; reasoning; grouped tool calls; the answer as formatted text; and turn details). Close, Escape or Back return to the overview. |
+| Research | Idea lineage & notes | `#/research` | The research loop with its step, when it next works, today's budget, campaign and latest experiment; research turns, each opening the research conversation; the idea lineage view, which traces each idea from its hypothesis through its graded qualifying trials (version digests, frozen tape and evaluator, attempts, review, registration, shadow and selection) beside the campaign's trials and holdout metadata, plus the newest diagnostic comparisons as metadata; a read-only browser over the research workspace that lists folders and renders Markdown files (strategy documents, notes, journals); and the trigger journal, newest first. |
+| Look | Scanner | `#/scanner` | The current prospects, missing or stale instruments and screen totals for NSE cash equities. |
+| Legacy link | Strategies | `#/strategies` | The strategy run on each scan: its author, accepted result, recent actions, gate refusals and fills. A forward test beside it, with coverage, skipped scans and the two books' outcomes side by side. An options strategy panel, when one is configured, with what it watches and why it waits. Also strategy references from the scanner and the registered research library. The research loop moved to `#/research`. |
+| System | Backtest lab | `#/backtest` | Offline replay of a manifest and its quote events. |
 | System | Sessions | `#/sessions` | Current and archived paper sessions. |
 | System | Health | `#/health` | Feed (both sockets: the price stream and the depth stream with its fresh quotes), history, controller, research, calendar and alert status. |
 
@@ -422,8 +426,9 @@ npm run dev:mock --prefix rust/nivra-web/src/web/v2
 ## Research progress and scores
 
 Open **Progress & qualification** for the latest 14 recorded nights, the
-latest plan and outstanding or lost lane jobs across the ledger. Registrations
-count versions that passed holdout and entered the library. The running count
+latest plan and outstanding or lost lane jobs across the ledger. New nights count successful quote and swing confirmations and options
+acceptance separately from library registrations. Nights recorded before
+research schema v5 show a dash for that pass count. The running count
 is current. A pin belongs to one cash sleeve. A disabled version keeps its
 historical stage. Waiting days start when the version reached its stage.
 
@@ -453,3 +458,18 @@ include all buys and sales with fees from flat to flat. Partial sales and
 open lots stay out of the win rate. Slot results are completed trades
 closed in that window. `/api/v1/desk-decisions` lists the latest 150 choices
 with available replay grades.
+
+## Charts
+
+Charts loads when opened. The configured Nifty underlying supplies the main
+candles, and the configured index keys supply the other index panels. Options
+triangles match entries and exits to the same minute or exchange date.
+Move the pointer or use the arrow keys to align the panels. **% vs Nifty**
+subtracts the benchmark return from each instrument's return, starting at
+their first shared bar. Missing pairs leave a gap.
+
+The watchlist saves up to 12 catalog symbols in this browser. Remove a
+symbol with its × button. Since entry starts at the oldest open holding.
+The wall runs up to three price reads at once. It uses receipt bars for one
+day where available and limits archive reads to 14 days of minute bars or
+366 days of daily bars. The server's point limit also applies.

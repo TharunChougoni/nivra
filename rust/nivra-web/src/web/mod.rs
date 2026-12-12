@@ -55,6 +55,7 @@ const V2: &[(&str, &str, &[u8])] = &[
     v2_file!("index.html", "text/html; charset=utf-8"),
     v2_file!("app.js", "text/javascript; charset=utf-8"),
     v2_file!("uPlot.esm.js", "text/javascript; charset=utf-8"),
+    v2_file!("Charts.js", "text/javascript; charset=utf-8"),
     v2_file!("app.css", "text/css; charset=utf-8"),
     v2_file!("inter.woff2", "font/woff2"),
     v2_file!("SOURCES.md", "text/markdown; charset=utf-8"),
@@ -67,6 +68,7 @@ fn v2_asset(path: &str) -> Option<(&'static str, &'static Asset)> {
         "/app.js" => "app.js",
         "/app.css" => "app.css",
         "/uPlot.esm.js" => "uPlot.esm.js",
+        "/Charts.js" => "Charts.js",
         "/inter.woff2" => "inter.woff2",
         "/SOURCES.md" => "SOURCES.md",
         "/LICENSES.txt" => "LICENSES.txt",
@@ -292,6 +294,7 @@ impl Ctx {
             settings,
             session_root: None,
             features: None,
+            index_features: None,
             equity: None,
             instrument_catalog: None,
             archive: None,
@@ -301,6 +304,10 @@ impl Ctx {
     }
     pub fn with_session_root(mut self, session_root: SessionRoot) -> Self {
         self.session_root = Some(session_root);
+        self
+    }
+    pub fn with_index_series(mut self, indices: Arc<Mutex<FeatureStore>>) -> Self {
+        self.index_features = Some(indices);
         self
     }
     pub fn with_series(
@@ -501,6 +508,7 @@ pub struct Ctx {
     settings: DashboardSettings,
     session_root: Option<SessionRoot>,
     features: Option<Arc<Mutex<FeatureStore>>>,
+    index_features: Option<Arc<Mutex<FeatureStore>>>,
     equity: Option<Arc<Mutex<EquitySeries>>>,
     instrument_catalog: Option<Arc<Mutex<Option<crate::instrument_catalog::Catalog>>>>,
     archive: Option<Arc<v1::ArchiveReader>>,
