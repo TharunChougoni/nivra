@@ -4,7 +4,7 @@ Built locally with pinned package-lock.json. No runtime CDN or Node service.
 
 | package | version | file | source | sha-256 |
 |---|---|---|---|---|
-| workspace | source | Charts.js | local React source | 4bcafc24c59a8a955d74e7c019b9812721c1dd90c6bdfd4f728a3a8b41d9df71 |
+| workspace | source | Charts.js | local React source | 6c549b9662896ad3f88e3ed205fc3956a90dcd0724b744100d294a5959ac5183 |
 | workspace | source | LICENSES.txt | local React source | 5dba9b6c112c034d9791e89d9efedd03b03b5e34a3c4c1f7b516693d0c3f79d1 |
 | workspace | source | app.css | local React source | 5130c0608c522026d0d11911ad284fc099c72ffe1ef12a43bdba13cb503bee77 |
 | workspace | source | app.js | local React source | 28d7de2bf3cc5553836a7ba9a80e71bb520e99ecfb2dafcb51701e1cd7417dec |

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useWindow, useWorkspace } from "../app/workspace";
 import { useRead, useRevision } from "../reads";
 import { wallText as t, desks, moneyText } from "../labels";
@@ -9,15 +9,23 @@ import {
   percentPoints,
   projectSeries,
 } from "../data";
-import type { Point, Fill, SeriesKind } from "../types";
+import type { Point, Fill } from "../types";
 import { PageHeader } from "../ui/PageHeader";
 import { Panel, Chip } from "../ui/primitives";
 import { Calendar } from "./Sleeve";
 import { deskIds, statusText, colour } from "./Progress";
-import { day, parallelReads, relative, windowFor } from "../wall";
+import {
+  type Bars,
+  day,
+  mergeTail,
+  parallelReads,
+  plan,
+  relative,
+  stamp,
+  windowFor,
+} from "../wall";
 
 type Name = { key: string; name: string };
-type Bars = { points: Point[]; partial: boolean; failed?: boolean };
 const storage = "nivra-charts-watch";
 const run = parallelReads(3);
 function saved(win: Window): Name[] {
@@ -110,34 +118,55 @@ function Matches({ term, add }: { term: string; add: (s: Name) => void }) {
 function useBars(keys: string[], range: string, to: number, entry?: number) {
   const [, app] = useWorkspace();
   const [bars, put] = useState<Record<string, Bars>>({});
+  // The effect reads the bars on screen without rerunning when they change.
+  const shown = useRef({ range, bars });
+  shown.current.bars = bars;
   const key = JSON.stringify(keys);
+  const when = stamp(range, to, entry);
   useEffect(() => {
     let active = true;
-    put({});
+    // A new range draws different bars; a refresh keeps the old ones.
+    const base = shown.current.range === range ? shown.current.bars : {};
+    shown.current.range = range;
+    put(
+      Object.fromEntries(keys.flatMap((k) => (base[k] ? [[k, base[k]]] : []))),
+    );
     if (!to || (range === "entry" && !entry)) return;
-    const q = windowFor(range, to, entry);
     for (const instrument of keys) {
       run(async () => {
         if (!active) return;
-        const series = async (kind: SeriesKind) => {
-          const body = await app.api.series({ ...q, kind, instrument });
+        const prev = base[instrument];
+        const read = async (q: ReturnType<typeof plan>): Promise<Bars> => {
+          const body = await app.api.series({
+            from: q.from,
+            to: q.to,
+            kind: q.kind,
+            instrument,
+          });
           return {
-            points: projectSeries(body, kind).points,
+            points: projectSeries(body, q.kind).points,
             partial: !!body.truncated,
             failed: !!body.unavailable,
+            kind: q.kind,
           };
         };
         try {
-          let result = await series(
-            range === "day" ? "receipt-minute-bar" : q.kind,
-          );
-          if (active && range === "day" && !result.points.length)
-            result = await series(q.kind);
-          if (active) put((prev) => ({ ...prev, [instrument]: result }));
+          const q = plan(prev, range, to, entry);
+          let result = await read(q);
+          if (q.tail && prev)
+            result = {
+              ...result,
+              points: mergeTail(prev.points, result.points),
+              partial: prev.partial || result.partial,
+            };
+          else if (active && range === "day" && !result.points.length)
+            result = await read({ ...q, kind: windowFor(range, to).kind });
+          if (active) put((old) => ({ ...old, [instrument]: result }));
         } catch {
-          if (active)
-            put((prev) => ({
-              ...prev,
+          // A failed refresh keeps the bars already drawn.
+          if (active && !prev?.points.length)
+            put((old) => ({
+              ...old,
               [instrument]: { failed: true, points: [], partial: false },
             }));
         }
@@ -146,7 +175,8 @@ function useBars(keys: string[], range: string, to: number, entry?: number) {
     return () => {
       active = false;
     };
-  }, [app, key, range, to, entry]);
+    // `to` and `entry` change the read only through `when`.
+  }, [app, key, range, when]);
   return bars;
 }
 

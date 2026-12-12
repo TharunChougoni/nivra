@@ -144,7 +144,15 @@ test("sleeve returns use allocation and retain missing marks", () => {
   assert.equal(rebased(p, 0)[0].value, null);
 });
 
-import { relative, windowFor, parallelReads, day } from "./wall";
+import {
+  relative,
+  windowFor,
+  parallelReads,
+  day,
+  mergeTail,
+  plan,
+  stamp,
+} from "./wall";
 test("charts only compare shared bars and bound archive ranges and concurrent reads", async () => {
   const points = [
     { at: 1, value: 10 },
@@ -173,4 +181,39 @@ test("charts only compare shared bars and bound archive ranges and concurrent re
     ),
   );
   assert.equal(peak, 3);
+});
+
+test("a chart refresh keeps its bars and reads only the tail", () => {
+  const old = [
+    { at: 60000, value: 1 },
+    { at: 120000, value: 2 },
+  ];
+  // The last bar was still forming: the tail read replaces it.
+  assert.deepEqual(
+    mergeTail(old, [
+      { at: 120000, value: 3 },
+      { at: 180000, value: 4 },
+    ]).map((p) => p.value),
+    [1, 3, 4],
+  );
+  assert.deepEqual(mergeTail(old, []), old);
+  const to = 120000 + 60000;
+  const kept = {
+    points: old,
+    partial: false,
+    kind: "receipt-minute-bar" as const,
+  };
+  assert.deepEqual(plan(kept, "day", to), {
+    from: 120000,
+    to,
+    kind: "receipt-minute-bar",
+    tail: true,
+  });
+  const full = plan({ ...kept, failed: true }, "day", to);
+  assert.equal(full.tail, false);
+  assert.equal(full.from, Math.max(to - day, to - 366 * day));
+  assert.equal(plan(undefined, "week", to).kind, "archive-minute-bar");
+  // Daily ranges are read once a session; minute ranges every minute.
+  assert.equal(stamp("year", to), stamp("year", to + 60000));
+  assert.notEqual(stamp("day", to), stamp("day", to + 60000));
 });
