@@ -36,8 +36,7 @@
 				"provider": "openai-codex",
 				"id": "gpt-6.2-astra",
 				"thinking": "high"
-			},
-			"max_calls": 3
+			}
 		}
 	}
 }

@@ -3,7 +3,7 @@ use chrono::{Datelike, Months};
 use nivra_core::autoresearch::{Verdict, qualification};
 use nivra_core::finance::{Amount, CostStack};
 use nivra_research::archive_bars;
-use nivra_store::market_archive::{BarSnapshot, BarWindow, ReleaseRef, research_history};
+use nivra_store::market_archive::{BarSnapshot, BarUnit, BarWindow, ReleaseRef, research_history};
 use nivra_store::research_jobs::BacktestWindows;
 use nivra_store::research_memory::{Campaign, NewCampaign, Outcome};
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,13 @@ pub(crate) fn campaign_manifest(
             .ok_or("autoresearch_campaign_invalid")
     };
     let candidate = candidate_settings(cfg)?;
-    if c.sleeves.cash_intraday.capital <= Amount::ZERO {
+    // A daily-bar finalist registers into the swing sleeve, so the campaign
+    // is scored on the capital that sleeve trades; minute bars are intraday.
+    let capital = match campaign.unit {
+        BarUnit::Day => c.sleeves.cash_swing.capital,
+        BarUnit::Minute => c.sleeves.cash_intraday.capital,
+    };
+    if capital <= Amount::ZERO {
         return Err("cash_sleeve_capital_required".into());
     }
     Ok(BarManifest {
@@ -94,7 +100,7 @@ pub(crate) fn campaign_manifest(
         runner_sha256: None,
         embargo_sessions: campaign.embargo_sessions,
         max_drawdown_bps: rule(cfg, settings, Stage::Bars).max_drawdown_bps,
-        capital: c.sleeves.cash_intraday.capital,
+        capital,
         costs: c.paper_costs.clone().ok_or("paper_costs_required")?,
         comparator: "cash".into(),
         sandbox: candidate.sandbox,

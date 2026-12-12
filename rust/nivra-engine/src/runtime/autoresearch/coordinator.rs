@@ -532,7 +532,6 @@ fn advance(
             Some(campaign.id),
             now,
         );
-        turn.calls = plan_settings.max_calls;
         turn.model = Some(plan_settings.model.clone());
         let state = match gated_turn(s, settings, store, turn, now)? {
             Err(reason) => reason,

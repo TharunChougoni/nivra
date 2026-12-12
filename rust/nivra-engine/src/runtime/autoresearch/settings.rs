@@ -70,18 +70,12 @@ pub(crate) struct AutoresearchSettings {
 }
 
 /// One `plan` turn per research night, before its first goal turn, on the
-/// research lane with its own model.
+/// research lane with its own model. It has the same `turn` allowance and
+/// timeout as a goal turn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlanSettings {
     pub model: ModelSpec,
-    /// Billed model calls the plan turn may use.
-    #[serde(default = "default_plan_calls")]
-    pub max_calls: u64,
-}
-
-fn default_plan_calls() -> u64 {
-    3
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -258,7 +252,7 @@ impl AutoresearchSettings {
             && self
                 .plan
                 .as_ref()
-                .is_none_or(|plan| plan.model.valid() && (1..=20).contains(&plan.max_calls));
+                .is_none_or(|plan| plan.model.valid());
         if ok {
             Ok(())
         } else {

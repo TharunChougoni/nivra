@@ -139,7 +139,9 @@ only the lease's current generation may publish a result.
 **One step.** Each step makes one durable transition:
 
 1. A new campaign freezes the archive content, calendar, universe, costs and
-   `sleeves.cash_intraday.capital` once the archive's daily bars cover the last sealed
+   the capital of the sleeve its finalists trade (`sleeves.cash_swing.capital`
+   for a daily campaign, `sleeves.cash_intraday.capital` for a minute one)
+   once the archive's daily bars cover the last sealed
    session, or else the newest trading session within the last five sessions
    that has full daily-bar coverage (reported as `using_previous_tape` with
    `tape_session`; if none within five sessions qualifies, the loop reports

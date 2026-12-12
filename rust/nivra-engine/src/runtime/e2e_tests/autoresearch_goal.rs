@@ -327,6 +327,7 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
 
     let dir = tempfile::tempdir()?;
     let mut c = config(dir.path());
+    c.sleeves.cash_swing.capital = "150000".parse()?;
     let night = date("2026-12-10");
     c.session = night;
     let mut settings: AutoresearchSettings = serde_json::from_value(json!({
@@ -334,7 +335,6 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         "plan": {"model": {"provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high"}}
     }))?;
     settings.skill_review = false;
-    assert_eq!(settings.plan.as_ref().map(|plan| plan.max_calls), Some(3));
     let cfg = crate::runtime::planner::PlannerConfig {
         autoresearch: Some(settings.clone()),
         workspace: Some(serde_json::from_value(json!({"enabled": true}))?),
@@ -411,6 +411,9 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         ]
     );
     assert_eq!(turns.0[0].2["kind"], "autoresearch_plan");
+    // A daily-bar campaign promotes into the swing sleeve, so it is scored on
+    // that sleeve's capital, not the intraday sleeve's.
+    assert_eq!(turns.0[1].2["campaign"]["capital_rupees"], "150000");
     assert!(turns.0[0].2["funnel"].is_object());
     let plan = &turns.0[1].2["night_plan"];
     assert_eq!(plan["path"], "plans/2026-12-10.md");
@@ -441,20 +444,21 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         "{shown}"
     );
 
-    // The planner may spend its whole call allowance: a plan that arrives on
-    // the last allowed call is saved, not thrown away as a budget abort. A
-    // model that still asks for a tool on that call is stopped.
-    assert_eq!(plan_state_after_calls(3)?.as_deref(), Some("written"));
+    // The planner has a goal turn's allowance (`turn.calls`, 8 here), not a
+    // small cap of its own: a plan that reads for seven calls and answers on
+    // the eighth is saved. A model that still asks for a tool on its last
+    // allowed call is stopped.
+    assert_eq!(plan_state_after_calls(8)?.as_deref(), Some("written"));
     assert_eq!(
-        plan_state_after_calls(4)?.as_deref(),
+        plan_state_after_calls(9)?.as_deref(),
         Some("plan_turn_failed")
     );
     Ok(())
 }
 
-/// The night's plan state after a plan turn on the pi client, allowed 3
-/// model calls, that asks for a tool on each call before `calls` and answers
-/// on it.
+/// The night's plan state after a plan turn on the pi client, allowed 8
+/// model calls by `turn.calls`, that asks for a tool on each call before
+/// `calls` and answers on it.
 fn plan_state_after_calls(calls: u64) -> Result<Option<String>> {
     use super::fake_pi::{Act, Script};
     use crate::runtime::agent::lanes::{LaneRunner, TurnContext};
@@ -465,13 +469,14 @@ fn plan_state_after_calls(calls: u64) -> Result<Option<String>> {
 
     let dir = tempfile::tempdir()?;
     let mut c = config(dir.path());
+    c.sleeves.cash_swing.capital = "150000".parse()?;
     let night = date("2026-12-10");
     c.session = night;
     open_book(&c)?;
     let mut settings: AutoresearchSettings = serde_json::from_value(json!({
         "enabled": true,
-        "plan": {"model": {"provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high"},
-            "max_calls": 3}
+        "turn": {"calls": 8, "usd": 1.0},
+        "plan": {"model": {"provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high"}}
     }))?;
     settings.skill_review = false;
     let agent: AgentSettings = serde_json::from_value(json!({
@@ -563,6 +568,7 @@ fn e2e_confirmed_finalist_does_not_freeze_bar_research() -> Result<()> {
 
     let dir = tempfile::tempdir()?;
     let mut c = config(dir.path());
+    c.sleeves.cash_swing.capital = "150000".parse()?;
     let night = date("2026-12-10");
     c.session = night;
     c.previous_session = night;
@@ -871,6 +877,7 @@ fn e2e_confirmed_finalist_does_not_freeze_bar_research() -> Result<()> {
     //    without freezing `stage: bars` while bar trials remain.
     let dir_min = tempfile::tempdir()?;
     let mut c_min = config(dir_min.path());
+    c_min.sleeves.cash_swing.capital = "150000".parse()?;
     c_min.session = night;
     c_min.previous_session = night;
     let mut min_settings: AutoresearchSettings = serde_json::from_value(json!({
@@ -1173,6 +1180,7 @@ fn e2e_confirmed_finalist_does_not_freeze_bar_research() -> Result<()> {
     //    records both blockers.
     let dir_fut = tempfile::tempdir()?;
     let mut c_fut = config(dir_fut.path());
+    c_fut.sleeves.cash_swing.capital = "150000".parse()?;
     c_fut.session = night;
     c_fut.previous_session = night;
     let mut fut_settings: AutoresearchSettings = serde_json::from_value(json!({
