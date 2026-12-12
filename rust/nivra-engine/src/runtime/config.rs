@@ -607,9 +607,30 @@ impl Config {
     /// from.
     pub fn read(path: &Path) -> Result<Self> {
         let bytes = crate::read_bounded(path, CONFIG_MAX_BYTES).map_err(|_| "config_unreadable")?;
-        let mut c: Self = serde_json::from_slice(&bytes).map_err(|_| "config_invalid")?;
+        let mut c = Self::parse(&bytes)?;
         c.source = Some(path.to_owned());
         Ok(c)
+    }
+
+    /// Parse a paper config. A key this build does not read is named in the
+    /// refusal, `config_invalid field=<key>`; values are never echoed.
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
+        serde_json::from_slice(bytes).map_err(|error| {
+            let text = error.to_string();
+            let field = text
+                .strip_prefix("unknown field `")
+                .and_then(|rest| rest.split_once('`'))
+                .map(|(name, _)| name)
+                .filter(|name| {
+                    !name.is_empty()
+                        && name.len() <= 64
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                });
+            match field {
+                Some(name) => Fail::new(format!("config_invalid field={name}")).into(),
+                None => Fail::new("config_invalid").into(),
+            }
+        })
     }
 
     /// The inline planner, validated. `None` when the config names none.

@@ -485,6 +485,21 @@ impl<'a> Leg<'a> {
         Ok(Step::Advanced)
     }
 
+    pub(super) fn finish_window(&mut self, until: i64) -> Result<()> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|call| call.gate_at <= until)
+        {
+            self.settle()?;
+        }
+        if self.calls == 0 || self.coverage.calls_with_fresh_quote == 0 || !self.failures.is_empty()
+        {
+            return Err("desk_grade_inconclusive".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn settle(&mut self) -> Result<()> {
         let Some(Pending {
             at,

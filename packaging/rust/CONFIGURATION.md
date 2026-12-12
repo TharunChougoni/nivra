@@ -55,9 +55,8 @@ Trigger thresholds are optional and live under `agent.triggers`:
 | --- | --- | --- |
 | `desk.top_k` | 5 | Leading ranks the full-depth research tape watches (1 to 20) |
 | `desk.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice, after history preparation |
-| `desk.pre_close_minute` | 900 (15:00 IST) | Minute of the pre-close review |
-| `desk.regime_cooldown_ms` | 300000 | Minimum time between `regime_changed` turns |
-| `desk.quiet_ms` | 1800000 | No fill for this long starts a `quiet` turn (60000 to 86400000) |
+| `desk.losing_steps_bps` | `[100, 200]` | Increasing intraday cash loss levels, 1 through 10000 basis points of allocation. Each fires once per session; a loss that crosses several steps in one pass fires only the highest and spends the lower ones. An empty list disables loss turns. |
+| `desk.pre_close_minute` | 900 | Start of the pre-close phase |
 | `desk.strategy_health` | defaults below | Strategy health thresholds |
 | `research.request_ttl_ms` | 7200000 | A research request expires after this long |
 | `research.max_open_requests` | 4 | Open research requests at most (1 to 32) |
@@ -420,7 +419,7 @@ the open.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `strategy_execution.enabled` | absent (off) | Run the library's active strategy on each scan |
-| `strategy_execution.fallback` | `[]` | Shipped action strategies (`strategies/<name>.luau`), best first, that run labelled as fallback while no accepted version can run |
+| `strategy_execution.fallback` | `[]` | Shipped action strategies (`strategies/<name>.luau`), best first. The desk can select a fallback even when a qualified version is available |
 | `strategy_execution.options_fallback` | `[]` | Shipped Nifty option strategies, best first. The desk lane's choice, else the first one that passes the static check, opens long options in the options sleeve. Needs `nifty_options.enabled` in the paper config. A cash strategy here fails with `strategy_options_fallback_invalid`, and an option strategy in `fallback` fails with `strategy_fallback_invalid` |
 | `strategy_execution.call_deadline_ms` | `250` | Per-call monotonic deadline (ms, `10..=30000`) enforced on the persistent hardened strategy worker, and on each call of a replay |
 | `agent.triggers.desk.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the desk lane, after history preparation |
@@ -450,24 +449,10 @@ The options sleeve trades only when all of these hold:
 
 The shipped `strategy-execution.fragment.json` names strategies for both sleeves.
 
-The keys below go under `agent.triggers.desk.strategy_health`. Existing
-planner files use the defaults with their current policy hash.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `idle_minutes` | 15 | Minutes with fresh prospects and no applied action |
-| `loss_bps` | 100 | Strategy session net loss in basis points of cash sleeve capital |
-| `drawdown_bps` | 150 | Cash sleeve peak-to-current drawdown in basis points of its capital |
-| `replay_gap_bps` | 75 | Shortfall against the time-scaled replay return in basis points |
-| `min_calls` | 5 | Minimum completed calls for the failure check (1 to 20) |
-| `failure_rate_pct` | 50 | Percentage of completed calls that failed |
-| `min_actions` | 5 | Minimum evaluated actions for the refusal check |
-| `refusal_rate_pct` | 50 | Percentage of evaluated actions that were refused. Capacity refusals of a deployed sleeve are not counted |
-| `cooldown_ms` | 900000 | Minimum time between triggers for the same reason |
-
-Use `strategy-health.fragment.json` as a reference. Merge custom values
-into the existing planner's `agent` block. See [strategy health](../../docs/AGENT.md#strategy-health)
-for the measurement windows.
+Under `agent.triggers.desk.strategy_health`, `min_calls` (default 5 of the last 20)
+and `failure_rate_pct` (default 50) control the host's operational fallback.
+The desk starts no idle, quiet, refusal, drawdown, replay-gap or regime turns.
+See [strategy health](../../docs/AGENT.md#strategy-health).
 
 > **Sandbox:** `strategy_actions_luau_v1` strategies run in a persistent hardened worker, `nivra strategy-worker` (rlimits, Landlock, seccomp), after passing the deterministic `luau_static_check` review gate. Bar strategies (`archive_bars_luau_v1`) run in `nivra bar-worker` under the same embedded Luau VM and process hardening.
 >

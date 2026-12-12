@@ -261,7 +261,7 @@ pub fn entry(path: &Path, now_ms: i64) -> ExitCode {
     let result = (|| -> Result<Value> {
         let bytes = crate::read_bounded(path, crate::runtime::config::CONFIG_MAX_BYTES)
             .map_err(|_| Fail::new("config_unreadable"))?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| Fail::new("config_invalid"))?;
+        let c = Config::parse(&bytes)?;
         c.validate()?;
         snapshot_for_config(&c, now_ms)
     })();

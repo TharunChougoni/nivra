@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 mod coordinator;
+mod menu;
 mod rotation;
 mod worker;
 
@@ -88,6 +89,7 @@ pub(crate) struct LaneSnapshot {
     /// The index feeds' regime; the coordinator falls back to the market's.
     pub regime: Option<RegimeFacts>,
     pub strategy_health: Option<StrategyHealth>,
+    pub options_health: Option<StrategyHealth>,
     /// The options executor's last published status, for the desk brief.
     pub options_status: Value,
 }

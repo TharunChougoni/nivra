@@ -532,6 +532,15 @@ impl Controller {
         let Some(cfg) = self.event_config.as_ref() else {
             return Ok(());
         };
+        // The pre-open mailbox closes at the open. Only then freeze today's plan.
+        if m < c.execution.session_start_minute
+            && cfg
+                .agent
+                .as_ref()
+                .is_some_and(|agent| agent.lanes.contains_key(&crate::runtime::agent::Lane::Desk))
+        {
+            return Ok(());
+        }
         let Ok(policy) = cfg.sleeve_policy(SleeveId::CashSwing) else {
             return Ok(());
         };

@@ -11,15 +11,15 @@ bridged tools. The research lane also has pi's own coding tools, with a shell
 and the internet; read [what that shell can reach](#research-coding-tools).
 
 With `strategy_execution` enabled, code executes cash entries from the running
-strategy and the desk lane chooses and supervises that strategy. No lane
-trades Nifty options. A strategy from `strategy_execution.options_fallback`
-opens them, and the desk lane chooses which one or stands the sleeve down
+strategy and the desk lane chooses and supervises that strategy. The options
+executor opens positions under an eligible version or a configured fallback.
+The desk chooses one for the requested slot or stands down
 ([Nifty option strategies](STRATEGY.md#nifty-option-strategies)). Held options
 keep their stops, targets and expiry handling ([DIRECTION](DIRECTION.md)).
 
 | Lane | Role | Owns | Ends each turn with |
 | --- | --- | --- | --- |
-| `desk` | `portfolio` | Strategy supervision on the cash and options sleeves: the pre-open choice, the open and pre-close reviews, `regime_changed`, `strategy_health`, `quiet` | `strategy_select` for cash (never null while cash fallbacks are configured) |
+| `desk` | `portfolio` | Pre-open choices, option slots and intraday cash loss steps | `strategy_select` for the requested sleeve and slot |
 | `research` | `researcher` | Requests, `strategy_search`, after-close, agenda and the research loop | A short report and workspace files |
 | `review` | `reviewer` | Once, after the session seal | Memory carried into the next session |
 
@@ -95,146 +95,48 @@ turn never waits behind research, and no turn is preempted.
 | Trigger | Lane | Fires when |
 | --- | --- | --- |
 | `pre_open` | Desk | Once per session at `desk.pre_open_minute` (09:00 IST) before the open, with `strategy_execution` enabled, once history, universe and book are ready. Desk chooses today's strategy with `strategy_select` |
-| `strategy_health` | Desk | A running strategy is idle with fresh prospects, losing, behind replay, or often failing or refused. Also fires when the executor is blocked or on fallback with an eligible version available |
-| `schedule` | Desk | With `strategy_execution` enabled: within 30 minutes of the open, at `desk.pre_close_minute` (15:00), on `regime_changed` (`desk.regime_cooldown_ms`, 5 min), and `strategy_search_done` after research finishes a strategy search |
-| `quiet` | Desk | No fill for `desk.quiet_ms` (30 min) during the session, with strategy execution on and desk budget left |
+| `strategy_health` | Desk | Once per intraday cash loss step in `desk.losing_steps_bps` (default 100 and 200). A loss that crosses several steps in one pass starts one turn, at the highest step, and spends the lower ones |
+| `schedule` | Desk | Once per options slot at entry start, with up to 15 minutes to respond and never past the slot's last entry minute. The pre-open options choice answers for the opening slot, so the opening slot asks again only when the pre-open turn did not fire |
 | `request` | Research | The desk lane queued a research request |
 | `after_close` | Research | Once per session, after the seal, when the review turn has finished, failed or been skipped |
-| `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. It runs on research after desk's choice; the task carries the `recent_archive` window and research replays one shipped reference over the window and registers it when it passes (skill `strategy-library`). A window's held-out dates grade one strategy, so a replay spends them and the next attempt needs a later window. When it finishes, equity gets a `strategy_search_done` turn |
+| `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. It runs on research after desk's choice; the task carries the `recent_archive` window and research replays one shipped reference over the window and registers it when it passes (skill `strategy-library`). A window's held-out dates grade one strategy, so a replay spends them and the next attempt needs a later window. The next scheduled desk turn sees newly eligible versions |
 | `agenda` | Research | The review finished and left text |
 | `seal` | Review | The session is reported and sealed |
 
 ### Strategy health
 
-Health triggers run during the session when strategy execution is enabled and
-the desk lane has budget. Each reason has its own cooldown. Reasons in
-one scan share a desk turn.
-
-- `idle` means no fill or exit revision for 15 minutes of fresh prospects.
-  The clock starts with the first fresh prospect and resets after a fill, an
-  exit revision, or a gap of over a minute between prospect observations.
-  The latest prospect must still have executable depth within two seconds.
-- `losing` means the strategy lost at least 100 basis points of cash sleeve
-  capital, or the sleeve fell at least 150 basis points from its observed
-  session peak. The peak adjusts for cash allocations and starts when the
-  controller observes the sleeve during the session.
-- `below_expectation` means strategy P&L trails replay by 75 basis points.
-  Rust divides replay return by the number of tape dates and scales it by
-  the fraction of the session elapsed since the strategy was activated.
-- `failing` means at least half the last 20 completed calls failed, with at
-  least five completed calls. `refusals` means at least half the actions in
-  those calls were refused, with at least five actions evaluated.
-- A deployed sleeve is one that holds positions and has no room for another
-  buy: every `max_positions` slot is taken, or its spendable cash is below
-  `min_order_rupees`. While the sleeve is deployed, buys refused for
-  capacity (`sleeve_positions_full`, `sleeve_cash_insufficient`,
-  `size_below_min_order`, `sizing_policy_exceeded`, `insufficient_cash`) are
-  counted as `capacity_refusals`. They are not counted toward `refusals` or
-  `idle`. The book journals each one once per strategy, instrument and code
-  until an exit frees room. Sells, exits and every other refusal, such as
-  `stale_quote` or a risk refusal, are journaled and
-  counted on every call. An empty sleeve that cannot buy keeps its refusals
-  visible.
-- `fallback_while_eligible` means a reviewed version meets current build
-  requirements while the executor is on fallback or blocked. A deliberate
-  lane stand-down does not trigger this reason.
-
-The desk brief's `strategy_health` block reports the active basis,
-applied actions since activation, refusal counts by code, idle minutes, and
-cash sleeve drawdown. It names one eligible strategy when available. Session P&L includes fees and marks for cash lots the
-strategy opened today. Sell proceeds follow the opening lot, including when
-protection sells the position. P&L and replay comparison are unavailable
-until the strategy opens a lot. The call and idle windows reset on switch or
-restart. Tune thresholds in the [planner configuration](../packaging/rust/CONFIGURATION.md#strategy-execution-settings).
-
-`strategies.session_results` lists every strategy that ran this session, with
-the evaluations and action outcomes the executor journaled, its fills, its
-`net_pnl_after_costs` and whether it `lost_this_session`. Net P&L is marked
-after fees and slippage and FIFO attributed to the decision that opened each
-entry, so a protection or manual exit counts against the strategy that
-entered. The list is built from the book's `strategy_actions` journal, the
-library's `controls.json` choices and the book's fills, so a switch of
-strategy, a disabled library entry or a restart does not erase the day's
-rotation evidence. The call and idle windows above still reset on switch.
+Pre-open jobs ask separately for funded swing, intraday cash and enabled
+options (opening slot). Swing freezes at the open, so its job closes a
+minute before the open and the host's deadline answer still reaches the
+plan. Each later options slot starts another review. The intraday sleeve's loss from opening equity, in basis
+points of its allocation, spends each configured step once even across
+restarts and strategy changes. With three slots and two losses this gives
+seven turns. A loss can queue a diagnostic comparison.
 
 ### Rotation runs in code
 
-The host owns the cash rotation. One deterministic rule (selection policy v2)
-decides every cash switch from the book's own `session_results`, the library's
-runnable versions and configured fallbacks, and the latest comparison the host
-queued this session. Two proposers reach it: the host's own scan (on a `losing`
-trigger, while waiting on a queued comparison, or once per session boundary) and
-the desk lane's `strategy_select`, which is advice the host ratifies after the
-turn. A losing cash strategy may switch during the session once a one-day
-comparison proves a strictly better eligible challenger with zero strategy
-failures (above the improvement margin and switch cost); a strategy that is not
-losing waits for a completed comparison unless the comparison was refused.
+The desk chooses one strategy from `desk_menu` or stands down with null.
+The menu pairs eligible versions and configured references with available
+backtest and holdout evidence, ten recent scoreboard sessions, marked paper
+results and sessions matching today's regime. It also includes the incumbent's
+result today and the latest cash comparison. Missing evidence stays missing.
+No margin or switch cap applies. Owner pins, disables, review and build
+checks, and risk latches still govern execution.
 
-When `losing` fires and the book's `session_results` show a loss, the host
-checks for a completed comparison that names an eligible challenger. An
-accepted strategy that lost while no usable comparison speaks to it (none ran,
-it was refused, or it covers another incumbent, policy or session) moves to the
-first configured fallback, and the selection record carries
-`comparison_unavailable_fallback`. A fallback that lost keeps the sleeve with
-`comparison_required` until a comparison names a challenger. When the host
-rotates, the control log names the comparison and `triggers.ndjson` gets a
-`rotation` line with `from` and `to`.
-
-The host queues the comparison itself. When a loss trigger, or the boundary
-after the close, finds no comparison that speaks to the running strategy this
-session, the host queues one and writes a `comparison_queued` line to
-`triggers.ndjson` with the task ID or the reason it was refused. It asks once
-per session and incumbent. A refused comparison is not asked for again that
-session. Before the open there is no session tape, so a boundary review
-without a comparison waits for the close. A review that waits on its
-comparison does not advance `next_review`, so the boundary review runs again
-once the batch finishes.
-
-The host keeps evaluating after the desk lane spends its daily call or cost
-budget. The health trigger uses the agent settings.
-
-The host and the lane keep the running strategy while the comparison is
-pending, and when the batch is refused, abandoned, stale, frozen for a
-different incumbent or policy, or inconclusive. A held proposal writes
-`rotation_held` to `triggers.ndjson` once per state. A complete batch can name
-a challenger only when every leg produced comparable evidence. Owner pins and
-disables remain authoritative.
-
-When a host or desk lane selection changes, it writes the sleeve's record to
-`<sessions_root>/strategy-rotation/selection/cash.json` and a `selection` line
-to `triggers.ndjson`. It carries the decision cutoff, the incumbent and whether
-it was still eligible, the challenger the comparable result named, the compared
-window and the paired after-cost result on the legs' common dates, the cash
-baseline a stand-down keeps, the decision itself (keep, stand down or switch)
-with a durable reason, and the next session boundary the sleeve is reviewed at.
-Lane selections include the turn ID. The desk brief carries the latest record
-as `strategies.host_selection`, and the dashboard reads these records through
-`GET /api/v1/selection`.
-The selector only accepts comparison evidence that was available at the cutoff,
-keeps the incumbent on a tie or partial evidence, stands the sleeve down when
-no eligible incumbent or challenger can take new risk, and never overrides an
-owner pin. Before this selector is promoted
-over the loss rule, its policy is frozen and compared walk-forward against
-today's rotation with a fixed incumbent and cash.
+The host handles worker failures independently of pi. At least five calls
+and a failure rate of 50% in the last twenty calls trigger a different
+reviewed fallback or stand-down. When the book refuses that handover, for
+example because the window passed or the book was busy, the host posts it
+again a minute after the refusal while the strategy still fails. A missed
+deadline keeps the eligible incumbent, otherwise uses a configured fallback
+or stands down, and is answered once. Host choices use the mailbox and
+record their authority and reason. A host stand-down or fallback passes a
+risk latch, since it only lowers risk.
 
 ### Options rotation
 
-Options have no comparison replays, so the host rotates the options sleeve by
-a smaller rule that never claims a proven winner:
-
-- An accepted options version that ran and lost this session leaves for the
-  first configured `options_fallback` during the session. The host checks at
-  most once a minute, and the record carries `options_losing_fallback`.
-- A running options fallback yields to the newest runnable accepted options
-  version at a session boundary. It does so only when the book can take risk
-  and the sleeve did not switch within the selection policy's cooldown (two
-  trading sessions). The record carries `selection_accepted_over_fallback`.
-  A version that lost this morning therefore does not return that evening.
-
-A lane stand-down or an empty sleeve stays with the lane. Each switch is a
-`lane_select` without a turn ID, a `rotation` line with `"sleeve":"options"`
-in `triggers.ndjson`, and the record
-`<sessions_root>/strategy-rotation/selection/options.json`.
+Only a choice for the requested slot can apply. Protection and flattening
+continue across slot handoffs.
 
 ### Compare the cash strategies
 
@@ -321,7 +223,7 @@ while another writer holds the record, fires again on the next pass. A row has i
 session, lane, trigger, state (`queued`, `running`, `done`, `failed` or
 `expired`), attempts (3 at most), deadline and an idempotency key. A second
 trigger with the same key (kind, reason and instrument) supersedes the queued
-row in place. A worker takes every due queued job of its lane as one batch
+row in place. The desk takes one job at a time. The background worker takes due jobs of its lane as one batch
 and marks it `running` first.
 
 | Deadline | Job |
@@ -354,9 +256,7 @@ and queues one `lane_job_lost` alert through `alert_webhook_file`. A stop
 leaves running jobs `running`. The next start puts this session's running
 jobs back in the queue without spending an attempt, expires every earlier
 session's open jobs with an alert, and keeps the once-a-session triggers
-(`pre_open`, `open`, `pre_close`, `strategy_search`, `seal`, `after_close`)
-and the `regime_changed` and `strategy_health` cooldowns spent from the
-session's jobs.
+and each loss step spent from the session's jobs.
 
 The coordinator restarts a worker whose thread died and runs its batch
 again. A circuit breaker per model provider, shared by all lanes,
@@ -379,25 +279,8 @@ scanner, run on the controller.
 Cash entries belong to the strategies: an accepted schema-v3 library version that
 has passed the deterministic `luau_static_check` review gate and runs in the
 persistent hardened [action worker](RESEARCH.md#sandbox-and-action-worker), or a configured fallback.
-The desk lane chooses and supervises them: `pre_open`, `open`,
-`regime_changed`, `pre_close`, `strategy_search_done`, `strategy_health` and
-`quiet` run on desk, which ends each turn with `strategy_select`. While
-`strategy_execution.fallback` lists a fallback, some strategy always runs:
-`strategy_select` with `null` is refused with
-`agent_strategy_select_fallback_required`, and an earlier stand-down keeps the
-first fallback running. A choice reaches the book only after the turn that made it
-completes ok: a failed, aborted or cut-off turn leaves the running strategy
-alone and the turn journal records what it wanted. See
-[The desk mailbox](#the-desk-mailbox). The host ratifies a cash
-choice through its [rotation rule](#rotation-runs-in-code), checking the
-evidence against the turn's cutoff before it publishes the choice. Replacing
-the incumbent with an accepted version requires the host's completed
-comparison to name it as the challenger; a comparison still in flight holds
-every switch. A switch the rule does not back fails the turn with
-`agent_strategy_select_comparison_held` and the reason, for example
-`comparison_pending` or `comparison_required`. A configured `fallback:<name>`
-or a stand-down never waits on a missing, refused or stale comparison: the
-selection record carries `comparison_unavailable_fallback`.
+The desk supervises new entries through [the desk mailbox](#the-desk-mailbox).
+A stand-down leaves existing lots under protection.
 
 ### The desk mailbox
 
@@ -420,9 +303,9 @@ no write:
 | `desk_decision_session_ended` | The decision belongs to an earlier session |
 | `desk_decision_out_of_window` | Its `valid_until_ms` passed: a pre-open choice still pending at the open is never applied |
 | `desk_decision_book_not_trading` | The book is halted, stopped or closed |
-| `desk_decision_risk_latched` | A book or sleeve risk latch blocks the sleeve |
+| `desk_decision_risk_latched` | A book or sleeve risk latch blocks the sleeve. A host stand-down or fallback is not refused for a latch |
 | The library's own code, such as `strategy_fallback_not_configured` | The choice is no longer on the menu or eligible, or an owner control overrides it |
-| `desk_decision_comparison_held` | The cash rotation rule holds the switch for a comparison |
+| `swing_plan_frozen` | The swing plan already exists |
 | `desk_decision_stale_generation` | The sleeve's writer moved since the desk read it, for example after a risk latch or the host rotation |
 
 An applied decision is written to the book's `desk_applied` table, keyed by
@@ -435,7 +318,7 @@ and the next pass reconciles it from `desk_applied`.
 ### Who enters option positions
 
 The desk lane also supervises the options sleeve. When `nifty_options` is
-enabled and `strategy_execution.options_fallback` names a strategy, the desk
+enabled and the options executor runs, the desk
 brief has `strategies.options`: the running strategy, the configured list, the
 lane's standing choice, live outcomes, and the executor's state, chain coverage
 and counters. `coverage.spot_bars_from` is the minute its index bars start. A
@@ -457,10 +340,7 @@ runs a chosen accepted version until an owner disables it or its review goes
 stale; it then runs the first configured strategy and reports why. Without an
 options executor it fails with `agent_strategy_select_options_disabled`.
 
-A turn can choose for both sleeves. Each choice applies on its own after the
-turn completes ok. The turn journal records the cash choice in `selection` and
-the options choice in `options_selection`. Comparisons replay cash strategies
-only, so an options choice waits for none.
+Each turn chooses for the requested sleeve and slot.
 
 The choice, a stand-down included, stays in force across sessions until the
 lane makes another one or the planner policy changes. With no choice in force,
@@ -479,7 +359,7 @@ config enables. A call to a tool outside the lane fails with
 | `decisions` | All | This session's recorded decisions: strategy choices, any saved plan attempts, each one's fills and net result after costs, and what each strategy that ran did |
 | `analysis`, `research_status`, `research_result` | All | Queue and read registered analysis tasks and research answers |
 | `list`, `read` | Desk, review | Read the workspace. Desk reads the research workspace (strategy documents, references and notes) |
-| `strategy_select` | Desk | Pick an eligible action strategy from the library or a configured fallback as `fallback:<name>`, with a reason; `null` stands down only when no fallback is configured. With `sleeve: "options"`, pick an accepted options version from `strategies.options.eligible` or one of `options_fallback`, or stand that sleeve down with `null`. Only with `strategy_execution.enabled`. Applies after a successful turn. The host ratifies a cash switch through its rotation rule and its own comparison. Owner pins and disables apply, and runnable accepted versions take priority over fallbacks |
+| `strategy_select` | Desk | Choose an eligible version or configured `fallback:<name>` for the requested sleeve and slot in `desk_menu`. Supply a reason. Choose the incumbent to keep it or `null` to stand down. The controller applies valid decisions from successful turns subject to owner controls and risk latches. Manual inspection turns cannot select a strategy. |
 | `research` | Desk | Queue a research request with up to eight `refs` |
 | `bash`, `read`, `write`, `edit`, `grep`, `find`, `ls` | Research | pi's own coding tools in the research workspace. They are not bridged: see [research coding tools](#research-coding-tools) |
 | `backtest`, `backtest_status`, `backtest_result` | Desk, research | Strategy backtests: a quote-tape replay queues behind the running replay and answers with a task ID, and an `archive_bars` run queues in the research queue; read the result when the job finishes |
@@ -624,12 +504,37 @@ Each lane has a daily allowance per session date in `model/agent/usage.json`.
   `agent_tool_budget_exhausted`. Research's coding tools do not count.
 - A turn cut off by a crash is charged once from its last usage checkpoint.
 
-A spent desk budget fails its jobs with an alert. The host still checks for a completed
-comparison when strategy health triggers a review.
-See [Rotation runs in code](#rotation-runs-in-code).
+A spent desk budget fails its jobs with an alert. The host still handles
+operational failures and deadlines. The desk budget covers pre-open choices,
+options slots and intraday cash loss steps.
 
-The desk budget pays for strategy supervision: the pre-open choice, the open
-and pre-close reviews, `regime_changed`, `strategy_health` and `quiet`.
+## Nightly desk grades
+
+After the seal, the shared nightly scoreboard grades the desk after the cash,
+swing and options shadow replays and before research. Grading holds the
+research compute lock and checks memory pressure. For each applied desk choice it reads the book
+frozen at application and replays the chosen and prior strategy over the same
+window. The window ends at the next decision for that sleeve and slot, the
+slot's flatten time or session close. Cash uses recorded quotes, options use
+recorded chain and held-lot polls, and swing uses the official open and close
+with the same holdings, sale credit and shortfall rules. Stand-down leaves
+protection in force, including the swing plan to sell held lots at the open.
+Both replays start from the same book and pay their own fees, including the
+exits a switch causes, so no further switch charge applies. A keep is
+recorded with an advantage of zero without a replay. The book is saved for
+grading before the controller takes the book's write lock; a save that
+fails is logged as `desk_grade_basis_failed` and the grade records
+`desk_grade_basis_missing`. Host decisions are not graded.
+
+`research.sqlite` keeps each `desk_grade` by decision ID. Missing evidence
+is inconclusive. Keeps are recorded and excluded from the alert calculation.
+The verdict covers the latest ten sessions with a comparable changed choice
+(a switch or stand-down with a replayed advantage); keep-only sessions do
+not use up the window. With fewer than ten such sessions the verdict is
+`insufficient_evidence`. A negative total advantage across them is `poor`,
+and the first `poor` night of a streak raises `desk_underperformance`
+through the owner alert channel; later nights of the same streak are noted
+in diagnostics only. It never changes authority.
 
 ## Compaction
 

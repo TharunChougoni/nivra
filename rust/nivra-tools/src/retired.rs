@@ -30,7 +30,7 @@ struct Rule {
     bounded: bool,
 }
 
-const RULES: [Rule; 16] = [
+const RULES: [Rule; 18] = [
     Rule {
         name: "option_lanes",
         needles: &[
@@ -164,6 +164,25 @@ const RULES: [Rule; 16] = [
         name: "order_rupees",
         needles: &["`order_rupees`", "\"order_rupees\"", "'order_rupees'"],
         bounded: false,
+    },
+    Rule {
+        // The desk turns at the pre-open, slot boundaries and loss steps; no
+        // quiet window or regime cooldown paces it.
+        name: "desk_pacing",
+        needles: &["quiet_ms", "regime_cooldown_ms", "regime_changed"],
+        bounded: true,
+    },
+    Rule {
+        // The host no longer rotates sleeves on losses or comparisons; the
+        // desk's mailbox and the host's failing and deadline fallbacks do.
+        name: "host_rotation",
+        needles: &[
+            "desk_decision_comparison_held",
+            "options_losing_fallback",
+            "selection_accepted_over_fallback",
+            "strategy_search_done",
+        ],
+        bounded: true,
     },
 ];
 

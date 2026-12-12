@@ -137,6 +137,8 @@ pub(crate) struct Stopped {
     pub last_at_ms: Option<i64>,
 }
 
+mod desk;
+pub(crate) use desk::grade_pair;
 mod leg;
 mod multi;
 mod prefetch;

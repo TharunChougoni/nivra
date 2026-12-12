@@ -375,8 +375,64 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
         Some(swing.strategy_id.clone())
     );
     assert_eq!(library.resolve().unwrap().pinned, None);
+    // The desk cannot stand a pinned sleeve down, and once today's swing
+    // plan is stored no choice reaches the sleeve.
+    use crate::runtime::agent::mailbox::{self, Book};
+    // The seeded journal is not a full book; the decisions apply to one
+    // beside it.
+    std::fs::create_dir_all(dir.join("book")).unwrap();
+    let mut book = config(&dir.join("book"));
+    book.session = session;
+    let mut db = open_book(&book).unwrap();
+    let mut desk = |db: &mut rusqlite::Connection| {
+        let id = store
+            .post_decision(&nivra_store::research_memory::NewDeskDecision {
+                session,
+                sleeve: SleeveId::CashSwing.as_str(),
+                slot: None,
+                job_id: None,
+                turn_id: "swing",
+                trigger: "choose_swing",
+                menu_sha256: None,
+                choice: None,
+                rationale: "stand the swing sleeve down",
+                expected_outcome: None,
+                generation: 0,
+                valid_until_ms: now + 60_000,
+                now_ms: now,
+            })
+            .unwrap()
+            .id;
+        mailbox::apply_pending(
+            &mut store,
+            &mut Book {
+                c: &c,
+                cfg: &cfg,
+                db,
+                portfolio: &test_portfolio(),
+                now,
+            },
+        )
+        .unwrap();
+        store.decision(id).unwrap().unwrap().refusal
+    };
+    assert_eq!(desk(&mut db).as_deref(), Some("desk_owner_pinned"));
     command(strategy_library::Command::Unpin { swing: true });
     assert!(swing_choice().refused());
+    let plan = nivra_core::book::SwingRebalancePlan {
+        plan_date: session,
+        basis_date: c.previous_session,
+        strategy_id: swing.strategy_id.clone(),
+        bars_digest: "a".repeat(64),
+        plan_digest: "b".repeat(64),
+        orders: Vec::new(),
+        replay_holdings: Default::default(),
+        replay_cash: nivra_core::finance::Amount::ZERO,
+        replay_unsettled: nivra_core::finance::Amount::ZERO,
+        tracking_diffs: Vec::new(),
+    };
+    assert!(crate::runtime::swing::store_plan(&mut db, &plan, now).unwrap());
+    assert_eq!(desk(&mut db).as_deref(), Some("swing_plan_frozen"));
 }
 
 /// Needs a disposable TimescaleDB, as in `docs/TESTING.md`: the swing dry run
@@ -568,4 +624,181 @@ fn e2e_swing_candidate_becomes_eligible_after_one_clean_dry_run() {
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
         .unwrap();
+}
+
+#[test]
+fn e2e_nightly_desk_grades_use_applied_windows_and_alert_once_on_losses() {
+    use crate::runtime::agent::mailbox::{self, Book};
+    use nivra_core::finance::Amount;
+    use nivra_store::research_memory::NewDeskDecision;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = config(tmp.path());
+    c.session = "2026-11-25".parse().unwrap();
+    c.previous_session = "2026-11-24".parse().unwrap();
+    c.paper_costs = Some(
+        serde_json::from_value(
+            serde_json::from_str::<Value>(MANIFEST).unwrap()["paper_costs"].clone(),
+        )
+        .unwrap(),
+    );
+    let cfg = planner(tmp.path());
+    seed_journal(tmp.path(), c.session);
+    let mut db = rusqlite::Connection::open(tmp.path().join("paper.sqlite")).unwrap();
+    nivra_store::sleeve_writer::ensure(&db).unwrap();
+    let library = Library::at(strategy_library::root(&c).unwrap());
+    let version = register(&c, &cfg, &library);
+    let mut store = crate::runtime::autoresearch::open(&c).unwrap();
+    let start = serde_json::from_str::<Value>(PARAMETERS).unwrap()["params"]["start_ms"]
+        .as_i64()
+        .unwrap();
+    let night = start + 12 * 3600000;
+    store.observe_regime(c.session, "trend").unwrap();
+    let score = |store: &mut nivra_store::research_memory::Store| {
+        step(&c, &cfg, store, c.session, &|| false, &mut no_tape, night).unwrap()
+    };
+    assert_eq!(score(&mut store), Outcome::Scored("scoreboard_cash"));
+    assert_eq!(score(&mut store), Outcome::Settled);
+    assert_eq!(
+        store.scores(SleeveId::CashIntraday).unwrap()[0].regime_tags,
+        ["trend"]
+    );
+    let p = test_portfolio();
+    let mut ids = Vec::new();
+    // This version exceeds the refusal limit. Only the fallback is eligible.
+    assert_eq!(store.qualifications().unwrap()[0].version, version);
+    assert_eq!(
+        store.qualifications().unwrap()[0].qualification.rung,
+        Rung::Candidate
+    );
+    for (at, choice) in [(start, Some("fallback:vwap_trend")), (start + 3000, None)] {
+        let d = store
+            .post_decision(&NewDeskDecision {
+                session: c.session,
+                sleeve: "cash_intraday",
+                slot: None,
+                job_id: None,
+                turn_id: "review",
+                trigger: "losing",
+                menu_sha256: None,
+                choice,
+                rationale: "review the fixture",
+                expected_outcome: None,
+                generation: 0,
+                valid_until_ms: at + 1000,
+                now_ms: at,
+            })
+            .unwrap();
+        mailbox::apply_pending(
+            &mut store,
+            &mut Book {
+                c: &c,
+                cfg: &cfg,
+                db: &mut db,
+                portfolio: &p,
+                now: at,
+            },
+        )
+        .unwrap();
+        assert!(nivra_store::sleeve_writer::applied(&db, d.id).unwrap());
+        ids.push(d.id);
+    }
+    // Nine earlier sessions each lost on a switch. The keep-only days
+    // between them do not count toward the ten-session window.
+    for day in 1..=18 {
+        let session = c.session - chrono::Duration::days(day);
+        let switched = day % 2 == 0;
+        let id = store
+            .post_decision(&NewDeskDecision {
+                session,
+                sleeve: "cash_intraday",
+                slot: None,
+                job_id: None,
+                turn_id: "earlier",
+                trigger: "losing",
+                menu_sha256: None,
+                choice: Some("fallback:vwap_trend"),
+                rationale: "an earlier session",
+                expected_outcome: None,
+                generation: 0,
+                valid_until_ms: 0,
+                now_ms: 0,
+            })
+            .unwrap()
+            .id;
+        store
+            .record_grade(&nivra_store::research_memory::DeskGrade {
+                decision_id: id,
+                session,
+                action: if switched { "switch" } else { "keep" }.into(),
+                incumbent: switched.then(|| "fallback:bollinger_reversion".into()),
+                chosen: Some("fallback:vwap_trend".into()),
+                from_ms: 0,
+                until_ms: 1,
+                incumbent_net: None,
+                chosen_net: None,
+                advantage: Some(if switched {
+                    Amount::from_integer(-100_000)
+                } else {
+                    Amount::ZERO
+                }),
+                verdict: if switched { "worse" } else { "equal" }.into(),
+                reason: None,
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        step(
+            &c,
+            &cfg,
+            &mut store,
+            c.session,
+            &|| true,
+            &mut no_tape,
+            night
+        )
+        .unwrap(),
+        Outcome::Wait("decision_preempted")
+    );
+    for _ in &ids {
+        assert_eq!(score(&mut store), Outcome::Scored("desk_grade"));
+    }
+    let keep = store.grade(ids[0]).unwrap().unwrap();
+    assert_eq!((keep.from_ms, keep.until_ms), (start, start + 3000));
+    assert_eq!(keep.action, "keep");
+    // A keep is graded even without a replay.
+    assert_eq!(keep.advantage, Some(Amount::ZERO), "{keep:?}");
+    assert_eq!((keep.chosen_net, keep.incumbent_net), (None, None));
+    let stand = store.grade(ids[1]).unwrap().unwrap();
+    assert_eq!(stand.action, "stand_down");
+    assert_eq!(stand.from_ms, keep.until_ms);
+    assert_eq!(stand.chosen_net, Some(Amount::ZERO), "{stand:?}");
+    // Both replays pay their own fees; nothing more is charged for the switch.
+    assert_eq!(
+        stand.advantage,
+        Some(
+            Amount::ZERO
+                .checked_sub(stand.incumbent_net.unwrap())
+                .unwrap()
+        )
+    );
+    assert_eq!(score(&mut store), Outcome::Settled);
+    // Today's stand-down makes ten sessions with a comparable choice, and the
+    // owner hears of the losing streak once, when it starts.
+    let notes: Vec<Value> =
+        std::fs::read_to_string(c.directory.join(crate::runtime::diagnostics::FILE))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|line: &Value| line["event"] == "desk_grade")
+            .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(
+        (
+            &notes[0]["verdict"],
+            &notes[0]["sessions"],
+            &notes[0]["alert"]
+        ),
+        (&json!("poor"), &json!(10), &json!(true)),
+        "{notes:?}"
+    );
 }

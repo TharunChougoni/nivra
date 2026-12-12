@@ -79,7 +79,6 @@ pub(super) struct TurnEnd {
 pub(super) struct Finished {
     pub lane: Lane,
     pub job_ids: Vec<i64>,
-    pub triggers: Vec<Trigger>,
     pub deadline_ms: i64,
     pub turns: Vec<TurnEnd>,
     pub review: Option<String>,
@@ -338,6 +337,15 @@ fn build_brief(job: &WorkerJob, book: Option<&crate::runtime::Connection>) -> Re
     match job.lane {
         Lane::Desk if job.research_loop.is_none() => {
             let db = book.ok_or("agent_book_unavailable")?;
+            brief.desk_menu = super::menu::read(
+                &super::coordinator::Pass {
+                    c,
+                    cfg: &job.cfg,
+                    s,
+                    book: db,
+                },
+                job.triggers.first().map_or("", |t| &t.reason),
+            )?;
             brief.strategies = brief::strategy_facts(db, c, &job.cfg, &s.portfolio, s.now)?;
             if let Some(options) = brief
                 .strategies
@@ -362,7 +370,7 @@ fn run(agent: &mut Agent, spawn: &Spawn, job: WorkerJob) -> Finished {
     let mut finished = Finished {
         lane: job.lane,
         job_ids: job.job_ids.clone(),
-        triggers: job.triggers.clone(),
+
         deadline_ms: job.deadline_ms,
         turns: Vec::new(),
         review: None,
@@ -418,12 +426,13 @@ fn run(agent: &mut Agent, spawn: &Spawn, job: WorkerJob) -> Finished {
             Lane::Desk => {
                 runner.decisions = Some(DecisionTerms {
                     job_id: job.job_ids.first().copied(),
-                    trigger: serde_json::to_value(job.triggers.first().map(|t| t.kind))?
-                        .as_str()
-                        .unwrap_or("schedule")
-                        .to_owned(),
+                    trigger: job
+                        .triggers
+                        .first()
+                        .map(|t| t.reason.clone())
+                        .unwrap_or_default(),
                     menu_sha256: brief
-                        .strategies
+                        .desk_menu
                         .as_ref()
                         .map(|menu| {
                             serde_json::to_vec(menu).map(|bytes| crate::runtime::digest(&bytes))

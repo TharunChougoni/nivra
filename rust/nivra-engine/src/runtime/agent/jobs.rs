@@ -22,6 +22,11 @@ const RETRY_AFTER_MS: i64 = 2_000;
 pub(crate) fn key(trigger: &Trigger) -> String {
     let kind = serde_json::to_value(trigger.kind).unwrap_or_default();
     let mut key = format!("{}:{}", kind.as_str().unwrap_or("trigger"), trigger.reason);
+    if trigger.reason == "losing"
+        && let Some(step) = trigger.score
+    {
+        key.push_str(&format!(":{step}"));
+    }
     if let Some(instrument) = &trigger.instrument_key {
         key.push(':');
         key.push_str(instrument);
@@ -41,7 +46,21 @@ pub(crate) fn deadline(c: &Config, settings: &TriggerSettings, trigger: &Trigger
     let close = session_minute_ms(c, c.execution.session_end_minute);
     let at = trigger.observed_ms;
     match (trigger.kind, trigger.kind.lane()) {
+        // Today's swing plan freezes at the open; its choice closes a
+        // minute before, so the host's answer still reaches the plan.
+        (TriggerKind::PreOpen, _) if trigger.reason == "choose_swing" => {
+            open.saturating_sub(60_000)
+        }
         (TriggerKind::PreOpen, _) => open,
+        (TriggerKind::Schedule, _) if let Ok(slot) = trigger.reason.parse() => {
+            session_minute_ms(c, c.sleeves.options.slot_schedule.window(slot).entry_from)
+                .saturating_add(DESK_JOB_TTL_MS)
+                .min(session_minute_ms(
+                    c,
+                    c.sleeves.options.slot_schedule.window(slot).entry_until,
+                ))
+                .min(close)
+        }
         (TriggerKind::Request, _) => at.saturating_add(settings.research.request_ttl_ms),
         (_, Lane::Desk) => at.saturating_add(DESK_JOB_TTL_MS).min(close),
         _ => at.saturating_add(BACKGROUND_JOB_TTL_MS),

@@ -158,7 +158,12 @@ export function deskLabel(decision?: DeskDecision) {
         risk_latched: "A risk limit paused new entries",
         out_of_window: "The decision arrived too late",
         stale_generation: "The strategy had already changed",
-        comparison_held: "The comparison kept the current strategy",
+        wrong_sleeve: "The desk was asked to choose for a different sleeve or slot",
+        desk_owner_pinned: "The owner pinned another strategy",
+        desk_grade_snapshot_failed: "The opening positions could not be saved",
+        swing_plan_frozen: "The swing plan was already set",
+        swing_plan_unavailable: "The swing plan could not be read",
+        strategy_not_qualified: "That strategy has not qualified",
         book_not_trading: "The book was not trading",
         book_unavailable: "The book could not be read",
         invalid: "The decision could not be read",
@@ -236,12 +241,17 @@ export const TRIGGER_LABELS: Record<string, string> = {
   after_close: "After close",
   post_close: "after close",
   hourly_top_k_changed: "top picks changed",
-  regime_changed: "regime changed",
   pre_open: "Before open",
   choose_strategy: "choosing today's strategy",
   strategy_health: "Strategy health",
   idle: "no actions despite fresh prospects",
-  losing: "strategy loss or cash drawdown",
+  losing: "intraday cash crossed a loss threshold",
+  choose_swing: "choosing the strategy for the swing plan",
+  choose_options: "choosing the opening options strategy",
+  midday: "midday options slot",
+  afternoon: "afternoon options slot",
+  host_deadline: "the desk missed its deadline",
+  host_failing: "the strategy worker failed",
   below_expectation: "return below replay expectation",
   failing: "strategy calls keep failing",
   refusals: "strategy actions keep getting refused",
@@ -257,7 +267,6 @@ export const TRIGGER_LABELS: Record<string, string> = {
   score_below_exit: "score below exit",
   adverse_move: "adverse move",
   quiet: "Quiet",
-  strategy_search_done: "research finished a strategy search",
   seal: "Close",
   session_sealed: "session sealed",
   request: "Request",
@@ -509,6 +518,10 @@ export const SELECTION_DECISION_LABELS: Record<string, string> = {
 
 /** Why the selector decided it. Unknown reasons read as sentence case. */
 export const SELECTION_REASON_LABELS: Record<string, string> = {
+  deadline_keep: "The desk missed its deadline. The current strategy can still run.",
+  deadline_fallback: "The desk missed its deadline. A configured fallback took over.",
+  deadline_stand_down: "The desk missed its deadline and no strategy could run.",
+  failing: "The host stopped the failing strategy.",
   selection_owner_pinned:
     "The owner pinned this sleeve, and a pin outranks every selection.",
   selection_incumbent_retained:
@@ -518,10 +531,6 @@ export const SELECTION_REASON_LABELS: Record<string, string> = {
   selection_without_comparison:
     "No finished comparison governed this switch.",
   selection_initial: "The sleeve selected its first eligible strategy.",
-  selection_accepted_over_fallback:
-    "An accepted options strategy replaced the fallback at the session boundary.",
-  options_losing_fallback:
-    "The options strategy lost this session, so the fallback took the sleeve.",
   selection_cooldown_active:
     "The sleeve switched recently, so it waits out the cooldown.",
   comparison_required: "A completed comparison is required to replace the incumbent.",

@@ -183,7 +183,7 @@ impl Plan {
         Ok(digest(&crate::canonical_json::bytes(&frozen)?))
     }
 
-    fn parameters(&self, leg: &Leg, window: &Window) -> replay::Parameters {
+    pub(crate) fn parameters(&self, leg: &Leg, window: &Window) -> replay::Parameters {
         replay::Parameters {
             version: 1,
             capital: Some(self.capital),
@@ -772,6 +772,26 @@ pub(crate) fn wall_stop<'a>(
             None
         }
     }
+}
+
+/// Desk replays use the scoreboard tape and a frozen starting portfolio.
+pub(crate) fn grade_pair(
+    c: &Config,
+    settings: &CandidateStrategySettings,
+    plan: &Plan,
+    opening: &nivra_core::execution::Portfolio,
+    stop: &dyn Fn() -> Option<&'static str>,
+) -> Result<[Amount; 2]> {
+    let (tape, range) = session_tape(c, settings, plan, &Protection::default(), stop)?;
+    let window = measure(range, plan)?;
+    replay::grade_pair(
+        plan,
+        &window,
+        tape.manifest(),
+        tape.events()?,
+        opening,
+        stop,
+    )
 }
 
 /// Read the plan's session tape and run every leg over it in one pass. The

@@ -480,6 +480,19 @@ fn e2e_a_config_edit_after_the_close_binds_the_next_session() {
     original.sleeves.options.sizing.risk_per_trade_bps = 2500;
     original.sleeves.options.loss_bps = 1000;
     write(&original);
+    // A key this build no longer reads is named in the refusal, its value never.
+    let mut stale: serde_json::Value =
+        serde_json::from_slice(&fs::read(&cfg_path).unwrap()).unwrap();
+    stale["planner"]["quiet_ms"] = json!(120_000);
+    let stale_path = dir.path().join("stale.json");
+    fs::write(&stale_path, serde_json::to_vec(&stale).unwrap()).unwrap();
+    assert_eq!(
+        Config::read(&stale_path)
+            .err()
+            .map(|e| e.to_string())
+            .as_deref(),
+        Some("config_invalid field=quiet_ms")
+    );
     // The release loads the host's file: the daily loss room caps each buy.
     // `config-check` refuses it, so no new file is written that way.
     let c = Config::read(&cfg_path).unwrap();

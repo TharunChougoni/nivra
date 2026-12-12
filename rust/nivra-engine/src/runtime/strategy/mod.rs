@@ -25,7 +25,7 @@ pub(crate) mod selection;
 pub(crate) mod worker;
 
 pub(crate) use nivra_luau::luau::action::{
-    ACTION_ABI as ABI, MAX_ACTIONS, action_runner_sha256 as runner_sha256, planner_actions,
+    ACTION_ABI as ABI, action_runner_sha256 as runner_sha256, planner_actions,
 };
 pub(crate) use observation::{Market, Observation};
 pub(crate) use worker::{Worker, WorkerConfig, WorkerKey};

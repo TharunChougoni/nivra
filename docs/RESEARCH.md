@@ -533,7 +533,7 @@ book's rules on them:
 Each replay writes one `scoreboard` row in `research.sqlite` with the
 evidence `option_evidence`: net P&L after costs, trades, the worst drawdown
 from the slot's equity peak, actions, refusals, strategy calls (one per
-observation), failures, regime tags (empty for now) and `inconclusive`, the
+observation), failures, observed regime tags and `inconclusive`, the
 reason the session cannot judge the version or null when it can. A buy the
 loss room or the sizing could not take counts neither as an action nor as a
 refusal, as in live strategy health. A session
@@ -556,7 +556,7 @@ row (default 1), `retired` after `retire_after_failed_sessions` failed ones
 (default 3), and `demoted` when a later session breaches the demotion rule,
 judged against the accepted backtest's drawdown at the normal spread. A
 retired version is not replayed again; register a new version to try again.
-The desk lane, host rotation and the executor run only a version that
+The desk lane and the executor run only a registered version that
 `qualification.json` names eligible for its slot; `strategy_select` refuses
 a candidate with `strategy_not_qualified`.
 
@@ -1276,8 +1276,8 @@ Registering the same source and `params` again returns the current
 acceptance. A reacceptance on the current build can replace an older
 acceptance under the same ID. Each read verifies the hashes and metadata. The active
 version is the owner's pin when it is registered and enabled, whatever its
-rung, else the desk lane's last `lane_select` choice of an eligible version
-(which may be `null` to stand down), else the newest eligible one. Each `lane_select` records the digest of the execution
+rung, else the desk lane's last `lane_select` choice of an eligible version,
+configured fallback or `null` to stand down, else the newest eligible one. Each `lane_select` records the digest of the execution
 settings it was made under (`strategy_execution`, `exit_policy` and `risk`)
 and counts only under those settings. Changing one of them clears an earlier
 lane choice or stand-down; editing research, acceptance, autoresearch or agent
@@ -1340,8 +1340,7 @@ Each version, sleeve, options slot and session gets one `scoreboard` row in
 `research.sqlite`: net P&L after costs, closed round trips, worst drawdown
 in bps of the sleeve's capital, actions and refusals, strategy calls and
 failures, and `inconclusive`: the reason the session cannot grade the
-version, such as data that did not cover it, or null when it can. Regime
-tags are recorded empty for now. A session is clean when it is conclusive,
+version, such as data that did not cover it, or null when it can. The scoreboard records the regime tags observed during the session. A session is clean when it is conclusive,
 has no strategy failure and refuses no more than
 `strategy_qualification.max_refusal_bps` (default 2000) of its actions. As
 in live strategy health, an intraday buy refused only because the sleeve had
@@ -1432,17 +1431,16 @@ existing `strategy_id`.
 #### Fallback strategies
 
 `strategy_execution.fallback` lists shipped action strategies from
-`strategies/`, best first. While no accepted version can run on this build,
-the controller runs one of them: the desk lane's choice
-(`fallback:<name>`) when it is still listed, else the first. A fallback has
+`strategies/`, best first. The desk may choose a listed fallback
+even when a qualified version is available. With no desk choice or pin the
+controller uses the first fallback if no eligible version can run. A fallback has
 not passed acceptance, so it is labelled everywhere: its actions, fills and
 refusals carry `fallback:<name>` in place of a `strategy_id`, the
 `strategy_actions` tick records `"basis":"fallback"`, the decision brief
-shows `active_basis: "fallback"` with the reason no accepted version runs, and
+shows `active_basis: "fallback"` with the reason for the fallback, and
 the dashboard says so. It goes through the same planner checks, execution
 gate, costs and freshness checks as an accepted version.
 
-The fallback stops at the next library read once an accepted version can run.
 An owner pin still wins; a pin on a version that cannot run here runs
 nothing. A lane stand-down (`null`) runs nothing, fallback included. An empty
 list, the default, runs nothing until a version is accepted. The planner
@@ -1450,9 +1448,8 @@ refuses a name that is not a shipped `strategy_actions_luau_v1` script with
 `strategy_fallback_invalid`.
 
 The options sleeve has its own list, `strategy_execution.options_fallback`. The
-desk lane picks one of them or stands the sleeve down. With no choice, the
-first strategy that passes the static check runs. Library pins and accepted
-versions do not affect it. See
+desk lane picks a listed fallback or an eligible version for the requested
+slot, or stands down. With no choice the first reviewed fallback runs. See
 [Nifty option strategies](STRATEGY.md#nifty-option-strategies).
 
 Every build embeds `strategies/`. The lane workspace holds a read-only copy

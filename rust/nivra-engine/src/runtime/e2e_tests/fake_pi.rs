@@ -24,7 +24,8 @@ pub(super) enum Act {
     Hang,
     /// Panic in the worker thread while starting the agent.
     PanicOnSpawn,
-    /// Call `strategy_select` with these arguments, then answer ok.
+    /// Call `strategy_select` with these arguments, once per element of an
+    /// array, then answer ok.
     Select(Value),
 }
 
@@ -72,6 +73,8 @@ fn serve(stream: UnixStream, script: &Script) {
         return;
     }
     let mut waiting: Option<(String, Value)> = None;
+    let mut calls = std::collections::VecDeque::new();
+    let call = |id: &str, args: Value| json!({"type":"tool_call","v":1,"turn_id":id,"call_id":"select","name":"strategy_select","args":args});
     for line in BufReader::new(stream).lines() {
         let Ok(message) = line.map(|line| serde_json::from_str::<Value>(&line).unwrap()) else {
             return;
@@ -88,14 +91,22 @@ fn serve(stream: UnixStream, script: &Script) {
                         true
                     }
                     Act::Select(args) => {
-                        let call = json!({"type":"tool_call","v":1,"turn_id":id,"call_id":"select-1",
-                            "name":"strategy_select","args":args});
+                        calls = match args {
+                            Value::Array(each) => each.into(),
+                            one => [one].into(),
+                        };
+                        let first = call(&id, calls.pop_front().unwrap());
                         waiting = Some((id, model));
-                        send(call)
+                        send(first)
                     }
                 }
             }
             Some("tool_result") => match waiting.take() {
+                Some((id, model)) if !calls.is_empty() => {
+                    let next = call(&id, calls.pop_front().unwrap());
+                    waiting = Some((id, model));
+                    send(next)
+                }
                 Some((id, model)) => send(result(&id, &model, "ok", None)),
                 None => true,
             },
@@ -192,6 +203,7 @@ impl Lanes {
             index: None,
             regime: None,
             strategy_health: None,
+            options_health: None,
             options_status: json!({}),
         }
     }

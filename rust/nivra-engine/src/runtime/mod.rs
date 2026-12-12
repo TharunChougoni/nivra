@@ -587,7 +587,7 @@ pub fn stop_entry(path: &Path, confirm: bool) -> ExitCode {
 }
 fn resume_run(path: &Path, confirm: bool) -> Result<()> {
     let bytes = fs::read(path).map_err(|_| Fail::new("config_unreadable"))?;
-    let c: Config = serde_json::from_slice(&bytes).map_err(|_| Fail::new("config_invalid"))?;
+    let c = Config::parse(&bytes)?;
     wide::resume(&c, confirm)
 }
 fn run(path: &Path, probe: bool) -> Result<()> {

@@ -84,15 +84,23 @@ fn e2e_lane_queue_idempotency_claim_and_complete_in_research_sqlite() {
     let losing = |at| Trigger::new(TriggerKind::StrategyHealth, "losing", at);
     let first = jobs::enqueue(&mut store, &c, &settings, &losing(now), now).unwrap();
     let again = jobs::enqueue(&mut store, &c, &settings, &losing(now + 1), now + 1).unwrap();
-    let quiet = Trigger::new(TriggerKind::Quiet, "no_trade_activity", now);
-    let other = jobs::enqueue(&mut store, &c, &settings, &quiet, now).unwrap();
+    let slot = Trigger::new(TriggerKind::Schedule, "midday", now);
+    let other = jobs::enqueue(&mut store, &c, &settings, &slot, now).unwrap();
     assert_eq!(first.id, again.id);
     assert_ne!(first.id, other.id);
     assert_eq!(jobs::trigger(&again).unwrap().observed_ms, now + 1);
     let batch = store
         .claim_jobs(c.session, Lane::Desk.as_str(), now + 2)
         .unwrap();
-    assert_eq!(batch.len(), 2);
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].id, first.id);
+    assert_eq!(
+        store
+            .claim_jobs(c.session, Lane::Desk.as_str(), now + 2)
+            .unwrap()[0]
+            .id,
+        other.id
+    );
 }
 
 #[test]

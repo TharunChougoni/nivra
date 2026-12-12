@@ -15,9 +15,6 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// How long a manual desk turn's decision may wait for the controller.
-const MANUAL_DECISION_WINDOW_MS: i64 = 15 * 60_000;
-
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum LaneArg {
     Desk,
@@ -129,6 +126,7 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
             &cfg,
             lane,
             lane == Lane::Desk && settings.lanes.contains_key(&Lane::Research),
+            false,
         )?
         .into_iter()
         .map(|tool| tool["name"].clone())
@@ -154,17 +152,6 @@ fn turn(args: &Args) -> Result<(bool, Value)> {
     let mut agent = Agent::new(Box::new(move || AgentClient::spawn(&spawn_settings, &[])));
     let clock = millis;
     let mut runner = LaneRunner::new(&mut agent, &settings, &c, &cfg, &clock);
-    // A manual desk turn's choice reaches the book like any other: as a
-    // pending decision the running controller applies or refuses.
-    if lane == Lane::Desk {
-        runner.decisions = Some(super::mailbox::DecisionTerms {
-            job_id: None,
-            trigger: "schedule".into(),
-            menu_sha256: None,
-            generations: super::mailbox::DecisionTerms::read_generations(Some(&db))?,
-            valid_until_ms: now.saturating_add(MANUAL_DECISION_WINDOW_MS),
-        });
-    }
     let trigger = json!({"kind":"schedule","reason":"agent_turn","triggers":triggers});
     let turns = match lane {
         Lane::Desk => vec![runner.desk(trigger, brief, &mut context)?],

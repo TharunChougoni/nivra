@@ -364,7 +364,7 @@ pub(super) fn attach_risk_policy(
 
 /// Attach the runtime execution, sizing and per-segment fee policies from `c`
 /// and ensure every held position has a configured segment fee schedule.
-fn attach_runtime_policies(c: &Config, p: &mut Portfolio) -> Result<()> {
+pub(super) fn attach_runtime_policies(c: &Config, p: &mut Portfolio) -> Result<()> {
     let schedule = c.fee_schedule()?;
     let cash = schedule.cash().clone();
     p.settings = c.execution.clone();

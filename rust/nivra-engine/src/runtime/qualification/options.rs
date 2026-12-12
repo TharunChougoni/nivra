@@ -158,5 +158,7 @@ fn replay(
         policy: &policy,
         budget,
     };
-    Ok(option_evidence::replay(tape, &request)?.row(&entry.strategy_id, due.now))
+    let mut row = option_evidence::replay(tape, &request)?.row(&entry.strategy_id, due.now);
+    row.regime_tags.clone_from(&due.tags);
+    Ok(row)
 }

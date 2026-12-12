@@ -711,7 +711,7 @@ fn acknowledge(c: &Config, confirmed: bool, now: i64) -> Result<Value> {
 pub fn acknowledge_entry(path: &Path, confirmed: bool) -> ExitCode {
     let result = (|| -> Result<Value> {
         let bytes = fs::read(path).map_err(|_| Fail::new("config_unreadable"))?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| Fail::new("config_invalid"))?;
+        let c = Config::parse(&bytes)?;
         acknowledge(&c, confirmed, millis())
     })();
     match result {
@@ -1089,7 +1089,7 @@ pub fn advance_entry(path: &Path, now: Option<DateTime<FixedOffset>>, confirmed:
             .ok_or_else(|| Fail::new("rollover_advance_now_required"))?
             .timestamp_millis();
         let bytes = fs::read(path).map_err(|_| Fail::new("config_unreadable"))?;
-        let c: Config = serde_json::from_slice(&bytes).map_err(|_| Fail::new("config_invalid"))?;
+        let c = Config::parse(&bytes)?;
         advance_offline(&c, now, confirmed)
     })();
     match result {

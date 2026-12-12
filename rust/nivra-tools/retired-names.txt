@@ -2,12 +2,15 @@
 3	decide	rust/nivra-tools/src/retired.rs
 2	decision_lane	docs/DIRECTION.md
 6	decision_lane	rust/nivra-tools/src/retired.rs
+2	desk_pacing	rust/nivra-engine/src/runtime/e2e_tests/book_and_rollover.rs
+3	desk_pacing	rust/nivra-tools/src/retired.rs
 1	fact_digest	rust/nivra-engine/src/runtime/planner/turn.rs
 2	fact_digest	rust/nivra-store/src/research_jobs.rs
 9	fact_digest	rust/nivra-tools/src/retired.rs
 6	feed_mixed_pool	rust/nivra-tools/src/retired.rs
 1	harness_run	rust/nivra-engine/src/runtime/web_tools/mod.rs
 4	harness_run	rust/nivra-tools/src/retired.rs
+4	host_rotation	rust/nivra-tools/src/retired.rs
 2	initial_allocation	rust/nivra-tools/src/retired.rs
 1	luna	rust/nivra-engine/src/runtime/discovery.rs
 2	luna	rust/nivra-engine/src/runtime/discovery/settings.rs

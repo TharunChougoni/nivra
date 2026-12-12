@@ -309,3 +309,16 @@ CREATE TABLE IF NOT EXISTS qualification(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS qualification_key
   ON qualification(version, sleeve, ifnull(slot,''));
+
+CREATE TABLE IF NOT EXISTS desk_basis(
+ decision_id INTEGER PRIMARY KEY REFERENCES desk_decision(id),
+ incumbent TEXT, at_ms INTEGER NOT NULL, portfolio BLOB NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS desk_grade(
+ decision_id INTEGER PRIMARY KEY REFERENCES desk_decision(id),
+ session TEXT NOT NULL, verdict TEXT NOT NULL, body TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS desk_grade_session ON desk_grade(session);
+CREATE TABLE IF NOT EXISTS desk_regime(
+ session TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(session,tag)
+) STRICT;

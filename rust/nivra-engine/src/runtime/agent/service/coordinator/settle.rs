@@ -1,6 +1,6 @@
 //! Settling a claimed batch: its ending is kept until the store records it,
 //! with the triggers it starts, and a running job nothing holds is put back.
-use super::super::super::Lane;
+
 use super::super::super::jobs::{self, AttemptReport, Settle};
 use super::super::super::triggers::{Trigger, TriggerKind};
 use super::super::append;
@@ -137,19 +137,6 @@ impl Coordinator {
             parked_until,
         );
         let mut follow_ups = Vec::new();
-        // Desk chooses again once research finished a strategy search.
-        if f.lane == Lane::Research
-            && settled == Settle::Done
-            && f.triggers
-                .iter()
-                .any(|t| t.kind == TriggerKind::StrategySearch)
-        {
-            follow_ups.push(Trigger::new(
-                TriggerKind::Schedule,
-                "strategy_search_done",
-                now,
-            ));
-        }
         if let Some(text) = &f.review {
             self.agenda = Some(text.chars().take(4_000).collect());
             follow_ups.push(Trigger::new(TriggerKind::Agenda, "review_agenda", now));

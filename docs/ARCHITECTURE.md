@@ -29,9 +29,9 @@ The paper controller and offline replay share one financial engine,
    lower-priority scanning.
 3. It rotates quote batches and projects scanner prospects and historical
    features. A scanner observation is not a fill.
-4. A deterministic trigger engine starts a pi lane turn from eligible
-   evidence: desk for the pre-open choice, schedules, strategy health and
-   quiet sessions; research and review after the close. Rust builds the brief and publishes the lane's tools. Pi
+4. The desk lane chooses at pre-open, option slot boundaries and intraday
+   cash loss steps. Research and review run after the close. Rust builds the
+   brief and publishes the lane's tools. Pi
    owns the provider call, conversation, tool loop and usage report.
 5. A completed desk turn can change which strategy runs. The strategy's
    actions then go through deterministic execution, which checks identity, held
@@ -131,7 +131,7 @@ financial writer ownership or credentials.
 | --- | --- |
 | `rust/nivra-engine/src/runtime/wide/controller.rs` | The dated paper loop |
 | `rust/nivra-engine/src/runtime/market_feed/` | Upstox WebSocket (`ltpc` + `full`), quote cache, and observation batching |
-| `rust/nivra-engine/src/runtime/strategy_rotation/` | Cash & options sleeve selection and comparison-backed rotation |
+| `rust/nivra-engine/src/runtime/strategy_rotation/` | Sleeve selection records and cash comparison evidence |
 | `rust/nivra-engine/src/runtime/autoresearch/` | Goal-mode autonomous research loop, in-process `archive_bars`, and holdout confirmation |
 | `rust/nivra-engine/src/runtime/agent/` | The pi agent client, lane runner, trigger engine and tool bridge |
 | `rust/nivra-engine/src/runtime/harness/` | Lane tool schemas, argument checks and the data-tool executor |

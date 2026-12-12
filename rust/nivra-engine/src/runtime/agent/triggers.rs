@@ -3,12 +3,13 @@
 //! controller snapshot; the engine fires each trigger once and the
 //! coordinator journals it as a durable lane job.
 use super::Lane;
+use nivra_core::book::{SessionSlot, SlotPhase, SlotSchedule};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 mod health;
 use crate::runtime::options::signal::SignalSettings;
-use crate::runtime::wide::strategy_run::StrategyHealth;
+
 use health::HealthTriggers;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -32,6 +33,7 @@ pub(crate) struct TriggerSettings {
 pub(crate) struct DeskTriggers {
     /// Leading ranks the full-depth tape watches.
     pub top_k: usize,
+    pub losing_steps_bps: Vec<u32>,
     /// Exchange-local minute of the pre-close turn.
     pub pre_close_minute: u32,
     /// Exchange-local minute of the pre-open strategy choice, once history
@@ -41,14 +43,6 @@ pub(crate) struct DeskTriggers {
         skip_serializing_if = "is_default_pre_open_minute"
     )]
     pub pre_open_minute: u32,
-    /// Minimum time between `regime_changed` supervision triggers, in ms.
-    #[serde(
-        default = "default_regime_cooldown_ms",
-        skip_serializing_if = "is_default_regime_cooldown_ms"
-    )]
-    pub regime_cooldown_ms: i64,
-    /// No fill for this long, in session and with budget left.
-    pub quiet_ms: i64,
     #[serde(default, skip_serializing_if = "HealthTriggers::is_default")]
     pub strategy_health: HealthTriggers,
 }
@@ -59,21 +53,13 @@ fn default_pre_open_minute() -> u32 {
 fn is_default_pre_open_minute(v: &u32) -> bool {
     *v == default_pre_open_minute()
 }
-fn default_regime_cooldown_ms() -> i64 {
-    5 * 60_000
-}
-fn is_default_regime_cooldown_ms(v: &i64) -> bool {
-    *v == default_regime_cooldown_ms()
-}
-
 impl Default for DeskTriggers {
     fn default() -> Self {
         Self {
             top_k: 5,
+            losing_steps_bps: vec![100, 200],
             pre_close_minute: 15 * 60,
             pre_open_minute: default_pre_open_minute(),
-            regime_cooldown_ms: default_regime_cooldown_ms(),
-            quiet_ms: 30 * 60_000,
             strategy_health: HealthTriggers::default(),
         }
     }
@@ -112,10 +98,12 @@ impl TriggerSettings {
         let e = &self.desk;
         let r = &self.research;
         (1..=20).contains(&e.top_k)
+            && e.losing_steps_bps
+                .iter()
+                .all(|bps| (1..=10000).contains(bps))
+            && e.losing_steps_bps.windows(2).all(|w| w[0] < w[1])
             && e.pre_close_minute < 24 * 60
             && e.pre_open_minute < 24 * 60
-            && (0..=86_400_000).contains(&e.regime_cooldown_ms)
-            && (60_000..=86_400_000).contains(&e.quiet_ms)
             && (60_000..=86_400_000).contains(&r.request_ttl_ms)
             && (1..=32).contains(&r.max_open_requests)
             && self.fo.validate()
@@ -136,7 +124,7 @@ pub(crate) enum TriggerKind {
     Request,
     /// The once-a-session research turn after the seal and the review.
     AfterClose,
-    Quiet,
+
     Agenda,
     /// No accepted strategy can run today: replay references over recent
     /// sessions and register what passes.
@@ -214,12 +202,10 @@ pub(crate) struct Ranked {
 pub(crate) struct Observation<'a> {
     pub now: i64,
     pub minute: u32,
-    pub open_minute: u32,
     pub phase: Phase,
-    /// Every fill in the book; a change is trade activity for `quiet`.
-    pub fills: usize,
-    /// A desk lane is configured with budget left.
-    pub desk_budget_left: bool,
+    pub options: Option<SlotSchedule>,
+    pub swing: bool,
+    pub loss_bps: u64,
     pub research_budget_left: bool,
     pub requests_queued: usize,
     /// A research lane is configured and this session's after-close turn has
@@ -229,30 +215,19 @@ pub(crate) struct Observation<'a> {
     pub review_running: bool,
     /// Kinds with a job still queued or running.
     pub open: &'a BTreeSet<TriggerKind>,
-    /// Strategy execution is enabled: the desk lane chooses the strategy
-    /// before the open and re-evaluates it at the open, on `regime_changed`,
-    /// before the close and when the session goes quiet.
     pub strategy_supervision: bool,
     /// An accepted library version, not a fallback, is what runs.
     pub strategy_accepted: bool,
-    pub strategy_health: Option<&'a StrategyHealth>,
-    /// Current deterministic intraday regime label, when available.
-    pub regime: Option<&'a str>,
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct TriggerEngine {
     settings: TriggerSettings,
-    fills_seen: Option<usize>,
-    last_fill_ms: Option<i64>,
-    schedule: BTreeSet<&'static str>,
-    open_seen_ms: Option<i64>,
-    quiet_at: Option<i64>,
-    regime_seen: Option<String>,
-    regime_cooldown_until: Option<i64>,
-    pre_open: bool,
+    slots: BTreeSet<SessionSlot>,
+    losses: BTreeSet<u32>,
+    pre_open: BTreeSet<String>,
     strategy_search: bool,
-    health_cooldown_until: BTreeMap<String, i64>,
+
     sealed: bool,
     after_close: bool,
 }
@@ -273,15 +248,30 @@ impl TriggerEngine {
     /// order.
     pub(crate) fn observe(&mut self, o: &Observation<'_>) -> Vec<Trigger> {
         let mut fired = Vec::new();
-        if o.phase.trading() {
-            self.open_seen_ms.get_or_insert(o.now);
-            self.fills(o);
-            self.schedule(o, &mut fired);
-            self.regime_change(o, &mut fired);
-            self.strategy_health(o, &mut fired);
-            self.quiet(o, &mut fired);
+        if o.phase.trading() && o.strategy_supervision {
+            if let Some(schedule) = o.options
+                && let SlotPhase::Entry(slot) = schedule.at(o.minute)
+                && o.minute < schedule.window(slot).entry_from + 15
+                && self.slots.insert(slot)
+            {
+                fired.push(Trigger::new(TriggerKind::Schedule, slot.as_str(), o.now));
+            }
+            // One turn for the highest step crossed; the lower ones are spent.
+            if let Some(step) = self
+                .settings
+                .desk
+                .losing_steps_bps
+                .iter()
+                .rev()
+                .find(|step| o.loss_bps >= u64::from(**step))
+                .filter(|step| !self.losses.contains(step))
+            {
+                let mut trigger = Trigger::new(TriggerKind::StrategyHealth, "losing", o.now);
+                trigger.score = Some(f64::from(*step));
+                self.spend(&trigger);
+                fired.push(trigger);
+            }
         } else {
-            self.fills_seen = Some(o.fills);
             self.pre_open(o, &mut fired);
         }
         self.strategy_search(o, &mut fired);
@@ -312,7 +302,7 @@ impl TriggerEngine {
 
     /// Rebuild what a restarted controller must not repeat from the
     /// session's lane jobs: the once-a-session triggers stay spent, the
-    /// regime and health cooldowns run from when they fired. The jobs
+    /// slot boundaries and loss steps stay spent across restarts. The jobs
     /// themselves wait in the store.
     pub(crate) fn restore<'t>(&mut self, fired: impl IntoIterator<Item = &'t Trigger>) {
         for trigger in fired {
@@ -321,84 +311,30 @@ impl TriggerEngine {
     }
 
     fn spend(&mut self, trigger: &Trigger) {
-        let at = trigger.observed_ms;
-        let desk = &self.settings.desk;
         match (trigger.kind, trigger.reason.as_str()) {
-            (TriggerKind::Schedule, "open") => {
-                self.schedule.insert("open");
+            (TriggerKind::Schedule, name) => {
+                if let Ok(slot) = name.parse::<SessionSlot>() {
+                    self.slots.insert(slot);
+                }
             }
-            (TriggerKind::Schedule, "pre_close") => {
-                self.schedule.insert("pre_close");
+            (TriggerKind::StrategyHealth, "losing") => {
+                if let Some(step) = trigger.score {
+                    let crossed = self.settings.desk.losing_steps_bps.iter();
+                    self.losses
+                        .extend(crossed.filter(|s| f64::from(**s) <= step));
+                }
             }
-            (TriggerKind::Schedule, "regime_changed") => {
-                let until = at.saturating_add(desk.regime_cooldown_ms);
-                self.regime_cooldown_until = self.regime_cooldown_until.max(Some(until));
+            (TriggerKind::PreOpen, reason) => {
+                // The pre-open options choice answers for the open slot.
+                if reason == "choose_options" {
+                    self.slots.insert(SessionSlot::Open);
+                }
+                self.pre_open.insert(reason.to_owned());
             }
-            (TriggerKind::StrategyHealth, reason) => {
-                let until = at.saturating_add(desk.strategy_health.cooldown_ms);
-                let held = self
-                    .health_cooldown_until
-                    .entry(reason.to_owned())
-                    .or_insert(until);
-                *held = (*held).max(until);
-            }
-            (TriggerKind::PreOpen, _) => self.pre_open = true,
             (TriggerKind::StrategySearch, _) => self.strategy_search = true,
             (TriggerKind::Seal, _) => self.sealed = true,
             (TriggerKind::AfterClose, _) => self.after_close = true,
             _ => {}
-        }
-    }
-
-    fn fills(&mut self, o: &Observation<'_>) {
-        if self.fills_seen.is_some_and(|seen| seen != o.fills) {
-            self.last_fill_ms = Some(o.now);
-        }
-        self.fills_seen = Some(o.fills);
-    }
-
-    fn schedule(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        // A controller restarted late in the session does not replay the open.
-        if !self.schedule.contains("open") {
-            self.schedule.insert("open");
-            if o.strategy_supervision && o.phase == Phase::Open && o.minute < o.open_minute + 30 {
-                fired.push(Trigger::new(TriggerKind::Schedule, "open", o.now));
-            }
-        }
-        if o.strategy_supervision && o.phase == Phase::PreClose && self.schedule.insert("pre_close")
-        {
-            fired.push(Trigger::new(TriggerKind::Schedule, "pre_close", o.now));
-        }
-    }
-
-    fn regime_change(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        if !o.strategy_supervision {
-            return;
-        }
-        let current = o.regime.filter(|label| !label.is_empty());
-        if fired
-            .iter()
-            .any(|t| t.kind == TriggerKind::Schedule && t.reason == "open")
-        {
-            self.regime_seen = Some(current.unwrap_or("unknown").to_owned());
-            return;
-        }
-        let Some(label) = current else {
-            return;
-        };
-        let Some(previous) = self.regime_seen.as_deref() else {
-            self.regime_seen = Some(label.to_owned());
-            return;
-        };
-        if label != "unknown"
-            && previous != label
-            && self
-                .regime_cooldown_until
-                .is_none_or(|until| o.now >= until)
-        {
-            fired.push(Trigger::new(TriggerKind::Schedule, "regime_changed", o.now));
-            self.regime_seen = Some(label.to_owned());
-            self.regime_cooldown_until = Some(o.now + self.settings.desk.regime_cooldown_ms);
         }
     }
 
@@ -408,10 +344,18 @@ impl TriggerEngine {
         if o.phase == Phase::PreOpen
             && o.strategy_supervision
             && o.minute >= self.settings.desk.pre_open_minute
-            && !self.pre_open
         {
-            self.pre_open = true;
-            fired.push(Trigger::new(TriggerKind::PreOpen, "choose_strategy", o.now));
+            for (reason, enabled) in [
+                ("choose_swing", o.swing),
+                ("choose_strategy", true),
+                ("choose_options", o.options.is_some()),
+            ] {
+                if enabled && !self.pre_open.contains(reason) {
+                    let trigger = Trigger::new(TriggerKind::PreOpen, reason, o.now);
+                    self.spend(&trigger);
+                    fired.push(trigger);
+                }
+            }
         }
     }
 
@@ -435,23 +379,6 @@ impl TriggerEngine {
                 "no_accepted_strategy",
                 o.now,
             ));
-        }
-    }
-
-    fn quiet(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        // No trade activity since the open, the last fill or the last quiet
-        // trigger, whichever came last.
-        let since = [self.open_seen_ms, self.last_fill_ms, self.quiet_at]
-            .into_iter()
-            .flatten()
-            .max()
-            .unwrap_or(o.now);
-        if o.strategy_supervision
-            && o.desk_budget_left
-            && o.now - since >= self.settings.desk.quiet_ms
-        {
-            self.quiet_at = Some(o.now);
-            fired.push(Trigger::new(TriggerKind::Quiet, "no_trade_activity", o.now));
         }
     }
 }

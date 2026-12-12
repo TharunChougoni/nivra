@@ -1,7 +1,6 @@
 use super::*;
 use crate::runtime::{
     controller_events::{Event as ControllerEvent, Inbox},
-    decision_journal::StrategySessionResult,
     harness::research::backtest::comparison::{self, Data, LegOutcome, Plan},
     planner::{PlannerConfig, StrategyExecution},
     strategy_library::{
@@ -9,10 +8,6 @@ use crate::runtime::{
         acceptance::Thresholds,
         choice::{self, ChoicePolicy},
         options,
-    },
-    strategy_rotation::{
-        self, Book, COMPARISON_UNAVAILABLE_FALLBACK, Evidence, Proposer, Step,
-        selection::{Decision, SelectionRecord},
     },
     wide::controller::choice_watch::ChoiceWatch,
 };
@@ -146,126 +141,31 @@ fn e2e_library_lock_and_choice_watch_cover_cash_and_options() {
 }
 
 #[test]
-fn e2e_cash_losing_fallback_intraday_rotation_and_selection_record() {
+fn e2e_cash_fallback_and_stand_down_control_new_risk() {
     let dir = tempfile::tempdir().unwrap();
-    let mut c = config(dir.path());
-    c.session = date("2026-12-01");
     let library = Library::at(dir.path().join("strategy-library"));
-
-    let losing = vec![StrategySessionResult {
-        strategy_id: "accepted-x".into(),
-        selected_at_ms: Some(100),
-        selected_reason: Some("e2e".into()),
-        outcomes: std::collections::BTreeMap::new(),
-        evaluations: 2,
-        applied_actions: 1,
-        refused_actions: 0,
-        fills: 2,
-        net_pnl_after_costs: Some("-120".into()),
-        ran: true,
-        lost_this_session: true,
-    }];
-    let eligible = vec!["accepted-x".to_owned(), "fallback:calm".to_owned()];
-
-    // 1. Losing accepted strategy with refused comparison rotates intraday to fallback.
-    let book = Book {
-        session: c.session,
-        cutoff_ms: 200,
-        now_ms: 200,
-        running: Some("accepted-x".into()),
-        running_blocked: None,
-        results: losing,
-        eligible,
-        evidence: Evidence::Refused("strategy_replay_process_stopped".into()),
-        comparison_policy: "fixture".into(),
-        owner_pinned: false,
-        last_switch_session: None,
-        session_boundary: false,
-        risk_capacity_ok: true,
-        capital: Amount::from_integer(100_000),
+    let policy = ChoicePolicy {
+        fallback: vec!["vwap_trend".into(), "bollinger_reversion".into()],
+        policy_sha256: "a".repeat(64),
+        ..Default::default()
     };
-    assert!(!book.wants_comparison(true));
-    assert!(!book.wants_comparison(false));
-    let host = strategy_rotation::choose(&book, &library, Proposer::Host { losing: true });
-    assert_eq!(host.proposal, Step::Rotate("fallback:calm".into()));
-    assert_eq!(
-        host.decision,
-        Decision::Switch {
-            to: "fallback:calm".into(),
-            reason: COMPARISON_UNAVAILABLE_FALLBACK.into(),
-        }
-    );
-
-    // 2. SelectionRecord persists cleanly per sleeve and deduplicates unchanged decisions.
-    assert_eq!(
-        SelectionRecord::read(&c, SleeveId::CashIntraday).unwrap(),
-        None
-    );
-    assert!(SelectionRecord::write(&c, &host.record).unwrap());
-    assert!(!SelectionRecord::write(&c, &host.record).unwrap());
-    assert_eq!(
-        SelectionRecord::read(&c, SleeveId::CashIntraday).unwrap(),
-        Some(host.record)
-    );
-    assert_eq!(SelectionRecord::read(&c, SleeveId::Options).unwrap(), None);
-
-    // 3. One-day comparable evidence (min_common_dates = 1) permits rotation to better challenger.
-    let one_day_evidence = Evidence::Finished {
-        incumbent: "accepted-x".into(),
-        policy_sha256: "fixture".into(),
-        result: json!({
-            "retention": {
-                "challenger": "fallback:calm",
-                "keep": "accepted-x",
-                "reason": "challenger_ahead"
-            },
-            "window": {
-                "first_date": "2026-12-01",
-                "last_date": "2026-12-01",
-                "common_dates": 1
-            }
-        }),
-    };
-    let book_with_evidence = Book {
-        evidence: one_day_evidence,
-        ..book
-    };
-    let desk = strategy_rotation::choose(
-        &book_with_evidence,
-        &library,
-        Proposer::Desk {
-            turn_id: "turn-1",
-            target: Some("fallback:calm"),
-            reason: "challenger ahead on 1-day tape",
-        },
-    );
-    assert!(matches!(desk.decision, Decision::Switch { ref to, .. } if to == "fallback:calm"));
-
-    // 4. Stale intraday comparison refreshes when the incumbent keeps losing,
-    //    but fresh comparisons and non-losing scans do not spam replays.
-    let fresh_evidence = Evidence::Finished {
-        incumbent: "accepted-x".into(),
-        policy_sha256: "fixture".into(),
-        result: json!({
-            "data": { "cutoff_ms": 1_000_000 },
-            "window": { "from_day": "2026-12-01", "to_day": "2026-12-01" },
-            "legs": [{ "tape": { "dates": ["2026-12-01"] } }]
-        }),
-    };
-    let book_fresh = Book {
-        now_ms: 1_000_000 + strategy_rotation::INTRADAY_COMPARISON_REFRESH_MS - 1,
-        evidence: fresh_evidence.clone(),
-        ..book_with_evidence
-    };
-    assert!(!book_fresh.wants_comparison(true));
-    assert!(!book_fresh.wants_comparison(false));
-    let book_stale = Book {
-        now_ms: 1_000_000 + strategy_rotation::INTRADAY_COMPARISON_REFRESH_MS,
-        evidence: fresh_evidence,
-        ..book_fresh
-    };
-    assert!(book_stale.wants_comparison(true));
-    assert!(!book_stale.wants_comparison(false));
+    for (at, id) in [
+        (1, Some("fallback:bollinger_reversion")),
+        (2, None),
+        (3, Some("fallback:vwap_trend")),
+    ] {
+        library
+            .select_by_lane(id, &policy, "review", Some("desk"), at)
+            .unwrap();
+        assert_eq!(
+            choice::choose(&library, &policy)
+                .unwrap()
+                .running
+                .map(|r| r.run_id())
+                .as_deref(),
+            id
+        );
+    }
 }
 
 #[test]

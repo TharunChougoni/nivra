@@ -77,16 +77,7 @@ interface Failure {
 }
 
 const LANE_PLAYBOOKS: Record<Lane, readonly string[]> = {
-  desk: [
-    "pre_open",
-    "schedule",
-    "strategy_health_losing",
-    "strategy_health_refusals",
-    "strategy_health_idle",
-    "strategy_health_failing",
-    "strategy_health",
-    "quiet",
-  ],
+  desk: ["pre_open", "schedule", "strategy_health_losing"],
   research: ["request", "after_close", "agenda", "strategy_search"],
   review: ["seal"],
 };

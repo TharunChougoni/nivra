@@ -4,6 +4,7 @@
   "entry": "/opt/nivra/agent/dist/src/main.js",
   "agent_dir": "/var/lib/nivra/pi",
   "background_idle_ms": 600000,
+  "triggers": { "desk": { "losing_steps_bps": [100, 200] } },
   "lanes": {
     "desk": {
       "model": {

@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 mod control;
 mod funnel;
 pub use funnel::{FunnelCount, FunnelNight, Runnable};
+mod desk;
 mod lanes;
+pub use desk::{DeskBasis, DeskGrade};
 pub use lanes::{
     DecisionEnd, DecisionState, DeskDecision, JobEnd, JobState, LaneJob, NewDeskDecision,
     NewLaneJob,

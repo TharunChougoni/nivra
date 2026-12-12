@@ -175,7 +175,16 @@ fn check(args: &Args) -> Result<(bool, Value)> {
         id: "scripted".into(),
         thinking: Some("off".into()),
     });
-    let open = [Trigger::new(TriggerKind::Schedule, "agent_check", millis())];
+    runner.decisions = Some(super::mailbox::DecisionTerms {
+        trigger: "choose_strategy".into(),
+        valid_until_ms: millis() + 15 * 60_000,
+        ..Default::default()
+    });
+    let open = [Trigger::new(
+        TriggerKind::PreOpen,
+        "choose_strategy",
+        millis(),
+    )];
     let trigger = json!({"kind":"schedule","reason":"agent-check","triggers":open});
     let brief = |lane| fixture_brief(&c, &portfolio, lane, fixture.facts.clone(), &open);
     let first = runner.desk(trigger.clone(), brief(Lane::Desk)?, &mut context)?;

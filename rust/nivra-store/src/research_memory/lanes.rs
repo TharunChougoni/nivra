@@ -284,7 +284,7 @@ impl Store {
         let ids: Vec<i64> = tx
             .prepare(
                 "SELECT id FROM lane_job WHERE state='queued' AND session=?1 AND lane=?2
-                 AND not_before_ms<=?3 ORDER BY id",
+                 AND not_before_ms<=?3 ORDER BY id LIMIT CASE WHEN ?2='desk' THEN 1 ELSE -1 END",
             )?
             .query_map(params![session.to_string(), lane, now], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -476,6 +476,15 @@ impl Store {
         Ok(self
             .db
             .query_row(&format!("{DECISION} WHERE id=?1"), [id], decision_row)?)
+    }
+
+    /// All decisions in this session, oldest first.
+    pub fn session_decisions(&self, session: NaiveDate) -> Result<Vec<DeskDecision>> {
+        Ok(self
+            .db
+            .prepare(&format!("{DECISION} WHERE session=?1 ORDER BY id"))?
+            .query_map([session.to_string()], decision_row)?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Pending decisions of every session, oldest first.

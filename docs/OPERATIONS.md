@@ -456,17 +456,17 @@ holds:
 
 The block is absent by default, and then the controller runs no strategy.
 `fallback` names shipped action strategies from `strategies/`, best first,
-that run labelled as fallback while no accepted version can run (see
-[research](RESEARCH.md#fallback-strategies)). It defaults to empty.
-`options_fallback` names the shipped
-[Nifty option strategies](STRATEGY.md#nifty-option-strategies) for the options
-sleeve and also defaults to empty. The desk lane picks one of them or stands
-the sleeve down. Library pins and rollbacks do not affect it. To stop option
-entries yourself, remove the list. Accepting a
-new script requires passing the deterministic `luau_static_check` review gate. At
-`agent.triggers.desk.pre_open_minute` (540, 09:00 IST) on the session
-day, once history is prepared, the desk lane chooses the day's strategy
-and research searches for one when none is accepted.
+available alongside eligible cash versions (see
+[research](RESEARCH.md#fallback-strategies)). `options_fallback` lists shipped
+[Nifty option strategies](STRATEGY.md#nifty-option-strategies) available for
+the options slots. Both lists default to empty. The desk can stand down even
+when a fallback is configured. Removing fallbacks leaves eligible versions
+available. The desk chooses at `agent.triggers.desk.pre_open_minute` (540,
+09:00 IST) once history is prepared, at each options slot boundary and on
+each intraday cash loss step in `agent.triggers.desk.losing_steps_bps`.
+Swing has one pre-open choice, which closes a minute before the open so it
+reaches the plan before the plan freezes. See the
+[desk guide](AGENT.md#nightly-desk-grades) for the nightly replay.
 Adding it changes the policy hash, so apply it as in
 [change the planner policy](#change-the-planner-policy). A running
 controller reads a pin, disable, rollback, or lane choice on publication.

@@ -25,4 +25,4 @@ Nivra attaches a deterministic intraday `regime` summary to lane briefs when eno
 3. **Check regime concentration**: Flag a strategy if:
    - Most net P&L comes from a single trend or gap day while `range` or `down_trend` days bleed after costs.
    - `high_vol` sessions trigger stop-outs or slippage losses not seen in `low_vol`/`normal_vol`.
-4. **Report regime fit**: Document in `strategies/<name>/STRATEGY.md` which regimes the strategy was tested on, which regimes remain untested, and which other fallback or version to switch to on `regime_changed` (while fallbacks are configured a strategy always runs; never `null`).
+4. **Report regime fit**: Document in `strategies/<name>/STRATEGY.md` which regimes the strategy was tested on, which regimes remain untested, and which listed version suits each regime. The desk reads this at its next turn (the pre-open choice, a slot boundary or a loss step) and keeps, switches or stands the sleeve down with `null`. A stand-down blocks new entries even when fallbacks are configured.

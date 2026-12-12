@@ -147,7 +147,7 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
         refusals: result.refusals,
         calls: 1,
         failures: 0,
-        regime_tags: Vec::new(),
+        regime_tags: due.tags.clone(),
         inconclusive: None,
         report_sha256: Some(plan.plan_digest.clone()),
         recorded_at_ms: due.now,
@@ -157,14 +157,18 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
 
 /// The official daily bars the dry run reads, in paise.
 #[derive(Default)]
-struct Bars {
+pub(super) struct Bars {
     /// Each symbol's close on the basis session.
-    basis_close: BTreeMap<String, i64>,
+    pub(super) basis_close: BTreeMap<String, i64>,
     /// Each symbol's `(open, close)` on the shadow session.
-    session: BTreeMap<String, (i64, i64)>,
+    pub(super) session: BTreeMap<String, (i64, i64)>,
 }
 
-fn session_bars(due: &Due<'_>, basis: chrono::NaiveDate, symbols: Vec<String>) -> Result<Bars> {
+pub(super) fn session_bars(
+    due: &Due<'_>,
+    basis: chrono::NaiveDate,
+    symbols: Vec<String>,
+) -> Result<Bars> {
     let archive = due
         .c
         .market_archive

@@ -81,7 +81,7 @@ pub(crate) const TOOLS: &[BridgeTool] = &[
 /// The pi specs of an autonomous loop turn: exactly the step's tools, with
 /// `backtest` bound to the frozen experiment submit.
 pub(crate) fn autonomous_definitions(cfg: &PlannerConfig, kind: TurnKind) -> Result<Vec<Value>> {
-    let published = lane_definitions(cfg, Lane::Research, false)?;
+    let published = lane_definitions(cfg, Lane::Research, false, false)?;
     let rust = bridge_definitions(cfg, false)?;
     Ok(kind
         .tools()
@@ -125,7 +125,7 @@ fn clip_reason(reason: &str) -> String {
 fn strategy_select_definition() -> Value {
     json!({
         "name":"strategy_select",
-        "description":"Select the action strategy one sleeve's executor runs. Cash, the default sleeve: an accepted id from strategies.eligible or a configured fallback as fallback:<name> from strategies.fallback; strategy_id: null runs no strategy and is refused while fallbacks are configured. Options: an accepted options strategy ID (or unique 8+ char prefix) from strategies.options.eligible, fallback:<name> from strategies.options.fallback, or null to stand the sleeve down; held options keep their exits. Each sleeve keeps its last choice of the turn, and it takes effect only when this turn completes ok. The rest applies to cash. The host ratifies a cash choice with its own rotation rule and the comparison it queued: a switch to an accepted strategy needs the challenger that comparison named, an unfinished comparison holds a switch, and a fallback or stand-down never waits on a missing, refused or stale one. strategies.host_selection shows the host's last decision and why. Appends a lane selection with your reason to the library control log. An owner pin or disable always overrides it, and a runnable accepted version always wins over a fallback. Choosing a strategy never places an order.",
+        "description":"Select one strategy per requested desk_menu sleeve and slot. Select the incumbent to keep, or null to stand down. Existing positions keep protection. Owner controls and risk latches apply.",
         "parameters":{
             "type":"object",
             "properties":{
@@ -142,7 +142,7 @@ fn strategy_select_definition() -> Value {
                 "strategy_id":{
                     "type":["string","null"],
                     "maxLength":64,
-                    "description":"Cash: strategy ID (or unique 8+ char prefix) from strategies.eligible, or fallback:<name> from strategies.fallback; null stands down only when no fallback is configured. Options: strategy ID (or unique 8+ char prefix) from strategies.options.eligible, fallback:<name> from strategies.options.fallback, or null to stand down."
+                    "description":"An exact strategy_id from desk_menu or null to stand down."
                 },
                 "reason":{
                     "type":"string",
@@ -164,13 +164,14 @@ pub(crate) fn lane_definitions(
     cfg: &PlannerConfig,
     lane: Lane,
     requests: bool,
+    may_select: bool,
 ) -> Result<Vec<Value>> {
     let rust = bridge_definitions(cfg, requests)?;
     Ok(TOOLS
         .iter()
         .filter(|tool| tool.lanes.contains(&lane))
         .filter_map(|tool| match tool.rust {
-            None => cfg.runs_strategies().then(strategy_select_definition),
+            None => (may_select && cfg.runs_strategies()).then(strategy_select_definition),
             Some(name) => rust.iter().find(|definition| definition["name"] == name).map(
                 |definition| json!({"name":tool.name,"description":definition["description"],"parameters":definition["parameters"]}),
             ),
@@ -200,6 +201,7 @@ pub(crate) struct LaneHost<'a> {
     pub bridge: Bridge<'a>,
     /// The desk lane's last `strategy_select` this turn for each `(sleeve, slot)`,
     /// applied when the turn completes ok.
+    pub scope: Option<&'a str>,
     pub selections: BTreeMap<(SleeveId, Option<nivra_core::book::SessionSlot>), Selection>,
     /// The research-loop step an autonomous turn serves; it replaces the
     /// lane's tool table with the step's own.
@@ -250,6 +252,9 @@ impl LaneHost<'_> {
         if sleeve != SleeveId::Options && parsed.slot.is_some() {
             return Err("agent_strategy_select_slot_options_only".into());
         }
+        if !super::mailbox::allows(self.scope.unwrap_or_default(), sleeve, parsed.slot) {
+            return Err("desk_decision_wrong_sleeve".into());
+        }
         let policy = self
             .bridge
             .cfg
@@ -257,10 +262,6 @@ impl LaneHost<'_> {
             .map_err(|e| failure_reason(e.as_ref()))?
             .with_slot(parsed.slot);
         match sleeve {
-            // Some cash strategy always runs while fallbacks are configured.
-            SleeveId::CashIntraday if target.is_none() && !policy.fallback.is_empty() => {
-                return Err("agent_strategy_select_fallback_required".into());
-            }
             // Without an executor a recorded choice would change nothing.
             SleeveId::Options if !self.bridge.cfg.runs_options(self.bridge.c) => {
                 return Err("agent_strategy_select_options_disabled".into());

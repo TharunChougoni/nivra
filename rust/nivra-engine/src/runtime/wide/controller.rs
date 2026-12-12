@@ -917,6 +917,10 @@ impl Controller {
             let close = session_end_ms(&self.config)?;
             Some(run.health(&self.p, t.now, open..close))
         });
+        let options_health = self.runs.get_mut(&SleeveId::Options).and_then(|run| {
+            let open = session_minute_ms(&self.config, self.config.execution.session_start_minute)?;
+            Some(run.health(&self.p, t.now, open..session_end_ms(&self.config)?))
+        });
         let options_status: serde_json::Value = {
             let options = &self.options_strategy_status;
             [
@@ -949,6 +953,7 @@ impl Controller {
                 .then(|| market_context(&self.index_context, self.derivatives_context.as_ref())),
             regime: self.index_context.regime_facts(),
             strategy_health,
+            options_health,
             options_status,
         };
         let phase = agent.phase(&snapshot);

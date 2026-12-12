@@ -29,8 +29,12 @@ fn pre_open_done(lanes: &Lanes) -> bool {
 #[test]
 fn e2e_desk_job_runs_again_after_its_agent_crashes_and_its_choice_reaches_the_book() {
     let lanes = Lanes::new(SESSION, PRE_OPEN, 0);
-    let select = json!({"sleeve":"cash_intraday","strategy_id":"fallback:vwap_trend",
-        "reason":"the reference strategy carries the sleeve"});
+    // The pre-open cash turn may not choose for the swing sleeve.
+    let select = json!([
+        {"sleeve":"cash_swing","strategy_id":"none","reason":"another sleeve's call"},
+        {"sleeve":"cash_intraday","strategy_id":"fallback:vwap_trend",
+            "reason":"the reference strategy carries the sleeve"}
+    ]);
     let script = Script::new([Act::Exit, Act::Select(select)]);
     let mut service = lanes.start(&script);
     assert!(
@@ -49,6 +53,9 @@ fn e2e_desk_job_runs_again_after_its_agent_crashes_and_its_choice_reaches_the_bo
     assert_eq!(turns[0]["error"], "agent_exited");
     assert_eq!(turns[1]["status"], "ok");
     assert_eq!(turns[1]["selection"]["status"], "pending");
+    let calls = &turns[1]["tool_calls"];
+    assert_eq!(calls[0]["error"], "desk_decision_wrong_sleeve", "{calls}");
+    assert_eq!(calls[1]["ok"], true, "{calls}");
 
     // The choice waits in the mailbox; the controller applies it.
     let store = lanes.store();
@@ -256,21 +263,307 @@ fn e2e_lane_jobs_survive_a_busy_research_record() {
 }
 
 #[test]
-fn e2e_desk_mailbox_refuses_stale_and_late_decisions() {
+fn e2e_desk_loss_steps_survive_restart_and_deadline_keeps_fallback() {
+    use crate::runtime::agent::triggers::{Observation, Phase, TriggerEngine};
+    use nivra_core::book::SlotSchedule;
     let lanes = Lanes::new(SESSION, 10 * 60, 0);
-    let mut db = open_book(&lanes.c).unwrap();
-    // The cash executor switched once since the desk read the book.
+    let settings = lanes.cfg.agent.as_ref().unwrap().triggers();
+    let now = (lanes.clock)();
+    let mut engine = TriggerEngine::new(settings.clone());
+    let mut obs = Observation {
+        now,
+        minute: 600,
+        phase: Phase::Open,
+        options: Some(SlotSchedule::NSE),
+        swing: true,
+        loss_bps: 99,
+        strategy_supervision: true,
+        strategy_accepted: true,
+        research_budget_left: false,
+        requests_queued: 0,
+        after_close_due: false,
+        review_running: false,
+        open: &Default::default(),
+    };
+    let pre_open = engine.observe(&Observation {
+        phase: Phase::PreOpen,
+        minute: PRE_OPEN,
+        ..obs
+    });
+    assert_eq!(
+        pre_open
+            .iter()
+            .map(|t| t.reason.as_str())
+            .collect::<Vec<_>>(),
+        ["choose_swing", "choose_strategy", "choose_options"]
+    );
+    // The swing choice closes a minute before the open, while today's plan
+    // can still take it; the pre-open options choice covers the open slot.
+    let session_ms = nivra_core::time::ist_midnight_ms(lanes.c.session);
+    assert_eq!(
+        jobs::deadline(&lanes.c, &settings, &pre_open[0]),
+        session_ms + i64::from(OPEN - 1) * 60_000
+    );
+    assert!(
+        engine
+            .observe(&Observation {
+                minute: 9 * 60 + 20,
+                ..obs
+            })
+            .is_empty()
+    );
+    assert!(engine.observe(&obs).is_empty());
+    obs.loss_bps = 100;
+    let triggers = engine.observe(&obs);
+    assert_eq!(triggers.len(), 1);
+    let mut store = lanes.store();
+    let job = jobs::enqueue(&mut store, &lanes.c, &settings, &triggers[0], now).unwrap();
+    let mut restarted = TriggerEngine::new(settings.clone());
+    restarted.restore(&[jobs::trigger(&job).unwrap()]);
+    assert!(restarted.observe(&obs).is_empty());
+    obs.loss_bps = 210;
+    assert_eq!(restarted.observe(&obs).len(), 1);
+    // A loss that crosses both steps in one pass asks the desk once, at the
+    // higher step, and the lower step stays spent after a restart.
+    let jump = Observation {
+        loss_bps: 250,
+        ..obs
+    };
+    let once = TriggerEngine::new(settings.clone()).observe(&jump);
+    assert_eq!(
+        once.iter().map(|t| t.score).collect::<Vec<_>>(),
+        [Some(200.0)]
+    );
+    let mut after = TriggerEngine::new(settings.clone());
+    after.restore(&once);
+    assert!(after.observe(&jump).is_empty());
+    obs.minute = 645;
+    assert_eq!(restarted.observe(&obs)[0].reason, "midday");
+    assert!(restarted.observe(&obs).is_empty());
+    let expire = |lanes: &Lanes, store: &mut nivra_store::research_memory::Store, deadline: i64| {
+        store.expire_jobs(deadline + 1).unwrap();
+        let mut service = lanes.start(&Script::new([]));
+        service.offer(LaneSnapshot {
+            now: deadline + 1,
+            minute: 615,
+            ..lanes.snapshot()
+        });
+        for _ in 0..50 {
+            if !store.pending_decisions().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        service.stop();
+        let mut decisions = store.pending_decisions().unwrap();
+        assert_eq!(decisions.len(), 1);
+        let decision = decisions.pop().unwrap();
+        assert_eq!(decision.trigger, "host_deadline");
+        decision
+    };
+    let kept = expire(&lanes, &mut store, job.deadline_ms);
+    assert_eq!(kept.choice.as_deref(), Some("fallback:vwap_trend"));
+    assert_eq!(kept.rationale, "deadline_keep");
+
+    for fallback in [true, false] {
+        let mut lanes = Lanes::new(SESSION, 600, 0);
+        if !fallback {
+            lanes
+                .cfg
+                .strategy_execution
+                .as_mut()
+                .unwrap()
+                .fallback
+                .clear();
+        }
+        let policy = lanes.cfg.strategy_policy().unwrap();
+        let library = crate::runtime::strategy_library::Library::at(
+            crate::runtime::strategy_library::root(&lanes.c).unwrap(),
+        );
+        library
+            .select_by_lane(None, &policy, "no incumbent", None, now)
+            .unwrap();
+        let mut store = lanes.store();
+        let job = jobs::enqueue(
+            &mut store,
+            &lanes.c,
+            &lanes.cfg.agent.as_ref().unwrap().triggers(),
+            &triggers[0],
+            now,
+        )
+        .unwrap();
+        let default = expire(&lanes, &mut store, job.deadline_ms);
+        if fallback {
+            assert_eq!(default.rationale, "deadline_fallback");
+            assert_eq!(default.choice.as_deref(), Some("fallback:vwap_trend"));
+        } else {
+            assert_eq!(default.rationale, "deadline_stand_down");
+            assert!(default.choice.is_none());
+        }
+    }
+}
+
+/// A failing strategy hands its sleeve to the next fallback through the
+/// mailbox, cash and options alike. A refused handover is posted again on a
+/// later pass, and a risk latch lets it through because it only lowers risk.
+#[test]
+fn e2e_host_failing_fallback_is_posted_again_after_a_refusal() {
+    use crate::runtime::agent::service::LaneService;
+    use crate::runtime::wide::strategy_run::StrategyHealth;
+    use nivra_core::book::{RiskScope, SessionSlot, SlotSchedule, SlotWindow};
+    use nivra_core::finance::Amount;
+    use nivra_core::risk::{RiskLatch, RiskReason, RiskState};
+    use nivra_store::research_memory::DeskDecision;
+    let mut lanes = Lanes::new(SESSION, 10 * 60, 0);
+    lanes.c.nifty_options.enabled = true;
+    // The afternoon slot takes entries for ten minutes, less than a desk
+    // job's life, so its job ends at the slot's boundary.
+    let mut windows = *SlotSchedule::NSE.windows();
+    windows[2] = SlotWindow {
+        entry_until: 13 * 60 + 25,
+        ..windows[2]
+    };
+    lanes.c.sleeves.options.slot_schedule = SlotSchedule::new(windows).unwrap();
+    let exec = lanes.cfg.strategy_execution.as_mut().unwrap();
+    exec.fallback.push("bollinger_reversion".into());
+    exec.options_fallback = vec![
+        "nifty_option_orb_vwap".into(),
+        "nifty_option_momentum_pullback".into(),
+    ];
+    let failing = |id: &str| {
+        Some(StrategyHealth {
+            active_strategy_id: Some(id.into()),
+            blocked_reason: Some("strategy_exit"),
+            ..Default::default()
+        })
+    };
+    let mut service = lanes.start(&Script::new([]));
+    let posted = |service: &mut LaneService, ahead_ms: i64, count: usize| -> Vec<DeskDecision> {
+        for _ in 0..60 {
+            service.offer(LaneSnapshot {
+                now: (lanes.clock)() + ahead_ms,
+                decision_ready: true,
+                strategy_health: failing("fallback:vwap_trend"),
+                options_health: failing("fallback:nifty_option_orb_vwap"),
+                ..lanes.snapshot()
+            });
+            let pending = lanes.store().pending_decisions().unwrap();
+            if pending.len() >= count {
+                return pending;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("no host decision posted");
+    };
+    let shape = |d: &DeskDecision| {
+        (
+            d.sleeve.clone(),
+            d.slot.clone(),
+            d.trigger.clone(),
+            d.choice.clone(),
+            d.rationale.clone(),
+        )
+    };
+    let handover = [
+        (
+            "cash_intraday".to_owned(),
+            None,
+            "host_failing".to_owned(),
+            Some("fallback:bollinger_reversion".to_owned()),
+            "failing".to_owned(),
+        ),
+        (
+            "options".to_owned(),
+            Some("open".to_owned()),
+            "host_failing".to_owned(),
+            Some("fallback:nifty_option_momentum_pullback".to_owned()),
+            "failing".to_owned(),
+        ),
+    ];
+    let first = posted(&mut service, 0, 2);
+    assert_eq!(first.iter().map(shape).collect::<Vec<_>>(), handover);
+
+    // The book refuses both: the window passed before the controller got to them.
+    let mut db = rusqlite::Connection::open(lanes.c.directory.join("paper.sqlite")).unwrap();
+    let apply =
+        |db: &mut rusqlite::Connection, portfolio: &nivra_core::execution::Portfolio, now| {
+            mailbox::apply_pending(
+                &mut lanes.store(),
+                &mut Book {
+                    c: &lanes.c,
+                    cfg: &lanes.cfg,
+                    db,
+                    portfolio,
+                    now,
+                },
+            )
+            .unwrap()
+        };
+    assert_eq!(
+        apply(&mut db, &test_portfolio(), first[0].valid_until_ms),
+        2
+    );
+    for d in &first {
+        let settled = lanes.store().decision(d.id).unwrap().unwrap();
+        assert_eq!(
+            settled.refusal.as_deref(),
+            Some("desk_decision_out_of_window")
+        );
+    }
+
+    // A pass a minute after the refusal posts the handover again, and it
+    // applies under a risk latch that holds the whole book.
+    let ahead = first[0].valid_until_ms - (lanes.clock)() + 61_000;
+    let again = posted(&mut service, ahead, 2);
+    assert_eq!(again.iter().map(shape).collect::<Vec<_>>(), handover);
+    let mut latched = test_portfolio();
+    let mut risk = RiskState::new(
+        nivra_core::time::ExchangeDate::from_date(lanes.c.session).unwrap(),
+        &latched.allocations,
+    )
+    .unwrap();
+    risk.latches.push(RiskLatch {
+        scope: RiskScope::Book,
+        reason: RiskReason::DailyLoss,
+        at_ms: (lanes.clock)(),
+        loss: Amount::from_integer(5_000),
+        limit: Amount::from_integer(1_000),
+    });
+    latched.risk = Some(risk);
+    let now = (lanes.clock)() + ahead;
+    assert_eq!(apply(&mut db, &latched, now), 2);
+    let library = crate::runtime::strategy_library::Library::at(
+        crate::runtime::strategy_library::root(&lanes.c).unwrap(),
+    );
+    for (d, (sleeve, slot)) in again.iter().zip([
+        (SleeveId::CashIntraday, None),
+        (SleeveId::Options, Some(SessionSlot::Open)),
+    ]) {
+        let settled = lanes.store().decision(d.id).unwrap().unwrap();
+        assert_eq!(settled.state, DecisionState::Applied, "{settled:?}");
+        let policy = lanes.cfg.sleeve_policy(sleeve).unwrap().with_slot(slot);
+        let running = crate::runtime::strategy_library::choice::choose(&library, &policy)
+            .unwrap()
+            .running
+            .map(|r| r.run_id());
+        assert_eq!(running, d.choice);
+    }
+
+    // The desk's own choices stop at a passed window, the sleeve their
+    // trigger names, the latch and a writer that moved since the desk read
+    // it (the cash executor took the handover); a fresh one applies, once.
+    // No basis is saved for the host's decisions.
     sleeve_writer::assign(
         &db,
         SleeveId::CashIntraday,
         None,
-        Some("fallback:vwap_trend"),
+        Some("fallback:bollinger_reversion"),
     )
     .unwrap()
     .unwrap();
-    let now = (lanes.clock)();
+    let generation = sleeve_writer::generation(&db, SleeveId::CashIntraday).unwrap();
     let mut store = lanes.store();
-    let mut post = |generation, valid_until_ms| {
+    let mut desk = |trigger, generation, valid_until_ms| {
         store
             .post_decision(&NewDeskDecision {
                 session: lanes.c.session,
@@ -278,7 +571,7 @@ fn e2e_desk_mailbox_refuses_stale_and_late_decisions() {
                 slot: None,
                 job_id: None,
                 turn_id: "desk-1",
-                trigger: "strategy_health",
+                trigger,
                 menu_sha256: None,
                 choice: Some("fallback:vwap_trend"),
                 rationale: "the reference strategy carries the sleeve",
@@ -290,46 +583,71 @@ fn e2e_desk_mailbox_refuses_stale_and_late_decisions() {
             .unwrap()
             .id
     };
-    let stale = post(0, now + 60_000);
-    let late = post(1, now - 1);
-    let fresh = post(1, now + 60_000);
-    let mut book = Book {
-        c: &lanes.c,
-        cfg: &lanes.cfg,
-        db: &mut db,
-        portfolio: &test_portfolio(),
-        now,
-    };
-    assert_eq!(mailbox::apply_pending(&mut store, &mut book).unwrap(), 3);
-    let store = lanes.store();
-    let settled = |id| store.decision(id).unwrap().unwrap();
-    assert_eq!(
-        settled(stale).refusal.as_deref(),
-        Some("desk_decision_stale_generation")
-    );
-    assert_eq!(
-        settled(late).refusal.as_deref(),
-        Some("desk_decision_out_of_window")
-    );
-    assert_eq!(
-        settled(fresh).state,
-        DecisionState::Applied,
-        "{:?}",
-        settled(fresh)
-    );
-    // Only the applied decision is in the book, and a second pass finds
-    // nothing left to do.
+    let late = desk("losing", generation, now - 1);
+    let wrong = desk("choose_swing", generation, now + 60_000);
+    let latched_choice = desk("losing", generation, now + 60_000);
+    assert_eq!(apply(&mut db, &latched, now), 3);
+    let stale = desk("losing", generation - 1, now + 60_000);
+    let fresh = desk("losing", generation, now + 60_000);
+    assert_eq!(apply(&mut db, &test_portfolio(), now), 2);
+    let mut store = lanes.store();
+    let refusal = |id| store.decision(id).unwrap().unwrap().refusal;
+    for (id, code) in [
+        (late, "desk_decision_out_of_window"),
+        (wrong, "desk_decision_wrong_sleeve"),
+        (latched_choice, "desk_decision_risk_latched"),
+        (stale, "desk_decision_stale_generation"),
+    ] {
+        assert_eq!(refusal(id).as_deref(), Some(code));
+        assert!(!sleeve_writer::applied(&db, id).unwrap());
+    }
+    let settled = store.decision(fresh).unwrap().unwrap();
+    assert_eq!(settled.state, DecisionState::Applied, "{settled:?}");
     assert!(sleeve_writer::applied(&db, fresh).unwrap());
-    assert!(!sleeve_writer::applied(&db, stale).unwrap());
-    let mut book = Book {
-        c: &lanes.c,
-        cfg: &lanes.cfg,
-        db: &mut db,
-        portfolio: &test_portfolio(),
-        now,
-    };
-    assert_eq!(
-        mailbox::apply_pending(&mut lanes.store(), &mut book).unwrap(),
-        0
+    assert!(store.desk_basis(fresh).unwrap().is_some());
+    assert!(
+        again
+            .iter()
+            .all(|d| store.desk_basis(d.id).unwrap().is_none())
     );
+    assert_eq!(apply(&mut db, &test_portfolio(), now), 0);
+
+    // An options slot job ends at the slot's boundary, and the host keeps
+    // that slot's running version when the desk did not choose.
+    let settings = lanes.cfg.agent.as_ref().unwrap().triggers();
+    let afternoon = Trigger::new(TriggerKind::Schedule, "afternoon", now);
+    let job = jobs::enqueue(&mut store, &lanes.c, &settings, &afternoon, now).unwrap();
+    assert_eq!(
+        job.deadline_ms,
+        nivra_core::time::ist_midnight_ms(lanes.c.session) + (13 * 60 + 25) * 60_000
+    );
+    store.expire_jobs(job.deadline_ms + 1).unwrap();
+    let mut kept = None;
+    for _ in 0..60 {
+        service.offer(LaneSnapshot {
+            now: job.deadline_ms + 1,
+            minute: 13 * 60 + 25,
+            ..lanes.snapshot()
+        });
+        kept = lanes.store().pending_decisions().unwrap().pop();
+        if kept.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    service.stop();
+    let kept = kept.expect("no deadline decision for the afternoon slot");
+    assert_eq!(
+        (
+            kept.trigger.as_str(),
+            kept.slot.as_deref(),
+            kept.choice.as_deref()
+        ),
+        (
+            "host_deadline",
+            Some("afternoon"),
+            Some("fallback:nifty_option_orb_vwap")
+        )
+    );
+    assert_eq!(kept.rationale, "deadline_keep");
 }

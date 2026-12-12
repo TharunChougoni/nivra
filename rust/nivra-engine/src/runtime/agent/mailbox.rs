@@ -4,13 +4,14 @@
 //! every pending row. It refuses one whose session ended, whose window
 //! closed, whose sleeve's writer generation moved since the desk read it, or
 //! that the book, the risk latches, the strategy library's eligibility or
-//! the owner's controls no longer allow. The book records the applied switch
+//! the owner's controls no longer allow. A host stand-down or fallback
+//! passes a risk latch, since it only lowers risk. The book records the applied switch
 //! with the decision id in the transaction that checks the generation; the
 //! research row is reconciled by that id.
 use super::service::record_selection;
 use super::tools::Selection;
 use crate::runtime::planner::PlannerConfig;
-use crate::runtime::strategy_library::{self, Library, Resolved, choice::ChoicePolicy};
+use crate::runtime::strategy_library::{self, Library, Resolved};
 use crate::runtime::{Config, Connection, Result, failure_code};
 use nivra_core::book::{SessionSlot, SleeveId};
 use nivra_core::execution::Portfolio;
@@ -97,7 +98,7 @@ pub(crate) struct Book<'a> {
 pub(crate) fn apply_pending(store: &mut Store, book: &mut Book<'_>) -> Result<usize> {
     let pending = store.pending_decisions()?;
     for decision in &pending {
-        let code = apply(book, decision).err();
+        let code = apply(store, book, decision).err();
         let end = match code.as_deref() {
             None => DecisionEnd::Applied,
             Some(code) => DecisionEnd::Refused(code),
@@ -118,7 +119,7 @@ pub(crate) fn apply_pending(store: &mut Store, book: &mut Book<'_>) -> Result<us
 }
 
 /// Apply one decision, or the snake_case code that refuses it.
-fn apply(book: &mut Book<'_>, d: &DeskDecision) -> std::result::Result<(), String> {
+fn apply(store: &Store, book: &mut Book<'_>, d: &DeskDecision) -> std::result::Result<(), String> {
     let applied = sleeve_writer::applied(book.db, d.id)
         .map_err(|_| "desk_decision_book_unavailable".to_owned())?;
     if applied {
@@ -127,7 +128,7 @@ fn apply(book: &mut Book<'_>, d: &DeskDecision) -> std::result::Result<(), Strin
     if d.session != book.c.session {
         return Err("desk_decision_session_ended".to_owned());
     }
-    if book.now > d.valid_until_ms {
+    if book.now >= d.valid_until_ms {
         return Err("desk_decision_out_of_window".to_owned());
     }
     let sleeve: SleeveId = d
@@ -140,13 +141,24 @@ fn apply(book: &mut Book<'_>, d: &DeskDecision) -> std::result::Result<(), Strin
         .map(str::parse::<SessionSlot>)
         .transpose()
         .map_err(|_| "desk_decision_invalid".to_owned())?;
+    let host = d.trigger.starts_with("host_");
+    if !host && !allows(&d.trigger, sleeve, slot) {
+        return Err("desk_decision_wrong_sleeve".into());
+    }
     let p = book.portfolio;
     if p.halted || p.stopped || p.closed {
         return Err("desk_decision_book_not_trading".to_owned());
     }
-    if p.risk
-        .as_ref()
-        .is_some_and(|risk| risk.latches.iter().any(|latch| latch.blocks(sleeve)))
+    // A latch blocks new buys. The host's stand-down or fallback only
+    // lowers risk, so it passes; the desk's choices wait for the latch.
+    let lowers_risk = host
+        && d.choice
+            .as_deref()
+            .is_none_or(|id| id.starts_with("fallback:"));
+    if !lowers_risk
+        && p.risk
+            .as_ref()
+            .is_some_and(|risk| risk.latches.iter().any(|latch| latch.blocks(sleeve)))
     {
         return Err("desk_decision_risk_latched".to_owned());
     }
@@ -164,10 +176,76 @@ fn apply(book: &mut Book<'_>, d: &DeskDecision) -> std::result::Result<(), Strin
     library
         .check_lane_choice(d.choice.as_deref(), &policy)
         .map_err(|error| failure_code(error.as_ref()))?;
-    let cash_record = match sleeve {
-        SleeveId::CashIntraday => Some(cash_choice(book, &library, &policy, d)?),
-        SleeveId::Options | SleeveId::CashSwing => None,
+    use crate::runtime::strategy_rotation::selection::{Decision, SelectionRecord};
+    let current = strategy_library::choice::choose(&library, &policy)
+        .map_err(|_| "desk_decision_library_unavailable".to_owned())?;
+    let prior_refused = current.refused();
+    let incumbent = current.running.map(|r| r.run_id());
+    if current.resolved.pinned.is_some() && incumbent != d.choice {
+        return Err("desk_owner_pinned".into());
+    }
+    if sleeve == SleeveId::CashSwing
+        && crate::runtime::swing::stored_plan(book.db, book.c.session)
+            .map_err(|_| "swing_plan_unavailable".to_owned())?
+            .is_some()
+    {
+        return Err("swing_plan_frozen".into());
+    }
+    let reason = d.rationale.clone();
+    let decision = match &d.choice {
+        None => Decision::StandDown { reason },
+        Some(to) if Some(to) == incumbent.as_ref() => Decision::Keep {
+            reason,
+            awaiting: Vec::new(),
+        },
+        Some(to) => Decision::Switch {
+            to: to.clone(),
+            reason,
+        },
     };
+    let record = SelectionRecord {
+        sleeve,
+        slot,
+        authority: if host { "host" } else { "desk" }.into(),
+        turn_id: Some(d.turn_id.clone()),
+        session: d.session,
+        cutoff_ms: d.created_ms,
+        incumbent_eligible: incumbent.is_some(),
+        last_switch_session: (incumbent != d.choice).then_some(d.session),
+        incumbent,
+        challenger: d.choice.clone(),
+        window: None,
+        comparable: None,
+        cash_baseline: json!({"new_risk":"none"}),
+        decision,
+        evidence: None,
+        owner_pinned: current.resolved.pinned.is_some(),
+        policy_sha256: Some(policy.policy_sha256.clone()),
+        next_review: d.session,
+        at_ms: book.now,
+    };
+    // The nightly grade replays the desk's choices from this book. It is
+    // saved before the book's write lock is taken, and a failed save leaves
+    // the grade to record `desk_grade_basis_missing`. A row for a decision
+    // the book then refuses is never read: grading reads applied decisions.
+    if !host
+        && store
+            .freeze_desk_basis(
+                d.id,
+                record.incumbent.as_deref(),
+                prior_refused,
+                book.now,
+                p,
+            )
+            .is_err()
+    {
+        crate::runtime::diagnostics::note(
+            &book.c.directory,
+            book.now,
+            "failure",
+            json!({"stage":"desk_grade_basis","reason":"desk_grade_basis_failed","decision_id":d.id}),
+        );
+    }
     let tx = book
         .db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -209,70 +287,16 @@ fn apply(book: &mut Book<'_>, d: &DeskDecision) -> std::result::Result<(), Strin
         }
         return Err(failure_code(error.as_ref()));
     }
-    if let Some(record) = cash_record {
-        record_selection(book.c, &record).map_err(|_| "desk_decision_record_failed".to_owned())?;
-    }
+    record_selection(book.c, &record).map_err(|_| "desk_decision_record_failed".to_owned())?;
     Ok(())
 }
 
-/// The cash sleeve takes a desk choice through the host's own rotation rule:
-/// a switch the rule holds for a comparison is refused, and the selection
-/// record names the turn either way.
-fn cash_choice(
-    book: &Book<'_>,
-    library: &Library,
-    policy: &ChoicePolicy,
-    d: &DeskDecision,
-) -> std::result::Result<crate::runtime::strategy_rotation::selection::SelectionRecord, String> {
-    use crate::runtime::strategy_rotation::selection::{Decision, is_session_boundary};
-    use crate::runtime::strategy_rotation::{self, Book as RotationBook, Moment, Proposer, Step};
-    let c = book.c;
-    let running = strategy_library::choice::choose(library, policy)
-        .map_err(|_| "desk_decision_library_unavailable".to_owned())?
-        .running
-        .map(|running| running.run_id());
-    let results = match running.as_deref() {
-        Some(running) => crate::runtime::decision_journal::strategy_results(
-            book.db,
-            c,
-            book.portfolio,
-            Some(running),
-            book.now,
-        )
-        .map_err(|_| "desk_decision_book_unavailable".to_owned())?,
-        None => Vec::new(),
-    };
-    let rotation = RotationBook::read(
-        c,
-        policy,
-        library,
-        Moment {
-            results,
-            cutoff_ms: d.created_ms,
-            now_ms: book.now,
-            session_boundary: is_session_boundary(c, book.now),
-            book_open: !(book.portfolio.halted || book.portfolio.stopped),
-        },
-    )
-    .map_err(|_| "desk_decision_rotation_unavailable".to_owned())?;
-    let choice = strategy_rotation::choose(
-        &rotation,
-        library,
-        Proposer::Desk {
-            turn_id: &d.turn_id,
-            target: d.choice.as_deref(),
-            reason: &d.rationale,
-        },
-    );
-    if matches!(choice.proposal, Step::Rotate(_))
-        && matches!(
-            &choice.decision,
-            Decision::Keep { .. } | Decision::StandDown { .. }
-        )
-    {
-        record_selection(c, &choice.record)
-            .map_err(|_| "desk_decision_record_failed".to_owned())?;
-        return Err("desk_decision_comparison_held".to_owned());
+pub(crate) fn allows(trigger: &str, sleeve: SleeveId, slot: Option<SessionSlot>) -> bool {
+    match sleeve {
+        SleeveId::CashIntraday => slot.is_none() && matches!(trigger, "choose_strategy" | "losing"),
+        SleeveId::CashSwing => slot.is_none() && trigger == "choose_swing",
+        SleeveId::Options => slot.is_some_and(|s| {
+            trigger == s.as_str() || (trigger == "choose_options" && s == SessionSlot::Open)
+        }),
     }
-    Ok(choice.record)
 }

@@ -96,20 +96,17 @@ pub(super) struct Coordinator {
     pub(super) c: Arc<Config>,
     cfg: Arc<PlannerConfig>,
     settings: AgentSettings,
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
     spawn: Spawn,
     desk: Worker,
     background: Worker,
-    engine: TriggerEngine,
+    pub(super) engine: TriggerEngine,
     store: Option<Store>,
     book: Option<Connection>,
     breaker: Breaker,
     agenda: Option<String>,
-    /// The session and incumbent the host last queued a comparison for.
-    pub(super) comparison_asked: Option<(chrono::NaiveDate, String, i64)>,
-    /// When the host last checked the options sleeve's running version for a
-    /// session loss.
-    pub(super) options_rotation_at: i64,
+    pub(super) checked_at: i64,
+    regimes: BTreeSet<String>,
     loop_next_ms: i64,
     loop_status: (i64, Value),
     requests: (i64, usize),
@@ -145,8 +142,8 @@ impl Coordinator {
             book: None,
             breaker: Breaker::default(),
             agenda: None,
-            comparison_asked: None,
-            options_rotation_at: 0,
+            checked_at: 0,
+            regimes: BTreeSet::new(),
             loop_next_ms: 0,
             loop_status: (i64::MIN, Value::Null),
             requests: (i64::MIN, 0),
@@ -218,7 +215,7 @@ impl Coordinator {
     /// The research record, opened on first use. Opening it resumes this
     /// session's jobs a stopped controller left running and expires every
     /// earlier session's, and rebuilds which once-a-session triggers fired.
-    fn store(&mut self, now: i64) -> Result<&mut Store> {
+    pub(super) fn store(&mut self, now: i64) -> Result<&mut Store> {
         if self.store.is_none() {
             if now < self.retry_at_ms {
                 return Err("agent_lane_store_unavailable".into());
@@ -306,11 +303,27 @@ impl Coordinator {
         let fired = self.engine.observe(&Observation {
             now,
             minute: s.minute,
-            open_minute: c.execution.session_start_minute,
             phase,
-            fills: s.portfolio.fills.len(),
-            desk_budget_left: self.settings.lanes.contains_key(&Lane::Desk)
-                && self.fraction(Lane::Desk, &spent) < 1.0,
+            swing: c.sleeves.cash_swing.capital > nivra_core::finance::Amount::ZERO,
+            options: cfg
+                .runs_options(&c)
+                .then_some(c.sleeves.options.slot_schedule),
+            loss_bps: if phase.trading() && supervision.active_id.is_some() {
+                let cash = nivra_core::book::SleeveId::CashIntraday;
+                let capital = s.portfolio.sleeve_allocation(cash)?;
+                let baseline = s
+                    .portfolio
+                    .risk
+                    .as_ref()
+                    .and_then(|risk| risk.sleeve_baselines.get(&cash))
+                    .map_or(capital, |e| e.marked.unwrap_or(e.realised));
+                nivra_core::qualification::bps_of(
+                    baseline.checked_sub(s.portfolio.sleeve_equity(cash)?)?,
+                    capital,
+                )
+            } else {
+                0
+            },
             research_budget_left: research && self.fraction(Lane::Research, &spent) < 1.0,
             requests_queued: self.requests.1,
             after_close_due: research
@@ -318,13 +331,9 @@ impl Coordinator {
                 && !lanes::root(&c).join(lanes::AFTER_CLOSE_MARKER).exists(),
             review_running,
             open: &open,
-            strategy_supervision: supervision.supervised,
+            strategy_supervision: supervision.supervised
+                && !(s.portfolio.halted || s.portfolio.stopped || s.portfolio.closed),
             strategy_accepted: supervision.accepted(),
-            strategy_health: s.strategy_health.as_ref().filter(|_| {
-                supervision.supervised
-                    && !(s.portfolio.halted || s.portfolio.stopped || s.portfolio.closed)
-            }),
-            regime: regime.as_ref().map(|r| r.label.as_str()),
         });
         let settings = self.engine.settings().clone();
         let mut journalled = 0;
@@ -342,6 +351,15 @@ impl Coordinator {
         }
         self.store(now)?.expire_jobs(now)?;
         self.rotation(s, phase, &fired, supervision.active_id.as_deref())?;
+        if phase.trading()
+            && let Some(r) = regime.as_ref()
+            && !r.label.is_empty()
+            && r.label != "unknown"
+            && !self.regimes.contains(&r.label)
+        {
+            self.store(now)?.observe_regime(c.session, &r.label)?;
+            self.regimes.insert(r.label.clone());
+        }
         self.dispatch(s, phase, &spent, regime)?;
         let store = self.store(now)?;
         jobs::raise_alerts(store, &c, now)?;
@@ -372,9 +390,7 @@ impl Coordinator {
             s,
             book: &book,
         };
-        let rotated = self
-            .rotate(&pass, phase, fired, running)
-            .and_then(|()| self.rotate_options(&pass, phase));
+        let rotated = self.rotate(&pass, phase, fired, running);
         self.book = Some(book);
         rotated
     }
@@ -651,6 +667,7 @@ fn clone_snapshot(s: &LaneSnapshot) -> LaneSnapshot {
         index: s.index.clone(),
         regime: s.regime.clone(),
         strategy_health: s.strategy_health.clone(),
+        options_health: s.options_health.clone(),
         options_status: s.options_status.clone(),
     }
 }

@@ -327,6 +327,97 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
     .unwrap()
     .unwrap();
     let t_loss = base_ms + 60_000;
+    // Start both grading legs with this open lot. A quote before application
+    // would stop it out, and a later quote would hide the loss.
+    {
+        use nivra_core::{book::SessionSlot, finance::Amount};
+        use nivra_store::{
+            market_archive::options::{
+                ContractMaster, OptionObservation, OptionPoll, OptionSpot, OptionTape, TapePoll,
+            },
+            research_memory::{DeskBasis, DeskGrade},
+        };
+        let spot = |at| OptionSpot {
+            key: "NSE_INDEX|Nifty 50".into(),
+            price: Price::parse("24000").unwrap(),
+            source_ms: at,
+            receipt_ms: at,
+        };
+        let poll = |at, bid, ask| TapePoll {
+            at_ms: at,
+            held: false,
+            poll: OptionPoll {
+                requested_ms: at,
+                spot: Some(spot(at)),
+                rows: vec![OptionObservation {
+                    instrument_key: opt.key.clone(),
+                    source_ms: Some(at),
+                    bid: None,
+                    ask: None,
+                    ltp: None,
+                    oi: Some(1000),
+                    quote: Some(q_at(at, bid, ask)),
+                    gap: None,
+                }],
+            },
+        };
+        let tape = OptionTape {
+            session: rc.session,
+            master: Some(ContractMaster {
+                contracts: rp
+                    .options
+                    .as_ref()
+                    .unwrap()
+                    .contracts
+                    .values()
+                    .cloned()
+                    .collect(),
+                spot: spot(base_ms),
+                contract_sha256: "a".repeat(64),
+                bod_sha256: "b".repeat(64),
+            }),
+            polls: vec![
+                poll(t_loss - 1, "60", "60.05"),
+                poll(t_loss, "84", "84.05"),
+                poll(t_loss + 1, "105", "105.05"),
+            ],
+        };
+        let mut basis = DeskBasis {
+            prior_refused: false,
+            incumbent: Some("fallback:nifty_option_orb_vwap".into()),
+            at_ms: t_loss,
+            portfolio: rp.clone(),
+        };
+        let grade = DeskGrade {
+            decision_id: 1,
+            session: rc.session,
+            action: "stand_down".into(),
+            incumbent: basis.incumbent.clone(),
+            chosen: None,
+            from_ms: t_loss,
+            until_ms: t_loss + 1,
+            incumbent_net: None,
+            chosen_net: None,
+            advantage: None,
+            verdict: "insufficient_evidence".into(),
+            reason: None,
+        };
+        let pair = crate::runtime::qualification::option_grade::replay(
+            &rc,
+            &Default::default(),
+            &mut basis,
+            &grade,
+            SessionSlot::Open,
+            &tape,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(pair[0], pair[1]);
+        assert!(
+            pair[0] < Amount::ZERO && pair[0] > Amount::from_integer(-1500),
+            "{pair:?}"
+        );
+    }
     rp.protect(
         t_loss,
         &BTreeMap::from([(opt.key.clone(), q_at(t_loss, "84.00", "84.05"))]),

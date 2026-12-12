@@ -58,9 +58,10 @@ pub enum Event {
     ResearchNightIdle,
     LowDiskSpace,
     LaneJobLost,
+    DeskUnderperformance,
 }
 impl Event {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::Test,
         Self::Halt,
         Self::Stop,
@@ -90,6 +91,7 @@ impl Event {
         Self::ResearchNightIdle,
         Self::LowDiskSpace,
         Self::LaneJobLost,
+        Self::DeskUnderperformance,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -122,6 +124,7 @@ impl Event {
             Self::ResearchNightIdle => "research_night_idle",
             Self::LowDiskSpace => "low_disk_space",
             Self::LaneJobLost => "lane_job_lost",
+            Self::DeskUnderperformance => "desk_underperformance",
         }
     }
     /// Reconstruct an event from a persisted payload name. Retired Composer
@@ -161,7 +164,8 @@ impl Event {
             | Self::ResearchLoopStall
             | Self::ResearchNightIdle
             | Self::LowDiskSpace
-            | Self::LaneJobLost => "warning",
+            | Self::LaneJobLost
+            | Self::DeskUnderperformance => "warning",
             _ => "critical",
         }
     }
@@ -781,6 +785,10 @@ impl Payload {
                         details["blocking_reason"]
                             .as_str()
                             .unwrap_or("no blocking reason recorded")
+                    ),
+                    Event::DeskUnderperformance => format!(
+                        "Desk choices trailed incumbents over {} sessions after switch costs. Net difference {}",
+                        details["sessions"], details["net_advantage"]
                     ),
                     Event::LaneJobLost => format!(
                         "The {} lane's {} job ended {} after {} attempts: {}",

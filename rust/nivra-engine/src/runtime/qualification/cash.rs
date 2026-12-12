@@ -18,7 +18,7 @@ use serde_json::Value;
 const SLEEVE: SleeveId = SleeveId::CashIntraday;
 
 /// The replay bounds, when candidate strategy compute is on.
-fn settings(cfg: &PlannerConfig) -> Option<&CandidateStrategySettings> {
+pub(super) fn settings(cfg: &PlannerConfig) -> Option<&CandidateStrategySettings> {
     cfg.research_tools
         .as_ref()?
         .candidate_compute
@@ -95,7 +95,7 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, versions: &[String]) -> Re
 /// The session's data identity: its whole trading day. A book still on that
 /// session bounds its own journal; any session bounds the archive by its
 /// receipt watermark.
-fn data(c: &Config, session: NaiveDate) -> Data {
+pub(super) fn data(c: &Config, session: NaiveDate) -> Data {
     let live = session == c.session;
     Data {
         session,
@@ -185,7 +185,7 @@ fn row(due: &Due<'_>, version: &str, outcome: &LegOutcome, capital: Amount) -> S
         refusals,
         calls,
         failures,
-        regime_tags: Vec::new(),
+        regime_tags: due.tags.clone(),
         inconclusive: reason.map(str::to_owned),
         report_sha256: Some(sha256.clone()),
         recorded_at_ms: due.now,

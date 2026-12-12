@@ -372,7 +372,7 @@ pub(crate) fn resolve(
     } else if let Some(selection) = &lane_selection {
         match &selection.strategy_id {
             Some(id) if eligible(id) => Some(id.clone()),
-            Some(_) => newest_eligible(),
+            Some(_) => None,
             None => None,
         }
     } else {

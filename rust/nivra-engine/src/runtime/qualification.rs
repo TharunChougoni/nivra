@@ -5,10 +5,11 @@
 //! compute slot: one batch of cash intraday versions replayed on the
 //! session's recorded quotes, one swing version's plan executed at the
 //! session's official open, or the options versions replayed on their slots
-//! of the session's recorded option tape. Only versions registered before the session
-//! opened are scored, so a shadow session never grades a version built on
-//! it. When nothing is left to score, every version's rung is derived from
-//! its rows into `research.sqlite` and published to the library's
+//! of the session's recorded option tape. Once those batches finish, it
+//! grades one applied desk choice per step. Shadow sessions score only
+//! versions registered before the session opened. Once scoring and grading
+//! finish, the worker derives the rungs in `research.sqlite` and publishes
+//! them to the library's
 //! `qualification.json`, which the executor, the desk menu and the choice
 //! watch read. A step that finds the rows already written does nothing, so a
 //! crash or a restart resumes where it stopped. Paper only.
@@ -28,6 +29,8 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 mod cash;
+mod grade;
+pub(crate) mod option_grade;
 mod options;
 mod swing;
 
@@ -52,7 +55,7 @@ pub(crate) enum Outcome {
 
 /// One unit of scoreboard work for `session`, then the rungs once none is
 /// left. `stop` asks a running replay to end early; `option_tape` reads the
-/// session's recorded option tape when an options version is due.
+/// session's recorded option tape for options shadow rows and desk grades.
 pub(crate) fn step(
     c: &Config,
     cfg: &PlannerConfig,
@@ -69,6 +72,7 @@ pub(crate) fn step(
         cfg,
         library: &library,
         policy: &policy,
+        tags: store.regime_tags(session)?,
         session,
         stop,
         now,
@@ -88,6 +92,9 @@ pub(crate) fn step(
         }
         return options::score(&due, store, &options, option_tape);
     }
+    if let Some(outcome) = grade::step(&due, store, option_tape)? {
+        return Ok(outcome);
+    }
     settle(c, store, &library, &policy, now)?;
     Ok(Outcome::Settled)
 }
@@ -98,6 +105,7 @@ struct Due<'a> {
     cfg: &'a PlannerConfig,
     library: &'a Library,
     policy: &'a QualificationPolicy,
+    tags: Vec<String>,
     session: NaiveDate,
     stop: &'a dyn Fn() -> bool,
     now: i64,
@@ -193,7 +201,7 @@ impl Due<'_> {
             refusals: 0,
             calls: 0,
             failures: 0,
-            regime_tags: Vec::new(),
+            regime_tags: self.tags.clone(),
             inconclusive: Some(reason.to_owned()),
             report_sha256: None,
             recorded_at_ms: self.now,

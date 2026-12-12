@@ -580,6 +580,7 @@ impl<'a> LaneRunner<'a> {
                 },
                 context.web.as_mut(),
             )?,
+            scope: self.decisions.as_ref().map(|terms| terms.trigger.as_str()),
             selections: BTreeMap::new(),
             autonomous: auto.map(|plan| plan.kind),
             skill_verdicts: Vec::new(),
@@ -632,7 +633,9 @@ impl<'a> LaneRunner<'a> {
             brief,
             tools: match auto {
                 Some(plan) => autonomous_definitions(self.cfg, plan.kind)?,
-                None => lane_definitions(self.cfg, lane, requests_served)?,
+                None => {
+                    lane_definitions(self.cfg, lane, requests_served, self.decisions.is_some())?
+                }
             },
             native_tools,
             compact_at_tokens: lane_settings.compact_at_tokens,

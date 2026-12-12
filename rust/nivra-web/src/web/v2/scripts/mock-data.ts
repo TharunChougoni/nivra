@@ -1090,7 +1090,7 @@ export function createMockData(
       mkTurn(
         "desk",
         d.at - 18_000,
-        { kind: "schedule", reason: "regime_changed", instruments: [] },
+        { kind: "schedule", reason: "midday", instruments: [] },
         {
           tool_calls: toolsFor([
             "session",
@@ -1129,7 +1129,7 @@ export function createMockData(
         t,
         {
           kind: "schedule",
-          reason: held ? "regime_changed" : "open",
+          reason: held ? "midday" : "open",
           instruments: [],
         },
         { tool_calls: toolsFor(["snapshot", "positions"]) },

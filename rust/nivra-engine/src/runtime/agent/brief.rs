@@ -127,6 +127,8 @@ pub(crate) struct Brief {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strategies: Option<StrategyLibraryFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk_menu: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub strategy_health: Option<crate::runtime::wide::strategy_run::StrategyHealth>,
     /// The latest actions the execution gate refused, newest first: who
     /// proposed each, the action, the reason in plain words and the numbers
@@ -357,6 +359,7 @@ impl Brief {
             fills,
             regime: facts.regime.cloned(),
             strategies: None,
+            desk_menu: None,
             strategy_health: None,
             execution_refusals: Vec::new(),
             research: None,
@@ -368,7 +371,7 @@ impl Brief {
 
     /// The exact text pi receives: serialized in field order, bounded.
     pub(crate) fn render(&self) -> Result<String> {
-        let text = serde_json::to_string_pretty(self)?;
+        let text = serde_json::to_string(self)?;
         if text.len() > MAX_BRIEF_BYTES {
             return Err("agent_brief_too_large".into());
         }

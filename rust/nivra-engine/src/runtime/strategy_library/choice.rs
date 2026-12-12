@@ -1,12 +1,9 @@
 //! Which action strategy the executor runs now. One fold answers the
 //! executor, the lane briefs and the dashboard, so they never disagree.
 //!
-//! Order: an owner pin, then the lane's choice of an accepted version, then
-//! the newest eligible version. An accepted version that cannot run on this
-//! build, or no accepted version at all, hands over to the configured
-//! fallback: the lane's chosen fallback when it is still configured, else the
-//! first one. A lane stand-down or an owner pin that cannot run here runs
-//! nothing.
+//! An owner pin has priority. An explicit desk choice includes fallbacks and
+//! stand-down. Without a choice the newest eligible cash version runs, or
+//! the first configured reference when no version can run on this build.
 //!
 //! The options sleeve runs the lane's choice: an accepted options version
 //! (see [`super::options`]) or a configured options reference that passes the
@@ -232,7 +229,10 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
                 Err(_) => (None, Some("strategy_library_unavailable")),
             };
             return Ok(Choice {
-                resolved,
+                resolved: Resolved {
+                    pinned: pin,
+                    ..resolved
+                },
                 running,
                 reason,
             });
@@ -304,17 +304,12 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
                 Some(reason) => reason,
             }
         }
-        // Owner rule: while fallbacks are configured some strategy always
-        // runs, so a lane stand-down keeps the first fallback running.
         None if resolved.pinned.is_none() && lane_choice == Some(None) => {
-            if fallback.is_empty() {
-                return Ok(Choice {
-                    resolved,
-                    running: None,
-                    reason: Some("strategy_lane_stood_down"),
-                });
-            }
-            "strategy_lane_stood_down"
+            return Ok(Choice {
+                resolved,
+                running: None,
+                reason: Some("strategy_lane_stood_down"),
+            });
         }
         None => "no_active_strategy",
     };
