@@ -46,7 +46,7 @@ pub use protection::{
 };
 pub use sleeve::{
     ActionResult, FALLBACK_PREFIX, SleeveDecision, SleeveMaster, SleeveOutcome, StrategyCommitId,
-    is_strategy_run, position_origin,
+    is_capacity_outcome, is_strategy_run, position_origin,
 };
 
 pub(crate) const SOURCES: &[&[u8]] = &[

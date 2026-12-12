@@ -2,7 +2,7 @@
 	"strategy_qualification": {
 		"shadow_sessions": { "options": 1, "cash_intraday": 1, "cash_swing": 1 },
 		"scoreboard_max_versions": 10,
-		"max_refusal_bps": 5000,
+		"max_refusal_bps": 2000,
 		"demote": { "max_failure_bps": 100, "drawdown_multiple_of_holdout": 1.5, "min_drawdown_bps": 100, "swing_drawdown_sessions": 10 }
 	}
 }

@@ -108,19 +108,28 @@ impl Due<'_> {
             .filter(|r| r.sleeve == sleeve && r.slot.is_none())
             .map(|r| (r.version, r.qualification.rung))
             .collect();
-        let mut last: BTreeMap<String, Amount> = BTreeMap::new();
+        // Rows before this session only, so each step on it picks the same
+        // roster. Rows come in session order.
+        let mut before: BTreeMap<String, (u32, Amount)> = BTreeMap::new();
         for row in store.scores(sleeve)? {
-            last.insert(row.version, row.net_pnl);
+            if row.session < self.session {
+                let seen = before.entry(row.version).or_insert((0, row.net_pnl));
+                *seen = (seen.0 + 1, row.net_pnl);
+            }
         }
         let entries: Vec<RosterEntry> = versions
             .into_iter()
             .filter(|(_, registered_at_ms)| *registered_at_ms < self.opened_ms())
-            .map(|(version, registered_at_ms)| RosterEntry {
-                rung: rungs.get(&version).copied().unwrap_or(Rung::Candidate),
-                running: running == Some(version.as_str()),
-                last_net_pnl: last.get(&version).copied(),
-                registered_at_ms,
-                version,
+            .map(|(version, registered_at_ms)| {
+                let seen = before.get(&version);
+                RosterEntry {
+                    rung: rungs.get(&version).copied().unwrap_or(Rung::Candidate),
+                    running: running == Some(version.as_str()),
+                    scored_sessions: seen.map_or(0, |seen| seen.0),
+                    last_net_pnl: seen.map(|seen| seen.1),
+                    registered_at_ms,
+                    version,
+                }
             })
             .collect();
         let scored = store.scored(sleeve, None, self.session)?;

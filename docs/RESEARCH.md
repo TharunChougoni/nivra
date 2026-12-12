@@ -1224,8 +1224,12 @@ the research compute slot, for the last sealed session. It scores only
 versions registered before that session opened, so a version is never
 graded on a day it was built on, and at most
 `strategy_qualification.scoreboard_max_versions` per sleeve: the running
-version, then eligible versions by their last result, then the oldest
-candidates. Each step scores one batch; a step that finds every row written
+version, then half the other slots (rounded up) for the candidates scored on
+the fewest sessions, then eligible versions by their last result. Slots one
+class cannot fill go to the other, so ten eligible versions never crowd a new
+candidate out. Disabled and refused versions take no slot. The roster reads
+only rows from before the session, so every step on it picks the same
+versions. Each step scores one batch; a step that finds every row written
 does no replay.
 
 - **Intraday cash.** Up to four versions run in one pass over the session's
@@ -1251,7 +1255,11 @@ in bps of the sleeve's capital, actions and refusals, strategy calls and
 failures, and whether the session's data covered the version
 (`conclusive`). Regime tags are recorded empty for now. A session is clean
 when it is conclusive, has no strategy failure and refuses no more than
-`strategy_qualification.max_refusal_bps` of its actions. P&L is not a gate.
+`strategy_qualification.max_refusal_bps` (default 2000) of its actions. As
+in live strategy health, an intraday buy refused only because the sleeve had
+no room (every slot taken, the cash or the loss room spent) counts neither
+as an action nor as a refusal: a full sleeve refuses it on every call. P&L
+is not a gate.
 
 When nothing is left to score, the step derives every version's rung from
 its rows into the `qualification` table, with the reason and the time the

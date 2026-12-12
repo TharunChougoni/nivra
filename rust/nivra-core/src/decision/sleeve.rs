@@ -165,17 +165,21 @@ impl ActionResult {
     /// every call until an exit frees room, so they say nothing about the
     /// strategy.
     pub fn capacity_refusal(&self) -> bool {
-        self.side == Some("buy")
-            && matches!(
-                self.outcome.as_str(),
-                "sleeve_positions_full"
-                    | "sleeve_cash_insufficient"
-                    | "size_below_min_order"
-                    | "sizing_policy_exceeded"
-                    | "sleeve_loss_room_insufficient"
-                    | "insufficient_cash"
-            )
+        self.side == Some("buy") && is_capacity_outcome(&self.outcome)
     }
+}
+
+/// An outcome that refuses a buy only because the sleeve has no room for it.
+pub fn is_capacity_outcome(outcome: &str) -> bool {
+    matches!(
+        outcome,
+        "sleeve_positions_full"
+            | "sleeve_cash_insufficient"
+            | "size_below_min_order"
+            | "sizing_policy_exceeded"
+            | "sleeve_loss_room_insufficient"
+            | "insufficient_cash"
+    )
 }
 
 fn side_name(side: &PlanSide) -> &'static str {

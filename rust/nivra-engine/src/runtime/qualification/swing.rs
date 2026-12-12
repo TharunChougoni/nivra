@@ -10,6 +10,7 @@
 //! targeted.
 use super::{Due, Outcome, transient};
 use crate::runtime::Result;
+use crate::runtime::strategy_library::choice;
 use nivra_core::book::{SleeveId, SwingOpenRun, simulate_swing_open};
 use nivra_core::finance::Amount;
 use nivra_core::qualification::{Evidence, ScoreboardRow, bps_of};
@@ -32,7 +33,14 @@ pub(super) fn due(due: &Due<'_>, store: &Store) -> Result<Vec<String>> {
             versions.push((entry.strategy_id, entry.registered_at_ms));
         }
     }
-    due.unscored(store, SLEEVE, versions, None)
+    // The version the sleeve runs is always scored, so it can be demoted.
+    let running = due
+        .cfg
+        .sleeve_policy(SLEEVE)
+        .ok()
+        .and_then(|policy| choice::choose(due.library, &policy).ok()?.running)
+        .map(|running| running.run_id());
+    due.unscored(store, SLEEVE, versions, running.as_deref())
 }
 
 /// Dry-run one version on the session and record its row. Waits, recording

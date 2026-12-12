@@ -148,7 +148,7 @@ impl Default for QualificationPolicy {
         Self {
             shadow_sessions: ShadowSessions::default(),
             scoreboard_max_versions: 10,
-            max_refusal_bps: 5_000,
+            max_refusal_bps: 2_000,
             demote: Demote::default(),
         }
     }
@@ -193,6 +193,25 @@ impl QualificationPolicy {
 }
 
 const INCONCLUSIVE: &str = "shadow_session_inconclusive";
+
+/// Actions and refusals from a quote replay's count of each action outcome.
+/// A fill or an exit revision is applied and anything else refused, except a
+/// buy the sleeve had no room for: a full sleeve refuses those on every call
+/// until an exit frees room, so, as in live strategy health, they count
+/// neither way.
+pub fn replay_actions<'a>(outcomes: impl IntoIterator<Item = (&'a str, u64)>) -> (u64, u64) {
+    let (mut actions, mut refusals) = (0, 0);
+    for (outcome, count) in outcomes {
+        if crate::decision::is_capacity_outcome(outcome) {
+            continue;
+        }
+        actions += count;
+        if !matches!(outcome, "filled" | "exit_revised") {
+            refusals += count;
+        }
+    }
+    (actions, refusals)
+}
 
 /// What produced a scoreboard row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,7 +390,8 @@ pub fn derive(
     q
 }
 
-/// One version the nightly scoreboard could replay.
+/// One version the nightly scoreboard could replay: registered before the
+/// session, and neither disabled nor refused here.
 #[derive(Clone, Debug)]
 pub struct RosterEntry {
     pub version: String,
@@ -379,37 +399,52 @@ pub struct RosterEntry {
     /// The version the sleeve runs now.
     pub running: bool,
     pub registered_at_ms: i64,
-    /// Its most recent scoreboard result, if any.
+    /// Sessions it was scored on before this one.
+    pub scored_sessions: u32,
+    /// Its most recent scoreboard result before this session, if any.
     pub last_net_pnl: Option<Amount>,
 }
 
-/// Which versions the scoreboard replays, at most `max`: the running version,
-/// then eligible versions by their most recent result, then candidates oldest
-/// first so each reaches its shadow session in turn. Demoted versions are not
-/// replayed.
+/// Which versions the scoreboard replays, at most `max`: the running version
+/// first, then half the other slots (rounded up) for candidates with the
+/// fewest scored sessions, then eligible versions by their last result. A
+/// class that cannot fill its slots leaves them to the other. Demoted
+/// versions are not replayed. The inputs describe the version before the
+/// session, so every step on one session picks the same roster.
 pub fn roster(entries: &[RosterEntry], max: usize) -> Vec<String> {
-    let mut ordered: Vec<&RosterEntry> = entries
+    let live: Vec<&RosterEntry> = entries.iter().filter(|e| e.rung != Rung::Demoted).collect();
+    let mut running: Vec<&RosterEntry> = live.iter().copied().filter(|e| e.running).collect();
+    running.truncate(max.min(1));
+    let mut candidates: Vec<&RosterEntry> = live
         .iter()
-        .filter(|entry| entry.rung != Rung::Demoted)
+        .copied()
+        .filter(|e| !e.running && e.rung == Rung::Candidate)
         .collect();
-    ordered.sort_by(|a, b| {
-        let class = |e: &RosterEntry| match (e.running, e.rung) {
-            (true, _) => 0,
-            (false, Rung::Eligible) => 1,
-            _ => 2,
-        };
-        class(a)
-            .cmp(&class(b))
-            .then_with(|| match class(a) {
-                1 => b.last_net_pnl.cmp(&a.last_net_pnl),
-                _ => std::cmp::Ordering::Equal,
-            })
-            .then_with(|| a.registered_at_ms.cmp(&b.registered_at_ms))
-            .then_with(|| a.version.cmp(&b.version))
+    candidates.sort_by(|a, b| {
+        (a.scored_sessions, a.registered_at_ms, &a.version).cmp(&(
+            b.scored_sessions,
+            b.registered_at_ms,
+            &b.version,
+        ))
     });
-    ordered
+    let mut eligible: Vec<&RosterEntry> = live
+        .iter()
+        .copied()
+        .filter(|e| !e.running && e.rung == Rung::Eligible)
+        .collect();
+    eligible.sort_by(|a, b| {
+        b.last_net_pnl
+            .cmp(&a.last_net_pnl)
+            .then_with(|| (a.registered_at_ms, &a.version).cmp(&(b.registered_at_ms, &b.version)))
+    });
+    let open = max - running.len();
+    let eligible_slots = (open - open.div_ceil(2).min(candidates.len())).min(eligible.len());
+    candidates.truncate(open - eligible_slots);
+    eligible.truncate(eligible_slots);
+    running
         .into_iter()
-        .take(max)
+        .chain(candidates)
+        .chain(eligible)
         .map(|entry| entry.version.clone())
         .collect()
 }
@@ -482,9 +517,20 @@ mod tests {
         let q = derive(&three, sleeve, none, &rows);
         assert_eq!((q.rung, q.clean_sessions), (Rung::Candidate, 2));
         assert_eq!(q.reason, "awaiting_shadow_sessions");
+        // More than a fifth of the actions refused is unclean. A full
+        // sleeve's capacity refusals count neither way, as in live health.
         let mut refused = row("2026-12-05", true, 0, 0);
-        refused.refusals = 6;
+        refused.refusals = 2;
+        assert_eq!(policy.clean(&refused), Ok(()));
+        refused.refusals = 3;
         assert_eq!(policy.clean(&refused), Err("shadow_refusals_over_limit"));
+        let outcomes = [
+            ("filled", 6),
+            ("exit_revised", 2),
+            ("stale_quote", 2),
+            ("sleeve_positions_full", 40),
+        ];
+        assert_eq!(replay_actions(outcomes), (10, 2));
 
         // Eligible, then demoted by a drawdown over the floor: 1.5 × 40 bps is
         // under the 100 bps floor, so 120 bps breaches and 90 bps does not.
@@ -561,28 +607,39 @@ mod tests {
         zero.shadow_sessions.cash_swing = 0;
         assert_eq!(zero.validate(), Err("strategy_qualification_invalid"));
 
-        // The roster runs the incumbent, then eligible versions by result,
-        // then the oldest candidates; demoted versions are not replayed.
-        let entry =
-            |version: &str, rung, running, registered_at_ms, net: Option<i64>| RosterEntry {
-                version: version.into(),
-                rung,
-                running,
-                registered_at_ms,
-                last_net_pnl: net.map(Amount::from_integer),
-            };
+        // The roster runs the incumbent, then keeps half the other slots for
+        // candidates, fewest scored sessions first, and fills the rest with
+        // eligible versions by result; demoted versions are not replayed.
+        let entry = |version: &str, rung, running, scored_sessions, net: Option<i64>| RosterEntry {
+            version: version.into(),
+            rung,
+            running,
+            registered_at_ms: 0,
+            scored_sessions,
+            last_net_pnl: net.map(Amount::from_integer),
+        };
         let entries = [
-            entry("young", Rung::Candidate, false, 30, None),
-            entry("old", Rung::Candidate, false, 10, None),
-            entry("weak", Rung::Eligible, false, 1, Some(-5)),
-            entry("strong", Rung::Eligible, false, 2, Some(9)),
-            entry("demoted", Rung::Demoted, false, 0, Some(100)),
-            entry("live", Rung::Eligible, true, 5, Some(-50)),
+            entry("seen", Rung::Candidate, false, 2, None),
+            entry("new", Rung::Candidate, false, 0, None),
+            entry("weak", Rung::Eligible, false, 9, Some(-5)),
+            entry("strong", Rung::Eligible, false, 9, Some(9)),
+            entry("demoted", Rung::Demoted, false, 9, Some(100)),
+            entry("live", Rung::Eligible, true, 9, Some(-50)),
         ];
         assert_eq!(
             roster(&entries, 10),
-            ["live", "strong", "weak", "old", "young"]
+            ["live", "new", "seen", "strong", "weak"]
         );
-        assert_eq!(roster(&entries, 2), ["live", "strong"]);
+        assert_eq!(roster(&entries, 3), ["live", "new", "strong"]);
+        assert_eq!(roster(&entries, 2), ["live", "new"]);
+        // Ten eligible versions never crowd a new candidate out.
+        let mut crowded: Vec<RosterEntry> = (0..12)
+            .map(|i| entry(&format!("e{i:02}"), Rung::Eligible, false, 9, Some(i)))
+            .collect();
+        crowded.push(entry("fresh", Rung::Candidate, false, 0, None));
+        let picked = roster(&crowded, 10);
+        assert_eq!(picked.len(), 10);
+        assert_eq!(picked[0], "fresh");
+        assert_eq!(picked[1], "e11");
     }
 }

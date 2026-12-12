@@ -251,8 +251,26 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
         "{row:?}"
     );
     assert!(row.report_sha256.is_some());
+    // The fixture's live rules refuse two of its five actions (a sell of a
+    // name it does not hold, a limit below the ask): above the default fifth.
+    assert_eq!((row.actions, row.refusals), (5, 2), "{row:?}");
     let q = store.qualifications().unwrap();
     assert_eq!(q.len(), 1);
+    assert_eq!(
+        (q[0].qualification.rung, q[0].qualification.reason.as_str()),
+        (Rung::Candidate, "shadow_refusals_over_limit")
+    );
+    // A looser refusal limit applies at the next step, which derives every
+    // rung again from the recorded sessions without replaying.
+    let mut cfg = cfg;
+    let mut lenient = cfg.qualification_policy();
+    lenient.max_refusal_bps = 5_000;
+    cfg.strategy_qualification = Some(lenient);
+    assert_eq!(
+        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
+        Outcome::Settled
+    );
+    let q = store.qualifications().unwrap();
     assert_eq!(q[0].qualification.rung, Rung::Eligible);
     assert_eq!(q[0].qualification.reason, "shadow_sessions_clean");
 

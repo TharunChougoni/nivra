@@ -135,14 +135,13 @@ fn row(due: &Due<'_>, version: &str, outcome: &LegOutcome, capital: Amount) -> S
         LegOutcome::Refused(reason) => return due.inconclusive(version, SLEEVE, reason),
         LegOutcome::Report { sha256, report } => (sha256, report),
     };
-    let outcomes = report["action_outcomes"].as_object();
-    let actions: u64 = outcomes.map_or(0, |o| o.values().filter_map(Value::as_u64).sum());
-    let refusals: u64 = outcomes.map_or(0, |o| {
-        o.iter()
-            .filter(|(outcome, _)| !matches!(outcome.as_str(), "filled" | "exit_revised"))
-            .filter_map(|(_, n)| n.as_u64())
-            .sum()
-    });
+    let (actions, refusals) = nivra_core::qualification::replay_actions(
+        report["action_outcomes"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(outcome, n)| Some((outcome.as_str(), n.as_u64()?))),
+    );
     let tape = &report["tape"];
     let calls = tape["strategy_calls"].as_u64().unwrap_or(0);
     let fresh = tape["observation_coverage"]["calls_with_fresh_quote"]

@@ -497,8 +497,8 @@ the defaults.
 | `shadow_sessions.cash_intraday` | 1 | 1 to 60 | Clean shadow sessions in a row before an intraday cash version is eligible |
 | `shadow_sessions.cash_swing` | 1 | 1 to 60 | The same for a swing version |
 | `shadow_sessions.options` | 1 | 1 to 60 | The same for an options version in each slot |
-| `scoreboard_max_versions` | 10 | 1 to 50 | Versions the scoreboard replays per sleeve and session: the running version, then eligible versions by their last result, then the oldest candidates |
-| `max_refusal_bps` | 5000 | 0 to 10000 | Refused actions above this share of a session's actions make the session unclean |
+| `scoreboard_max_versions` | 10 | 1 to 50 | Versions the scoreboard replays per sleeve and session: the running version, then half the other slots for the candidates scored on the fewest sessions, then eligible versions by their last result |
+| `max_refusal_bps` | 2000 | 0 to 10000 | Refused actions above this share of a session's actions make the session unclean. A buy refused only because the sleeve had no room counts neither as an action nor as a refusal |
 | `demote.max_failure_bps` | 100 | 0 to 10000 | Strategy failures above this share of calls on a later session demote an eligible version |
 | `demote.drawdown_multiple_of_holdout` | 1.5 | 1 to 100 | A drawdown above this multiple of the version's holdout drawdown demotes it. A version with no holdout drawdown on record is demoted only for failures |
 | `demote.min_drawdown_bps` | 100 | 1 to 10000 | The demotion drawdown limit is never below this, in bps of the sleeve's capital |
@@ -509,7 +509,7 @@ the defaults.
 	"strategy_qualification": {
 		"shadow_sessions": { "options": 1, "cash_intraday": 1, "cash_swing": 1 },
 		"scoreboard_max_versions": 10,
-		"max_refusal_bps": 5000,
+		"max_refusal_bps": 2000,
 		"demote": { "max_failure_bps": 100, "drawdown_multiple_of_holdout": 1.5, "min_drawdown_bps": 100, "swing_drawdown_sessions": 10 }
 	}
 }
