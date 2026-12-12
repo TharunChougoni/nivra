@@ -268,6 +268,17 @@ export function ProgressPage() {
   );
 }
 
+/** Whether `date` came before the scoreboard first scored `v`. */
+function before(v: Version, date: string) {
+  return v.first_session == null || date < v.first_session;
+}
+/** What a scoreboard cell says, for its tooltip and its accessible name. */
+function cellText(v: Version, date: string, s?: Score) {
+  if (s?.inconclusive) return plain(s.inconclusive);
+  if (s) return amount(s.net_pnl);
+  return before(v, date) ? t.notYet : t.missing;
+}
+
 function detail(s: Score) {
   return [
     [t.net, amount(s.net_pnl)],
@@ -379,17 +390,13 @@ export function ScoreboardPage() {
                     </th>
                     {b.sessions.map((date) => {
                       const s = v.scores.find((x) => x.session === date);
+                      const title = cellText(v, date, s);
                       return (
                         <td key={date}>
                           <button
                             aria-pressed={pick?.date === date && pick.v === v}
-                            title={
-                              s?.inconclusive
-                                ? plain(s.inconclusive)
-                                : s
-                                  ? amount(s.net_pnl)
-                                  : t.missing
-                            }
+                            aria-label={date + " · " + title}
+                            title={title}
                             onClick={() => select({ v, date, s })}
                             style={{
                               background:
@@ -399,7 +406,9 @@ export function ScoreboardPage() {
                             }}
                           >
                             {!s
-                              ? "—"
+                              ? before(v, date)
+                                ? ""
+                                : "—"
                               : s.inconclusive
                                 ? "?"
                                 : s.breach
@@ -421,7 +430,7 @@ export function ScoreboardPage() {
       {pick && (
         <Panel title={<Identity v={pick.v} />} eyebrow={pick.date}>
           {!pick.s ? (
-            t.missing
+            cellText(pick.v, pick.date)
           ) : (
             <>
               {pick.s.inconclusive

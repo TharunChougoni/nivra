@@ -847,8 +847,12 @@ fn e2e_dashboard_research_projections() {
     assert_eq!(read("desk-decisions")["rows"][0]["advantage"], "3");
     let lib = tmp.path().join("strategy-library");
     fs::create_dir(&lib).unwrap();
-    fs::write(lib.join("controls.json"),r#"{"controls":[{"control":{"action":"pin","sleeve":"cash_swing","strategy_id":"v1","turn_id":"private-marker"}}]}"#).unwrap();
+    fs::write(lib.join("controls.json"),r#"{"version":1,"controls":[{"at_ms":1,"control":{"action":"pin","sleeve":"cash_swing","strategy_id":"v1"}},{"at_ms":2,"control":{"action":"lane_select","sleeve":"cash_swing","strategy_id":"v1","reason":"private-marker","turn_id":"private-marker"}}]}"#).unwrap();
     assert_eq!(read("qualification")["rows"][0]["pinned"], true);
+    assert_eq!(
+        read("qualification")["rows"][0]["first_session"],
+        "2026-10-29"
+    );
     assert_eq!(
         read("scoreboard?stage=candidate&sessions=20")["rows"][0]["scores"][0]["trades"],
         1

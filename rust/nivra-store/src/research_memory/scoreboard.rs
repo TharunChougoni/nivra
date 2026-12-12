@@ -212,6 +212,17 @@ impl Store {
           .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The first session the scoreboard scored `key`; cells before it
+    /// predate the version.
+    pub fn first_score(&self, key: &QualificationRecord) -> Result<Option<NaiveDate>> {
+        let first: Option<String> = self.db.query_row(
+            "SELECT min(session) FROM scoreboard WHERE version=? AND sleeve=? AND ifnull(slot,'')=?",
+            params![key.version, key.sleeve.as_str(), key.slot.map(SessionSlot::as_str).unwrap_or("")],
+            |r| r.get(0),
+        )?;
+        first.map(date).transpose().map_err(Into::into)
+    }
+
     pub fn job_counts(&self) -> Result<std::collections::BTreeMap<String, i64>> {
         Ok(self
             .db

@@ -620,6 +620,7 @@ test("a shadow score opens its evidence and sleeve tabs stay scoped", async () =
             slot: "midday",
             version: "breakout",
             stage: "candidate",
+            first_session: "2026-10-29",
             scores: [
               {
                 session: "2026-10-29",
@@ -634,7 +635,16 @@ test("a shadow score opens its evidence and sleeve tabs stay scoped", async () =
       }),
     },
   });
-  fireEvent.click(await screen.findByRole("button", { name: "?" }));
+  // Each cell is named by its session and what it shows; the session
+  // before the version's first score is not called unscored.
+  await screen.findByRole("button", {
+    name: "2026-10-28 · Not on the scoreboard yet",
+  });
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "2026-10-29 · Option chain missing",
+    }),
+  );
   await screen.findByText("Option chain missing");
   assert.match(text(), /Range bound/);
   await page("#/sleeve/options", "Options");

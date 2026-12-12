@@ -13,6 +13,7 @@ import type { Point, Fill } from "../types";
 import { PageHeader } from "../ui/PageHeader";
 import { Panel, Chip } from "../ui/primitives";
 import { Calendar } from "./Sleeve";
+import { useTextScale } from "./shared";
 import { deskIds, statusText, colour } from "./Progress";
 import {
   type Bars,
@@ -205,8 +206,10 @@ function Plot({
     width = big ? 1000 : 420,
     h = big ? 310 : 138;
   const { times, at, set, daily } = cursor;
+  const text = useTextScale(width),
+    font = 11 * text.scale;
   const indices = useMemo(() => new Map(times.map((v, i) => [v, i])), [times]);
-  const span = width - 74,
+  const span = width - Math.min(74 * text.scale, width / 3),
     step = span / Math.max(1, times.length);
   const x = (time: number) => 6 + ((indices.get(time) ?? 0) + 0.5) * step;
   const values = points.flatMap((p) =>
@@ -260,6 +263,7 @@ function Plot({
         )}
       </div>
       <svg
+        ref={text.ref}
         className="w-full touch-pan-y"
         viewBox={`0 0 ${width} ${h + 10}`}
         tabIndex={0}
@@ -308,14 +312,17 @@ function Plot({
           high === low && i ? null : (
             <g key={i}>
               <path d={`M6 ${y(v)}h${span}`} stroke="var(--c-line-subtle)" />
-              <text
-                x={span + 11}
-                y={y(v) + 4}
-                fontSize="11"
-                fill="var(--c-text-3)"
-              >
-                {format(v)}
-              </text>
+              {/* At phone width only the top and bottom values are labelled. */}
+              {(!text.narrow || i === 0 || i === (big ? 4 : 2)) && (
+                <text
+                  x={span + 11}
+                  y={y(v) + 4}
+                  fontSize={font}
+                  fill="var(--c-text-3)"
+                >
+                  {format(v)}
+                </text>
+              )}
             </g>
           ),
         )}
@@ -379,7 +386,7 @@ function Plot({
           />
         )}
         {times.length > 0 && (
-          <g fontSize="11" fill="var(--c-text-3)">
+          <g fontSize={font} fill="var(--c-text-3)">
             <text x="6" y={h + 5}>
               {time(times[0])}
             </text>

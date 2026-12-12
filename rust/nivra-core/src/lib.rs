@@ -35,6 +35,7 @@ pub mod selection;
 pub mod sleeve;
 pub mod spread;
 pub mod strategy;
+pub mod strategy_controls;
 pub mod strategy_metadata;
 
 pub mod autoresearch;

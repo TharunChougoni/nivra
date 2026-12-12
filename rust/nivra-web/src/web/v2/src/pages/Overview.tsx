@@ -261,7 +261,10 @@ export function OverviewPage() {
                             {sleeveLabel(s.sleeve)} ↗
                           </a>
                         </span>
-                        <Signed value={pnl} className="text-dense" />
+                        <span className="text-caption text-text-3">
+                          {moneyText.since}{" "}
+                          <Signed value={pnl} className="text-dense" />
+                        </span>
                       </div>
                       <Meter
                         value={cap}

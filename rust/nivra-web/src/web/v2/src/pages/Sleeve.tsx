@@ -32,7 +32,7 @@ import { PageHeader } from "../ui/PageHeader";
 import { Chip, Panel } from "../ui/primitives";
 import { Tabs, TabPanel } from "../ui/controls";
 import { HoldingChart, SleeveCurve } from "./SleeveCharts";
-import { FillsTable, AlertList } from "./shared";
+import { FillsTable, AlertList, useTextScale } from "./shared";
 import { StrategiesPage } from "./Strategies";
 import {
   colour,
@@ -134,6 +134,9 @@ export function Returns({
     first = points[0]?.at ?? 0,
     span = (points.at(-1)?.at ?? 0) - first || 1;
   const y = (v: number) => 142 - (132 * (v - lo)) / (hi - lo || 1);
+  const text = useTextScale(900),
+    // The value gutter grows with the text so labels never run into the lines.
+    left = Math.min(60 * text.scale, 300);
   return (
     <Panel title={t.returns}>
       <div className="flex flex-wrap gap-6">
@@ -145,13 +148,14 @@ export function Returns({
       </div>
       {values.length ? (
         <svg
+          ref={text.ref}
           viewBox="0 0 900 164"
           role="img"
           aria-label={t.returns}
           className="mt-3 w-full"
         >
           <path
-            d={"M60 " + y(0) + "H900"}
+            d={"M" + left + " " + y(0) + "H900"}
             stroke="var(--c-line-strong)"
             strokeDasharray="4 4"
           />
@@ -161,7 +165,7 @@ export function Returns({
               x="0"
               y={y(v) + 4}
               fill="var(--c-text-3)"
-              fontSize="13"
+              fontSize={Math.min(13 * text.scale, 40)}
             >
               {percentPoints(v)}
             </text>
@@ -177,7 +181,7 @@ export function Returns({
                   p.value === null
                     ? ""
                     : (p.gap || l.data[i - 1]?.value == null ? "M" : "L") +
-                      (60 + (835 * (p.at - first)) / span) +
+                      (left + ((895 - left) * (p.at - first)) / span) +
                       " " +
                       y(p.value),
                 )

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type {
   Alert,
   CatalogInstrument,
@@ -60,6 +61,28 @@ export const compactInr = (v: number | null) =>
         notation: "compact",
         maximumFractionDigits: 2,
       }).format(v);
+
+/**
+ * How many viewBox units one screen pixel is for an SVG drawn `width` units
+ * wide, so its text keeps a readable size when the chart shrinks to a phone.
+ * `narrow` is true below 480 px, where minor labels are left out.
+ */
+export function useTextScale(width: number) {
+  // A callback ref: the chart may mount after its data arrives.
+  const [el, ref] = useState<SVGSVGElement | null>(null);
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setShown(el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [el]);
+  return {
+    ref,
+    scale: shown > 0 ? Math.max(1, width / shown) : 1,
+    narrow: shown > 0 && shown < 480,
+  };
+}
 
 export function Signed({
   value,

@@ -4,48 +4,33 @@ use nivra_store::research_memory::Store;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+use nivra_core::book::SleeveId;
+use nivra_core::strategy_controls::{ControlLog, disabled, pinned};
+
+/// The owner's pins and disables, folded the way the engine folds them.
 struct Controls {
-    pinned: BTreeMap<String, String>,
+    pinned: BTreeMap<&'static str, String>,
     disabled: BTreeSet<String>,
 }
 
 fn controls(root: &Path) -> std::result::Result<Controls, &'static str> {
     let path = root.join("strategy-library/controls.json");
-    let mut state = Controls::default();
     let fail = "strategy_controls_invalid";
-    if !path.try_exists().map_err(|_| fail)? {
-        return Ok(state);
-    }
-    let log: Value =
+    let log: ControlLog = if path.try_exists().map_err(|_| fail)? {
         serde_json::from_slice(&crate::read_bounded(&path, 16 << 20).map_err(|_| fail)?)
-            .map_err(|_| fail)?;
-    for record in log["controls"].as_array().ok_or(fail)? {
-        let c = &record["control"];
-        let field = |key: &str| c[key].as_str().map(str::to_owned).ok_or(fail);
-        let sleeve = c["sleeve"].as_str().unwrap_or("cash_intraday");
-        match c["action"].as_str() {
-            Some("pin") if sleeve != "options" => {
-                state.pinned.insert(sleeve.into(), field("strategy_id")?);
-            }
-            Some("unpin") => {
-                state.pinned.remove(sleeve);
-            }
-            Some("disable") => {
-                state.disabled.insert(field("strategy_id")?);
-            }
-            Some("enable") => {
-                state.disabled.remove(&field("strategy_id")?);
-            }
-            Some("rollback") => {
-                state.disabled.insert(field("from")?);
-                state.pinned.insert("cash_intraday".into(), field("to")?);
-            }
-            Some("lane_select" | "pin") => {}
-            _ => return Err(fail),
-        }
-    }
-    Ok(state)
+            .map_err(|_| fail)?
+    } else {
+        ControlLog::default()
+    };
+    // Options versions are never pinned, only disabled.
+    let pinned = [SleeveId::CashIntraday, SleeveId::CashSwing]
+        .into_iter()
+        .filter_map(|sleeve| Some((sleeve.as_str(), pinned(&log.controls, sleeve)?)))
+        .collect();
+    Ok(Controls {
+        pinned,
+        disabled: disabled(&log.controls),
+    })
 }
 
 pub(super) fn read(
@@ -156,7 +141,7 @@ pub(super) fn read(
                 "session":s.session,"net_pnl":s.net_pnl,"trades":s.trades,"drawdown_bps":s.drawdown_bps,"actions":s.actions,"refusals":s.refusals,"failures":s.failures,"regime_tags":s.regime_tags,"inconclusive":s.inconclusive,
                 "breach":(s.inconclusive.is_none() && policy.clean(&s).is_err()) || (q.session==Some(s.session) && matches!(q.reason.as_str(),"shadow_refusals_over_limit"|"demoted_drawdown"|"demoted_strategy_failures"))
             })).collect::<Vec<_>>();
-            rows.push(json!({"version":key.version,"sleeve":sleeve,"slot":key.slot,"rung":q.rung.as_str(),"stage":stage,"reason":q.reason,"clean_sessions":q.clean_sessions,"required_sessions":q.required_sessions,"at_ms":key.at_ms,"pinned":controls.pinned.get(sleeve)==Some(&key.version),"disabled":controls.disabled.contains(&key.version),"scores":scores}));
+            rows.push(json!({"version":key.version,"sleeve":sleeve,"slot":key.slot,"rung":q.rung.as_str(),"stage":stage,"reason":q.reason,"clean_sessions":q.clean_sessions,"required_sessions":q.required_sessions,"at_ms":key.at_ms,"pinned":controls.pinned.get(sleeve)==Some(&key.version),"disabled":controls.disabled.contains(&key.version),"first_session":store.first_score(&key).map_err(|e|e.0)?,"scores":scores}));
         }
         Ok::<_, &str>(json!({"v":1,"rows":rows,"sessions":sessions,"next":next}))
     })();
