@@ -124,15 +124,21 @@ fn is_cash_sleeve(sleeve: &SleeveId) -> bool {
 
 /// A control record. `rollback` disables `from` and pins `to`; `lane_select`
 /// is the desk lane's strategy choice for one sleeve (`strategy_id: None`
-/// stands down). An owner pin, rollback or disable always overrides a cash
-/// choice; options versions are never pinned, only disabled.
+/// stands down). A pin or unpin names its sleeve, the cash intraday sleeve
+/// when absent. An owner pin, rollback or disable always overrides a cash or
+/// swing choice; options versions are never pinned, only disabled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Control {
     Pin {
+        #[serde(default = "cash_sleeve", skip_serializing_if = "is_cash_sleeve")]
+        sleeve: SleeveId,
         strategy_id: String,
     },
-    Unpin,
+    Unpin {
+        #[serde(default = "cash_sleeve", skip_serializing_if = "is_cash_sleeve")]
+        sleeve: SleeveId,
+    },
     Disable {
         strategy_id: String,
     },
@@ -308,10 +314,30 @@ pub(crate) fn disabled(controls: &[ControlRecord]) -> BTreeSet<String> {
             Control::Rollback { from, .. } => {
                 disabled.insert(from.clone());
             }
-            Control::Pin { .. } | Control::Unpin | Control::LaneSelect { .. } => {}
+            Control::Pin { .. } | Control::Unpin { .. } | Control::LaneSelect { .. } => {}
         }
     }
     disabled
+}
+
+/// The version the owner pinned in `sleeve`, folded from the control log. A
+/// rollback pins in the cash intraday sleeve.
+pub(crate) fn pinned(controls: &[ControlRecord], sleeve: SleeveId) -> Option<String> {
+    let mut pinned = None;
+    for record in controls {
+        match &record.control {
+            Control::Pin {
+                sleeve: s,
+                strategy_id,
+            } if *s == sleeve => pinned = Some(strategy_id.clone()),
+            Control::Rollback { to, .. } if sleeve == SleeveId::CashIntraday => {
+                pinned = Some(to.clone())
+            }
+            Control::Unpin { sleeve: s } if *s == sleeve => pinned = None,
+            _ => {}
+        }
+    }
+    pinned
 }
 
 /// Pure fold of the entries, the control log and the qualified versions for
@@ -330,15 +356,7 @@ pub(crate) fn resolve(
     });
     let lane_selection = latest_choice(controls, SleeveId::CashIntraday, None, policy);
     let disabled = disabled(controls);
-    let mut pinned = None;
-    for record in controls {
-        match &record.control {
-            Control::Pin { strategy_id } => pinned = Some(strategy_id.clone()),
-            Control::Rollback { to, .. } => pinned = Some(to.clone()),
-            Control::Unpin => pinned = None,
-            Control::Disable { .. } | Control::Enable { .. } | Control::LaneSelect { .. } => {}
-        }
-    }
+    let pinned = pinned(controls, SleeveId::CashIntraday);
     let registered =
         |id: &String| !disabled.contains(id) && entries.iter().any(|e| &e.strategy_id == id);
     let eligible = |id: &String| registered(id) && qualified.contains(id);
@@ -948,10 +966,16 @@ pub enum Command {
     List,
     /// Print one entry with its status.
     Show { strategy_id: String },
-    /// Make this version active until unpinned.
+    /// Make this version active until unpinned: a cash intraday version,
+    /// or a swing version, which then runs whatever its qualification rung.
     Pin { strategy_id: String },
     /// Clear the pin; the newest eligible version becomes active.
-    Unpin,
+    Unpin {
+        /// Clear the swing sleeve's pin instead; the lane's choice of an
+        /// eligible version runs again.
+        #[arg(long)]
+        swing: bool,
+    },
     /// Make this version ineligible.
     Disable { strategy_id: String },
     /// Make a disabled version eligible again.
@@ -1015,6 +1039,7 @@ pub(crate) fn run(library: &Library, command: Command, now: i64) -> Result<Value
                 "status": "strategy_library",
                 "active": resolved.active,
                 "pinned": resolved.pinned,
+                "swing_pinned": pinned(&library.controls()?, SleeveId::CashSwing),
                 "lane_selection": resolved.lane_selection,
                 "strategies": resolved.entries.iter().rev()
                     .map(|e| listing(&resolved, e)).collect::<Vec<_>>(),
@@ -1036,13 +1061,31 @@ pub(crate) fn run(library: &Library, command: Command, now: i64) -> Result<Value
             }));
         }
         Command::Pin { strategy_id } => {
-            let id = find(&resolved, &strategy_id)?;
+            let (sleeve, id) = match find(&resolved, &strategy_id) {
+                Ok(id) => (SleeveId::CashIntraday, id),
+                Err(error) if error.to_string() == "strategy_not_found" => {
+                    let entry = library
+                        .swing_by_id(&strategy_id)?
+                        .map_err(|reason| -> Box<dyn std::error::Error> { reason.into() })?;
+                    (SleeveId::CashSwing, entry.strategy_id)
+                }
+                Err(error) => return Err(error),
+            };
             if resolved.disabled.contains(&id) {
                 return Err("strategy_disabled".into());
             }
-            Control::Pin { strategy_id: id }
+            Control::Pin {
+                sleeve,
+                strategy_id: id,
+            }
         }
-        Command::Unpin => Control::Unpin,
+        Command::Unpin { swing } => Control::Unpin {
+            sleeve: if swing {
+                SleeveId::CashSwing
+            } else {
+                SleeveId::CashIntraday
+            },
+        },
         Command::Disable { strategy_id } => Control::Disable {
             strategy_id: find(&resolved, &strategy_id)?,
         },
@@ -1075,6 +1118,7 @@ pub(crate) fn run(library: &Library, command: Command, now: i64) -> Result<Value
         "control": control,
         "active": resolved.active,
         "pinned": resolved.pinned,
+        "swing_pinned": pinned(&library.controls()?, SleeveId::CashSwing),
         "paper_only": true,
     }))
 }

@@ -180,6 +180,26 @@ impl Library {
         &self,
         id: &str,
     ) -> Result<std::result::Result<SwingEntry, &'static str>> {
+        let entry = match self.swing_by_id(id)? {
+            Ok(entry) => entry,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if self
+            .rungs()?
+            .rung(&entry.strategy_id, SleeveId::CashSwing, None)
+            != Rung::Eligible
+        {
+            return Ok(Err("strategy_not_qualified"));
+        }
+        Ok(Ok(entry))
+    }
+
+    /// The swing entry `id` (or unique 8+ char prefix) when it may run here
+    /// whatever its rung, as an owner pin runs it.
+    pub(crate) fn swing_by_id(
+        &self,
+        id: &str,
+    ) -> Result<std::result::Result<SwingEntry, &'static str>> {
         if id.len() < 8 {
             return Ok(Err("strategy_id_invalid"));
         }
@@ -192,13 +212,6 @@ impl Library {
         };
         if let Some(reason) = self.swing_refusal(&entry)? {
             return Ok(Err(reason));
-        }
-        if self
-            .rungs()?
-            .rung(&entry.strategy_id, SleeveId::CashSwing, None)
-            != Rung::Eligible
-        {
-            return Ok(Err("strategy_not_qualified"));
         }
         Ok(Ok(entry))
     }

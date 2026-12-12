@@ -46,7 +46,9 @@ fn e2e_library_lock_and_choice_watch_cover_cash_and_options() {
     library
         .append(ControlRecord {
             at_ms: 2,
-            control: Control::Unpin,
+            control: Control::Unpin {
+                sleeve: SleeveId::CashIntraday,
+            },
         })
         .unwrap();
     assert!(

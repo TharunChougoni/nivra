@@ -12,7 +12,10 @@
 //! (see [`super::options`]) or a configured options reference that passes the
 //! static review, else the first such reference. An options version that is
 //! disabled or fails the review hands over to the references. A lane
-//! stand-down there runs nothing. Paper only.
+//! stand-down there runs nothing.
+//!
+//! The swing sleeve runs the owner's pin whatever its rung, else the lane's
+//! choice of an eligible swing version, else nothing. Paper only.
 use super::options::OptionsEntry;
 use super::reference::{self, FALLBACK_PREFIX, ReferenceAction};
 use super::swing::SwingEntry;
@@ -220,6 +223,20 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
         });
     }
     if policy.sleeve == SleeveId::CashSwing {
+        // The owner's pin runs its version whatever its rung.
+        let pin = super::pinned(&library.controls()?, SleeveId::CashSwing);
+        if let Some(id) = &pin {
+            let (running, reason) = match library.swing_by_id(id) {
+                Ok(Ok(entry)) => (Some(Running::SwingAccepted(Box::new(entry))), None),
+                Ok(Err(reason)) => (None, Some(reason)),
+                Err(_) => (None, Some("strategy_library_unavailable")),
+            };
+            return Ok(Choice {
+                resolved,
+                running,
+                reason,
+            });
+        }
         let stood_down = lane_choice == Some(None);
         if !stood_down && let Some(id) = lane_choice.flatten().filter(|id| !is_fallback(id)) {
             match library.runnable_swing(id) {

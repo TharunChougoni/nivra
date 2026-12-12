@@ -337,6 +337,21 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
     let demoted = swing_choice();
     assert!(demoted.running.is_none() && demoted.refused());
     assert_eq!(demoted.reason, Some("strategy_not_qualified"));
+
+    // The owner's pin runs a swing version whatever its rung, as the cash
+    // pin does, and leaves the cash sleeve's pin alone; unpinning hands the
+    // sleeve back to its rung.
+    let command = |command| strategy_library::run(&library, command, now).unwrap();
+    command(strategy_library::Command::Pin {
+        strategy_id: swing.strategy_id[..12].into(),
+    });
+    assert_eq!(
+        swing_choice().running.map(|r| r.run_id()),
+        Some(swing.strategy_id.clone())
+    );
+    assert_eq!(library.resolve().unwrap().pinned, None);
+    command(strategy_library::Command::Unpin { swing: true });
+    assert!(swing_choice().refused());
 }
 
 /// Needs a disposable TimescaleDB, as in `docs/TESTING.md`: the swing dry run

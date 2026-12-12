@@ -423,7 +423,7 @@ credential, and they work with the controller running:
 nivra strategy --config PAPER_CONFIG list
 nivra strategy --config PAPER_CONFIG show STRATEGY_ID
 nivra strategy --config PAPER_CONFIG pin STRATEGY_ID
-nivra strategy --config PAPER_CONFIG unpin
+nivra strategy --config PAPER_CONFIG unpin [--swing]
 nivra strategy --config PAPER_CONFIG disable STRATEGY_ID
 nivra strategy --config PAPER_CONFIG enable STRATEGY_ID
 nivra strategy --config PAPER_CONFIG rollback [--to STRATEGY_ID]
@@ -439,6 +439,11 @@ eligible for, and its `status`: `active`, `eligible`, `disabled`, or
 [qualification](RESEARCH.md#qualification)). A pin runs a registered version
 whatever its rung; the desk chooses only eligible versions. Eligibility never
 says the version runs; `controls.json` does.
+`pin` also takes a swing version's id: the swing sleeve then runs it
+whatever its rung, for example to keep a demoted version planning its held
+lots, until `unpin --swing` hands the sleeve back to the desk's choice of an
+eligible version. `list` reports it as `swing_pinned`; the cash pin is
+separate.
 `rollback` disables the active version and pins the eligible version
 registered just before it, or `--to`. A disabled version cannot be pinned.
 
