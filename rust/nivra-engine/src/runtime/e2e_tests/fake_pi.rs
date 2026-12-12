@@ -27,6 +27,9 @@ pub(super) enum Act {
     /// Call `strategy_select` with these arguments, once per element of an
     /// array, then answer ok.
     Select(Value),
+    /// Report this many model calls, each but the last asking for a tool,
+    /// then answer ok with the last call's text.
+    Calls(u64),
 }
 
 #[derive(Clone)]
@@ -89,6 +92,18 @@ fn serve(stream: UnixStream, script: &Script) {
                     Act::Hang => {
                         waiting = Some((id, model));
                         true
+                    }
+                    Act::Calls(n) => {
+                        let message = |k: u64| {
+                            json!({"type":"event","v":1,"turn_id":id,"event":{"kind":"message",
+                                "stop_reason":if k == n {"stop"} else {"toolUse"},
+                                "text":"","tool_calls":[],"provider":model["provider"],"model":model["id"],
+                                "usage":{"input":1,"output":1,"cache_read":0,"cache_write":0,"cost_usd":0.0},
+                                "error":null}})
+                        };
+                        let mut answer = result(&id, &model, "ok", None);
+                        answer["usage"]["calls"] = json!(n);
+                        (1..=n).all(|k| send(message(k))) && send(answer)
                     }
                     Act::Select(args) => {
                         calls = match args {

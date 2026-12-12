@@ -96,12 +96,19 @@ struct Partial {
     events: Vec<Value>,
     tool_calls: Vec<ToolCallRecord>,
     fallback: Option<Fallback>,
+    /// The last model call gave the final answer and asked for no tool, so
+    /// the turn is ending and needs no further call.
+    answered: bool,
 }
 
 impl Partial {
     /// Charge one model request pi reported: an assistant message or a
     /// compaction summary, so a crash before `turn_result` still pays for both.
     fn record(&mut self, event: &Value) -> bool {
+        if event["kind"] == "message" {
+            self.answered = event["stop_reason"] == "stop"
+                && event["tool_calls"].as_array().is_none_or(Vec::is_empty);
+        }
         let charged = matches!(event["kind"].as_str(), Some("message" | "compaction_end"))
             && event["usage"].is_object();
         if charged {
@@ -235,18 +242,21 @@ fn read_lines(reader: impl Read + Send + 'static) -> Receiver<std::io::Result<St
     receiver
 }
 
+/// Why the turn must stop now, if it must. Spending the allowance stops a
+/// turn that still wants another model call; a turn whose last allowed call
+/// gave the final answer has finished and keeps it.
 fn abort_reason(
     deadline: Instant,
     spent: &Usage,
-    partial: &Usage,
+    partial: &Partial,
     allowance: Allowance,
     preempt: &dyn Fn() -> bool,
 ) -> Option<&'static str> {
-    let calls = spent.calls.saturating_add(partial.calls);
-    let cost_usd = spent.cost_usd + partial.cost_usd;
+    let calls = spent.calls.saturating_add(partial.usage.calls);
+    let cost_usd = spent.cost_usd + partial.usage.cost_usd;
     if Instant::now() >= deadline {
         Some("agent_turn_timeout")
-    } else if calls >= allowance.calls || cost_usd >= allowance.cost_usd {
+    } else if !partial.answered && (calls >= allowance.calls || cost_usd >= allowance.cost_usd) {
         Some("agent_budget_exhausted")
     } else if preempt() {
         Some("agent_preempted")
@@ -421,8 +431,7 @@ impl AgentClient {
                 return Err("agent_turn_unresponsive".into());
             }
             if aborted.is_none()
-                && let Some(reason) =
-                    abort_reason(deadline, spent, &partial.usage, allowance, preempt)
+                && let Some(reason) = abort_reason(deadline, spent, partial, allowance, preempt)
             {
                 self.send(&ToAgent::Abort {
                     v: VERSION,
@@ -454,13 +463,8 @@ impl AgentClient {
                         let writer = &mut self.writer;
                         let mut abort_if_due = || -> Result<bool> {
                             if aborted.is_none()
-                                && let Some(reason) = abort_reason(
-                                    deadline,
-                                    spent,
-                                    &partial.usage,
-                                    allowance,
-                                    preempt,
-                                )
+                                && let Some(reason) =
+                                    abort_reason(deadline, spent, partial, allowance, preempt)
                             {
                                 let mut line = serde_json::to_vec(&ToAgent::Abort {
                                     v: VERSION,

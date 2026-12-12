@@ -294,6 +294,7 @@ fn a_decade_campaign_reads_research_history_and_runs_luau_strategies() -> Result
 /// The night's plan step runs once on its own model before the first goal
 /// turn, the goal turn carries the saved plan, and the funnel shows a night
 /// of goal turns without a backtest as one that earns the no-progress alert.
+/// A plan answered on the planner's last allowed model call is kept.
 #[test]
 fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> Result<()> {
     use crate::runtime::autoresearch::coordinator::{
@@ -439,7 +440,109 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
             .any(|n| n["night"] == "2026-12-10" && n["goal_turns"] == 2),
         "{shown}"
     );
+
+    // The planner may spend its whole call allowance: a plan that arrives on
+    // the last allowed call is saved, not thrown away as a budget abort. A
+    // model that still asks for a tool on that call is stopped.
+    assert_eq!(plan_state_after_calls(3)?.as_deref(), Some("written"));
+    assert_eq!(
+        plan_state_after_calls(4)?.as_deref(),
+        Some("plan_turn_failed")
+    );
     Ok(())
+}
+
+/// The night's plan state after a plan turn on the pi client, allowed 3
+/// model calls, that asks for a tool on each call before `calls` and answers
+/// on it.
+fn plan_state_after_calls(calls: u64) -> Result<Option<String>> {
+    use super::fake_pi::{Act, Script};
+    use crate::runtime::agent::lanes::{LaneRunner, TurnContext};
+    use crate::runtime::agent::service::{LaneBackend, WorkerKind};
+    use crate::runtime::agent::{Agent, AgentSettings};
+    use crate::runtime::autoresearch::cli::RunnerTurns;
+    use crate::runtime::autoresearch::coordinator::{Step, step};
+
+    let dir = tempfile::tempdir()?;
+    let mut c = config(dir.path());
+    let night = date("2026-12-10");
+    c.session = night;
+    open_book(&c)?;
+    let mut settings: AutoresearchSettings = serde_json::from_value(json!({
+        "enabled": true,
+        "plan": {"model": {"provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high"},
+            "max_calls": 3}
+    }))?;
+    settings.skill_review = false;
+    let agent: AgentSettings = serde_json::from_value(json!({
+        "mode":"paper","node":"/nonexistent/node","entry":"/nonexistent/agent/dist/src/main.js",
+        "agent_dir":"/nonexistent/pi",
+        "lanes":{"research":{"model":{"provider":"fake","id":"scripted"},"daily_calls":100,
+            "daily_cost_usd":1.0,"turn_timeout_ms":60000}}
+    }))?;
+    agent.validate()?;
+    let cfg = crate::runtime::planner::PlannerConfig {
+        agent: Some(agent.clone()),
+        autoresearch: Some(settings.clone()),
+        workspace: Some(serde_json::from_value(json!({"enabled": true}))?),
+        research_tools: Some(serde_json::from_value(json!({
+            "queue": dir.path().join("jobs.sqlite"),
+            "stage_root": dir.path().join("stage"),
+            "registrations": [],
+            "candidate_compute": {
+                "enabled": true,
+                "sandbox": nivra_luau::SandboxConfig::default(),
+                "max_source_bytes": 65536,
+                "max_params_bytes": 8192,
+                "wall_millis": 60000,
+                "datasets": []
+            }
+        }))?),
+        ..Default::default()
+    };
+    let manifest = jobs::campaign_manifest(&c, &cfg, &settings, night)?;
+    autoresearch::open(&c)?.ensure_campaign(&NewCampaign {
+        name: &settings.campaign.name,
+        segment: autoresearch::SEGMENT,
+        manifest: &serde_json::to_vec(&manifest)?,
+        development_from: manifest.window.from,
+        development_to: manifest.window.to,
+        selection_from: date("2026-09-01"),
+        trial_cap: 60,
+        now: ist("2026-12-10", 21, 0),
+    })?;
+
+    let spawn = Script::new([Act::Calls(calls)]).spawner();
+    let mut pi = Agent::new(Box::new(move || spawn(WorkerKind::Background)));
+    let at = ist("2026-12-10", 22, 0);
+    let clock = move || at;
+    let mut runner = LaneRunner::new(&mut pi, &agent, &c, &cfg, &clock);
+    let mut context = TurnContext {
+        bundle: json!({}),
+        backend: Box::new(LaneBackend(None)),
+        web: Box::new(crate::runtime::web_tools::Network),
+    };
+    let mut tape = |_| Ok(true);
+    let report = step(&mut Step {
+        c: &c,
+        cfg: &cfg,
+        owner: "test:1",
+        clock: &clock,
+        turns: &mut RunnerTurns {
+            runner: &mut runner,
+            context: &mut context,
+        },
+        stop: &|| false,
+        tape: &mut tape,
+        trading_today: false,
+        sealed_today: false,
+        last_sealed: night,
+    })?;
+    assert_eq!(report.state, "night_planned");
+    let row = autoresearch::open(&c)?
+        .funnel(night)?
+        .ok_or("funnel_row_missing")?;
+    Ok(row.plan_state)
 }
 
 /// A confirmed daily swing finalist registers into `swing-entries/` without
