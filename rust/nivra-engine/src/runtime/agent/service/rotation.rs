@@ -16,6 +16,15 @@ use nivra_store::research_memory::{DecisionState, NewDeskDecision};
 
 /// How long a refused failing handover waits before the host posts it again.
 const FAILING_RETRY_MS: i64 = 60_000;
+/// A failing handover's turn: `host-failing-{generation}-{failed run id}`.
+const FAILING_TURN: &str = "host-failing-";
+
+/// The run id a failing handover's turn names.
+fn failed_in(turn: &str) -> Option<&str> {
+    turn.strip_prefix(FAILING_TURN)?
+        .split_once('-')
+        .map(|(_, failed)| failed)
+}
 
 impl Coordinator {
     pub(super) fn rotate(
@@ -99,15 +108,18 @@ impl Coordinator {
                 let generation = nivra_store::sleeve_writer::generation(pass.book, sleeve)?;
                 let turn = match job_id {
                     Some(id) => format!("host-deadline-{id}"),
-                    None => format!("host-failing-{generation}-{}", failed.unwrap_or_default()),
+                    None => format!("{FAILING_TURN}{generation}-{}", failed.unwrap_or_default()),
                 };
                 // A deadline is answered once. A failing handover the book
                 // refused is posted again after a pause, so one busy book or
                 // closed window does not leave a failing strategy running.
+                // One the book applied answers nothing once the failed
+                // strategy is the incumbent again: the desk put it back.
                 let answered = |d: &nivra_store::research_memory::DeskDecision| match d.state {
                     DecisionState::Refused if job_id.is_none() => {
                         d.settled_ms.unwrap_or(d.created_ms) + FAILING_RETRY_MS > now
                     }
+                    DecisionState::Applied if job_id.is_none() => false,
                     _ => true,
                 };
                 if decisions.iter().any(|d| {
@@ -126,12 +138,23 @@ impl Coordinator {
                 if failed.is_some() && failed != incumbent.as_deref() {
                     continue;
                 }
+                // Never hand the sleeve to a fallback that already failed in it
+                // this session: with every fallback failed, it stands down.
+                let failed_today: Vec<&str> = decisions
+                    .iter()
+                    .filter(|d| {
+                        d.sleeve == sleeve.as_str()
+                            && d.slot.as_deref() == slot.map(SessionSlot::as_str)
+                    })
+                    .filter_map(|d| failed_in(&d.turn_id))
+                    .collect();
                 let fallback = policy
                     .fallback
                     .iter()
                     .map(|name| format!("fallback:{name}"))
                     .find(|id| {
                         Some(id.as_str()) != failed
+                            && !failed_today.contains(&id.as_str())
                             && library.check_lane_choice(Some(id), &policy).is_ok()
                     });
                 let (target, reason) = if failed.is_some() {

@@ -125,11 +125,14 @@ checks, and risk latches still govern execution.
 
 The host handles worker failures independently of pi. At least five calls
 and a failure rate of 50% in the last twenty calls trigger a different
-reviewed fallback or stand-down. When the book refuses that handover, for
-example because the window passed or the book was busy, the host posts it
-again a minute after the refusal while the strategy still fails. A missed
-deadline keeps the eligible incumbent, otherwise uses a configured fallback
-or stands down, and is answered once. Host choices use the mailbox and
+reviewed fallback or stand-down. The host never hands a sleeve to a fallback
+that already failed in it this session: once every fallback has failed, the
+sleeve stands down. When the book refuses that handover, for example because
+the window passed or the book was busy, the host posts it again a minute
+after the refusal while the strategy still fails. When the desk puts a
+failing strategy back, the host answers it again. A missed deadline keeps
+the eligible incumbent, otherwise uses a configured fallback that has not
+failed today or stands down, and is answered once. Host choices use the mailbox and
 record their authority and reason. A host stand-down or fallback passes a
 risk latch, since it only lowers risk.
 

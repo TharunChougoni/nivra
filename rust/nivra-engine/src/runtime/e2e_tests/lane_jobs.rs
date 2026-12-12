@@ -778,3 +778,94 @@ fn e2e_mailbox_refuses_a_superseded_decision_and_heals_an_interrupted_apply() {
     );
     assert_eq!(cash_running(&lanes).as_deref(), Some(vwap));
 }
+
+/// A failing strategy is replaced by a fallback that has not failed this
+/// session, and the sleeve stands down once every fallback failed: the host
+/// never hands the sleeve back to a fallback it already took it from
+/// (`DeskMailbox.tla`, HostSkipsFailed). A failing strategy the desk put
+/// back before the executor moved is answered again (RepostAfterApply).
+#[test]
+fn e2e_host_failing_never_returns_to_a_failed_fallback() {
+    use crate::runtime::agent::service::LaneService;
+    use crate::runtime::wide::strategy_run::StrategyHealth;
+    use nivra_store::research_memory::DeskDecision;
+    let mut lanes = Lanes::new(SESSION, 10 * 60, 0);
+    let exec = lanes.cfg.strategy_execution.as_mut().unwrap();
+    exec.fallback.push("bollinger_reversion".into());
+    let vwap = "fallback:vwap_trend";
+    let bollinger = "fallback:bollinger_reversion";
+    let mut db = rusqlite::Connection::open(lanes.c.directory.join("paper.sqlite")).unwrap();
+    sleeve_writer::ensure(&db).unwrap();
+    let mut service = lanes.start(&Script::new([]));
+    let mut ahead = 0;
+    // Offer snapshots in which `failing` runs and fails until the host posts
+    // a new handover; it comes back as the newest pending decision.
+    let mut handover = |service: &mut LaneService, failing: &str| -> DeskDecision {
+        for _ in 0..60 {
+            ahead += 1_100;
+            service.offer(LaneSnapshot {
+                now: (lanes.clock)() + ahead,
+                decision_ready: true,
+                strategy_health: Some(StrategyHealth {
+                    active_strategy_id: Some(failing.into()),
+                    blocked_reason: Some("strategy_exit"),
+                    ..Default::default()
+                }),
+                ..lanes.snapshot()
+            });
+            if let Some(d) = lanes.store().pending_decisions().unwrap().pop() {
+                return d;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("no failing handover posted for {failing}");
+    };
+    let now = (lanes.clock)();
+    let first = handover(&mut service, vwap);
+    assert_eq!(first.choice.as_deref(), Some(bollinger));
+    assert_eq!(apply_all(&lanes, &mut db, &test_portfolio(), now), 1);
+    assert_eq!(cash_running(&lanes).as_deref(), Some(bollinger));
+
+    // Before the executor takes the handover, the desk puts vwap_trend back.
+    let desk = lanes
+        .store()
+        .post_decision(&NewDeskDecision {
+            session: lanes.c.session,
+            sleeve: SleeveId::CashIntraday.as_str(),
+            slot: None,
+            job_id: None,
+            turn_id: "desk-1",
+            trigger: "losing",
+            menu_sha256: None,
+            choice: Some(vwap),
+            rationale: "the desk prefers the trend",
+            expected_outcome: None,
+            generation: 0,
+            incumbent: Some(bollinger),
+            valid_until_ms: now + 60_000,
+            now_ms: now,
+        })
+        .unwrap();
+    assert_eq!(apply_all(&lanes, &mut db, &test_portfolio(), now), 1);
+    assert_eq!(
+        lanes.store().decision(desk.id).unwrap().unwrap().state,
+        DecisionState::Applied
+    );
+    assert_eq!(cash_running(&lanes).as_deref(), Some(vwap));
+    // vwap_trend fails again at the same generation: the host answers again.
+    let again = handover(&mut service, vwap);
+    assert_eq!(again.choice.as_deref(), Some(bollinger));
+    assert_eq!(apply_all(&lanes, &mut db, &test_portfolio(), now), 1);
+
+    // The executor takes bollinger_reversion, and it fails too. Every
+    // fallback has failed today: the sleeve stands down.
+    sleeve_writer::assign(&db, SleeveId::CashIntraday, None, Some(bollinger))
+        .unwrap()
+        .unwrap();
+    let last = handover(&mut service, bollinger);
+    service.stop();
+    assert_eq!(
+        (last.choice.as_deref(), last.rationale.as_str()),
+        (None, "failing")
+    );
+}
