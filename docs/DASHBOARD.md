@@ -435,7 +435,9 @@ historical stage. Waiting days start when the version reached its stage.
 **Scoreboard** shows 12 or 20 scored session dates, newest first. Select a
 cell for costs-adjusted results and market conditions. A question mark means
 inconclusive, a cross marks a strategy failure or recorded rule breach, and a
-dash means no score. The read-only routes are `/api/v1/research/progress`,
+dash means no score. A cell before the version's first scored session is
+blank and reads **Not on the scoreboard yet**. Each cell is named by its
+session and what it shows. The read-only routes are `/api/v1/research/progress`,
 `/api/v1/qualification` and `/api/v1/scoreboard`. The last accepts sleeve,
 stage, sessions, limit (up to 100 versions) and cursor.
 
@@ -444,20 +446,42 @@ stage, sessions, limit (up to 100 versions) and cursor.
 Open a sleeve from Overview or use `#/sleeve/options`, `#/sleeve/intraday`
 or `#/sleeve/swing`. Money shows the session change from opening equity,
 the last five sessions when known, and the result since allocation. The
-account and sleeve curves retain their recorded marks. The loss line uses
-the session baseline. Swing has no daily limit. Execution shows the sleeve
+account and sleeve curves retain their recorded marks. The loss line sits
+at the sleeve's equity less its remaining loss room. Swing has no daily
+limit. Execution shows the sleeve
 runner or swing rebalance. History shows daily results by exchange date.
 
 `/api/v1/sleeves/performance` reads up to 366 prior session directories.
-The dashboard worker saves opening equity and the latest marks in
-`sleeve_day` and observed options runners in `slot_runner` in the session's
-`equity.sqlite`. A later session's carried opening takes precedence over the
-last sample. Older sessions fall back to their last sleeve checkpoint.
-Daily drawdown uses closing values and the current mark. Completed trades
-include all buys and sales with fees from flat to flat. Partial sales and
-open lots stay out of the win rate. Slot results are completed trades
-closed in that window. `/api/v1/desk-decisions` lists the latest 150 choices
-with available replay grades.
+The dashboard worker keeps one `sleeve_day` row per session in the
+session's `equity.sqlite`:
+
+- `opening`: each sleeve's equity when the session's first sample was
+  taken, less the capital moved in that session so far. It is written once,
+  so a later transfer or a reviewed risk reset never changes it.
+- `transfers`: each sleeve's allocations dated that session.
+- `marks`: the latest sample of each sleeve.
+- `close`: the sealed book's sleeves, written once at the seal.
+
+A sleeve's day is close (or the latest marks) less opening less
+transfers. Overview's **Today after fees** and each sleeve's today use the
+same opening. A session without a row falls back to its last sleeve
+checkpoint and the previous session's close. Sealed sessions are read
+once per dashboard process; a session that is busy or unreadable shows as
+a gap and is read again on the next request. Observed options runners are
+kept in `slot_runner`.
+
+**Deepest fall from a peak** sums the daily results from the first
+session's opening and reports the largest fall below their running peak,
+so a transfer or a larger allocation is never a fall. Completed trades run
+from flat to flat, including fees, option expiry settlements and the units
+and cash of corporate actions. A sale larger than the tracked lot (for
+example, a split the book does not show) drops that lot uncounted. A
+sleeve whose trade record cannot be read shows no trade statistics; the
+other sleeves and the daily results still load. Partial sales and open
+lots stay out of the win rate. Slot results are completed trades closed in
+that window. `/api/v1/desk-decisions` lists the latest 150 choices with
+available replay grades. A failure returns a bounded reason, for example
+`performance_history_unavailable`.
 
 ## Charts
 
@@ -470,6 +494,8 @@ their first shared bar. Missing pairs leave a gap.
 
 The watchlist saves up to 12 catalog symbols in this browser. Remove a
 symbol with its × button. Since entry starts at the oldest open holding.
-The wall runs up to three price reads at once. It uses receipt bars for one
+The wall runs up to three price reads at once. A refresh keeps the bars
+on screen and reads each instrument again from its last bar; daily ranges
+are read once per session. It uses receipt bars for one
 day where available and limits archive reads to 14 days of minute bars or
 366 days of daily bars. The server's point limit also applies.
