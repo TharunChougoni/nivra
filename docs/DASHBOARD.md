@@ -196,8 +196,10 @@ Each row of `sleeves` reports allocated `capital`, `cash`, marked `equity`,
   (`status` is `active` or `standing_down`). `reason` is the host's own code
   when it stands down: a book halt, an operator stop, an active risk latch,
   `no_strategy_run_here` when strategy execution is on but no run holds the
-  sleeve, `strategy_execution_off`, or `no_swing_plan_today` when the swing
-  sleeve has no rebalance plan for the session. `writers` lists the entry paths
+  sleeve, `strategy_execution_off`, `no_swing_plan_today` when the swing
+  sleeve has no rebalance plan for the session, or `swing_protective_exits`
+  when no swing version may run and the session's plan only sells the held
+  lots. `writers` lists the entry paths
   that may write it now: a `strategy_run` with its `strategy_id` and `basis` (the
   run's id is the accepted version). The swing sleeve's writer is the accepted
   version whose rebalance plan is stored for the session. The separately displayed `assignment`

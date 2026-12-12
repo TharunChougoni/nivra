@@ -550,6 +550,28 @@ pub(crate) fn execute_open(
     })
 }
 
+/// The plan for `plan_date` when no swing version may run: every held
+/// `cash_swing` lot is sold at the open, against its last mark. None when
+/// the sleeve holds nothing.
+pub(crate) fn protective_plan(
+    p: &Portfolio,
+    plan_date: NaiveDate,
+    basis_date: NaiveDate,
+) -> Result<Option<SwingRebalancePlan>> {
+    let mut held = BTreeMap::new();
+    for (symbol, position) in &p.positions {
+        if position.sleeve == SleeveId::CashSwing && position.units > 0 {
+            held.insert(
+                symbol.clone(),
+                (position.units, price_paise(position.mark)?),
+            );
+        }
+    }
+    Ok(nivra_core::book::protective_swing_plan(
+        plan_date, basis_date, &held,
+    )?)
+}
+
 /// Convert official archive corporate actions whose `ex_date == session` into
 /// core [`CorporateAction`]s and apply them to held CNC lots in `p`.
 pub(crate) fn apply_corporate_actions_for_session(

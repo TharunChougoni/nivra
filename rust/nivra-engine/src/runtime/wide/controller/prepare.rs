@@ -491,6 +491,8 @@ impl Controller {
     /// Generate and store the `cash_swing` opening rebalance plan for `c.session`
     /// once the active `archive_bars_luau_v1` swing strategy is resolved and
     /// official daily bars through the prior trading session exist in the archive.
+    /// With no version to run, store the protective plan that sells every held
+    /// swing lot at the open instead.
     pub(super) fn prepare_swing_plan(&mut self, t: Now) -> Result<()> {
         let Now { now, day, m } = t;
         if let Some(result) = SwingPlanJob::take(&mut self.pending_swing_plan) {
@@ -521,7 +523,6 @@ impl Controller {
             || m >= c.sleeves.cash_swing.open_until_minute
             || self.p.closed
             || self.p.stopped
-            || c.market_archive.is_none()
         {
             return Ok(());
         }
@@ -539,11 +540,6 @@ impl Controller {
         };
         let library = crate::runtime::strategy_library::Library::at(root);
         let Ok(resolved) = crate::runtime::strategy_library::choice::choose(&library, &policy)
-        else {
-            return Ok(());
-        };
-        let Some(crate::runtime::strategy_library::choice::Running::SwingAccepted(entry)) =
-            resolved.running
         else {
             return Ok(());
         };
@@ -568,6 +564,33 @@ impl Controller {
         let Some(basis_date) = basis_date else {
             return Ok(());
         };
+        let refused = resolved.refused();
+        let Some(crate::runtime::strategy_library::choice::Running::SwingAccepted(entry)) =
+            resolved.running
+        else {
+            // Told to run no version (demoted, refused or stood down): every
+            // held lot still gets its exit at the open. With no choice made
+            // yet, the lots wait for one.
+            if !refused {
+                return Ok(());
+            }
+            let stored = crate::runtime::swing::protective_plan(&self.p, c.session, basis_date)
+                .and_then(|plan| match plan {
+                    Some(plan) => crate::runtime::swing::store_plan(&mut self.db, &plan, now),
+                    None => Ok(false),
+                });
+            if let Err(error) = stored {
+                self.swing_plan_retry_at = now + 60_000;
+                eprintln!(
+                    "swing_protective_plan_failed reason={}",
+                    failure_code(error.as_ref())
+                );
+            }
+            return Ok(());
+        };
+        if c.market_archive.is_none() {
+            return Ok(());
+        }
         let live_holdings: BTreeMap<String, u64> = self
             .p
             .positions

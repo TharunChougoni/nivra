@@ -200,6 +200,10 @@ test("a sleeve writer reads in plain language and unknown states stay honest", (
     plain("no_swing_plan_today"),
     "No swing plan for today, so no new swing entries open",
   );
+  assert.equal(
+    plain("swing_protective_exits"),
+    "No swing version may run today, so the held swing shares are sold at the open",
+  );
 });
 
 test("lane turns show the request beside the host's recorded decision", () => {

@@ -142,6 +142,17 @@ impl Choice {
             .collect()
     }
 
+    /// Whether the sleeve was told to run nothing: a lane stand-down, or a
+    /// chosen or pinned version refused here (not qualified, disabled, its
+    /// review changed). No choice made yet, or an unreadable library, is not.
+    pub(crate) fn refused(&self) -> bool {
+        self.running.is_none()
+            && !matches!(
+                self.reason,
+                None | Some("no_active_strategy" | "strategy_library_unavailable")
+            )
+    }
+
     /// An entry the lane could select on this build with the current review policy.
     pub(crate) fn eligible_id(&self, library: &Library) -> Option<&str> {
         match &self.running {

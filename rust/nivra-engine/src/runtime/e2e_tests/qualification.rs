@@ -8,6 +8,7 @@ use crate::runtime::strategy_library::{
     self, Author, Library,
     acceptance::{self, Accepted},
     choice::{self, ChoicePolicy},
+    qualification::{PublishedRung, Rungs},
     review,
 };
 use chrono::NaiveDate;
@@ -19,6 +20,16 @@ const MANIFEST: &str = include_str!("../../../../../fixtures/strategy/manifest.j
 const EVENTS: &str = include_str!("../../../../../fixtures/strategy/events.jsonl");
 const SOURCE: &str = include_str!("../../../../../fixtures/strategy/strategy.luau");
 const PARAMETERS: &str = include_str!("../../../../../fixtures/strategy/parameters.json");
+/// A daily swing strategy: buy the first name, then rotate into the second.
+const SWING_SOURCE: &str = r#"
+function on_bars(at_ms, split, bars, execution, params, state)
+    state.calls = (state.calls or 0) + 1
+    if state.calls == 1 then
+        return { { id = 1, units = 40 } }
+    end
+    return { { id = 1, units = 0 }, { id = 2, units = 95 } }
+end
+"#;
 
 fn author() -> Author {
     Author {
@@ -273,6 +284,59 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
         Outcome::Settled
     );
     assert_eq!(store.scores(SleeveId::CashIntraday).unwrap().len(), 1);
+
+    // A swing version the desk chose and the scoreboard later demoted runs
+    // no more. The sleeve reads as refused, so the controller plans
+    // protective exits for its held lots; with no choice made yet, it waits.
+    let swing_policy = ChoicePolicy {
+        sleeve: SleeveId::CashSwing,
+        slot: None,
+        fallback: Vec::new(),
+        policy_sha256: "swing".into(),
+    };
+    let swing = library
+        .register_swing(
+            SWING_SOURCE.as_bytes(),
+            &json!({}),
+            "2026-11-01".parse().unwrap(),
+            b"{}",
+            json!({}),
+            author(),
+            1,
+        )
+        .unwrap()
+        .0;
+    let publish = |rung| {
+        library
+            .publish_rungs(&Rungs::new(vec![PublishedRung {
+                version: swing.strategy_id.clone(),
+                sleeve: SleeveId::CashSwing,
+                slot: None,
+                rung,
+                reason: "scoreboard".into(),
+                clean_sessions: 1,
+                required_sessions: 1,
+                at_ms: now,
+            }]))
+            .unwrap()
+    };
+    let swing_choice = || choice::choose(&library, &swing_policy).unwrap();
+    assert!(!swing_choice().refused());
+    publish(Rung::Eligible);
+    library
+        .select_by_lane(
+            Some(&swing.strategy_id),
+            &swing_policy,
+            "qualified",
+            None,
+            now,
+        )
+        .unwrap();
+    assert!(swing_choice().running.is_some());
+    publish(Rung::Demoted);
+    let demoted = swing_choice();
+    assert!(demoted.running.is_none() && demoted.refused());
+    assert_eq!(demoted.reason, Some("strategy_not_qualified"));
 }
 
 /// Needs a disposable TimescaleDB, as in `docs/TESTING.md`: the swing dry run
@@ -337,15 +401,7 @@ fn e2e_swing_candidate_becomes_eligible_after_one_clean_dry_run() {
          JOIN instruments i ON i.key = d.key CROSS JOIN receipts r",
     )
     .unwrap();
-    let source = r#"
-function on_bars(at_ms, split, bars, execution, params, state)
-    state.calls = (state.calls or 0) + 1
-    if state.calls == 1 then
-        return { { id = 1, units = 40 } }
-    end
-    return { { id = 1, units = 0 }, { id = 2, units = 95 } }
-end
-"#;
+    let source = SWING_SOURCE;
     let library = Library::at(strategy_library::root(&c).unwrap());
     let register = |source: &str| {
         library

@@ -971,23 +971,27 @@ end
         crate::runtime::swing::stored_plan(&db, plan_date).unwrap(),
         None
     );
+    let swing_entries_on =
+        |db: &rusqlite::Connection, p: &nivra_core::execution::Portfolio, now, session| {
+            crate::runtime::wide::controller::sleeves::rows(
+                db,
+                p,
+                now,
+                session,
+                &json!({"enabled": false, "options": {"enabled": false}}),
+                &crate::runtime::wide::controller::view::risk_status(p, now).unwrap(),
+                "strategy_execution_off",
+            )
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["sleeve"] == "cash_swing")
+            .unwrap()["entries"]
+                .clone()
+        };
     let swing_entries = |db: &rusqlite::Connection, p: &nivra_core::execution::Portfolio, now| {
-        crate::runtime::wide::controller::sleeves::rows(
-            db,
-            p,
-            now,
-            plan_date,
-            &json!({"enabled": false, "options": {"enabled": false}}),
-            &crate::runtime::wide::controller::view::risk_status(p, now).unwrap(),
-            "strategy_execution_off",
-        )
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["sleeve"] == "cash_swing")
-        .unwrap()["entries"]
-            .clone()
+        swing_entries_on(db, p, now, plan_date)
     };
     assert_eq!(
         swing_entries(&db, &p, d3_0916)["reason"],
@@ -1162,4 +1166,54 @@ end
         .unwrap();
     assert_eq!(reloaded.positions[&inst_b.key].units, 300);
     assert_eq!(reloaded.corporate_adjustments.len(), 3);
+
+    // 5. No version may run the next session (demoted, refused or stood
+    //    down): the held lot still gets an exit. The protective plan sells
+    //    it at the open against its last mark.
+    let d5 = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+    let d5_0916 = ist_midnight_ms(d5) + 9 * 3_600_000 + 16 * 60_000;
+    c.session = d5;
+    let protective = crate::runtime::swing::protective_plan(&p, d5, d4)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        protective.strategy_id,
+        nivra_core::book::PROTECTIVE_SWING_PLAN
+    );
+    let [order] = &protective.orders[..] else {
+        panic!("{protective:?}")
+    };
+    assert_eq!((order.side, order.units), (Side::Sell, 300));
+    assert!(crate::runtime::swing::store_plan(&mut db, &protective, d5_0916).unwrap());
+    // It opens no risk, so no version writes the sleeve.
+    let protective_row = swing_entries_on(&db, &p, d5_0916, d5);
+    assert_eq!(protective_row["reason"], "swing_protective_exits");
+    assert_eq!(protective_row["writers"], json!([]));
+    let mark = format!(
+        "{}.{:02}",
+        order.reference_paise / 100,
+        order.reference_paise % 100
+    );
+    scan.samples
+        .entry(inst_b.key.clone())
+        .or_default()
+        .executable = Some(mk_quote(d5_0916, &mark, &mark, 500, 500));
+    let out = crate::runtime::swing::execute_open(
+        &mut db,
+        &c,
+        &mut p,
+        &scan,
+        &tradable_by_key,
+        &tradable,
+        d5_0916,
+        &mut crate::runtime::swing::persist_swing_fill,
+    )
+    .unwrap();
+    assert!(out.changed && out.complete, "{out:?}");
+    assert!(!p.positions.contains_key(&inst_b.key));
+    assert!(
+        crate::runtime::swing::protective_plan(&p, d5, d4)
+            .unwrap()
+            .is_none()
+    );
 }

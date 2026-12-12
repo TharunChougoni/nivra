@@ -1,6 +1,6 @@
 //! Entry authority, risk and holdings for the Overview sleeve rows.
 use super::*;
-use nivra_core::book::SleeveId;
+use nivra_core::book::{PROTECTIVE_SWING_PLAN, SleeveId};
 use nivra_store::sleeve_writer::{self, Assignment};
 use serde_json::{Value, json};
 
@@ -58,15 +58,24 @@ pub(in crate::runtime) fn rows(
                 };
                 (run, idle)
             }
-            SleeveId::CashSwing => (
-                crate::runtime::swing::stored_plan(db, session)?.map(|plan| Writer {
-                    kind: "strategy_run",
-                    id: plan.strategy_id,
-                    basis: Some("accepted".into()),
-                    version: None,
-                }),
-                "no_swing_plan_today",
-            ),
+            SleeveId::CashSwing => {
+                // A protective plan only sells: no version writes the sleeve.
+                let plan = crate::runtime::swing::stored_plan(db, session)?;
+                match plan {
+                    Some(plan) if plan.strategy_id == PROTECTIVE_SWING_PLAN => {
+                        (None, "swing_protective_exits")
+                    }
+                    plan => (
+                        plan.map(|plan| Writer {
+                            kind: "strategy_run",
+                            id: plan.strategy_id,
+                            basis: Some("accepted".into()),
+                            version: None,
+                        }),
+                        "no_swing_plan_today",
+                    ),
+                }
+            }
         };
         let run = run.as_ref();
         let writer = run.map(Writer::json);

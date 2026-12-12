@@ -132,6 +132,52 @@ pub struct SwingRebalancePlan {
     pub tracking_diffs: Vec<SwingTrackingDiff>,
 }
 
+/// The `strategy_id` of a [`protective_swing_plan`].
+pub const PROTECTIVE_SWING_PLAN: &str = "protective_exits";
+
+/// The plan for a session no swing version may run, because it was demoted,
+/// refused or stood down: every held lot is sold at the open, gated against
+/// its last mark, so no lot is left without an exit. `held` maps each symbol
+/// to its units and last mark in paise. `None` when nothing is held.
+pub fn protective_swing_plan(
+    plan_date: NaiveDate,
+    basis_date: NaiveDate,
+    held: &BTreeMap<String, (u64, i64)>,
+) -> BookResult<Option<SwingRebalancePlan>> {
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let mut orders = Vec::with_capacity(held.len());
+    for (symbol, &(units, mark_paise)) in held {
+        let order = SwingRebalanceOrder {
+            symbol: symbol.clone(),
+            side: Side::Sell,
+            units,
+            reference_paise: mark_paise,
+        };
+        order.validate()?;
+        orders.push(order);
+    }
+    let payload = serde_json::json!({
+        "plan_date": plan_date,
+        "basis_date": basis_date,
+        "strategy_id": PROTECTIVE_SWING_PLAN,
+        "orders": orders,
+    });
+    Ok(Some(SwingRebalancePlan {
+        plan_date,
+        basis_date,
+        strategy_id: PROTECTIVE_SWING_PLAN.into(),
+        bars_digest: String::new(),
+        plan_digest: crate::hash::sha256_hex(payload.to_string().as_bytes()),
+        orders,
+        replay_holdings: BTreeMap::new(),
+        replay_cash: crate::finance::Amount::ZERO,
+        replay_unsettled: crate::finance::Amount::ZERO,
+        tracking_diffs: Vec::new(),
+    }))
+}
+
 /// Signed adverse shortfall in basis points against `reference_paise`
 /// (positive = worse than reference: higher ask on buy, lower bid on sell).
 /// Returns `Err(SwingRebalanceState::AbandonedShortfall)` when adverse
