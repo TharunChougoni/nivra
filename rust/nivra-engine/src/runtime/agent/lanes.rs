@@ -475,7 +475,9 @@ impl<'a> LaneRunner<'a> {
     ) -> Result<LaneTurn> {
         let id = format!("auto-{}", self.next_id(plan.lane));
         let trigger = json!({"kind":"autoresearch","step":plan.kind});
-        let brief = json!(serde_json::to_string(&plan.brief)?);
+        let brief = json!(crate::runtime::autoresearch::coordinator::render_prompt(
+            &plan.brief
+        ));
         self.turn_as(id, plan.lane, trigger, brief, context, None, Some(plan))
     }
 

@@ -8,7 +8,9 @@ use nivra_core::time::ist_date;
 use nivra_store::research_memory::{Campaign, Experiment, Store};
 use serde_json::{Value, json};
 
-pub(super) const GOAL_TASK: &str = "You are running in ambitious continuous goal-driven hill-climbing mode across three isolated sleeves at 0 brokerage with statutory NSE taxes: (1) Nifty Options 3-Slot Intraday (`strategy_actions_luau_v1` via `option_backtest` on `nifty_options_minute` 2021-2026 and out-of-sample `nifty_options_minute_2017` 2017-2020, explicitly targeting ALL THREE session slots: `open` 09:20-10:30 flatten 10:45, `midday` 10:45-13:00 flatten 13:15, and `afternoon` 13:15-14:55 flatten 15:15, requiring positive after-cost P&L on BOTH `normal_spread` and `double_spread`), (2) Cash Intraday 1m MIS (`archive_bars_luau_v1` via `minute_backtest` over up to 90 days of one-minute NSE_EQ bars, 0 buy STT, 2.5 bps sell STT, Rs 0 DP), and (3) Cash Swing CNC Daily (`archive_bars_luau_v1` via `backtest`, stage `bars`, 10-year `nse_daily` folds under 80% same-day CNC sale credit and sells-first ordering; use `yearly` and `worst_drawdown` diagnostics to aim each mutation at the weakest years). Prioritize filling any Options session slot with 0 accepted strategies first, then hill-climb every track using the full overnight window and trial budget. Actively search the web for novel quantitative papers, arXiv q-fin ideas, Quantpedia/GitHub strategies, and NSE/Nifty microstructure mechanisms. Verify every draft with `nivra strategy-check`, record hypotheses (`idea_record`) and learnings (`finding_record`), maintain `notes/hillclimb-leaderboard.md`, and pivot to fresh families whenever a branch plateaus.";
+/// The goal turn's standing task. The prompt lives beside the lane prompts.
+pub(super) const GOAL_TASK: &str =
+    include_str!("../../../../../../agent/prompts/tasks/autoresearch_goal.md");
 /// The plan turn's task. The prompt lives beside the lane prompts.
 pub(super) const PLAN_TASK: &str =
     include_str!("../../../../../../agent/prompts/tasks/autoresearch_plan.md");
@@ -125,7 +127,7 @@ pub(super) fn goal_brief(
         "Bar trials have reached the campaign cap and the finalist is confirmed. Submit a `strategy_actions_luau_v1` translation of the confirmed finalist with `stage: quote_replay` (record a new `idea_id` whenever you change source or params — `quote_draft_frozen` only locks edits to the same `idea_id`). While waiting for a fresh held-out quote session, continue climbing `option_backtest` (passing strategies auto-register into the options library) and `minute_backtest`.".to_owned()
     } else if needs_quote_translation {
         format!(
-            "{GOAL_TASK} The confirmed finalist awaits a `stage: quote_replay` translation when unseen quote tape is ready (record a new `idea_id` whenever you change source or params); `stage: bars` remains open with {bar_trials_left} trials left, so continue bar research instead of stalling on quote tape."
+            "{GOAL_TASK}\nThe confirmed finalist awaits a `stage: quote_replay` translation when unseen quote tape is ready (record a new `idea_id` whenever you change source or params); `stage: bars` remains open with {bar_trials_left} trials left, so continue bar research instead of stalling on quote tape."
         )
     } else {
         GOAL_TASK.to_owned()

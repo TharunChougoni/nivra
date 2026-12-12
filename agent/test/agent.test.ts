@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { compactionSettings, LaneAgent } from "../src/agent.js";
+import { briefText, compactionSettings, LaneAgent } from "../src/agent.js";
 import { FAKE_FALLBACK_MODEL, FAKE_MODEL, FAKE_PROVIDER, type FakeScript, installFake } from "../src/fake.js";
 import { fallbackReason } from "../src/fallback.js";
 import { type JsonObject, NATIVE_TOOLS, type Outbound, PROTOCOL_VERSION, parseInbound, type ToolSpec, type TurnRequest } from "../src/protocol.js";
@@ -542,4 +542,13 @@ test("malformed and colliding skills produce diagnostics without failing the tur
   // Default skills still loaded cleanly.
   assert.equal(agent.loadedSkills("review").length, 6);
   agent.dispose();
+});
+
+test("an autonomous research prompt reaches the model as written, other briefs keep the brief and trigger frame", () => {
+  const prompt = "# Research goal turn\n\n## Your task\n\nRead the idea files.";
+  assert.equal(briefText({ brief: prompt, trigger: { kind: "autoresearch", step: "goal" } }), prompt);
+  assert.equal(
+    briefText({ brief: { sleeve: "options" }, trigger: { kind: "schedule" } }),
+    'Brief:\n{\n "sleeve": "options"\n}\n\nTrigger: {"kind":"schedule"}',
+  );
 });

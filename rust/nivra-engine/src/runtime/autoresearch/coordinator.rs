@@ -17,8 +17,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 mod brief;
+mod prompt;
 mod status;
 mod turns;
+pub(crate) use prompt::render as render_prompt;
 pub(crate) use status::{StatusReader, status};
 #[cfg(test)]
 pub(crate) use turns::clamp_turn_reservation;
@@ -554,7 +556,7 @@ fn advance(
             "path": format!("plans/{night}.md"),
             "text": text,
             "ideas": brief::idea_files(&root, night)?,
-            "use": "Work through these experiments in order. Before you write an experiment's strategy, read its idea file in full with `read`: it holds the math, the exact rules and the parameter grid. Implement those rules as written, and record a finding when it disagrees with the backtest. Each experiment names its sleeve, parameters and stop rule; when one stops, record a finding and move to the next.",
+            "use": "This plan is tonight's direction. Read each idea file in full before you write its strategy, implement its rules as written, then hill-climb the best versions on the metrics in your task.",
         });
     }
     let turn = plan(

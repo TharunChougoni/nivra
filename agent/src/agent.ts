@@ -145,8 +145,13 @@ export function compactionSettings(compactAt: number | undefined, models: Model<
   return settings;
 }
 
-/** Stable facts first and the trigger last, so a cached prefix survives the most turns. */
-function briefText(turn: TurnRequest): string {
+/**
+ * Stable facts first and the trigger last, so a cached prefix survives the most turns.
+ * An autonomous research turn's brief is already the whole Markdown prompt, which
+ * names its step, so it goes to the model as written.
+ */
+export function briefText(turn: Pick<TurnRequest, "brief" | "trigger">): string {
+  if (turn.trigger.kind === "autoresearch" && typeof turn.brief === "string") return turn.brief;
   const brief = typeof turn.brief === "string" ? turn.brief : JSON.stringify(turn.brief, null, 1);
   return `Brief:\n${brief}\n\nTrigger: ${JSON.stringify(turn.trigger)}`;
 }

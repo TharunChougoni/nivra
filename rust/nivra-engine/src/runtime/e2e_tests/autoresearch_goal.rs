@@ -427,6 +427,30 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         turns.0[1].2["night_plan"]["ideas"],
         json!(["ideas/2026-12-10/01-gap-fade.md"])
     );
+    // The model gets the brief as a Markdown prompt: the standing task from
+    // its prompt file, tonight's plan and idea files, then the facts. No JSON.
+    let prompt = crate::runtime::autoresearch::coordinator::render_prompt(&turns.0[1].2);
+    assert!(
+        prompt.starts_with("# Research goal turn\n\n## Your task\n\nYou are the research lane."),
+        "{prompt}"
+    );
+    for part in [
+        "## Tonight's plan",
+        "- `ideas/2026-12-10/01-gap-fade.md`",
+        "gap fade",
+        "## Context",
+        "### Campaign",
+        "- Capital rupees: 150000",
+    ] {
+        assert!(prompt.contains(part), "{part} missing from:\n{prompt}");
+    }
+    assert!(!prompt.contains("{\""), "{prompt}");
+    let planner = crate::runtime::autoresearch::coordinator::render_prompt(&turns.0[0].2);
+    assert!(
+        planner.starts_with("# Night plan turn\n\n## Your task\n\n# Night plan"),
+        "{planner}"
+    );
+    assert!(planner.contains("## The research lane's standing task"));
     // A daily-bar campaign promotes into the swing sleeve, so it is scored on
     // that sleeve's capital, not the intraday sleeve's.
     assert_eq!(turns.0[1].2["campaign"]["capital_rupees"], "150000");
