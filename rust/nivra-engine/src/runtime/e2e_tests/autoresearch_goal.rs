@@ -386,6 +386,17 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         run_step(ist("2026-12-10", 22, 0), &mut turns)?.state,
         "night_planned"
     );
+    // The planner writes one detailed idea file per experiment in the
+    // workspace; every goal turn's brief lists them.
+    let ideas = crate::runtime::workspace::WorkspaceRoot::research(&c, &cfg)?
+        .path()
+        .join("ideas/2026-12-10");
+    std::fs::create_dir_all(&ideas)?;
+    std::fs::write(
+        ideas.join("01-gap-fade.md"),
+        "# Gap fade\n\nz = (open - close_prev) / atr\n",
+    )?;
+    std::fs::write(ideas.join("notes.txt"), "not an idea")?;
     assert_eq!(
         run_step(ist("2026-12-10", 22, 30), &mut turns)?.state,
         "goal_step_finished"
@@ -411,6 +422,11 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         ]
     );
     assert_eq!(turns.0[0].2["kind"], "autoresearch_plan");
+    assert_eq!(turns.0[0].2["ideas_dir"], "ideas/2026-12-10");
+    assert_eq!(
+        turns.0[1].2["night_plan"]["ideas"],
+        json!(["ideas/2026-12-10/01-gap-fade.md"])
+    );
     // A daily-bar campaign promotes into the swing sleeve, so it is scored on
     // that sleeve's capital, not the intraday sleeve's.
     assert_eq!(turns.0[1].2["campaign"]["capital_rupees"], "150000");

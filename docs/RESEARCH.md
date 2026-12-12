@@ -192,10 +192,14 @@ only the lease's current generation may publish a result.
 5. With `autoresearch.plan`, the night's first turn after those checks is
    one `plan` turn on the configured model, with no fallback and in its own
    pi session under `research/pi/plan/`. It reads the funnel of earlier
-   nights, the campaign, its incumbents and the library's runnable versions,
-   and answers with 5 to 10 experiments, each with a hypothesis, a sleeve and
-   tool, parameters and a stop rule. The host saves the answer as
-   `plans/<night>.md` in the research workspace. The step runs once per night
+   nights, the campaign, its incumbents and the library's runnable versions.
+   It writes one idea file per experiment in `ideas/<night>/` of the research
+   workspace, with the mechanism, formula definitions, entry and exit rules,
+   sizing, costs, a parameter grid, a numeric falsifier and pseudocode. It
+   answers with 5 to 10 experiments, each with its idea file, a hypothesis, a
+   sleeve and tool and a stop rule. The host saves the answer as
+   `plans/<night>.md` in the research workspace, and every goal turn that
+   night gets the plan and the list of idea files to read before it codes. The step runs once per night
    whatever happens: a failed or unanswered plan turn is recorded as the
    night's `plan_state` and the goal turns run without a plan. An unanswered
    plan turn starts no model outage backoff for the research model.

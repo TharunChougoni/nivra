@@ -521,6 +521,7 @@ fn advance(
     {
         brief["kind"] = json!("autoresearch_plan");
         brief["night"] = json!(night);
+        brief["ideas_dir"] = json!(brief::ideas_dir(night));
         brief["executor_task"] = brief["instructions"].take();
         brief["instructions"] = json!(brief::PLAN_TASK);
         brief["funnel"] = funnel::view(store, night)?;
@@ -552,7 +553,8 @@ fn advance(
         brief["night_plan"] = json!({
             "path": format!("plans/{night}.md"),
             "text": text,
-            "use": "Work through these experiments in order. Each names its sleeve, parameters and stop rule; when one stops, record a finding and move to the next.",
+            "ideas": brief::idea_files(&root, night)?,
+            "use": "Work through these experiments in order. Before you write an experiment's strategy, read its idea file in full with `read`: it holds the math, the exact rules and the parameter grid. Implement those rules as written, and record a finding when it disagrees with the backtest. Each experiment names its sleeve, parameters and stop rule; when one stops, record a finding and move to the next.",
         });
     }
     let turn = plan(

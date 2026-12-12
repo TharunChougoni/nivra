@@ -654,6 +654,46 @@ fn e2e_agent_selection_research_workspace_jail_and_rollover() {
     );
     assert_ne!(traversal.code, "200 OK");
 
+    // The research lane's chat shows the night planner's sessions next to the
+    // goal turns', in time order, each with its own model and tool calls.
+    let session = |folder: &str, file: &str, id: &str, model: &str, tool: &str| {
+        let dir = sessions.join("research/pi").join(folder).join("2026-10-29");
+        fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            json!({"type":"session","version":3,"id":id,"timestamp":"2026-10-29T17:00:00.000Z"}),
+            json!({"type":"model_change","provider":"openai-codex","modelId":model}),
+            json!({"type":"message","timestamp":"2026-10-29T17:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Brief: night"}]}}),
+            json!({"type":"message","timestamp":"2026-10-29T17:00:02.000Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":format!("{id}-call"),"name":tool,"arguments":{"path":"ideas/2026-10-29/01.md"}}]}}),
+        ];
+        let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(dir.join(file), body).unwrap();
+    };
+    session(
+        "plan",
+        "2026-10-29T17-00-00-000Z_plan.jsonl",
+        "plan",
+        "gpt-6.3-astra",
+        "write",
+    );
+    session(
+        "research",
+        "2026-10-29T17-05-00-000Z_goal.jsonl",
+        "goal",
+        "deepseek",
+        "read",
+    );
+    let chat = ctx.respond(&req("GET /api/v1/agent/transcript?lane=research", ""), b"");
+    assert_eq!(chat.code, "200 OK");
+    let chat: Value = serde_json::from_slice(&chat.body).unwrap();
+    let models: Vec<&str> = chat["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(models, ["gpt-6.3-astra", "deepseek"]);
+    assert!(chat.to_string().contains("plan-call"), "{chat}");
+
     // Moving SessionRoot follows rollover to day2 without server restart.
     session_root.set(day2);
     let after_roll = ctx.respond(&req("GET /api/v1/agent", ""), b"");

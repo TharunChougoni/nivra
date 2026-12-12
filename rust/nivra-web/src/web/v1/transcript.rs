@@ -521,21 +521,29 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Resul
 
 /// Names and paths of the newest [`MAX_FILES`] regular `*.jsonl` files for
 /// `lane`, oldest first, across both the book's `model/agent/pi/<lane>/` and
-/// the autonomous research loop's `<sessions_root>/research/pi/<lane>/<day>/`,
-/// and whether older ones were left out.
+/// the autonomous research loop's `<sessions_root>/research/pi/<folder>/<day>/`,
+/// and whether older ones were left out. The research lane also shows the
+/// night planner's own `plan` sessions, which run on the research lane.
 fn session_files(root: &Path, lane: &str) -> std::io::Result<(Vec<(String, PathBuf)>, bool)> {
     let mut found = Vec::new();
     let book_dir = root.join("model").join("agent").join("pi").join(lane);
     collect_jsonl(&book_dir, &mut found)?;
+    let folders: &[&str] = if lane == "research" {
+        &["research", "plan"]
+    } else {
+        &[lane]
+    };
     if let Some(sessions_root) = root.parent() {
-        let research_lane = sessions_root.join("research").join("pi").join(lane);
-        if let Ok(meta) = std::fs::symlink_metadata(&research_lane)
-            && meta.is_dir()
-        {
-            for entry in std::fs::read_dir(&research_lane)? {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    collect_jsonl(&entry.path(), &mut found)?;
+        for folder in folders {
+            let research_lane = sessions_root.join("research").join("pi").join(folder);
+            if let Ok(meta) = std::fs::symlink_metadata(&research_lane)
+                && meta.is_dir()
+            {
+                for entry in std::fs::read_dir(&research_lane)? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        collect_jsonl(&entry.path(), &mut found)?;
+                    }
                 }
             }
         }

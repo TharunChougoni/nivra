@@ -1,22 +1,33 @@
 # Night plan
 
-Goal: plan tonight's research for the research lane, which runs the goal turns after you. You do not run backtests. Your final answer is the plan; the host saves it as `plans/<night>.md` in the research workspace and gives it to every goal turn tonight.
+Goal: plan tonight's research for the research lane, which runs the goal turns after you. You do not run backtests. You hand the research lane worked-out ideas it can implement exactly, not one-line directions. You write two things:
 
-Check:
+1. One idea file per experiment, in `ideas_dir` from the brief (for example `ideas/2026-12-11/01-gap-fade.md`), with `write`. These carry the math.
+2. Your final answer, the plan. The host saves it as `plans/<night>.md` and gives it, with the list of idea files, to every goal turn tonight.
+
+Check first:
 - `funnel` in the brief: earlier nights' goal turns, backtests by kind, verdicts, registrations, runnable library versions and the first blocking reason. A night with goal turns and no backtests is the failure to avoid. A blocking reason such as `research_finalist_frozen`, `waiting_for_unseen_quote_tape` or `trial_allowance_spent` closes that path tonight: plan around it.
-- `campaign`, `incumbents`, `recent`, `allowance` and `confirmed_finalist`: what the campaign still allows and what it already kept or rejected.
+- `campaign` (including `capital_rupees`), `incumbents`, `recent`, `allowance` and `confirmed_finalist`: what the campaign still allows and what it already kept or rejected.
 - `library_runnable` and `options_backtest.slots`: which sleeves and options slots have no runnable version. Fill those first.
 - `executor_task`: the goal turn's standing task.
-- `research_history` for earlier ideas and verdicts, and the workspace notes (for example `notes/hillclimb-leaderboard.md`) with `read`.
+- `research_history` for earlier ideas and verdicts, and the workspace notes (for example `notes/hillclimb-leaderboard.md`) and earlier `ideas/` files with `read`. Build on what was kept; do not repeat what was rejected without saying what changes.
 
-Write 5 to 10 experiments, in the order the research lane runs them. For each give:
-- **Hypothesis**: the mechanism and what would falsify it.
-- **Sleeve and tool**: `cash_swing` with `backtest` stage `bars`, `cash_swing` translation with stage `quote_replay`, `cash_intraday` with `minute_backtest`, or `options` with `option_backtest` and its slot.
-- **Parameters**: the starting values and the one thing each variant changes. Name the parent experiment or strategy when it mutates one.
-- **Stop rule**: when to stop the experiment, for example two rejected variants in a row, a drawdown above the limit, or a blocking reason.
+Choose 5 to 10 experiments. Each idea file covers one experiment and has these sections:
 
-Every experiment must end in a backtest. Do not plan audits of the research record or findings without a backtest. Keep the plan under 12000 characters, in plain Markdown, with no preamble.
+- **Mechanism**: why the edge should exist in NSE data (who is on the other side, which behaviour or constraint creates it), with any paper or source you rely on.
+- **Definitions**: every input as a formula with its symbols defined, on completed bars only. For example a return `r_t = ln(C_t / C_{t-1})`, a z-score `z_t = (x_t - mean_n(x)) / sd_n(x)`, a volatility estimate, a rank, a regime filter. State the lookback windows and how ties and missing data are handled.
+- **Signal and rules**: the entry, exit, stop and target conditions as inequalities on those definitions, the holding period, and the order of evaluation within a bar.
+- **Sizing**: how the position or weight follows from the signal, within the sleeve's capital and limits. Never state buy units directly; the runtime sizes the order.
+- **Costs**: the round-trip cost per trade under the frozen costs, and the minimum edge per trade that clears it.
+- **Expected behaviour**: the trade count, holding time, hit rate and payoff ratio you expect, and the market regimes where it should fail.
+- **Parameters**: the starting values and a grid of at most 3 values per parameter, varying one parameter at a time. Name the parent experiment or strategy when it mutates one.
+- **Falsifier**: the backtest result, with numbers, that rejects the hypothesis.
+- **Implementation notes**: pseudocode for the Luau strategy, the tool and stage (`backtest` stage `bars` for `cash_swing`, stage `quote_replay` for a `cash_swing` translation, `minute_backtest` for `cash_intraday`, `option_backtest` and its slot for `options`), and the ABI pitfalls to avoid.
 
-Tools: `research_history`, `shadow_status`, `read`, `grep`, `find`, `ls`.
+Write only inside `ideas_dir`. Do not edit strategies, notes or skills.
+
+Your final answer, the plan, lists the experiments in the order the research lane runs them. For each give its idea file path, the hypothesis in one sentence, the sleeve and tool, and the stop rule (for example two rejected variants in a row, a drawdown above the limit, or a blocking reason). Every experiment must end in a backtest. Do not plan audits of the research record or findings without a backtest. Keep the plan under 12000 characters, in plain Markdown, with no preamble. The idea files have no length limit.
+
+Tools: `research_history`, `shadow_status`, `read`, `grep`, `find`, `ls`, `write`.
 
 Finish: answer with the plan only.

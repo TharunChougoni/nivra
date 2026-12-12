@@ -28,6 +28,33 @@ pub(super) fn write_plan(path: &std::path::Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The workspace folder where the plan step writes one detailed idea file per
+/// experiment, relative to the research workspace.
+pub(super) fn ideas_dir(night: NaiveDate) -> String {
+    format!("ideas/{night}")
+}
+
+/// The night's idea files, sorted, as workspace-relative paths. A missing
+/// folder means the planner wrote none.
+pub(super) fn idea_files(root: &std::path::Path, night: NaiveDate) -> Result<Vec<String>> {
+    let dir = ideas_dir(night);
+    let entries = match std::fs::read_dir(root.join(&dir)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("research_ideas_unreadable".into()),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| "research_ideas_unreadable")?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".md") && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            files.push(format!("{dir}/{name}"));
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 /// The night's plan, bounded, when the plan step wrote one.
 pub(super) fn read_plan(path: &std::path::Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {

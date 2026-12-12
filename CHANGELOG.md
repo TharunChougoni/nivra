@@ -4,6 +4,7 @@
 
 ### Added
 
+- **The night planner writes the math for each experiment.** The `plan` turn now writes one idea file per experiment in `ideas/<night>/` of the research workspace: the mechanism, every input as a formula, entry and exit rules as inequalities, sizing, costs, a parameter grid, a numeric falsifier and pseudocode. Its plan lists the files, and each goal turn's `night_plan` carries `ideas` with the paths and is told to read the matching file before it writes the strategy. Upgrade: copy `agent/prompts/tasks/autoresearch_plan.md` into the host agent's `prompts/tasks/`.
 - [Update pi](docs/DEVELOPMENT.md#update-pi) with `scripts/update-pi.sh latest` and commit the tested pins. On an installed paper host, use [the agent deployment procedure](docs/OPERATIONS.md#update-the-pi-agent-on-the-host) with `scripts/deploy-agent.sh --config "$PAPER_CONFIG"` and the host arguments to refresh the catalog and verify configured models with automatic rollback. No host npm installation or config migration is needed.
 
 ### Changed (breaking)
@@ -56,6 +57,7 @@
 
 ### Fixed
 
+- **The research lane's chat shows the night planner.** `GET /api/v1/agent/transcript?lane=research` read only the goal turns' pi sessions under `research/pi/research/`, so the planner's session under `research/pi/plan/` and its tool calls never appeared on the dashboard. The research lane now includes the plan sessions in time order, each with its own model. Upgrade: nothing to migrate.
 - **The daily-bar research campaign is scored on the swing sleeve's capital.** A daily-bar finalist registers into `cash_swing`, but the campaign froze `cash_intraday`'s capital (₹20,000 on the paper host, not swing's ₹1,50,000), so every daily trial and the brief's `capital_rupees` used the wrong starting equity. A `day` campaign now freezes `sleeves.cash_swing.capital` and a `minute` campaign `sleeves.cash_intraday.capital`; either refuses with `cash_sleeve_capital_required` when that capital is zero. Upgrade: a campaign already open keeps its frozen manifest, so start a new one (rename `planner.autoresearch.campaign.name` or start with a fresh research store).
 - **A dead research process frees the research lease at once.** A controller restarted during a research turn left the `coordinator` lease held by its dead process until the lease expired, which is twice the turn timeout plus 15 minutes (10h15m with a 5-hour timeout). Every step until then waited with `lease_held`. Now a holder whose process no longer exists loses the lease on the next step. A live holder still keeps it past expiry. Upgrade: nothing to migrate.
 - **Lane job recovery (#111).** A research request fails with `attempts_exhausted` on its third interruption. The coordinator checks the queue again after the job settles, so a stale count cannot start an empty request job. A replacement coordinator waits for both old workers to stop before recovering running jobs.
