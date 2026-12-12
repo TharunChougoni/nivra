@@ -787,6 +787,7 @@ fn e2e_nightly_desk_grades_use_applied_windows_and_alert_once_on_losses() {
                 .unwrap()
         )
     );
+    assert_eq!(score(&mut store), Outcome::Scored("desk_report"));
     assert_eq!(score(&mut store), Outcome::Settled);
     // Today's stand-down makes ten sessions with a comparable choice, and the
     // owner hears of the losing streak once, when it starts.
@@ -807,4 +808,96 @@ fn e2e_nightly_desk_grades_use_applied_windows_and_alert_once_on_losses() {
         (&json!("poor"), &json!(10), &json!(true)),
         "{notes:?}"
     );
+}
+
+/// The step that grades a session's last desk choice can end before it
+/// reports the desk's record (a crash, a failed webhook, a preemption). The
+/// report is owed, not lost: a later step reports it, and the owner still
+/// hears of a losing streak once (`DeskGrade.tla`, ReportOwed).
+#[test]
+fn e2e_desk_grade_report_survives_a_step_cut_off_after_the_grade() {
+    use nivra_core::finance::Amount;
+    use nivra_store::research_memory::{DecisionEnd, DeskGrade, NewDeskDecision};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = config(tmp.path());
+    c.session = "2026-11-25".parse().unwrap();
+    c.previous_session = "2026-11-24".parse().unwrap();
+    let cfg = planner(tmp.path());
+    let mut store = crate::runtime::autoresearch::open(&c).unwrap();
+    // Ten sessions, each with one losing switch; today's is the tenth, so
+    // the desk's record turns poor tonight.
+    let mut today = None;
+    for day in 0..10 {
+        let session = c.session - chrono::Duration::days(day);
+        let d = store
+            .post_decision(&NewDeskDecision {
+                session,
+                sleeve: "cash_intraday",
+                slot: None,
+                job_id: None,
+                turn_id: "desk",
+                trigger: "losing",
+                menu_sha256: None,
+                choice: Some("fallback:vwap_trend"),
+                rationale: "switch to the trend",
+                expected_outcome: None,
+                generation: 0,
+                incumbent: Some("fallback:bollinger_reversion"),
+                valid_until_ms: 1,
+                now_ms: 0,
+            })
+            .unwrap();
+        store
+            .settle_decision(d.id, DecisionEnd::Applied, 0)
+            .unwrap();
+        // The step grading today's choice wrote its grade and then ended.
+        store
+            .record_grade(&DeskGrade {
+                decision_id: d.id,
+                session,
+                action: "switch".into(),
+                incumbent: Some("fallback:bollinger_reversion".into()),
+                chosen: Some("fallback:vwap_trend".into()),
+                from_ms: 0,
+                until_ms: 1,
+                incumbent_net: Some(Amount::ZERO),
+                chosen_net: Some(Amount::from_integer(-100)),
+                advantage: Some(Amount::from_integer(-100)),
+                verdict: "worse".into(),
+                reason: None,
+            })
+            .unwrap();
+        if day == 0 {
+            today = Some(d.id);
+        }
+    }
+    assert!(today.is_some());
+    let notes = || -> Vec<Value> {
+        std::fs::read_to_string(c.directory.join(crate::runtime::diagnostics::FILE))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|line: &Value| line["event"] == "desk_grade")
+            .collect()
+    };
+    let mut steps = 0;
+    while step(&c, &cfg, &mut store, c.session, &|| false, &mut no_tape, 0).unwrap()
+        != Outcome::Settled
+    {
+        steps += 1;
+        assert!(steps < 5, "the nightly step does not settle");
+    }
+    let reported = notes();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert_eq!(
+        (&reported[0]["verdict"], &reported[0]["alert"]),
+        (&json!("poor"), &json!(true)),
+        "{reported:?}"
+    );
+    // Reported once: the next night's step on this session says nothing.
+    assert_eq!(
+        step(&c, &cfg, &mut store, c.session, &|| false, &mut no_tape, 0).unwrap(),
+        Outcome::Settled
+    );
+    assert_eq!(notes().len(), 1);
 }

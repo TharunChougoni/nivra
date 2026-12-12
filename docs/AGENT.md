@@ -541,7 +541,11 @@ not use up the window. With fewer than ten such sessions the verdict is
 `insufficient_evidence`. A negative total advantage across them is `poor`,
 and the first `poor` night of a streak raises `desk_underperformance`
 through the owner alert channel; later nights of the same streak are noted
-in diagnostics only. It never changes authority.
+in diagnostics only. It never changes authority. The report is a step of its
+own once every desk choice of the session is graded (`desk_report` in the
+research loop's report), and `research.sqlite` keeps it in `desk_report`
+only after the alert went out: a step cut off after the last grade, or a
+failed webhook, reports on the next step instead of losing the alert.
 
 ## Compaction
 

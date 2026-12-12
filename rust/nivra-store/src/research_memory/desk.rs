@@ -99,6 +99,27 @@ impl Store {
         )?;
         Ok(())
     }
+    /// Whether the desk's record was already reported for `session`.
+    pub fn desk_reported(&self, session: NaiveDate) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare("SELECT 1 FROM desk_report WHERE session=?")?
+            .exists([session.to_string()])?)
+    }
+    /// Keep that the desk's record was reported for `session`.
+    pub fn record_desk_report(
+        &self,
+        session: NaiveDate,
+        verdict: &str,
+        alerted: bool,
+        at_ms: i64,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO desk_report(session,verdict,alerted,at_ms) VALUES(?,?,?,?)",
+            params![session.to_string(), verdict, alerted, at_ms],
+        )?;
+        Ok(())
+    }
     pub fn grade(&self, id: i64) -> Result<Option<DeskGrade>> {
         let body: Option<String> = self
             .db

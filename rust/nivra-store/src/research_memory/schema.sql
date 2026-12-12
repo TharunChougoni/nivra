@@ -321,6 +321,11 @@ CREATE TABLE IF NOT EXISTS desk_grade(
  session TEXT NOT NULL, verdict TEXT NOT NULL, body TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS desk_grade_session ON desk_grade(session);
+-- The desk's nightly record, reported once per graded session: the owner's
+-- alert is sent before the row is written, so a cut-off step reports again.
+CREATE TABLE IF NOT EXISTS desk_report(
+ session TEXT PRIMARY KEY, verdict TEXT NOT NULL, alerted INTEGER NOT NULL, at_ms INTEGER NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS desk_regime(
  session TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(session,tag)
 ) STRICT;

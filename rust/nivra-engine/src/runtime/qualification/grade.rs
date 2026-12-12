@@ -132,14 +132,19 @@ pub(super) fn step(
             }
         }
         store.record_grade(&grade)?;
-        // Wait until the entire session is graded before notifying the owner.
-        if applied[i + 1..]
-            .iter()
-            .all(|later| later.trigger.starts_with("host_"))
-        {
-            report(due, store, d.id)?;
-        }
         return Ok(Some(Outcome::Scored("desk_grade")));
+    }
+    // Once every desk choice of the session is graded, the desk's record is
+    // reported: a step of its own, so one cut off after the last grade (a
+    // crash, a failed webhook) still reports on the next step.
+    if let Some(last) = applied
+        .iter()
+        .rev()
+        .find(|d| !d.trigger.starts_with("host_"))
+        && !store.desk_reported(due.session)?
+    {
+        report(due, store, last.id)?;
+        return Ok(Some(Outcome::Scored("desk_report")));
     }
     Ok(None)
 }
@@ -182,7 +187,8 @@ fn record(store: &Store, through: NaiveDate) -> Result<Record> {
 }
 
 /// Note tonight's record, and alert the owner once when a losing streak
-/// starts, not every night it lasts.
+/// starts, not every night it lasts. The report is kept only after the
+/// alert went out, so a failed webhook is retried, not lost.
 fn report(due: &Due<'_>, store: &Store, decision_id: i64) -> Result<()> {
     let now = record(store, due.session)?;
     let before = match due.session.pred_opt() {
@@ -202,6 +208,7 @@ fn report(due: &Due<'_>, store: &Store, decision_id: i64) -> Result<()> {
         )
         .map_err(|_| "desk_grade_alert_failed")?;
     }
+    store.record_desk_report(due.session, now.verdict, alert, due.now)?;
     Ok(())
 }
 
