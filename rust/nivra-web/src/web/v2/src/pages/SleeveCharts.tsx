@@ -12,6 +12,7 @@ import { instrumentName, OVERVIEW, SLEEVE_TEXT } from "../labels";
 import { TimeChart } from "../charts/TimeChart";
 import { useRead } from "../reads";
 import { holdingCurve, sleeveCurve } from "../series";
+import { instrumentLabel } from "../model";
 import { compactInr, price } from "./shared";
 
 export function SleeveCurve({
@@ -131,7 +132,9 @@ function PriceHistory({
 export function HoldingChart({ position: p }: { position: Position }) {
   const [expanded, setExpanded] = useState(false);
   const key = p.instrument?.key,
-    name = p.instrument?.symbol || instrumentName(key);
+    name = p.instrument
+      ? instrumentLabel(p.instrument).primary
+      : instrumentName(key);
   const from = numeric(p.opening_fill?.at),
     entry = numeric(p.opening_fill?.price),
     to = numeric(p.marked_at),

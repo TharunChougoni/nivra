@@ -173,23 +173,17 @@ impl ViewBuilder {
         if !series.accepts(s.sampled_at_ms) {
             return Ok(());
         }
-        let mut sleeves = BTreeMap::new();
-        for sleeve in nivra_core::book::SleeveId::ALL {
-            sleeves.insert(
-                sleeve,
-                web::SleeveCheckpoint {
-                    equity: s.p.sleeve_equity(sleeve)?,
-                    stale_marks: s.p.sleeve_evidence(sleeve, s.sampled_at_ms).stale_marks,
-                },
-            );
-        }
+        // A sleeve that cannot be valued drops the breakdown, never the account point.
+        let sleeves = equity::sleeves(&s.p, s.sampled_at_ms)
+            .inspect_err(|error| eprintln!("equity_checkpoint_sleeves_failed reason={error}"))
+            .ok();
         equity::sample(
             db,
             s.config.session,
             &mut series,
             web::EquityCheckpoint {
                 at: s.sampled_at_ms,
-                sleeves: Some(&sleeves),
+                sleeves: sleeves.as_ref(),
                 cash: &s.p.cash.to_string(),
                 equity: &equity.to_string(),
                 // The valuation is only as fresh as its oldest mark.

@@ -22,8 +22,8 @@
     "src/entry.tsx": "2f68123f7a4129d185a9f4212b07adca27a9ffa56c1d233a863aec5c681f1c59",
     "src/events.test.ts": "3a327b543ae1a705d329e2d572f87aa83c403b70a275b20953e19c557ea78a27",
     "src/events.ts": "fe3286e008a6f6c91c613b7489b41885a29d952020aa8cabefb207e0ea4a8f49",
-    "src/labels.test.ts": "ea8f170f1ffc294bd556ce0a591d6d9a26a7c1bda762d5a5d75dbbeb870cdad9",
-    "src/labels.ts": "92e98b5aed442ef7aed67c61c2bcd8fccc9c20dbd28028197b211b6727421ebc",
+    "src/labels.test.ts": "031c6b24b4c3512b3cc9bfbf2410229829beaaeb7cd61e69978175db861411a1",
+    "src/labels.ts": "11651d56ae40362e30d5b0840291d14ad54a09a25f554f2a1781f67ee1f8e706",
     "src/main.tsx": "d04080234600b175f135c8c3a1ea5f93a61862a30f812d44aea758b4978fbe17",
     "src/model.test.ts": "a932832eed11bc460b41b8ff8969d2f6b286f9290a294ed5098388b80c0d1c8e",
     "src/model.ts": "7ef866c3c3e2962876bca17d454238f9400259e70b440dad874c4523e9740731",
@@ -36,7 +36,7 @@
     "src/pages/Portfolio.tsx": "c92c0bad36a73e9c5d1f261280bc3197d4d39ab7cf4e19614a814d005f6234cf",
     "src/pages/Scanner.tsx": "c06c61bd41a38fcf84e4b85bd060e96d4e5d21f7843826d46cb032440cd64664",
     "src/pages/Sessions.tsx": "1cbfad852ed15886375ae255464065bf4b68c483765b231a5582fbb8f4830a19",
-    "src/pages/SleeveCharts.tsx": "6dfb79385032e2a160892ce5987cec720cd5cfa0c5f5b970efbef577e113ea0f",
+    "src/pages/SleeveCharts.tsx": "c55befbf6547571e91d15e94249d8043d2f8ee66d8514ae269037c0283fdd2f8",
     "src/pages/Strategies.tsx": "e43da22d592443ff18c5c80f77f1bd67efddec63c5dc3bbd65a88dad34503cae",
     "src/pages/lanes/Lanes.tsx": "b4b78d2efa81e1ffbacc8855fd83db72117481a5382d3fd9c6fafd9d1804eee8",
     "src/pages/lanes/Reader.tsx": "4489cbf85f9d468f7d86e1b48fa5fbc0a2560eaabc81a8accf62e6feddfddc58",
@@ -85,7 +85,7 @@
   "assets": {
     "LICENSES.txt": "5dba9b6c112c034d9791e89d9efedd03b03b5e34a3c4c1f7b516693d0c3f79d1",
     "app.css": "ad144ffb8a162f77dc0de63831fdf3111c8e02e36535979e478a3f6d3eb69be3",
-    "app.js": "1f39c768f0a28296731efa462e1be3b4ecb5fa6e7b5113e752c5479f2566cb9a",
+    "app.js": "2bf414e6a728699bd845de7b5da15adec92afbe858344a5ddd6e0bfab2a6a58e",
     "index.html": "a75b8d41facbde06eb81e1addc1273dfb05db5f2f212be00e4a51db9ec63f3a8",
     "inter.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
     "uPlot.esm.js": "068506d72590b07d0e53e012ff1541813c52c09bded848b3f97fcd1d4b0fd3b2"

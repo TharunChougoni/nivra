@@ -158,6 +158,20 @@ export function deskLabel(decision?: DeskDecision) {
         out_of_window: "The decision arrived too late",
         stale_generation: "The strategy had already changed",
         comparison_held: "The comparison kept the current strategy",
+        book_not_trading: "The book was not trading",
+        book_unavailable: "The book could not be read",
+        invalid: "The decision could not be read",
+        library_unavailable: "The strategy library could not be read",
+        policy_unavailable: "This sleeve has no strategy policy",
+        record_failed: "The decision could not be saved",
+        rotation_unavailable: "Strategy switching was not available",
+        session_ended: "The session had ended",
+        terms_missing: "The decision was missing its terms",
+        strategy_disabled: "That strategy is switched off",
+        strategy_fallback_invalid: "The fallback strategy is not valid",
+        strategy_fallback_not_configured: "No fallback strategy is set",
+        strategy_not_found: "That strategy is not in the library",
+        strategy_review_unsafe: "That strategy failed its safety review",
       })
     : null;
   return [choice, status, reason].filter(Boolean).join(" · ");

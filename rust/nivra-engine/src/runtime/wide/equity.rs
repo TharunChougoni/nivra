@@ -64,6 +64,28 @@ pub(crate) fn sample(
     Ok(true)
 }
 
+/// Each sleeve's equity (its cash plus its marked lots) and stale marks at
+/// `at`. The sleeves add up to the account's equity.
+pub(crate) fn sleeves(
+    p: &nivra_core::execution::Portfolio,
+    at: i64,
+) -> Result<
+    std::collections::BTreeMap<nivra_core::book::SleeveId, crate::runtime::web::SleeveCheckpoint>,
+> {
+    nivra_core::book::SleeveId::ALL
+        .into_iter()
+        .map(|sleeve| {
+            Ok((
+                sleeve,
+                crate::runtime::web::SleeveCheckpoint {
+                    equity: p.sleeve_equity(sleeve)?,
+                    stale_marks: p.sleeve_evidence(sleeve, at).stale_marks,
+                },
+            ))
+        })
+        .collect()
+}
+
 /// Replay this session's recorded checkpoints into a fresh series.
 pub(crate) fn restore(
     db: &Connection,
@@ -77,14 +99,19 @@ pub(crate) fn restore(
     while let Some(row) = rows.next()? {
         let cash = row.get::<_, String>(1)?;
         let equity = row.get::<_, String>(2)?;
+        let at = row.get(0)?;
+        // One unreadable breakdown loses that row's sleeves, not the rest of the curve.
+        let sleeves = row
+            .get::<_, Option<String>>(4)?
+            .as_deref()
+            .and_then(|text| {
+                serde_json::from_str(text)
+                    .inspect_err(|_| eprintln!("equity_checkpoint_sleeves_invalid at={at}"))
+                    .ok()
+            });
         series.observe(EquityCheckpoint {
-            at: row.get(0)?,
-            sleeves: row
-                .get::<_, Option<String>>(4)?
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?
-                .as_ref(),
+            at,
+            sleeves: sleeves.as_ref(),
             cash: &cash,
             equity: &equity,
             stale_marks: row

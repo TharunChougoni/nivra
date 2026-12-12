@@ -140,15 +140,14 @@ fn e2e_rollover_admission_and_equity_checkpoint_restore() {
         let equity_db = equity::open(&c.directory).unwrap();
         equity::restore(&equity_db, c.session, &mut series).unwrap();
 
-        let sleeves = std::collections::BTreeMap::from_iter(SleeveId::ALL.map(|sleeve| {
-            (
-                sleeve,
-                web::SleeveCheckpoint {
-                    equity: p.sleeve_equity(sleeve).unwrap(),
-                    stale_marks: 0,
-                },
-            )
-        }));
+        let sleeves = equity::sleeves(&p, at + 20_000).unwrap();
+        let total = sleeves
+            .values()
+            .try_fold(nivra_core::finance::Amount::ZERO, |sum, s| {
+                sum.checked_add(s.equity)
+            })
+            .unwrap();
+        assert_eq!(total, p.equity().unwrap(), "sleeves add up to the account");
         let cp2 = EquityCheckpoint {
             sleeves: Some(&sleeves),
             at: at + 20_000,

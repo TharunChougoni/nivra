@@ -7,6 +7,7 @@ import {
   TOOL_LABELS,
   TRIGGER_LABELS,
   TURN_ERROR_LABELS,
+  deskLabel,
   hostDecision,
   instrumentName,
   plain,
@@ -310,4 +311,24 @@ test("lane turns show the request beside the host's recorded decision", () => {
   );
   // An equity request with no recorded selection reports nothing was asked.
   assert.equal(requestedText({ turn_id: "e", lane: "desk" }), null);
+});
+
+test("desk refusals read as sentences, not codes", () => {
+  for (const refusal of [
+    "desk_decision_policy_unavailable",
+    "desk_decision_session_ended",
+    "strategy_not_found",
+  ]) {
+    const text = deskLabel({ sleeve: "options", choice: null, state: "refused", refusal });
+    assert.doesNotMatch(text, /_|Policy unavailable|Strategy not found/);
+  }
+  assert.equal(
+    deskLabel({
+      sleeve: "options",
+      choice: null,
+      state: "refused",
+      refusal: "desk_decision_policy_unavailable",
+    }),
+    "Stand down · Refused · This sleeve has no strategy policy",
+  );
 });
