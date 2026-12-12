@@ -73,6 +73,44 @@ pub(super) fn strip_clocks(value: &mut Value) {
 
 /// Revision of the given lane journals, from file metadata only. A missing
 /// file contributes a fixed `absent` marker.
+/// The newest pi session file a lane is writing, so a turn still running moves
+/// the lane chat's revision as it works, not only when it is journaled at its
+/// end. Covers the book's `model/agent/pi/<lane>/` and the research loop's
+/// `<sessions_root>/research/pi/<folder>/<day>/`.
+fn live_sessions(root: Option<&Path>) -> Value {
+    let Some(root) = root else {
+        return json!("absent");
+    };
+    let research = root.parent().map(|sessions| sessions.join("research/pi"));
+    json!([
+        newest_session(&root.join("model/agent/pi"), 1),
+        research.map_or(Value::Null, |dir| newest_session(&dir, 2)),
+    ])
+}
+
+/// Size and modification time of the most recently written `*.jsonl` file
+/// up to `depth` directories below `dir`.
+fn newest_session(dir: &Path, depth: u8) -> Value {
+    use std::os::unix::fs::MetadataExt;
+    let mut newest: Option<(i64, i64, u64)> = None;
+    let mut pending = vec![(dir.to_path_buf(), depth)];
+    while let Some((dir, depth)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() && depth > 0 {
+                pending.push((entry.path(), depth - 1));
+            } else if meta.is_file() && entry.file_name().to_string_lossy().ends_with(".jsonl") {
+                let stamp = (meta.mtime(), meta.mtime_nsec(), meta.len());
+                newest = newest.max(Some(stamp));
+            }
+        }
+    }
+    newest.map_or(Value::Null, |(secs, nanos, len)| json!([secs, nanos, len]))
+}
+
 fn agent_revision(root: Option<&Path>, files: &[&str]) -> String {
     let stats = files
         .iter()
@@ -159,6 +197,9 @@ pub(crate) fn revisions(view: &Value, root: Option<&Path>) -> Value {
         "health": short_hash(&[&health]),
         "alerts": with_identity(&[&alerts]),
         "agent": agent_revision(root, &AGENT_FILES),
-        "agent_turns": agent_revision(root, &AGENT_FILES[..1]),
+        "agent_turns": short_hash(&[
+            &json!(agent_revision(root, &AGENT_FILES[..1])),
+            &live_sessions(root),
+        ]),
     })
 }

@@ -302,7 +302,12 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
     };
     use crate::runtime::autoresearch::{TurnKind, funnel};
 
-    struct Scripted(Vec<(TurnKind, Option<String>, Value)>);
+    /// Records each turn's brief and the loop state published while it ran.
+    struct Scripted(
+        Vec<(TurnKind, Option<String>, Value)>,
+        Option<std::path::PathBuf>,
+        Vec<Value>,
+    );
     impl Turns for Scripted {
         fn run(&mut self, plan: &TurnPlan) -> Result<TurnEnd> {
             self.0.push((
@@ -310,6 +315,12 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
                 plan.model.as_ref().map(|m| m.id.clone()),
                 plan.brief.clone(),
             ));
+            if let Some(root) = &self.1 {
+                let state = nivra_store::research_memory::Store::open_read_only(root)?
+                    .loop_state()?
+                    .unwrap_or_default();
+                self.2.push(state["report"]["state"].clone());
+            }
             Ok(TurnEnd {
                 result: TurnResult::Ok,
                 calls: 1,
@@ -365,7 +376,11 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         now: ist("2026-12-10", 21, 0),
     })?;
 
-    let mut turns = Scripted(Vec::new());
+    let mut turns = Scripted(
+        Vec::new(),
+        Some(autoresearch::research_root(&c)?),
+        Vec::new(),
+    );
     let run_step = |at: i64, turns: &mut Scripted| {
         let clock = move || at;
         let mut tape = |_| Ok(true);
@@ -422,6 +437,15 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         ]
     );
     assert_eq!(turns.0[0].2["kind"], "autoresearch_plan");
+    // While a turn runs, the published loop state names it.
+    assert_eq!(
+        turns.2,
+        [
+            json!("plan_turn_running"),
+            json!("goal_turn_running"),
+            json!("goal_turn_running")
+        ]
+    );
     assert_eq!(turns.0[0].2["ideas_dir"], "ideas/2026-12-10");
     assert_eq!(
         turns.0[1].2["night_plan"]["ideas"],
@@ -537,7 +561,7 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         json!({"goal_turns_without_backtest":2,"night_ends_at":2})
     );
     // Two goal turns in a row ran no backtest, so the night stops there.
-    let mut more = Scripted(Vec::new());
+    let mut more = Scripted(Vec::new(), None, Vec::new());
     let clock = move || ist("2026-12-10", 23, 30);
     let mut tape = |_| Ok(true);
     let report = step(&mut Step {

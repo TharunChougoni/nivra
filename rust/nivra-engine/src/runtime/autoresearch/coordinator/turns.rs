@@ -146,6 +146,20 @@ pub(super) fn gated_turn(
     if let Err(reason) = store.reserve_turn(&key, day, reserve_calls, reserved, &limits, now)? {
         return Ok(Err(reason));
     }
+    // Publish the running turn before the model is asked, so the dashboard
+    // shows it for the hours a turn can run instead of the last finished step.
+    let mut state = store.loop_state()?.unwrap_or_else(|| json!({}));
+    state["at_ms"] = json!(now);
+    state["owner"] = json!(s.owner);
+    state["report"] = json!({
+        "state": match plan.kind {
+            TurnKind::Plan => "plan_turn_running",
+            TurnKind::Goal => "goal_turn_running",
+            TurnKind::SkillReview => "skill_review_running",
+        },
+        "next_step_ms": now,
+    });
+    store.set_loop_state(&state)?;
     plan.calls = reserve_calls;
     plan.cost_usd = reserved as f64 / 1_000_000.0;
     plan.day_budget = Some(ResearchDayBudget {

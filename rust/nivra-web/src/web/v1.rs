@@ -22,6 +22,7 @@ mod transcript;
 use book::*;
 use market::*;
 use ops::*;
+pub(crate) use revision::revisions;
 use revision::*;
 pub(crate) use series::ArchiveReader;
 use series::*;

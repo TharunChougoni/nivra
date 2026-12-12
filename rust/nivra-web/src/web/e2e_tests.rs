@@ -693,6 +693,16 @@ fn e2e_agent_selection_research_workspace_jail_and_rollover() {
         .collect();
     assert_eq!(models, ["gpt-6.3-astra", "deepseek"]);
     assert!(chat.to_string().contains("plan-call"), "{chat}");
+    // A turn still running moves the lane chat's revision as its pi session
+    // grows, so an open chat refetches before the turn is journaled.
+    let turns_revision =
+        || crate::web::v1::revisions(&json!({}), Some(day1.as_path()))["agent_turns"].clone();
+    let before = turns_revision();
+    let goal = sessions.join("research/pi/research/2026-10-29/2026-10-29T17-05-00-000Z_goal.jsonl");
+    let mut body = fs::read_to_string(&goal).unwrap();
+    body.push_str(&format!("{}\n", json!({"type":"message","timestamp":"2026-10-29T17:06:00.000Z","message":{"role":"assistant","stopReason":"toolUse","content":[]}})));
+    fs::write(&goal, body).unwrap();
+    assert_ne!(turns_revision(), before);
 
     // Moving SessionRoot follows rollover to day2 without server restart.
     session_root.set(day2);
