@@ -23,7 +23,7 @@ pub struct QualificationRecord {
 }
 
 const SCORE: &str = "SELECT version,sleeve,slot,session,evidence,net_pnl,trades,drawdown_bps,
-    actions,refusals,calls,failures,regime_tags,conclusive,reason,report_sha256,recorded_ms
+    actions,refusals,calls,failures,regime_tags,inconclusive,report_sha256,recorded_ms
     FROM scoreboard";
 
 fn invalid<T>(_: T) -> rusqlite::Error {
@@ -53,10 +53,9 @@ fn score_row(r: &Row<'_>) -> rusqlite::Result<ScoreboardRow> {
         calls: count(10)?,
         failures: count(11)?,
         regime_tags: serde_json::from_str(&r.get::<_, String>(12)?).map_err(invalid)?,
-        conclusive: r.get(13)?,
-        reason: r.get(14)?,
-        report_sha256: r.get(15)?,
-        recorded_at_ms: r.get(16)?,
+        inconclusive: r.get(13)?,
+        report_sha256: r.get(14)?,
+        recorded_at_ms: r.get(15)?,
     })
 }
 
@@ -69,9 +68,9 @@ impl Store {
     pub fn record_score(&mut self, row: &ScoreboardRow) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO scoreboard(version,sleeve,slot,session,evidence,net_pnl,trades,
-                drawdown_bps,actions,refusals,calls,failures,regime_tags,conclusive,reason,
+                drawdown_bps,actions,refusals,calls,failures,regime_tags,inconclusive,
                 report_sha256,recorded_ms)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![
                 row.version,
                 row.sleeve.as_str(),
@@ -86,8 +85,7 @@ impl Store {
                 count(row.calls)?,
                 count(row.failures)?,
                 serde_json::to_string(&row.regime_tags)?,
-                row.conclusive,
-                row.reason,
+                row.inconclusive,
                 row.report_sha256,
                 row.recorded_at_ms,
             ],
@@ -105,26 +103,20 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The versions that already have a row for `sleeve`, `slot` and `session`.
+    /// The versions, with their options slot, that already have a row for
+    /// `sleeve` and `session`.
     pub fn scored(
         &self,
         sleeve: SleeveId,
-        slot: Option<SessionSlot>,
         session: NaiveDate,
-    ) -> Result<BTreeSet<String>> {
-        let mut statement = self.db.prepare(
-            "SELECT version FROM scoreboard WHERE sleeve=?1 AND ifnull(slot,'')=ifnull(?2,'')
-             AND session=?3",
-        )?;
+    ) -> Result<BTreeSet<(String, Option<SessionSlot>)>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT version, slot FROM scoreboard WHERE sleeve=?1 AND session=?2")?;
         Ok(statement
-            .query_map(
-                params![
-                    sleeve.as_str(),
-                    slot.map(SessionSlot::as_str),
-                    session.to_string()
-                ],
-                |r| r.get(0),
-            )?
+            .query_map(params![sleeve.as_str(), session.to_string()], |r| {
+                Ok((r.get(0)?, slot(r.get(1)?)?))
+            })?
             .collect::<rusqlite::Result<_>>()?)
     }
 

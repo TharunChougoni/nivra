@@ -493,14 +493,8 @@ impl RiskState {
         ) else {
             return Ok(None);
         };
-        let (measured_baseline, loss) = measured(*baseline, equity)?;
-        if measured_baseline <= Amount::ZERO {
-            return Ok(None);
-        }
-        Ok(Some((
-            loss.max(Amount::ZERO),
-            bps(measured_baseline, whole(points))?,
-        )))
+        Ok(SleeveSessionLoss::measure(*baseline, equity, points)?
+            .map(|loss| (loss.loss, loss.limit)))
     }
 
     /// What `sleeve` may still lose this session before its daily loss latch
@@ -513,7 +507,7 @@ impl RiskState {
         equity: Equity,
     ) -> Result<Option<Amount>> {
         self.sleeve_loss(policy, sleeve, equity)?
-            .map(|(loss, limit)| Ok(limit.checked_sub(loss)?.max(Amount::ZERO)))
+            .map(|(loss, limit)| SleeveSessionLoss { loss, limit }.room())
             .transpose()
     }
 
@@ -540,6 +534,41 @@ impl RiskState {
             *stamps = kept;
         }
         Ok(())
+    }
+}
+
+/// One sleeve's loss this session and the daily loss limit its latch fires
+/// above. The live book and the option evidence replay both measure it here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SleeveSessionLoss {
+    /// The loss below the session baseline, floored at zero.
+    pub loss: Amount,
+    pub limit: Amount,
+}
+
+impl SleeveSessionLoss {
+    /// The loss of `equity` against the sleeve's session `baseline`, like with
+    /// like, and `loss_bps` of that baseline as the limit. `None` without a
+    /// positive baseline to measure against.
+    pub fn measure(baseline: Equity, equity: Equity, loss_bps: u32) -> Result<Option<Self>> {
+        let (measured_baseline, loss) = measured(baseline, equity)?;
+        if measured_baseline <= Amount::ZERO {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            loss: loss.max(Amount::ZERO),
+            limit: bps(measured_baseline, whole(loss_bps))?,
+        }))
+    }
+
+    /// What the sleeve may still lose before its latch fires, floored at zero.
+    pub fn room(self) -> Result<Amount> {
+        Ok(self.limit.checked_sub(self.loss)?.max(Amount::ZERO))
+    }
+
+    /// Whether the daily loss latch fires.
+    pub fn breached(self) -> bool {
+        self.loss > self.limit
     }
 }
 

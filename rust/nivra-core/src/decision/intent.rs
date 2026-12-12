@@ -1,8 +1,10 @@
 use crate::book::{Product, SleeveId};
 use crate::execution::{ExitIntent, Instrument, Portfolio, Result};
+use crate::finance::CostStack;
 use crate::finance::{Amount, CostKind, CostOrder, FinancialError, Money, Price, Side};
-use crate::market::{OptionOrder, PaperMandate, Segment};
-use crate::sleeve::{self, HoldingRisk, SizingInput};
+use crate::market::{NiftyOptionMandate, OptionContract, OptionOrder, PaperMandate, Segment};
+use crate::sleeve::{self, HoldingRisk, SizingInput, SizingPolicy};
+use crate::time::ExchangeDate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -68,23 +70,68 @@ impl From<Value> for Intent {
     }
 }
 
-/// Sleeve state a plan's earlier accepted actions have already used. Every
-/// action of one plan trades for `sleeve`.
-struct Reserved {
-    sleeve: SleeveId,
-    cash: BTreeMap<SleeveId, Amount>,
+/// Refusals only a wrong script causes. The others say what the book could
+/// hold or afford.
+pub const CONTRACT_REFUSALS: [&str; 13] = [
+    "action_schema",
+    "action_allowlist",
+    "action_bounds",
+    "action_price_tick",
+    "action_stop_required",
+    "action_strategy_buy_units",
+    "action_time_exit_expired",
+    "action_sell_units",
+    "action_sell_unheld",
+    "action_zero_units",
+    "action_revise_unheld",
+    "action_revise_empty",
+    "size_stop_not_below_price",
+];
+
+/// What the planner's action checks read of the book that trades for one
+/// sleeve. The paper book fills it from its ledger; the option replay and the
+/// option backtest fill it from their own books, so each judges an action by
+/// the same rules. A plan's accepted actions use up its cash, loss room and
+/// holdings, so a later action of the same plan sees them spent.
+pub struct ActionBook<'a> {
+    pub sleeve: SleeveId,
+    /// The sleeve's spendable cash.
+    pub cash: Amount,
+    /// The sleeve's cash and its lots at their marks.
+    pub equity: Amount,
     /// The sleeve's daily loss room less the stop loss of the plan's earlier
     /// buys. `None` where no daily loss latch can fire.
-    loss_room: Option<Amount>,
-    held: BTreeMap<String, ReservedPosition>,
+    pub loss_room: Option<Amount>,
+    /// The sleeve's sizing policy, or why it has none.
+    pub sizing: std::result::Result<&'a SizingPolicy, &'static str>,
+    /// The fee policy of the sleeve's segment, when the book has one.
+    pub fees: Option<CostStack>,
+    pub options: Option<OptionScope<'a>>,
+    /// The contract each held option lot recorded at entry. It comes before
+    /// the catalog's.
+    pub recorded: BTreeMap<&'a str, &'a OptionContract>,
+    /// Every held lot of the book, in any sleeve, by instrument key.
+    pub held: BTreeMap<String, HeldLot>,
 }
-struct ReservedPosition {
-    sleeve: SleeveId,
-    product: Product,
-    risk: HoldingRisk,
-    exit: ExitIntent,
-    exiting: bool,
+
+/// The option catalog of the session an action trades in.
+pub struct OptionScope<'a> {
+    pub session: ExchangeDate,
+    pub mandate: NiftyOptionMandate<'a>,
+    pub contracts: &'a BTreeMap<String, OptionContract>,
 }
+
+/// One held lot as the action checks read it.
+#[derive(Clone)]
+pub struct HeldLot {
+    pub sleeve: SleeveId,
+    pub product: Product,
+    pub risk: HoldingRisk,
+    pub exit: ExitIntent,
+    /// A protective exit fired and waits to fill.
+    pub exiting: bool,
+}
+
 pub fn validate_actions(
     sleeve: SleeveId,
     actions: Vec<Intent>,
@@ -97,22 +144,36 @@ pub fn validate_actions(
     if actions.is_empty() {
         return Ok(Vec::new());
     }
-    let costs = p.costs.clone().ok_or("paper_costs_required")?;
+    let costs = p.costs.as_ref().ok_or("paper_costs_required")?;
     costs.validate()?;
-    let mut reserved = Reserved {
+    let book = ActionBook {
         sleeve,
-        cash: SleeveId::ALL
-            .into_iter()
-            .map(|s| Ok((s, p.sleeve_spendable_cash(s, now)?)))
-            .collect::<Result<_>>()?,
+        cash: p.sleeve_spendable_cash(sleeve, now)?,
+        equity: p.sleeve_equity(sleeve)?,
         loss_room: p.sleeve_loss_room(sleeve)?,
+        sizing: p
+            .sizing
+            .as_ref()
+            .ok_or("action_sizing_policy_missing")
+            .and_then(|policies| policies.get(sleeve).ok_or("action_sleeve_unfunded")),
+        fees: p.segment_fees(sleeve.segment()).ok(),
+        options: p.options.as_ref().map(|catalog| OptionScope {
+            session: catalog.session,
+            mandate: catalog.mandate(),
+            contracts: &catalog.contracts,
+        }),
+        recorded: p
+            .positions
+            .iter()
+            .filter_map(|(key, held)| held.contract.as_ref().map(|c| (key.as_str(), c)))
+            .collect(),
         held: p
             .positions
             .iter()
             .map(|(k, v)| {
                 Ok((
                     k.clone(),
-                    ReservedPosition {
+                    HeldLot {
                         sleeve: v.sleeve,
                         product: v.product,
                         risk: p.holding_risk(v)?,
@@ -123,70 +184,94 @@ pub fn validate_actions(
             })
             .collect::<Result<_>>()?,
     };
-    Ok(actions
-        .into_iter()
-        .enumerate()
-        .map(|(index, v)| {
-            match check_action(v, p, instruments, now, proposer, ask_units, &mut reserved) {
-                Ok((a, units)) => Verdict {
-                    index,
-                    action: Some(a),
-                    units,
-                    reason: "accepted".into(),
-                },
-                Err(e) => Verdict {
-                    index,
-                    action: None,
-                    units: 0,
-                    reason: match e.to_string().as_str() {
-                        code @ ("action_schema"
-                        | "action_allowlist"
-                        | "action_bounds"
-                        | "action_time_exit_expired"
-                        | "action_stop_required"
-                        | "action_strategy_buy_units"
-                        | "action_sizing_policy_missing"
-                        | "action_sleeve_unfunded"
-                        | "sleeve_positions_full"
-                        | "size_stop_not_below_price"
-                        | "size_below_lot"
-                        | "sleeve_cash_insufficient"
-                        | "size_below_min_order"
-                        | "sizing_policy_exceeded"
-                        | "sleeve_loss_room_insufficient"
-                        | "action_zero_units"
-                        | "action_sell_unheld"
-                        | "action_sell_units"
-                        | "action_index_untradeable"
-                        | "protective_exit_pending"
-                        | "action_revise_unheld"
-                        | "action_revise_empty"
-                        | "action_fee_schedule"
-                        | "action_option_scope"
-                        | "action_option_underlying"
-                        | "action_option_quantity"
-                        | "action_option_short_open"
-                        | "action_option_expiry"
-                        | "action_option_freeze"
-                        | "action_price_tick"
-                        | "action_sleeve_segment"
-                        | "held_by_other_sleeve"
-                        | "held_product_mismatch") => code.to_owned(),
-                        _ => "action_arithmetic_invalid".into(),
-                    },
-                },
-            }
-        })
-        .collect())
+    Ok(book.check(actions, instruments, now, proposer, ask_units))
 }
+
+impl<'a> ActionBook<'a> {
+    /// Judge each action in order, as the planner judges a plan.
+    pub fn check(
+        mut self,
+        actions: Vec<Intent>,
+        instruments: &[Instrument],
+        now: i64,
+        proposer: Proposer,
+        ask_units: &dyn Fn(&str) -> Option<u64>,
+    ) -> Vec<Verdict> {
+        actions
+            .into_iter()
+            .enumerate()
+            .map(|(index, v)| {
+                match check_action(v, &mut self, instruments, now, proposer, ask_units) {
+                    Ok((a, units)) => Verdict {
+                        index,
+                        action: Some(a),
+                        units,
+                        reason: "accepted".into(),
+                    },
+                    Err(e) => Verdict {
+                        index,
+                        action: None,
+                        units: 0,
+                        reason: match e.to_string().as_str() {
+                            code @ ("action_schema"
+                            | "action_allowlist"
+                            | "action_bounds"
+                            | "action_time_exit_expired"
+                            | "action_stop_required"
+                            | "action_strategy_buy_units"
+                            | "action_sizing_policy_missing"
+                            | "action_sleeve_unfunded"
+                            | "sleeve_positions_full"
+                            | "size_stop_not_below_price"
+                            | "size_below_lot"
+                            | "sleeve_cash_insufficient"
+                            | "size_below_min_order"
+                            | "sizing_policy_exceeded"
+                            | "sleeve_loss_room_insufficient"
+                            | "action_zero_units"
+                            | "action_sell_unheld"
+                            | "action_sell_units"
+                            | "action_index_untradeable"
+                            | "protective_exit_pending"
+                            | "action_revise_unheld"
+                            | "action_revise_empty"
+                            | "action_fee_schedule"
+                            | "action_option_scope"
+                            | "action_option_underlying"
+                            | "action_option_quantity"
+                            | "action_option_short_open"
+                            | "action_option_expiry"
+                            | "action_option_freeze"
+                            | "action_price_tick"
+                            | "action_sleeve_segment"
+                            | "held_by_other_sleeve"
+                            | "held_product_mismatch") => code.to_owned(),
+                            _ => "action_arithmetic_invalid".into(),
+                        },
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// The option contract of `key`: the held lot's recorded one, else the
+    /// catalog's.
+    fn contract(&self, key: &str) -> Option<&'a OptionContract> {
+        self.recorded.get(key).copied().or_else(|| {
+            self.options
+                .as_ref()
+                .and_then(|scope| scope.contracts.get(key))
+        })
+    }
+}
+
 fn check_action(
     v: Intent,
-    p: &Portfolio,
+    book: &mut ActionBook<'_>,
     instruments: &[Instrument],
     now: i64,
     proposer: Proposer,
     ask_units: &dyn Fn(&str) -> Option<u64>,
-    reserved: &mut Reserved,
 ) -> Result<(Action, u64)> {
     let a = v.action.ok_or("action_schema")?;
     let i = instruments
@@ -208,12 +293,12 @@ fn check_action(
         return Err("action_bounds".into());
     }
     let buy = matches!(a.side, PlanSide::Buy);
-    let sleeve = reserved.sleeve;
+    let sleeve = book.sleeve;
     if Segment::from_key(&i.key) != Some(sleeve.segment()) {
         return Err("action_sleeve_segment".into());
     }
     let product = sleeve.entry_product();
-    let held = reserved.held.get(&i.key);
+    let held = book.held.get(&i.key);
     if let Some(held) = held {
         if held.sleeve != sleeve {
             return Err("held_by_other_sleeve".into());
@@ -236,24 +321,16 @@ fn check_action(
         if a.exit_intent == ExitIntent::default() {
             return Err("action_revise_empty".into());
         }
-        let held = reserved
-            .held
-            .get_mut(&i.key)
-            .ok_or("action_revise_unheld")?;
+        let held = book.held.get_mut(&i.key).ok_or("action_revise_unheld")?;
         if let Some((old, stop)) = held.exit.stop.zip(exit.stop)
             && stop < old
         {
-            let policy = p
-                .sizing
-                .as_ref()
-                .ok_or("action_sizing_policy_missing")?
-                .get(sleeve)
-                .ok_or("action_sleeve_unfunded")?;
-            let costs = p.fee_policy(&i.key).map_err(|_| "action_fee_schedule")?;
+            let policy = book.sizing?;
+            let costs = book.fees.clone().ok_or("action_fee_schedule")?;
             let fill = Portfolio::execution_with_costs(stop, i.tick, false, &costs)?;
             if !held.risk.fits_stop(
                 policy,
-                p.sleeve_equity(sleeve)?,
+                book.equity,
                 Amount::from_integer(1),
                 fill,
                 &costs,
@@ -282,8 +359,8 @@ fn check_action(
         return Err("action_index_untradeable".into());
     }
     let is_fo = segment == Some(Segment::NseFo);
-    let fees = p.fee_policy(&i.key).map_err(|_| "action_fee_schedule")?;
-    let option = p.option_contract(&i.key);
+    let fees = book.fees.clone().ok_or("action_fee_schedule")?;
+    let option = book.contract(&i.key);
     if is_fo && option.is_none() {
         return Err("action_option_scope".into());
     }
@@ -296,20 +373,15 @@ fn check_action(
         if matches!(proposer, Proposer::Strategy) && a.units.is_some() {
             return Err("action_strategy_buy_units".into());
         }
-        let policy = p
-            .sizing
-            .as_ref()
-            .ok_or("action_sizing_policy_missing")?
-            .get(sleeve)
-            .ok_or("action_sleeve_unfunded")?;
-        let opened = reserved
+        let policy = book.sizing?;
+        let opened = book
             .held
             .values()
             .filter(|held| held.sleeve == sleeve)
             .count();
         let input = SizingInput {
-            sleeve_equity: p.sleeve_equity(sleeve)?,
-            sleeve_cash: reserved.cash[&sleeve],
+            sleeve_equity: book.equity,
+            sleeve_cash: book.cash,
             open_positions: u32::try_from(opened)?,
             opens_position: held.is_none(),
             held_value: max_price.amount().checked_mul(Amount::from_unsigned(
@@ -324,7 +396,7 @@ fn check_action(
             costs: &fees,
             kind,
             conviction: a.conviction.unwrap_or(Amount::from_integer(1)),
-            loss_room: reserved.loss_room,
+            loss_room: book.loss_room,
         };
         sleeve::size(policy, &input, a.units)?.map_err(|refusal| refusal.code())?
     } else {
@@ -334,16 +406,16 @@ fn check_action(
         return Err("action_zero_units".into());
     }
     if let Some(contract) = option {
-        let catalog = p.options.as_ref().ok_or("action_option_scope")?;
+        let scope = book.options.as_ref().ok_or("action_option_scope")?;
         let order = OptionOrder {
             contract,
             buy,
             units,
             held_units: held.map_or(0, |held| held.risk.units),
-            today: catalog.session,
+            today: scope.session,
         };
         PaperMandate::NiftyOptionLong
-            .admit_option(&order, &catalog.mandate())
+            .admit_option(&order, &scope.mandate)
             .map_err(option_action_reason)?;
     }
     if buy {
@@ -354,9 +426,8 @@ fn check_action(
             fees.charge(CostOrder::of(Side::Buy, kind, Money::try_from(notional)?))?
                 .amount(),
         )?;
-        let cash = reserved.cash.get_mut(&sleeve).ok_or("action_sleeve")?;
-        *cash = cash.checked_sub(cost)?;
-        if let Some(room) = reserved.loss_room.as_mut() {
+        book.cash = book.cash.checked_sub(cost)?;
+        if let Some(room) = book.loss_room.as_mut() {
             let stop = exit.stop.ok_or("action_stop_required")?;
             let stop_fill = Portfolio::execution_with_costs(stop, i.tick, false, &fees)?;
             let loss = HoldingRisk::default()
@@ -364,20 +435,17 @@ fn check_action(
                 .loss_at_stop(stop_fill, &fees, kind)?;
             *room = room.checked_sub(loss)?.max(Amount::ZERO);
         }
-        let held = reserved
-            .held
-            .entry(i.key.clone())
-            .or_insert_with(|| ReservedPosition {
-                sleeve,
-                product,
-                risk: HoldingRisk::default(),
-                exit: ExitIntent::default(),
-                exiting: false,
-            });
+        let held = book.held.entry(i.key.clone()).or_insert_with(|| HeldLot {
+            sleeve,
+            product,
+            risk: HoldingRisk::default(),
+            exit: ExitIntent::default(),
+            exiting: false,
+        });
         held.risk = held.risk.add(units, cost)?;
         held.exit = exit;
     } else {
-        let held = reserved.held.get_mut(&i.key).ok_or("action_sell_unheld")?;
+        let held = book.held.get_mut(&i.key).ok_or("action_sell_unheld")?;
         held.risk.units = held
             .risk
             .units
@@ -385,7 +453,7 @@ fn check_action(
             .ok_or("action_sell_units")?;
         // Reserve the remaining basis conservatively until the sell actually fills.
         if held.risk.units == 0 {
-            reserved.held.remove(&i.key);
+            book.held.remove(&i.key);
         }
     }
     Ok((a, units))

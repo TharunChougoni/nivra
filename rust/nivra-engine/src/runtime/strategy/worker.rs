@@ -1,7 +1,7 @@
 //! Persistent strategy worker: a hardened `nivra strategy-worker` process with
 //! one I/O thread, bounded binary frames via `nivra_luau::stream::Stream`, a
 //! monotonic per-call deadline, backoff and quarantine.
-use super::{Failure, accept};
+use super::{Failure, planner_actions};
 use crate::runtime::{
     controller_events::{Event, Notify},
     harness::research::worker_program,
@@ -142,7 +142,7 @@ pub(crate) struct WorkerReply {
 impl WorkerReply {
     /// The actions the decision cycle may judge.
     pub(crate) fn actions(self, instruments: &[Instrument]) -> Result<Vec<Value>, &'static str> {
-        accept(self.outcome?, instruments)
+        planner_actions(self.outcome?, instruments)
     }
 }
 

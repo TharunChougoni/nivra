@@ -31,7 +31,7 @@ mod tests;
 mod trail;
 
 pub use admit::{BookView, RiskAction, RiskBook, RiskRefusal};
-pub use state::{Coverage, Equity, RiskReport, RiskState};
+pub use state::{Coverage, Equity, RiskReport, RiskState, SleeveSessionLoss};
 pub use trail::trailed_stop;
 
 pub(crate) const SOURCES: &[&[u8]] = &[

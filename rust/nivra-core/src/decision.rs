@@ -38,7 +38,10 @@ mod option_entry;
 mod protection;
 mod sleeve;
 
-pub use intent::{Action, Intent, PlanSide, Proposer, Verdict, validate_actions};
+pub use intent::{
+    Action, ActionBook, CONTRACT_REFUSALS, HeldLot, Intent, OptionScope, PlanSide, Proposer,
+    Verdict, validate_actions,
+};
 pub use option_entry::OptionEntryTerms;
 pub(crate) use protection::apply_receipt_with_entries;
 pub use protection::{

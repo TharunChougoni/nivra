@@ -7,7 +7,10 @@
 //! options-entries/<strategy_id>.json   one accepted options version
 //! ```
 //!
-//! The desk lane selects one with `strategy_select(sleeve: "options")`; the
+//! A registered version is a candidate in shadow. The nightly scoreboard
+//! replays it on its slot of each recorded session, and once it has the
+//! configured clean shadow sessions it is eligible for that slot. The desk
+//! lane selects an eligible one with `strategy_select(sleeve: "options")`; the
 //! options executor then runs it in place of a configured reference. An owner
 //! disable refuses it. Paper only.
 use super::{
@@ -16,7 +19,8 @@ use super::{
     strategy_id, write_new,
 };
 use crate::runtime::Result;
-use nivra_core::book::SessionSlot;
+use nivra_core::book::{SessionSlot, SleeveId};
+use nivra_core::qualification::Rung;
 use nivra_research::option_backtest::{Metrics, Report};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -279,19 +283,23 @@ impl Library {
         Ok(entries)
     }
 
-    /// The options entries the lane may select now, newest first. When `slot`
-    /// is given, only entries proved for that session slot are returned.
+    /// The options entries the lane may select now, newest first: eligible
+    /// for their slot, not disabled and still passing review. When `slot` is
+    /// given, only entries proved for that session slot are returned.
     pub(crate) fn selectable_options(
         &self,
         slot: Option<SessionSlot>,
     ) -> Result<Vec<OptionsEntry>> {
-        let disabled = disabled(&self.controls()?);
+        let rungs = self.rungs()?;
         let mut selectable = Vec::new();
         for entry in self.options_entries()?.into_iter().rev() {
-            if slot.is_some_and(|want| entry.slot != want) {
+            if slot.is_some_and(|want| entry.slot != want)
+                || rungs.rung(&entry.strategy_id, SleeveId::Options, Some(entry.slot))
+                    != Rung::Eligible
+            {
                 continue;
             }
-            if !disabled.contains(&entry.strategy_id) && self.options_refusal(&entry)?.is_none() {
+            if self.options_refusal(&entry)?.is_none() {
                 selectable.push(entry);
             }
         }
@@ -300,7 +308,8 @@ impl Library {
 
     /// The options entry `id` (or a unique prefix of eight or more
     /// characters) names for `slot` (or any slot when `None`), when it can run
-    /// here: not disabled and still passing the current review. The inner
+    /// here: not disabled, eligible for its slot and still passing the
+    /// current review. The inner
     /// error is the refusal code.
     pub(crate) fn runnable_options(
         &self,
@@ -319,16 +328,25 @@ impl Library {
             (None, _) => return Ok(Err("strategy_not_found")),
             (Some(_), Some(_)) => return Ok(Err("strategy_id_ambiguous")),
         };
-        if disabled(&self.controls()?).contains(&entry.strategy_id) {
-            return Ok(Err("strategy_disabled"));
+        if let Some(reason) = self.options_refusal(&entry)? {
+            return Ok(Err(reason));
         }
-        Ok(match self.options_refusal(&entry)? {
-            Some(reason) => Err(reason),
-            None => Ok(entry),
-        })
+        if self
+            .rungs()?
+            .rung(&entry.strategy_id, SleeveId::Options, Some(entry.slot))
+            != Rung::Eligible
+        {
+            return Ok(Err("strategy_not_qualified"));
+        }
+        Ok(Ok(entry))
     }
 
-    fn options_refusal(&self, entry: &OptionsEntry) -> Result<Option<&'static str>> {
+    /// Why `entry` cannot run here whatever its rung: the owner disabled it,
+    /// or its review no longer holds for this build.
+    pub(crate) fn options_refusal(&self, entry: &OptionsEntry) -> Result<Option<&'static str>> {
+        if disabled(&self.controls()?).contains(&entry.strategy_id) {
+            return Ok(Some("strategy_disabled"));
+        }
         if !entry.review.is_current(&entry.source_sha256) {
             return Ok(Some("strategy_review_changed"));
         }

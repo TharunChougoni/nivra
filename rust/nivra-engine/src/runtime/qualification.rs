@@ -3,8 +3,9 @@
 //! Once a session is sealed, the research loop's step calls [`step`] before
 //! any research turn. Each call does one unit of work under the research
 //! compute slot: one batch of cash intraday versions replayed on the
-//! session's recorded quotes, or one swing version's plan executed at the
-//! session's official open. Only versions registered before the session
+//! session's recorded quotes, one swing version's plan executed at the
+//! session's official open, or the options versions replayed on their slots
+//! of the session's recorded option tape. Only versions registered before the session
 //! opened are scored, so a shadow session never grades a version built on
 //! it. When nothing is left to score, every version's rung is derived from
 //! its rows into `research.sqlite` and published to the library's
@@ -16,16 +17,27 @@ use crate::runtime::strategy_library::qualification::{PublishedRung, Rungs};
 use crate::runtime::strategy_library::{self, Library};
 use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
-use nivra_core::book::SleeveId;
+use nivra_core::book::{SessionSlot, SleeveId};
 use nivra_core::finance::Amount;
 use nivra_core::qualification::{
     self as rules, Baseline, QualificationPolicy, RosterEntry, Rung, ScoreboardRow,
 };
+use nivra_store::market_archive::options::OptionTape;
 use nivra_store::research_memory::Store;
+use serde_json::json;
 use std::collections::BTreeMap;
 
 mod cash;
+mod options;
 mod swing;
+
+pub(crate) use options::archive_tape as archive_option_tape;
+
+/// Reads a sealed session's recorded option tape.
+pub(crate) type OptionTapeReader<'a> = &'a mut dyn FnMut(NaiveDate) -> Result<OptionTape>;
+
+/// A version in one sleeve: its strategy id and, for options, its slot.
+type Key = (String, Option<SessionSlot>);
 
 /// What one step did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,13 +51,15 @@ pub(crate) enum Outcome {
 }
 
 /// One unit of scoreboard work for `session`, then the rungs once none is
-/// left. `stop` asks a running replay to end early.
+/// left. `stop` asks a running replay to end early; `option_tape` reads the
+/// session's recorded option tape when an options version is due.
 pub(crate) fn step(
     c: &Config,
     cfg: &PlannerConfig,
     store: &mut Store,
     session: NaiveDate,
     stop: &dyn Fn() -> bool,
+    option_tape: OptionTapeReader<'_>,
     now: i64,
 ) -> Result<Outcome> {
     let policy = cfg.qualification_policy();
@@ -61,14 +75,18 @@ pub(crate) fn step(
     };
     let cash = cash::due(&due, store)?;
     let swing = swing::due(&due, store)?;
-    if !cash.is_empty() || !swing.is_empty() {
+    let options = options::due(&due, store)?;
+    if !cash.is_empty() || !swing.is_empty() || !options.is_empty() {
         let Some(_slot) = crate::runtime::harness::research::compute_slot(c)? else {
             return Ok(Outcome::Wait("research_compute_busy"));
         };
         if !cash.is_empty() {
             return cash::score(&due, store, &cash);
         }
-        return swing::score(&due, store, &swing[0]);
+        if let Some(version) = swing.first() {
+            return swing::score(&due, store, version);
+        }
+        return options::score(&due, store, &options, option_tape);
     }
     settle(c, store, &library, &policy, now)?;
     Ok(Outcome::Settled)
@@ -94,63 +112,79 @@ impl Due<'_> {
     }
 
     /// The roster for `sleeve` that has no row for the session yet:
-    /// `versions` are `(id, registered_at_ms)` pairs that can run here.
+    /// `versions` are the versions that can run here, each with when it was
+    /// registered, and `running` the ones the sleeve runs now.
     fn unscored(
         &self,
         store: &Store,
         sleeve: SleeveId,
-        versions: Vec<(String, i64)>,
-        running: Option<&str>,
-    ) -> Result<Vec<String>> {
-        let rungs: BTreeMap<String, Rung> = store
+        versions: Vec<(Key, i64)>,
+        running: &[Key],
+    ) -> Result<Vec<Key>> {
+        let rungs: BTreeMap<Key, Rung> = store
             .qualifications()?
             .into_iter()
-            .filter(|r| r.sleeve == sleeve && r.slot.is_none())
-            .map(|r| (r.version, r.qualification.rung))
+            .filter(|r| r.sleeve == sleeve)
+            .map(|r| ((r.version, r.slot), r.qualification.rung))
             .collect();
         // Rows before this session only, so each step on it picks the same
         // roster. Rows come in session order.
-        let mut before: BTreeMap<String, (u32, Amount)> = BTreeMap::new();
+        let mut before: BTreeMap<Key, (u32, Amount)> = BTreeMap::new();
         for row in store.scores(sleeve)? {
             if row.session < self.session {
-                let seen = before.entry(row.version).or_insert((0, row.net_pnl));
+                let seen = before
+                    .entry((row.version, row.slot))
+                    .or_insert((0, row.net_pnl));
                 *seen = (seen.0 + 1, row.net_pnl);
             }
         }
         let entries: Vec<RosterEntry> = versions
             .into_iter()
             .filter(|(_, registered_at_ms)| *registered_at_ms < self.opened_ms())
-            .map(|(version, registered_at_ms)| {
-                let seen = before.get(&version);
+            .map(|(key, registered_at_ms)| {
+                let seen = before.get(&key);
                 RosterEntry {
-                    rung: rungs.get(&version).copied().unwrap_or(Rung::Candidate),
-                    running: running == Some(version.as_str()),
+                    rung: rungs.get(&key).copied().unwrap_or(Rung::Candidate),
+                    running: running.contains(&key),
                     scored_sessions: seen.map_or(0, |seen| seen.0),
                     last_net_pnl: seen.map(|seen| seen.1),
                     registered_at_ms,
-                    version,
+                    version: key.0,
+                    slot: key.1,
                 }
             })
             .collect();
-        let scored = store.scored(sleeve, None, self.session)?;
+        let scored = store.scored(sleeve, self.session)?;
         Ok(
             rules::roster(&entries, self.policy.scoreboard_max_versions as usize)
                 .into_iter()
-                .filter(|version| !scored.contains(version))
+                .filter(|key| !scored.contains(key))
                 .collect(),
         )
     }
 
+    /// Log why a version's run failed on this session.
+    fn note_failure(&self, version: &str, slot: Option<SessionSlot>, reason: &str) {
+        crate::runtime::diagnostics::note(
+            &self.c.directory,
+            self.now,
+            "failure",
+            json!({"stage":"scoreboard","strategy_id":version,"slot":slot,
+                "session":self.session,"reason":reason}),
+        );
+    }
+
     /// A row that could not grade the version on this session.
-    fn inconclusive(&self, version: &str, sleeve: SleeveId, reason: &str) -> ScoreboardRow {
+    fn inconclusive(&self, version: &Key, sleeve: SleeveId, reason: &str) -> ScoreboardRow {
         ScoreboardRow {
-            version: version.to_owned(),
+            version: version.0.clone(),
             sleeve,
-            slot: None,
+            slot: version.1,
             session: self.session,
             evidence: match sleeve {
                 SleeveId::CashSwing => rules::Evidence::SwingDryRun,
-                SleeveId::CashIntraday | SleeveId::Options => rules::Evidence::QuoteReplay,
+                SleeveId::CashIntraday => rules::Evidence::QuoteReplay,
+                SleeveId::Options => rules::Evidence::OptionEvidence,
             },
             net_pnl: Amount::ZERO,
             trades: 0,
@@ -160,8 +194,7 @@ impl Due<'_> {
             calls: 0,
             failures: 0,
             regime_tags: Vec::new(),
-            conclusive: false,
-            reason: Some(reason.to_owned()),
+            inconclusive: Some(reason.to_owned()),
             report_sha256: None,
             recorded_at_ms: self.now,
         }
@@ -173,7 +206,7 @@ fn transient(code: &str) -> bool {
     code.starts_with("archive_") || code == "research_compute_busy"
 }
 
-/// Derive every cash version's rung from its rows, keep it in the store and
+/// Derive every version's rung from its rows, keep it in the store and
 /// publish every stored rung to the library.
 fn settle(
     c: &Config,
@@ -183,7 +216,7 @@ fn settle(
     now: i64,
 ) -> Result<()> {
     let capital = c.sleeves.cash_intraday.capital;
-    let intraday: Vec<(String, Option<u64>)> = library
+    let intraday: Vec<(Key, Option<u64>)> = library
         .entries()?
         .into_iter()
         .map(|entry| {
@@ -191,26 +224,37 @@ fn settle(
                 .ok()
                 .filter(|_| capital > Amount::ZERO)
                 .map(|drawdown| rules::bps_of(drawdown, capital));
-            (entry.strategy_id, holdout)
+            ((entry.strategy_id, None), holdout)
         })
         .collect();
-    let swing: Vec<(String, Option<u64>)> = library
+    let swing: Vec<(Key, Option<u64>)> = library
         .swing_entries()?
         .into_iter()
         .map(|entry| {
             let holdout = library.swing_holdout_drawdown_bps(&entry);
-            (entry.strategy_id, holdout)
+            ((entry.strategy_id, None), holdout)
+        })
+        .collect();
+    // An options version's baseline is its accepted backtest's worst
+    // drawdown at the normal spread.
+    let options: Vec<(Key, Option<u64>)> = library
+        .options_entries()?
+        .into_iter()
+        .map(|entry| {
+            let holdout = entry.summary["normal_spread"]["max_drawdown_bps"].as_u64();
+            ((entry.strategy_id, Some(entry.slot)), holdout)
         })
         .collect();
     for (sleeve, versions) in [
         (SleeveId::CashIntraday, intraday),
         (SleeveId::CashSwing, swing),
+        (SleeveId::Options, options),
     ] {
         let rows = store.scores(sleeve)?;
-        for (version, holdout_drawdown_bps) in versions {
+        for ((version, slot), holdout_drawdown_bps) in versions {
             let mine: Vec<ScoreboardRow> = rows
                 .iter()
-                .filter(|row| row.version == version)
+                .filter(|row| row.version == version && row.slot == slot)
                 .cloned()
                 .collect();
             let baseline = Baseline {
@@ -218,7 +262,7 @@ fn settle(
                 capital: c.sleeves.terms(sleeve).capital,
             };
             let q = rules::derive(policy, sleeve, &baseline, &mine);
-            store.set_qualification(&version, sleeve, None, &q, now)?;
+            store.set_qualification(&version, sleeve, slot, &q, now)?;
         }
     }
     // Every stored rung is published, the options slots' included.

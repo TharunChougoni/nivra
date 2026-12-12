@@ -7,15 +7,11 @@
 use super::Result;
 pub(crate) use nivra_core::decision::ActionResult;
 use nivra_core::{
-    execution::{Instrument, Scanner},
-    finance::Amount,
+    execution::Scanner,
     market::MAX_FINANCIAL_AGE_MS,
     strategy::{Feature, StrategySpec, extract_features_with_lookback, rank},
 };
-use nivra_luau::luau::{
-    LuauError, LuauErrorCode,
-    action::{ActionExitIntent, ActionOutput},
-};
+use nivra_luau::luau::{LuauError, LuauErrorCode};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap, io::Write, os::unix::fs::OpenOptionsExt, path::Path, process::ExitCode,
@@ -29,7 +25,7 @@ pub(crate) mod selection;
 pub(crate) mod worker;
 
 pub(crate) use nivra_luau::luau::action::{
-    ACTION_ABI as ABI, MAX_ACTIONS, action_runner_sha256 as runner_sha256,
+    ACTION_ABI as ABI, MAX_ACTIONS, action_runner_sha256 as runner_sha256, planner_actions,
 };
 pub(crate) use observation::{Market, Observation};
 pub(crate) use worker::{Worker, WorkerConfig, WorkerKey};
@@ -106,47 +102,6 @@ impl From<LuauError> for Failure {
             message: error.to_string(),
         }
     }
-}
-
-/// Turn a script's actions into the planner actions the decision cycle judges.
-/// A worker ran untrusted code, so what the VM checked is checked again here.
-pub(crate) fn accept(
-    outputs: Vec<ActionOutput>,
-    instruments: &[Instrument],
-) -> std::result::Result<Vec<Value>, &'static str> {
-    if outputs.len() > MAX_ACTIONS {
-        return Err("strategy_too_many_actions");
-    }
-    if outputs
-        .iter()
-        .any(|action| !instruments.iter().any(|i| i.key == action.instrument_key))
-    {
-        return Err("strategy_unknown_instrument");
-    }
-    let price = |paise: Option<i64>| paise.map(|paise| Amount::from_paise(paise).to_string());
-    Ok(outputs
-        .into_iter()
-        .map(|action| {
-            let ActionExitIntent {
-                target_paise,
-                stop_paise,
-                time_ms,
-            } = action.exit_intent;
-            json!({
-                "instrument_key": action.instrument_key,
-                "side": action.side.as_str(),
-                "units": action.units,
-                "conviction": action.conviction.map(|value| value.to_string()),
-                "max_price": price(action.limit_price_paise),
-                "rationale": action.rationale,
-                "exit_intent": {
-                    "target": price(target_paise),
-                    "stop": price(stop_paise),
-                    "time": time_ms,
-                },
-            })
-        })
-        .collect())
 }
 
 /// `nivra strategy-lab replay-strategy`: replay the source over the tape with

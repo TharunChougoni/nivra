@@ -5,21 +5,28 @@ use super::{
     DrawdownEpisode, Metrics, Result, STRIKES_NEAR, Settings, Spread, TICK_PAISE, Trade,
     YearMetrics, ceil_div,
 };
+use super::{exit_intent, exit_paise};
 use chrono::{Datelike, NaiveDate};
 use nivra_core::{
     book::SleeveId,
+    decision::{
+        ActionBook as PlannerBook, CONTRACT_REFUSALS, HeldLot, Intent, OptionScope, PlanSide,
+        Proposer, Verdict,
+    },
+    execution::Instrument,
     finance::{Amount, CostClass, CostKind, CostOrder, CostStack, Money, Price, Side},
+    market::{InstrumentKind, NiftyOptionMandate, OptionContract},
     quant::OptionKind,
-    sleeve::{HoldingRisk, SizingInput, size},
+    sleeve::HoldingRisk,
     spread::{SpreadModel, SpreadScale},
-    time::ist_minute,
+    time::{ExchangeDate, ist_minute},
 };
 use nivra_luau::luau::{
     LuauError,
     action::{
         ActionBook, ActionBudget, ActionChainRow, ActionCosts, ActionExitIntent, ActionHeld,
         ActionInstrument, ActionObservation, ActionOptionView, ActionOutput, ActionQuote,
-        ActionSide, ActionSizing, ActionSpotBar, ActionVm,
+        ActionSizing, ActionSpotBar, ActionVm, planner_actions,
     },
 };
 use nivra_store::market_archive::research_history::{HistoryOptionBar, OptionSessionData};
@@ -63,6 +70,9 @@ fn sell_order(turnover: Money) -> CostOrder {
 pub(super) struct Session {
     data: OptionSessionData,
     keys: Vec<String>,
+    /// Each contract as the planner's option checks read it, by key.
+    catalog: BTreeMap<String, OptionContract>,
+    trading_day: ExchangeDate,
     /// Each contract's place on the strike ladder.
     ladder: Vec<i64>,
     strikes: Vec<i64>,
@@ -117,6 +127,35 @@ impl Session {
                 )
             })
             .collect();
+        const INVALID: &str = "option_contracts_invalid";
+        let expiry_day = ExchangeDate::from_date(data.session.expiry).map_err(|_| INVALID)?;
+        let tick = Price::try_from(Amount::from_paise(TICK_PAISE)).map_err(|_| INVALID)?;
+        let catalog = keys
+            .iter()
+            .zip(&data.contracts)
+            .map(|(key, c)| {
+                let (option, kind) = match c.kind {
+                    OptionKind::Call => (InstrumentKind::Call, "CE"),
+                    OptionKind::Put => (InstrumentKind::Put, "PE"),
+                };
+                let contract = OptionContract {
+                    key: key.clone(),
+                    symbol: format!("{} {} {kind}", data.underlying, c.strike_paise / 100),
+                    underlying_key: UNDERLYING_KEY.into(),
+                    underlying_symbol: data.underlying.clone(),
+                    expiry: expiry_day,
+                    strike: Price::try_from(Amount::from_paise(c.strike_paise))
+                        .map_err(|_| INVALID)?,
+                    option,
+                    lot_size: u64::from(data.lot_size),
+                    tick,
+                    freeze_quantity: None,
+                    weekly: true,
+                };
+                Ok((key.clone(), contract))
+            })
+            .collect::<std::result::Result<_, &'static str>>()?;
+        let trading_day = ExchangeDate::from_date(data.session.session).map_err(|_| INVALID)?;
         let mut times: Vec<i64> = data
             .bars
             .iter()
@@ -158,6 +197,8 @@ impl Session {
         Ok(Self {
             data,
             keys,
+            catalog,
+            trading_day,
             ladder,
             strikes,
             minutes,
@@ -246,7 +287,7 @@ impl SpreadPricing {
 
 /// The strategy in this process. A failed call drops its globals, as it ends
 /// a paper worker, and the next call loads the script again.
-struct Script {
+pub(crate) struct Script {
     source: String,
     params_json: String,
     budget: ActionBudget,
@@ -254,7 +295,16 @@ struct Script {
 }
 
 impl Script {
-    fn call(
+    pub(crate) fn new(source: &str, params_json: &str, budget: ActionBudget) -> Self {
+        Self {
+            source: source.to_owned(),
+            params_json: params_json.to_owned(),
+            budget,
+            vm: None,
+        }
+    }
+
+    pub(crate) fn call(
         &mut self,
         obs: &ActionObservation<'_>,
     ) -> std::result::Result<Vec<ActionOutput>, LuauError> {
@@ -281,15 +331,28 @@ struct Held {
     exit: ActionExitIntent,
 }
 
-/// What a buy was decided on.
+/// One sale: when, at what price in paise, and why.
 #[derive(Clone, Copy)]
-struct Seen {
-    contract: usize,
-    ask: i64,
-    depth: u64,
-    lot: u64,
+struct Fill {
+    at: i64,
+    price: i64,
+    reason: &'static str,
+}
+
+impl Fill {
+    fn at(at: i64, price: i64, reason: &'static str) -> Self {
+        Self { at, price, reason }
+    }
+}
+
+/// What one strategy call was shown and decided on.
+struct Called {
+    shown: Vec<Instrument>,
+    /// Each shown contract's bid, ask and depth.
+    depth: BTreeMap<usize, (i64, i64, u64)>,
     equity: Amount,
     at_ms: i64,
+    clock: u32,
 }
 
 struct PendingEntry {
@@ -304,8 +367,8 @@ struct PendingEntry {
 struct Day {
     held: BTreeMap<usize, Held>,
     entries: Vec<PendingEntry>,
-    /// Strategy sells waiting for the contract's next bar.
-    exits: Vec<usize>,
+    /// Strategy sells waiting for the contract's next bar, with their units.
+    exits: Vec<(usize, u64)>,
     entries_today: u64,
     last_exit_at_ms: Option<i64>,
     realised_today: Amount,
@@ -370,8 +433,8 @@ fn drawdown_bps(drawdown: Amount, peak: Amount) -> Result<u64> {
     )?)
 }
 
-fn bump(map: &mut BTreeMap<&'static str, u64>, code: &'static str) {
-    *map.entry(code).or_default() += 1;
+fn bump(map: &mut BTreeMap<String, u64>, code: &str) {
+    *map.entry(code.to_owned()).or_default() += 1;
 }
 
 impl Run {
@@ -386,12 +449,7 @@ impl Run {
         let spread_scale = pricing.scale();
         Self {
             pricing,
-            script: Script {
-                source: source.to_owned(),
-                params_json: params_json.to_owned(),
-                budget: settings.budget,
-                vm: None,
-            },
+            script: Script::new(source, params_json, settings.budget),
             costs: settings.policy.fees.clone(),
             lot_costs: LotCosts::default(),
             capital,
@@ -444,7 +502,13 @@ impl Run {
         Ok(self.metrics)
     }
 
-    fn reject(&mut self, code: &'static str) {
+    /// A refusal only a wrong script causes is the strategy's failure; any
+    /// other is the book's refusal of the action.
+    fn reject(&mut self, code: &str) {
+        if CONTRACT_REFUSALS.contains(&code) {
+            bump(&mut self.metrics.strategy_failures, code);
+            return;
+        }
         bump(&mut self.metrics.entry_rejections, code);
         match code {
             "price_above_limit" => self.metrics.price_limit_rejections += 1,
@@ -591,16 +655,11 @@ impl Run {
         let last = s.minutes.last().map_or(0, |m| m.at);
         let final_spot_count = s.spot_bars.len();
         for contract in held {
-            let mark = day.held[&contract].mark;
+            let Held { mark, units, .. } = day.held[&contract];
             let offset = s.strike_offset(final_spot_count, contract);
-            self.exit(
-                s,
-                &mut day,
-                contract,
-                last,
-                self.pricing.sell(mark, offset, s.days_to_expiry),
-                "session_close",
-            )?;
+            let price = self.pricing.sell(mark, offset, s.days_to_expiry);
+            let fill = Fill::at(last, price, "session_close");
+            self.exit(s, &mut day, contract, units, fill)?;
         }
         self.mark_drawdown(&day)
     }
@@ -700,17 +759,20 @@ impl Run {
             let h = day.held[&contract];
             let offset = s.strike_offset(minute.spot_count, contract);
             let sell = |price| self.pricing.sell(price, offset, s.days_to_expiry);
-            if let Some(i) = day.exits.iter().position(|&c| c == contract) {
-                day.exits.swap_remove(i);
-                self.exit(s, day, contract, minute.at, sell(bar.open), "strategy_sell")?;
+            if let Some(i) = day.exits.iter().position(|&(c, _)| c == contract) {
+                let (_, count) = day.exits.swap_remove(i);
+                let fill = Fill::at(minute.at, sell(bar.open), "strategy_sell");
+                self.exit(s, day, contract, count, fill)?;
                 continue;
             }
             if slot_flatten {
-                self.exit(s, day, contract, minute.at, sell(bar.open), "slot_end")?;
+                let fill = Fill::at(minute.at, sell(bar.open), "slot_end");
+                self.exit(s, day, contract, h.units, fill)?;
                 continue;
             }
             if h.exit.time_ms.is_some_and(|time| time <= minute.at) {
-                self.exit(s, day, contract, minute.at, sell(bar.open), "time")?;
+                let fill = Fill::at(minute.at, sell(bar.open), "time");
+                self.exit(s, day, contract, h.units, fill)?;
                 continue;
             }
             let stop = h.exit.stop_paise.filter(|&stop| bar.low <= stop);
@@ -719,11 +781,11 @@ impl Run {
                 if target.is_some() {
                     self.metrics.ambiguous_bars += 1;
                 }
-                let at = sell(bar.open.min(stop));
-                self.exit(s, day, contract, minute.at, at, "stop")?;
+                let fill = Fill::at(minute.at, sell(bar.open.min(stop)), "stop");
+                self.exit(s, day, contract, h.units, fill)?;
             } else if let Some(target) = target {
-                let at = sell(bar.open.max(target));
-                self.exit(s, day, contract, minute.at, at, "target")?;
+                let fill = Fill::at(minute.at, sell(bar.open.max(target)), "target");
+                self.exit(s, day, contract, h.units, fill)?;
             } else if let Some(h) = day.held.get_mut(&contract) {
                 h.mark = bar.close;
                 h.marked_at = minute.at;
@@ -732,27 +794,43 @@ impl Run {
         Ok(())
     }
 
+    /// Sell `count` units of a held contract; a part sale takes its share
+    /// of the lot's cost.
     fn exit(
         &mut self,
         s: &Session,
         day: &mut Day,
         contract: usize,
-        at: i64,
-        price: i64,
-        reason: &'static str,
+        count: u64,
+        fill: Fill,
     ) -> Result<()> {
-        let Some(h) = day.held.remove(&contract) else {
+        let Fill { at, price, reason } = fill;
+        let Some(held) = day.held.get_mut(&contract) else {
             return Ok(());
         };
-        day.exits.retain(|&c| c != contract);
-        let proceeds = paise(price).checked_mul(units(h.units))?;
+        let count = count.min(held.units);
+        let share = |amount: Amount| -> Result<Amount> {
+            Ok(amount
+                .checked_mul(units(count))?
+                .checked_div(units(held.units))?)
+        };
+        let (cost, buy_fee) = (share(held.cost)?, share(held.buy_fee)?);
+        held.units -= count;
+        held.cost = held.cost.checked_sub(cost)?;
+        held.buy_fee = held.buy_fee.checked_sub(buy_fee)?;
+        let h = *held;
+        if h.units == 0 {
+            day.held.remove(&contract);
+            day.exits.retain(|&(c, _)| c != contract);
+        }
+        let proceeds = paise(price).checked_mul(units(count))?;
         let fee = self
             .costs
             .charge(sell_order(Money::try_from(proceeds)?))?
             .amount();
         self.cash = self.cash.checked_add(proceeds)?.checked_sub(fee)?;
-        let net = proceeds.checked_sub(fee)?.checked_sub(h.cost)?;
-        let fees = fee.checked_add(h.buy_fee)?;
+        let net = proceeds.checked_sub(fee)?.checked_sub(cost)?;
+        let fees = fee.checked_add(buy_fee)?;
         let year = self.year()?;
         year.trades += 1;
         year.net_pnl = year.net_pnl.checked_add(net)?;
@@ -768,7 +846,7 @@ impl Run {
         } else {
             m.losses += 1;
         }
-        bump(&mut m.exits, reason);
+        *m.exits.entry(reason).or_default() += 1;
         m.fees = m.fees.checked_add(fees)?;
         m.gross_pnl = m.gross_pnl.checked_add(net.checked_add(fees)?)?;
         day.last_exit_at_ms = Some(at);
@@ -778,7 +856,7 @@ impl Run {
             expiry: s.data.session.expiry,
             instrument_key: s.keys[contract].clone(),
             lot_size: s.data.lot_size,
-            units: h.units,
+            units: count,
             entry_ms: h.entry_ms,
             entry_paise: h.entry_paise,
             exit_ms: at,
@@ -957,10 +1035,66 @@ impl Run {
                 sell_bps: 0.0,
             },
         };
-        let actions = match self.script.call(&obs) {
+        let outputs = match self.script.call(&obs) {
             Ok(actions) => actions,
             Err(error) => {
                 bump(&mut self.metrics.strategy_failures, error.code.as_str());
+                return Ok(());
+            }
+        };
+        let shown: Vec<Instrument> = depth
+            .keys()
+            .map(|&contract| {
+                let c = &s.catalog[&s.keys[contract]];
+                Instrument {
+                    key: c.key.clone(),
+                    symbol: c.symbol.clone(),
+                    series: "FO".into(),
+                    tick: c.tick,
+                    etf: false,
+                }
+            })
+            .collect();
+        self.act(
+            s,
+            day,
+            policy,
+            outputs,
+            Called {
+                shown,
+                depth,
+                equity,
+                at_ms,
+                clock,
+            },
+        )
+    }
+
+    /// Judge one call's actions with the live planner's checks, then queue
+    /// each accepted one for the contract's next bar.
+    fn act(
+        &mut self,
+        s: &Session,
+        day: &mut Day,
+        policy: &Policy,
+        outputs: Vec<ActionOutput>,
+        called: Called,
+    ) -> Result<()> {
+        let Called {
+            shown,
+            depth,
+            equity,
+            at_ms,
+            clock,
+        } = called;
+        self.metrics.buy_signals += outputs
+            .iter()
+            .filter(|action| action.side.as_str() == "buy")
+            .count() as u64;
+        let intents = match planner_actions(outputs, &shown) {
+            Ok(values) => values.into_iter().map(Intent::from).collect(),
+            Err(code) => {
+                bump(&mut self.metrics.strategy_failures, code);
                 return Ok(());
             }
         };
@@ -968,115 +1102,87 @@ impl Run {
             .keys()
             .map(|&contract| (s.keys[contract].as_str(), contract))
             .collect();
-        for action in actions {
-            let Some(&contract) = by_key.get(action.instrument_key.as_str()) else {
-                self.reject("quote_unavailable");
+        let book = PlannerBook {
+            sleeve: SleeveId::Options,
+            cash: self.cash,
+            equity,
+            // The backtest keeps no daily loss latch, so no room caps a buy.
+            loss_room: None,
+            sizing: Ok(&policy.sizing),
+            fees: Some(self.costs.clone()),
+            options: Some(OptionScope {
+                session: s.trading_day,
+                mandate: NiftyOptionMandate {
+                    underlying_key: UNDERLYING_KEY,
+                    underlying_symbol: &s.data.underlying,
+                },
+                contracts: &s.catalog,
+            }),
+            recorded: BTreeMap::new(),
+            held: day
+                .held
+                .iter()
+                .map(|(&contract, h)| {
+                    let lot = HeldLot {
+                        sleeve: SleeveId::Options,
+                        product: SleeveId::Options.entry_product(),
+                        risk: HoldingRisk {
+                            units: h.units,
+                            cost: h.cost,
+                        },
+                        exit: exit_intent(h.exit)?,
+                        exiting: false,
+                    };
+                    Ok((s.keys[contract].clone(), lot))
+                })
+                .collect::<Result<_>>()?,
+        };
+        let verdicts = book.check(intents, &shown, at_ms, Proposer::Strategy, &|key| {
+            by_key.get(key).map(|contract| depth[contract].2)
+        });
+        for Verdict {
+            action,
+            units,
+            reason,
+            ..
+        } in verdicts
+        {
+            let Some(action) = action else {
+                self.reject(&reason);
                 continue;
             };
+            let contract = by_key[action.instrument_key.as_str()];
+            let held = day.held.get(&contract).map(|h| h.exit);
+            let exit = held
+                .map(exit_intent)
+                .transpose()?
+                .unwrap_or_default()
+                .merged(&action.exit_intent);
             match action.side {
-                ActionSide::Buy => {
-                    self.metrics.buy_signals += 1;
+                PlanSide::Buy => {
                     if let Some(slot) = policy.slot
                         && !(slot.entry_from..slot.entry_until).contains(&clock)
                     {
                         self.reject("options_slot_closed");
                         continue;
                     }
-                    let (_, ask, depth) = depth[&contract];
-                    let seen = Seen {
+                    let max_price = action.max_price.ok_or("option_backtest_max_price")?;
+                    day.entries.push(PendingEntry {
                         contract,
-                        ask,
-                        depth,
-                        lot,
-                        equity,
-                        at_ms,
-                    };
-                    let entry = self.size(day, &action, seen, policy)?;
-                    match entry {
-                        Ok(entry) => day.entries.push(entry),
-                        Err(code) => self.reject(code),
-                    }
+                        units,
+                        max_price: floor_paise(max_price.amount())?,
+                        exit: exit_paise(&exit)?,
+                        fill_at: at_ms + 1,
+                    });
                 }
-                ActionSide::Sell if day.held.contains_key(&contract) => {
-                    day.exits.push(contract);
-                }
-                ActionSide::ReviseExit => {
+                PlanSide::Sell => day.exits.push((contract, units)),
+                PlanSide::ReviseExit => {
                     if let Some(h) = day.held.get_mut(&contract) {
-                        let revised = action.exit_intent;
-                        h.exit.target_paise = revised.target_paise.or(h.exit.target_paise);
-                        h.exit.stop_paise = revised.stop_paise.or(h.exit.stop_paise);
-                        h.exit.time_ms = revised.time_ms.or(h.exit.time_ms);
+                        h.exit = exit_paise(&exit)?;
                     }
                 }
-                ActionSide::Sell => {}
             }
         }
         Ok(())
-    }
-
-    /// Size a buy as the paper book would, from the quote it saw.
-    fn size(
-        &self,
-        day: &Day,
-        action: &ActionOutput,
-        seen: Seen,
-        policy: &Policy,
-    ) -> Result<std::result::Result<PendingEntry, &'static str>> {
-        let Seen {
-            contract,
-            ask,
-            depth,
-            lot,
-            equity,
-            at_ms,
-        } = seen;
-        let Some(stop) = action.exit_intent.stop_paise.filter(|&stop| stop > 0) else {
-            return Ok(Err("action_stop_missing"));
-        };
-        if action.exit_intent.time_ms.is_some_and(|time| time <= at_ms) {
-            return Ok(Err("action_time_exit_expired"));
-        }
-        let max_price = action.limit_price_paise.unwrap_or(ask);
-        if max_price <= 0 {
-            return Ok(Err("action_max_price_invalid"));
-        }
-        let held = day.held.get(&contract);
-        let input = SizingInput {
-            sleeve_equity: equity,
-            sleeve_cash: self.cash,
-            open_positions: u32::try_from(day.held.len())?,
-            opens_position: held.is_none(),
-            held_value: held.map_or(Ok(Amount::ZERO), |h| {
-                paise(h.mark).checked_mul(units(h.units))
-            })?,
-            held_risk: held.map_or_else(HoldingRisk::default, |h| HoldingRisk {
-                units: h.units,
-                cost: h.cost,
-            }),
-            tick: Price::try_from(paise(TICK_PAISE))?,
-            max_price: Price::try_from(paise(max_price))?,
-            stop: Price::try_from(paise(stop))?,
-            ask_units: depth,
-            lot,
-            costs: &self.costs,
-            kind: CostKind::delivery(CostClass::Option),
-            conviction: match action.conviction {
-                Some(value) if value > 0.0 && value <= 1.0 => Amount::parse(&value.to_string())?,
-                Some(_) => return Ok(Err("action_conviction_invalid")),
-                None => Amount::from_integer(1),
-            },
-            // The backtest keeps no daily loss latch, so no room caps a buy.
-            loss_room: None,
-        };
-        Ok(match size(&policy.sizing, &input, action.units)? {
-            Ok(units) => Ok(PendingEntry {
-                contract,
-                units,
-                max_price,
-                exit: action.exit_intent,
-                fill_at: at_ms + 1,
-            }),
-            Err(refusal) => Err(refusal.code()),
-        })
     }
 }

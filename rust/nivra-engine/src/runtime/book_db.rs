@@ -11,7 +11,7 @@
 mod read;
 mod write;
 
-pub(crate) use read::{load_bound, load_canonical};
+pub(crate) use read::{load_bound, load_canonical, sleeve_opening};
 pub(crate) use write::{checkpoint_marks, save_tx};
 
 use super::{Config, Fail, Result};

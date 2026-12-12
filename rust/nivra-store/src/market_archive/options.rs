@@ -162,3 +162,56 @@ pub fn option_coverage(db: &mut Client, session: NaiveDate) -> Result<OptionCove
         polls_without_spot: row.get(6),
     })
 }
+
+/// One session's recorded option tape: its newest contract master and every
+/// chain and held-lot poll, oldest first, each at its archive time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionTape {
+    pub session: NaiveDate,
+    pub master: Option<ContractMaster>,
+    pub polls: Vec<TapePoll>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TapePoll {
+    pub at_ms: i64,
+    /// A read of the held lots' quotes, not the near-the-money chain.
+    pub held: bool,
+    pub poll: OptionPoll,
+}
+
+/// Read `session`'s option tape in one read-only snapshot.
+pub fn option_tape(db: &mut Client, session: NaiveDate) -> Result<OptionTape> {
+    let mut tx = db.build_transaction().read_only(true).start()?;
+    tx.batch_execute("SET LOCAL statement_timeout = '60s'")?;
+    let invalid = |_| "archive_option_evidence_invalid";
+    let master = tx
+        .query_opt(
+            "SELECT body FROM option_evidence WHERE session=$1 AND kind='master'
+             ORDER BY at_ms DESC LIMIT 1",
+            &[&session],
+        )?
+        .map(|row| serde_json::from_value::<ContractMaster>(row.get(0)).map_err(invalid))
+        .transpose()?;
+    let polls = tx
+        .query(
+            "SELECT at_ms, kind, body FROM option_evidence
+             WHERE session=$1 AND kind IN ('poll','held') ORDER BY at_ms, kind",
+            &[&session],
+        )?
+        .into_iter()
+        .map(|row| {
+            Ok(TapePoll {
+                at_ms: row.get(0),
+                held: row.get::<_, String>(1) == "held",
+                poll: serde_json::from_value(row.get(2)).map_err(invalid)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    tx.commit()?;
+    Ok(OptionTape {
+        session,
+        master,
+        polls,
+    })
+}

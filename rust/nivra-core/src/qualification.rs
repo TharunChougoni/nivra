@@ -5,7 +5,8 @@
 //! [`ScoreboardRow`] for each version, sleeve, options slot and session it ran in
 //! shadow. [`derive`] folds those rows into the rung the version has reached:
 //! [`Rung::Eligible`] after the sleeve's configured number of clean shadow
-//! sessions, and [`Rung::Demoted`] when an eligible version later breaches the
+//! sessions, [`Rung::Retired`] when a candidate fails too many shadow sessions
+//! first, and [`Rung::Demoted`] when an eligible version later breaches the
 //! demotion rule. Only an eligible version reaches the desk menu or runs on
 //! paper. The rungs before shadow differ per sleeve; the evidence that fills a
 //! row is named by [`Evidence`]. Paper only.
@@ -13,6 +14,7 @@ use crate::book::{SessionSlot, SleeveId};
 use crate::finance::Amount;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 
 const BPS: u128 = 10_000;
 
@@ -140,6 +142,9 @@ pub struct QualificationPolicy {
     /// Refused actions above this share of a session's actions, in bps, make
     /// the session unclean.
     pub max_refusal_bps: u32,
+    /// Shadow sessions with a strategy failure that retire a candidate before
+    /// it is eligible, so it stops taking the scoreboard's places.
+    pub retire_after_failed_sessions: u32,
     pub demote: Demote,
 }
 
@@ -149,6 +154,7 @@ impl Default for QualificationPolicy {
             shadow_sessions: ShadowSessions::default(),
             scoreboard_max_versions: 10,
             max_refusal_bps: 2_000,
+            retire_after_failed_sessions: 3,
             demote: Demote::default(),
         }
     }
@@ -163,6 +169,7 @@ impl QualificationPolicy {
             .any(|n| !(1..=60).contains(n))
             || !(1..=50).contains(&self.scoreboard_max_versions)
             || self.max_refusal_bps > 10_000
+            || !(1..=60).contains(&self.retire_after_failed_sessions)
             || d.max_failure_bps > 10_000
             || !d.drawdown_multiple_of_holdout.is_finite()
             || !(1.0..=100.0).contains(&d.drawdown_multiple_of_holdout)
@@ -178,7 +185,7 @@ impl QualificationPolicy {
     /// run is conclusive, has no strategy failure and keeps its refusals
     /// within `max_refusal_bps`. P&L is recorded, never graded here.
     pub fn clean(&self, row: &ScoreboardRow) -> Result<(), &'static str> {
-        if !row.conclusive {
+        if row.inconclusive.is_some() {
             Err(INCONCLUSIVE)
         } else if row.failures > 0 {
             Err("shadow_strategy_failures")
@@ -264,10 +271,9 @@ pub struct ScoreboardRow {
     pub calls: u64,
     pub failures: u64,
     pub regime_tags: Vec<String>,
-    /// The session's data covered the version, so the row can grade it.
-    pub conclusive: bool,
-    /// Why the row is inconclusive, or what stopped the run.
-    pub reason: Option<String>,
+    /// Why the session cannot grade the version: its data did not cover the
+    /// version, or the run could not start. `None` when it can.
+    pub inconclusive: Option<String>,
     /// The kept replay report, when one exists.
     pub report_sha256: Option<String>,
     pub recorded_at_ms: i64,
@@ -293,6 +299,8 @@ pub enum Rung {
     Eligible,
     /// Breached the demotion rule after it was eligible.
     Demoted,
+    /// Failed `retire_after_failed_sessions` shadow sessions as a candidate.
+    Retired,
 }
 
 impl Rung {
@@ -301,13 +309,19 @@ impl Rung {
             Self::Candidate => "candidate",
             Self::Eligible => "eligible",
             Self::Demoted => "demoted",
+            Self::Retired => "retired",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Candidate, Self::Eligible, Self::Demoted]
-            .into_iter()
-            .find(|rung| rung.as_str() == text)
+        [
+            Self::Candidate,
+            Self::Eligible,
+            Self::Demoted,
+            Self::Retired,
+        ]
+        .into_iter()
+        .find(|rung| rung.as_str() == text)
     }
 }
 
@@ -325,7 +339,9 @@ pub struct Qualification {
 /// Fold one version's scoreboard rows for one sleeve and slot into its rung.
 /// Rows are read in session order. A candidate needs `shadow_sessions` clean
 /// sessions in a row: an unclean conclusive session starts the count again
-/// and an inconclusive one neither counts nor resets. An eligible version is
+/// and an inconclusive one neither counts nor resets. A candidate with
+/// `retire_after_failed_sessions` sessions that had a strategy failure, an
+/// inconclusive one included, is retired and stays retired. An eligible version is
 /// demoted by the first conclusive session that breaches [`Demote`], and a
 /// demoted version stays demoted. A cash intraday or options session's own
 /// drawdown is judged; a swing version holds across sessions, so its
@@ -348,8 +364,18 @@ pub fn derive(
         session: None,
     };
     let mut eligible_nets = Vec::new();
+    let mut failed_sessions = 0;
     for row in ordered {
         match q.rung {
+            Rung::Candidate
+                if row.failures > 0
+                    && failed_sessions + 1 >= policy.retire_after_failed_sessions =>
+            {
+                q.rung = Rung::Retired;
+                q.clean_sessions = 0;
+                q.session = Some(row.session);
+                q.reason = "shadow_sessions_failed".into();
+            }
             Rung::Candidate => match policy.clean(row) {
                 Ok(()) => {
                     q.clean_sessions += 1;
@@ -361,14 +387,15 @@ pub fn derive(
                         q.reason = "awaiting_shadow_sessions".into();
                     }
                 }
-                Err(INCONCLUSIVE) => {}
+                Err(INCONCLUSIVE) => failed_sessions += u32::from(row.failures > 0),
                 Err(reason) => {
+                    failed_sessions += u32::from(row.failures > 0);
                     q.clean_sessions = 0;
                     q.session = Some(row.session);
                     q.reason = reason.into();
                 }
             },
-            Rung::Eligible if row.conclusive => {
+            Rung::Eligible if row.inconclusive.is_none() => {
                 let drawdown_bps = if sleeve == SleeveId::CashSwing {
                     eligible_nets.push(row.net_pnl);
                     let window = policy.demote.swing_drawdown_sessions as usize;
@@ -384,7 +411,7 @@ pub fn derive(
                 }
             }
             Rung::Eligible => {}
-            Rung::Demoted => break,
+            Rung::Demoted | Rung::Retired => break,
         }
     }
     q
@@ -395,8 +422,12 @@ pub fn derive(
 #[derive(Clone, Debug)]
 pub struct RosterEntry {
     pub version: String,
+    /// The options slot it runs in; `None` for the cash sleeves. One strategy
+    /// id may be registered for several slots, each graded on its own.
+    pub slot: Option<SessionSlot>,
     pub rung: Rung,
-    /// The version the sleeve runs now.
+    /// A version the sleeve runs now: the cash sleeves run one, the options
+    /// sleeve one per slot.
     pub running: bool,
     pub registered_at_ms: i64,
     /// Sessions it was scored on before this one.
@@ -405,27 +436,39 @@ pub struct RosterEntry {
     pub last_net_pnl: Option<Amount>,
 }
 
-/// Which versions the scoreboard replays, at most `max`: the running version
-/// first, then half the other slots (rounded up) for candidates with the
-/// fewest scored sessions, then eligible versions by their last result. A
-/// class that cannot fill its slots leaves them to the other. Demoted
-/// versions are not replayed. The inputs describe the version before the
-/// session, so every step on one session picks the same roster.
-pub fn roster(entries: &[RosterEntry], max: usize) -> Vec<String> {
-    let live: Vec<&RosterEntry> = entries.iter().filter(|e| e.rung != Rung::Demoted).collect();
+/// Which versions of one sleeve the scoreboard replays, at most `max`: the
+/// running versions first, then half the other slots (rounded up) for
+/// candidates with the fewest scored sessions, the newest first among equals,
+/// then eligible versions by their last result. A class that cannot fill its
+/// slots leaves them to the other. Demoted and retired versions are not
+/// replayed. The caller leaves out versions that cannot run here before the
+/// cut, so they never take a place. The inputs describe the versions before
+/// the session, so every step on one session picks the same roster.
+pub fn roster(entries: &[RosterEntry], max: usize) -> Vec<(String, Option<SessionSlot>)> {
+    let live: Vec<&RosterEntry> = entries
+        .iter()
+        .filter(|e| matches!(e.rung, Rung::Candidate | Rung::Eligible))
+        .collect();
     let mut running: Vec<&RosterEntry> = live.iter().copied().filter(|e| e.running).collect();
-    running.truncate(max.min(1));
+    running.truncate(max);
     let mut candidates: Vec<&RosterEntry> = live
         .iter()
         .copied()
         .filter(|e| !e.running && e.rung == Rung::Candidate)
         .collect();
     candidates.sort_by(|a, b| {
-        (a.scored_sessions, a.registered_at_ms, &a.version).cmp(&(
-            b.scored_sessions,
-            b.registered_at_ms,
-            &b.version,
-        ))
+        (
+            a.scored_sessions,
+            Reverse(a.registered_at_ms),
+            &a.version,
+            a.slot,
+        )
+            .cmp(&(
+                b.scored_sessions,
+                Reverse(b.registered_at_ms),
+                &b.version,
+                b.slot,
+            ))
     });
     let mut eligible: Vec<&RosterEntry> = live
         .iter()
@@ -445,7 +488,7 @@ pub fn roster(entries: &[RosterEntry], max: usize) -> Vec<String> {
         .into_iter()
         .chain(candidates)
         .chain(eligible)
-        .map(|entry| entry.version.clone())
+        .map(|entry| (entry.version.clone(), entry.slot))
         .collect()
 }
 
@@ -468,8 +511,7 @@ mod tests {
             calls: 100,
             failures,
             regime_tags: Vec::new(),
-            conclusive,
-            reason: None,
+            inconclusive: (!conclusive).then(|| "option_tape_missing".to_owned()),
             report_sha256: None,
             recorded_at_ms: 0,
         }
@@ -588,6 +630,44 @@ mod tests {
         let q = derive(&short, SleeveId::CashSwing, &with(800), &rows);
         assert_eq!(q.rung, Rung::Eligible, "{q:?}");
 
+        // A candidate with three failed sessions is retired, an inconclusive
+        // one with a failure (a replay that could not run) included; an
+        // inconclusive session without failures never retires it. A retired
+        // version stays retired.
+        let failed_inconclusive = ScoreboardRow {
+            failures: 1,
+            ..row("2026-12-02", false, 0, 0)
+        };
+        let rows = [
+            row("2026-12-01", true, 1, 0),
+            failed_inconclusive,
+            row("2026-12-03", false, 0, 0),
+            row("2026-12-04", true, 2, 0),
+            row("2026-12-05", true, 0, 0),
+        ];
+        let q = derive(&three, sleeve, none, &rows);
+        assert_eq!(
+            (q.rung, q.reason.as_str(), q.session),
+            (
+                Rung::Retired,
+                "shadow_sessions_failed",
+                Some("2026-12-04".parse().unwrap())
+            )
+        );
+        let q = derive(&three, sleeve, none, &rows[..3]);
+        assert_eq!(q.rung, Rung::Candidate);
+        let mut once = policy.clone();
+        once.retire_after_failed_sessions = 1;
+        let missing = [
+            row("2026-12-01", false, 0, 0),
+            row("2026-12-02", false, 0, 0),
+        ];
+        assert_eq!(derive(&once, sleeve, none, &missing).rung, Rung::Candidate);
+        // An eligible version is demoted, never retired.
+        let rows = [row("2026-12-01", true, 0, 0), row("2026-12-02", true, 3, 0)];
+        assert_eq!(derive(&once, sleeve, none, &rows).rung, Rung::Demoted);
+        assert_eq!(Rung::parse("retired"), Some(Rung::Retired));
+
         // Rows of another sleeve are ignored, and the policy validates.
         let mut swing = row("2026-12-01", true, 0, 0);
         swing.sleeve = SleeveId::CashSwing;
@@ -606,12 +686,16 @@ mod tests {
         let mut zero = policy.clone();
         zero.shadow_sessions.cash_swing = 0;
         assert_eq!(zero.validate(), Err("strategy_qualification_invalid"));
+        let mut never = policy.clone();
+        never.retire_after_failed_sessions = 0;
+        assert_eq!(never.validate(), Err("strategy_qualification_invalid"));
 
         // The roster runs the incumbent, then keeps half the other slots for
         // candidates, fewest scored sessions first, and fills the rest with
         // eligible versions by result; demoted versions are not replayed.
         let entry = |version: &str, rung, running, scored_sessions, net: Option<i64>| RosterEntry {
             version: version.into(),
+            slot: None,
             rung,
             running,
             registered_at_ms: 0,
@@ -624,22 +708,52 @@ mod tests {
             entry("weak", Rung::Eligible, false, 9, Some(-5)),
             entry("strong", Rung::Eligible, false, 9, Some(9)),
             entry("demoted", Rung::Demoted, false, 9, Some(100)),
+            entry("retired", Rung::Retired, false, 3, None),
             entry("live", Rung::Eligible, true, 9, Some(-50)),
         ];
+        let names = |picked: Vec<(String, Option<SessionSlot>)>| -> Vec<String> {
+            picked.into_iter().map(|(version, _)| version).collect()
+        };
         assert_eq!(
-            roster(&entries, 10),
+            names(roster(&entries, 10)),
             ["live", "new", "seen", "strong", "weak"]
         );
-        assert_eq!(roster(&entries, 3), ["live", "new", "strong"]);
-        assert_eq!(roster(&entries, 2), ["live", "new"]);
+        assert_eq!(names(roster(&entries, 3)), ["live", "new", "strong"]);
+        assert_eq!(names(roster(&entries, 2)), ["live", "new"]);
         // Ten eligible versions never crowd a new candidate out.
         let mut crowded: Vec<RosterEntry> = (0..12)
             .map(|i| entry(&format!("e{i:02}"), Rung::Eligible, false, 9, Some(i)))
             .collect();
         crowded.push(entry("fresh", Rung::Candidate, false, 0, None));
-        let picked = roster(&crowded, 10);
+        let picked = names(roster(&crowded, 10));
         assert_eq!(picked.len(), 10);
         assert_eq!(picked[0], "fresh");
         assert_eq!(picked[1], "e11");
+        // The options sleeve runs one version per slot: each is replayed
+        // first, so a running version is always graded.
+        // The newest of the candidates with the fewest sessions goes first, so
+        // a fresh version is never queued behind older ones. One id
+        // registered for two slots is two entries.
+        let in_slot = |version, slot, rung, running, scored, at| RosterEntry {
+            slot: Some(slot),
+            registered_at_ms: at,
+            ..entry(version, rung, running, scored, None)
+        };
+        let slots = [
+            in_slot("v", SessionSlot::Open, Rung::Eligible, true, 9, 0),
+            in_slot("v", SessionSlot::Midday, Rung::Eligible, true, 9, 0),
+            in_slot("old", SessionSlot::Open, Rung::Candidate, false, 0, 1),
+            in_slot("v", SessionSlot::Afternoon, Rung::Candidate, false, 0, 5),
+            in_slot("e", SessionSlot::Open, Rung::Eligible, false, 9, 0),
+        ];
+        assert_eq!(
+            roster(&slots, 4),
+            [
+                ("v".to_owned(), Some(SessionSlot::Open)),
+                ("v".to_owned(), Some(SessionSlot::Midday)),
+                ("v".to_owned(), Some(SessionSlot::Afternoon)),
+                ("e".to_owned(), Some(SessionSlot::Open)),
+            ]
+        );
     }
 }

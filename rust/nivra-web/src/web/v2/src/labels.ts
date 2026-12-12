@@ -314,6 +314,7 @@ export const RESEARCH_LOOP_LABELS: Record<string, string> = {
   night_planned: "Planned tonight's experiments",
   scoreboard_cash: "Scored the last session's intraday strategies",
   scoreboard_swing: "Scored a swing strategy on the last session's open",
+  scoreboard_options: "Replayed options strategies on the last session's tape",
   goal_step_finished: "Finished a research turn",
   goal_turn_failed: "Research turn failed",
   written: "Written",

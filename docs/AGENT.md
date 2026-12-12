@@ -444,10 +444,13 @@ from the archive (option-poll spots, REST and pushed last-trade prices) at
 their original receipt times, so a restart keeps the opening range when the
 archive answers. When it cannot, the bars start at the restart and
 `spot_bars_from` shows it; `diagnostics.ndjson` records `intraday_restore`.
-`strategies.options.eligible` lists the accepted options versions, newest
-first, each with its backtest's net P&L, trades and drawdown on both spreads
-([options acceptance](RESEARCH.md#options-acceptance)).
-`strategy_select` with `sleeve: "options"` takes an accepted id (or a unique
+`strategies.options.eligible` lists the accepted options versions that are
+eligible for their slot, newest first, each with its backtest's net P&L,
+trades and drawdown on both spreads
+([options acceptance](RESEARCH.md#options-acceptance)). A version is eligible
+after its clean shadow sessions
+([options shadow sessions](RESEARCH.md#options-shadow-sessions)).
+`strategy_select` with `sleeve: "options"` takes an eligible id (or a unique
 prefix of eight or more characters), a configured strategy as
 `fallback:<name>`, or `null` to stand the sleeve down. The options executor
 runs a chosen accepted version until an owner disables it or its review goes

@@ -16,6 +16,13 @@ use nivra_core::book::SleeveId;
 use nivra_core::qualification::{Evidence, Rung};
 use serde_json::{Value, json};
 
+/// The cash sleeves never read an option tape.
+fn no_tape(
+    _: NaiveDate,
+) -> crate::runtime::Result<nivra_store::market_archive::options::OptionTape> {
+    Err("option_tape_unused".into())
+}
+
 const MANIFEST: &str = include_str!("../../../../../fixtures/strategy/manifest.json");
 const EVENTS: &str = include_str!("../../../../../fixtures/strategy/events.jsonl");
 const SOURCE: &str = include_str!("../../../../../fixtures/strategy/strategy.luau");
@@ -231,11 +238,11 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
     let never = || false;
     let now = nivra_core::time::ist_midnight_ms(session) + 22 * 3_600_000;
     assert_eq!(
-        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
+        step(&c, &cfg, &mut store, session, &never, &mut no_tape, now).unwrap(),
         Outcome::Scored("scoreboard_cash")
     );
     assert_eq!(
-        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
+        step(&c, &cfg, &mut store, session, &never, &mut no_tape, now).unwrap(),
         Outcome::Settled
     );
     let rows = store.scores(SleeveId::CashIntraday).unwrap();
@@ -247,7 +254,7 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
     );
     assert_eq!(row.evidence, Evidence::QuoteReplay);
     assert!(
-        row.conclusive && row.calls > 0 && row.failures == 0,
+        row.inconclusive.is_none() && row.calls > 0 && row.failures == 0,
         "{row:?}"
     );
     assert!(row.report_sha256.is_some());
@@ -267,7 +274,7 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
     lenient.max_refusal_bps = 5_000;
     cfg.strategy_qualification = Some(lenient);
     assert_eq!(
-        step(&c, &cfg, &mut store, session, &never, now).unwrap(),
+        step(&c, &cfg, &mut store, session, &never, &mut no_tape, now).unwrap(),
         Outcome::Settled
     );
     let q = store.qualifications().unwrap();
@@ -298,7 +305,7 @@ fn e2e_cash_candidate_becomes_eligible_after_one_clean_shadow_session() {
 
     // A later step finds nothing new to score and changes nothing.
     assert_eq!(
-        step(&c, &cfg, &mut store, session, &never, now + 1).unwrap(),
+        step(&c, &cfg, &mut store, session, &never, &mut no_tape, now + 1).unwrap(),
         Outcome::Settled
     );
     assert_eq!(store.scores(SleeveId::CashIntraday).unwrap().len(), 1);
@@ -470,7 +477,9 @@ fn e2e_swing_candidate_becomes_eligible_after_one_clean_dry_run() {
     let now = nivra_core::time::ist_midnight_ms(session) + 22 * 3_600_000;
     let mut settle = |c: &Config, session: NaiveDate| {
         let mut scored = 0;
-        while step(c, &cfg, &mut store, session, &never, now).unwrap() != Outcome::Settled {
+        while step(c, &cfg, &mut store, session, &never, &mut no_tape, now).unwrap()
+            != Outcome::Settled
+        {
             scored += 1;
             assert!(scored <= 2, "one step per version");
         }
@@ -486,23 +495,32 @@ fn e2e_swing_candidate_becomes_eligible_after_one_clean_dry_run() {
     let rows = store.scores(SleeveId::CashSwing).unwrap();
     assert_eq!(rows.len(), 4, "{rows:?}");
     for row in rows.iter().filter(|row| row.session == earlier) {
-        assert!(!row.conclusive && row.failures == 0, "{row:?}");
-        assert_eq!(row.reason.as_deref(), Some("swing_plan_costs_missing"));
+        assert_eq!(row.failures, 0, "{row:?}");
+        assert_eq!(
+            row.inconclusive.as_deref(),
+            Some("swing_plan_costs_missing")
+        );
     }
-    // The strategy's own failure is a conclusive failed call.
+    // The strategy's own failure is a conclusive failed call, and the log
+    // names it.
     let failed = rows
         .iter()
         .find(|row| row.version == failing.strategy_id && row.session == session)
         .unwrap();
-    assert!(failed.conclusive, "{failed:?}");
+    assert_eq!(failed.inconclusive, None, "{failed:?}");
     assert_eq!((failed.calls, failed.failures), (1, 1), "{failed:?}");
-    assert_eq!(failed.reason.as_deref(), Some("output_invalid"));
+    let log = std::fs::read_to_string(c.directory.join(crate::runtime::diagnostics::FILE)).unwrap();
+    assert!(
+        log.lines().any(|line| line.contains(&failing.strategy_id)
+            && line.contains("\"reason\":\"output_invalid\"")),
+        "{log}"
+    );
     let row = rows
         .iter()
         .find(|row| row.version == entry.strategy_id && row.session == session)
         .unwrap();
     assert_eq!(row.evidence, Evidence::SwingDryRun);
-    assert!(row.conclusive && row.failures == 0, "{row:?}");
+    assert!(row.inconclusive.is_none() && row.failures == 0, "{row:?}");
     // Sell the first name, then buy the second, both at the open.
     assert_eq!(
         (row.actions, row.refusals, row.trades),

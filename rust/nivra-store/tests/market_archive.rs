@@ -457,7 +457,105 @@ fn timescale_archive_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!("quote rollback, overlapping candles, coverage, and append-only triggers passed");
+    option_tape_reads_the_newest_master_and_every_poll_in_order(&mut db)?;
     daily_scale::a_restated_download_never_joins_older_bars_on_another_scale()?;
+    Ok(())
+}
+
+/// The option evidence replay reads one session's tape: the newest master and
+/// every chain and held poll, oldest first, with nothing from another session.
+fn option_tape_reads_the_newest_master_and_every_poll_in_order(
+    db: &mut Client,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use nivra_core::{
+        execution::Quote,
+        market::{InstrumentKind, OptionContract},
+        time::ExchangeDate,
+    };
+    use nivra_store::market_archive::options::{
+        ContractMaster, OptionObservation, OptionPoll, OptionSpot, option_tape,
+    };
+    let session = NaiveDate::from_ymd_opt(2026, 12, 9).ok_or("date")?;
+    let ms = session_at("2026-12-09");
+    let key = "NSE_FO|TAPE-24500CE";
+    let p = |text: &str| Price::parse(text);
+    let spot = OptionSpot {
+        key: "NSE_INDEX|Nifty 50".into(),
+        price: p("24510")?,
+        source_ms: ms,
+        receipt_ms: ms,
+    };
+    let master = |sha: &str| -> Result<OptionEvidence, Box<dyn std::error::Error>> {
+        Ok(OptionEvidence::Master(ContractMaster {
+            contracts: vec![OptionContract {
+                key: key.into(),
+                symbol: "NIFTY 24500 CE".into(),
+                underlying_key: spot.key.clone(),
+                underlying_symbol: "NIFTY".into(),
+                expiry: ExchangeDate::parse("2026-12-15")?,
+                strike: p("24500")?,
+                option: InstrumentKind::Call,
+                lot_size: 65,
+                tick: p("0.05")?,
+                freeze_quantity: Some(1800),
+                weekly: true,
+            }],
+            spot: spot.clone(),
+            contract_sha256: sha.into(),
+            bod_sha256: "b".repeat(64),
+        }))
+    };
+    let poll = |at: i64| OptionPoll {
+        requested_ms: at,
+        spot: Some(spot.clone()),
+        rows: vec![OptionObservation {
+            instrument_key: key.into(),
+            source_ms: Some(at),
+            bid: None,
+            ask: None,
+            ltp: None,
+            oi: None,
+            quote: Some(Quote {
+                bid: p("101.5").unwrap(),
+                ask: p("102").unwrap(),
+                bid_units: 650,
+                deeper_bids: Vec::new(),
+                ask_units: 975,
+                source: at,
+                receipt: at,
+            }),
+            gap: None,
+        }],
+    };
+    write_option_evidence(db, session, ms, &master(&"1".repeat(64))?)?;
+    write_option_evidence(db, session, ms + 60_000, &master(&"2".repeat(64))?)?;
+    write_option_evidence(
+        db,
+        session,
+        ms + 10_000,
+        &OptionEvidence::Poll(poll(ms + 10_000)),
+    )?;
+    write_option_evidence(
+        db,
+        session,
+        ms + 5_000,
+        &OptionEvidence::Held(poll(ms + 5_000)),
+    )?;
+    let other = session.succ_opt().ok_or("date")?;
+    write_option_evidence(db, other, ms + 86_400_000, &OptionEvidence::Poll(poll(ms)))?;
+    let tape = option_tape(db, session)?;
+    assert_eq!(
+        tape.master.map(|master| master.contract_sha256),
+        Some("2".repeat(64))
+    );
+    assert_eq!(
+        tape.polls
+            .iter()
+            .map(|poll| (poll.at_ms, poll.held))
+            .collect::<Vec<_>>(),
+        vec![(ms + 5_000, true), (ms + 10_000, false)]
+    );
+    assert_eq!(tape.polls[1].poll, poll(ms + 10_000));
     Ok(())
 }
 

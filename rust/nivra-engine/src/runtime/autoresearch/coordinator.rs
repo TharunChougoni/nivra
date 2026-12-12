@@ -295,7 +295,8 @@ fn leased(
 /// state to report when it scored a batch, else `None` to go on with research.
 fn scoreboard(s: &Step<'_>, store: &mut Store, now: i64) -> Option<&'static str> {
     use crate::runtime::qualification::{Outcome, step};
-    match step(s.c, s.cfg, store, s.last_sealed, s.stop, now) {
+    let mut tape = |session| crate::runtime::qualification::archive_option_tape(s.c, session);
+    match step(s.c, s.cfg, store, s.last_sealed, s.stop, &mut tape, now) {
         Ok(Outcome::Scored(state)) => Some(state),
         Ok(Outcome::Wait(_) | Outcome::Settled) => None,
         Err(error) => {

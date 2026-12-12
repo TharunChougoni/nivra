@@ -484,10 +484,12 @@ can run on paper only after its sleeve's number of clean shadow sessions.
 The nightly scoreboard runs in the research loop, before the night's first
 research turn, and replays each version on the last sealed session: an
 intraday cash version on that session's recorded quotes, a swing version as
-a dry run of its plan at that session's official open. A session is clean
-when the run had data for the version, no strategy failure, and refused no
-more than `max_refusal_bps` of its actions. P&L is recorded but is not a
-gate. See [research](../../docs/RESEARCH.md#qualification).
+a dry run of its plan at that session's official open, and an options
+version on its slot of that session's recorded option tape. A session is
+clean when the run had data for the version, no strategy failure, and
+refused no more than `max_refusal_bps` of its actions. P&L is recorded but
+is not a gate. A candidate that keeps failing is retired and not replayed
+again. See [research](../../docs/RESEARCH.md#qualification).
 
 These keys go under `planner.strategy_qualification`. An absent block uses
 the defaults.
@@ -497,10 +499,11 @@ the defaults.
 | `shadow_sessions.cash_intraday` | 1 | 1 to 60 | Clean shadow sessions in a row before an intraday cash version is eligible |
 | `shadow_sessions.cash_swing` | 1 | 1 to 60 | The same for a swing version |
 | `shadow_sessions.options` | 1 | 1 to 60 | The same for an options version in each slot |
-| `scoreboard_max_versions` | 10 | 1 to 50 | Versions the scoreboard replays per sleeve and session: the running version, then half the other slots for the candidates scored on the fewest sessions, then eligible versions by their last result |
+| `scoreboard_max_versions` | 10 | 1 to 50 | Versions the scoreboard replays per sleeve and session: the running versions (one per options slot), then half the other places for the candidates scored on the fewest sessions, the newest first among equals, then eligible versions by their last result. Disabled, refused, demoted and retired versions never take a place |
 | `max_refusal_bps` | 2000 | 0 to 10000 | Refused actions above this share of a session's actions make the session unclean. A buy refused only because the sleeve had no room counts neither as an action nor as a refusal |
+| `retire_after_failed_sessions` | 3 | 1 to 60 | Shadow sessions with a strategy failure that retire a candidate before it is eligible, an inconclusive session that failed to run included. A retired version is not replayed again |
 | `demote.max_failure_bps` | 100 | 0 to 10000 | Strategy failures above this share of calls on a later session demote an eligible version |
-| `demote.drawdown_multiple_of_holdout` | 1.5 | 1 to 100 | A drawdown above this multiple of the version's holdout drawdown demotes it. A version with no holdout drawdown on record is demoted only for failures |
+| `demote.drawdown_multiple_of_holdout` | 1.5 | 1 to 100 | A drawdown above this multiple of the version's holdout drawdown demotes it; for an options version, its accepted backtest's drawdown at the normal spread. A version with no drawdown on record is demoted only for failures |
 | `demote.min_drawdown_bps` | 100 | 1 to 10000 | The demotion drawdown limit is never below this, in bps of the sleeve's capital |
 | `demote.swing_drawdown_sessions` | 10 | 1 to 60 | A swing version's drawdown is the largest fall of its summed shadow P&L over this many latest sessions |
 
@@ -510,6 +513,7 @@ the defaults.
 		"shadow_sessions": { "options": 1, "cash_intraday": 1, "cash_swing": 1 },
 		"scoreboard_max_versions": 10,
 		"max_refusal_bps": 2000,
+		"retire_after_failed_sessions": 3,
 		"demote": { "max_failure_bps": 100, "drawdown_multiple_of_holdout": 1.5, "min_drawdown_bps": 100, "swing_drawdown_sessions": 10 }
 	}
 }

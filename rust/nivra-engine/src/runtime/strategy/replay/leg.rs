@@ -6,7 +6,7 @@ use super::scan::{RANKED, Scanned};
 use super::{Parameters, TranslationParity, arithmetic, local, median, script::Script};
 use crate::runtime::Result;
 use crate::runtime::strategy::{
-    ABI, ActionResult, Failure, Market, Observation, Prospect, WorkerConfig, accept,
+    ABI, ActionResult, Failure, Market, Observation, Prospect, WorkerConfig, planner_actions,
     selection::{Screen, Selection},
 };
 use chrono::{NaiveDate, Timelike};
@@ -466,7 +466,7 @@ impl<'a> Leg<'a> {
         let called = self
             .script
             .call(&observation.input)
-            .and_then(|outputs| Ok(accept(outputs, &instruments)?));
+            .and_then(|outputs| Ok(planner_actions(outputs, &instruments)?));
         let gate_at = now.saturating_add(self.parameters.decision_latency_ms.unwrap_or(0));
         self.pending = Some(Pending {
             at: now,

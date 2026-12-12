@@ -442,10 +442,15 @@ offset from ATM and days to expiry, evaluated at `1x` (normal) and `2x`
 `spread_model_sessions` and `spread_model_caveat`. Without `--spread-model`,
 those fields are omitted and the flat spread applies unchanged.
 
-Buys are sized in whole lots with the sleeve's sizing policy, as the paper
-book sizes them. A buy that the sleeve cannot pay for or risk counts in
-`affordability_rejections`, and `entry_rejections` lists every refusal by
-code. `unaffordable_observations` counts the calls where no row had one
+Each call's actions pass the paper planner's checks first
+(`ActionBook::check`), as a live call's do, so buys are sized in whole lots
+with the sleeve's sizing policy, as the paper book sizes them. The backtest
+keeps no daily loss latch, so no loss room caps a buy. A refusal only a wrong
+script causes, such as a buy that names `units` or a price off the tick,
+counts in `strategy_failures` and fails
+[acceptance](#options-acceptance). A buy that the sleeve cannot pay for or
+risk counts in `affordability_rejections`, and `entry_rejections` lists every
+other refusal by code. A strategy sell may sell part of a lot. `unaffordable_observations` counts the calls where no row had one
 affordable lot. Read these counts before reading zero trades as no signal.
 
 The report says `research_only: true`. It names the release and its
@@ -474,10 +479,86 @@ strategy call failed and `max_drawdown_bps` is at most 3000. Each failed
 rule is one reason, such as `double_spread_trades_below_20: 12`.
 
 A passing strategy is registered in the strategy library under
-`options-entries/<strategy_id>.json`, with its source, its full report and
-its static review, and the tool returns `library: { status, strategy_id }`.
-The desk lane can then select it for the options sleeve. See
+`options-entries/<slot>-<strategy_id>.json`, with its source, its full report
+and its static review, and the tool returns `library: { status, strategy_id }`.
+It is now a candidate for its slot, in shadow. See
 [who enters option positions](AGENT.md#who-enters-option-positions).
+
+#### Options shadow sessions
+
+A candidate becomes eligible for its slot after clean shadow sessions on the
+paper host's own option tape. The nightly scoreboard (see
+[qualification](#qualification)) replays the options versions on their slot
+of the last sealed session, one roster per sleeve under the shared rule: the
+version each slot runs first, then the candidates with the fewest scored
+sessions, the newest first among equals, so old versions never crowd out a
+new candidate. One step reads the session's tape once and replays every
+version due. The loop step reports `scoreboard_options` when it replayed.
+
+The replay (`option_evidence`) reads the session's newest contract master and
+every chain and held-lot poll from the TimescaleDB archive and runs the paper
+book's rules on them:
+
+- The strategy sees the near-the-money chain of the session's nearest
+  expiry, built from the recorded quotes that are still executable (2 s), and
+  spot bars built from the spot each poll carried.
+- Each strategy call runs under `strategy_execution.call_deadline_ms`, the
+  deadline the paper sleeve calls it under.
+- Each call's actions pass the paper planner's checks first
+  (`ActionBook::check`), the same checks a live call passes: no `units` on a
+  buy, prices on the tick, a target above the stop, units on a sell of a held
+  contract, the sizing policy and the loss room, which each buy of the call
+  uses up for the next.
+- A buy fills at once at the recorded ask it was decided on, and a sell at a
+  fresh recorded bid. Both move by the cost stack's `slippage_bps` to the
+  tick, and every fill pays the options sleeve's fees.
+- Buys open only inside the slot's entry window (`options_slot_closed`
+  otherwise). Held lots sell at their stop, target or time, and every lot
+  sells at the slot's flatten time.
+- Sizing caps each buy at the sleeve's daily loss room
+  (`sleeve_loss_room_insufficient`), and once the sleeve's loss passes its
+  `loss_bps` limit the latch refuses every later buy (`sleeve_risk_reducing`).
+  The slot starts with the options sleeve's equity at the session open as
+  cash, and the limit measures from it, as the paper book's sleeve baseline
+  does. The replay reads that baseline from the paper book while the book is
+  still that session's, until the next morning's rollover, and uses the
+  sleeve's configured `capital` otherwise.
+- One difference stays: the slot opens with the whole loss room. Live, the
+  room at a slot's start is the limit less what the sleeve's earlier slots
+  lost that session, and a latch an earlier slot fired refuses every later
+  buy. Those slots ran other versions, so the replay does not charge their
+  loss to this one.
+- Sells take the touch bid whatever its depth.
+
+Each replay writes one `scoreboard` row in `research.sqlite` with the
+evidence `option_evidence`: net P&L after costs, trades, the worst drawdown
+from the slot's equity peak, actions, refusals, strategy calls (one per
+observation), failures, regime tags (empty for now) and `inconclusive`, the
+reason the session cannot judge the version or null when it can. A buy the
+loss room or the sizing could not take counts neither as an action nor as a
+refusal, as in live strategy health. A session
+is inconclusive, and never counts, when it has no contract master
+(`option_master_missing`), it is the expiry session (`expiry_session`), or no
+chain poll inside the entry window had an executable quote
+(`option_tape_missing`). A version the night cannot read or replay gets a row
+whose `inconclusive` is the failure code (for example
+`option_evidence_price_range` for a recorded price too large to replay) with
+one failure, so the night does not retry it, and `diagnostics.ndjson` logs
+`stage: scoreboard` with the reason. A failure is a strategy call error or a refusal
+only a wrong script causes, the codes `nivra strategy-check` fails on
+(`CONTRACT_REFUSALS`, such as `action_strategy_buy_units` or
+`action_price_tick`); every other refused action is a refusal. A session is
+clean as for every sleeve, and P&L is recorded and is no gate.
+
+Each version's rung for its slot follows the shared lifecycle: `eligible`
+after `strategy_qualification.shadow_sessions.options` clean sessions in a
+row (default 1), `retired` after `retire_after_failed_sessions` failed ones
+(default 3), and `demoted` when a later session breaches the demotion rule,
+judged against the accepted backtest's drawdown at the normal spread. A
+retired version is not replayed again; register a new version to try again.
+The desk lane, host rotation and the executor run only a version that
+`qualification.json` names eligible for its slot; `strategy_select` refuses
+a candidate with `strategy_not_qualified`.
 
 ## Sandbox and action worker
 
@@ -1207,30 +1288,32 @@ disables always override lane selections. To pin, disable or roll back a version
 #### Qualification
 
 Every version moves through one lifecycle: `candidate`, then `eligible`, then
-`demoted`. A version that passed its sleeve's backtest and holdout enters the
-library as a candidate. The desk menu, the lane's `strategy_select` and the
+`demoted`, or `retired` for a candidate that keeps failing. A version that
+passed its sleeve's backtest and holdout enters the library as a candidate. The desk menu, the lane's `strategy_select` and the
 sleeve's newest-eligible fallback take only eligible versions; the desk's
 choice of a candidate is refused with `strategy_not_qualified`.
 
-| Rung | Intraday cash | Swing |
-| --- | --- | --- |
-| Backtest | Quote replay on recorded tape | Ten years of daily bars |
-| Holdout | Most recent third, each date graded once | Selection months |
-| Shadow | Nightly quote replay of the session's tape | Dry run of the plan at the session's open |
-| Paper | Live | Live |
+| Rung | Intraday cash | Swing | Options |
+| --- | --- | --- | --- |
+| Backtest | Quote replay on recorded tape | Ten years of daily bars | Option candle backtest on minute history, per slot |
+| Holdout | Most recent third, each date graded once | Selection months | None |
+| Shadow | Nightly quote replay of the session's tape | Dry run of the plan at the session's open | Nightly replay of the slot on the session's option tape |
+| Paper | Live | Live | Live, per slot |
 
 The nightly scoreboard runs at the start of each research loop step, under
 the research compute slot, for the last sealed session. It scores only
 versions registered before that session opened, so a version is never
 graded on a day it was built on, and at most
 `strategy_qualification.scoreboard_max_versions` per sleeve: the running
-version, then half the other slots (rounded up) for the candidates scored on
-the fewest sessions, then eligible versions by their last result. Slots one
-class cannot fill go to the other, so ten eligible versions never crowd a new
-candidate out. Disabled and refused versions take no slot. The roster reads
-only rows from before the session, so every step on it picks the same
-versions. Each step scores one batch; a step that finds every row written
-does no replay.
+versions (one per options slot), then half the other places (rounded up)
+for the candidates scored on the fewest sessions, the newest first among
+equals, then eligible versions by their last result. Places one class
+cannot fill go to the other, so ten eligible versions never crowd a new
+candidate out. Disabled, refused, demoted and retired versions are left out
+before the cut and take no place. An options version is scored per slot:
+one id registered for two slots is two versions. The roster reads only rows
+from before the session, so every step on it picks the same versions. Each
+step scores one batch; a step that finds every row written does no replay.
 
 - **Intraday cash.** Up to four versions run in one pass over the session's
   tape, as a comparison does, from open to close. A book still on that
@@ -1248,13 +1331,18 @@ does no replay.
   the strategy itself fails to build (a Luau error or invalid output) is one
   failed call; any other error building it leaves the session inconclusive.
   The step waits until the archive holds the session's daily bars.
+- **Options.** Every options version due replays its slot of the session's
+  recorded option tape in one step; see
+  [options shadow sessions](#options-shadow-sessions). The step waits while
+  the archive cannot be read.
 
 Each version, sleeve, options slot and session gets one `scoreboard` row in
 `research.sqlite`: net P&L after costs, closed round trips, worst drawdown
 in bps of the sleeve's capital, actions and refusals, strategy calls and
-failures, and whether the session's data covered the version
-(`conclusive`). Regime tags are recorded empty for now. A session is clean
-when it is conclusive, has no strategy failure and refuses no more than
+failures, and `inconclusive`: the reason the session cannot grade the
+version, such as data that did not cover it, or null when it can. Regime
+tags are recorded empty for now. A session is clean when it is conclusive,
+has no strategy failure and refuses no more than
 `strategy_qualification.max_refusal_bps` (default 2000) of its actions. As
 in live strategy health, an intraday buy refused only because the sleeve had
 no room (every slot taken, the cash or the loss room spent) counts neither
@@ -1266,18 +1354,23 @@ its rows into the `qualification` table, with the reason and the time the
 version reached it, and publishes the rungs to `qualification.json`. A
 candidate becomes eligible after `shadow_sessions` clean sessions in a row;
 an unclean conclusive session starts the count again, and an inconclusive
-one neither counts nor resets it. An eligible version is demoted by the
+one neither counts nor resets it. A candidate retires after
+`retire_after_failed_sessions` sessions with a strategy failure, an
+inconclusive session whose run failed included, and is not replayed again;
+an inconclusive session without a failure never retires one. A retired
+version stays retired. An eligible version is demoted by the
 first later session whose failures exceed `demote.max_failure_bps` of its
 calls, or whose drawdown exceeds the larger of `demote.min_drawdown_bps`
 and `demote.drawdown_multiple_of_holdout` times its holdout drawdown. An
-intraday session's drawdown is its own. A swing version holds positions
+intraday or options session's drawdown is its own. A swing version holds positions
 across sessions, so its drawdown is the largest fall of its summed shadow
 P&L over its latest `demote.swing_drawdown_sessions` sessions since it
 became eligible, never one close. A version with no holdout drawdown on
 record is demoted only for failures. A swing version's holdout drawdown is
 the `holdout_max_drawdown_bps` in its library summary, written at
-registration, or the `score.max_drawdown_bps` of its kept holdout report. A
-demoted version stays demoted. The choice watch notices a new
+registration, or the `score.max_drawdown_bps` of its kept holdout report.
+An options version's is its accepted backtest's `max_drawdown_bps` at the
+normal spread. A demoted version stays demoted. The choice watch notices a new
 `qualification.json`, so the controller resolves its choice again. See
 [configuration](../packaging/rust/CONFIGURATION.md#strategy-qualification).
 

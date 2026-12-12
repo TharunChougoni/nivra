@@ -269,7 +269,8 @@ CREATE TABLE IF NOT EXISTS desk_decision(
 CREATE INDEX IF NOT EXISTS desk_decision_pending ON desk_decision(state) WHERE state='pending';
 -- One version's shadow result on one session: cash sleeves leave `slot`
 -- NULL, options name the slot. The nightly scoreboard writes it from a quote
--- replay, a swing dry run or the option evidence replayer.
+-- replay, a swing dry run or the option evidence replayer. `inconclusive`
+-- names why the session cannot grade the version, NULL when it can.
 CREATE TABLE IF NOT EXISTS scoreboard(
   version TEXT NOT NULL,
   sleeve TEXT NOT NULL CHECK(sleeve IN ('options','cash_intraday','cash_swing')),
@@ -284,10 +285,10 @@ CREATE TABLE IF NOT EXISTS scoreboard(
   calls INTEGER NOT NULL CHECK(calls >= 0),
   failures INTEGER NOT NULL CHECK(failures >= 0),
   regime_tags TEXT NOT NULL DEFAULT '[]',
-  conclusive INTEGER NOT NULL CHECK(conclusive IN (0,1)),
-  reason TEXT,
+  inconclusive TEXT CHECK(inconclusive IS NULL OR length(inconclusive) > 0),
   report_sha256 TEXT,
-  recorded_ms INTEGER NOT NULL
+  recorded_ms INTEGER NOT NULL,
+  CHECK((sleeve = 'options') = (slot IS NOT NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS scoreboard_key
   ON scoreboard(version, sleeve, ifnull(slot,''), session);
@@ -297,13 +298,14 @@ CREATE TABLE IF NOT EXISTS qualification(
   version TEXT NOT NULL,
   sleeve TEXT NOT NULL CHECK(sleeve IN ('options','cash_intraday','cash_swing')),
   slot TEXT CHECK(slot IN ('open','midday','afternoon')),
-  rung TEXT NOT NULL CHECK(rung IN ('candidate','eligible','demoted')),
+  rung TEXT NOT NULL CHECK(rung IN ('candidate','eligible','demoted','retired')),
   reason TEXT NOT NULL,
   clean_sessions INTEGER NOT NULL CHECK(clean_sessions >= 0),
   required_sessions INTEGER NOT NULL CHECK(required_sessions > 0),
   session TEXT,
   at_ms INTEGER NOT NULL,
-  updated_ms INTEGER NOT NULL
+  updated_ms INTEGER NOT NULL,
+  CHECK((sleeve = 'options') = (slot IS NOT NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS qualification_key
   ON qualification(version, sleeve, ifnull(slot,''));

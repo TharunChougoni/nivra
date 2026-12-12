@@ -31,6 +31,42 @@ fn parse_latch_reason(text: &str) -> Result<(Amount, Amount)> {
     ))
 }
 
+/// The book's risk session and `sleeve`'s ledger equity when it opened, read
+/// without loading the book. `None` before the book keeps a risk state with a
+/// baseline for the sleeve.
+pub(crate) fn sleeve_opening(
+    db: &Connection,
+    sleeve: SleeveId,
+) -> Result<Option<(ExchangeDate, Amount)>> {
+    let present: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='book_meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !present {
+        return Ok(None);
+    }
+    let session: Option<String> = db
+        .query_row("SELECT risk_session FROM book_meta WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .flatten();
+    let Some(session) = session else {
+        return Ok(None);
+    };
+    let realised: Option<String> = db
+        .query_row(
+            "SELECT baseline_realised FROM book_sleeve_risk WHERE sleeve = ?1",
+            [sleeve.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    realised
+        .map(|text| Ok((ExchangeDate::parse(&session)?, Amount::parse(&text)?)))
+        .transpose()
+}
+
 /// Load `(binding, Portfolio)` from the normalized `paper.sqlite` v2 tables,
 /// returning `None` if `book_meta` has not been written yet. Cross-checks open
 /// positions against `BookStore::load_connection`.

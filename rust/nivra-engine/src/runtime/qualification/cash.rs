@@ -2,7 +2,7 @@
 //! recorded quotes through the comparison's tape path, one batch of versions
 //! per pass. The scoreboard grades versions frozen before the session, so the
 //! comparison's date seals do not apply to it.
-use super::{Due, Outcome, transient};
+use super::{Due, Key, Outcome, transient};
 use crate::runtime::harness::research::CandidateStrategySettings;
 use crate::runtime::harness::research::backtest::comparison::{self, Data, LegOutcome, Protection};
 use crate::runtime::planner::PlannerConfig;
@@ -45,10 +45,15 @@ pub(super) fn due(due: &Due<'_>, store: &Store) -> Result<Vec<String>> {
             && due.library.entry_build_mismatch(entry)?.is_none()
             && due.library.entry_review_mismatch(entry)?.is_none()
         {
-            versions.push((entry.strategy_id.clone(), entry.registered_at_ms));
+            versions.push(((entry.strategy_id.clone(), None), entry.registered_at_ms));
         }
     }
-    due.unscored(store, SLEEVE, versions, resolved.active.as_deref())
+    let running: Vec<Key> = resolved.active.into_iter().map(|id| (id, None)).collect();
+    Ok(due
+        .unscored(store, SLEEVE, versions, &running)?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect())
 }
 
 /// Replay the first batch of `versions` on the session and record a row for
@@ -75,7 +80,7 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, versions: &[String]) -> Re
         Err(code) if transient(&code) => return Ok(Outcome::Wait("scoreboard_data_unavailable")),
         Err(code) => {
             for id in batch {
-                store.record_score(&due.inconclusive(id, SLEEVE, &code))?;
+                store.record_score(&due.inconclusive(&(id.clone(), None), SLEEVE, &code))?;
             }
         }
         Ok(passed) => {
@@ -132,7 +137,9 @@ pub(super) fn previous_trading_day(c: &Config, day: NaiveDate) -> NaiveDate {
 /// be read, or a run that never saw a fresh quote is inconclusive.
 fn row(due: &Due<'_>, version: &str, outcome: &LegOutcome, capital: Amount) -> ScoreboardRow {
     let (sha256, report) = match outcome {
-        LegOutcome::Refused(reason) => return due.inconclusive(version, SLEEVE, reason),
+        LegOutcome::Refused(reason) => {
+            return due.inconclusive(&(version.to_owned(), None), SLEEVE, reason);
+        }
         LegOutcome::Report { sha256, report } => (sha256, report),
     };
     let (actions, refusals) = nivra_core::qualification::replay_actions(
@@ -179,8 +186,7 @@ fn row(due: &Due<'_>, version: &str, outcome: &LegOutcome, capital: Amount) -> S
         calls,
         failures,
         regime_tags: Vec::new(),
-        conclusive: reason.is_none(),
-        reason: reason.map(str::to_owned),
+        inconclusive: reason.map(str::to_owned),
         report_sha256: Some(sha256.clone()),
         recorded_at_ms: due.now,
     }

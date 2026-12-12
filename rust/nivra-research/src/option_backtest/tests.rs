@@ -7,8 +7,9 @@ use nivra_store::market_archive::research_history::{
 const SHA: &str = "ab0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd";
 const OPEN_MINUTE: i64 = 555;
 
-/// Buy `units` of the at-the-money call when the call's minute starts,
-/// `headroom_paise` above its ask, with a fixed stop and target.
+/// Buy the at-the-money call, sized by the book, when the call's minute
+/// starts, `headroom_paise` above its ask, with a fixed stop and target. A
+/// positive `units` names the size, which the live planner refuses.
 const BUY_AT_THE_MONEY: &str = r#"
 function on_observation(obs)
     local p = obs.params
@@ -21,7 +22,7 @@ function on_observation(obs)
             return { {
                 instrument_key = row.instrument_key,
                 side = "buy",
-                units = p.units,
+                units = p.units > 0 and p.units or nil,
                 max_price_paise = ask + p.headroom_paise,
                 rationale = "test",
                 exit_intent = {
@@ -125,7 +126,7 @@ fn request(capital: i64) -> Request {
             params: serde_json::json!({
                 // The decision at the end of the 09:20 minute; it fills at 09:21.
                 "buy_minute": OPEN_MINUTE + 5,
-                "units": 75,
+                "units": 0,
                 "headroom_paise": 100,
                 "target_paise": 11_000,
                 "stop_paise": 9_000,
@@ -137,9 +138,10 @@ fn request(capital: i64) -> Request {
                     "../../../../fixtures/paper-costs-zero.json"
                 ))
                 .unwrap(),
+                // A tenth of ₹1,00,000 holds the buy to one lot of 75.
                 sizing: SizingPolicy {
                     risk_per_trade_bps: 10_000,
-                    max_position_bps: 10_000,
+                    max_position_bps: 1_000,
                     max_positions: 1,
                     min_order_rupees: Amount::ZERO,
                 },
@@ -215,11 +217,29 @@ fn candle_fills_spreads_and_rejections_on_a_synthetic_session() {
         assert_eq!(metrics.affordability_rejections, 2);
         assert_eq!(
             metrics.entry_rejections,
-            BTreeMap::from([("sleeve_cash_insufficient", 2)])
+            BTreeMap::from([("sleeve_cash_insufficient".to_owned(), 2)])
         );
         assert!(metrics.unaffordable_observations > 0);
         assert_eq!(metrics.ending_cash, Amount::from_integer(7_000));
     }
+
+    // A strategy never sizes its own buy: the live planner refuses one that
+    // names units, so the backtest counts it as the strategy's failure.
+    let mut sized = request(100_000);
+    sized.strategy.params["units"] = serde_json::json!(75);
+    let data = [session("2026-01-05", 10_000), session("2026-01-06", 10_500)];
+    let sized = replay(
+        &sized,
+        report.release.clone(),
+        SessionCounts::default(),
+        data.map(Ok),
+    )
+    .unwrap();
+    assert_eq!(sized.normal_spread.entries, 0);
+    assert_eq!(
+        sized.normal_spread.strategy_failures,
+        BTreeMap::from([("action_strategy_buy_units".to_owned(), 2)])
+    );
 
     // Each session runs only its nearest usable expiry.
     let near = OptionSessionRef {

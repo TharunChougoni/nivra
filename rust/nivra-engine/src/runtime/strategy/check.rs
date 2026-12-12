@@ -2,14 +2,14 @@
 //! a synthetic market. An action strategy goes through the observation, the VM
 //! and the planner checks of a paper call. The market is made up, so a pass
 //! says the script keeps its contract, never that it makes money.
-use super::{Market, Observation, Prospect, WorkerConfig, accept};
+use super::{Market, Observation, Prospect, WorkerConfig, planner_actions};
 use crate::runtime::{
     Result,
     options::{SpotQuote, strategy_view::OptionView},
 };
 use nivra_core::{
     book::SleeveId,
-    decision::{Intent, Proposer, validate_actions},
+    decision::{CONTRACT_REFUSALS, Intent, Proposer, validate_actions},
     execution::{ExitIntent, Instrument, PlanOrder, Portfolio, Quote, Scanner},
     feature_store::FeatureStore,
     finance::{Amount, CostStack, FeeSchedule, Price},
@@ -47,24 +47,6 @@ const DAY_MS: i64 = 86_400_000;
 /// the next Tuesday.
 const MIDNIGHT_MS: i64 = 1_792_089_000_000;
 const OPEN_MINUTE: i64 = 555;
-
-/// Refusals that only a wrong script causes. The others say what this book
-/// could hold or afford.
-const CONTRACT_REFUSALS: [&str; 13] = [
-    "action_schema",
-    "action_allowlist",
-    "action_bounds",
-    "action_price_tick",
-    "action_stop_required",
-    "action_strategy_buy_units",
-    "action_time_exit_expired",
-    "action_sell_units",
-    "action_sell_unheld",
-    "action_zero_units",
-    "action_revise_unheld",
-    "action_revise_empty",
-    "size_stop_not_below_price",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Kind {
@@ -322,7 +304,8 @@ impl ActionRun {
         self.calls += 1;
         let outputs = self.vm.on_observation(&observation.input)?;
         let instruments = observation.instruments();
-        let actions = accept(outputs, &instruments).map_err(|code| Broken::new(code, ""))?;
+        let actions =
+            planner_actions(outputs, &instruments).map_err(|code| Broken::new(code, ""))?;
         self.actions += actions.len();
         let shown = json!(actions);
         let verdicts = validate_actions(

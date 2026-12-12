@@ -10,6 +10,7 @@ pub mod intraday;
 pub mod latency;
 pub mod market;
 pub mod native;
+pub mod qualification;
 pub mod quant;
 pub mod regime;
 pub mod release;
@@ -30,7 +31,6 @@ pub mod risk;
 
 pub mod daily_research;
 
-pub mod qualification;
 pub mod selection;
 pub mod sleeve;
 pub mod spread;

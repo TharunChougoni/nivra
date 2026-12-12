@@ -335,6 +335,12 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
     rp.risk_evaluate(t_loss).unwrap();
     persist(&mut rdb, &rc, &rp, t_loss, None, None, "options_latch").unwrap();
     crate::runtime::book_db::reconcile(&rdb).unwrap();
+    // The options scoreboard reads the sleeve's session-open equity from the
+    // book: the ₹15,000 the session opened with, not the equity after the loss.
+    assert_eq!(
+        crate::runtime::book_db::sleeve_opening(&rdb, nivra_core::book::SleeveId::Options).unwrap(),
+        Some((session, nivra_core::finance::Amount::from_integer(15_000)))
+    );
 
     let latch_scopes: Vec<(String, String)> = rdb
         .prepare("SELECT scope, kind FROM risk_latch")

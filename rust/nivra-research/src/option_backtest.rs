@@ -9,7 +9,10 @@
 //! its trigger price (or the open when the bar gapped through it). Every fill
 //! pays the configured spread away from that price, stops are checked before
 //! targets when one bar touches both, and fees come from the options sleeve's
-//! cost stack. The same pass runs again with the spread doubled.
+//! cost stack. The same pass runs again with the spread doubled. Each call's
+//! actions pass the live planner's checks (`ActionBook::check`) before any
+//! fills, and a refusal that only a wrong script causes counts as a strategy
+//! failure.
 //!
 //! A report is never evidence for live or paper trading: it says
 //! `research_only: true` and names the pinned release it read.
@@ -22,11 +25,12 @@ use chrono::NaiveDate;
 use nivra_core::hash::sha256_hex as sha256;
 use nivra_core::{
     book::SlotWindow,
-    finance::{Amount, CostStack},
+    execution::ExitIntent,
+    finance::{Amount, CostStack, Price},
     sleeve::SizingPolicy,
     spread::{SpreadModel, SpreadScale},
 };
-use nivra_luau::luau::action::{ACTION_ABI, ActionBudget};
+use nivra_luau::luau::action::{ACTION_ABI, ActionBudget, ActionExitIntent};
 use nivra_store::market_archive::{
     Client,
     research_history::{OptionSessionData, OptionSessionReader, OptionSessionRef, ReleaseRef},
@@ -39,8 +43,41 @@ use std::{
 };
 
 use engine::Run;
+pub(crate) use engine::Script;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// An exit in whole paise, as a strategy writes it, in the planner's prices.
+pub(crate) fn exit_intent(exit: ActionExitIntent) -> Result<ExitIntent> {
+    let price = |paise: Option<i64>| -> Result<Option<Price>> {
+        Ok(paise
+            .map(|paise| Price::try_from(Amount::from_paise(paise)))
+            .transpose()?)
+    };
+    Ok(ExitIntent {
+        target: price(exit.target_paise)?,
+        stop: price(exit.stop_paise)?,
+        time: exit.time_ms,
+    })
+}
+
+/// A planner exit as a strategy reads it, in whole paise.
+pub(crate) fn exit_paise(exit: &ExitIntent) -> Result<ActionExitIntent> {
+    let paise = |price: Option<Price>| -> Result<Option<i64>> {
+        price
+            .map(|price| -> Result<i64> {
+                Ok(i64::try_from(
+                    price.amount().checked_floor_ratio(Amount::from_paise(1))?,
+                )?)
+            })
+            .transpose()
+    };
+    Ok(ActionExitIntent {
+        target_paise: paise(exit.target)?,
+        stop_paise: paise(exit.stop)?,
+        time_ms: exit.time,
+    })
+}
 
 pub const ABI: &str = "option_candle_backtest_v1";
 /// Nifty options trade on a five-paise grid.
@@ -261,7 +298,8 @@ pub struct Metrics {
     /// Observations whose chain had rows but no row with one affordable lot.
     pub unaffordable_observations: u64,
     pub empty_chain_observations: u64,
-    pub strategy_failures: BTreeMap<&'static str, u64>,
+    /// Strategy call failures and actions only a wrong script sends, by code.
+    pub strategy_failures: BTreeMap<String, u64>,
     pub buy_signals: u64,
     pub entries: u64,
     pub trades: u64,
@@ -273,7 +311,7 @@ pub struct Metrics {
     /// Buys whose next open plus spread was above the action's max price.
     pub price_limit_rejections: u64,
     /// Every refused buy by code, the two counts above included.
-    pub entry_rejections: BTreeMap<&'static str, u64>,
+    pub entry_rejections: BTreeMap<String, u64>,
     /// Bars that touched both the stop and the target; each exited at the stop.
     pub ambiguous_bars: u64,
     pub starting_cash: Amount,

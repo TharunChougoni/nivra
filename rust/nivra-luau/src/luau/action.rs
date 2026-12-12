@@ -15,7 +15,7 @@ use super::{
 };
 use input::Input;
 use mlua::{Function, Table, Value};
-use nivra_core::{book::SleeveId, quant::OptionKind};
+use nivra_core::{book::SleeveId, execution::Instrument, finance::Amount, quant::OptionKind};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
@@ -188,6 +188,49 @@ pub struct ActionOutput {
     pub conviction: Option<f64>,
     pub rationale: String,
     pub exit_intent: ActionExitIntent,
+}
+
+/// Turn a script's actions into the planner actions the decision cycle
+/// judges, each as `nivra_core::decision::Intent` reads it. The script ran
+/// untrusted, so what the VM checked is checked again here: at most
+/// [`MAX_ACTIONS`], each on an instrument the call showed it.
+pub fn planner_actions(
+    outputs: Vec<ActionOutput>,
+    shown: &[Instrument],
+) -> Result<Vec<serde_json::Value>, &'static str> {
+    if outputs.len() > MAX_ACTIONS {
+        return Err("strategy_too_many_actions");
+    }
+    if outputs
+        .iter()
+        .any(|action| !shown.iter().any(|i| i.key == action.instrument_key))
+    {
+        return Err("strategy_unknown_instrument");
+    }
+    let price = |paise: Option<i64>| paise.map(|paise| Amount::from_paise(paise).to_string());
+    Ok(outputs
+        .into_iter()
+        .map(|action| {
+            let ActionExitIntent {
+                target_paise,
+                stop_paise,
+                time_ms,
+            } = action.exit_intent;
+            serde_json::json!({
+                "instrument_key": action.instrument_key,
+                "side": action.side.as_str(),
+                "units": action.units,
+                "conviction": action.conviction.map(|value| value.to_string()),
+                "max_price": price(action.limit_price_paise),
+                "rationale": action.rationale,
+                "exit_intent": {
+                    "target": price(target_paise),
+                    "stop": price(stop_paise),
+                    "time": time_ms,
+                },
+            })
+        })
+        .collect())
 }
 
 /// What a finished call produced. `elapsed_us` is the time inside the VM.

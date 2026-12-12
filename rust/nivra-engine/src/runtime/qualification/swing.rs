@@ -8,7 +8,7 @@
 //! previous close. An order the open could not fill is a
 //! refusal: the simulated book then differs from the replay book the plan
 //! targeted.
-use super::{Due, Outcome, transient};
+use super::{Due, Key, Outcome, transient};
 use crate::runtime::Result;
 use crate::runtime::strategy_library::choice;
 use nivra_core::book::{SleeveId, SwingOpenRun, simulate_swing_open};
@@ -30,7 +30,7 @@ pub(super) fn due(due: &Due<'_>, store: &Store) -> Result<Vec<String>> {
     let mut versions = Vec::new();
     for entry in due.library.swing_entries()? {
         if due.library.swing_refusal(&entry)?.is_none() {
-            versions.push((entry.strategy_id, entry.registered_at_ms));
+            versions.push(((entry.strategy_id, None), entry.registered_at_ms));
         }
     }
     // The version the sleeve runs is always scored, so it can be demoted.
@@ -39,14 +39,20 @@ pub(super) fn due(due: &Due<'_>, store: &Store) -> Result<Vec<String>> {
         .sleeve_policy(SLEEVE)
         .ok()
         .and_then(|policy| choice::choose(due.library, &policy).ok()?.running)
-        .map(|running| running.run_id());
-    due.unscored(store, SLEEVE, versions, running.as_deref())
+        .map(|running| (running.run_id(), None));
+    let running: Vec<Key> = running.into_iter().collect();
+    Ok(due
+        .unscored(store, SLEEVE, versions, &running)?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect())
 }
 
 /// Dry-run one version on the session and record its row. Waits, recording
 /// nothing, until the archive holds the session's daily bars.
 pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<Outcome> {
     let c = due.c;
+    let key: Key = (version.to_owned(), None);
     if !crate::runtime::autoresearch::cli::archive_covers(c, due.session).unwrap_or(false) {
         return Ok(Outcome::Wait("waiting_for_tape"));
     }
@@ -68,16 +74,19 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
             if transient(&code) {
                 return Ok(Outcome::Wait("scoreboard_data_unavailable"));
             }
-            // Only the strategy's own failure counts against it; any other
-            // error leaves the session ungraded.
+            // Only the strategy's own failure counts against it, and the log
+            // names it; any other error leaves the session ungraded.
             let row = match error.downcast_ref::<nivra_luau::luau::LuauError>() {
-                Some(failure) if failure.code.is_strategy_fault() => ScoreboardRow {
-                    conclusive: true,
-                    calls: 1,
-                    failures: 1,
-                    ..due.inconclusive(version, SLEEVE, failure.code.as_str())
-                },
-                _ => due.inconclusive(version, SLEEVE, &code),
+                Some(failure) if failure.code.is_strategy_fault() => {
+                    due.note_failure(version, None, failure.code.as_str());
+                    ScoreboardRow {
+                        inconclusive: None,
+                        calls: 1,
+                        failures: 1,
+                        ..due.inconclusive(&key, SLEEVE, failure.code.as_str())
+                    }
+                }
+                _ => due.inconclusive(&key, SLEEVE, &code),
             };
             store.record_score(&row)?;
             return Ok(Outcome::Scored("scoreboard_swing"));
@@ -101,7 +110,7 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
                 if transient(&code) {
                     return Ok(Outcome::Wait("scoreboard_data_unavailable"));
                 }
-                store.record_score(&due.inconclusive(version, SLEEVE, &code))?;
+                store.record_score(&due.inconclusive(&key, SLEEVE, &code))?;
                 return Ok(Outcome::Scored("scoreboard_swing"));
             }
         }
@@ -139,8 +148,7 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
         calls: 1,
         failures: 0,
         regime_tags: Vec::new(),
-        conclusive: true,
-        reason: None,
+        inconclusive: None,
         report_sha256: Some(plan.plan_digest.clone()),
         recorded_at_ms: due.now,
     })?;
