@@ -115,6 +115,8 @@ export function OverviewPage() {
   );
   const sleeves = state.portfolio?.sleeves ?? state.summary?.sleeves ?? null;
   const { stats: performance, versions } = useDeskData();
+  // Every page measures today from the session's fixed opening, net of
+  // the capital moved in or out since.
   const dayNet =
     current &&
     sleeves?.length &&
@@ -122,7 +124,11 @@ export function OverviewPage() {
       (s) => numeric(s.opening_equity) !== null && numeric(s.equity) !== null,
     )
       ? sleeves.reduce(
-          (n, s) => n + Number(s.equity) - Number(s.opening_equity),
+          (n, s) =>
+            n +
+            Number(s.equity) -
+            Number(s.opening_equity) -
+            (numeric(s.day_transfers) ?? 0),
           0,
         )
       : stats.dayNet;

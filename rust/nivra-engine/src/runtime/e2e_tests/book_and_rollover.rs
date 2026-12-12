@@ -1230,3 +1230,99 @@ end
             .is_none()
     );
 }
+
+/// A sleeve's day is measured from the equity it opened with. A ₹50,000
+/// transfer at 11:00 and a reviewed reset at 13:00 both move the risk
+/// baseline; neither may show as a profit or zero the day, and the sealed
+/// book writes the close the next day's history reads.
+#[test]
+fn e2e_sleeve_day_keeps_its_opening_through_a_transfer_and_a_review_reset() {
+    use nivra_core::{finance::Amount, sleeve::Allocation};
+    let dir = tempfile::tempdir().unwrap();
+    let session: chrono::NaiveDate = "2026-10-16".parse().unwrap();
+    let at = |hhmm: &str| {
+        chrono::DateTime::parse_from_rfc3339(&format!("2026-10-16T{hhmm}:00+05:30"))
+            .unwrap()
+            .timestamp_millis()
+    };
+    let amount = |s: &str| s.parse::<Amount>().unwrap();
+    let mut p = test_portfolio();
+    p.risk = Some(
+        nivra_core::risk::RiskState::new(
+            nivra_core::time::ExchangeDate::parse("2026-10-16").unwrap(),
+            &p.allocations,
+        )
+        .unwrap(),
+    );
+    let db = equity::open(dir.path()).unwrap();
+    db.execute_batch(equity::DAY_SCHEMA).unwrap();
+    let sample = |p: &nivra_core::execution::Portfolio, now: i64| {
+        let marks = equity::sleeves(p, now).unwrap();
+        equity::record_day(&db, session, p, &marks).unwrap()
+    };
+    let cash = SleeveId::CashIntraday;
+    let open = sample(&p, at("09:15"));
+    assert_eq!(open.opening.as_ref().unwrap()[&cash], amount("5000"));
+
+    p.allocate(Allocation {
+        at_ms: at("11:00"),
+        sleeve: cash,
+        amount: amount("50000"),
+        reason: "owner_transfer".into(),
+    })
+    .unwrap();
+    let moved = sample(&p, at("11:01"));
+    assert_eq!(
+        moved.opening, open.opening,
+        "a transfer never moves the opening"
+    );
+    assert_eq!(moved.transfers[&cash], amount("50000"));
+
+    let basis = p.book_equity().unwrap();
+    p.risk
+        .as_mut()
+        .unwrap()
+        .review_reset(basis.book, &basis.sleeves)
+        .unwrap();
+    let reset = sample(&p, at("13:00"));
+    assert_eq!(
+        reset.opening, open.opening,
+        "a reviewed reset never moves the opening"
+    );
+
+    // What every page shows as today: equity - opening - transfers.
+    let mut view = json!({"sleeves":[{"sleeve":"cash_intraday","equity":"55000"}]});
+    equity::annotate_day(&mut view, &reset);
+    let row = &view["sleeves"][0];
+    assert_eq!(
+        (
+            row["opening_equity"].as_str(),
+            row["day_transfers"].as_str()
+        ),
+        (Some("5000"), Some("50000"))
+    );
+
+    // A restarted builder reads the same opening back.
+    assert_eq!(equity::stored_opening(&db, session).unwrap(), open.opening);
+
+    let (close, transfers): (Option<String>, String) = db
+        .query_row("SELECT close,transfers FROM sleeve_day", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(close, None, "no close before the seal");
+    assert_eq!(transfers, r#"{"cash_intraday":"50000"}"#);
+    p.closed = true;
+    sample(&p, at("15:31"));
+    p.closed = false;
+    p.cash = p.cash.checked_add(amount("1")).unwrap();
+    sample(&p, at("15:32"));
+    let close: String = db
+        .query_row("SELECT close FROM sleeve_day", [], |r| r.get(0))
+        .unwrap();
+    let close: serde_json::Value = serde_json::from_str(&close).unwrap();
+    assert_eq!(
+        close["cash_intraday"], "55000",
+        "the seal's close is written once"
+    );
+}

@@ -125,7 +125,7 @@ export interface SleeveEntries {
 }
 /** One capital sleeve's derived state: what it was given and what it holds. */
 export interface SleeveView {
-  opening_equity?:Decimal|null;loss_room?:Decimal|null;loss_bps?:number|null;
+  opening_equity?:Decimal|null;day_transfers?:Decimal|null;loss_room?:Decimal|null;
   sleeve: "cash" | "options" | string;
   capital: Decimal;
   cash: Decimal;
@@ -1464,6 +1464,6 @@ export interface Version {version:string;sleeve:Desk;slot:string|null;stage:Stag
 export interface Board extends Availability {rows:Version[];sessions:string[];next:string|null}
 export interface Progress extends Availability {nights:ResearchNight[];jobs:Record<string,number>}
 export interface Daily {date:string;net:number|null;equity:number|null}
-export interface PerformanceRow {sleeve:Desk;daily:Daily[];today:number|null;five:number|null;since_start:number|null;fees:number;drawdown:number;trades:number;avg_win:number|null;avg_loss:number|null;win_rate:number|null;slot_net:Record<string,number>}
+export interface PerformanceRow {sleeve:Desk;daily:Daily[];today:number|null;five:number|null;since_start:number|null;fees:number|null;drawdown:number;trades:number|null;avg_win:number|null;avg_loss:number|null;win_rate:number|null;slot_net:Record<string,number>}
 export interface DeskResult {sleeve:Desk;at_ms:number;slot:string|null;choice:string|null;state:string;action:string|null;advantage:string|null;verdict:string|null}
 export interface ResultRows<T> extends Availability {rows:T[]}

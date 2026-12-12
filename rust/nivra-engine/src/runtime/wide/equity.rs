@@ -150,3 +150,131 @@ pub(super) fn record_slots(db: &Connection, view: &mut serde_json::Value) -> Res
     view["options_authority"]["observed"] = observed;
     Ok(())
 }
+
+/// The dashboard's per-sleeve daily history and the options slot runners,
+/// beside the checkpoints. `opening` is written by the session's first sample
+/// and kept; `transfers` is the capital moved during the session and `close`
+/// the sealed book's sleeves, written once at the seal.
+pub(crate) const DAY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS sleeve_day(session TEXT PRIMARY KEY,opening TEXT NOT NULL,marks TEXT NOT NULL,transfers TEXT NOT NULL,close TEXT);
+CREATE TABLE IF NOT EXISTS slot_runner(slot TEXT NOT NULL,runner TEXT NOT NULL,PRIMARY KEY(slot,runner));";
+
+type BySleeve = std::collections::BTreeMap<nivra_core::book::SleeveId, nivra_core::finance::Amount>;
+
+/// What a session's daily result is measured from: each sleeve's opening
+/// equity, fixed for the session, and the capital moved in (+) or out (−)
+/// since. A sleeve's day is `equity - opening - transfers`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DayBasis {
+    pub opening: Option<BySleeve>,
+    pub transfers: BySleeve,
+}
+
+/// Each sleeve's allocations dated `session`.
+pub(crate) fn day_transfers(
+    p: &nivra_core::execution::Portfolio,
+    session: NaiveDate,
+) -> Result<BySleeve> {
+    let mut out = BySleeve::new();
+    for a in &p.allocations {
+        if nivra_core::time::ist_date_opt(a.at_ms) == Some(session) {
+            let sum = out
+                .entry(a.sleeve)
+                .or_insert(nivra_core::finance::Amount::ZERO);
+            *sum = sum.checked_add(a.amount)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Record one sample of the session's sleeves and return the session's
+/// fixed basis. The first sample writes the opening: the risk baselines less
+/// the session's transfers so far, so a baseline a transfer or a reviewed
+/// reset moved later never changes it. A closed book writes its close once.
+pub(crate) fn record_day(
+    db: &Connection,
+    session: NaiveDate,
+    p: &nivra_core::execution::Portfolio,
+    marks: &std::collections::BTreeMap<
+        nivra_core::book::SleeveId,
+        crate::runtime::web::SleeveCheckpoint,
+    >,
+) -> Result<DayBasis> {
+    let transfers = day_transfers(p, session)?;
+    let opening = p
+        .risk
+        .as_ref()
+        .map(|risk| {
+            risk.sleeve_baselines
+                .iter()
+                .map(|(id, b)| {
+                    let moved = transfers
+                        .get(id)
+                        .copied()
+                        .unwrap_or(nivra_core::finance::Amount::ZERO);
+                    Ok((*id, b.observed().checked_sub(moved)?))
+                })
+                .collect::<Result<BySleeve>>()
+        })
+        .transpose()?;
+    let close = p.closed.then(|| {
+        marks
+            .iter()
+            .map(|(id, m)| (*id, m.equity))
+            .collect::<BySleeve>()
+    });
+    let opening: String = db.query_row(
+        "INSERT INTO sleeve_day(session,opening,marks,transfers,close) VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(session) DO UPDATE SET marks=excluded.marks,transfers=excluded.transfers,
+         opening=CASE WHEN sleeve_day.opening='null' THEN excluded.opening ELSE sleeve_day.opening END,
+         close=coalesce(sleeve_day.close,excluded.close) RETURNING opening",
+        rusqlite::params![
+            session.to_string(),
+            serde_json::to_string(&opening)?,
+            serde_json::to_string(marks)?,
+            serde_json::to_string(&transfers)?,
+            close.map(|c| serde_json::to_string(&c)).transpose()?,
+        ],
+        |r| r.get(0),
+    )?;
+    Ok(DayBasis {
+        opening: serde_json::from_str(&opening)?,
+        transfers,
+    })
+}
+
+/// The session's opening as an earlier run of this session wrote it.
+pub(crate) fn stored_opening(db: &Connection, session: NaiveDate) -> Result<Option<BySleeve>> {
+    use rusqlite::OptionalExtension;
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT opening FROM sleeve_day WHERE session=?",
+            [session.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .map(|raw| serde_json::from_str(&raw))
+        .transpose()?
+        .flatten())
+}
+
+/// Put the session's fixed basis on each sleeve row the view shows, so
+/// "today" on every page is measured the same way.
+pub(crate) fn annotate_day(view: &mut serde_json::Value, basis: &DayBasis) {
+    for row in view["sleeves"].as_array_mut().into_iter().flatten() {
+        let Some(id) = nivra_core::book::SleeveId::ALL
+            .into_iter()
+            .find(|id| row["sleeve"] == id.as_str())
+        else {
+            continue;
+        };
+        row["opening_equity"] = serde_json::json!(basis.opening.as_ref().and_then(|o| o.get(&id)));
+        row["day_transfers"] = serde_json::json!(
+            basis
+                .transfers
+                .get(&id)
+                .copied()
+                .unwrap_or(nivra_core::finance::Amount::ZERO)
+        );
+    }
+}

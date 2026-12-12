@@ -295,6 +295,7 @@ impl Ctx {
             session_root: None,
             features: None,
             index_features: None,
+            performance_days: Arc::default(),
             equity: None,
             instrument_catalog: None,
             archive: None,
@@ -509,6 +510,8 @@ pub struct Ctx {
     session_root: Option<SessionRoot>,
     features: Option<Arc<Mutex<FeatureStore>>>,
     index_features: Option<Arc<Mutex<FeatureStore>>>,
+    /// Sealed sessions' sleeve history, read once.
+    performance_days: Arc<Mutex<v1::DayCache>>,
     equity: Option<Arc<Mutex<EquitySeries>>>,
     instrument_catalog: Option<Arc<Mutex<Option<crate::instrument_catalog::Catalog>>>>,
     archive: Option<Arc<v1::ArchiveReader>>,

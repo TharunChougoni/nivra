@@ -10,6 +10,7 @@ mod journal;
 mod market;
 mod ops;
 mod performance;
+pub(crate) use performance::DayCache;
 mod progress;
 mod research;
 mod revision;
@@ -50,7 +51,9 @@ pub(crate) fn dispatch(
     match route {
         Ok(Route::Meta) => meta(head, view, settings, archive),
         Ok(Route::Summary) => summary(head, view, session_root),
-        Ok(Route::Performance) => performance::read(head, session_root, view),
+        Ok(Route::Performance) => {
+            performance::read(head, session_root, view, &ctx.performance_days)
+        }
         Ok(Route::Portfolio) => portfolio(head, view),
         Ok(Route::Fills(query)) => fills(head, query, view),
         Ok(Route::Plans(query)) => plans(head, query, view),

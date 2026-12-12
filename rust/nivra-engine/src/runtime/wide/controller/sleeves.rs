@@ -104,9 +104,7 @@ pub(in crate::runtime) fn rows(
         };
         rows.push(json!({
             "sleeve": view.sleeve,
-            "opening_equity":p.risk.as_ref().and_then(|r|r.sleeve_baselines.get(&view.sleeve)).map(|b|b.observed()),
             "loss_room":p.sleeve_loss_room(view.sleeve)?,
-            "loss_bps":p.risk_policy.as_ref().and_then(|r|r.sleeves.loss_bps(view.sleeve)),
             "capital": view.capital,
             "cash": view.cash,
             "equity": view.equity,

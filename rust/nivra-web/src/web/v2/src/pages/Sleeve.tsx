@@ -300,11 +300,10 @@ function Money({ desk }: { desk: Desk }) {
     (v) => v.sleeve === desk,
   );
   const fills = useRead((a) => a.fills({ limit: 500 }), useRevision("fills"));
-  const opening = numeric(s?.opening_equity),
-    floor =
-      opening !== null && s?.loss_bps != null
-        ? opening * (1 - s.loss_bps / 10000)
-        : null;
+  // The limit's own floor: what the sleeve may still lose from here.
+  const equity = numeric(s?.equity),
+    room = numeric(s?.loss_room),
+    floor = equity !== null && room !== null ? equity - room : null;
   return (
     <div className="space-y-4">
       {s && (

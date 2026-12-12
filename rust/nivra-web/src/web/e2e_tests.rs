@@ -829,10 +829,10 @@ fn e2e_dashboard_research_projections() {
     let previous = tmp.path().join("2026-10-28");
     fs::create_dir(&previous).unwrap();
     let history = rusqlite::Connection::open(previous.join("equity.sqlite")).unwrap();
-    history.execute_batch(r#"CREATE TABLE sleeve_day(session TEXT,opening TEXT,marks TEXT);
-    INSERT INTO sleeve_day VALUES('2026-10-28','{"cash_swing":"100"}','{"cash_swing":{"equity":"106"}}');"#).unwrap();
+    history.execute_batch(r#"CREATE TABLE sleeve_day(session TEXT,opening TEXT,marks TEXT,transfers TEXT,close TEXT);
+    INSERT INTO sleeve_day VALUES('2026-10-28','{"cash_swing":"100"}','{"cash_swing":{"equity":"106"}}','{}',NULL);"#).unwrap();
     let daily = read("sleeves/performance");
-    assert_eq!(daily["rows"][0]["daily"][0]["net"], 9.0);
+    assert_eq!(daily["rows"][0]["daily"][0]["net"], 6.0);
     assert_eq!(daily["rows"][0]["five"], Value::Null);
     let root = tmp.path().join("research");
     drop(nivra_store::research_memory::Store::open(&root).unwrap());
@@ -855,4 +855,94 @@ fn e2e_dashboard_research_projections() {
     );
     assert_eq!(read("scoreboard?sleeve=options")["rows"], json!([]));
     assert_eq!(read("research/progress")["nights"][0]["goal_turns"], 3);
+}
+
+/// Daily results come from each session's fixed opening less its transfers
+/// and end at the sealed close; one sleeve's trade record never takes the
+/// route down. A split leaves more units to sell than were bought, and a
+/// worthless expiry closes its lot as a loss.
+#[test]
+fn e2e_sleeve_performance_survives_transfers_splits_and_expiries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let day = tmp.path().join("2026-10-29");
+    fs::create_dir(&day).unwrap();
+    let view = Arc::new(Mutex::new(json!({})));
+    let ctx = Ctx::new(
+        "fixture".into(),
+        None,
+        view.clone(),
+        DashboardSettings::default(),
+    )
+    .with_session_root(SessionRoot::new(day));
+    let read = || {
+        let reply = ctx.respond(&req("GET /api/v1/sleeves/performance", ""), b"");
+        assert_eq!(
+            reply.code,
+            "200 OK",
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        serde_json::from_slice::<Value>(&reply.body).unwrap()
+    };
+    // 10-28: opened at 1000, ₹50,000 moved in at 11:00, a reviewed reset at
+    // 13:00, sealed at 51,010. 10-29 opened at the sealed close.
+    for (date, sql) in [
+        (
+            "2026-10-27",
+            r#"INSERT INTO sleeve_day VALUES('2026-10-27','{"cash_swing":"1100"}','{"cash_swing":{"equity":"1000"}}','{}','{"cash_swing":"1000"}')"#,
+        ),
+        (
+            "2026-10-28",
+            r#"INSERT INTO sleeve_day VALUES('2026-10-28','{"cash_swing":"1000"}','{"cash_swing":{"equity":"51008"}}','{"cash_swing":"50000"}','{"cash_swing":"51010"}')"#,
+        ),
+    ] {
+        let dir = tmp.path().join(date);
+        fs::create_dir(&dir).unwrap();
+        let db = rusqlite::Connection::open(dir.join("equity.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE sleeve_day(session TEXT PRIMARY KEY,opening TEXT NOT NULL,marks TEXT NOT NULL,transfers TEXT NOT NULL,close TEXT)").unwrap();
+        db.execute_batch(sql).unwrap();
+    }
+    let fill = |sleeve: &str, key: &str, buy: bool, units: i64, price: &str, at: i64| json!({"instrument":{"key":key},"sleeve":sleeve,"buy":buy,"units":units,"price":price,"at":at,"fee":"1"});
+    *view.lock().unwrap() = json!({"authorized_session":"2026-10-29",
+        "sleeves":[
+            {"sleeve":"cash_swing","opening_equity":"51010","day_transfers":"0","capital":"51000","equity":"51015","pnl":"15"},
+            {"sleeve":"options","opening_equity":"500","day_transfers":"0","capital":"500","equity":"480","pnl":"-20"}],
+        "portfolio":{
+            // A 1:2 split doubled 3 held units to 6; the book sells all 6.
+            "fills":[fill("cash_swing","S",true,3,"10",1),fill("cash_swing","S",false,6,"6",4),
+                     fill("options","O",true,2,"10",1)],
+            "corporate_adjustments":[{"at":2,"action_id":"split","instrument_key":"S","sleeve":"cash_swing","product":"cnc","units_before":3,"units_after":6,"entry_after":"5","cash_delta":"0","note":"split"}],
+            "settlements":[{"at":3,"instrument":{"key":"O"},"units":2,"fee":"0","cash":"0"}]}});
+    let rows = read()["rows"].clone();
+    let swing = &rows[0];
+    let net = |i: usize| swing["daily"][i]["net"].clone();
+    assert_eq!(
+        (net(0), net(1), net(2)),
+        (json!(-100.0), json!(10.0), json!(5.0))
+    );
+    assert_eq!(swing["today"], 5.0);
+    assert_eq!(
+        swing["drawdown"], 100.0,
+        "measured from the first opening; the transfer is not a rise"
+    );
+    assert_eq!(
+        (swing["trades"].clone(), swing["avg_win"].clone()),
+        (json!(1), json!(4.0))
+    );
+    let options = &rows[1];
+    assert_eq!(
+        (
+            options["trades"].clone(),
+            options["win_rate"].clone(),
+            options["avg_loss"].clone()
+        ),
+        (json!(1), json!(0.0), json!(-21.0))
+    );
+
+    // A split the book does not show leaves a sale larger than the lot: that
+    // lot is dropped, the route and the other sleeve stay up.
+    view.lock().unwrap()["portfolio"]["corporate_adjustments"] = json!([]);
+    let rows = read()["rows"].clone();
+    assert_eq!(rows[0]["trades"], 0);
+    assert_eq!(rows[1]["trades"], 1);
 }

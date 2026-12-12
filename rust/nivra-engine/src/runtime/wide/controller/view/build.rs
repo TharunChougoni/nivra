@@ -88,6 +88,8 @@ pub(in crate::runtime::wide::controller) struct ViewBuilder {
     directory: PathBuf,
     book: Option<Connection>,
     equity: Option<Connection>,
+    /// The session's fixed daily basis, from the last recorded sample.
+    day: equity::DayBasis,
     reads: ViewReads,
     display: serde_json::Value,
     /// The last failure printed, so a failure repeated every view is printed
@@ -101,6 +103,7 @@ impl Default for ViewBuilder {
             directory: PathBuf::new(),
             book: None,
             equity: None,
+            day: equity::DayBasis::default(),
             reads: ViewReads::default(),
             display: serde_json::json!({"status":"not_prepared"}),
             failure: None,
@@ -122,8 +125,13 @@ impl ViewBuilder {
         if let Err(error) = self.sample_equity(&s) {
             eprintln!("{error}");
         }
+        match equity::day_transfers(&s.p, s.config.session) {
+            Ok(transfers) => self.day.transfers = transfers,
+            Err(error) => eprintln!("sleeve_day_transfers_failed reason={error}"),
+        }
         match self.build(s) {
             Ok(mut view) => {
+                equity::annotate_day(&mut view, &self.day);
                 if let Some(db) = &self.equity
                     && let Err(error) = equity::record_slots(db, &mut view)
                 {
@@ -166,8 +174,8 @@ impl ViewBuilder {
         };
         if self.equity.is_none() {
             let db = equity::open(&self.directory)?;
-            db.execute_batch("CREATE TABLE IF NOT EXISTS sleeve_day(session TEXT PRIMARY KEY,opening TEXT NOT NULL,marks TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS slot_runner(slot TEXT NOT NULL,runner TEXT NOT NULL,PRIMARY KEY(slot,runner));")?;
+            db.execute_batch(equity::DAY_SCHEMA)?;
+            self.day.opening = equity::stored_opening(&db, s.config.session)?;
             self.equity = Some(db);
         }
         let db = self
@@ -185,21 +193,15 @@ impl ViewBuilder {
         let sleeves = equity::sleeves(&s.p, s.sampled_at_ms)
             .inspect_err(|error| eprintln!("equity_checkpoint_sleeves_failed reason={error}"))
             .ok();
+        // A failed daily row costs the sleeve history one sample, never the account point.
         if let Some(marks) = sleeves.as_ref() {
-            let opening = s.p.risk.as_ref().map(|r| {
-                r.sleeve_baselines
-                    .iter()
-                    .map(|(id, b)| (*id, b.observed()))
-                    .collect::<std::collections::BTreeMap<_, _>>()
-            });
-            db.execute(
-                "INSERT OR REPLACE INTO sleeve_day VALUES(?,?,?)",
-                rusqlite::params![
-                    s.config.session.to_string(),
-                    serde_json::to_string(&opening)?,
-                    serde_json::to_string(marks)?
-                ],
-            )?;
+            match equity::record_day(db, s.config.session, &s.p, marks) {
+                Ok(day) => self.day = day,
+                Err(error) => eprintln!(
+                    "sleeve_day_write_failed reason={}",
+                    failure_code(error.as_ref())
+                ),
+            }
         }
         equity::sample(
             db,
