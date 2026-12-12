@@ -56,7 +56,7 @@ books, real TCP sockets, and real `nivra strategy-worker` subprocesses.
 | Dashboard | Real TCP server, bearer/Host/method/Origin checks, bounded inputs, secret redaction, SSE/long-poll events, bundle integrity | `nivra-web/src/web/e2e_tests.rs` and `rust/nivra-web/src/web/v2/src/` |
 | Delivery | Immutable tags and checksums, update admission, rollback on failed health | `nivra-cli` updater and preflight tests |
 | Research workers | Registration hashes, leases, hostile output, cancellation, no unsandboxed fallback, archive bar & option backtests | `nivra-research` |
-| Formal state-machine invariants | Full-socket subscription safety, bar backtest split/embargo/cash isolation, release lifecycle, daily scale integrity, sleeve rotation, daily finalist promotion | `.agents/skills/*/model/*.tla` (6 TLC models) |
+| Formal state-machine invariants | Full-socket subscription safety, bar backtest split/embargo/cash isolation, release lifecycle, daily scale integrity, scoped risk latches, options slot authority, the desk mailbox and host fallbacks, desk triggers across restarts, the desk grade alert, the qualification lifecycle with the owner pin and swing exits, rotation authority, research-to-paper promotion | `.agents/skills/*/model/*.tla` (12 TLC models, local and git-ignored) |
 
 ## Limits
 
