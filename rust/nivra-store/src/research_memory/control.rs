@@ -97,6 +97,17 @@ impl Store {
         Ok(skill)
     }
 
+    /// Whether a goal turn already started on `day`, so the research lane's
+    /// pi session for that day holds the night's full prompt.
+    pub fn goal_turn_on(&self, day: NaiveDate) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare(
+                "SELECT 1 FROM reservation WHERE day=?1 AND kind='turn' AND key LIKE '%:goal'",
+            )?
+            .exists([day.to_string()])?)
+    }
+
     /// What `day` has used. Unsettled turn reservations count at their
     /// reserved worst case.
     pub fn day_spend(&self, day: NaiveDate) -> Result<DaySpend> {

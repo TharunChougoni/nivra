@@ -6,12 +6,20 @@ use std::fmt::Write;
 
 /// Brief keys that are written as their own sections, in this order, before
 /// the remaining facts.
-const LEAD: &[&str] = &["kind", "instructions", "night_plan", "executor_task"];
+const LEAD: &[&str] = &[
+    "kind",
+    "instructions",
+    "night_plan",
+    "executor_task",
+    "continuing",
+];
 
 pub(crate) fn render(brief: &Value) -> String {
     let mut out = String::new();
+    let continuing = brief["continuing"] == true;
     let title = match brief["kind"].as_str() {
         Some("autoresearch_plan") => "Night plan turn",
+        Some("autoresearch_goal") if continuing => "Research goal turn, continuing",
         Some("autoresearch_goal") => "Research goal turn",
         Some("skill_review") => "Skill review turn",
         _ => "Research turn",
@@ -42,9 +50,15 @@ pub(crate) fn render(brief: &Value) -> String {
             }
             out.push('\n');
         }
-        if let Some(text) = plan.get("text").and_then(Value::as_str) {
+        if let Some(text) = plan.get("text").and_then(Value::as_str)
+            && !continuing
+        {
             let _ = writeln!(out, "### The plan\n\n{}\n", text.trim());
         }
+    }
+    if continuing {
+        out.push_str("## Where you are\n\nThis session already holds tonight's full brief and plan. Call `goal_status` for the idea files' status, tonight's backtests, the best results so far and the stop rule, and `research_history` for detail. Report each idea with `idea_update` as it turns promising, exhausted or blocked. Then continue the hill-climb.\n");
+        return out;
     }
     if let Some(task) = brief["executor_task"].as_str() {
         let _ = writeln!(

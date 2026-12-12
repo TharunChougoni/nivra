@@ -96,6 +96,8 @@ pub(crate) fn stall_evidence(reason: &str) -> bool {
         // Nothing left to do because the campaign is spent or confirmed.
         | "no_eligible_work" | "campaign_closed" | "trial_allowance_spent"
         | "holdout_passed" | "holdout_finished" | "goal_achieved"
+        // The owner's stop rule: the research lane ran out of things to test.
+        | "ideas_exhausted"
         // The loop waits for unseen tape by design.
         | "waiting_for_future_holdout" | "waiting_for_holdout_tape"
     )

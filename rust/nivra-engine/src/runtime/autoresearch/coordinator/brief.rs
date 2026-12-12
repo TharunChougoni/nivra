@@ -38,7 +38,7 @@ pub(super) fn ideas_dir(night: NaiveDate) -> String {
 
 /// The night's idea files, sorted, as workspace-relative paths. A missing
 /// folder means the planner wrote none.
-pub(super) fn idea_files(root: &std::path::Path, night: NaiveDate) -> Result<Vec<String>> {
+pub(crate) fn idea_files(root: &std::path::Path, night: NaiveDate) -> Result<Vec<String>> {
     let dir = ideas_dir(night);
     let entries = match std::fs::read_dir(root.join(&dir)) {
         Ok(entries) => entries,

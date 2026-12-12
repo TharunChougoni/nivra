@@ -133,6 +133,9 @@ pub(crate) struct GoalSettings {
     /// `0`, the default, runs without an early `goal_achieved` stop until
     /// `trial_cap`, the daily budget or the overnight window ends.
     pub target_incumbents: u32,
+    /// Goal turns in a row without a backtest that end the night with
+    /// `ideas_exhausted`: the research lane has nothing left to test.
+    pub max_idle_turns: u32,
 }
 
 impl Default for GoalSettings {
@@ -140,6 +143,7 @@ impl Default for GoalSettings {
         Self {
             objective: "Find kept strategies that beat cash after modeled costs across the frozen folds within drawdown limits, then hill-climb the strongest incumbent(s).".into(),
             target_incumbents: 0,
+            max_idle_turns: 2,
         }
     }
 }
@@ -236,6 +240,7 @@ impl AutoresearchSettings {
             && !self.goal.objective.trim().is_empty()
             && self.goal.objective.len() <= 2_000
             && self.goal.target_incumbents <= 100
+            && (1..=10).contains(&self.goal.max_idle_turns)
             && self.stop_minute < 24 * 60
             // A longer delay would open the night after midnight, in the part of
             // the schedule the next session owns.

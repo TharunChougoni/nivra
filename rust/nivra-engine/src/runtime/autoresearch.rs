@@ -135,10 +135,14 @@ impl TurnKind {
                 ("minute_backtest", Some("minute_backtest")),
                 ("search", Some("web_search")),
                 ("fetch", Some("web_fetch")),
+                ("goal_status", Some("goal_status")),
+                ("idea_update", Some("idea_update")),
             ],
             Self::Plan => &[
                 ("research_history", Some("research_history")),
                 ("shadow_status", Some("shadow_status")),
+                ("search", Some("web_search")),
+                ("fetch", Some("web_fetch")),
             ],
         }
     }
@@ -175,6 +179,21 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                 "before_id",
                 "limit"
             ]),
+        ),
+        function(
+            "goal_status",
+            "Read where tonight's research goal stands: the night plan and each idea file with its status, tonight's backtests by kind, the campaign's kept incumbents (best so far), the allowance left, and the stop rule. The night ends when the configured number of goal turns in a row run no backtest. Read only.",
+            json!({}),
+            json!([]),
+        ),
+        function(
+            "idea_update",
+            "Report where you stand with one of tonight's idea files: promising (worth more climbing), exhausted (tested and plateaued or falsified), blocked (cannot be tested with these tools or data) or open. Name the experiments that support it and a short note. goal_status shows the result.",
+            json!({"path":{"type":"string","minLength":1,"maxLength":256,"description":"The idea file as listed by goal_status, for example ideas/2026-12-11/01-gap-fade.md."},
+                "status":{"type":"string","enum":["open","promising","exhausted","blocked"]},
+                "note":text(600),
+                "experiment_ids":{"type":"array","maxItems":32,"items":{"type":"integer","minimum":1}}}),
+            json!(["path", "status", "note", "experiment_ids"]),
         ),
         function(
             "shadow_status",
@@ -282,6 +301,8 @@ pub(crate) fn skill_verdict_definition() -> Value {
 #[derive(Clone, Debug)]
 pub(crate) enum MemoryOp {
     History(HistoryArgs),
+    GoalStatus,
+    IdeaUpdate(IdeaUpdateArgs),
     ShadowStatus(ShadowStatusArgs),
     Idea(IdeaArgs),
     Finding(FindingArgs),
@@ -298,6 +319,15 @@ pub(crate) struct HistoryArgs {
     parent_experiment_id: Option<i64>,
     before_id: Option<i64>,
     limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IdeaUpdateArgs {
+    path: String,
+    status: String,
+    note: String,
+    experiment_ids: Vec<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -359,6 +389,22 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
                 return Err(invalid());
             }
             MemoryOp::History(a)
+        }
+        "goal_status" => {
+            let _: serde_json::Map<String, Value> =
+                serde_json::from_value(args).map_err(|_| invalid())?;
+            MemoryOp::GoalStatus
+        }
+        "idea_update" => {
+            let a: IdeaUpdateArgs = serde_json::from_value(args).map_err(|_| invalid())?;
+            if nivra_store::research_memory::PlanIdeaStatus::parse(&a.status).is_none()
+                || !text_ok(&a.note, 600)
+                || a.experiment_ids.len() > 32
+                || a.experiment_ids.iter().any(|id| *id < 1)
+            {
+                return Err(invalid());
+            }
+            MemoryOp::IdeaUpdate(a)
         }
         "shadow_status" => {
             let a: ShadowStatusArgs = serde_json::from_value(args).map_err(|_| invalid())?;
@@ -475,6 +521,66 @@ pub(crate) fn execute(
     let campaign = store.campaign(&settings.campaign.name)?;
     match op {
         MemoryOp::ShadowStatus(_) => unreachable!("handled before opening the campaign"),
+        MemoryOp::GoalStatus => {
+            let night = grant.ok_or("research_goal_unavailable")?.night;
+            let root = super::workspace::WorkspaceRoot::research(c, cfg)?;
+            let reported = store.night_ideas(night)?;
+            let ideas: Vec<Value> = coordinator::idea_files(root.path(), night)?
+                .into_iter()
+                .map(
+                    |path| match reported.iter().find(|idea| idea.path == path) {
+                        Some(idea) => json!({"path":path,"status":idea.status,"note":idea.note,
+                        "experiments":idea.experiments}),
+                        None => json!({"path":path,"status":"open"}),
+                    },
+                )
+                .collect();
+            let funnel = store.funnel(night)?;
+            let incumbents = store
+                .history(&HistoryQuery {
+                    campaign_id: campaign.as_ref().map(|c| c.id),
+                    family: None,
+                    mechanism: None,
+                    parent_experiment_id: None,
+                    before_id: None,
+                    limit: 1,
+                })?
+                .incumbents;
+            let idle = funnel.as_ref().map_or(0, |n| n.idle_goal_turns);
+            Ok(json!({
+                "night":night,
+                "plan":format!("plans/{night}.md"),
+                "ideas":ideas,
+                "tonight":funnel.as_ref().map(|n| json!({
+                    "goal_turns":n.goal_turns,"bar_backtests":n.bar_backtests,
+                    "quote_replay_backtests":n.quote_replay_backtests,
+                    "minute_backtests":n.minute_backtests,"option_backtests":n.option_backtests,
+                    "verdicts":n.verdicts,"registrations":n.registrations})),
+                "best_so_far":incumbents,
+                "allowance":allowance(cfg, &store, now)?,
+                "stop_rule":{"goal_turns_without_backtest":idle,
+                    "night_ends_at":settings.goal.max_idle_turns},
+                "evidence_only":true,"execution_authorized":false,
+            }))
+        }
+        MemoryOp::IdeaUpdate(a) => {
+            let night = grant.ok_or("research_goal_unavailable")?.night;
+            let root = super::workspace::WorkspaceRoot::research(c, cfg)?;
+            if !coordinator::idea_files(root.path(), night)?.contains(&a.path) {
+                return Err("research_idea_file_unknown".into());
+            }
+            let status = nivra_store::research_memory::PlanIdeaStatus::parse(&a.status)
+                .ok_or("research_memory_args_invalid")?;
+            store.set_night_idea(&nivra_store::research_memory::NightIdea {
+                night,
+                path: a.path.clone(),
+                status,
+                note: a.note,
+                experiments: a.experiment_ids,
+                updated_at_ms: now,
+            })?;
+            Ok(json!({"path":a.path,"status":status,"recorded":true}))
+        }
         MemoryOp::History(a) => {
             let history = store.history(&HistoryQuery {
                 campaign_id: campaign.as_ref().map(|c| c.id),

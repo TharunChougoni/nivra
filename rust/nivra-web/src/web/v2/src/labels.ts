@@ -317,6 +317,7 @@ export const RESEARCH_LOOP_LABELS: Record<string, string> = {
   lease_held: "Another runner is working",
   decision_preempted: "Paused for trading work",
   no_eligible_work: "Nothing to do",
+  ideas_exhausted: "Stopped for the night: research ran out of ideas to test",
   archive_bars_calendar_mismatch: "Archive bars do not match the exchange calendar",
   archive_bars_months_incomplete: "Archive bars cover too few months",
   campaign_closed: "Campaign closed",

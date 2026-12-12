@@ -205,8 +205,15 @@ only the lease's current generation may publish a result.
    plan turn starts no model outage backoff for the research model.
 6. Otherwise a goal turn runs with the full research toolset (`idea_record`,
    `finding_record`, `backtest`, `minute_backtest`, `option_backtest`,
-   `research_history`, `shadow_status`) to record hypotheses, run frozen
-   backtests inline, and record findings. Every `backtest` scores its verified
+   `research_history`, `shadow_status`, `goal_status`, `idea_update`) to
+   record hypotheses, run frozen backtests inline, and record findings.
+   `goal_status` reads where the night stands: each idea file with the status
+   the lane reported through `idea_update` (`open`, `promising`, `exhausted`
+   or `blocked`), tonight's backtests by kind, the kept incumbents and the stop
+   rule. The first goal turn of each IST day gets the full prompt; later turns
+   in that day's pi session get the task and plan pointers and read progress
+   with these tools. After `goal.max_idle_turns` goal turns in a row (default
+   2) run no backtest, the loop stops for the night with `ideas_exhausted`. Every `backtest` scores its verified
    report and commits the verdict before returning it to the turn; the brief's
    slot cycles through mutating an incumbent, revisiting a failure and a new
    family. When the night has a plan, the brief carries it as `night_plan`

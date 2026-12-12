@@ -219,7 +219,19 @@ CREATE TABLE IF NOT EXISTS research_funnel(
   blocking_reason TEXT,
   blocking_at_ms INTEGER,
   alerted_at_ms INTEGER,
-  updated_at_ms INTEGER NOT NULL
+  updated_at_ms INTEGER NOT NULL,
+  idle_goal_turns INTEGER NOT NULL DEFAULT 0
+);
+-- The night planner's idea files, one row per file the research lane has
+-- reported on. A file with no row is still open.
+CREATE TABLE IF NOT EXISTS night_idea(
+  night TEXT NOT NULL,
+  path TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('open','promising','exhausted','blocked')),
+  note TEXT NOT NULL,
+  experiments TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY(night, path)
 );
 -- Durable pi lane jobs: every trigger becomes one row before any turn runs.
 -- A queued duplicate (same session, lane and key) is superseded in place.

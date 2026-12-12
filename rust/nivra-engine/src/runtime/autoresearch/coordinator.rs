@@ -20,6 +20,7 @@ mod brief;
 mod prompt;
 mod status;
 mod turns;
+pub(crate) use brief::idea_files;
 pub(crate) use prompt::render as render_prompt;
 pub(crate) use status::{StatusReader, status};
 #[cfg(test)]
@@ -559,6 +560,21 @@ fn advance(
             "use": "This plan is tonight's direction. Read each idea file in full before you write its strategy, implement its rules as written, then hill-climb the best versions on the metrics in your task.",
         });
     }
+    // The night ends when the research lane has stopped testing: the
+    // configured number of goal turns in a row ran no backtest.
+    let tonight = store.funnel(night)?;
+    if tonight
+        .as_ref()
+        .is_some_and(|n| n.idle_goal_turns >= settings.goal.max_idle_turns)
+    {
+        return Ok(wait("ideas_exhausted"));
+    }
+    let backtests_before = tonight.as_ref().map_or(0, |n| n.backtests());
+    // Today's research session already holds the full prompt: a later goal
+    // turn gets the task and plan pointers, and reads progress with tools.
+    if store.goal_turn_on(ist_date(now))? {
+        brief["continuing"] = json!(true);
+    }
     let turn = plan(
         settings,
         grant(TurnKind::Goal),
@@ -569,6 +585,8 @@ fn advance(
     let end = gated_turn(s, settings, store, turn, now)?;
     if end.is_ok() {
         store.funnel_count(night, FunnelCount::GoalTurn, now)?;
+        let backtests_after = store.funnel(night)?.map_or(0, |n| n.backtests());
+        store.funnel_goal_turn_idle(night, backtests_after == backtests_before, now)?;
     }
     Ok(match end {
         Err(reason) => wait(reason),

@@ -76,6 +76,8 @@ pub(crate) const TOOLS: &[BridgeTool] = &[
     tool("option_backtest", "option_backtest", &[R]),
     tool("minute_backtest", "minute_backtest", &[R]),
     tool("finding_record", "finding_record", &[R]),
+    tool("goal_status", "goal_status", &[R]),
+    tool("idea_update", "idea_update", &[R]),
 ];
 
 /// The pi specs of an autonomous loop turn: exactly the step's tools, with

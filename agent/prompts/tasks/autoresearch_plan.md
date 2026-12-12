@@ -28,6 +28,8 @@ Write only inside `ideas_dir`. Do not edit strategies, notes or skills.
 
 Your final answer, the plan, lists the experiments in the order the research lane runs them. For each give its idea file path, the hypothesis in one sentence, the sleeve and tool, and the stop rule (for example two rejected variants in a row, a drawdown above the limit, or a blocking reason). Every experiment must end in a backtest. Do not plan audits of the research record or findings without a backtest. Keep the plan under 12000 characters, in plain Markdown, with no preamble. The idea files have no length limit.
 
-Tools: `research_history`, `shadow_status`, `read`, `grep`, `find`, `ls`, `write`.
+Use `search` and `fetch` to find papers and sources for the mechanisms you choose, and cite them in the idea files.
+
+Tools: `research_history`, `shadow_status`, `search`, `fetch`, `read`, `grep`, `find`, `ls`, `write`.
 
 Finish: answer with the plan only.

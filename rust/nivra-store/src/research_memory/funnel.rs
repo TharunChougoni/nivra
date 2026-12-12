@@ -39,6 +39,48 @@ impl FunnelCount {
     }
 }
 
+/// Where the research lane stands with one of the planner's idea files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanIdeaStatus {
+    Open,
+    Promising,
+    Exhausted,
+    Blocked,
+}
+
+impl PlanIdeaStatus {
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "open" => Self::Open,
+            "promising" => Self::Promising,
+            "exhausted" => Self::Exhausted,
+            "blocked" => Self::Blocked,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Promising => "promising",
+            Self::Exhausted => "exhausted",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NightIdea {
+    pub night: NaiveDate,
+    /// Workspace-relative, `ideas/<night>/<file>.md`.
+    pub path: String,
+    pub status: PlanIdeaStatus,
+    pub note: String,
+    pub experiments: Vec<i64>,
+    pub updated_at_ms: i64,
+}
+
 /// Runnable library versions per sleeve when the night was last written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Runnable {
@@ -66,6 +108,8 @@ pub struct FunnelNight {
     pub blocking_at_ms: Option<i64>,
     pub alerted_at_ms: Option<i64>,
     pub updated_at_ms: i64,
+    /// Goal turns in a row, ending with the latest, that ran no backtest.
+    pub idle_goal_turns: u32,
 }
 
 impl FunnelNight {
@@ -83,7 +127,7 @@ impl FunnelNight {
     }
 }
 
-const FUNNEL: &str = "SELECT night,plan_state,goal_turns,bar_backtests,quote_replay_backtests,minute_backtests,option_backtests,verdicts,registrations,runnable_cash_intraday,runnable_options,runnable_cash_swing,blocking_reason,blocking_at_ms,alerted_at_ms,updated_at_ms,passed_holdout FROM research_funnel";
+const FUNNEL: &str = "SELECT night,plan_state,goal_turns,bar_backtests,quote_replay_backtests,minute_backtests,option_backtests,verdicts,registrations,runnable_cash_intraday,runnable_options,runnable_cash_swing,blocking_reason,blocking_at_ms,alerted_at_ms,updated_at_ms,passed_holdout,idle_goal_turns FROM research_funnel";
 
 fn funnel_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FunnelNight> {
     let night: String = row.get(0)?;
@@ -117,6 +161,7 @@ fn funnel_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FunnelNight> {
         alerted_at_ms: row.get(14)?,
         updated_at_ms: row.get(15)?,
         passed_holdout: row.get(16)?,
+        idle_goal_turns: row.get(17)?,
     })
 }
 
@@ -185,6 +230,73 @@ impl Store {
             "UPDATE research_funnel SET alerted_at_ms=?2 WHERE night=?1 AND alerted_at_ms IS NULL",
             params![night.to_string(), now],
         )? == 1)
+    }
+
+    /// Record how a goal turn ended: one that ran a backtest resets the idle
+    /// count, one that ran none extends it.
+    pub fn funnel_goal_turn_idle(&self, night: NaiveDate, idle: bool, now: i64) -> Result<()> {
+        self.touch_night(night, now)?;
+        self.db.execute(
+            if idle {
+                "UPDATE research_funnel SET idle_goal_turns=idle_goal_turns+1 WHERE night=?1"
+            } else {
+                "UPDATE research_funnel SET idle_goal_turns=0 WHERE night=?1"
+            },
+            [night.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Set the research lane's status for one of the night's idea files.
+    pub fn set_night_idea(&self, idea: &NightIdea) -> Result<()> {
+        let experiments = serde_json::to_string(&idea.experiments)
+            .map_err(|_| super::Error("research_idea_invalid"))?;
+        self.db.execute(
+            "INSERT INTO night_idea(night,path,status,note,experiments,updated_at_ms) VALUES(?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(night,path) DO UPDATE SET status=excluded.status,note=excluded.note,
+               experiments=excluded.experiments,updated_at_ms=excluded.updated_at_ms",
+            params![
+                idea.night.to_string(),
+                idea.path,
+                idea.status.as_str(),
+                idea.note,
+                experiments,
+                idea.updated_at_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The night's reported idea files, by path.
+    pub fn night_ideas(&self, night: NaiveDate) -> Result<Vec<NightIdea>> {
+        let mut statement = self.db.prepare(
+            "SELECT path,status,note,experiments,updated_at_ms FROM night_idea WHERE night=?1 ORDER BY path",
+        )?;
+        let rows = statement
+            .query_map([night.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(path, status, note, experiments, updated_at_ms)| {
+                Ok(NightIdea {
+                    night,
+                    path,
+                    status: PlanIdeaStatus::parse(&status)
+                        .ok_or(super::Error("research_idea_invalid"))?,
+                    note,
+                    experiments: serde_json::from_str(&experiments)
+                        .map_err(|_| super::Error("research_idea_invalid"))?,
+                    updated_at_ms,
+                })
+            })
+            .collect()
     }
 
     pub fn funnel(&self, night: NaiveDate) -> Result<Option<FunnelNight>> {

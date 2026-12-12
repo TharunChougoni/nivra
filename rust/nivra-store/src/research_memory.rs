@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 mod control;
 mod funnel;
-pub use funnel::{FunnelCount, FunnelNight, Runnable};
+pub use funnel::{FunnelCount, FunnelNight, NightIdea, PlanIdeaStatus, Runnable};
 mod desk;
 mod lanes;
 pub use desk::{DeskBasis, DeskGrade};
@@ -39,7 +39,7 @@ pub use shadow::{ShadowPlan, ShadowState, ShadowWindow};
 #[cfg(test)]
 mod tests;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// A bounded snake_case failure code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,8 +139,9 @@ impl Store {
         if (1..4).contains(&version) {
             migrate_v3_to_v4(&db)?;
         }
-        // Every writable open, so a dev record that ran half of schema 5 is repaired.
+        // Every writable open, so a dev record that ran half of a step is repaired.
         migrate_to_v5(&db)?;
+        migrate_to_v6(&db)?;
         db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             root: root.to_path_buf(),
@@ -935,6 +936,27 @@ fn migrate_v3_to_v4(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Schema 6 counts the night's goal turns in a row that ran no backtest. The
+/// `night_idea` table comes from the schema itself.
+fn migrate_to_v6(db: &Connection) -> Result<()> {
+    add_column(
+        db,
+        "research_funnel",
+        "idle_goal_turns",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+}
+
+fn add_column(db: &Connection, table: &str, column: &str, ty: &str) -> Result<()> {
+    let has = db
+        .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?
+        .exists([table, column])?;
+    if !has {
+        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"))?;
+    }
+    Ok(())
+}
+
 /// Schema 5 adds two columns. Each is guarded, so the step is safe to run on
 /// every open: a record from schema 4, or from a schema 5 build that added
 /// only one of them, ends with both. Old nights keep an unknown
@@ -944,12 +966,7 @@ fn migrate_to_v5(db: &Connection) -> Result<()> {
         ("research_funnel", "passed_holdout", "INTEGER"),
         ("desk_decision", "incumbent", "TEXT"),
     ] {
-        let has = db
-            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?
-            .exists([table, column])?;
-        if !has {
-            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"))?;
-        }
+        add_column(db, table, column, ty)?;
     }
     Ok(())
 }

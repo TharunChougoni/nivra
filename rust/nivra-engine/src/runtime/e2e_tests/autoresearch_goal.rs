@@ -451,6 +451,20 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         "{planner}"
     );
     assert!(planner.contains("## The research lane's standing task"));
+    // The second goal turn of the day continues today's pi session: it gets
+    // the task and plan pointers, not the full facts again.
+    assert!(turns.0[1].2.get("continuing").is_none());
+    assert_eq!(turns.0[2].2["continuing"], true);
+    let next = crate::runtime::autoresearch::coordinator::render_prompt(&turns.0[2].2);
+    assert!(
+        next.starts_with("# Research goal turn, continuing\n"),
+        "{next}"
+    );
+    assert!(next.contains("`goal_status`") && next.contains("- `ideas/2026-12-10/01-gap-fade.md`"));
+    assert!(
+        !next.contains("## Context") && !next.contains("### The plan"),
+        "{next}"
+    );
     // A daily-bar campaign promotes into the swing sleeve, so it is scored on
     // that sleeve's capital, not the intraday sleeve's.
     assert_eq!(turns.0[1].2["campaign"]["capital_rupees"], "150000");
@@ -483,6 +497,63 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
             .any(|n| n["night"] == "2026-12-10" && n["goal_turns"] == 2),
         "{shown}"
     );
+
+    // The research lane tracks the goal with tools: it marks an idea file
+    // and reads the night back, including the stop rule.
+    let grant = Some(autoresearch::AutoGrant {
+        generation: 0,
+        kind: TurnKind::Goal,
+        night,
+    });
+    let at = ist("2026-12-10", 23, 10);
+    let call = |name: &str, args: Value| {
+        autoresearch::execute(
+            &c,
+            &cfg,
+            grant,
+            autoresearch::parse_tool(name, args)?,
+            at,
+            &|| false,
+        )
+    };
+    let marked = call(
+        "idea_update",
+        json!({"path":"ideas/2026-12-10/01-gap-fade.md","status":"exhausted",
+            "note":"Falsified on both folds.","experiment_ids":[]}),
+    )?;
+    assert_eq!(marked["status"], "exhausted");
+    let unknown = call(
+        "idea_update",
+        json!({"path":"ideas/2026-12-10/notes.txt","status":"open","note":"x","experiment_ids":[]}),
+    );
+    assert_eq!(
+        unknown.map_err(|e| e.to_string()).unwrap_err(),
+        "research_idea_file_unknown"
+    );
+    let goal = call("goal_status", json!({}))?;
+    assert_eq!(goal["ideas"][0]["status"], "exhausted", "{goal}");
+    assert_eq!(
+        goal["stop_rule"],
+        json!({"goal_turns_without_backtest":2,"night_ends_at":2})
+    );
+    // Two goal turns in a row ran no backtest, so the night stops there.
+    let mut more = Scripted(Vec::new());
+    let clock = move || ist("2026-12-10", 23, 30);
+    let mut tape = |_| Ok(true);
+    let report = step(&mut Step {
+        c: &c,
+        cfg: &cfg,
+        owner: "test:1",
+        clock: &clock,
+        turns: &mut more,
+        stop: &|| false,
+        tape: &mut tape,
+        trading_today: false,
+        sealed_today: false,
+        last_sealed: night,
+    })?;
+    assert_eq!(report.reason.as_deref(), Some("ideas_exhausted"));
+    assert!(more.0.is_empty());
 
     // The planner has a goal turn's allowance (`turn.calls`, 8 here), not a
     // small cap of its own: a plan that reads for seven calls and answers on

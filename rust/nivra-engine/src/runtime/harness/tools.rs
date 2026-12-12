@@ -538,9 +538,8 @@ pub(super) fn checked_call_with(
             Tool::Web(super::super::web_tools::parse_tool(name, args)?)
         }
         "research_history" | "shadow_status" | "idea_record" | "finding_record"
-        | "experiment_submit" | "option_backtest" | "minute_backtest" => {
-            Tool::Memory(super::super::autoresearch::parse_tool(name, args)?)
-        }
+        | "experiment_submit" | "option_backtest" | "minute_backtest" | "goal_status"
+        | "idea_update" => Tool::Memory(super::super::autoresearch::parse_tool(name, args)?),
         _ => return Err("harness_tool_not_allowed".into()),
     };
     Ok((id, tool))
