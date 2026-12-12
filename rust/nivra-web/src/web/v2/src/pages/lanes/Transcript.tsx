@@ -400,6 +400,20 @@ export function triggerText(turn: AgentTurn | null | undefined): string {
   );
 }
 
+/** How long an unfinished exchange with no turn record may go quiet before
+ * it reads as cut off: its process was stopped before it could journal. */
+const STALE_AFTER_MS = 15 * 60_000;
+
+/** An unfinished exchange is still working until its turn is journaled. The
+ * turn row is written when the turn ends, so a row means it ended unfinished. */
+export function stillWorking(
+  exchange: Pick<TranscriptExchange, "turn" | "ended_ms" | "at_ms">,
+  now = Date.now(),
+): boolean {
+  if (exchange.turn) return false;
+  return now - (exchange.ended_ms ?? exchange.at_ms) < STALE_AFTER_MS;
+}
+
 /** One brief → model exchange, laid out like an agent chat thread. */
 export function Exchange({
   exchange,
@@ -449,7 +463,7 @@ export function Exchange({
               aria-hidden
               className="size-1.5 rounded-full bg-accent breathe"
             />
-            {exchange.ended_ms != null ? LANES.incomplete : LANES.working}
+            {stillWorking(exchange) ? LANES.working : LANES.incomplete}
           </div>
         )}
         {exchange.complete ? (

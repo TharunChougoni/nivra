@@ -119,6 +119,22 @@ fn e2e_workspace_isolation_and_web_tools_ssrf_guard() {
         );
     }
 
+    // Calls a model sends together are spaced out by min_interval_ms instead
+    // of refused; the per-run budget still ends them.
+    let pacing = crate::runtime::web_tools::WebToolsSettings {
+        max_calls_per_run: 3,
+        ..Default::default()
+    };
+    let mut budget = crate::runtime::web_tools::WebToolBudget::default();
+    let waits: Vec<u128> = (0..3)
+        .map(|_| budget.check(&pacing, 5_000).unwrap().as_millis())
+        .collect();
+    assert_eq!(waits, [0, 1_000, 2_000]);
+    assert_eq!(
+        budget.check(&pacing, 9_000).unwrap_err().to_string(),
+        "web_tool_budget_exhausted"
+    );
+
     // 2. Lane workspace allows bounded writes under notes/ and rejects traversal & symlinks.
     let dir = tempfile::tempdir().unwrap();
     let settings: workspace::WorkspaceSettings =

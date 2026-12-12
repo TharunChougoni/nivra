@@ -12,7 +12,7 @@ import { LazyMotion, domAnimation } from "motion/react";
 import type { ReactNode } from "react";
 import type { TranscriptExchange, TranscriptItem } from "./types";
 import { Markdown } from "./ui/Markdown";
-import { Exchange } from "./pages/lanes/Transcript";
+import { Exchange, stillWorking } from "./pages/lanes/Transcript";
 import { blocksOf, briefMarkdown, splitWork } from "./pages/lanes/blocks";
 import { OperationalPanel } from "./pages/Health";
 import { experimentOutcome } from "./pages/research/Loop";
@@ -136,12 +136,22 @@ test("an exchange reads like a chat: brief bubble, worked-for fold, tool rows", 
 });
 
 test("an unfinished exchange shows its work as it streams", () => {
-  wrap(
-    <Exchange id="w" exchange={exchange(false, [tool("snapshot", true)])} />,
-  );
+  const live = { ...exchange(false, [tool("snapshot", true)]), at_ms: Date.now() };
+  wrap(<Exchange id="w" exchange={live} />);
   assert.ok(screen.getByText("Working…"));
   assert.ok(screen.getByRole("button", { name: /Ran 1 tool/ }));
   assert.equal(screen.queryByRole("button", { name: /Worked for/ }), null);
+});
+
+test("an unfinished exchange is working until its turn is journaled or it goes quiet", () => {
+  const now = 1_000_000_000;
+  const running = { at_ms: now - 600_000, ended_ms: now - 5_000, turn: null };
+  assert.equal(stillWorking(running, now), true);
+  assert.equal(stillWorking({ ...running, ended_ms: now - 16 * 60_000 }, now), false);
+  assert.equal(
+    stillWorking({ ...running, turn: { turn_id: "t", status: "error" } as never }, now),
+    false,
+  );
 });
 
 test("operational health explains missing, unsupported, stale and outside-calendar states", () => {

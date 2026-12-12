@@ -457,8 +457,8 @@ impl Transport for Network {
     }
 }
 
-/// Per-run call budget and minimum spacing. A refused call still consumes the
-/// attempt so a model cannot retry-spam a provider.
+/// Per-run call budget and minimum spacing. Calls a model sends in parallel
+/// are spaced out, not refused, so a burst of searches all reach the provider.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WebToolBudget {
     calls: usize,
@@ -466,19 +466,19 @@ pub(crate) struct WebToolBudget {
 }
 
 impl WebToolBudget {
-    pub(crate) fn check(&mut self, settings: &WebToolsSettings, now: i64) -> Result<()> {
+    /// Take one call from the budget. Returns how long to wait first so the
+    /// call starts `min_interval_ms` after the previous one.
+    pub(crate) fn check(&mut self, settings: &WebToolsSettings, now: i64) -> Result<Duration> {
         if self.calls >= settings.max_calls_per_run {
             return Err("web_tool_budget_exhausted".into());
         }
-        if let Some(last) = self.last_ms
-            && now >= last
-            && ((now - last) as u64) < settings.min_interval_ms
-        {
-            return Err("web_tool_rate_limited".into());
-        }
+        let start = match self.last_ms {
+            Some(last) => now.max(last.saturating_add(settings.min_interval_ms as i64)),
+            None => now,
+        };
         self.calls += 1;
-        self.last_ms = Some(now);
-        Ok(())
+        self.last_ms = Some(start);
+        Ok(Duration::from_millis((start - now).max(0) as u64))
     }
 }
 
@@ -573,7 +573,10 @@ fn run(
     {
         return Err("web_tool_query_too_long".into());
     }
-    budget.check(settings, now)?;
+    let wait = budget.check(settings, now)?;
+    if !wait.is_zero() {
+        std::thread::sleep(wait);
+    }
     match op {
         WebToolOp::Search { query } => search(transport, settings, query, started),
         WebToolOp::Fetch { url } => fetch(transport, settings, url, started),
