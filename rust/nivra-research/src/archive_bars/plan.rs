@@ -3,7 +3,9 @@
 //! date through `basis_date` on `basis_date`'s adjusted bar basis using the
 //! live CNC rules (sells-first, 80% same-day sale credit, `CostStack::settle`)
 //! and emits the replay book's final pending orders as all-or-nothing
-//! [`SwingRebalanceOrder`]s alongside holding tracking diffs.
+//! [`SwingRebalanceOrder`]s alongside holding tracking diffs. A live lot the
+//! replay book does not hold gets a sell, so a version switch never strands
+//! the outgoing version's lots.
 
 use super::{
     Bar, BarSnapshotBuilder, BarUnit, BarWindow, Result, Split, book::Book, sha256,
@@ -142,6 +144,35 @@ impl<'a> SwingPlanReplay<'a> {
                     units: target_units,
                     reference_paise,
                 }
+            };
+            order.validate().map_err(|e| e.0)?;
+            orders.push(order);
+        }
+        // A live lot this replay book does not hold, such as one the
+        // previous swing version bought, has no exit in the replay. The
+        // replay cannot adopt a lot it never bought, so the plan sells it
+        // whole at the open, gated against its basis close.
+        for (symbol, &units) in self.input.live_holdings {
+            if units == 0
+                || replay_holdings.get(symbol).is_some_and(|&held| held > 0)
+                || orders.iter().any(|order| &order.symbol == symbol)
+            {
+                continue;
+            }
+            let instrument = self
+                .keys
+                .iter()
+                .position(|key| key == symbol)
+                .ok_or("swing_plan_orphan_reference_missing")?;
+            let reference_paise = *self
+                .last_close
+                .get(&instrument)
+                .ok_or("swing_plan_orphan_reference_missing")?;
+            let order = SwingRebalanceOrder {
+                symbol: symbol.clone(),
+                side: Side::Sell,
+                units,
+                reference_paise,
             };
             order.validate().map_err(|e| e.0)?;
             orders.push(order);

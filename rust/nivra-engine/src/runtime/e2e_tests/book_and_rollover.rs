@@ -783,7 +783,11 @@ end
 
     // 2. Nightly SwingRebalancePlan replay: fails closed if basis_date bars are missing,
     //    succeeds when complete, orders sells before buys, and reports tracking diffs.
-    let keys = vec!["NSE_EQ|SWING_A".to_owned(), "NSE_EQ|SWING_B".to_owned()];
+    let keys = vec![
+        "NSE_EQ|SWING_A".to_owned(),
+        "NSE_EQ|SWING_B".to_owned(),
+        "NSE_EQ|SWING_X".to_owned(),
+    ];
     let bar = |instrument, price| Bar {
         instrument,
         open: price,
@@ -794,7 +798,12 @@ end
     };
     let d1_ms = ist_midnight_ms(anchor) + 15 * 3_600_000;
     let d2_ms = ist_midnight_ms(basis) + 15 * 3_600_000;
-    let live_holdings = BTreeMap::from([("NSE_EQ|SWING_A".to_owned(), 40_u64)]);
+    // SWING_X is a lot the previous swing version bought. This version's
+    // replay book never holds it, so its plan must still give it an exit.
+    let live_holdings = BTreeMap::from([
+        ("NSE_EQ|SWING_A".to_owned(), 40_u64),
+        ("NSE_EQ|SWING_X".to_owned(), 25_u64),
+    ]);
     let plan_input = SwingPlanInput {
         plan_date,
         anchor_date: anchor,
@@ -812,34 +821,53 @@ end
     let incomplete = replay_swing_plan_from_batches(
         &plan_input,
         &keys,
-        &[(d1_ms, vec![bar(0, 100_000), bar(1, 100_000)])],
+        &[(
+            d1_ms,
+            vec![bar(0, 100_000), bar(1, 100_000), bar(2, 40_000)],
+        )],
     );
     assert_eq!(
         incomplete.unwrap_err().to_string(),
         "swing_plan_bars_incomplete"
     );
     // Complete bars through basis_date emit sell SWING_A before buy SWING_B + tracking diff (40 vs 50).
+    // The orphan SWING_X lot is sold whole at the open against its basis close.
     let plan = replay_swing_plan_from_batches(
         &plan_input,
         &keys,
         &[
-            (d1_ms, vec![bar(0, 100_000), bar(1, 100_000)]),
-            (d2_ms, vec![bar(0, 100_000), bar(1, 100_000)]),
+            (
+                d1_ms,
+                vec![bar(0, 100_000), bar(1, 100_000), bar(2, 40_000)],
+            ),
+            (
+                d2_ms,
+                vec![bar(0, 100_000), bar(1, 100_000), bar(2, 41_000)],
+            ),
         ],
     )
     .unwrap();
-    assert_eq!(plan.orders.len(), 2);
-    assert_eq!(plan.orders[0].side, Side::Sell);
-    assert_eq!(plan.orders[0].symbol, "NSE_EQ|SWING_A");
-    assert_eq!(plan.orders[1].side, Side::Buy);
-    assert_eq!(plan.orders[1].symbol, "NSE_EQ|SWING_B");
-    assert_eq!(plan.tracking_diffs.len(), 1);
+    let orders: Vec<_> = plan
+        .orders
+        .iter()
+        .map(|o| (o.side, o.symbol.as_str(), o.units, o.reference_paise))
+        .collect();
     assert_eq!(
-        (
-            plan.tracking_diffs[0].live_units,
-            plan.tracking_diffs[0].replay_units
-        ),
-        (40, 50)
+        orders,
+        vec![
+            (Side::Sell, "NSE_EQ|SWING_A", 50, 100_000),
+            (Side::Sell, "NSE_EQ|SWING_X", 25, 41_000),
+            (Side::Buy, "NSE_EQ|SWING_B", 30, 100_000),
+        ]
+    );
+    let diffs: Vec<_> = plan
+        .tracking_diffs
+        .iter()
+        .map(|d| (d.symbol.as_str(), d.live_units, d.replay_units))
+        .collect();
+    assert_eq!(
+        diffs,
+        vec![("NSE_EQ|SWING_A", 40, 50), ("NSE_EQ|SWING_X", 25, 0)]
     );
 
     // 3. Idempotent 09:15-09:45 open execution: sells first (80% BuyOnly credit
