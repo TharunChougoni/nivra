@@ -91,10 +91,15 @@ pub(in crate::runtime::wide) struct SwingPlanJob(
     Receiver<std::result::Result<nivra_core::book::SwingRebalancePlan, String>>,
 );
 
+enum SwingPlanTarget {
+    Accepted(Box<crate::runtime::strategy_library::SwingEntry>),
+    Fallback(crate::runtime::strategy_library::reference::ReferenceSwing),
+}
+
 impl SwingPlanJob {
     fn spawn(
         c: Config,
-        entry: crate::runtime::strategy_library::SwingEntry,
+        target: SwingPlanTarget,
         plan_date: NaiveDate,
         basis_date: NaiveDate,
         live_holdings: BTreeMap<String, u64>,
@@ -104,13 +109,26 @@ impl SwingPlanJob {
         thread::Builder::new()
             .name("swing-plan".into())
             .spawn(move || {
-                let result = crate::runtime::swing::generate_plan_from_archive(
-                    &c,
-                    &entry,
-                    plan_date,
-                    basis_date,
-                    &live_holdings,
-                )
+                let result = match &target {
+                    SwingPlanTarget::Accepted(entry) => {
+                        crate::runtime::swing::generate_plan_from_archive(
+                            &c,
+                            entry,
+                            plan_date,
+                            basis_date,
+                            &live_holdings,
+                        )
+                    }
+                    SwingPlanTarget::Fallback(reference) => {
+                        crate::runtime::swing::generate_fallback_plan_from_archive(
+                            &c,
+                            reference,
+                            plan_date,
+                            basis_date,
+                            &live_holdings,
+                        )
+                    }
+                }
                 .map_err(|error| failure_code(error.as_ref()));
                 if tx.send(result).is_ok() {
                     notify.signal(ControllerEvent::Preparation);
@@ -574,28 +592,34 @@ impl Controller {
             return Ok(());
         };
         let refused = resolved.refused();
-        let Some(crate::runtime::strategy_library::choice::Running::SwingAccepted(entry)) =
-            resolved.running
-        else {
-            // Told to run no version (demoted, refused or stood down): every
-            // held lot still gets its exit at the open. With no choice made
-            // yet, the lots wait for one.
-            if !refused {
+        let target = match resolved.running {
+            Some(crate::runtime::strategy_library::choice::Running::SwingAccepted(entry)) => {
+                SwingPlanTarget::Accepted(entry)
+            }
+            Some(crate::runtime::strategy_library::choice::Running::SwingFallback(reference)) => {
+                SwingPlanTarget::Fallback(reference)
+            }
+            _ => {
+                // Told to run no version (demoted, refused or stood down): every
+                // held lot still gets its exit at the open. With no choice made
+                // yet, the lots wait for one.
+                if !refused {
+                    return Ok(());
+                }
+                let stored = crate::runtime::swing::protective_plan(&self.p, c.session, basis_date)
+                    .and_then(|plan| match plan {
+                        Some(plan) => crate::runtime::swing::store_plan(&mut self.db, &plan, now),
+                        None => Ok(false),
+                    });
+                if let Err(error) = stored {
+                    self.swing_plan_retry_at = now + 60_000;
+                    eprintln!(
+                        "swing_protective_plan_failed reason={}",
+                        failure_code(error.as_ref())
+                    );
+                }
                 return Ok(());
             }
-            let stored = crate::runtime::swing::protective_plan(&self.p, c.session, basis_date)
-                .and_then(|plan| match plan {
-                    Some(plan) => crate::runtime::swing::store_plan(&mut self.db, &plan, now),
-                    None => Ok(false),
-                });
-            if let Err(error) = stored {
-                self.swing_plan_retry_at = now + 60_000;
-                eprintln!(
-                    "swing_protective_plan_failed reason={}",
-                    failure_code(error.as_ref())
-                );
-            }
-            return Ok(());
         };
         if c.market_archive.is_none() {
             return Ok(());
@@ -609,7 +633,7 @@ impl Controller {
             .collect();
         self.pending_swing_plan = Some(SwingPlanJob::spawn(
             Config::clone(c),
-            *entry,
+            target,
             c.session,
             basis_date,
             live_holdings,

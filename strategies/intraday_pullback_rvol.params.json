@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "params": {
+    "headroom_bps": 6,
+    "flat_minute": 905,
+    "last_entry_minute": 865,
+    "cooldown_ms": 3600000,
+    "max_entries_per_day": 2,
+    "max_per_symbol": 1,
+    "max_spread_bps": 5,
+    "trail_arm_bps": 135,
+    "trail_drop_bps": 45,
+    "loser_cut_ms": 0,
+    "loser_cut_bps": 30,
+    "exit_slip_bps": 12,
+    "conviction_bps": 9000,
+    "promotion": {
+      "order": "falling",
+      "min_move_bps": 10
+    },
+    "hold_ms": 9000000
+  }
+}

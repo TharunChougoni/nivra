@@ -30,6 +30,7 @@ pub(crate) mod phases;
 pub mod planner;
 pub mod preparation;
 pub(crate) mod qualification;
+pub mod quote_bench;
 pub mod readiness;
 pub mod research_dashboard;
 pub mod retention;

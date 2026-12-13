@@ -1,8 +1,30 @@
 {
 	"strategy_execution": {
 		"enabled": true,
-		"fallback": ["bollinger_reversion", "vwap_trend", "opening_range_breakout"],
-		"options_fallback": ["nifty_option_orb_vwap", "nifty_option_momentum_pullback"],
+		"fallback": [
+			"intraday_liquidity_surge",
+			"intraday_rs_rvol_leader",
+			"intraday_pullback_rvol",
+			"intraday_open_breakout",
+			"intraday_gap_hold_rvol",
+			"intraday_absorption_reversal"
+		],
+		"options_fallback": [
+			"nifty_vol_expansion_trend",
+			"nifty_vol_exp_active",
+			"nifty_midday_breakout",
+			"nifty_afternoon_momentum",
+			"nifty_afternoon_breakout",
+			"nifty_open_trend_drive"
+		],
+		"swing_fallback": [
+			"swing_regime_trend",
+			"swing_trend_pullback",
+			"swing_smooth_momentum",
+			"swing_low_beta_trend",
+			"swing_downside_capture",
+			"swing_high_proximity"
+		],
 		"call_deadline_ms": 250
 	}
 }

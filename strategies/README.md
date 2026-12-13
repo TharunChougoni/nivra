@@ -47,6 +47,12 @@ strategies, "range" and "band" mean the scanner's lookback window
 | `circuit_magnet` | Cho, Russell, Tiao and Tsay magnet effect: buy strong names 100 to 400 bps under the upper price band, target just short of the band | `min_circuit_bps`, `max_circuit_bps`, `band_buffer_bps`, `min_move_bps` | Banded small and mid caps on news with buyers racing the lock | F&O names (no fixed band), and reversals off the band |
 | `volume_climax_reversal` | Campbell, Grossman and Wang: buy a sharp, stock-specific drop on heavy volume; target half the drop, capped at VWAP | `min_drop_bps`, `min_relative_drop_bps`, `min_rel_volume`, `target_retrace` | Forced or liquidity selling in otherwise sound names | Drops on real news, and market-wide selloffs |
 | `vwap_trend` | Zarattini and Aziz VWAP trend: buy names holding a little above VWAP with positive momentum; stop just under VWAP | `min_above_bps`, `max_above_bps`, `stop_below_vwap_bps` | Steady trend days | Chop around VWAP, which stops out repeatedly |
+| `intraday_liquidity_surge` | High-RVOL institutional volume surge above VWAP with tight spread, unbiased market-median EMA guard, dynamic trailing stop, and underwater time-stop | `max_spread_bps`, `trail_arm_bps`, `loser_cut_ms`, `hold_ms` | Trending liquid sessions with institutional volume expansion | Broad market selloffs (paused by market EMA) |
+| `intraday_rs_rvol_leader` | Cross-sectional relative-strength leader (`market_relative_bps >= 50`, `rel_volume_tod >= 2.0`) above VWAP with book confirmation and trailing profit lock | `max_spread_bps`, `trail_arm_bps`, `loser_cut_ms`, `hold_ms` | Persistent leadership and sector-rotation days | Broad risk-off reversals |
+| `intraday_pullback_rvol` | Pullback toward VWAP in a high-RVOL intraday uptrend (`promotion: falling`), requiring bid book support and tight spreads | `max_spread_bps`, `trail_arm_bps`, `hold_ms` | Pullback-and-continuation days | Sustained afternoon breakdowns |
+| `intraday_open_breakout` | Morning (09:33–10:30 IST) high-RVOL opening leader near range high above VWAP with trailing stop | `max_spread_bps`, `trail_arm_bps`, `hold_ms` | Strong morning trend ignition | Opening whipsaws |
+| `intraday_gap_hold_rvol` | Morning gap-and-hold leader (`rel_volume_tod >= 2.2`, `range_position >= 0.80`) with tight spread and fast underwater stop | `max_spread_bps`, `trail_arm_bps`, `loser_cut_ms` | Post-open institutional accumulation | Gap-fade sessions |
+| `intraday_absorption_reversal` | Countertrend absorption reversal: buys stock-specific panic flushes below VWAP only after a demonstrated bid rebound with touch imbalance and fast/slow market-regime confirmation | `max_spread_bps`, `exit_slip_bps`, `max_entries_per_day` | Overextended single-name selloffs and choppy/rebound sessions | Sustained broad-market selloffs (vetoed by accelerating-selloff guard) |
 
 ### Nifty option strategies
 
@@ -63,6 +69,12 @@ hold the options sleeve's facts. Rules and exits are in
 | --- | --- | --- | --- |
 | `nifty_option_orb_vwap` | Crabel ORB on spot with a session-average filter; buys the call or put nearest the money | Trend days that leave the opening range early | Range days, where false breakouts pay premium and spread |
 | `nifty_option_momentum_pullback` | Trend, pullback, resumption on spot | Steady trends with shallow pullbacks | Reversals, and slow drifts where time decay wins |
+| `nifty_vol_expansion_trend` | Universal Nifty ITM (`-1..-3` strikes) volatility-expansion ignition: enters on aligned 5m/15m directional impulse with expanding 5m bar range | Expanding intraday trend moves across any slot | Low-volatility dead chop |
+| `nifty_vol_exp_active` | Universal Nifty volatility-expansion ignition with conviction-aware lot eligibility (`{-1, -2, 0, -3}`) and active trailing profit lock (`+20%` arm / `9%` trail) | Expanding trend sessions across all lot regimes (50/65/75) | Low-volatility chop |
+| `nifty_midday_breakout` | Midday slot (10:45–13:00 IST) 30-minute range breakout continuation on ITM (`>= 2` DTE) contracts | Mid-session trend breakouts | Range-bound lunch chop |
+| `nifty_afternoon_momentum` | Afternoon slot (13:15–14:50 IST) ITM volatility-expansion directional momentum | Late-day institutional positioning moves | Flat pre-close drift |
+| `nifty_afternoon_breakout` | Afternoon slot (13:20–14:45 IST) 45-minute range breakout aligned with session trend on ITM contracts | Persistent afternoon trend days | Late-day mean reversion |
+| `nifty_open_trend_drive` | Open slot (09:28–10:15 IST) high-efficiency opening drive (`ER >= 0.50`, `>= 2` DTE, conviction-aware `{-1, -2, 0}` strike selection) | Clean directional opening drives | Two-sided opening whipsaws |
 
 They cannot run in `replay-strategy`, `action-bench` or the research backtest,
 which replay cash tapes. No backtest supports their parameters yet.
@@ -112,6 +124,12 @@ from 15:14 IST.
 | `bollinger_daily_reversion` | day | Buy below the 20-bar lower band (2σ) in an uptrend; exit at the middle band (Bollinger 2001) |
 | `volatility_targeted_trend` | day | Trend filter on the top 100 names, each sized at entry to a 15% volatility target (Moreira and Muir 2017; Harvey et al. 2018) |
 | `volume_breakout` | day | Buy at least 3× volume on a 20-bar high close near the day's top; hold 10 bars (Gervais, Kaniel and Mingelgrin 2001) |
+| `swing_regime_trend` | day | Cash-swing fallback: regime-gated dual trend consistency (skip-5 90d risk-adjusted momentum, 60d positive-day consistency, `C > MA50 > MA100`, breadth & drawdown brake) |
+| `swing_trend_pullback` | day | Cash-swing fallback: institutional uptrend pullback (`C > MA60`, `MA20 > MA60`, `R60 >= 10%`, controlled dip below `MA10`) with ATR trailing stop and low CNC turnover |
+| `swing_smooth_momentum` | day | Cash-swing fallback: Kaufman efficiency-ratio smooth momentum with skip-5 filter, inverse-NATR sizing, breadth gate, and drawdown brake |
+| `swing_low_beta_trend` | day | Cash-swing fallback: Betting-Against-Beta low-beta quality trend with correlation penalty, breadth gate, and low-turnover retention band |
+| `swing_downside_capture` | day | Cash-swing fallback: asymmetric downside-capture quality trend favoring liquid leaders that resist down-market days |
+| `swing_high_proximity` | day | Cash-swing fallback: George & Hwang 120-session high proximity with NATR filter, breadth gate, and ATR trailing stop |
 | `minute_opening_range_breakout` | minute | Buy a close above the 15-minute opening range on above-average opening volume; stop at the range low (Crabel 1990; Zarattini, Barbon and Aziz 2024) |
 | `minute_gap_fade` | minute | Buy a 0.75% to 4% gap down at the open; exit when the gap fills, at the stop or at 15:14 (Berkman et al. 2012; Caporale and Plastun 2017) |
 | `minute_intraday_momentum` | minute | When the first half hour is up, buy the names that are up at 15:00 and sell at 15:28 (Gao, Han, Li and Zhou 2018) |

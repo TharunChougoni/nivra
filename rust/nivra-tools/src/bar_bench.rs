@@ -43,6 +43,8 @@ pub struct Options {
     pub to: NaiveDate,
     pub capital: Amount,
     pub costs: PathBuf,
+    pub release: Option<String>,
+    pub sale_credit_bps: Option<u32>,
     pub budget: Duration,
     pub jobs: usize,
     pub output: PathBuf,
@@ -151,7 +153,12 @@ fn discover(options: &Options) -> Result<Vec<(String, String, Value)>> {
     Ok(found)
 }
 
-fn request(options: &Options, costs: &CostStack, params: Value) -> Result<Request> {
+fn request(
+    options: &Options,
+    costs: &CostStack,
+    params: Value,
+    release: Option<nivra_store::market_archive::ReleaseRef>,
+) -> Result<Request> {
     let day = |date: NaiveDate| ist_midnight_ms(date);
     let next = |date: NaiveDate| date.succ_opt().ok_or("bar_bench_date_invalid");
     let request = Request {
@@ -179,9 +186,9 @@ fn request(options: &Options, costs: &CostStack, params: Value) -> Result<Reques
             max_output_bytes: 262_144,
             ..SandboxConfig::default()
         },
-        release: None,
+        release,
         spread_model: None,
-        sale_credit_bps: None,
+        sale_credit_bps: options.sale_credit_bps,
         archive_url: options.archive_url.clone(),
         archive_password_file: options.password_file.clone(),
     };
@@ -200,9 +207,27 @@ fn run_one(
     let started = Instant::now();
     let capital: f64 = options.capital.to_string().parse().unwrap_or(f64::NAN);
     let outcome = (|| -> Result<(Value, [Stats; 2], WorkerUsage)> {
-        let request = request(options, costs, item.2.clone())?;
         let mut db =
             market_archive::connect(&options.archive_url, password).map_err(|e| e.to_string())?;
+        let release = match &options.release {
+            Some(name) => {
+                let row = db
+                    .query_one(
+                        "SELECT r.manifest_sha256
+                         FROM research_history.active_releases a
+                         JOIN research_history.releases r ON r.release_id = a.release_id
+                         WHERE a.name = $1",
+                        &[name],
+                    )
+                    .map_err(|e| e.to_string())?;
+                Some(nivra_store::market_archive::ReleaseRef {
+                    name: name.clone(),
+                    manifest_sha256: Some(row.get(0)),
+                })
+            }
+            None => None,
+        };
+        let request = request(options, costs, item.2.clone(), release)?;
         let run = run_traced(
             &request,
             &item.1,
@@ -399,8 +424,8 @@ fn json_report(options: &Options, entries: &[Entry]) -> Value {
 pub fn parse_jobs(text: &str) -> std::result::Result<usize, String> {
     text.parse()
         .ok()
-        .filter(|jobs| (1..=MAX_JOBS).contains(jobs))
-        .ok_or_else(|| format!("expected 1 to {MAX_JOBS}"))
+        .filter(|jobs| (1..=8).contains(jobs))
+        .ok_or_else(|| "expected 1 to 8".into())
 }
 
 /// Parse `--unit` for clap.
@@ -508,6 +533,8 @@ end"#;
                 to: "2024-01-12".parse()?,
                 capital: Amount::from_integer(10_000),
                 costs,
+                release: None,
+                sale_credit_bps: None,
                 budget: Duration::from_secs(60),
                 jobs: 2,
                 output: output.clone(),

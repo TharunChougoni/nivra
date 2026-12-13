@@ -166,6 +166,35 @@ fn e2e_cash_fallback_and_stand_down_control_new_risk() {
             id
         );
     }
+
+    // Swing fallback selection: defaults to first configured daily reference,
+    // honors explicit desk fallback choice, and respects stand-down.
+    let swing_policy = ChoicePolicy {
+        sleeve: SleeveId::CashSwing,
+        fallback: vec!["swing_regime_trend".into(), "swing_low_beta_trend".into()],
+        policy_sha256: "b".repeat(64),
+        ..Default::default()
+    };
+    assert_eq!(
+        choice::choose(&library, &swing_policy)
+            .unwrap()
+            .running
+            .map(|r| r.run_id())
+            .as_deref(),
+        Some("fallback:swing_regime_trend")
+    );
+    for (at, id) in [
+        (10, Some("fallback:swing_low_beta_trend")),
+        (11, None),
+        (12, Some("fallback:swing_regime_trend")),
+    ] {
+        library
+            .select_by_lane(id, &swing_policy, "swing review", Some("desk"), at)
+            .unwrap();
+        let chosen = choice::choose(&library, &swing_policy).unwrap();
+        assert_eq!(chosen.running.as_ref().map(|r| r.run_id()).as_deref(), id);
+        assert_eq!(chosen.refused(), id.is_none());
+    }
 }
 
 #[test]

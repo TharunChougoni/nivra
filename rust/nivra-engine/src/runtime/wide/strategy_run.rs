@@ -365,6 +365,10 @@ impl StrategyRun {
                 "anchor_date": e.anchor_date, "summary": e.summary,
                 "registered_at_ms": e.registered_at_ms,
             }),
+            Running::SwingFallback(reference) => json!({
+                "strategy_id": run_id, "basis": "fallback", "name": reference.name,
+                "source_sha256": digest(reference.source),
+            }),
             Running::Fallback(reference) => json!({
                 "strategy_id": run_id, "basis": "fallback", "name": reference.name,
                 "source_sha256": digest(reference.source),

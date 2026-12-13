@@ -165,6 +165,12 @@ pub(crate) struct StrategyExecution {
     /// sleeve without an entry writer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options_fallback: Vec<String>,
+    /// Reference daily `archive_bars_luau_v1` swing strategies, best first.
+    /// Runs on the `cash_swing` sleeve when no accepted swing version has been
+    /// selected or when the desk picks one explicitly. Empty runs nothing until
+    /// an accepted swing version is chosen.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub swing_fallback: Vec<String>,
     /// Per-call monotonic deadline for the persistent strategy worker.
     #[serde(
         default = "default_strategy_call_deadline_ms",
@@ -178,6 +184,7 @@ impl Default for StrategyExecution {
             enabled: false,
             fallback: Vec::new(),
             options_fallback: Vec::new(),
+            swing_fallback: Vec::new(),
             call_deadline_ms: DEFAULT_STRATEGY_CALL_DEADLINE_MS,
         }
     }
@@ -187,6 +194,7 @@ impl StrategyExecution {
         use super::strategy_library::reference::validate_fallback;
         validate_fallback(SleeveId::CashIntraday, &self.fallback)?;
         validate_fallback(SleeveId::Options, &self.options_fallback)?;
+        validate_fallback(SleeveId::CashSwing, &self.swing_fallback)?;
         if !(10..=5_000).contains(&self.call_deadline_ms) {
             return Err("strategy_execution_deadline_invalid".into());
         }
@@ -269,6 +277,7 @@ impl PlannerConfig {
         match (&self.strategy_execution, sleeve) {
             (Some(s), SleeveId::CashIntraday) if s.enabled => &s.fallback,
             (Some(s), SleeveId::Options) if s.enabled => &s.options_fallback,
+            (Some(s), SleeveId::CashSwing) if s.enabled => &s.swing_fallback,
             _ => &[],
         }
     }

@@ -656,6 +656,39 @@ pub(crate) fn persist_swing_fill(
     Ok(())
 }
 
+struct SwingSourcePlan<'a> {
+    strategy_id: &'a str,
+    source: &'a str,
+    params: &'a Value,
+    anchor_date: NaiveDate,
+    plan_date: NaiveDate,
+    basis_date: NaiveDate,
+    live_holdings: &'a BTreeMap<String, u64>,
+}
+
+fn generate_plan_from_source(c: &Config, req: &SwingSourcePlan<'_>) -> Result<SwingRebalancePlan> {
+    let archive = c
+        .market_archive
+        .as_ref()
+        .ok_or("swing_plan_archive_missing")?;
+    let costs = c.paper_costs.as_ref().ok_or("swing_plan_costs_missing")?;
+    let mut db = crate::runtime::market_archive::connect(archive)?;
+    let input = nivra_research::archive_bars::plan::SwingPlanInput {
+        plan_date: req.plan_date,
+        anchor_date: req.anchor_date,
+        basis_date: req.basis_date,
+        strategy_id: req.strategy_id,
+        source: req.source,
+        params: req.params,
+        capital: c.sleeves.cash_swing.capital,
+        costs,
+        sale_credit_bps: c.sleeves.cash_swing.sale_credit_bps,
+        wall_ms: 120_000,
+        live_holdings: req.live_holdings,
+    };
+    nivra_research::archive_bars::plan::generate_swing_plan(&mut db, None, &input)
+}
+
 /// Generate a nightly `SwingRebalancePlan` from the TimescaleDB daily bar
 /// archive for the active `cash_swing` accepted strategy. Runs on a background
 /// thread in `Controller::prepare_swing_plan`.
@@ -666,29 +699,46 @@ pub(crate) fn generate_plan_from_archive(
     basis_date: NaiveDate,
     live_holdings: &BTreeMap<String, u64>,
 ) -> Result<SwingRebalancePlan> {
-    let archive = c
-        .market_archive
-        .as_ref()
-        .ok_or("swing_plan_archive_missing")?;
     let root = crate::runtime::strategy_library::root(c)?;
     let source = String::from_utf8(
         crate::runtime::strategy_library::Library::at(root).source_bytes(&entry.source_sha256)?,
     )
     .map_err(|_| "swing_plan_source_invalid")?;
-    let costs = c.paper_costs.as_ref().ok_or("swing_plan_costs_missing")?;
-    let mut db = crate::runtime::market_archive::connect(archive)?;
-    let input = nivra_research::archive_bars::plan::SwingPlanInput {
-        plan_date,
-        anchor_date: entry.anchor_date,
-        basis_date,
-        strategy_id: &entry.strategy_id,
-        source: &source,
-        params: &entry.params,
-        capital: c.sleeves.cash_swing.capital,
-        costs,
-        sale_credit_bps: c.sleeves.cash_swing.sale_credit_bps,
-        wall_ms: 120_000,
-        live_holdings,
-    };
-    nivra_research::archive_bars::plan::generate_swing_plan(&mut db, None, &input)
+    generate_plan_from_source(
+        c,
+        &SwingSourcePlan {
+            strategy_id: &entry.strategy_id,
+            source: &source,
+            params: &entry.params,
+            anchor_date: entry.anchor_date,
+            plan_date,
+            basis_date,
+            live_holdings,
+        },
+    )
+}
+
+/// Generate a nightly `SwingRebalancePlan` for a shipped `cash_swing` fallback
+/// reference, replaying trailing daily bars up to one year before `basis_date`.
+pub(crate) fn generate_fallback_plan_from_archive(
+    c: &Config,
+    reference: &crate::runtime::strategy_library::reference::ReferenceSwing,
+    plan_date: NaiveDate,
+    basis_date: NaiveDate,
+    live_holdings: &BTreeMap<String, u64>,
+) -> Result<SwingRebalancePlan> {
+    let source = std::str::from_utf8(reference.source).map_err(|_| "swing_plan_source_invalid")?;
+    let anchor_date = basis_date - chrono::Duration::days(365);
+    generate_plan_from_source(
+        c,
+        &SwingSourcePlan {
+            strategy_id: &reference.run_id(),
+            source,
+            params: &reference.params,
+            anchor_date,
+            plan_date,
+            basis_date,
+            live_holdings,
+        },
+    )
 }

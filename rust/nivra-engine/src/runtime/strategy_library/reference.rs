@@ -24,6 +24,15 @@ pub(crate) struct ReferenceAction {
     pub params: Value,
 }
 
+/// An `archive_bars_luau_v1` daily reference: `<name>.luau` with a
+/// `{"abi":"archive_bars_luau_v1","unit":"day","params":{...}}` parameter file.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReferenceSwing {
+    pub name: &'static str,
+    pub source: &'static [u8],
+    pub params: Value,
+}
+
 impl ReferenceAction {
     pub(crate) fn run_id(&self) -> String {
         format!("{FALLBACK_PREFIX}{}", self.name)
@@ -39,6 +48,29 @@ impl ReferenceAction {
             return true;
         }
         let reviewed = super::review::luau_static_check(self.source).is_ok();
+        if reviewed {
+            passed().insert(self.name);
+        }
+        reviewed
+    }
+}
+
+impl ReferenceSwing {
+    pub(crate) fn run_id(&self) -> String {
+        format!("{FALLBACK_PREFIX}{}", self.name)
+    }
+
+    /// The embedded bar source passes the same hardened bar sandbox static
+    /// check as an accepted swing library entry.
+    pub(crate) fn is_reviewed(&self) -> bool {
+        static PASSED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+        let passed = || PASSED.lock().unwrap_or_else(|e| e.into_inner());
+        if passed().contains(self.name) {
+            return true;
+        }
+        let reviewed =
+            super::review::review_bar_source(self.source, &self.params.to_string(), None, 0)
+                .is_ok();
         if reviewed {
             passed().insert(self.name);
         }
@@ -72,8 +104,33 @@ pub(crate) fn action(name: &str) -> Option<ReferenceAction> {
     })
 }
 
+/// The named daily bar swing reference, or `None` when missing or not a daily
+/// `archive_bars_luau_v1` strategy.
+pub(crate) fn swing(name: &str) -> Option<ReferenceSwing> {
+    let (name, source) = FILES.iter().find_map(|(path, bytes)| {
+        let stem = path.strip_suffix(".luau")?;
+        (stem == name && !stem.contains('/')).then_some((stem, *bytes))
+    })?;
+    let params: Value = serde_json::from_slice(file(&format!("{name}.params.json"))?).ok()?;
+    (params["abi"] == "archive_bars_luau_v1"
+        && params["unit"] == "day"
+        && params["params"].is_object())
+    .then(|| ReferenceSwing {
+        name,
+        source,
+        params: params["params"].clone(),
+    })
+}
+
 /// The run ids of every shipped reference that trades `sleeve`.
 pub(crate) fn run_ids(sleeve: SleeveId) -> Vec<String> {
+    if sleeve == SleeveId::CashSwing {
+        return FILES
+            .iter()
+            .filter_map(|(path, _)| swing(path.strip_suffix(".luau")?))
+            .map(|reference| reference.run_id())
+            .collect();
+    }
     FILES
         .iter()
         .filter_map(|(path, _)| action(path.strip_suffix(".luau")?))
@@ -82,15 +139,17 @@ pub(crate) fn run_ids(sleeve: SleeveId) -> Vec<String> {
         .collect()
 }
 
-/// Refuse a fallback list that names anything but an action reference of
+/// Refuse a fallback list that names anything but a shipped reference of
 /// `sleeve`, or a name twice.
 pub(crate) fn validate_fallback(sleeve: SleeveId, names: &[String]) -> Result<()> {
     let mut seen = BTreeSet::new();
-    if names.len() > 16
-        || !names.iter().all(|name| {
-            action(name).is_some_and(|reference| reference.sleeve == sleeve) && seen.insert(name)
-        })
-    {
+    let valid = |name: &String| match sleeve {
+        SleeveId::CashSwing => swing(name).is_some(),
+        SleeveId::CashIntraday | SleeveId::Options => {
+            action(name).is_some_and(|reference| reference.sleeve == sleeve)
+        }
+    };
+    if names.len() > 16 || !names.iter().all(|name| valid(name) && seen.insert(name)) {
         return Err(match sleeve {
             SleeveId::CashIntraday => "strategy_fallback_invalid",
             SleeveId::Options => "strategy_options_fallback_invalid",

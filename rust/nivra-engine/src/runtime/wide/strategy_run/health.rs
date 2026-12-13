@@ -140,7 +140,9 @@ impl Tracker {
         let mut health = StrategyHealth {
             active_strategy_id: run.active.map(|active| active.run_id.clone()),
             active_basis: match (run.active.map(|a| &a.running), run.blocked_reason) {
-                (Some(Running::Fallback(_)), _) => HealthBasis::Fallback,
+                (Some(Running::Fallback(_) | Running::SwingFallback(_)), _) => {
+                    HealthBasis::Fallback
+                }
                 (_, Some("strategy_lane_stood_down")) => HealthBasis::StoodDown,
                 (Some(Running::Accepted { .. } | Running::OptionsAccepted(_)), None) => {
                     HealthBasis::Accepted

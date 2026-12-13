@@ -39,6 +39,7 @@ pub(super) fn due(due: &Due<'_>, store: &Store) -> Result<Vec<String>> {
         .sleeve_policy(SLEEVE)
         .ok()
         .and_then(|policy| choice::choose(due.library, &policy).ok()?.running)
+        .filter(|running| !choice::is_fallback(&running.run_id()))
         .map(|running| (running.run_id(), None));
     let running: Vec<Key> = running.into_iter().collect();
     Ok(due

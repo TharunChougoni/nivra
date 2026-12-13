@@ -12,9 +12,11 @@
 //! stand-down there runs nothing.
 //!
 //! The swing sleeve runs the owner's pin whatever its rung, else the lane's
-//! choice of an eligible swing version, else nothing. Paper only.
+//! choice of an eligible swing version, else a configured daily swing fallback
+//! when no accepted version has been selected (a lane stand-down or a refused
+//! accepted choice runs nothing and triggers protective exits). Paper only.
 use super::options::OptionsEntry;
-use super::reference::{self, FALLBACK_PREFIX, ReferenceAction};
+use super::reference::{self, FALLBACK_PREFIX, ReferenceAction, ReferenceSwing};
 use super::swing::SwingEntry;
 use super::{Entry, Library, Resolved, build_mismatch};
 use crate::runtime::Result;
@@ -32,6 +34,8 @@ pub(crate) enum Running {
     OptionsAccepted(Box<OptionsEntry>),
     /// An accepted `archive_bars_luau_v1` CNC swing version.
     SwingAccepted(Box<SwingEntry>),
+    /// A shipped `archive_bars_luau_v1` daily CNC swing fallback.
+    SwingFallback(ReferenceSwing),
     Fallback(ReferenceAction),
 }
 
@@ -42,6 +46,7 @@ impl Running {
             Self::Accepted { entry, .. } => entry.strategy_id.clone(),
             Self::OptionsAccepted(entry) => entry.strategy_id.clone(),
             Self::SwingAccepted(entry) => entry.strategy_id.clone(),
+            Self::SwingFallback(reference) => reference.run_id(),
             Self::Fallback(reference) => reference.run_id(),
         }
     }
@@ -50,6 +55,7 @@ impl Running {
             Self::Accepted { entry, .. } => &entry.params,
             Self::OptionsAccepted(entry) => &entry.params,
             Self::SwingAccepted(entry) => &entry.params,
+            Self::SwingFallback(reference) => &reference.params,
             Self::Fallback(reference) => &reference.params,
         }
     }
@@ -57,7 +63,10 @@ impl Running {
     pub(crate) fn top_n(&self) -> Result<usize> {
         match self {
             Self::Accepted { report, .. } => accepted_top_n(report),
-            Self::OptionsAccepted(_) | Self::SwingAccepted(_) | Self::Fallback(_) => Ok(20),
+            Self::OptionsAccepted(_)
+            | Self::SwingAccepted(_)
+            | Self::SwingFallback(_)
+            | Self::Fallback(_) => Ok(20),
         }
     }
     /// The exact source bytes it runs.
@@ -66,6 +75,7 @@ impl Running {
             Self::Accepted { entry, .. } => library.source(entry),
             Self::OptionsAccepted(entry) => library.source_bytes(&entry.source_sha256),
             Self::SwingAccepted(entry) => library.source_bytes(&entry.source_sha256),
+            Self::SwingFallback(reference) => Ok(reference.source.to_vec()),
             Self::Fallback(reference) => Ok(reference.source.to_vec()),
         }
     }
@@ -73,7 +83,7 @@ impl Running {
     pub(crate) fn basis(&self) -> &'static str {
         match self {
             Self::Accepted { .. } | Self::OptionsAccepted(_) | Self::SwingAccepted(_) => "accepted",
-            Self::Fallback(_) => "fallback",
+            Self::SwingFallback(_) | Self::Fallback(_) => "fallback",
         }
     }
 }
@@ -263,9 +273,19 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
                 }
             }
         }
+        let running = if stood_down {
+            None
+        } else {
+            preferred
+                .into_iter()
+                .chain(fallback.iter().map(String::as_str))
+                .filter_map(reference::swing)
+                .find(|reference| reference.is_reviewed())
+                .map(Running::SwingFallback)
+        };
         return Ok(Choice {
             resolved,
-            running: None,
+            running,
             reason: Some(if stood_down {
                 "strategy_lane_stood_down"
             } else {

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "sleeve": "options",
+  "params": {
+    "first_entry_minute": 585,
+    "last_entry_minute": 875,
+    "flat_minute": 915,
+    "stop_bps": 2400,
+    "target_bps": 4600,
+    "hold_ms": 2100000,
+    "conviction_bps": 6500,
+    "min_premium_paise": 6000,
+    "max_premium_paise": 30000,
+    "min_days_to_expiry": 1
+  }
+}

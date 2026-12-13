@@ -99,6 +99,8 @@ enum Task {
     LiveSim(nivra_engine::runtime::live_sim::Args),
     /// Run deterministic hot-path microbenchmarks for Nivra v2.
     PerfBench,
+    /// Multi-session offline quote-tape benchmark for cash_intraday action strategies.
+    QuoteBench(nivra_engine::runtime::quote_bench::Args),
     /// Backtest every bar strategy in a directory against an archive and write a leaderboard.
     BarBench {
         /// Archive URL without a password, as in `market_archive.url`.
@@ -128,6 +130,12 @@ enum Task {
         /// A `paper_costs` fee schedule JSON file.
         #[arg(long)]
         costs: PathBuf,
+        /// Optional `research_history` release name (e.g. `nse_daily`).
+        #[arg(long)]
+        release: Option<String>,
+        /// Optional CNC same-day sale credit in bps (e.g. `8000`).
+        #[arg(long)]
+        sale_credit_bps: Option<u32>,
         /// Wall budget per strategy in seconds (at most 600).
         #[arg(long, default_value_t = 600)]
         budget_secs: u64,
@@ -285,6 +293,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Task::QuoteBench(args) => match nivra_engine::runtime::quote_bench::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("quote_bench_failed {error}");
+                ExitCode::FAILURE
+            }
+        },
         Task::BarBench {
             archive_url,
             password_file,
@@ -296,6 +311,8 @@ fn main() -> ExitCode {
             to,
             capital,
             costs,
+            release,
+            sale_credit_bps,
             budget_secs,
             jobs,
             output,
@@ -320,6 +337,8 @@ fn main() -> ExitCode {
                 to,
                 capital,
                 costs,
+                release,
+                sale_credit_bps,
                 budget: std::time::Duration::from_secs(budget_secs),
                 jobs,
                 output,

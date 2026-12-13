@@ -1,0 +1,27 @@
+{
+  "abi": "archive_bars_luau_v1",
+  "unit": "day",
+  "params": {
+    "slots": 5,
+    "min_r60_bps": 1000,
+    "min_pb_bps": 250,
+    "max_pb_bps": 950,
+    "max_natr_bps": 350,
+    "breadth_min_bps": 4000,
+    "breadth_exit_bps": 2500,
+    "min_hold": 15,
+    "max_hold": 45,
+    "trail_atr_bps": 320,
+    "ma_buf_atr_bps": 100,
+    "max_weight_bps": 2300,
+    "base_weight_bps": 1900,
+    "target_natr_bps": 210,
+    "min_price_rupees": 75,
+    "min_adv_rupees": 50000000,
+    "max_gap_bps": 2500,
+    "dd_half_bps": 800,
+    "dd_flat_bps": 1200,
+    "dd_pause": 10,
+    "sale_credit_bps": 7800
+  }
+}

@@ -66,11 +66,22 @@ pub(in crate::runtime) fn rows(
                         (None, "swing_protective_exits")
                     }
                     plan => (
-                        plan.map(|plan| Writer {
-                            kind: "strategy_run",
-                            id: plan.strategy_id,
-                            basis: Some("accepted".into()),
-                            version: None,
+                        plan.map(|plan| {
+                            let fallback_name = plan
+                                .strategy_id
+                                .strip_prefix(nivra_core::decision::FALLBACK_PREFIX)
+                                .map(str::to_owned);
+                            let basis = if fallback_name.is_some() {
+                                "fallback"
+                            } else {
+                                "accepted"
+                            };
+                            Writer {
+                                kind: "strategy_run",
+                                id: plan.strategy_id,
+                                basis: Some(basis.into()),
+                                version: fallback_name,
+                            }
                         }),
                         "no_swing_plan_today",
                     ),

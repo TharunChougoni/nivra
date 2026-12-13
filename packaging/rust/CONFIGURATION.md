@@ -421,6 +421,7 @@ the open.
 | `strategy_execution.enabled` | absent (off) | Run the library's active strategy on each scan |
 | `strategy_execution.fallback` | `[]` | Shipped action strategies (`strategies/<name>.luau`), best first. The desk can select a fallback even when a qualified version is available |
 | `strategy_execution.options_fallback` | `[]` | Shipped Nifty option strategies, best first. The desk lane's choice, else the first one that passes the static check, opens long options in the options sleeve. Needs `nifty_options.enabled` in the paper config. A cash strategy here fails with `strategy_options_fallback_invalid`, and an option strategy in `fallback` fails with `strategy_fallback_invalid` |
+| `strategy_execution.swing_fallback` | `[]` | Shipped daily `archive_bars_luau_v1` swing strategies (`strategies/<name>.luau` with `"unit":"day"`), best first. Runs on the `cash_swing` sleeve (replaying up to one trailing year of daily bars) when no accepted swing version has been selected or when the desk picks one explicitly. A lane stand-down or a refused accepted swing choice still triggers protective exits. An invalid entry fails with `strategy_swing_fallback_invalid` |
 | `strategy_execution.call_deadline_ms` | `250` | Per-call monotonic deadline (ms, `10..=30000`) enforced on the persistent hardened strategy worker, and on each call of a replay |
 | `agent.triggers.desk.pre_open_minute` | 540 (09:00 IST) | Minute of the pre-open strategy choice on the desk lane, after history preparation |
 | `research_tools.candidate_compute.strategy.recent_archive_sessions` | 3 | Closed sessions in the rolling `recent_archive` replay dataset (3 to 20) |
@@ -431,8 +432,9 @@ the open.
 {
 	"strategy_execution": {
 		"enabled": true,
-		"fallback": ["vwap_trend"],
-		"options_fallback": ["nifty_option_orb_vwap"],
+		"fallback": ["intraday_liquidity_surge", "intraday_rs_rvol_leader", "intraday_pullback_rvol", "intraday_open_breakout", "intraday_gap_hold_rvol", "intraday_absorption_reversal"],
+		"options_fallback": ["nifty_vol_expansion_trend", "nifty_vol_exp_active", "nifty_midday_breakout", "nifty_afternoon_momentum", "nifty_afternoon_breakout", "nifty_open_trend_drive"],
+		"swing_fallback": ["swing_regime_trend", "swing_trend_pullback", "swing_smooth_momentum", "swing_low_beta_trend", "swing_downside_capture", "swing_high_proximity"],
 		"call_deadline_ms": 250
 	}
 }

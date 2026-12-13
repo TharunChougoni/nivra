@@ -712,9 +712,19 @@ impl Library {
                 if !fallback.iter().any(|f| f == name) {
                     return Err("strategy_fallback_not_configured".into());
                 }
-                let reference = reference::action(name).ok_or("strategy_fallback_invalid")?;
-                if !reference.is_reviewed() {
-                    return Err("strategy_review_unsafe".into());
+                if policy.sleeve == SleeveId::CashSwing {
+                    let reference =
+                        reference::swing(name).ok_or("strategy_swing_fallback_invalid")?;
+                    if !reference.is_reviewed() {
+                        return Err("strategy_review_unsafe".into());
+                    }
+                } else {
+                    let reference = reference::action(name)
+                        .filter(|r| r.sleeve == policy.sleeve)
+                        .ok_or("strategy_fallback_invalid")?;
+                    if !reference.is_reviewed() {
+                        return Err("strategy_review_unsafe".into());
+                    }
                 }
                 Some(id.to_owned())
             }

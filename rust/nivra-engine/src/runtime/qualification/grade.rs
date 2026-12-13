@@ -290,6 +290,17 @@ fn swing_pair(due: &Due<'_>, basis: &DeskBasis, g: &DeskGrade) -> Result<[Amount
                 Ok(Vec::new())
             };
         };
+        if let Some(name) = id.strip_prefix("fallback:") {
+            let reference = reference::swing(name).ok_or("strategy_swing_fallback_invalid")?;
+            return Ok(crate::runtime::swing::generate_fallback_plan_from_archive(
+                due.c,
+                &reference,
+                due.session,
+                prior,
+                &holdings,
+            )?
+            .orders);
+        }
         let entry = due.library.swing_entry(id)?.ok_or("strategy_not_found")?;
         Ok(crate::runtime::swing::generate_plan_from_archive(
             due.c,

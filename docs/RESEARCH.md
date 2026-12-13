@@ -1472,6 +1472,14 @@ desk lane picks a listed fallback or an eligible version for the requested
 slot, or stands down. With no choice the first reviewed fallback runs. See
 [Nifty option strategies](STRATEGY.md#nifty-option-strategies).
 
+The swing sleeve has its own list, `strategy_execution.swing_fallback`, naming
+shipped daily `archive_bars_luau_v1` references (`strategies/<name>.luau` with
+`"unit":"day"`). When no accepted swing version has been chosen yet (or when the
+desk explicitly picks `fallback:<name>`), the controller builds today's opening
+rebalance plan from the first reviewed swing fallback using trailing archived
+daily bars. A lane stand-down or a refused accepted swing choice still stores a
+protective exit plan instead of falling back.
+
 Every build embeds `strategies/`. The lane workspace holds a read-only copy
 under `reference/strategies/`, rewritten when the shipped bytes change.
 
