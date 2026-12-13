@@ -386,12 +386,17 @@ fn run(agent: &mut Agent, spawn: &Spawn, job: WorkerJob) -> Finished {
     runner.deadline_ms = Some(job.deadline_ms);
     runner.model_override = job.model.clone();
     let result = (|| -> Result<()> {
-        let book = open_book(&c)?;
-        let mut context = context(&job, book.as_ref())?;
         if let Some(calendar) = job.research_loop {
+            let mut context = TurnContext {
+                bundle: json!({}),
+                backend: Box::new(LaneBackend(None)),
+                web: Box::new(crate::runtime::web_tools::Network),
+            };
             finished.loop_report = Some(loop_step(&mut runner, &mut context, calendar)?);
             return Ok(());
         }
+        let book = open_book(&c)?;
+        let mut context = context(&job, book.as_ref())?;
         let brief = build_brief(&job, book.as_ref())?;
         let mut trigger = primary(&job.triggers);
         trigger["cutoff_ms"] = json!(brief.session.now_ms);

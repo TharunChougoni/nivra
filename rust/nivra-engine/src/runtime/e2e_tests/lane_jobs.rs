@@ -1021,3 +1021,24 @@ fn e2e_host_failing_never_returns_to_a_failed_fallback() {
         (None, "failing")
     );
 }
+
+#[test]
+fn e2e_research_loop_step_runs_without_reading_live_session_context() {
+    let mut lanes = Lanes::new(SESSION, 4 * 60 + 28, 0).with_lane(Lane::Research);
+    lanes.cfg.autoresearch = Some(crate::runtime::autoresearch::AutoresearchSettings {
+        enabled: true,
+        ..Default::default()
+    });
+    // Removing the book proves a research-loop step never opens paper.sqlite
+    // or runs call_time_input / latest_daily_bars before calling autoresearch::step.
+    std::fs::remove_file(lanes.c.directory.join("paper.sqlite")).unwrap();
+    let script = Script::new([]);
+    let mut service = lanes.start(&script);
+    let recorded = lanes.drive(
+        &mut service,
+        |l| l.store().loop_state().unwrap().is_some(),
+        Duration::from_secs(5),
+    );
+    service.stop();
+    assert!(recorded, "research_loop step never wrote loop_state");
+}

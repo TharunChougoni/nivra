@@ -100,6 +100,22 @@ impl Coordinator {
         let now = (self.spawn.clock)();
         self.worker(kind).running = None;
         if f.research_loop() {
+            match f.error.as_deref() {
+                Some(error) => {
+                    let reason = crate::runtime::diagnostics::code(error).to_owned();
+                    if self.loop_failure.as_deref() != Some(reason.as_str()) {
+                        eprintln!("research_loop_worker_failed reason={reason}");
+                        crate::runtime::diagnostics::note(
+                            &self.c.directory,
+                            now,
+                            "failure",
+                            json!({"stage":"research_loop_worker","reason":reason}),
+                        );
+                        self.loop_failure = Some(reason);
+                    }
+                }
+                None => self.loop_failure = None,
+            }
             let next = f
                 .loop_report
                 .as_ref()

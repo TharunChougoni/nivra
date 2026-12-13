@@ -201,7 +201,9 @@ pub fn latest_daily_bars(
     before: NaiveDate,
     count: i64,
 ) -> Result<Vec<DailyBar>> {
-    Ok(db
+    let mut tx = db.build_transaction().read_only(true).start()?;
+    tx.batch_execute("SET LOCAL statement_timeout = '30s'")?;
+    let rows = tx
         .query(
             "SELECT i.key, b.day, b.o, b.h, b.l, b.c, b.volume
              FROM instruments i CROSS JOIN LATERAL (
@@ -213,7 +215,9 @@ pub fn latest_daily_bars(
         )?
         .into_iter()
         .map(DailyBar::from_row)
-        .collect())
+        .collect();
+    tx.commit()?;
+    Ok(rows)
 }
 
 pub fn daily_bars(

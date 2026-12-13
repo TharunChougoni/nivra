@@ -113,6 +113,7 @@ pub(super) struct Coordinator {
     reads: Reads,
     retry_at_ms: i64,
     failure: Option<String>,
+    pub(super) loop_failure: Option<String>,
     /// Endings the store has not recorded yet, oldest first.
     unsettled: VecDeque<Ending>,
     last: BTreeMap<WorkerKind, Value>,
@@ -158,6 +159,7 @@ impl Coordinator {
             reads: Reads::default(),
             retry_at_ms: 0,
             failure: None,
+            loop_failure: None,
             unsettled: VecDeque::new(),
             last: BTreeMap::new(),
             snapshot: None,

@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Overnight research loop steps no longer stall on live session context or cold archive reads.** Background `research_loop` steps now pass an empty `TurnContext` (matching `nivra research-loop tick`) instead of reading `paper.sqlite`, scanner state, and 2,800-instrument `latest_daily_bars` on every step; `latest_daily_bars` runs in a read-only transaction with a 30 s `statement_timeout` so Desk and Review turns do not time out on cold pages; and `research_loop` worker failures now log `research_loop_worker_failed` to stderr and `diagnostics.ndjson` once per transition instead of retrying silently.
 - Validation charges a look atomically with the verdict. Reacquiring a released or expired lease advances its generation. Swing scores and closing books commit together. An exhausted arena waits for another sealed session before rolling. Pocock spending stops at the configured session horizon. Restart with the updated binary. The next writable open installs the validation index and updated replay terms can roll existing partitions. Pin `nifty_options_minute_2017` in options arena release references before validation.
 
 ### Added
