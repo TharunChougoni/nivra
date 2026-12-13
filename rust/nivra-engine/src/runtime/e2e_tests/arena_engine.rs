@@ -113,7 +113,17 @@ impl ArenaRunner for Fake {
             Tier::Explore => (run.spec.explore.from, 120),
             Tier::Validate => (run.spec.validate[0].from, 60),
         };
-        let evidence = evidence(from, days, base, pattern);
+        let mut evidence = evidence(from, days, base, pattern);
+        if run.tier == Tier::Validate && run.arena.slot().is_some() {
+            for (current, historical) in [
+                (SpreadScenario::Normal, SpreadScenario::HistoricalNormal),
+                (SpreadScenario::Double, SpreadScenario::HistoricalDouble),
+            ] {
+                evidence
+                    .scenarios
+                    .push((historical, evidence.scenario(current).unwrap().clone()));
+            }
+        }
         Ok(Ran {
             diagnostics: json!({"fake":true}),
             report: Some(serde_json::to_vec(&json!({"fake_report":base}))?),
@@ -135,6 +145,8 @@ fn settings(extra: Value) -> AutoresearchSettings {
     for (k, v) in extra.as_object().unwrap() {
         value[k] = v.clone();
     }
+    value["arenas"]["options:open"]["release_refs"] =
+        json!([{"name":"nifty_options_minute_2017","manifest_sha256":"a".repeat(64)}]);
     serde_json::from_value(value).unwrap()
 }
 
@@ -287,6 +299,13 @@ fn e2e_explore_validate_promote_and_forward_test() -> Result<()> {
     c.sleeves = test_sleeves("5000", "100000");
     let sealed = date("2026-12-11");
     c.session = sealed;
+    let fragment: Value = serde_json::from_str(include_str!(
+        "../../../../../packaging/rust/autoresearch.fragment.json"
+    ))?;
+    let mut config = fragment["autoresearch"].clone();
+    serde_json::from_value::<AutoresearchSettings>(config.clone())?.validate()?;
+    config["campaign"] = json!({});
+    assert!(serde_json::from_value::<AutoresearchSettings>(config).is_err());
     let cfg = planner(dir.path(), settings(json!({})));
     let definitions =
         crate::runtime::agent::tools::autonomous_definitions(&cfg, autoresearch::TurnKind::Goal)?;
@@ -514,6 +533,12 @@ fn e2e_looks_are_scarce_and_partitions_roll_with_a_monotonic_ledger() -> Result<
     };
     let mut arenas = autoresearch::open_arena(&c)?;
     arena::ensure_partitions(&x, &mut arenas, sealed, sealed)?;
+    assert_eq!(
+        partition(&c).looks_used,
+        3,
+        "no new evidence to justify a fresh look budget"
+    );
+    arena::ensure_partitions(&x, &mut arenas, sealed, sealed.succ_opt().unwrap())?;
     let new = partition(&c);
     assert_eq!((new.version, new.looks_used), (old.version + 1, 0));
     let after = arenas.arena_ledger(ArenaId::OptionsOpen)?;
@@ -735,6 +760,24 @@ fn e2e_research_sqlite_hosts_lane_messages_and_the_arena_protocol() -> Result<()
     );
     assert_eq!(store.pending_scores(ArenaId::OptionsOpen, next)?, [next]);
     let db = store.into_connection();
+    db.execute_batch("CREATE TRIGGER fail_shadow BEFORE INSERT ON swing_shadow BEGIN SELECT RAISE(ABORT,'failed'); END;")?;
+    let mut store = autoresearch::open(&c)?;
+    let swing = ScoreboardRow {
+        sleeve: SleeveId::CashSwing,
+        slot: None,
+        evidence: Source::SwingDryRun,
+        ..scoreboard_row("swing", first, 42)
+    };
+    let shadow = nivra_store::research_memory::SwingShadow {
+        session: first,
+        state: b"{}".to_vec(),
+    };
+    assert!(store.record_swing_score(&swing, &shadow.state).is_err());
+    assert!(store.scores(SleeveId::CashSwing)?.is_empty());
+    db.execute_batch("DROP TRIGGER fail_shadow")?;
+    store.record_swing_score(&swing, &shadow.state)?;
+    assert_eq!(autoresearch::open(&c)?.swing_shadow("swing")?, Some(shadow));
+    assert!(store.record_swing_score(&swing, b"stale").is_err());
     let tables: i64 = db.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN
          ('lane_messages','lane_message_events','arena','promotion','forward_row')",

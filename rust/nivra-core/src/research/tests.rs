@@ -110,6 +110,16 @@ fn common_date_single_linkage_and_cscv() {
         Ledger::clustered(25, 10., &groups, vec![]).effective_trials,
         13.
     );
+    let mut duplicate = rows(0, 1.);
+    duplicate.reverse();
+    duplicate.insert(0, (day(2), -30.));
+    assert_eq!(
+        cluster_returns(
+            &[(1, duplicate), (2, rows(0, 1.)), (3, vec![(day(0), 1.)])],
+            0.9
+        ),
+        vec![vec![1, 2], vec![3]]
+    );
     let up: Vec<_> = (0..8).map(f64::from).collect();
     let down: Vec<_> = up.iter().rev().copied().collect();
     assert_eq!(pbo_cscv(&[up.clone(), down]), Some(1.));
@@ -229,7 +239,33 @@ fn sequential_rejection_survives_recovery_and_advisory_does_not_block() {
             refusals: 0,
         })
         .collect();
+    assert!(z_pocock(0, 20, 0.05).is_infinite());
+    assert!(z_pocock(1, 0, 0.05).is_infinite());
+    assert_eq!(forward_test(&[], x, &p), Continue);
+    let deterministic = Expectation {
+        daily_mean: 1.,
+        daily_sd: 0.,
+    };
+    assert_eq!(forward_test(&rows, deterministic, &p), Graduate);
+    assert_eq!(
+        forward_test(
+            &rows,
+            Expectation {
+                daily_sd: f64::NAN,
+                ..x
+            },
+            &p
+        ),
+        Reject("forward_protocol_invalid")
+    );
     assert_eq!(forward_test(&rows[..20], x, &p), Graduate);
+    rows[20].net_pnl = money(-100);
+    assert_eq!(
+        forward_test(&rows, x, &p),
+        Graduate,
+        "Pocock spending stops at the horizon"
+    );
+    rows[20].net_pnl = money(1);
     assert!(!statistically_confirmed(&rows[..20]));
     assert!(statistically_confirmed(&rows));
     assert_eq!(

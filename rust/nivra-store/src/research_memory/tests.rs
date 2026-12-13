@@ -37,6 +37,28 @@ fn a_hung_holder_loses_its_lease_once_it_expires() {
     assert_eq!(taken.generation, hung.generation + 1);
     assert!(store.generation_current(taken.generation).unwrap());
     assert!(!store.generation_current(hung.generation).unwrap());
+    store
+        .release_lease("coordinator", "timer", taken.generation)
+        .unwrap();
+    let next = store
+        .acquire_lease("coordinator", "timer", 11, 101, 100, &|_| true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.generation, taken.generation + 1);
+    let expired = store
+        .acquire_lease("coordinator", "timer", 11, 201, 100, &|_| true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(expired.generation, next.generation + 1);
+    store
+        .release_lease("coordinator", "timer", next.generation)
+        .unwrap();
+    assert!(
+        store
+            .acquire_lease("coordinator", "other", 12, 202, 100, &|_| true)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

@@ -66,17 +66,13 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
             use nivra_store::research_v3::{ArenaStore, IdeaStatus};
             let store = nivra_store::research_memory::Store::open_read_only(root)
                 .map_err(|error| error.0)?;
-            let arenas = ArenaStore::read_only(
-                nivra_store::research_memory::Store::open_read_only(root)
-                    .map_err(|error| error.0)?
-                    .into_connection(),
-            );
             let findings = store
                 .findings(&nivra_store::research_memory::FindingQuery {
                     limit: MAX_IDEAS,
                     ..Default::default()
                 })
                 .map_err(|error| error.0)?;
+            let arenas = ArenaStore::read_only(store.into_connection());
             let ideas: Vec<Value> = arenas
                 .ideas(
                     None,

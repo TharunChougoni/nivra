@@ -529,7 +529,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `arenas.<id>.release_refs` | `[]` | `[{"name", "manifest_sha256"}]` | Pinned research-history releases for the arena. Options validation requires `nifty_options_minute_2017` pinned here alongside the primary release |
 | `arenas.<id>.history_from` | `2016-01-01` (swing) / `2025-01-01` (intraday) / `2021-05-24` (options) | `YYYY-MM-DD` | Earliest date Explore may read |
 | `arenas.<id>.validate_months` | `6` (`2` intraday) | 1 to 60 | Newest calendar months held out as the Validate block |
-| `arenas.<id>.look_budget` | `30` | 1 to 200 | Validate looks per partition before the partition rolls automatically |
+| `arenas.<id>.look_budget` | `30` | 1 to 200 | Validate looks per partition. Exhaustion triggers a roll after another sealed session arrives |
 | `arenas.<id>.roll_months` | `3` | 1 to 24 | Months of new sealed data that trigger an automatic partition roll |
 | `arenas.<id>.forward_capacity` | `6` | 1 to 20 | Concurrent versions forward-tested in this arena |
 | `arenas.<id>.spread_bps` | `10` | 1 to 500 | Host per-side spread in bps; the stress scenario doubles it |
@@ -548,7 +548,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `forward.min_check_sessions` | `5` | ≥ 1 | Minimum forward sessions before the Pocock sequential consistency boundary can demote (`overfit_suspected`) |
 | `forward.min_trades` | `10` | ≥ 1 | Minimum cumulative trades before forward graduation |
 | `forward.max_drawdown_bps` | `300` | 1 to 10000 | Hard forward drawdown ceiling |
-| `forward.reject_alpha` | `0.05` | (0, 0.5) | Pocock overall false-reject rate for early `overfit_suspected` demotion |
+| `forward.reject_alpha` | `0.05` | (0, 0.5) | Pocock false-reject budget through the required session count. Drawdown and failure checks continue afterward |
 | `forward.drawdown_multiple` | `2.0` | 1 to 20 | Forward drawdown cap relative to Validate drawdown (clamped by `forward.max_drawdown_bps`) |
 | `forward.probation_when_empty` | `true` | | When an arena has 0 eligible versions, allow its best `forward` version on the desk menu labelled `probation` |
 | `replans_per_day` | `2` | 0 to 10 | Automatic re-plans per logical night when the idea queue empties with >90 min and budget remaining |

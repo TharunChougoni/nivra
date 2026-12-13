@@ -116,11 +116,11 @@ fn end_ms(day: NaiveDate) -> Result<i64> {
     Ok(ist_midnight_ms(day.succ_opt().ok_or("partition_range_invalid")?) - 1)
 }
 
-fn pinned(settings: &ArenaSettings, prefix: &str) -> Option<ReleaseRef> {
+fn pinned(settings: &PartitionSpec, name: &str) -> Option<ReleaseRef> {
     settings
         .release_refs
         .iter()
-        .find(|r| r.name.starts_with(prefix))
+        .find(|r| r.name == name)
         .map(|r| ReleaseRef::pinned(r.name.clone(), r.manifest_sha256.clone()))
 }
 
@@ -167,7 +167,7 @@ fn swing(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool
     ];
     let mut db = crate::runtime::market_archive::connect(archive)
         .map_err(|_| "archive_connection_failed")?;
-    let release = pinned(run.settings, "nse_daily");
+    let release = pinned(run.spec, "nse_daily");
     let (release, snapshot) = match &release {
         None => (
             None,
@@ -437,7 +437,7 @@ fn options(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
         return Err("nifty_options_disabled".into());
     }
     let policy = option_policy(c, run.arena.slot())?;
-    let primary = pinned(run.settings, OPTIONS_PRIMARY_RELEASE)
+    let primary = pinned(run.spec, OPTIONS_PRIMARY_RELEASE)
         .unwrap_or_else(|| ReleaseRef::active(OPTIONS_PRIMARY_RELEASE));
     let request = |release: ReleaseRef, range: DateRange| option_backtest::Request {
         release,
@@ -457,9 +457,7 @@ fn options(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
     };
     let mut requests = vec![request(primary, scored_range(run)?)];
     if run.tier == Tier::Validate {
-        let challenge = run
-            .settings
-            .challenge()
+        let challenge = pinned(run.spec, super::settings::OPTIONS_CHALLENGE_RELEASE)
             .ok_or("options_challenge_unpinned")?;
         let range = run
             .spec
@@ -468,10 +466,7 @@ fn options(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
             .copied()
             .find(|r| run.spec.historical_challenge(*r))
             .ok_or("options_challenge_unpinned")?;
-        requests.push(request(
-            ReleaseRef::pinned(challenge.name.clone(), challenge.manifest_sha256.clone()),
-            range,
-        ));
+        requests.push(request(challenge, range));
     }
     let Some(_slot) = harness::compute_slot(c)? else {
         return Err("research_compute_busy".into());

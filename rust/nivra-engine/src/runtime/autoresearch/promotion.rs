@@ -352,11 +352,12 @@ pub(crate) fn publish_rungs(
 /// brief and the dashboard. `strategy_id` narrows it to one version.
 pub(crate) fn status(arenas: &ArenaStore, strategy_id: Option<&str>) -> Result<Value> {
     let mut out = Vec::new();
+    let mut histories = arenas.forward_histories()?;
     for p in arenas.promotions()? {
         if strategy_id.is_some_and(|id| !p.strategy_id.starts_with(id)) {
             continue;
         }
-        let rows = arenas.forward_rows_for_candidate(p.candidate_id)?;
+        let rows = histories.remove(&p.candidate_id).unwrap_or_default();
         let net: f64 = rows.iter().map(|r| r.net_pnl.to_f64()).sum();
         out.push(json!({
             "candidate_id":p.candidate_id,"arena":p.arena,"strategy_id":p.strategy_id,

@@ -62,7 +62,10 @@ fn count(n: u64) -> Result<i64> {
 impl Store {
     /// Write one session's row, replacing an earlier write of the same key.
     pub fn record_score(&mut self, row: &ScoreboardRow) -> Result<()> {
-        self.db.execute(
+        Self::write_score(&self.db, row)
+    }
+    fn write_score(db: &rusqlite::Connection, row: &ScoreboardRow) -> Result<()> {
+        db.execute(
             "INSERT OR REPLACE INTO scoreboard(version,sleeve,slot,session,evidence,net_pnl,trades,
                 drawdown_bps,actions,refusals,calls,failures,regime_tags,inconclusive,
                 report_sha256,recorded_ms)
@@ -157,23 +160,35 @@ impl Store {
 
     /// Keep a swing version's book after `session`. An older session never
     /// replaces a newer one, so a replayed step cannot rewind the book.
-    pub fn save_swing_shadow(
-        &mut self,
-        version: &str,
-        shadow: &SwingShadow,
-        now: i64,
-    ) -> Result<()> {
-        self.db.execute(
+    pub fn record_swing_score(&mut self, row: &ScoreboardRow, state: &[u8]) -> Result<()> {
+        if row.sleeve != SleeveId::CashSwing || row.evidence != Evidence::SwingDryRun {
+            return Err(super::Error("swing_score_invalid"));
+        }
+        let tx = self.db.transaction()?;
+        Self::write_score(&tx, row)?;
+        let changed = tx.execute(
             "INSERT INTO swing_shadow(version, session, state, updated_ms) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(version) DO UPDATE SET session=excluded.session, state=excluded.state,
              updated_ms=excluded.updated_ms WHERE excluded.session>swing_shadow.session",
-            params![version, shadow.session.to_string(), shadow.state, now],
+            params![
+                row.version,
+                row.session.to_string(),
+                state,
+                row.recorded_at_ms
+            ],
         )?;
+        if changed != 1 {
+            return Err(super::Error("swing_shadow_stale"));
+        }
+        tx.commit()?;
         Ok(())
     }
 }
 
 impl Store {
+    pub fn scoreboard_promotions(&self) -> Result<Vec<(crate::research_v3::Promotion, u32)>> {
+        crate::research_v3::scoreboard_promotions(&self.db)
+    }
     pub fn score_sessions(&self, limit: i64) -> Result<Vec<NaiveDate>> {
         Ok(self
             .db

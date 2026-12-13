@@ -1,12 +1,31 @@
 use chrono::{Datelike, NaiveDate};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 
 pub const CORRELATION_THRESHOLD: f64 = 0.90;
-type Returns = BTreeMap<NaiveDate, f64>;
-fn correlation(a: &Returns, b: &Returns) -> Option<f64> {
+// Production curves are already in strict date order. Normalize only
+// unordered input, preserving the last observation for duplicate dates.
+type Returns<'a> = Cow<'a, [(NaiveDate, f64)]>;
+fn ordered(rows: &[(NaiveDate, f64)]) -> Returns<'_> {
+    if rows.windows(2).all(|p| p[0].0 < p[1].0) {
+        return Cow::Borrowed(rows);
+    }
+    let mut sorted = rows.to_vec();
+    sorted.sort_by_key(|r| r.0);
+    sorted.reverse();
+    sorted.dedup_by_key(|r| r.0);
+    sorted.reverse();
+    Cow::Owned(sorted)
+}
+fn correlation(a: &[(NaiveDate, f64)], b: &[(NaiveDate, f64)]) -> Option<f64> {
     let (mut x, mut y, mut xx, mut yy, mut xy, mut n) = (0., 0., 0., 0., 0., 0.);
-    for (date, &v) in a {
-        let Some(&w) = b.get(date) else { continue };
+    let mut right = b.iter().peekable();
+    for &(date, v) in a {
+        while right.peek().is_some_and(|r| r.0 < date) {
+            right.next();
+        }
+        let Some(&(_, w)) = right.next_if(|r| r.0 == date) else {
+            continue;
+        };
         n += 1.;
         let dx = v - x;
         let dy = w - y;
@@ -24,10 +43,7 @@ pub fn cluster_returns(
     series: &[(i64, Vec<(NaiveDate, f64)>)],
     corr_threshold: f64,
 ) -> Vec<Vec<i64>> {
-    let rows: Vec<Returns> = series
-        .iter()
-        .map(|(_, v)| v.iter().copied().collect())
-        .collect();
+    let rows: Vec<Returns<'_>> = series.iter().map(|(_, v)| ordered(v)).collect();
     let mut seen = vec![false; series.len()];
     let mut groups = Vec::new();
     for i in 0..series.len() {

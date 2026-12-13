@@ -235,7 +235,7 @@ fn leased(
         return Ok(wait("lease_held", Some(night.night_id)));
     };
     let result = advance(s, settings, store, lease.generation, night, now);
-    store.release_lease(LEASE, s.owner)?;
+    store.release_lease(LEASE, s.owner, lease.generation)?;
     let mut report = result?;
     report.night = Some(night.night_id);
     if report.state == "waiting" && report.reason.is_none() {

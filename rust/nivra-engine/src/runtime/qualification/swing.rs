@@ -17,7 +17,7 @@ use nivra_core::book::{SleeveId, SwingOpenRun, simulate_swing_open};
 use nivra_core::finance::Amount;
 use nivra_core::qualification::{Evidence, ScoreboardRow, bps_of};
 use nivra_store::market_archive::{BarUnit, BarWindow, read_source_batches};
-use nivra_store::research_memory::{Store, SwingShadow};
+use nivra_store::research_memory::Store;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -64,12 +64,19 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
         .swing_entry(version)?
         .ok_or("strategy_not_found")?;
     let basis = super::cash::previous_trading_day(c, due.session);
+    let kept: Option<ShadowBook> = store
+        .swing_shadow(version)?
+        .filter(|shadow| shadow.session <= basis)
+        .map(|shadow| serde_json::from_slice(&shadow.state))
+        .transpose()
+        .map_err(|_| "swing_shadow_invalid")?;
+    let empty = BTreeMap::new();
     let plan = match crate::runtime::swing::generate_plan_from_archive(
         c,
         &entry,
         due.session,
         basis,
-        &BTreeMap::new(),
+        kept.as_ref().map_or(&empty, |b| &b.holdings),
     ) {
         Ok(plan) => plan,
         Err(error) => {
@@ -95,12 +102,6 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
             return Ok(Outcome::Scored("scoreboard_swing"));
         }
     };
-    // The book the version held after the basis session, when the scoreboard
-    // ran it then; otherwise its replay book.
-    let kept: Option<ShadowBook> = store
-        .swing_shadow(version)?
-        .filter(|shadow| shadow.session == basis)
-        .and_then(|shadow| serde_json::from_slice(&shadow.state).ok());
     let symbols: Vec<String> = plan
         .orders
         .iter()
@@ -151,34 +152,29 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
     })
     .map_err(|_| "swing_dry_run_invalid")?;
     let net = result.net_paise();
-    store.record_score(&ScoreboardRow {
-        version: version.to_owned(),
-        sleeve: SLEEVE,
-        slot: None,
-        session: due.session,
-        evidence: Evidence::SwingDryRun,
-        net_pnl: Amount::from_paise(net),
-        trades: result.fills,
-        drawdown_bps: bps_of(Amount::from_paise((-net).max(0)), capital),
-        actions: plan.orders.len() as u64,
-        refusals: result.refusals,
-        calls: 1,
-        failures: 0,
-        regime_tags: due.tags.clone(),
-        inconclusive: None,
-        report_sha256: Some(plan.plan_digest.clone()),
-        recorded_at_ms: due.now,
-    })?;
-    store.save_swing_shadow(
-        version,
-        &SwingShadow {
+    store.record_swing_score(
+        &ScoreboardRow {
+            version: version.to_owned(),
+            sleeve: SLEEVE,
+            slot: None,
             session: due.session,
-            state: serde_json::to_vec(&ShadowBook {
-                holdings: result.holdings,
-                cash_paise: result.cash_paise,
-            })?,
+            evidence: Evidence::SwingDryRun,
+            net_pnl: Amount::from_paise(net),
+            trades: result.fills,
+            drawdown_bps: bps_of(Amount::from_paise((-net).max(0)), capital),
+            actions: plan.orders.len() as u64,
+            refusals: result.refusals,
+            calls: 1,
+            failures: 0,
+            regime_tags: due.tags.clone(),
+            inconclusive: None,
+            report_sha256: Some(plan.plan_digest.clone()),
+            recorded_at_ms: due.now,
         },
-        due.now,
+        &serde_json::to_vec(&ShadowBook {
+            holdings: result.holdings,
+            cash_paise: result.cash_paise,
+        })?,
     )?;
     Ok(Outcome::Scored("scoreboard_swing"))
 }

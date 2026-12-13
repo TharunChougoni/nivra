@@ -242,7 +242,11 @@ impl Store {
             .optional()?;
         let generation = match current {
             None => 1,
-            Some((held, _, generation, _)) if held == owner => generation,
+            Some((held, held_pid, generation, expires))
+                if held == owner && held_pid == pid && expires > now =>
+            {
+                generation
+            }
             Some((_, held_pid, generation, expires_at_ms))
                 if held_pid == 0
                     || expires_at_ms <= now
@@ -268,10 +272,10 @@ impl Store {
 
     /// Give the lease back between steps so the other entry point can take
     /// it. The next holder gets a new generation.
-    pub fn release_lease(&mut self, name: &str, owner: &str) -> Result<()> {
+    pub fn release_lease(&mut self, name: &str, owner: &str, generation: i64) -> Result<()> {
         self.db.execute(
-            "UPDATE lease SET expires_at_ms=0, pid=0 WHERE name=?1 AND owner=?2",
-            params![name, owner],
+            "UPDATE lease SET expires_at_ms=0, pid=0 WHERE name=?1 AND owner=?2 AND generation=?3",
+            params![name, owner, generation],
         )?;
         Ok(())
     }

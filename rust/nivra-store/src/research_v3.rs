@@ -122,7 +122,7 @@ fn check_look(db: &Connection, key: EvaluationKey<'_>, g: &Gates) -> Result<(i64
     // Outstanding reservations also occupy budget, even if the worker crashes.
     let sql = "WITH claims AS (  SELECT l.candidate_id, c.family, 0 AS pending FROM look l JOIN candidate c ON c.id=l.candidate_id WHERE
              partition_id=?1  UNION ALL SELECT c.id, c.family, 1 FROM evaluation e JOIN candidate c ON
-             c.id=e.candidate_id  WHERE e.partition_id=?1 AND e.tier='validate' AND c.id<>?2  AND NOT
+             c.id=e.candidate_id  WHERE e.partition_id=?1 AND e.tier='validate' AND e.state IN ('reserved','running','scored') AND c.id<>?2  AND NOT
              EXISTS (SELECT 1 FROM look WHERE partition_id=?1 AND candidate_id=c.id))  SELECT
              coalesce(sum(pending), 0), count(*) FILTER(WHERE family=?3), count(*) FILTER(WHERE
              candidate_id=?2)>0 FROM claims";
@@ -368,29 +368,70 @@ impl ArenaStore {
         if changed != 1 {
             return Err(Error("evaluation_not_reserved"));
         }
+        if grant.policy.is_some() {
+            Self::record_look(&tx, grant, score.result, now)?;
+        }
         tx.commit()?;
         Ok(())
     }
-    pub fn record_look(
+    /// A strategy failure also spends its look. Infrastructure interruptions
+    /// leave the reservation queued instead.
+    pub fn invalidate_validation(
         &mut self,
         grant: &TierGrant<'_>,
-        result: &GateResult,
+        reason: &str,
         now: i64,
     ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let k = grant.key;
-        active(&tx, k, now)?;
-        let (family, alpha) = check_look(
+        let key = grant.key;
+        active(&tx, key, now)?;
+        Self::record_look(
             &tx,
+            grant,
+            &GateResult {
+                passed: false,
+                reason: "validation_run_invalid",
+                diagnostics: serde_json::Value::Null,
+            },
+            now,
+        )?;
+        if tx.execute(
+            "UPDATE evaluation SET state='invalid',reason=?5,updated_ms=?6
+            WHERE candidate_id=?1 AND partition_id=?2 AND engine_sha256=?3 AND lease_generation=?4
+            AND tier='validate' AND state IN ('reserved','running')",
+            params![
+                key.candidate_id,
+                key.partition_id,
+                key.engine_sha256,
+                key.lease_generation,
+                reason,
+                now
+            ],
+        )? != 1
+        {
+            return Err(Error("validation_not_reserved"));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    fn record_look(
+        tx: &Connection,
+        grant: &TierGrant<'_>,
+        result: &GateResult,
+        now: i64,
+    ) -> Result<()> {
+        let k = grant.key;
+        let (family, alpha) = check_look(
+            tx,
             k,
             grant
                 .policy
                 .as_ref()
                 .ok_or(Error("validation_not_authorized"))?,
         )?;
-        require_reservation(&tx, k)?;
+        require_reservation(tx, k)?;
         let sql =
             "INSERT INTO look(partition_id, candidate_id, family, alpha, passed, reason, at_ms)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)";
@@ -410,7 +451,6 @@ impl ArenaStore {
             "UPDATE partition SET looks_used=looks_used+1 WHERE id=?1",
             [k.partition_id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 }

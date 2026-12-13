@@ -13,10 +13,19 @@ fn exists(db: &Connection, name: &str) -> Result<bool> {
 pub fn migrate_v2_to_v3(db: &mut Connection) -> Result<()> {
     db.pragma_update(None, "foreign_keys", true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if exists(&tx, "arena")? {
+    let installed = exists(&tx, "arena")?;
+    if !installed {
+        tx.execute_batch(include_str!("schema.sql"))?;
+    }
+    // Existing schema-7 records also need the partition-first lookup.
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS pending_validation
+        ON evaluation(partition_id,candidate_id) WHERE tier='validate'",
+    )?;
+    if installed {
+        tx.commit()?;
         return Ok(());
     }
-    tx.execute_batch(include_str!("schema.sql"))?;
     let swing: i64 = if exists(&tx, "experiment")? {
         tx.query_row("SELECT count(*) FROM experiment", [], |r| r.get(0))?
     } else {

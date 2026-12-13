@@ -345,6 +345,9 @@ pub enum ForwardVerdict {
 /// Conservative Pocock spending. Bound each look by its increment of the
 /// cumulative log spending curve, without assuming independent daily looks.
 pub fn z_pocock(n: usize, horizon: usize, alpha: f64) -> f64 {
+    if n == 0 || n > horizon || !(alpha > 0. && alpha < 0.5) {
+        return f64::INFINITY;
+    }
     let spend = |i: usize| alpha * ((std::f64::consts::E - 1.) * i as f64 / horizon as f64).ln_1p();
     quantile(1. - (spend(n) - spend(n.saturating_sub(1))))
 }
@@ -381,7 +384,9 @@ pub fn forward_test(
         sum += r.net_pnl.to_f64();
         trades = trades.saturating_add(r.trades);
         let n = i + 1;
-        if n >= p.min_check_sessions {
+        // The spending curve reaches the full alpha at the horizon.
+        // The failure and risk guards above still cover all later sessions.
+        if (p.min_check_sessions..=p.min_sessions).contains(&n) {
             let se = expected.daily_sd / (n as f64).sqrt();
             if sum / (n as f64)
                 < expected.daily_mean - z_pocock(n, p.min_sessions, p.reject_alpha) * se

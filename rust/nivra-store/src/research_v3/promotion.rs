@@ -53,6 +53,12 @@ impl ArenaStore {
             .optional()?;
         match old {
             None if p.state != Forward => return Err(Error("promotion_must_start_forward")),
+            None if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM arena a JOIN look l ON l.partition_id=a.active_partition
+                 WHERE a.id=?1 AND l.candidate_id=?2 AND l.passed=1)",
+                params![p.arena.as_str(),p.candidate_id],|r|r.get::<_,bool>(0))? => {
+                return Err(Error("promotion_validation_required"));
+            }
             Some(state) if state != p.state => {
                 let event = match p.state {
                     Forward => return Err(Error("promotion_transition_invalid")),
@@ -159,19 +165,37 @@ impl ArenaStore {
         Ok(self
             .db
             .prepare(sql)?
-            .query_map([id], |r| {
-                Ok(ForwardSessionRow {
-                    session: parse::<NaiveDate>(r, 0)?,
-                    protocol_sha256: r.get(1)?,
-                    net_pnl: parse(r, 2)?,
-                    max_drawdown_bps: r.get(3)?,
-                    trades: count(r, 4)?,
-                    failures: count(r, 5)?,
-                    refusals: count(r, 6)?,
-                })
-            })?
+            .query_map([id], forward_row)?
             .collect::<rusqlite::Result<_>>()?)
     }
+
+    /// One ordered scan for all versions in a status projection.
+    pub fn forward_histories(
+        &self,
+    ) -> Result<std::collections::BTreeMap<i64, Vec<ForwardSessionRow>>> {
+        let mut histories = std::collections::BTreeMap::<i64, Vec<_>>::new();
+        let mut stmt=self.db.prepare("SELECT session, protocol_sha256, net_pnl, max_drawdown_bps, trades, failures, refusals, candidate_id
+             FROM forward_row ORDER BY candidate_id,session")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            histories
+                .entry(row.get(7)?)
+                .or_default()
+                .push(forward_row(row)?);
+        }
+        Ok(histories)
+    }
+}
+fn forward_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ForwardSessionRow> {
+    Ok(ForwardSessionRow {
+        session: parse::<NaiveDate>(r, 0)?,
+        protocol_sha256: r.get(1)?,
+        net_pnl: parse(r, 2)?,
+        max_drawdown_bps: r.get(3)?,
+        trades: count(r, 4)?,
+        failures: count(r, 5)?,
+        refusals: count(r, 6)?,
+    })
 }
 fn count(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<u64> {
     let n: i64 = r.get(i)?;

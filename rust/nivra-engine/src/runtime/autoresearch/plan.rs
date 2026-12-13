@@ -195,7 +195,10 @@ pub(crate) fn admit(
     let mut written = Vec::new();
     let mut refused = Vec::new();
     for idea in answer.ideas.into_iter().take(40) {
-        let quota = day.quotas[index(idea.arena)].explore;
+        let spent = day.counters["explore"][idea.arena.as_str()]
+            .as_u64()
+            .unwrap_or(0) as u32;
+        let quota = day.quotas[index(idea.arena)].explore.saturating_sub(spent);
         let taken = per_arena.entry(idea.arena).or_default();
         let reason = if !settings.arena(idea.arena).enabled {
             Some("arena_disabled")
@@ -228,7 +231,8 @@ pub(crate) fn admit(
             refused.push(json!({"arena":idea.arena,"idea_path":idea.idea_path,"reason":reason}));
             continue;
         }
-        *taken += 1;
+        let variants = idea.max_variants.unwrap_or(1).max(1).min(quota - *taken);
+        *taken += variants;
         written.push(arenas.create_idea(&ArenaIdea {
             night_id: Some(night),
             arena: idea.arena,
@@ -239,7 +243,7 @@ pub(crate) fn admit(
             falsifier: idea.falsifier,
             parent_candidate: idea.parent_candidate,
             grid: idea.grid,
-            max_variants: idea.max_variants.map(|m| m.min(quota)),
+            max_variants: idea.max_variants.map(|_| variants),
             status: IdeaStatus::Open,
             note: None,
             created_ms: now,

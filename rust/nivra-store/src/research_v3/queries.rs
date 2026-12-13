@@ -229,13 +229,25 @@ impl ArenaStore {
     }
     /// End an evaluation without a score. A failed one may be reserved again
     /// without spending another trial; an invalid one is final.
-    pub fn finish_unscored(&self, id: i64, state: &str, reason: &str, now: i64) -> Result<()> {
+    pub fn finish_unscored(
+        &self,
+        id: i64,
+        generation: i64,
+        state: &str,
+        reason: &str,
+        now: i64,
+    ) -> Result<()> {
         if !matches!(state, "failed" | "invalid") {
             return Err(Error("evaluation_state_invalid"));
         }
         let sql = "UPDATE evaluation SET state=?2, reason=?3, updated_ms=?4 WHERE id=?1
-             AND state IN ('reserved','running')";
-        if self.db.execute(sql, params![id, state, reason, now])? != 1 {
+             AND state IN ('reserved','running') AND lease_generation<=?5
+             AND EXISTS(SELECT 1 FROM lease WHERE name='coordinator' AND generation=?5 AND expires_at_ms>?4)";
+        if self
+            .db
+            .execute(sql, params![id, state, reason, now, generation])?
+            != 1
+        {
             return Err(Error("evaluation_not_reserved"));
         }
         Ok(())
@@ -360,4 +372,10 @@ impl ArenaStore {
         }
         Ok(out)
     }
+}
+
+pub(crate) fn scoreboard_promotions(db: &Connection) -> Result<Vec<(Promotion, u32)>> {
+    all(db,"SELECT p.candidate_id,p.arena,p.strategy_id,p.state,p.reason,p.expected_daily_net,p.expected_sd,
+        p.since_ms,p.updated_ms,count(f.session) FROM promotion p LEFT JOIN forward_row f USING(candidate_id)
+        GROUP BY p.candidate_id ORDER BY p.candidate_id",[],|r|Ok((promotion::promotion_row(r)?,r.get(9)?)))
 }

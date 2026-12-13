@@ -86,11 +86,8 @@ pub(super) fn read(
             return Ok(json!({"v":1,"rows":store.decision_results().map_err(|e|e.0)?}));
         }
         if matches!(route, Route::Progress) {
-            let arenas = ArenaStore::read_only(
-                Store::open_read_only(&path)
-                    .map_err(|e| e.0)?
-                    .into_connection(),
-            );
+            let jobs = store.job_counts().map_err(|e| e.0)?;
+            let arenas = ArenaStore::read_only(store.into_connection());
             let mut nights = vec![];
             for night in arenas.recent_nights(14).map_err(|e| e.0)? {
                 let Some(day) = arenas.day(night).map_err(|e| e.0)? else {
@@ -107,7 +104,7 @@ pub(super) fn read(
                     "backtests":{"total":explore},"progressed":explore > 0
                 }));
             }
-            return Ok(json!({"v":1,"nights":nights,"jobs":store.job_counts().map_err(|e|e.0)?}));
+            return Ok(json!({"v":1,"nights":nights,"jobs":jobs}));
         }
         let controls = controls(root)?;
         let (sleeves, slot, policy) = {
@@ -123,13 +120,8 @@ pub(super) fn read(
                 policy,
             )
         };
-        let arenas = ArenaStore::read_only(
-            Store::open_read_only(&path)
-                .map_err(|e| e.0)?
-                .into_connection(),
-        );
-        let mut keys = arenas.promotions().map_err(|e| e.0)?;
-        keys.sort_by_key(|p| {
+        let mut keys = store.scoreboard_promotions().map_err(|e| e.0)?;
+        keys.sort_by_key(|(p, _)| {
             (
                 p.arena.sleeve().as_str(),
                 p.arena.slot().map(|s| s.as_str()),
@@ -138,7 +130,7 @@ pub(super) fn read(
         let sessions = store.score_sessions(days).map_err(|e| e.0)?;
         let mut rows = vec![];
         let mut next = None;
-        for key in keys {
+        for (key, forward_sessions) in keys {
             let sleeve = key.arena.sleeve().as_str();
             let slot_of = key.arena.slot();
             let running = slot_of.is_none_or(|k| slot == k.as_str())
@@ -171,9 +163,6 @@ pub(super) fn read(
                 next = Some((page_offset(query.unwrap(), "cursor")? + limit).to_string());
                 break;
             }
-            let forward = arenas
-                .forward_rows_for_candidate(key.candidate_id)
-                .map_err(|e| e.0)?;
             let all = store
                 .version_scores(&key.strategy_id, key.arena.sleeve(), slot_of)
                 .map_err(|e| e.0)?;
@@ -182,7 +171,7 @@ pub(super) fn read(
                 "session":s.session,"net_pnl":s.net_pnl,"trades":s.trades,"drawdown_bps":s.drawdown_bps,"actions":s.actions,"refusals":s.refusals,"failures":s.failures,"regime_tags":s.regime_tags,"inconclusive":s.inconclusive,
                 "breach":s.inconclusive.is_none() && policy.clean(&s).is_err()
             })).collect::<Vec<_>>();
-            rows.push(json!({"version":key.strategy_id,"arena":key.arena,"sleeve":sleeve,"slot":slot_of,"rung":rung,"state":key.state,"stage":stage,"reason":key.reason,"clean_sessions":forward.len(),"required_sessions":null,"at_ms":key.since_ms,"pinned":controls.pinned.get(sleeve)==Some(&key.strategy_id),"disabled":controls.disabled.contains(&key.strategy_id),"first_session":first_session,"scores":scores}));
+            rows.push(json!({"version":key.strategy_id,"arena":key.arena,"sleeve":sleeve,"slot":slot_of,"rung":rung,"state":key.state,"stage":stage,"reason":key.reason,"clean_sessions":forward_sessions,"required_sessions":null,"at_ms":key.since_ms,"pinned":controls.pinned.get(sleeve)==Some(&key.strategy_id),"disabled":controls.disabled.contains(&key.strategy_id),"first_session":first_session,"scores":scores}));
         }
         Ok::<_, &str>(json!({"v":1,"rows":rows,"sessions":sessions,"next":next}))
     })();

@@ -137,14 +137,20 @@ decoupled from `last_sealed`:
    advance `Forward` candidates through the Pocock sequential consistency test
    (`Graduate` → `Eligible`, `Reject("overfit_suspected")` → `Demoted` plus an
    automatic `negative` finding against that family), and publish library state.
+   Statistical checks stop at the arena's required session count when the
+   spending curve reaches its limit. Failures, refusals and drawdown breaches
+   still count after that point.
 3. Run queued `Validate` requests under a code-only `TierGrant` (recording
    `data_exposure`): 30% held-out instruments + validate block for cash
    (`quote_replay` @ frozen 50 ms latency for `cash_intraday`, never
    `minute_replay` alone), and both the recent block and
    `nifty_options_minute_2017` under normal and double host spread for options.
+   Pin the historical manifest in each options arena's `release_refs`.
+   Without that pin the host refuses validation before charging a look.
+   Evaluation and look commit together, including a strategy failure.
    Passing `validate_gate` (`α = validate_alpha / look_budget`, decay ratio
    check, family look cap) promotes the candidate to `Forward`. When a
-   partition spends its `look_budget` or ≥ `roll_months` of new sealed data
+   partition spends its `look_budget` and another sealed session arrives, or ≥ `roll_months` of new sealed data
    accrue, code rolls the partition automatically while keeping
    `lifetime_trials` and `prior_effective_trials` monotonic.
 4. Review proposed skill drafts on the review lane when `skill_review` is true.

@@ -1,7 +1,6 @@
 //! Read-only status projection for the dashboard and CLI.
 use crate::runtime::autoresearch::{
-    AutoresearchSettings, cli, close_delay_wait, enabled, open, promotion, read_arena,
-    research_root,
+    AutoresearchSettings, cli, close_delay_wait, enabled, promotion, research_root,
 };
 use crate::runtime::file_stamp::{Cached, FileStamp};
 use crate::runtime::planner::PlannerConfig;
@@ -47,7 +46,7 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
         return json!({"enabled":false});
     };
     let read = || -> Result<Value> {
-        let store = open(c)?;
+        let store = nivra_store::research_memory::Store::open_read_only(&research_root(c)?)?;
         let state = store.loop_state()?;
         let spent = store.day_spend(ist_date(now))?;
         let limits = settings.day_limits();
@@ -61,7 +60,7 @@ pub(crate) fn status(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
             Some(opens_at) => Value::from(opens_at),
             None => report["next_step_ms"].clone(),
         };
-        let arenas = read_arena(c)?.ok_or("research_store_unreadable")?;
+        let arenas = nivra_store::research_v3::ArenaStore::read_only(store.into_connection());
         let night = report["night"]
             .as_str()
             .and_then(|d| d.parse::<NaiveDate>().ok())

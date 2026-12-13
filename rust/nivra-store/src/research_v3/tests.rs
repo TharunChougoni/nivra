@@ -229,9 +229,25 @@ fn lease_fencing_exposures_family_limits_and_rollover() -> Result<()> {
         ),
         1
     );
-    s.record_look(&grant, &pass(), 7)?;
+    s.db.execute_batch(
+        "CREATE TRIGGER fail_look BEFORE INSERT ON look BEGIN SELECT RAISE(ABORT,'failed'); END;",
+    )?;
+    let gate = pass();
+    let validation = Score {
+        net_pnl: Amount::from_integer(12),
+        sharpe: Some(1.),
+        max_drawdown_bps: 1,
+        trades: 20,
+        evidence_blob: "blob",
+        result: &gate,
+    };
+    assert!(s.score_evaluation(&grant, &validation, 7).is_err());
+    assert_eq!(s.queued_validations()?.len(), 1);
+    s.db.execute_batch("DROP TRIGGER fail_look")?;
+    s.score_evaluation(&grant, &validation, 7)?;
+    assert!(s.look(partition_id, a.candidate_id)?.unwrap().passed);
     assert_eq!(
-        s.record_look(&grant, &pass(), 8),
+        s.invalidate_validation(&grant, "failed", 8),
         Err(Error("look_already_used"))
     );
     assert_eq!(count(&s.db, "SELECT looks_used FROM partition"), 1);
@@ -298,7 +314,8 @@ fn last_validation_slot_is_claimed_before_read_and_rolls_back_on_error() -> Resu
         s.reserve_evaluation(&other, 6),
         Err(Error("look_budget_exhausted"))
     );
-    s.record_look(&grant, &pass(), 7)?;
+    s.invalidate_validation(&grant, "failed", 7)?;
+    assert!(!s.look(partition_id, a.candidate_id)?.unwrap().passed);
     assert_eq!(
         s.reserve_evaluation(&other, 8),
         Err(Error("look_budget_exhausted"))
@@ -320,6 +337,33 @@ fn registration_survives_reopen_and_terminal_versions_stay_closed() -> Result<()
         since_ms: 1,
         updated_ms: 1,
     };
+    assert_eq!(
+        s.upsert_promotion(&p),
+        Err(Error("promotion_validation_required"))
+    );
+    let partition_id = s.roll_partition(&spec(), "start", 1)?;
+    let key = EvaluationKey {
+        candidate_id: id,
+        partition_id,
+        engine_sha256: "e",
+        lease_generation: 3,
+    };
+    score(&mut s, key)?;
+    s.cluster_ledger(key, &[(id, vec![])], 4)?;
+    let grant = s.authorize_validate(key, &Gates::default(), 5)?;
+    s.reserve_evaluation(&grant, 6)?;
+    s.score_evaluation(
+        &grant,
+        &Score {
+            net_pnl: Amount::from_integer(12),
+            sharpe: Some(1.),
+            max_drawdown_bps: 1,
+            trades: 20,
+            evidence_blob: "blob",
+            result: &pass(),
+        },
+        7,
+    )?;
     s.upsert_promotion(&p)?;
     let mut s = ArenaStore::new(s.into_connection())?;
     assert_eq!(s.pending_library_registrations()?.len(), 1);

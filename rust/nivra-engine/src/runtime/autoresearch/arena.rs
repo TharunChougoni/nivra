@@ -92,6 +92,9 @@ pub(crate) fn partition_spec(
                 .get(&nivra_core::market::Segment::NseFo)
         ),
     };
+    // Changing replay terms must invalidate every cached Explore score.
+    let costs = json!({"costs":costs,"spread_bps":s.spread_bps,"validate_months":s.validate_months,
+        "decision_latency_ms":s.decision_latency_ms,"universe_size":s.universe_size});
     let mut release_refs = s.release_refs.clone();
     release_refs.sort();
     let spec = PartitionSpec {
@@ -121,13 +124,14 @@ fn roll_reason(
     let recent_to = active.spec.validate.iter().map(|r| r.to).max()?;
     let spec = &active.spec;
     if active.looks_used >= active.look_budget {
-        Some("looks_spent")
+        (want.validate[0].to > recent_to).then_some("looks_spent")
     } else if recent_to
         .checked_add_months(Months::new(roll_months))
         .is_some_and(|due| want.validate[0].to >= due)
     {
         Some("new_data")
-    } else if spec.look_budget != want.look_budget
+    } else if spec.explore.from != want.explore.from
+        || spec.look_budget != want.look_budget
         || spec.costs_sha256 != want.costs_sha256
         || spec.release_refs != want.release_refs
         || spec
@@ -411,7 +415,13 @@ pub(crate) fn evaluate(
         Ok(ran) => ran,
         Err(error) => {
             let reason = crate::runtime::harness::failure_reason(error.as_ref());
-            arenas.finish_unscored(evaluation, unscored_state(&reason), &reason, x.now)?;
+            arenas.finish_unscored(
+                evaluation,
+                generation,
+                unscored_state(&reason),
+                &reason,
+                x.now,
+            )?;
             return Err(reason.into());
         }
     };
@@ -581,6 +591,9 @@ pub(crate) fn request_validation(
     let Some(partition) = arenas.active_partition(candidate.arena)? else {
         return Ok(one_bit(Some(false), "partition_missing"));
     };
+    if !x.settings.arena(candidate.arena).enabled {
+        return Ok(one_bit(Some(false), "arena_disabled"));
+    }
     let engine = x.runner.engine_sha256(candidate.arena);
     let passed_explore = arenas
         .evaluation(candidate_id, partition.id, Tier::Explore)?
@@ -593,6 +606,15 @@ pub(crate) fn request_validation(
     if arenas.look(partition.id, candidate_id)?.is_some() {
         return Ok(one_bit(Some(false), "look_already_used"));
     }
+    if candidate.arena.slot().is_some()
+        && !partition
+            .spec
+            .validate
+            .iter()
+            .any(|r| partition.spec.historical_challenge(*r))
+    {
+        return Ok(one_bit(Some(false), "options_challenge_unpinned"));
+    }
     let key = EvaluationKey {
         candidate_id,
         partition_id: partition.id,
@@ -604,10 +626,9 @@ pub(crate) fn request_validation(
         Ok(grant) => grant,
         Err(error) => return Ok(one_bit(Some(false), error.0)),
     };
-    let evaluation = match arenas.reserve_evaluation(&grant, x.now) {
-        Ok(id) => id,
-        Err(error) => return Ok(one_bit(Some(false), error.0)),
-    };
+    if let Err(error) = arenas.reserve_evaluation(&grant, x.now) {
+        return Ok(one_bit(Some(false), error.0));
+    }
     event(
         arenas,
         ResearchEvent {
@@ -622,9 +643,7 @@ pub(crate) fn request_validation(
         },
     );
     Ok(
-        match run_validation(
-            x, store, arenas, &grant, evaluation, &candidate, &partition, night,
-        )? {
+        match run_validation(x, store, arenas, &grant, &candidate, &partition, night)? {
             Some(result) => one_bit(Some(result.passed), result.reason),
             None => one_bit(None, "validation_queued"),
         },
@@ -633,13 +652,11 @@ pub(crate) fn request_validation(
 
 /// Run a reserved validation under its grant: score it, spend the look and
 /// promote a pass. `None` leaves it queued after an infrastructure failure.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_validation(
+fn run_validation(
     x: &Ctx<'_>,
     store: &mut Store,
     arenas: &mut ArenaStore,
     grant: &TierGrant<'_>,
-    evaluation: i64,
     candidate: &CandidateRow,
     partition: &ActivePartition,
     night: NaiveDate,
@@ -670,6 +687,19 @@ pub(crate) fn run_validation(
     );
     let (result, ran) = match run {
         Ok(ran) => {
+            if arena.slot().is_some()
+                && ran
+                    .evidence
+                    .scenario(SpreadScenario::HistoricalNormal)
+                    .is_none()
+            {
+                arenas.invalidate_validation(grant, "options_challenge_missing", x.now)?;
+                return Ok(Some(GateResult {
+                    passed: false,
+                    reason: "validation_run_invalid",
+                    diagnostics: Value::Null,
+                }));
+            }
             let alpha = gates.alpha(partition.look_budget)?;
             (
                 validate_gate(&ran.evidence, &explore, None, alpha, &gates),
@@ -681,7 +711,7 @@ pub(crate) fn run_validation(
             if unscored_state(&reason) == "failed" {
                 return Ok(None);
             }
-            arenas.finish_unscored(evaluation, "invalid", &reason, x.now)?;
+            arenas.invalidate_validation(grant, &reason, x.now)?;
             (
                 GateResult {
                     passed: false,
@@ -710,7 +740,6 @@ pub(crate) fn run_validation(
             x.now,
         )?;
     }
-    arenas.record_look(grant, &result, x.now)?;
     event(
         arenas,
         ResearchEvent {
@@ -806,7 +835,9 @@ pub(crate) fn recover(arenas: &mut ArenaStore, generation: i64, now: i64) -> Res
     let mut recovered = 0;
     for e in arenas.unfinished_evaluations(generation)? {
         match e.tier {
-            Tier::Explore => arenas.finish_unscored(e.id, "failed", "evaluation_abandoned", now)?,
+            Tier::Explore => {
+                arenas.finish_unscored(e.id, generation, "failed", "evaluation_abandoned", now)?
+            }
             Tier::Validate => arenas.adopt_validation(e.id, generation, now)?,
         }
         recovered += 1;
@@ -814,8 +845,7 @@ pub(crate) fn recover(arenas: &mut ArenaStore, generation: i64, now: i64) -> Res
     Ok(recovered)
 }
 
-/// Run the validations still queued, oldest first, until one cannot finish
-/// now. Returns how many ran.
+/// A temporarily unavailable arena must not strand later reservations.
 pub(crate) fn drain_validations(
     x: &Ctx<'_>,
     store: &mut Store,
@@ -824,6 +854,7 @@ pub(crate) fn drain_validations(
     night: NaiveDate,
 ) -> Result<usize> {
     let mut ran = 0;
+    let mut waiting = std::collections::BTreeSet::new();
     for queued in arenas.queued_validations()? {
         if (x.stop)() {
             break;
@@ -831,14 +862,33 @@ pub(crate) fn drain_validations(
         let Some(candidate) = arenas.candidate(queued.candidate_id)? else {
             continue;
         };
+        if waiting.contains(&candidate.arena) {
+            continue;
+        }
         let Some(partition) = arenas
             .active_partition(candidate.arena)?
             .filter(|p| p.id == queued.partition_id)
         else {
             // Its partition rolled: the reservation never became a look.
-            arenas.finish_unscored(queued.id, "invalid", "partition_rolled", x.now)?;
+            arenas.finish_unscored(queued.id, generation, "invalid", "partition_rolled", x.now)?;
             continue;
         };
+        let settings = x.settings.arena(candidate.arena);
+        let frozen_to = partition.spec.validate[0].to;
+        if !settings.enabled
+            || queued.engine_sha256 != x.runner.engine_sha256(candidate.arena)
+            || !partition_spec(x.c, x.settings, candidate.arena, frozen_to)
+                .is_ok_and(|spec| spec.canonical_sha256() == partition.spec.canonical_sha256())
+        {
+            arenas.finish_unscored(
+                queued.id,
+                generation,
+                "invalid",
+                "validation_terms_changed",
+                x.now,
+            )?;
+            continue;
+        }
         let key = EvaluationKey {
             candidate_id: candidate.id,
             partition_id: partition.id,
@@ -849,15 +899,15 @@ pub(crate) fn drain_validations(
         let grant = match arenas.authorize_validate(key, &gates, x.now) {
             Ok(grant) => grant,
             Err(error) => {
-                arenas.finish_unscored(queued.id, "invalid", error.0, x.now)?;
+                arenas.finish_unscored(queued.id, generation, "invalid", error.0, x.now)?;
                 continue;
             }
         };
-        match run_validation(
-            x, store, arenas, &grant, queued.id, &candidate, &partition, night,
-        )? {
+        match run_validation(x, store, arenas, &grant, &candidate, &partition, night)? {
             Some(_) => ran += 1,
-            None => break,
+            None => {
+                waiting.insert(candidate.arena);
+            }
         }
     }
     Ok(ran)
