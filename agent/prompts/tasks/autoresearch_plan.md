@@ -12,7 +12,7 @@ Check first:
 - `executor_task`: the goal turn's standing task.
 - `research_history` for earlier ideas and verdicts, and the workspace notes (for example `notes/hillclimb-leaderboard.md`) and earlier `ideas/` files with `read`. Build on what was kept; do not repeat what was rejected without saying what changes.
 
-Choose 5 to 10 experiments. Each idea file covers one experiment and has these sections:
+Choose as many experiments as tonight can test. Size the plan from the brief: the overnight window left, the `allowance` (trials, turns and variants), and how many backtests earlier nights ran per hour in `funnel`. The night stops early when the research lane runs out of ideas, so plan more than it can finish rather than fewer, and spread them across all three sleeves. Each idea file covers one experiment and has these sections:
 
 - **Mechanism**: why the edge should exist in NSE data (who is on the other side, which behaviour or constraint creates it), with any paper or source you rely on.
 - **Definitions**: every input as a formula with its symbols defined, on completed bars only. For example a return `r_t = ln(C_t / C_{t-1})`, a z-score `z_t = (x_t - mean_n(x)) / sd_n(x)`, a volatility estimate, a rank, a regime filter. State the lookback windows and how ties and missing data are handled.
@@ -26,7 +26,7 @@ Choose 5 to 10 experiments. Each idea file covers one experiment and has these s
 
 Write only inside `ideas_dir`. Do not edit strategies, notes or skills.
 
-Your final answer, the plan, lists the experiments in the order the research lane runs them. For each give its idea file path, the hypothesis in one sentence, the sleeve and tool, and the stop rule (for example two rejected variants in a row, a drawdown above the limit, or a blocking reason). Every experiment must end in a backtest. Do not plan audits of the research record or findings without a backtest. Keep the plan under 12000 characters, in plain Markdown, with no preamble. The idea files have no length limit.
+Your final answer, the plan, lists the experiments in the order the research lane runs them. For each give its idea file path, the hypothesis in one sentence, the sleeve and tool, and the stop rule (for example two rejected variants in a row, a drawdown above the limit, or a blocking reason). Every experiment must end in a backtest. Do not plan audits of the research record or findings without a backtest. Write the plan in plain Markdown with no preamble. Keep each experiment's entry short, since the detail lives in its idea file.
 
 Use `search` and `fetch` to find papers and sources for the mechanisms you choose, and cite them in the idea files.
 

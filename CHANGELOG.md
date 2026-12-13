@@ -9,6 +9,10 @@
 - **The night planner writes the math for each experiment.** The `plan` turn now writes one idea file per experiment in `ideas/<night>/` of the research workspace: the mechanism, every input as a formula, entry and exit rules as inequalities, sizing, costs, a parameter grid, a numeric falsifier and pseudocode. Its plan lists the files, and each goal turn's `night_plan` carries `ideas` with the paths and is told to read the matching file before it writes the strategy. Upgrade: copy `agent/prompts/tasks/autoresearch_plan.md` into the host agent's `prompts/tasks/`.
 - [Update pi](docs/DEVELOPMENT.md#update-pi) with `scripts/update-pi.sh latest` and commit the tested pins. On an installed paper host, use [the agent deployment procedure](docs/OPERATIONS.md#update-the-pi-agent-on-the-host) with `scripts/deploy-agent.sh --config "$PAPER_CONFIG"` and the host arguments to refresh the catalog and verify configured models with automatic rollback. No host npm installation or config migration is needed.
 
+### Changed
+
+- **The night planner sizes its own plan.** The plan prompt no longer asks for 5 to 10 experiments or a 12,000-character plan. The planner chooses as many experiments as the night can test, from the window left, the allowance and earlier nights' throughput, and is told the night stops early once the research lane runs out of ideas. The saved plan's safety bound rises from 16,000 to 64,000 characters. Upgrade: deploy the binary; copy `agent/prompts/tasks/autoresearch_plan.md` to the host agent's `prompts/tasks/`.
+
 ### Changed (breaking)
 
 - **The research night plan has no call cap of its own.** `planner.autoresearch.plan.max_calls` is removed. The plan turn now has a goal turn's `turn` allowance and timeout, so a planner that reads skills and reference files before it answers is no longer cut off (the paper host's plans failed with `plan_turn_failed` on the default of 3 calls). Upgrade: delete `max_calls` from `planner.autoresearch.plan` in `paper.json`, run `nivra planner config-check`, then restart. `config-check` refuses a config that still has it.

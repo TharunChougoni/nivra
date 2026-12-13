@@ -196,8 +196,9 @@ only the lease's current generation may publish a result.
    It writes one idea file per experiment in `ideas/<night>/` of the research
    workspace, with the mechanism, formula definitions, entry and exit rules,
    sizing, costs, a parameter grid, a numeric falsifier and pseudocode. It
-   answers with 5 to 10 experiments, each with its idea file, a hypothesis, a
-   sleeve and tool and a stop rule. The host saves the answer as
+   answers with as many experiments as it judges the night can test, sized
+   from the window left, the allowance and earlier nights' throughput, each
+   with its idea file, a hypothesis, a sleeve and tool and a stop rule. The host saves the answer as
    `plans/<night>.md` in the research workspace, and every goal turn that
    night gets the plan and the list of idea files to read before it codes. The step runs once per night
    whatever happens: a failed or unanswered plan turn is recorded as the

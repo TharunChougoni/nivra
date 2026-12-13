@@ -14,8 +14,9 @@ pub(super) const GOAL_TASK: &str =
 /// The plan turn's task. The prompt lives beside the lane prompts.
 pub(super) const PLAN_TASK: &str =
     include_str!("../../../../../../agent/prompts/tasks/autoresearch_plan.md");
-/// The longest night plan the goal brief carries.
-const MAX_PLAN_CHARS: usize = 16_000;
+/// The longest night plan the goal brief carries: a safety bound only, set
+/// well above a long night's list, since the detail lives in the idea files.
+const MAX_PLAN_CHARS: usize = 64_000;
 
 /// Where the plan step writes the night's plan in the research workspace.
 pub(super) fn plan_path(root: &std::path::Path, night: NaiveDate) -> std::path::PathBuf {
