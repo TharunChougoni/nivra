@@ -12,7 +12,7 @@
 			},
 			"cash_intraday": {
 				"enabled": true,
-				"history_from": "2026-01-01",
+				"history_from": "2026-01-02",
 				"validate_months": 2,
 				"look_budget": 30,
 				"roll_months": 3,

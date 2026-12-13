@@ -527,7 +527,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `enabled` | `false` | | Run the five-arena loop |
 | `arenas.<id>.enabled` | `true` | | Enable one of the five arenas (`cash_swing`, `cash_intraday`, `options:open`, `options:midday`, `options:afternoon`). Missing keys inherit defaults; present keys override only named fields |
 | `arenas.<id>.release_refs` | `[]` | `[{"name", "manifest_sha256"}]` | Pinned research-history releases for the arena. Options validation requires `nifty_options_minute_2017` pinned here alongside the primary release |
-| `arenas.<id>.history_from` | `2016-01-01` (swing) / `2026-01-01` (intraday) / `2021-05-24` (options) | `YYYY-MM-DD` | Earliest date Explore may read |
+| `arenas.<id>.history_from` | `2016-01-01` (swing) / `2026-01-02` (intraday) / `2021-05-24` (options) | `YYYY-MM-DD` | Earliest date Explore may read (intraday requires one prior trading session for T-1 liquidity warmup) |
 | `arenas.<id>.validate_months` | `6` (`2` intraday) | 1 to 60 | Newest calendar months held out as the Validate block |
 | `arenas.<id>.look_budget` | `30` | 1 to 200 | Validate looks per partition. Exhaustion triggers a roll after another sealed session arrives |
 | `arenas.<id>.roll_months` | `3` | 1 to 24 | Months of new sealed data that trigger an automatic partition roll |

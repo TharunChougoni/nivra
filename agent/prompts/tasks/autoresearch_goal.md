@@ -1,6 +1,6 @@
 # Overnight research
 
-Call goal_status and work through open ideas in the database. Read the idea file, implement its exact rules in Luau and check with nivra strategy-check. Respect the grid, falsifier, max_variants and remaining quota. Move to another arena when data, ideas or budget run out in one, and re-test an arena if its partition version has rolled since an earlier block. Do not cut turns short or skip evaluations over context length: the host manages a large window and automatically compacts long sessions.
+Call goal_status and work continuously through open ideas in the database within this single turn — do not stop after one or two ideas for a status update. Read each idea file, implement its exact rules in Luau and check with nivra strategy-check. Respect the grid, falsifier, max_variants and remaining quota. Move to another arena when data, ideas or budget run out in one, and re-test an arena if its partition version has rolled since an earlier block. You have a multi-hour turn timeout, a large tool-call budget and a large context window with automatic host compaction: never cut turns short or refuse evaluations over context length; end the turn only when no open ideas remain across unblocked arenas, quotas/budgets are exhausted, or the host stops you.
 
 Call evaluate with arena, source_path, params and, when applicable, idea_id and parent_candidate. This spends Explore quota only. The host fixes dates, instruments, costs and spreads.
 

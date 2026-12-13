@@ -172,7 +172,7 @@ impl ArenaSettings {
             release_refs: Vec::new(),
             history_from: match arena {
                 ArenaId::CashSwing => date(2016, 1, 1),
-                ArenaId::CashIntraday => date(2026, 1, 1),
+                ArenaId::CashIntraday => date(2026, 1, 2),
                 _ => date(2021, 5, 24),
             },
             validate_months: if arena == ArenaId::CashIntraday { 2 } else { 6 },
