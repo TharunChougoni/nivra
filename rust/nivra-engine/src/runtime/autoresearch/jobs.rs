@@ -59,6 +59,9 @@ pub(super) fn read_script(c: &Config, cfg: &PlannerConfig, path: &str) -> Result
     let script = match parts.as_slice() {
         ["strategies", name, "draft.luau"] => workspace::research::strategy_name_ok(name),
         ["scratch", file] => file.ends_with(".luau"),
+        // The shipped baselines, so a candidate can be compared with them as
+        // they are. The host rewrites `reference/` on every start.
+        ["reference", "strategies", file] => file.ends_with(".luau"),
         _ => false,
     };
     if !script {

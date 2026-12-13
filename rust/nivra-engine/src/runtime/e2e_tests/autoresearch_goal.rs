@@ -489,6 +489,14 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
         !next.contains("## Context") && !next.contains("### The plan"),
         "{next}"
     );
+    // A continuing turn still names the families idea_record refuses.
+    let mut closed = turns.0[2].2.clone();
+    closed["closed_families"] = json!(["intraday-orb"]);
+    let closed = crate::runtime::autoresearch::coordinator::render_prompt(&closed);
+    assert!(
+        closed.contains("## Closed families") && closed.contains("intraday-orb"),
+        "{closed}"
+    );
     // A daily-bar campaign promotes into the swing sleeve, so it is scored on
     // that sleeve's capital, not the intraday sleeve's.
     assert_eq!(turns.0[1].2["campaign"]["capital_rupees"], "150000");
@@ -553,6 +561,23 @@ fn e2e_a_planned_night_feeds_goal_turns_and_its_funnel_flags_no_backtests() -> R
     assert_eq!(
         unknown.map_err(|e| e.to_string()).unwrap_err(),
         "research_idea_file_unknown"
+    );
+    // A shipped baseline can be screened as it is; other paths stay refused.
+    let screen = |path: &str| {
+        call(
+            "minute_backtest",
+            json!({"source_path":path,"params":"{}","from":"2026-09-01","to":"2026-09-30","top_liquid":null}),
+        )
+        .map(|_| String::new())
+        .unwrap_or_else(|error| error.to_string())
+    };
+    assert_ne!(
+        screen("reference/strategies/minute_opening_range_breakout.luau"),
+        "research_source_path_invalid"
+    );
+    assert_eq!(
+        screen("scratch/ref/minute_opening_range_breakout.luau"),
+        "research_source_path_invalid"
     );
     let goal = call("goal_status", json!({}))?;
     assert_eq!(goal["ideas"][0]["status"], "exhausted", "{goal}");

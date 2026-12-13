@@ -57,6 +57,19 @@ pub(crate) fn render(brief: &Value) -> String {
         }
     }
     if continuing {
+        let closed: Vec<&str> = brief["closed_families"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !closed.is_empty() {
+            let _ = writeln!(
+                out,
+                "## Closed families\n\nThese families ended on repeated rejects and `idea_record` refuses them; build on a different mechanism: {}.\n",
+                closed.join(", ")
+            );
+        }
         out.push_str("## Where you are\n\nThis session already holds tonight's full brief and plan. Call `goal_status` for the idea files' status, tonight's backtests, the best results so far and the stop rule, and `research_history` for detail. Report each idea with `idea_update` as it turns promising, exhausted or blocked. Then continue the hill-climb.\n");
         return out;
     }

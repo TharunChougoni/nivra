@@ -182,7 +182,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         function(
             "goal_status",
-            "Read where tonight's research goal stands: the night plan and each idea file with its status, tonight's backtests by kind, the campaign's kept incumbents (best so far), the allowance left, and the stop rule. The night ends when the configured number of goal turns in a row run no backtest. Read only.",
+            "Read where tonight's research goal stands: the night plan and each idea file with its status, tonight's backtests by kind, the campaign's kept incumbents (best so far), the families closed by repeated rejects (idea_record refuses them), the allowance left, and the stop rule. The night ends when the configured number of goal turns in a row run no backtest. Read only.",
             json!({}),
             json!([]),
         ),
@@ -240,7 +240,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             "option_backtest",
             "Run a self-contained Luau options strategy (strategy_actions_luau_v1) over a frozen research_history Nifty options minute release (nifty_options_minute: 2021-05-24..2026-07-02, or nifty_options_minute_2017: 2017-01-16..2020-12-31) for one options session slot (open: 09:20-10:30 flatten 10:45, midday: 10:45-13:00 flatten 13:15, afternoon: 13:15-14:55 flatten 15:15). Evaluates both normal_spread and double_spread in parallel with modeled NSE_FO costs and options-sleeve capital, returning metrics (net_pnl, return_bps, max_drawdown_bps, trades, wins, losses, fees, rejections, sessions). Passing strategies auto-register for that slot. Research only; never places orders.",
             json!({
-                "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau (or scratch/<name>.luau) in the research workspace."},
+                "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau, scratch/<name>.luau or a shipped baseline reference/strategies/<name>.luau in the research workspace."},
                 "params":{"type":"string","minLength":2,"maxLength":65536,"description":"A JSON object encoded as a string."},
                 "release":{"type":"string","enum":["nifty_options_minute","nifty_options_minute_2017"]},
                 "slot":{"type":"string","enum":["open","midday","afternoon"],"description":"Options session slot window to enforce and bind acceptance to."},
@@ -262,7 +262,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             "minute_backtest",
             "Screen a self-contained archive_bars_luau_v1 script over one-minute NSE equity bars from the market archive. The top_liquid most traded cash instruments (default 50, at most 200) over from..to (at most 90 calendar days) run as two fresh books, the first and second half of the sessions, with paper NSE_EQ costs and cash-sleeve capital; fills at the next minute's open. Returns net_pnl, max_drawdown_bps, trades, sessions, instruments, worst_drawdown, per-half detail and runtime_ms. Spends no trial and sets no verdict. Research only; never places orders.",
             json!({
-                "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau (or scratch/<name>.luau) in the research workspace."},
+                "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau, scratch/<name>.luau or a shipped baseline reference/strategies/<name>.luau in the research workspace."},
                 "params":{"type":"string","minLength":2,"maxLength":65536,"description":"A JSON object encoded as a string."},
                 "from":{"type":"string","minLength":10,"maxLength":10,"description":"First calendar day YYYY-MM-DD (inclusive)."},
                 "to":{"type":"string","minLength":10,"maxLength":10,"description":"Last calendar day YYYY-MM-DD (inclusive), at most 89 days after from."},
@@ -274,7 +274,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             "experiment_submit",
             "Submit one recorded idea for evaluation. Give the idea id, the workspace script path, its params and the stage. The host freezes the campaign's dates, universe, cash-sleeve capital, costs and comparator, reserves one trial and returns the experiment id. Both stages run inside this call and return the verdict: stage=bars scores the frozen archive bar folds, stage=quote_replay replays recorded quotes. An identical submission returns its earlier record and spends nothing.",
             json!({"idea_id":{"type":"integer","minimum":1},
-                "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau (or scratch/<name>.luau) in the research workspace."},
+                "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau, scratch/<name>.luau or a shipped baseline reference/strategies/<name>.luau in the research workspace."},
                 "params":{"type":"string","minLength":2,"maxLength":65536,"description":"A JSON object encoded as a string."},
                 "stage":{"type":"string","enum":["bars","quote_replay"]}}),
             json!(["idea_id", "source_path", "params", "stage"]),
@@ -557,6 +557,11 @@ pub(crate) fn execute(
                     "minute_backtests":n.minute_backtests,"option_backtests":n.option_backtests,
                     "verdicts":n.verdicts,"registrations":n.registrations})),
                 "best_so_far":incumbents,
+                "closed_families":campaign
+                    .as_ref()
+                    .map(|c| store.closed_families(c.id, settings.family_stall))
+                    .transpose()?
+                    .unwrap_or_default(),
                 "allowance":allowance(cfg, &store, now)?,
                 "stop_rule":{"goal_turns_without_backtest":idle,
                     "night_ends_at":settings.goal.max_idle_turns},

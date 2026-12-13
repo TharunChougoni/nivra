@@ -712,6 +712,27 @@ impl Store {
     }
 
     /// Scored non-improvements since the family's last keep.
+    /// Every family of the campaign's scored experiments whose latest
+    /// `limit` verdicts in a row are rejects, by name. `idea_record` refuses
+    /// these with `research_family_closed`, whatever the family is called.
+    pub fn closed_families(&self, campaign_id: i64, limit: u32) -> Result<Vec<String>> {
+        let families = self
+            .db
+            .prepare(
+                "SELECT DISTINCT i.family FROM experiment e JOIN idea i ON i.id=e.idea_id
+                 WHERE e.campaign_id=?1 AND e.status='scored' ORDER BY i.family",
+            )?
+            .query_map([campaign_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut closed = Vec::new();
+        for family in families {
+            if self.family_stall(campaign_id, &family)? >= limit {
+                closed.push(family);
+            }
+        }
+        Ok(closed)
+    }
+
     pub fn family_stall(&self, campaign_id: i64, family: &str) -> Result<u32> {
         let mut statement = self.db.prepare(
             "SELECT e.verdict FROM experiment e JOIN idea i ON i.id=e.idea_id

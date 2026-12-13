@@ -115,12 +115,7 @@ pub(super) fn goal_brief(
             incumbents.push(experiment_fact(store, &experiment)?);
         }
     }
-    let mut stalled = Vec::new();
-    for family in ["trend", "reversal", "breakout"] {
-        if store.family_stall(campaign.id, family)? >= settings.family_stall {
-            stalled.push(family);
-        }
-    }
+    let stalled = store.closed_families(campaign.id, settings.family_stall)?;
     let spent = store.day_spend(ist_date(now))?;
     let limits = settings.day_limits();
     let instructions = if needs_quote_translation && bar_trials_left == 0 {

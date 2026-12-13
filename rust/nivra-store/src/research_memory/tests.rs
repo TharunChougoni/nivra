@@ -177,6 +177,9 @@ fn a_trial_is_reserved_once_per_key_and_counted_against_the_campaign() {
     assert_eq!(store.trials(campaign.id).unwrap(), 1);
     let done = store.experiment(experiment.id).unwrap().unwrap();
     assert_eq!(done.verdict.as_deref(), Some("reject"));
+    // A family is closed by its own run of rejects, whatever it is named.
+    assert_eq!(store.closed_families(campaign.id, 1).unwrap(), ["breakout"]);
+    assert!(store.closed_families(campaign.id, 2).unwrap().is_empty());
     assert_eq!(
         store.idea(first.id).unwrap().unwrap().status,
         IdeaStatus::Rejected
