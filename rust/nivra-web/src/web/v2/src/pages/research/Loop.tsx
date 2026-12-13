@@ -1,7 +1,14 @@
 import { FlaskConical } from "lucide-react";
-import type { ResearchExperiment, ResearchLoopStatus, ResearchNight } from "../../types";
+import type {
+  ArenaLoopRow,
+  ResearchExperiment,
+  ResearchLoopStatus,
+  ResearchNight,
+  ResearchNightSummary,
+} from "../../types";
 import { count, datetime, numeric, usd } from "../../data";
 import {
+  ARENA_LABELS,
   REFERENCE_STRATEGY_LABELS,
   RESEARCH_LOOP_LABELS,
   STRATEGIES,
@@ -98,7 +105,12 @@ function Night({ night }: { night: ResearchNight }) {
           { label: STRATEGIES.goalTurns, value: count(night.goal_turns) },
           {
             label: STRATEGIES.backtestsLabel,
-            value: STRATEGIES.backtests(b.bars, b.quote_replay, b.minute, b.option),
+            value: STRATEGIES.backtests(
+              b.bars ?? 0,
+              b.quote_replay ?? 0,
+              b.minute ?? 0,
+              b.option ?? 0,
+            ),
           },
           { label: STRATEGIES.verdicts, value: count(night.verdicts) },
           { label: STRATEGIES.registrations, value: count(night.registrations) },
@@ -118,7 +130,66 @@ function Night({ night }: { night: ResearchNight }) {
   );
 }
 
-/** The research loop: its step, today's budget, campaign and latest experiment. */
+function NightSummary({ night }: { night: ResearchNightSummary }) {
+  return (
+    <div className="space-y-2">
+      <div className="eyebrow pt-2">{STRATEGIES.night(night.night)}</div>
+      <Facts
+        items={[
+          {
+            label: STRATEGIES.nightPlan,
+            value: night.plan_state
+              ? plain(night.plan_state, RESEARCH_LOOP_LABELS)
+              : STRATEGIES.nightPlanNone,
+          },
+          { label: STRATEGIES.replans, value: count(night.replans ?? 0) },
+        ]}
+      />
+    </div>
+  );
+}
+
+function ArenaRow({ row }: { row: ArenaLoopRow }) {
+  const part = row.partition;
+  const spent = row.explore_spent ?? 0;
+  const quota = row.quota ?? 0;
+  return (
+    <div className="space-y-1.5 rounded border border-line-subtle px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-dense font-medium text-text">
+          {plain(row.arena, ARENA_LABELS)}
+        </span>
+        {row.blocked ? (
+          <StatusMark status="warn">
+            {plain(row.blocked, RESEARCH_LOOP_LABELS)}
+          </StatusMark>
+        ) : row.enabled === false ? (
+          <StatusMark status="idle">{STRATEGIES.loopOff}</StatusMark>
+        ) : null}
+        <span className="num ml-auto text-caption text-text-3">
+          {STRATEGIES.lifetimeTrials}: {count(row.trials?.n ?? 0)}
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-text-3">
+        <span>
+          {STRATEGIES.partition}: v{count(part?.version ?? 0)} ·{" "}
+          {STRATEGIES.looks} {count(part?.looks_used ?? 0)}/
+          {count(part?.look_budget ?? 0)}
+        </span>
+        <span>
+          {STRATEGIES.quota}: {count(spent)}/{count(quota)}
+        </span>
+        <span>
+          {STRATEGIES.forwardCount} {count(row.forward ?? 0)} ·{" "}
+          {STRATEGIES.eligibleCount} {count(row.eligible ?? 0)} ·{" "}
+          {STRATEGIES.demotedCount} {count(row.demoted ?? 0)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The research loop: its step, today's budget, arenas or campaign and latest experiment. */
 export function ResearchLoop({
   loop,
 }: {
@@ -129,6 +200,7 @@ export function ResearchLoop({
     return <Empty icon={FlaskConical} title={STRATEGIES.loopOff} />;
   const b = loop.budget,
     c = loop.campaign,
+    arenas = loop.arenas ?? [],
     latest = loop.latest,
     latestOutcome = latest ? experimentOutcome(latest) : null;
   const detail = loop.reason_detail ? reasonDetail(loop.reason_detail) : null;
@@ -158,19 +230,34 @@ export function ResearchLoop({
         )}
         <Facts
           items={[
-            {
-              label: STRATEGIES.tape,
-              value: `${plain(loop.tape_state, RESEARCH_LOOP_LABELS)}${loop.tape_session ? ` · ${loop.tape_session}` : ""}`,
-            },
+            ...(loop.tape_state || loop.tape_session
+              ? [
+                  {
+                    label: STRATEGIES.tape,
+                    value: `${plain(loop.tape_state, RESEARCH_LOOP_LABELS)}${loop.tape_session ? ` · ${loop.tape_session}` : ""}`,
+                  },
+                ]
+              : []),
             { label: STRATEGIES.lastStep, value: datetime(loop.last_step_ms) },
             {
               label: waitingForDelay ? STRATEGIES.nextWork : STRATEGIES.nextStep,
               value: datetime(loop.next_work_ms ?? loop.next_step_ms),
             },
-            { label: STRATEGIES.incumbents, value: count(loop.incumbents) },
+            ...(loop.incumbents != null
+              ? [
+                  {
+                    label: STRATEGIES.incumbents,
+                    value: count(loop.incumbents),
+                  },
+                ]
+              : []),
           ]}
         />
-        {night && <Night night={night} />}
+        {loop.night ? (
+          <NightSummary night={loop.night} />
+        ) : night ? (
+          <Night night={night} />
+        ) : null}
       </div>
       <div className="space-y-3">
         <div className="eyebrow">{STRATEGIES.budget}</div>
@@ -211,36 +298,51 @@ export function ResearchLoop({
         )}
       </div>
       <div className="space-y-2">
-        <div className="eyebrow">{STRATEGIES.latest}</div>
-        {latest && latestOutcome ? (
+        {arenas.length ? (
           <>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="num text-dense text-text-3">
-                #{latest.ordinal ?? latest.experiment_id}
-              </span>
-              <StatusMark status={latestOutcome.status}>
-                {latestOutcome.label}
-              </StatusMark>
-              <Signed
-                value={numeric(latest.net_pnl)}
-                className="ml-auto text-dense"
-              />
+            <div className="eyebrow">{STRATEGIES.arenas}</div>
+            <div className="space-y-2">
+              {arenas.map((row) => (
+                <ArenaRow key={row.arena} row={row} />
+              ))}
             </div>
-            {latest.idea?.hypothesis && (
-              <p className="text-body text-text">{latest.idea.hypothesis}</p>
-            )}
-            {latest.idea?.family && (
-              <p className="text-caption text-text-3">
-                {STRATEGIES.family}:{" "}
-                {plain(latest.idea.family, REFERENCE_STRATEGY_LABELS)}
-              </p>
-            )}
-            {latest.reason && (
-              <p className="text-dense text-text-2">{latest.reason}</p>
-            )}
           </>
         ) : (
-          <p className="text-dense text-text-3">{plain(null)}</p>
+          <>
+            <div className="eyebrow">{STRATEGIES.latest}</div>
+            {latest && latestOutcome ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="num text-dense text-text-3">
+                    #{latest.ordinal ?? latest.experiment_id}
+                  </span>
+                  <StatusMark status={latestOutcome.status}>
+                    {latestOutcome.label}
+                  </StatusMark>
+                  <Signed
+                    value={numeric(latest.net_pnl)}
+                    className="ml-auto text-dense"
+                  />
+                </div>
+                {latest.idea?.hypothesis && (
+                  <p className="text-body text-text">
+                    {latest.idea.hypothesis}
+                  </p>
+                )}
+                {latest.idea?.family && (
+                  <p className="text-caption text-text-3">
+                    {STRATEGIES.family}:{" "}
+                    {plain(latest.idea.family, REFERENCE_STRATEGY_LABELS)}
+                  </p>
+                )}
+                {latest.reason && (
+                  <p className="text-dense text-text-2">{latest.reason}</p>
+                )}
+              </>
+            ) : (
+              <p className="text-dense text-text-3">{plain(null)}</p>
+            )}
+          </>
         )}
       </div>
     </div>

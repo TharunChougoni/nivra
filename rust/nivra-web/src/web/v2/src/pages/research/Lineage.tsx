@@ -3,12 +3,14 @@ import type {
   LineageAttempt,
   LineageCampaign,
   LineageExperiment,
+  LineagePromotion,
   ResearchFinding,
   ResearchIdea,
   ResearchResponse,
 } from "../../types";
 import { count, datetime } from "../../data";
 import {
+  ARENA_LABELS,
   LINEAGE_LABELS,
   RESEARCH,
   RESEARCH_LOOP_LABELS,
@@ -329,6 +331,54 @@ function Comparisons({ research }: { research: ResearchResponse }) {
   );
 }
 
+function promotionStatus(state: string): Status {
+  switch (state) {
+    case "eligible":
+      return "ok";
+    case "probation":
+      return "warn";
+    case "demoted":
+    case "retired":
+      return "fault";
+    default:
+      return "info";
+  }
+}
+
+function Promotions({ promotions }: { promotions: LineagePromotion[] }) {
+  return (
+    <div className="space-y-2 border-b border-line-subtle px-4 py-3">
+      <div className="eyebrow">{RESEARCH.promotions}</div>
+      <div className="space-y-2">
+        {promotions.map((p) => (
+          <div
+            key={`${p.arena}:${p.candidate_id}`}
+            className="flex flex-wrap items-center gap-2 rounded border border-line-subtle px-3 py-2"
+          >
+            <span className="text-dense text-text">
+              {plain(p.arena, ARENA_LABELS)}
+            </span>
+            <Hash value={p.strategy_id} />
+            <StatusMark status={promotionStatus(p.state)}>
+              {plain(p.state, LINEAGE_LABELS)}
+            </StatusMark>
+            {p.reason && (
+              <span className="text-caption text-text-3">
+                {plain(p.reason, RESEARCH_LOOP_LABELS)}
+              </span>
+            )}
+            {p.since_ms != null && (
+              <span className="num ml-auto text-caption text-text-4">
+                {datetime(p.since_ms)}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** Every idea's lineage in one view: hypothesis to status, plus the
  * diagnostic comparisons beside the graded trials. */
 export function Lineage({ research }: { research: ResearchResponse | null }) {
@@ -339,6 +389,9 @@ export function Lineage({ research }: { research: ResearchResponse | null }) {
   const ideas = memory?.ideas ?? [];
   return (
     <div>
+      {lineage?.promotions?.length ? (
+        <Promotions promotions={lineage.promotions} />
+      ) : null}
       {lineage?.campaigns?.length ? (
         <div className="space-y-2 border-b border-line-subtle px-4 py-3">
           {lineage.campaigns.map((c) => (

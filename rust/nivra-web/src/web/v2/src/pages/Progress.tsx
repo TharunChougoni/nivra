@@ -70,15 +70,18 @@ export function Funnel({
   night: ResearchNight;
   running?: number;
 }) {
+  const exploreRows = n.explore
+    ? Object.entries(n.explore).map(([arena, v]) => [plain(arena), v])
+    : kinds.map((k) => [t.kinds[k], n.backtests[k] ?? 0]);
   return (
     <div className="space-y-2">
       <span className="eyebrow">{n.night}</span>
       {[
         [t.turns, n.goal_turns],
-        ...kinds.map((k) => [t.kinds[k], n.backtests[k]]),
-        [t.verdicts, n.verdicts],
-        [t.holdout, n.passed_holdout ?? "—"],
-        [t.registered, n.registrations],
+        ...exploreRows,
+        ...(n.verdicts == null ? [] : [[t.verdicts, n.verdicts]]),
+        ...(n.passed_holdout == null ? [] : [[t.holdout, n.passed_holdout]]),
+        ...(n.registrations == null ? [] : [[t.registered, n.registrations]]),
         ...(running == null ? [] : [[stages.running, running]]),
       ].map(([label, value]) => (
         <div
@@ -148,18 +151,29 @@ export function ProgressPage() {
                 className="min-w-9 flex-1 text-center text-caption num"
               >
                 <div className="flex h-44 flex-col-reverse overflow-hidden rounded-control bg-raised">
-                  {kinds.map((k, i) => (
-                    <div
-                      key={k}
-                      title={t.kinds[k] + " · " + d.backtests[k]}
-                      style={{
-                        height: (d.backtests[k] * 100) / max + "%",
-                        background: `var(--c-series-${i + 1})`,
-                      }}
-                    />
-                  ))}
+                  {d.explore
+                    ? Object.entries(d.explore).map(([arena, v], i) => (
+                        <div
+                          key={arena}
+                          title={plain(arena) + " · " + v}
+                          style={{
+                            height: ((v ?? 0) * 100) / max + "%",
+                            background: `var(--c-series-${(i % 5) + 1})`,
+                          }}
+                        />
+                      ))
+                    : kinds.map((k, i) => (
+                        <div
+                          key={k}
+                          title={t.kinds[k] + " · " + (d.backtests[k] ?? 0)}
+                          style={{
+                            height: ((d.backtests[k] ?? 0) * 100) / max + "%",
+                            background: `var(--c-series-${i + 1})`,
+                          }}
+                        />
+                      ))}
                 </div>
-                <div className="mt-2 text-gain">+{d.registrations}</div>
+                <div className="mt-2 text-gain">+{d.registrations ?? 0}</div>
                 {d.night.slice(5)}
               </div>
             ))}

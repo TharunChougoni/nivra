@@ -1,19 +1,81 @@
 {
 	"autoresearch": {
 		"enabled": true,
-		"campaign": {
-			"name": "bars-v2",
-			"unit": "day",
-			"development_months": 11,
-			"selection_months": 3,
-			"embargo_sessions": 1,
-			"trial_cap": 60
+		"arenas": {
+			"cash_swing": {
+				"enabled": true,
+				"history_from": "2016-01-01",
+				"validate_months": 6,
+				"look_budget": 30,
+				"roll_months": 3,
+				"forward_capacity": 6
+			},
+			"cash_intraday": {
+				"enabled": true,
+				"history_from": "2025-01-01",
+				"validate_months": 2,
+				"look_budget": 30,
+				"roll_months": 3,
+				"forward_capacity": 6,
+				"universe_size": 50,
+				"decision_latency_ms": 50
+			},
+			"options:open": {
+				"enabled": true,
+				"history_from": "2021-05-24",
+				"validate_months": 6,
+				"look_budget": 30,
+				"roll_months": 3,
+				"forward_capacity": 6,
+				"spread_bps": 10
+			},
+			"options:midday": {
+				"enabled": true,
+				"history_from": "2021-05-24",
+				"validate_months": 6,
+				"look_budget": 30,
+				"roll_months": 3,
+				"forward_capacity": 6,
+				"spread_bps": 10
+			},
+			"options:afternoon": {
+				"enabled": true,
+				"history_from": "2021-05-24",
+				"validate_months": 6,
+				"look_budget": 30,
+				"roll_months": 3,
+				"forward_capacity": 6,
+				"spread_bps": 10
+			}
 		},
+		"gates": {
+			"min_dsr": 0.95,
+			"min_dates": 60,
+			"max_drawdown_bps": 300,
+			"min_trades": 10,
+			"min_active_sessions": 5,
+			"validate_alpha": 0.05,
+			"min_validate_sharpe_ratio": 0.5,
+			"max_family_look_share": 0.4
+		},
+		"forward": {
+			"swing_sessions": 20,
+			"intraday_sessions": 20,
+			"options_sessions": 30,
+			"min_check_sessions": 5,
+			"min_trades": 10,
+			"max_drawdown_bps": 300,
+			"reject_alpha": 0.05,
+			"drawdown_multiple": 2.0,
+			"probation_when_empty": true
+		},
+		"replans_per_day": 2,
 		"day": {
 			"variants": 30,
 			"turns": 60,
 			"calls": 200,
-			"usd": 8.0
+			"usd": 8.0,
+			"compute_minutes": 360
 		},
 		"turn": {
 			"calls": 8,
@@ -24,17 +86,12 @@
 		"stop_minute": 510,
 		"delay_after_close_minutes": 300,
 		"max_consecutive_failures": 2,
-		"max_attempts": 3,
-		"family_stall": 3,
 		"idle_poll_ms": 300000,
 		"skill_review": true,
-		"forward_sessions_paper": 1,
-		"forward_sessions_live": 10,
-		"paper_holdout": "future_months",
 		"plan": {
 			"model": {
 				"provider": "openai-codex",
-				"id": "gpt-6.2-astra",
+				"id": "gpt-6.3-astra",
 				"thinking": "high"
 			}
 		}

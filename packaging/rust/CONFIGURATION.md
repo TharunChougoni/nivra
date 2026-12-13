@@ -524,64 +524,67 @@ review. The block is operational: it never enters the planner policy hash.
 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `enabled` | `false` | | Run the loop |
-| `campaign.name` | `bars-v2` | slug | A new name starts a new campaign with fresh frozen dates and a fresh trial count |
-| `campaign.unit` | `day` | `day`, `minute` | Bar unit of the campaign window |
-| `campaign.development_months` | 11 | above `selection_months` to 240 | Complete calendar months the campaign window spans, ending with the last complete month |
-| `campaign.selection_months` | 3 | 3 to below `development_months` | The window's last months, scored as three folds of whole months. The months before them are training |
-| `campaign.research_history` | absent | `{"name": DATASET}`, optionally with `manifest_sha256` | Read the campaign's daily bars from this [research history release](../../docs/MARKET_DATA.md#research-history-releases) instead of the live archive. Without `manifest_sha256` the campaign freezes the dataset's active release when it starts. Needs `unit` `day` |
-| `campaign.embargo_sessions` | 1 | 0 to 20 | Exchange sessions withheld from the strategy before each scored fold. Declare an outcome horizon no longer than this value. |
-| `campaign.instruments` | absent | up to 500 `NSE_EQ` keys | Universe; absent uses the archived cash universe |
-| `campaign.trial_cap` | 60 | 1 to 10000 | Scored variants the campaign may spend, every trial counted |
-| `day.variants` | 30 | 1 to 1000 | New variants per IST research day |
-| `day.turns` | 60 | 1 to 1000 | Autonomous turns per IST day, reviews included. A turn that the model never answered does not count |
-| `day.calls` | 200 | 1 to 100000 | Billed model calls per IST day |
-| `day.usd` | 8.0 | above 0 to 1000 | Model cost per IST day in USD |
-| `turn.calls` | 8 | 1 to 10000 | Worst-case calls reserved before each turn |
-| `turn.usd` | 0.4 | above 0 to `day.usd` | Worst-case cost reserved before each turn |
-| `turn.max_tool_calls` | 8 | 1 to 2000 | Bridged tool calls per autonomous turn. Research's own coding tools do not count |
-| `turn.timeout_ms` | 120000 | 10000 to 18000000 | Wall time per autonomous turn (up to 5 hours for continuous goal runs) |
-| `goal` | absent | `{ "objective": "...", "target_incumbents": 0, "max_idle_turns": 2 }` | Continuous goal-driven hill-climb mode: runs `stage: "bars"` equity backtests in-process and `option_backtest` Nifty options backtests inline inside one long autonomous session. `target_incumbents` `1–100` triggers holdout confirmation and quote-replay translation once that many equity incumbents are kept, before stopping on `goal_achieved`; `0` runs continuously until trials, daily budget, or the overnight window end. `max_idle_turns` `1–10` (default `2`) ends the night with `ideas_exhausted` after that many goal turns in a row ran no backtest |
-| `stop_minute` | 510 (08:30 IST) | 0 to 1439 | On a trading day the loop stops here and waits for the seal |
-| `delay_after_close_minutes` | 300 (five hours) | 0 to 510 | On a session day the loop's first step waits this long after that session's own close from the calendar, so the overnight data and the day's books settle. A day without a session never waits |
-| `max_drawdown_bps` | absent | 1 to 10000 | Keep-rule drawdown limit; absent uses `strategy_acceptance.max_drawdown_bps` |
-| `max_consecutive_failures` | 2 | 1 to 10 | Infrastructure failures in an IST day that pause the loop |
-| `max_attempts` | 3 | 1 to 10 | Attempts of one frozen experiment before it is abandoned |
-| `family_stall` | 3 | 1 to 20 | Scored non-improvements that close a family |
-| `idle_poll_ms` | 300000 | 10000 to 3600000 | How long the controller waits before asking a waiting loop again |
-| `skill_review` | `true` | | Review learned skill drafts with a review-lane turn |
-| `forward_sessions_paper` | 1 | 1 to 60 | Exchange sessions in a paper forward test. The result is advisory. |
-| `forward_sessions_live` | 10 | 1 to 60 | Documented live forward window. The paper controller uses `forward_sessions_paper`. |
-| `plan` | absent | `{"model": {"provider", "id", "thinking"}}` | Run one `plan` turn per research night before its first goal turn, on this model with no fallback. It has a goal turn's `turn` allowance and timeout. It writes one detailed idea file per experiment in `ideas/<night>/` and answers with the night's experiments; the host saves them as `plans/<night>.md` in the research workspace and gives the plan and the idea files to every goal turn. Absent runs no plan step |
-| `paper_holdout` | `future_months` | `future_months` or `selection_window` | Paper-only finalist confirmation window. `future_months` waits two future calendar months after the freeze month and three unexposed post-freeze sessions for `quote_replay`; `selection_window` confirms immediately on the campaign's reserved `selection_months` window and lets `quote_replay` grade on the latest three sealed sessions whenever the held-out third is unseen, so winners can translate and enter shadow without a calendar deadlock. |
+| `enabled` | `false` | | Run the five-arena loop |
+| `arenas.<id>.enabled` | `true` | | Enable one of the five arenas (`cash_swing`, `cash_intraday`, `options:open`, `options:midday`, `options:afternoon`). Missing keys inherit defaults; present keys override only named fields |
+| `arenas.<id>.release_refs` | `[]` | `[{"name", "manifest_sha256"}]` | Pinned research-history releases for the arena. Options validation requires `nifty_options_minute_2017` pinned here alongside the primary release |
+| `arenas.<id>.history_from` | `2016-01-01` (swing) / `2025-01-01` (intraday) / `2021-05-24` (options) | `YYYY-MM-DD` | Earliest date Explore may read |
+| `arenas.<id>.validate_months` | `6` (`2` intraday) | 1 to 60 | Newest calendar months held out as the Validate block |
+| `arenas.<id>.look_budget` | `30` | 1 to 200 | Validate looks per partition before the partition rolls automatically |
+| `arenas.<id>.roll_months` | `3` | 1 to 24 | Months of new sealed data that trigger an automatic partition roll |
+| `arenas.<id>.forward_capacity` | `6` | 1 to 20 | Concurrent versions forward-tested in this arena |
+| `arenas.<id>.spread_bps` | `10` | 1 to 500 | Host per-side spread in bps; the stress scenario doubles it |
+| `arenas.<id>.instrument_split` | 70/30 (`explore_mod: 7`) on cash arenas, `null` on options | `{"salt", "explore_mod": 1..9}` | Deterministic SHA-256 instrument split so Explore sees 70% and Validate sees the held-out 30% |
+| `arenas.<id>.universe_size` | `50` | 1 to 500 | Most liquid point-in-time T-1 instruments for intraday runs |
+| `arenas.<id>.decision_latency_ms` | `50` | 0 to 10000 | Frozen decision latency in milliseconds for intraday replays |
+| `gates.min_dsr` | `0.95` | 0 to 1 | Minimum Deflated Sharpe probability required to pass Explore when `min_dates` are present |
+| `gates.min_dates` | `60` | ≥ 60 | Minimum daily return observations for mandatory DSR evaluation |
+| `gates.max_drawdown_bps` | `300` | 0 to 10000 | Maximum drawdown allowed across all scenarios |
+| `gates.min_trades` | `10` | ≥ 1 | Minimum closed trades required |
+| `gates.min_active_sessions` | `5` | ≥ 1 | Minimum active sessions required |
+| `gates.validate_alpha` | `0.05` | (0, 0.5) | Familywise Validate alpha, divided by `look_budget` (`α = validate_alpha / look_budget`) |
+| `gates.min_validate_sharpe_ratio` | `0.5` | ≥ 0 | Minimum ratio of Validate Sharpe to Explore Sharpe (decay check) |
+| `gates.max_family_look_share` | `0.4` | (0, 1] | Maximum share of one partition's Validate looks one correlation-clustered family may use |
+| `forward.swing_sessions` / `intraday_sessions` / `options_sessions` | `20` / `20` / `30` | `min_check_sessions` to 250 | Forward sessions required to graduate from `forward` to `eligible` |
+| `forward.min_check_sessions` | `5` | ≥ 1 | Minimum forward sessions before the Pocock sequential consistency boundary can demote (`overfit_suspected`) |
+| `forward.min_trades` | `10` | ≥ 1 | Minimum cumulative trades before forward graduation |
+| `forward.max_drawdown_bps` | `300` | 1 to 10000 | Hard forward drawdown ceiling |
+| `forward.reject_alpha` | `0.05` | (0, 0.5) | Pocock overall false-reject rate for early `overfit_suspected` demotion |
+| `forward.drawdown_multiple` | `2.0` | 1 to 20 | Forward drawdown cap relative to Validate drawdown (clamped by `forward.max_drawdown_bps`) |
+| `forward.probation_when_empty` | `true` | | When an arena has 0 eligible versions, allow its best `forward` version on the desk menu labelled `probation` |
+| `replans_per_day` | `2` | 0 to 10 | Automatic re-plans per logical night when the idea queue empties with >90 min and budget remaining |
+| `day.variants` | `30` | 1 to 1000 | Total Explore evaluations per logical night split into hard per-arena quotas |
+| `day.turns` | `60` | 1 to 1000 | Autonomous turns per IST day, reviews included. Unanswered turns do not count |
+| `day.calls` | `200` | 1 to 100000 | Billed model calls per IST day |
+| `day.usd` | `8.0` | above 0 to 1000 | Model cost per IST day in USD |
+| `day.compute_minutes` | `360` | 1 to 1440 | Evaluator compute budget split across arenas by deficit |
+| `turn.calls` | `8` | 1 to 10000 | Worst-case calls reserved before each turn |
+| `turn.usd` | `0.4` | above 0 to `day.usd` | Worst-case cost reserved before each turn |
+| `turn.max_tool_calls` | `8` | 1 to 2000 | Bridged tool calls per autonomous turn. Research's own coding tools do not count |
+| `turn.timeout_ms` | `120000` | 10000 to 18000000 | Wall time per autonomous turn |
+| `stop_minute` | `510` (08:30 IST) | 0 to 1439 | Logical night boundary (`night_id = IST date(now - stop_minute)`) and pre-open cutoff on trading days |
+| `delay_after_close_minutes` | `300` (five hours) | 0 to 510 | Wait after a trading session's close before opening that night; non-session days never wait |
+| `max_consecutive_failures` | `2` | 1 to 10 | Infrastructure failures in a night that pause the loop |
+| `idle_poll_ms` | `300000` | 10000 to 3600000 | Poll interval while waiting |
+| `skill_review` | `true` | | Review learned skill drafts on the review lane |
+| `plan` | absent | `{"model": {"provider", "id", "thinking"}}` | Run a structured JSON `plan` turn (and up to `replans_per_day` re-plans) on this model. The planner receives one live status card per arena and outputs validated arena ideas within tonight's quotas |
 
-Window and source are frozen into the campaign when it starts. Change
-`campaign.name` with them, or the loop keeps the existing campaign. Ten years of
-the `nse_daily` release with the last year scored:
-
-```json
-"campaign": {
-  "name": "nse-daily-decade",
-  "unit": "day",
-  "development_months": 120,
-  "selection_months": 12,
-  "research_history": { "name": "nse_daily" }
-}
-```
+Run `nivra research-loop migrate --config PAPER_CONFIG` before starting an upgraded
+controller on an existing v2 `research.sqlite`: it creates a backup snapshot,
+preserves desk decisions, lane jobs, findings, skills and immutable objects,
+creates the v3 `STRICT` arena tables, and seeds conservative historical
+`lifetime_trials` and `data_exposure`.
 
 A forward test runs when `autoresearch.enabled` and
-`strategy_execution.enabled` are both true. The paper cash sleeve provides
-its funding and sizing policy. Start the controller before the session opens
-to admit that day's candidate.
+`strategy_execution.enabled` are both true. The paper sleeves provide their
+funding and sizing policies, and the nightly scoreboard evaluates every
+pre-registered forward candidate on sealed sessions.
 
 The research lane's own `daily_calls` and `daily_cost_usd` also cap each
 autonomous turn on the book's day. Install `nivra-research-loop.service` and
 `nivra-research-loop.timer` from this directory so the loop also runs when the
 controller is stopped. The timer reports a `research_loop_stall` notice through
 `alert_webhook_file` when it runs a step that has waited through two eligible
-nights, and retries a queued notice on each later tick. A finished research
-night whose goal turns ran no backtest of any kind and registered nothing
-queues one `research_night_idle` notice.
+nights, and retries a queued notice on each later tick.
 
 ## Market archive
 

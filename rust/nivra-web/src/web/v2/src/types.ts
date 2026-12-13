@@ -316,6 +316,35 @@ export interface ResearchCandidate {
 export interface ResearchTasksStatus {
   status?: string | null;
 }
+/** One arena's live partition, lifetime trials, promotions and night quota. */
+export interface ArenaLoopRow {
+  arena: string;
+  enabled?: boolean;
+  partition?: {
+    version: number;
+    looks_used: number;
+    look_budget: number;
+    explore?: { from: string; to: string } | null;
+  } | null;
+  trials?: {
+    n: number;
+    prior_effective?: number;
+  } | null;
+  forward?: number;
+  eligible?: number;
+  demoted?: number;
+  quota?: number | null;
+  explore_spent?: number | null;
+  blocked?: string | null;
+}
+/** Summary of the active logical research night. */
+export interface ResearchNightSummary {
+  night: string;
+  kind?: string | null;
+  plan_state?: string | null;
+  replans?: number;
+  counters?: Record<string, unknown> | null;
+}
 /** The autonomous research loop as the controller last saw it. */
 export interface ResearchLoopStatus {
   enabled?: boolean;
@@ -343,6 +372,8 @@ export interface ResearchLoopStatus {
     turns?: number;
     usd?: number;
   } | null;
+  night?: ResearchNightSummary | null;
+  arenas?: ArenaLoopRow[];
   campaign?: {
     name?: string;
     trials_used?: number | null;
@@ -367,19 +398,22 @@ export interface ResearchLoopStatus {
 }
 /** One research night's funnel: from goal turns to runnable library versions. */
 export interface ResearchNight {
-  passed_holdout?:number|null;
+  passed_holdout?: number | null;
   night: string;
+  kind?: string | null;
   plan_state?: string | null;
+  replans?: number;
   goal_turns: number;
   backtests: {
-    bars: number;
-    quote_replay: number;
-    minute: number;
-    option: number;
+    bars?: number;
+    quote_replay?: number;
+    minute?: number;
+    option?: number;
     total: number;
   };
-  verdicts: number;
-  registrations: number;
+  explore?: Record<string, number> | null;
+  verdicts?: number;
+  registrations?: number;
   runnable?: { cash_intraday: number; options: number; cash_swing: number } | null;
   blocking_reason?: string | null;
   progressed: boolean;
@@ -1365,12 +1399,22 @@ export interface LineageComparison {
   status: string;
   submitted_ms: number;
 }
+/** One arena promotion record (Forward / Eligible / Probation / Demoted / Retired). */
+export interface LineagePromotion {
+  candidate_id: number;
+  arena: string;
+  strategy_id: string;
+  state: string;
+  reason?: string | null;
+  since_ms?: number;
+}
 /** How the newest ideas became the strategies that run, in one read. */
 export interface ResearchLineage extends Availability {
   campaigns?: LineageCampaign[];
   experiments?: LineageExperiment[];
   shadow?: LineageShadow[];
   incumbents?: LineageIncumbent[];
+  promotions?: LineagePromotion[];
   comparisons?: LineageComparison[];
 }
 /** `/api/v1/research`: research turns, the trigger journal and the record. */

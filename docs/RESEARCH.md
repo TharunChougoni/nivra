@@ -97,134 +97,70 @@ host writes into a workspace.
 
 ## The autonomous research loop
 
-With `planner.autoresearch.enabled`, Rust runs a bounded research loop. Rust
-keeps the experiment log and the clock; pi works toward a configured goal each
-turn, recording ideas and findings and running frozen backtests inline inside
-the turn. A recorded rejection is a good outcome.
+With `planner.autoresearch.enabled`, Rust runs a continuous five-arena research
+loop across all production slots: `cash_swing`, `cash_intraday`, `options:open`,
+`options:midday` and `options:afternoon`. Rust owns the arena ledger, frozen
+partitions, statistical gates, quotas and the clock; pi plans the logical night
+(`plan`) and works through queued arena ideas (`goal`), calling `evaluate`
+(Explore) and `request_validation` (Validate) inline inside the turn.
 
-The record lives in `<sessions_root>/research/research.sqlite` (WAL, foreign
-keys) beside immutable blobs in `research/objects/sha256/<digest>`: campaigns,
-ideas, experiments with their attempts, findings, skill revisions, cell
-incumbents, leases and IST-day budget reservations. Promotion and shadow
-tables exist for the forward stage and stay empty for now. Both bar and
-quote-replay backtests run in-process inside the turn under the shared compute
-slot (no `research/jobs.sqlite` queue); only strategy Luau code executes in its
-isolated `bar-worker` or `strategy-worker` process.
+The record lives in `<sessions_root>/research/research.sqlite` (schema 7 / v3
+`STRICT` arena tables, WAL, foreign keys) beside immutable blobs in
+`research/objects/sha256/<digest>`: arenas, partitions, candidates, evaluations,
+looks, promotions, forward rows, `data_exposure`, `research_day`, `arena_idea`,
+findings, skill revisions, leases, IST-day budget reservations, lane jobs and
+desk decisions. On an existing v2 record, run
+`nivra research-loop migrate --config PAPER_CONFIG` to snapshot `research.sqlite`,
+preserve operational desk/lane/skill/finding history, create the five-arena
+tables, and seed conservative `lifetime_trials` and `data_exposure`.
 
-Ideas and findings recorded during the trading day via `idea_record` and
-`finding_record` before a campaign exists are kept unattached (`campaign_id`
-null for ideas; `experiment_id` and `idea_id` optional for findings) and
-returned by `research_history` across sessions and campaigns. When the loop
-creates or resumes a campaign, goal turns include unassigned ideas and
-unattached findings in their brief; submitting an unassigned idea or recording
-a matching mechanism adopts it into the active campaign.
+**When it runs.** Logical research nights are keyed by
+`night_id = IST date(now - stop_minute)` (default `stop_minute = 510`, 08:30 IST),
+decoupled from `last_sealed`:
 
-**When it runs.** From the seal until 08:30 IST (`stop_minute`), and all day on
-weekends and exchange holidays, one step after another while there is work. On
-a session day the first step also waits `delay_after_close_minutes` (five hours
-by default) after that session's own close from the calendar, so the overnight
-data and the day's books settle first; a half day uses its earlier close, and a
-day without a session never waits. The wait needs no state of its own: every
-step derives it from the calendar and the clock, so a restart keeps it.
-The paper controller steps it on its lane worker after lane turns, and yields
-to decision work and memory pressure. When no controller runs,
-`nivra-research-loop.timer` starts `nivra research-loop tick` every 30 minutes;
-while the controller is up it reports
-`{"status":"skipped","reason":"controller_running"}` and exits 0, and before
-the night opens it reports
-`{"status":"waiting","reason":"waiting_for_close_delay"}` without opening a
-book or spawning the agent. Both entry points take the same SQLite lease, and
-only the lease's current generation may publish a result.
+- Trading days wait `delay_after_close_minutes` after that session's close, then
+  run until the next morning's `stop_minute`.
+- Weekends and exchange holidays each open their own `non_session` night with a
+  fresh plan and budget without faking market sessions or resetting statistical
+  exposure.
+- The paper controller steps the loop on its lane worker after lane turns and
+  yields to decision work and memory pressure. When no controller runs,
+  `nivra-research-loop.timer` calls `nivra research-loop tick` every 30 minutes
+  under the same fenced SQLite lease (with hung-holder expiry recovery).
 
-**One step.** Each step makes one durable transition:
+**One step (code first, LLM last).** Each step makes one durable transition:
 
-1. A new campaign freezes the archive content, calendar, universe, costs and
-   the capital of the sleeve its finalists trade (`sleeves.cash_swing.capital`
-   for a daily campaign, `sleeves.cash_intraday.capital` for a minute one)
-   once the archive's daily bars cover the last sealed
-   session, or else the newest trading session within the last five sessions
-   that has full daily-bar coverage (reported as `using_previous_tape` with
-   `tape_session`; if none within five sessions qualifies, the loop reports
-   `waiting_for_tape`). The window is the most recent
-   `campaign.development_months` complete calendar months (11 by default).
-   Its last `campaign.selection_months` (3) are scored as three chronological
-   folds of whole months, and the months before them are warm-up and training.
-   With `campaign.research_history` the campaign reads its daily bars from that
-   [research history release](MARKET_DATA.md#research-history-releases) and
-   freezes the release's manifest SHA-256; every later job, scoring re-read and
-   confirmation reads that same release, never the live archive. A release
-   that ends before the window does waits with
-   `archive_bars_months_incomplete`, naming the expected and observed months.
-   Confirmation waits with `waiting_for_holdout_tape` until the pinned release
-   has bars on the confirmation window's last session, so a release that ends
-   before then never opens it. The confirmation report records
-   `confirmation_mode`: `future_months`, or `selection_window` when
-   `autoresearch.paper_holdout` confirms on the already-seen selection months.
-   Every
-   regular scheduled exchange date in the covered calendar must have bars. A
-   verified special session, such as a Union Budget Sunday or Diwali Muhurat,
-   is accepted when the archive has it and is not required when a vendor
-   omits it. A gap names the missing and extra dates in the wait reason and
-   in `SESSIONS_ROOT/research/loop.ndjson`. Full historical membership is
-   unavailable. A price series is restated only from the corporate actions an
-   operator recorded in the archive; a window that spans an ex-date with no
-   recorded action is read as archived. Revised inputs receive a new content
-   address, and superseded scores stay searchable as unreproducible. A
-   release that changes the bar evaluator does the same: the manifest pins
-   the evaluator's digest (the bar ABI, `archive_bars::SIMULATION_VERSION`,
-   the experiment protocol and the Luau runtime), the next `bars` submission
-   freezes the new digest, and the old evaluator's scores become
-   unreproducible instead of blocking the campaign. A release that leaves the
-   evaluator alone keeps every score and incumbent.
-2. An unfinished experiment (for example one left reserved when compute was
-   busy, or interrupted by a process crash) settles or retries in-process
-   without spending another trial; a preemption or an infrastructure failure
-   starts a new attempt of the same frozen experiment up to `max_attempts`.
-3. Proposed skill drafts go to a review-lane turn.
-4. Once the campaign reaches `goal.target_incumbents` (when non-zero) or nears
-   `trial_cap`, confirmation advances. While holdout confirmation is pending
-   (`reserved` or `opened`, for example waiting for `future_months`), `stage: bars`
-   is held with `research_finalist_frozen` until the holdout finishes. Once
-   confirmation passes (`retired` with verdict `keep`), a daily-bar finalist
-   registers directly in `swing-entries/` (no `quote_replay` translation
-   required), and an intraday finalist records its quote-replay wait on its own;
-   in either case, remaining bar trials below `trial_cap` stay open instead of
-   stalling the campaign. Once `trial_cap` is spent, a registered swing or
-   translated finalist finishes cleanly (`holdout_passed` or `goal_achieved`),
-   while an untranslated intraday finalist may still use its `TRANSLATION_TRIALS`.
-5. With `autoresearch.plan`, the night's first turn after those checks is
-   one `plan` turn on the configured model, with no fallback and in its own
-   pi session under `research/pi/plan/`. It reads the funnel of earlier
-   nights, the campaign, its incumbents and the library's runnable versions.
-   It writes one idea file per experiment in `ideas/<night>/` of the research
-   workspace, with the mechanism, formula definitions, entry and exit rules,
-   sizing, costs, a parameter grid, a numeric falsifier and pseudocode. It
-   answers with as many experiments as it judges the night can test, sized
-   from the window left, the allowance and earlier nights' throughput, each
-   with its idea file, a hypothesis, a sleeve and tool and a stop rule. The host saves the answer as
-   `plans/<night>.md` in the research workspace, and every goal turn that
-   night gets the plan and the list of idea files to read before it codes. The step runs once per night
-   whatever happens: a failed or unanswered plan turn is recorded as the
-   night's `plan_state` and the goal turns run without a plan. An unanswered
-   plan turn starts no model outage backoff for the research model.
-6. Otherwise a goal turn runs with the full research toolset (`idea_record`,
-   `finding_record`, `backtest`, `minute_backtest`, `option_backtest`,
-   `research_history`, `shadow_status`, `goal_status`, `idea_update`) to
-   record hypotheses, run frozen backtests inline, and record findings.
-   `goal_status` reads where the night stands: each idea file with the status
-   the lane reported through `idea_update` (`open`, `promising`, `exhausted`
-   or `blocked`), tonight's backtests by kind, the kept incumbents and the stop
-   rule. The first goal turn of each research night (from one `stop_minute` to
-   the next) gets the full prompt; later turns
-   in that night's pi session get the task and plan pointers and read progress
-   with these tools. After `goal.max_idle_turns` goal turns in a row (default
-   2) run no backtest, the loop stops for the night with `ideas_exhausted`. Every `backtest` scores its verified
-   report and commits the verdict before returning it to the turn; the brief's
-   slot cycles through mutating an incumbent, revisiting a failure and a new
-   family. When the night has a plan, the brief carries it as `night_plan`
-   and the turn works through its experiments in order. When
-   `autoresearch.goal` is omitted, the loop uses its default continuous
-   objective (`target_incumbents: 0`).
+1. Recover abandoned turns/evaluations and flush any pending `promotion`
+   library-registration outbox entries idempotently.
+2. Score newly sealed sessions on the nightly scoreboard (with independent
+   per-arena backlogs and continuous per-version swing shadow portfolios),
+   advance `Forward` candidates through the Pocock sequential consistency test
+   (`Graduate` → `Eligible`, `Reject("overfit_suspected")` → `Demoted` plus an
+   automatic `negative` finding against that family), and publish library state.
+3. Run queued `Validate` requests under a code-only `TierGrant` (recording
+   `data_exposure`): 30% held-out instruments + validate block for cash
+   (`quote_replay` @ frozen 50 ms latency for `cash_intraday`, never
+   `minute_replay` alone), and both the recent block and
+   `nifty_options_minute_2017` under normal and double host spread for options.
+   Passing `validate_gate` (`α = validate_alpha / look_budget`, decay ratio
+   check, family look cap) promotes the candidate to `Forward`. When a
+   partition spends its `look_budget` or ≥ `roll_months` of new sealed data
+   accrue, code rolls the partition automatically while keeping
+   `lifetime_trials` and `prior_effective_trials` monotonic.
+4. Review proposed skill drafts on the review lane when `skill_review` is true.
+5. Open the logical `research_day`, compute deficit-based hard per-arena quotas
+   (`allocate`, floor ≥ 1 per ready arena so none starves), and with
+   `autoresearch.plan` run a structured JSON `plan` turn (plus up to
+   `replans_per_day` automatic re-plans when the open idea queue empties with
+   >90 minutes and budget left). Astra receives one deterministic status card
+   per arena (champion/fallback baseline, forward-to-backtest drift, recent
+   demotions, `desk_grade`, open/closed families, `N` / `N_eff` / looks left,
+   and tonight's quota) and writes validated `arena_idea` rows.
+6. Run a `goal` turn pulling open `arena_idea` rows from SQLite and calling
+   `evaluate` (Explore tier, 70% explore instruments, correlation clustering
+   for `N_eff`, gating Deflated Sharpe ≥ `gates.min_dsr`) and
+   `request_validation` (returning only 1-bit `{passed, reason}`). An exhausted
+   or blocked arena never blocks the remaining ready arenas.
 
 **The keep rule.** The test split keeps one book across its three folds. A
 fill waits for the next observed open even when that open falls in the next

@@ -127,6 +127,8 @@ enum Action {
         #[arg(long)]
         root: PathBuf,
     },
+    /// Back up and migrate research.sqlite in place to the v3 five-arena schema.
+    Migrate,
 }
 
 fn load(args: &Args) -> Result<(Config, PlannerConfig)> {
@@ -237,6 +239,17 @@ pub fn run(args: Args) -> ExitCode {
             Action::Backup { to } => json!({"backup":open(&c)?.backup(to)?}),
             Action::Verify { root } => {
                 json!({"verified":nivra_store::research_memory::verify(root)?})
+            }
+            Action::Migrate => {
+                let arenas = super::open_arena(&c)?;
+                let mut rows = Vec::new();
+                for arena in nivra_core::research::ArenaId::ALL {
+                    let (n, prior) = arenas.arena_ledger(arena)?;
+                    rows.push(
+                        json!({"arena":arena,"lifetime_trials":n,"prior_effective_trials":prior}),
+                    );
+                }
+                json!({"status":"migrated","schema_version":7,"arenas":rows})
             }
         })
     })();
