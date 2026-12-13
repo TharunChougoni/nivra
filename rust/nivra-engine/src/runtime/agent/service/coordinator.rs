@@ -455,10 +455,14 @@ impl Coordinator {
             && !self.start_lane(Lane::Research, s, phase, spent)?
             && !self.start_lane(Lane::Review, s, phase, spent)?
             && s.now >= self.loop_next_ms
-            && !phase.trading()
-            && phase != Phase::PreOpen
             && self.settings.lanes.contains_key(&Lane::Research)
-            && autoresearch::enabled(&self.cfg).is_some()
+            && let Some(ar) = autoresearch::enabled(&self.cfg)
+            && loop_phase_admitted(
+                phase,
+                s.minute,
+                ar.stop_minute,
+                self.engine.settings().desk.pre_open_minute,
+            )
         {
             self.start_loop(s, phase)?;
         }
@@ -667,6 +671,14 @@ impl Coordinator {
     }
 }
 
+/// Whether the coordinator may start a research-loop step in `phase`: never
+/// during trading, and during `Phase::PreOpen` only before the earlier of
+/// `stop_minute` and `pre_open_minute`, so prepared books overnight keep
+/// researching until the configured stop minute instead of stopping at 00:00.
+fn loop_phase_admitted(phase: Phase, minute: u32, stop_minute: u32, pre_open_minute: u32) -> bool {
+    !phase.trading() && (phase != Phase::PreOpen || minute < stop_minute.min(pre_open_minute))
+}
+
 fn clone_snapshot(s: &LaneSnapshot) -> LaneSnapshot {
     LaneSnapshot {
         now: s.now,
@@ -701,4 +713,20 @@ fn strategy_search_task(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
                 )
         });
     json!({"kind":"strategy_search","session":c.session.to_string(),"recent_archive":window})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loop_phase_admitted;
+    use crate::runtime::agent::triggers::Phase;
+
+    #[test]
+    fn prepared_pre_open_admits_research_loop_only_before_stop_and_pre_open_minutes() {
+        assert!(loop_phase_admitted(Phase::PreOpen, 268, 390, 525));
+        assert!(!loop_phase_admitted(Phase::PreOpen, 390, 390, 525));
+        assert!(!loop_phase_admitted(Phase::PreOpen, 525, 540, 525));
+        assert!(loop_phase_admitted(Phase::Closed, 1380, 390, 525));
+        assert!(loop_phase_admitted(Phase::Sealed, 1380, 390, 525));
+        assert!(!loop_phase_admitted(Phase::Open, 600, 390, 525));
+    }
 }
