@@ -40,3 +40,4 @@ pub mod strategy_metadata;
 
 pub mod autoresearch;
 pub mod book;
+pub mod research;

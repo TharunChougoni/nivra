@@ -1642,3 +1642,40 @@ running:
 4. Run `nivra preflight --config PAPER_CONFIG` and check for `preflight_ok`.
 5. Run `nivra readiness --config PAPER_CONFIG` and check that
    `research.status` is `ready`.
+
+## Arena protocol for developers
+
+The engine still uses campaigns. The new Rust libraries define the next
+protocol for cash swing, cash intraday and the three options slots. They do
+not change the research loop or register strategies by themselves.
+
+For an existing database, stop campaign writers before the eventual cutover
+and call `nivra_store::research_v3::migrate_file` on the SQLite file. It takes
+a private SQLite snapshot at `<file>.pre-v3-migrate` before adding the tables.
+It refuses to overwrite an existing backup. For an already backed-up
+connection from `research_memory::Store::into_connection`, use
+`ArenaStore::new`. Both entry points preserve the legacy SQLite schema version
+and tables. Import runs once. Later campaign activity would be missing from
+the imported counts, so use a disposable copy for development.
+
+Every legacy experiment counts toward cash swing. Minute backtests count
+toward cash intraday. Each options slot inherits the entire options count
+because the legacy funnel did not identify slots. These trials count as
+independent until new return series are available. The exposure ledger
+includes campaign ranges and conservatively marks the known history through
+2026 for arenas with trials. Check `was_exposed` before describing a range as
+untouched. A pinned `nifty_options_minute_2017` block within 2017–2020 is a
+historical challenge. Include both historical spread scores when using it.
+
+Use the coordinator lease to reserve evaluations. Recompute families from
+common-date returns with `cluster_ledger`. For validation, obtain a grant
+with `authorize_validate`, then reserve before reading any data. Outstanding
+reservations occupy budget. The family limit rounds down, so a budget below
+three permits no looks at the default 40% cap. Use `Gates::alpha` with the
+partition budget for the weekly bootstrap. Pass only the gate decision and
+reason to the agent. Keep diagnostics in the research record.
+
+A promotion starts in forward testing. Retry pending library registrations
+until acknowledged. Replay ordered forward rows through `forward_test` and
+report `statistically_confirmed` separately. A demoted or retired version
+cannot return to testing. Freeze a new candidate for changed code or parameters.

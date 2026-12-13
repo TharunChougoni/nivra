@@ -3,7 +3,7 @@ use crate::finance::{Amount, FinancialError};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Fold {
     pub qualification_net_pnl: Option<Amount>,
     pub max_drawdown_bps: i64,
@@ -165,18 +165,31 @@ pub struct DailyMoments {
 /// Daily returns over chronological folds that share one book: equity
 /// starts at `capital` once and carries from each fold into the next.
 pub fn daily_moments(folds: &[Fold], capital: Amount) -> Option<DailyMoments> {
-    let mut returns = Vec::new();
-    let mut equity = as_float(capital);
     for fold in folds {
         fold.qualification_net_pnl?;
-        for (_, delta) in &fold.daily_net_pnl {
-            if equity <= 0.0 {
-                return None;
-            }
-            let delta = as_float(*delta);
-            returns.push(delta / equity);
-            equity += delta;
+    }
+    moments_from_daily(
+        folds
+            .iter()
+            .flat_map(|fold| &fold.daily_net_pnl)
+            .map(|r| r.1),
+        capital,
+    )
+}
+
+pub(crate) fn moments_from_daily(
+    daily: impl Iterator<Item = Amount>,
+    capital: Amount,
+) -> Option<DailyMoments> {
+    let mut returns = Vec::new();
+    let mut equity = as_float(capital);
+    for delta in daily {
+        if equity <= 0.0 {
+            return None;
         }
+        let delta = as_float(delta);
+        returns.push(delta / equity);
+        equity += delta;
     }
     let n = returns.len() as f64;
     if n < 2.0 {
@@ -264,7 +277,7 @@ fn cdf(x: f64) -> f64 {
     if x < 0.0 { tail } else { 1.0 - tail }
 }
 
-fn quantile(p: f64) -> f64 {
+pub(crate) fn quantile(p: f64) -> f64 {
     let (mut lo, mut hi) = (-9.0, 9.0);
     for _ in 0..48 {
         let mid = (lo + hi) / 2.0;

@@ -1,0 +1,288 @@
+use super::*;
+use crate::{finance::Amount, time::ist_midnight_ms};
+use chrono::Days;
+fn day(n: u64) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 1, 2).unwrap() + Days::new(n)
+}
+fn money(n: i64) -> Amount {
+    Amount::from_integer(n)
+}
+
+#[test]
+fn arena_wire_names_and_terminal_promotions() {
+    for a in ArenaId::ALL {
+        assert_eq!(a.to_string().parse(), Ok(a));
+        assert_eq!(serde_json::to_value(a).unwrap(), a.as_str());
+        assert_eq!(a.slot().is_some(), a.sleeve() == SleeveId::Options);
+    }
+    use PromotionEvent::*;
+    use PromotionState::*;
+    assert_eq!(transition(Forward, Graduate), Ok(Eligible));
+    assert_eq!(transition(Eligible, Warn), Ok(Probation));
+    assert_eq!(transition(Probation, Recover), Ok(Eligible));
+    assert_eq!(transition(Probation, Demote), Ok(Demoted));
+    assert_eq!(transition(Forward, Retire), Ok(Retired));
+    for event in [Graduate, Warn, Recover, Demote, Retire] {
+        for terminal in [Demoted, Retired] {
+            assert!(transition(terminal, event).is_err())
+        }
+    }
+}
+#[test]
+fn partition_identity_and_disjoint_instruments() {
+    let mut spec = PartitionSpec {
+        arena: ArenaId::CashSwing,
+        explore: DateRange {
+            from: day(0),
+            to: day(10),
+        },
+        validate: vec![
+            DateRange {
+                from: day(10),
+                to: day(20),
+            },
+            DateRange {
+                from: day(30),
+                to: day(31),
+            },
+        ],
+        instrument_split: None,
+        look_budget: 10,
+        release_refs: vec![],
+        costs_sha256: "cost".into(),
+        gate_version: 1,
+    };
+    assert!(spec.validate().is_err());
+    spec.instrument_split = Some(InstrumentSplit::default());
+    spec.validate().unwrap();
+    let digest = spec.canonical_sha256();
+    spec.validate.reverse();
+    assert_eq!(spec.canonical_sha256(), digest);
+    let mut count = 0;
+    for i in 0..10000 {
+        let key = i.to_string();
+        let x = spec.admits(Tier::Explore, day(10), &key);
+        assert_ne!(x, spec.admits(Tier::Validate, day(10), &key));
+        assert!(!spec.admits(Tier::Validate, day(9), &key));
+        count += usize::from(x);
+    }
+    assert!((6800..7200).contains(&count));
+    let historical = DateRange {
+        from: "2017-01-01".parse().unwrap(),
+        to: "2020-12-31".parse().unwrap(),
+    };
+    let mut options = PartitionSpec {
+        arena: ArenaId::OptionsOpen,
+        explore: historical,
+        validate: vec![historical],
+        instrument_split: None,
+        ..spec.clone()
+    };
+    assert!(options.validate().is_err());
+    options.release_refs.push(PinnedRelease {
+        name: "nifty_options_minute_2017".into(),
+        manifest_sha256: "a".repeat(64),
+    });
+    options.validate().unwrap();
+    spec.look_budget = 0;
+    assert!(spec.validate().is_err());
+    assert_ne!(spec.canonical_sha256(), digest);
+}
+#[test]
+fn common_date_single_linkage_and_cscv() {
+    let rows = |offset: u64, sign: f64| {
+        (0..4)
+            .map(|i| (day(i + offset), i as f64 * sign))
+            .collect::<Vec<_>>()
+    };
+    let mut s = vec![
+        (4, rows(4, 1.)),
+        (2, rows(2, 1.)),
+        (3, rows(0, 1.)),
+        (1, rows(0, -1.)),
+        (5, rows(1, 0.)),
+    ];
+    let groups = cluster_returns(&s, CORRELATION_THRESHOLD);
+    assert_eq!(groups, vec![vec![1], vec![2, 3, 4], vec![5]]);
+    s.reverse();
+    assert_eq!(groups, cluster_returns(&s, CORRELATION_THRESHOLD));
+    assert_eq!(
+        Ledger::clustered(25, 10., &groups, vec![]).effective_trials,
+        13.
+    );
+    let up: Vec<_> = (0..8).map(f64::from).collect();
+    let down: Vec<_> = up.iter().rev().copied().collect();
+    assert_eq!(pbo_cscv(&[up.clone(), down]), Some(1.));
+    assert_eq!(pbo_cscv(&vec![up.clone(); 4]), Some(0.));
+    assert!(pbo_cscv(&[up]).is_none());
+    assert!(pbo_cscv(&[vec![0.; 7], vec![0.; 7]]).is_none());
+}
+fn evidence() -> Evidence {
+    let daily: Vec<_> = (0..84)
+        .map(|i| (day(i), money(if i % 2 == 0 { 1 } else { 3 })))
+        .collect();
+    let score = ScenarioScore {
+        net_pnl: money(168),
+        max_drawdown_bps: 5,
+        trades: 84,
+        active_sessions: 84,
+        failures: 0,
+    };
+    Evidence {
+        folds: vec![Fold {
+            qualification_net_pnl: Some(money(168)),
+            max_drawdown_bps: 5,
+            closed_trades: 84,
+            open_positions: 0,
+            daily_net_pnl: daily.clone(),
+        }],
+        daily,
+        trades: 84,
+        active_sessions: 84,
+        max_drawdown_bps: 5,
+        failures: 0,
+        open_positions: 0,
+        capital: money(100000),
+        scenarios: vec![
+            (SpreadScenario::Normal, score.clone()),
+            (SpreadScenario::Double, score),
+        ],
+    }
+}
+#[test]
+fn exploration_requires_stress_paired_gain_and_available_deflation() {
+    let mut ev = evidence();
+    let g = Gates::default();
+    let mut l = Ledger {
+        lifetime_trials: 10000,
+        effective_trials: 2.,
+        comparable_sharpes: vec![],
+    };
+    assert_eq!(explore_gate(&ev, None, &l, &g).reason, "dsr_unavailable");
+    l.comparable_sharpes = vec![0., 1.];
+    assert!(explore_gate(&ev, None, &l, &g).passed);
+    assert_eq!(
+        explore_gate(&ev, Some(&ev), &l, &g).reason,
+        "paired_folds_not_improved"
+    );
+    l.effective_trials = 0.;
+    assert_eq!(
+        explore_gate(&ev, None, &l, &g).reason,
+        "dsr_below_threshold"
+    );
+    ev.scenarios[1].1.net_pnl = Amount::ZERO;
+    assert_eq!(explore_gate(&ev, None, &l, &g).reason, "scenario_failed");
+    ev.scenarios.pop();
+    assert_eq!(explore_gate(&ev, None, &l, &g).reason, "scenario_missing");
+    ev.open_positions = 1;
+    assert_eq!(explore_gate(&ev, None, &l, &g).reason, "open_positions");
+}
+#[test]
+fn weekly_bootstrap_requires_paired_gain_and_limits_sharpe_decay() {
+    let g = Gates::default();
+    let alpha = g.alpha(10).unwrap();
+    assert_eq!(alpha, 0.005);
+    let e = evidence();
+    let mut c = e.clone();
+    assert_eq!(
+        validate_gate(&e, &e, Some(&c), alpha, &g).reason,
+        "champion_not_improved"
+    );
+    for r in &mut c.daily {
+        r.1 = Amount::ZERO
+    }
+    assert!(validate_gate(&e, &e, Some(&c), alpha, &g).passed);
+    let constant: Vec<_> = (0..84).map(|i| (day(i), 3.)).collect();
+    assert_eq!(weekly_lower_bound(&constant, alpha), Some(3.));
+    assert!(weekly_lower_bound(&constant[..10], alpha).is_none());
+    for (i, r) in c.daily.iter_mut().enumerate() {
+        r.1 = money(if i % 2 == 0 { -2 } else { 4 })
+    }
+    assert_eq!(
+        validate_gate(&c, &e, None, alpha, &g).reason,
+        "sharpe_decay"
+    );
+    for r in &mut c.daily[..35] {
+        r.1 = money(-10)
+    }
+    assert_eq!(
+        validate_gate(&c, &e, None, alpha, &g).reason,
+        "bootstrap_not_positive"
+    );
+}
+#[test]
+fn sequential_rejection_survives_recovery_and_advisory_does_not_block() {
+    use ForwardVerdict::*;
+    let p = ForwardPolicy::default();
+    let x = Expectation {
+        daily_mean: 1.,
+        daily_sd: 1.,
+    };
+    let mut rows: Vec<_> = (0..60)
+        .map(|i| ForwardSessionRow {
+            session: day(i),
+            protocol_sha256: "protocol".into(),
+            net_pnl: money(1),
+            max_drawdown_bps: 0,
+            trades: 1,
+            failures: 0,
+            refusals: 0,
+        })
+        .collect();
+    assert_eq!(forward_test(&rows[..20], x, &p), Graduate);
+    assert!(!statistically_confirmed(&rows[..20]));
+    assert!(statistically_confirmed(&rows));
+    assert_eq!(
+        forward_test(
+            &rows[..20],
+            x,
+            &ForwardPolicy::for_arena(ArenaId::OptionsOpen)
+        ),
+        Continue
+    );
+    rows[0].net_pnl = money(-7);
+    assert_eq!(forward_test(&rows[..4], x, &p), Continue);
+    assert_eq!(forward_test(&rows[..5], x, &p), Reject("overfit_suspected"));
+    assert_eq!(forward_test(&rows, x, &p), Reject("overfit_suspected"));
+    rows[0].max_drawdown_bps = 301;
+    assert_eq!(
+        forward_test(&rows, x, &p),
+        Reject("forward_drawdown_exceeded")
+    );
+    rows[0].failures = 1;
+    assert_eq!(forward_test(&rows, x, &p), Reject("forward_failures"));
+}
+#[test]
+fn weekend_rollover_and_quota_conservation() {
+    let at = |d, m| {
+        ResearchNight::at(ist_midnight_ms(day(d)) + 60000i64 * m, 960, 480, |date| {
+            date == day(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(at(1, 479).night_id, day(0));
+    assert_eq!(at(1, 480).night_id, day(1));
+    assert_eq!(at(1, 480).open_ms, at(0, 1000).close_ms);
+    assert_eq!(at(2, 481).night_id, day(2));
+    assert_eq!(at(2, 481).kind, NightKind::NonSession);
+    let mut d = [ArenaDeficit {
+        ready: true,
+        ucb_pass_rate: 0.5,
+        ..Default::default()
+    }; 5];
+    d[0].no_eligible = true;
+    d[1].ready = false;
+    d[3].exhaustion_penalty = 3.;
+    for n in 1..40 {
+        let q = allocate(&d, n, 1001);
+        assert_eq!(q.iter().map(|r| r.explore).sum::<u32>(), n);
+        assert_eq!(q.iter().map(|r| r.compute_ms).sum::<u64>(), 1001);
+        assert_eq!(q[1], ArenaQuota::default());
+        if n >= 4 {
+            assert_eq!(q[3].explore, 1)
+        }
+        if n >= 10 {
+            assert!(q[0].explore > q[2].explore)
+        }
+    }
+}
