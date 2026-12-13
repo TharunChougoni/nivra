@@ -308,6 +308,17 @@ pub fn window(
     }
 }
 
+/// When the research night that holds `now_ms` began: the last pre-open stop
+/// minute at or before it. A night runs from one stop minute to the next, so a
+/// 02:00 turn belongs to the night that began the previous morning.
+pub fn night_start_ms(now_ms: i64, stop_minute: u32) -> i64 {
+    let mut day = ist_date(now_ms);
+    if ist_minute(now_ms) < stop_minute {
+        day = day.pred_opt().unwrap_or(day);
+    }
+    ist_midnight_ms(day).saturating_add(i64::from(stop_minute) * 60_000)
+}
+
 /// When the loop may take its first step after a session's close: the close
 /// minute the calendar names for that session plus the configured delay. The
 /// wait is derived from the calendar on every step, so a restart keeps it.
@@ -370,6 +381,21 @@ mod tests {
             closed_trades: 12,
             open_positions: 0,
         }
+    }
+
+    /// A turn at 02:00 belongs to the night before, so the first turn at
+    /// 23:00 that evening starts a new night.
+    #[test]
+    fn a_research_night_runs_from_one_stop_minute_to_the_next() {
+        let at = |day: u32, hour: i64, minute: i64| {
+            ist_midnight_ms(chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap())
+                + (hour * 60 + minute) * 60_000
+        };
+        let stop = 8 * 60 + 30;
+        assert_eq!(night_start_ms(at(11, 2, 0), stop), at(10, 8, 30));
+        assert_eq!(night_start_ms(at(11, 23, 0), stop), at(11, 8, 30));
+        assert_eq!(night_start_ms(at(11, 8, 30), stop), at(11, 8, 30));
+        assert!(at(11, 2, 0) < night_start_ms(at(11, 23, 0), stop));
     }
 
     #[test]

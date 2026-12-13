@@ -10,7 +10,7 @@ use crate::runtime::planner::PlannerConfig;
 use crate::runtime::workspace::{self, WorkspaceRoot};
 use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
-use nivra_core::autoresearch::window;
+use nivra_core::autoresearch::{night_start_ms, window};
 use nivra_core::time::{ist_date, ist_midnight_ms, ist_minute};
 use nivra_store::research_memory::{FunnelCount, Store};
 use serde::Serialize;
@@ -570,9 +570,11 @@ fn advance(
         return Ok(wait("ideas_exhausted"));
     }
     let backtests_before = tonight.as_ref().map_or(0, |n| n.backtests());
-    // Today's research session already holds the full prompt: a later goal
+    // Tonight's research session already holds the full prompt: a later goal
     // turn gets the task and plan pointers, and reads progress with tools.
-    if store.goal_turn_on(ist_date(now))? {
+    // A turn from before this night's start, such as last night's 02:00
+    // turn, does not count.
+    if store.goal_turn_since(night_start_ms(now, settings.stop_minute))? {
         brief["continuing"] = json!(true);
     }
     let turn = plan(

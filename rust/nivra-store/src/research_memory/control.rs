@@ -97,15 +97,16 @@ impl Store {
         Ok(skill)
     }
 
-    /// Whether a goal turn already started on `day`, so the research lane's
-    /// pi session for that day holds the night's full prompt.
-    pub fn goal_turn_on(&self, day: NaiveDate) -> Result<bool> {
+    /// Whether a goal turn already started at or after `since_ms`, the start
+    /// of the research night, so the research lane's pi session holds the
+    /// night's full prompt.
+    pub fn goal_turn_since(&self, since_ms: i64) -> Result<bool> {
         Ok(self
             .db
             .prepare(
-                "SELECT 1 FROM reservation WHERE day=?1 AND kind='turn' AND key LIKE '%:goal'",
+                "SELECT 1 FROM reservation WHERE created_at_ms>=?1 AND kind='turn' AND key LIKE '%:goal'",
             )?
-            .exists([day.to_string()])?)
+            .exists([since_ms])?)
     }
 
     /// What `day` has used. Unsettled turn reservations count at their
@@ -188,8 +189,9 @@ impl Store {
         )?)
     }
 
-    /// Take or renew the named lease. A live holder keeps it even past its
-    /// expiry; a dead holder's lease is reclaimed with a new generation.
+    /// Take or renew the named lease. A dead holder's lease, or a hung
+    /// holder's once it expires, is reclaimed with a new generation; the old
+    /// holder's writes then fail the generation check.
     pub fn acquire_lease(
         &mut self,
         name: &str,
@@ -212,8 +214,10 @@ impl Store {
         let generation = match current {
             None => 1,
             Some((held, _, generation, _)) if held == owner => generation,
-            Some((_, held_pid, generation, _))
-                if held_pid == 0 || (held_pid != pid && !alive(held_pid)) =>
+            Some((_, held_pid, generation, expires_at_ms))
+                if held_pid == 0
+                    || expires_at_ms <= now
+                    || (held_pid != pid && !alive(held_pid)) =>
             {
                 generation + 1
             }

@@ -19,10 +19,14 @@ pub(crate) struct BacktestArgs {
     pub params: String,
     pub release: String,
     pub slot: SessionSlot,
-    pub from: Option<String>,
-    pub to: Option<String>,
-    pub spread_bps: Option<u32>,
 }
+
+/// The release a strategy is accepted on, and the earlier release it must
+/// also pass out of sample before it registers.
+const PRIMARY_RELEASE: &str = "nifty_options_minute";
+const OOS_RELEASE: &str = "nifty_options_minute_2017";
+/// The host's half-spread for `normal_spread`; `double_spread` doubles it.
+const SPREAD_BPS: u32 = 10;
 
 pub(in crate::runtime) fn policy(c: &Config, slot: Option<SessionSlot>) -> Result<Policy> {
     if c.sleeves.options.capital <= nivra_core::finance::Amount::ZERO {
@@ -43,9 +47,11 @@ pub(in crate::runtime) fn policy(c: &Config, slot: Option<SessionSlot>) -> Resul
 }
 
 /// Run a self-contained Luau options strategy (`strategy_actions_luau_v1`) over
-/// a frozen `research_history` Nifty options minute release. A run that passes
-/// the options acceptance gate registers the strategy in the library, where
-/// the desk lane may select it for the options sleeve (paper only).
+/// a whole frozen `research_history` Nifty options minute release at the
+/// host's spread. A strategy that passes the options acceptance gate on
+/// `nifty_options_minute` and then on `nifty_options_minute_2017` registers
+/// in the library, where the desk lane may select it for the options sleeve
+/// (paper only).
 pub(super) fn backtest(
     c: &Config,
     cfg: &PlannerConfig,
@@ -78,38 +84,27 @@ pub(super) fn backtest(
     if !params.is_object() {
         return Err("option_backtest_params_invalid".into());
     }
-    let parse_date = |raw: Option<&str>, fallback: NaiveDate| -> Result<NaiveDate> {
-        match raw {
-            Some(text) => NaiveDate::parse_from_str(text, "%Y-%m-%d")
-                .map_err(|_| "option_backtest_window_invalid".into()),
-            None => Ok(fallback),
-        }
+    // Every run covers the whole release at the host's spread, so a
+    // registration never rests on a caller-chosen window or cost.
+    let request = |release: &str| -> Result<BacktestRequest> {
+        Ok(BacktestRequest {
+            release: ReleaseRef::active(release),
+            underlying: "NIFTY".into(),
+            from: NaiveDate::from_ymd_opt(2000, 1, 1).expect("valid date"),
+            to: NaiveDate::from_ymd_opt(2100, 1, 1).expect("valid date"),
+            strategy: Strategy {
+                params: params.clone(),
+                source: source.clone(),
+            },
+            settings: BacktestSettings {
+                policy: policy(c, Some(args.slot))?,
+                spread: Spread::Bps(SPREAD_BPS),
+                spread_model: None,
+                budget: crate::runtime::strategy::worker::WorkerConfig::default().budget(),
+            },
+        })
     };
-    let from = parse_date(
-        args.from.as_deref(),
-        NaiveDate::from_ymd_opt(2000, 1, 1).expect("valid date"),
-    )?;
-    let to = parse_date(
-        args.to.as_deref(),
-        NaiveDate::from_ymd_opt(2100, 1, 1).expect("valid date"),
-    )?;
-    let spread_bps = args.spread_bps.unwrap_or(10);
-    if !(1..=100).contains(&spread_bps) {
-        return Err("option_backtest_spread_invalid".into());
-    }
-    let request = BacktestRequest {
-        release: ReleaseRef::active(&args.release),
-        underlying: "NIFTY".into(),
-        from,
-        to,
-        strategy: Strategy { params, source },
-        settings: BacktestSettings {
-            policy: policy(c, Some(args.slot))?,
-            spread: Spread::Bps(spread_bps),
-            spread_model: None,
-            budget: crate::runtime::strategy::worker::WorkerConfig::default().budget(),
-        },
-    };
+    let primary = request(&args.release)?;
     let Some(_slot) = crate::runtime::harness::research::compute_slot(c)? else {
         return Ok(json!({
             "status": "busy",
@@ -119,30 +114,59 @@ pub(super) fn backtest(
         }));
     };
     let mut db = market_archive::open(c)?;
-    let report = option_backtest::run(&mut db, &request)?;
+    let report = option_backtest::run(&mut db, &primary)?;
     let acceptance = library_options::option_backtest_accepted(&report);
+    // A pass on the primary release runs the same strategy out of sample on
+    // the 2017-2020 release; only a pass on both registers it.
+    let oos = if acceptance.passed && args.release == PRIMARY_RELEASE {
+        let report = option_backtest::run(&mut db, &request(OOS_RELEASE)?)?;
+        let acceptance = library_options::option_backtest_accepted(&report);
+        Some((report, acceptance))
+    } else {
+        None
+    };
+    let metrics = library_options::metrics;
+    let oos_view = match &oos {
+        Some((report, acceptance)) => json!({
+            "release": report.release,
+            "sessions": report.sessions,
+            "normal_spread": metrics(&report.normal_spread)?,
+            "double_spread": metrics(&report.double_spread)?,
+            "acceptance": acceptance,
+            "runtime_ms": report.runtime_ms,
+        }),
+        None => Value::Null,
+    };
     // An accepted strategy joins the library so the desk lane can select it
     // for the options sleeve.
-    let library = if acceptance.passed {
-        let library = Library::at(strategy_library::root(c)?);
-        let author = strategy_library::Author {
-            lane: "research".into(),
-            model: None,
-            model_revision: None,
-            turn_id: None,
-            session: Some(c.session),
-        };
-        let (entry, status) = library.register_options(
-            request.strategy.source.as_bytes(),
-            &request.strategy.params,
-            &report,
-            author,
-            now,
-        )?;
-        json!({"status": status, "slot": entry.slot, "strategy_id": entry.strategy_id,
-            "select_with": {"sleeve": "options", "slot": entry.slot, "strategy_id": entry.strategy_id}})
-    } else {
-        Value::Null
+    let library = match &oos {
+        _ if !acceptance.passed => Value::Null,
+        None => {
+            json!({"status": "not_registered", "reason": "option_backtest_primary_release_required",
+            "note": format!("Only a pass on {PRIMARY_RELEASE} followed by a pass on {OOS_RELEASE} registers a strategy.")})
+        }
+        Some((_, oos)) if !oos.passed => {
+            json!({"status": "not_registered", "reason": "option_backtest_oos_not_accepted"})
+        }
+        Some(_) => {
+            let library = Library::at(strategy_library::root(c)?);
+            let author = strategy_library::Author {
+                lane: "research".into(),
+                model: None,
+                model_revision: None,
+                turn_id: None,
+                session: Some(c.session),
+            };
+            let (entry, status) = library.register_options(
+                primary.strategy.source.as_bytes(),
+                &primary.strategy.params,
+                &report,
+                author,
+                now,
+            )?;
+            json!({"status": status, "slot": entry.slot, "strategy_id": entry.strategy_id,
+                "select_with": {"sleeve": "options", "slot": entry.slot, "strategy_id": entry.strategy_id}})
+        }
     };
     let metrics = library_options::metrics;
     Ok(json!({
@@ -157,6 +181,7 @@ pub(super) fn backtest(
         "normal_spread": metrics(&report.normal_spread)?,
         "double_spread": metrics(&report.double_spread)?,
         "acceptance": acceptance,
+        "oos_2017": oos_view,
         "library": library,
         "runtime_ms": report.runtime_ms,
     }))

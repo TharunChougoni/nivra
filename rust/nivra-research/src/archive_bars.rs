@@ -103,6 +103,26 @@ impl Qualification {
     }
 }
 
+/// The version of the bar simulation's scoring semantics: fills, costs,
+/// sizing, splits and the report a run returns. Raise it with any change that
+/// can move a bar experiment's score; a release that leaves it alone keeps
+/// every campaign's earlier scores comparable.
+pub const SIMULATION_VERSION: u32 = 1;
+
+/// The identity of the bar evaluator a campaign's scores were produced by:
+/// the strategy ABI, the simulation semantics and the Luau runtime. Unlike a
+/// hash of the binary, it moves only when a score could.
+pub fn evaluator_sha256() -> String {
+    sha256(
+        format!(
+            "nivra-bar-evaluator\nabi={ABI}\nsimulation={SIMULATION_VERSION}\nprotocol={}\nluau={}\n",
+            nivra_core::autoresearch::PROTOCOL_VERSION,
+            nivra_luau::luau::luau_runtime_fingerprint(),
+        )
+        .as_bytes(),
+    )
+}
+
 pub fn sha256(bytes: &[u8]) -> String {
     nivra_core::hash::sha256_hex(bytes)
 }

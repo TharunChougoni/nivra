@@ -487,8 +487,34 @@ fn a_revised_archive_removes_old_authority_but_keeps_the_trial_and_report() {
     );
 }
 
+/// A holder whose process lives but has hung past its lease's expiry no
+/// longer blocks the loop: the next worker reclaims the lease with a new
+/// generation, which fences the hung holder's writes.
 #[test]
-fn leases_survive_expiry_while_their_holder_lives_and_budgets_settle_once() {
+fn a_hung_holder_loses_its_lease_once_it_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let hung = store
+        .acquire_lease("coordinator", "controller", 10, 0, 100, &|_| true)
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .acquire_lease("coordinator", "timer", 11, 99, 100, &|_| true)
+            .unwrap()
+            .is_none()
+    );
+    let taken = store
+        .acquire_lease("coordinator", "timer", 11, 100, 100, &|_| true)
+        .unwrap()
+        .expect("an expired lease of a live but hung holder is reclaimed");
+    assert_eq!(taken.generation, hung.generation + 1);
+    assert!(store.generation_current(taken.generation).unwrap());
+    assert!(!store.generation_current(hung.generation).unwrap());
+}
+
+#[test]
+fn leases_hold_while_their_holder_lives_and_budgets_settle_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let held = store
@@ -497,20 +523,20 @@ fn leases_survive_expiry_while_their_holder_lives_and_budgets_settle_once() {
         .unwrap();
     assert!(
         store
-            .acquire_lease("coordinator", "timer", 11, 500, 100, &|_| true)
+            .acquire_lease("coordinator", "timer", 11, 50, 100, &|_| true)
             .unwrap()
             .is_none(),
-        "an expired lease of a live holder authorizes no second worker"
+        "an unexpired lease of a live holder authorizes no second worker"
     );
     let taken = store
-        .acquire_lease("coordinator", "timer", 11, 500, 100, &|_| false)
+        .acquire_lease("coordinator", "timer", 11, 50, 100, &|_| false)
         .unwrap()
         .unwrap();
     assert_eq!(taken.generation, held.generation + 1);
     // A holder that died mid-turn frees the lease at once, not at its expiry,
     // so a restarted controller does not wait out a multi-hour turn timeout.
     let reclaimed = store
-        .acquire_lease("coordinator", "controller:12", 12, 501, 100, &|_| false)
+        .acquire_lease("coordinator", "controller:12", 12, 51, 100, &|_| false)
         .unwrap()
         .expect("a dead holder's unexpired lease is taken over");
     assert_eq!(reclaimed.generation, taken.generation + 1);

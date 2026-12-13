@@ -238,25 +238,14 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         ),
         function(
             "option_backtest",
-            "Run a self-contained Luau options strategy (strategy_actions_luau_v1) over a frozen research_history Nifty options minute release (nifty_options_minute: 2021-05-24..2026-07-02, or nifty_options_minute_2017: 2017-01-16..2020-12-31) for one options session slot (open: 09:20-10:30 flatten 10:45, midday: 10:45-13:00 flatten 13:15, afternoon: 13:15-14:55 flatten 15:15). Evaluates both normal_spread and double_spread in parallel with modeled NSE_FO costs and options-sleeve capital, returning metrics (net_pnl, return_bps, max_drawdown_bps, trades, wins, losses, fees, rejections, sessions). Passing strategies auto-register for that slot. Research only; never places orders.",
+            "Run a self-contained Luau options strategy (strategy_actions_luau_v1) over a whole frozen research_history Nifty options minute release (nifty_options_minute: 2021-05-24..2026-07-02, or nifty_options_minute_2017: 2017-01-16..2020-12-31) for one options session slot (open: 09:20-10:30 flatten 10:45, midday: 10:45-13:00 flatten 13:15, afternoon: 13:15-14:55 flatten 15:15). Evaluates both normal_spread (10 bps half-spread) and double_spread (20 bps) with modeled NSE_FO costs and options-sleeve capital, returning metrics (net_pnl, return_bps, max_drawdown_bps, trades, wins, losses, fees, rejections, sessions). A pass on nifty_options_minute reruns the same strategy out of sample on nifty_options_minute_2017 (`oos_2017`); only a pass on both registers it for that slot. A run on nifty_options_minute_2017 alone is research only. Never places orders.",
             json!({
                 "source_path":{"type":"string","minLength":1,"maxLength":256,"description":"strategies/<name>/draft.luau, scratch/<name>.luau or a shipped baseline reference/strategies/<name>.luau in the research workspace."},
                 "params":{"type":"string","minLength":2,"maxLength":65536,"description":"A JSON object encoded as a string."},
                 "release":{"type":"string","enum":["nifty_options_minute","nifty_options_minute_2017"]},
-                "slot":{"type":"string","enum":["open","midday","afternoon"],"description":"Options session slot window to enforce and bind acceptance to."},
-                "from":{"type":["string","null"],"description":"Optional start session YYYY-MM-DD (inclusive), or null for release start."},
-                "to":{"type":["string","null"],"description":"Optional end session YYYY-MM-DD (inclusive), or null for release end."},
-                "spread_bps":{"type":["integer","null"],"minimum":1,"maximum":100,"description":"Half-spread in bps for normal_spread (double_spread uses 2x). Default 10."}
+                "slot":{"type":"string","enum":["open","midday","afternoon"],"description":"Options session slot window to enforce and bind acceptance to."}
             }),
-            json!([
-                "source_path",
-                "params",
-                "release",
-                "slot",
-                "from",
-                "to",
-                "spread_bps"
-            ]),
+            json!(["source_path", "params", "release", "slot"]),
         ),
         function(
             "minute_backtest",
@@ -460,7 +449,6 @@ pub(crate) fn parse_tool(name: &str, args: Value) -> Result<MemoryOp> {
             ) || args.source_path.trim().is_empty()
                 || args.source_path.len() > 256
                 || args.params.len() > 65_536
-                || args.spread_bps.is_some_and(|bps| !(1..=100).contains(&bps))
             {
                 return Err(invalid());
             }

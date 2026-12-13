@@ -170,9 +170,12 @@ only the lease's current generation may publish a result.
    operator recorded in the archive; a window that spans an ex-date with no
    recorded action is read as archived. Revised inputs receive a new content
    address, and superseded scores stay searchable as unreproducible. A
-   release that replaces the `nivra-analysis` runner does the same: the next
-   `bars` submission freezes the new runner, and the old runner's scores
-   become unreproducible instead of blocking the campaign.
+   release that changes the bar evaluator does the same: the manifest pins
+   the evaluator's digest (the bar ABI, `archive_bars::SIMULATION_VERSION`,
+   the experiment protocol and the Luau runtime), the next `bars` submission
+   freezes the new digest, and the old evaluator's scores become
+   unreproducible instead of blocking the campaign. A release that leaves the
+   evaluator alone keeps every score and incumbent.
 2. An unfinished experiment (for example one left reserved when compute was
    busy, or interrupted by a process crash) settles or retries in-process
    without spending another trial; a preemption or an infrastructure failure
@@ -211,8 +214,9 @@ only the lease's current generation may publish a result.
    `goal_status` reads where the night stands: each idea file with the status
    the lane reported through `idea_update` (`open`, `promising`, `exhausted`
    or `blocked`), tonight's backtests by kind, the kept incumbents and the stop
-   rule. The first goal turn of each IST day gets the full prompt; later turns
-   in that day's pi session get the task and plan pointers and read progress
+   rule. The first goal turn of each research night (from one `stop_minute` to
+   the next) gets the full prompt; later turns
+   in that night's pi session get the task and plan pointers and read progress
    with these tools. After `goal.max_idle_turns` goal turns in a row (default
    2) run no backtest, the loop stops for the night with `ideas_exhausted`. Every `backtest` scores its verified
    report and commits the verdict before returning it to the turn; the brief's
@@ -262,7 +266,7 @@ requires separate action evidence on unseen quote tape, tracked without
 freezing remaining bar trials.
 
 **Counting.** The experiment key hashes the protocol, evaluator, stage, ABI,
-exact source, canonical params, frozen manifest and runner image. A duplicate
+exact source, canonical params, frozen manifest and bar evaluator digest. A duplicate
 submission returns the earlier record and spends nothing. Every reserved
 experiment counts as a trial against the campaign's `trial_cap` (60), failed
 and abandoned ones included, and the count never resets when a book rolls
@@ -485,14 +489,23 @@ Standard output carries the same report without the trade logs.
 
 #### Options acceptance
 
-The research lane's `option_backtest` tool runs the same backtest and
-returns `acceptance: { passed, reasons }`. A strategy passes when the run
+The research lane's `option_backtest` tool runs the same backtest over the
+whole release at the host's spread (10 bps half-spread for `normal_spread`,
+20 bps for `double_spread`); the lane cannot narrow the window or choose the
+spread. It returns `acceptance: { passed, reasons }`. A strategy passes when the run
 covers at least 200 sessions and, on both `normal_spread` and
 `double_spread`, net P&L is above zero, it made at least 20 trades, no
 strategy call failed and `max_drawdown_bps` is at most 3000. Each failed
 rule is one reason, such as `double_spread_trades_below_20: 12`.
 
-A passing strategy is registered in the strategy library under
+A pass on `nifty_options_minute` (2021–2026) reruns the same source, params
+and slot out of sample on `nifty_options_minute_2017` (2017–2020) and returns
+that run as `oos_2017`. Only a strategy that passes on both releases is
+registered; a run on `nifty_options_minute_2017` alone is research only. An
+options pass is not a held-out confirmation, so the night's funnel counts it
+as a registration, not under `passed_holdout`.
+
+A strategy that passes on both releases is registered in the strategy library under
 `options-entries/<slot>-<strategy_id>.json`, with its source, its full report
 and its static review, and the tool returns `library: { status, strategy_id }`.
 It is now a candidate for its slot, in shadow. See

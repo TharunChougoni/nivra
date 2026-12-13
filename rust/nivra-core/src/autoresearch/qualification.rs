@@ -162,11 +162,13 @@ pub struct DailyMoments {
     pub kurtosis: f64,
 }
 
+/// Daily returns over chronological folds that share one book: equity
+/// starts at `capital` once and carries from each fold into the next.
 pub fn daily_moments(folds: &[Fold], capital: Amount) -> Option<DailyMoments> {
     let mut returns = Vec::new();
+    let mut equity = as_float(capital);
     for fold in folds {
         fold.qualification_net_pnl?;
-        let mut equity = as_float(capital);
         for (_, delta) in &fold.daily_net_pnl {
             if equity <= 0.0 {
                 return None;
@@ -433,5 +435,17 @@ mod tests {
         assert!(moments.sharpe.is_finite());
         let single = fold(10, &[("2026-01-05", 10)]);
         assert!(daily_moments(&[single], rupees(5_000)).is_none());
+    }
+
+    /// The folds share one test book, so a fold's first return is on the
+    /// equity the previous fold ended with, not on the starting capital.
+    #[test]
+    fn daily_moments_carry_equity_across_folds() {
+        let first = fold(1_000, &[("2026-01-05", 1_000)]);
+        let second = fold(1_000, &[("2026-02-02", 1_000)]);
+        let moments = daily_moments(&[first, second], rupees(1_000)).expect("two dates");
+        // Returns 100% then 50%: mean 0.75, sample variance 0.125.
+        assert_eq!(moments.dates, 2);
+        assert!((moments.sharpe - 0.75 / 0.125_f64.sqrt()).abs() < 1e-9);
     }
 }

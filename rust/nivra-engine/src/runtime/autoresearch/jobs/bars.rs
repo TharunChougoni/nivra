@@ -107,6 +107,16 @@ pub(crate) fn campaign_manifest(
     })
 }
 
+/// Stamp a campaign manifest with the bar evaluator and the archive snapshot
+/// it is scored on, and return its canonical bytes. A later submission that
+/// stamps the same snapshot under the same evaluator gets the same bytes, so
+/// a release that leaves the evaluator alone keeps the campaign's scores.
+pub(crate) fn stamp(manifest: &mut BarManifest, snapshot: BarSnapshot) -> Result<Vec<u8>> {
+    manifest.snapshot = Some(snapshot);
+    manifest.runner_sha256 = Some(archive_bars::evaluator_sha256());
+    canonical(&serde_json::to_value(&*manifest)?)
+}
+
 /// The named campaign, created and frozen on first use.
 pub(in crate::runtime::autoresearch) fn ensure_campaign(
     store: &mut Store,
@@ -122,8 +132,7 @@ pub(in crate::runtime::autoresearch) fn ensure_campaign(
     }
     let (release, snapshot) = read_snapshot(c, manifest.release.as_ref(), &manifest.window)?;
     manifest.release = release;
-    manifest.snapshot = Some(snapshot);
-    manifest.runner_sha256 = Some(harness::runtime_sha256()?);
+    let bytes = stamp(&mut manifest, snapshot)?;
     if let Some(gap) = coverage(
         c,
         &manifest,
@@ -131,7 +140,6 @@ pub(in crate::runtime::autoresearch) fn ensure_campaign(
     )? {
         return Err(Box::new(gap));
     }
-    let bytes = canonical(&serde_json::to_value(&manifest)?)?;
     Ok(store.ensure_campaign(&NewCampaign {
         name: &settings.campaign.name,
         segment: super::super::SEGMENT,
@@ -414,7 +422,7 @@ fn bar_job(
     let code = store.object(&experiment.source_blob)?;
     let params: Value = serde_json::from_slice(&store.object(&experiment.params_blob)?)?;
     let manifest: BarManifest = serde_json::from_slice(&store.object(&experiment.manifest_blob)?)?;
-    if manifest.runner_sha256.as_deref() != Some(harness::runtime_sha256()?.as_str()) {
+    if manifest.runner_sha256 != Some(archive_bars::evaluator_sha256()) {
         return Err("archive_bars_runner_changed".into());
     }
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;

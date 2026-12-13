@@ -71,10 +71,9 @@ pub(super) fn record_answer(
         }
         Tool::Minute => counts.push(FunnelCount::MinuteBacktest),
         Tool::Option => {
+            // An options pass is not a held-out confirmation; only its
+            // registration, after the out-of-sample release, counts.
             counts.push(FunnelCount::OptionBacktest);
-            if answer["acceptance"]["passed"] == true {
-                counts.push(FunnelCount::PassedHoldout);
-            }
             if !answer["acceptance"].is_null() {
                 counts.push(FunnelCount::Verdict);
             }

@@ -20,7 +20,7 @@ mod quotes;
 pub(super) use bars::{BarManifest, CoverageGap, complete_month_end, ensure_campaign};
 pub(crate) use bars::{SNAPSHOT_BUDGET, read_snapshot};
 #[cfg(test)]
-pub(crate) use bars::{campaign_manifest, coverage};
+pub(crate) use bars::{campaign_manifest, coverage, stamp};
 use quotes::{QuoteManifest, Translation, run_quote};
 
 /// Canonical JSON for hashing: keys sorted, compact. Floats are kept as the
@@ -189,15 +189,14 @@ pub(super) fn submit(
             if store.holdout_overlaps(manifest.window.from, manifest.window.to)? {
                 return Ok(json!({"status":"not_dispatched","reason":"research_holdout_sealed"}));
             }
-            // A release replaces the runner. Like revised bars, a new runner
-            // gives the campaign a new manifest: earlier scores become
-            // unreproducible below and the campaign keeps running, instead of
-            // refusing every bar experiment until the owner renames it.
-            let runner = harness::runtime_sha256()?;
-            manifest.runner_sha256 = Some(runner.clone());
+            // A new bar evaluator, like revised bars, gives the campaign a new
+            // manifest: earlier scores become unreproducible below and the
+            // campaign keeps running, instead of refusing every bar
+            // experiment until the owner renames it. A release that leaves
+            // the evaluator alone keeps the manifest and its scores.
             let snapshot = bars::current_snapshot(c, &manifest)?;
-            manifest.snapshot = Some(snapshot.clone());
-            let bytes = canonical(&serde_json::to_value(&manifest)?)?;
+            let bytes = bars::stamp(&mut manifest, snapshot.clone())?;
+            let runner = nivra_research::archive_bars::evaluator_sha256();
             store.invalidate_old_bar_scores(campaign.id, &digest(&bytes), now)?;
             if let Some(gap) = bars::coverage(c, &manifest, &snapshot)? {
                 return Ok(

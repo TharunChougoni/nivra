@@ -120,7 +120,7 @@ pub(super) fn goal_brief(
     let spent = store.day_spend(ist_date(now))?;
     let limits = settings.day_limits();
     let instructions = if needs_quote_translation && bar_trials_left == 0 {
-        "Bar trials have reached the campaign cap and the finalist is confirmed. Submit a `strategy_actions_luau_v1` translation of the confirmed finalist with `stage: quote_replay` (record a new `idea_id` whenever you change source or params — `quote_draft_frozen` only locks edits to the same `idea_id`). While waiting for a fresh held-out quote session, continue climbing `option_backtest` (passing strategies auto-register into the options library) and `minute_backtest`.".to_owned()
+        "Bar trials have reached the campaign cap and the finalist is confirmed. Submit a `strategy_actions_luau_v1` translation of the confirmed finalist with `stage: quote_replay` (record a new `idea_id` whenever you change source or params — `quote_draft_frozen` only locks edits to the same `idea_id`). While waiting for a fresh held-out quote session, continue climbing `option_backtest` (strategies that pass on both options releases auto-register into the options library) and `minute_backtest`.".to_owned()
     } else if needs_quote_translation {
         format!(
             "{GOAL_TASK}\nThe confirmed finalist awaits a `stage: quote_replay` translation when unseen quote tape is ready (record a new `idea_id` whenever you change source or params); `stage: bars` remains open with {bar_trials_left} trials left, so continue bar research instead of stalling on quote tape."
@@ -203,7 +203,7 @@ pub(super) fn goal_brief(
             "abi": "strategy_actions_luau_v1",
             "capital_rupees": c.sleeves.options.capital,
             "slots": slot_coverage,
-            "acceptance": "Pass `slot` (`open`, `midday`, or `afternoon`). Gate: sessions.run >= 200; on both normal_spread and double_spread: net_pnl > 0, trades >= 20, no strategy_failures, max_drawdown_bps <= 3000. A pass registers the strategy for that slot.",
+            "acceptance": "Pass `slot` (`open`, `midday`, or `afternoon`). Gate: sessions.run >= 200; on both normal_spread and double_spread: net_pnl > 0, trades >= 20, no strategy_failures, max_drawdown_bps <= 3000. Run on nifty_options_minute: a pass there reruns the strategy on nifty_options_minute_2017, and only a pass on both registers it for that slot.",
             "releases": [
                 {"name": "nifty_options_minute", "range": "2021-05-24..2026-07-02", "sessions": 1938},
                 {"name": "nifty_options_minute_2017", "range": "2017-01-16..2020-12-31", "sessions": 349}

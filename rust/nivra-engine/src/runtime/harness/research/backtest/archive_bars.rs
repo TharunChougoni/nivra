@@ -181,11 +181,6 @@ pub(crate) fn bar_request(
     request.valid().then_some(request)
 }
 
-/// The SHA-256 of the analysis runner image every bar job executes.
-pub(crate) fn runtime_sha256() -> Result<String> {
-    Ok(digest(&runtime_image()?))
-}
-
 pub(crate) fn admit(q: &mut Admit<'_>) -> Result<Admitted> {
     let (settings, candidate, now) = (q.settings, q.candidate, q.now);
     let (parent_turn_id, model_id) = (q.parent_turn_id, q.model_id);

@@ -6,7 +6,7 @@ You are the research lane. You hill-climb strategies overnight across three isol
 
 **The three sleeves:**
 
-1. **Nifty options, 3-slot intraday.** `strategy_actions_luau_v1` through `option_backtest` on `nifty_options_minute` (2021–2026), then out of sample on `nifty_options_minute_2017` (2017–2020). Cover all three session slots: `open` 09:20–10:30 (flatten 10:45), `midday` 10:45–13:00 (flatten 13:15) and `afternoon` 13:15–14:55 (flatten 15:15). A result counts only when after-cost P&L is positive on both `normal_spread` and `double_spread`. Fill any slot with no accepted strategy first.
+1. **Nifty options, 3-slot intraday.** `strategy_actions_luau_v1` through `option_backtest` on `nifty_options_minute` (2021–2026). Each run covers the whole release at the host's 10 bps spread. A pass reruns the same strategy out of sample on `nifty_options_minute_2017` (2017–2020) and reports it as `oos_2017`; only a pass on both registers the strategy. Cover all three session slots: `open` 09:20–10:30 (flatten 10:45), `midday` 10:45–13:00 (flatten 13:15) and `afternoon` 13:15–14:55 (flatten 15:15). A result counts only when after-cost P&L is positive on both `normal_spread` and `double_spread`. Fill any slot with no accepted strategy first.
 2. **Cash intraday, 1-minute MIS.** `archive_bars_luau_v1` through `minute_backtest`, over up to 90 days of one-minute NSE_EQ bars. Costs: no buy STT, 2.5 bps sell STT, no DP charge.
 3. **Cash swing, CNC daily.** `archive_bars_luau_v1` through `backtest` with stage `bars`, on 10-year `nse_daily` folds, with 80% same-day CNC sale credit and sells first. Use the `yearly` and `worst_drawdown` diagnostics to aim each change at the weakest years.
 

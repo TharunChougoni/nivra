@@ -1519,3 +1519,129 @@ fn e2e_confirmed_finalist_does_not_freeze_bar_research() -> Result<()> {
 
     Ok(())
 }
+
+/// A release that leaves the bar evaluator alone keeps a campaign's scores:
+/// the next bar submission stamps the same manifest bytes, so the kept
+/// incumbent and its cell survive instead of failing as
+/// `archive_bars_snapshot_changed`.
+#[test]
+fn e2e_a_release_with_the_same_bar_evaluator_keeps_campaign_scores() -> Result<()> {
+    use nivra_core::autoresearch::{Comparator, Regime, Rule, Score, Stage, keep};
+    use nivra_core::finance::Amount;
+    use nivra_store::market_archive::BarSnapshot;
+    use nivra_store::research_memory::{Outcome, Reserved, Submission};
+
+    let dir = tempfile::tempdir()?;
+    let mut c = config(dir.path());
+    c.sleeves.cash_swing.capital = "150000".parse()?;
+    let night = date("2026-12-10");
+    c.session = night;
+    let settings: AutoresearchSettings = serde_json::from_value(json!({
+        "enabled": true,
+        "campaign": {"name": "nse-daily-v2-swing-150k", "trial_cap": 10}
+    }))?;
+    let cfg = crate::runtime::planner::PlannerConfig {
+        autoresearch: Some(settings.clone()),
+        research_tools: Some(serde_json::from_value(json!({
+            "queue": dir.path().join("jobs.sqlite"),
+            "stage_root": dir.path().join("stage"),
+            "registrations": [],
+            "candidate_compute": {
+                "enabled": true,
+                "sandbox": nivra_luau::SandboxConfig::default(),
+                "max_source_bytes": 65536,
+                "max_params_bytes": 8192,
+                "wall_millis": 60000,
+                "datasets": []
+            }
+        }))?),
+        ..Default::default()
+    };
+    let snapshot = BarSnapshot {
+        ordered_sha256: "a".repeat(64),
+        dates: vec![date("2026-11-27")],
+        bars: 1,
+    };
+    let mut frozen = jobs::campaign_manifest(&c, &cfg, &settings, night)?;
+    let frozen_bytes = jobs::stamp(&mut frozen, snapshot.clone())?;
+    let now = ist("2026-12-10", 22, 0);
+    let mut store = autoresearch::open(&c)?;
+    let campaign = store.ensure_campaign(&NewCampaign {
+        name: &settings.campaign.name,
+        segment: autoresearch::SEGMENT,
+        manifest: &frozen_bytes,
+        development_from: frozen.window.from,
+        development_to: frozen.window.to,
+        selection_from: date("2026-09-01"),
+        trial_cap: 10,
+        now,
+    })?;
+    let lease = store
+        .acquire_lease(autoresearch::LEASE, "seed", 1, now, 60_000, &|_| true)?
+        .ok_or("seed_lease_failed")?;
+    let (idea, _) = store.record_idea(&NewIdea {
+        campaign_id: Some(campaign.id),
+        origin_request_key: None,
+        family: "momentum",
+        regime: Regime::Trend,
+        mechanism: "daily swing baseline",
+        hypothesis: "top momentum names beat cash",
+        falsifier: "negative net after costs",
+        comparator: "cash",
+        parent_experiment_id: None,
+        now,
+    })?;
+    let report = store.put_object(br#"{"verdict":"keep"}"#)?;
+    let source_blob = store.put_object(b"function on_bars(obs) return {} end")?;
+    let params_blob = store.put_object(b"{}")?;
+    let manifest_blob = store.put_object(&frozen_bytes)?;
+    let Reserved::New(incumbent, attempt) = store.reserve(&Submission {
+        campaign_id: campaign.id,
+        idea_id: idea.id,
+        stage: Stage::Bars,
+        quote_window: None,
+        source_path: "strategies/swing_one/draft.luau",
+        source_blob: &source_blob,
+        params_blob: &params_blob,
+        manifest_blob: &manifest_blob,
+        evaluator_digest: nivra_core::autoresearch::EVALUATOR,
+        experiment_key: &"1".repeat(64),
+        lease_generation: lease.generation,
+        deadline_ms: now + 60_000,
+        day: night,
+        limits: settings.day_limits(),
+        now,
+    })?
+    else {
+        return Err("seed_reserve_failed".into());
+    };
+    let score = Score {
+        net_pnl: Amount::from_integer(5_000),
+        max_drawdown_bps: 120,
+        closed_trades: 24,
+        open_positions: 0,
+    };
+    let rule = Rule {
+        max_drawdown_bps: 1_500,
+        require_flat: false,
+    };
+    let outcome = Outcome::Scored {
+        decision: keep(&score, &[Comparator::Cash], rule),
+        score,
+        report_blob: report,
+    };
+    assert!(store.finish(attempt.id, lease.generation, &outcome, now + 1)?);
+    assert_eq!(store.cells(campaign.id)?.len(), 1);
+
+    // The next night, after a release: the bar submission re-reads the
+    // campaign's manifest and stamps the unchanged snapshot.
+    let mut again = serde_json::from_slice(&store.object(&campaign.manifest_digest)?)?;
+    let again_bytes = jobs::stamp(&mut again, snapshot)?;
+    assert_eq!(again_bytes, frozen_bytes);
+    let again_blob = store.put_object(&again_bytes)?;
+    store.invalidate_old_bar_scores(campaign.id, &again_blob, now + 2)?;
+    let kept = store.experiment(incumbent.id)?.ok_or("incumbent_missing")?;
+    assert_eq!(kept.status, "scored", "{:?}", kept.reason);
+    assert_eq!(store.cells(campaign.id)?.len(), 1);
+    Ok(())
+}
