@@ -16,7 +16,11 @@
 //!
 //! A report is never evidence for live or paper trading: it says
 //! `research_only: true` and names the pinned release it read.
+mod acceptance;
 mod engine;
+mod evidence;
+pub use acceptance::*;
+pub use evidence::*;
 
 #[cfg(test)]
 mod tests;
@@ -152,7 +156,7 @@ pub struct Settings {
 }
 
 /// The options sleeve's cost stack, sizing, capital and trading window.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub fees: CostStack,
@@ -224,6 +228,7 @@ pub struct SessionCounts {
     /// Distinct sessions among them; each runs its nearest usable expiry.
     pub usable_sessions: usize,
     pub run: usize,
+    pub run_dates: Vec<NaiveDate>,
     pub skipped: usize,
     pub skipped_reasons: BTreeMap<&'static str, usize>,
     /// Usable expiries left out because the same session had a nearer one.
@@ -425,6 +430,16 @@ pub fn nearest_expiries(refs: &[OptionSessionRef]) -> (Vec<OptionSessionRef>, us
 /// once with the spread and once with it doubled. The listing and every
 /// session are read in one snapshot of the release it resolved first.
 pub fn run(db: &mut Client, request: &Request) -> Result<Report> {
+    run_stoppable(db, request, &|| false)
+}
+pub fn run_stoppable(
+    db: &mut Client,
+    request: &Request,
+    preempted: &dyn Fn() -> bool,
+) -> Result<Report> {
+    if preempted() {
+        return Err("decision_preempted".into());
+    }
     request.validate()?;
     let started = Instant::now();
     let mut reader =
@@ -443,7 +458,7 @@ pub fn run(db: &mut Client, request: &Request) -> Result<Report> {
         ..SessionCounts::default()
     };
     let data = chosen.into_iter().map(|session| reader.read(session));
-    let mut report = replay(request, release, sessions, data)?;
+    let mut report = replay_stoppable(request, release, sessions, data, preempted)?;
     reader.finish()?;
     report.runtime_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(report)
@@ -459,9 +474,24 @@ pub fn run(db: &mut Client, request: &Request) -> Result<Report> {
 pub fn replay(
     request: &Request,
     release: PinnedRelease,
-    mut sessions: SessionCounts,
+    sessions: SessionCounts,
     data: impl IntoIterator<Item = Result<OptionSessionData>>,
 ) -> Result<Report> {
+    replay_stoppable(request, release, sessions, data, &|| false)
+}
+
+fn replay_stoppable(
+    request: &Request,
+    release: PinnedRelease,
+    mut sessions: SessionCounts,
+    data: impl IntoIterator<Item = Result<OptionSessionData>>,
+    preempted: &dyn Fn() -> bool,
+) -> Result<Report> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Only the archive reader owns the callback. Workers discard buffered
+    // sessions on cancellation instead of draining the read-ahead queue.
+    let cancelled = AtomicBool::new(false);
+
     request.validate()?;
     let started = Instant::now();
     let settings = &request.settings;
@@ -483,11 +513,15 @@ pub fn replay(
     let params = params.as_str();
     let (read_failure, [normal_spread, double_spread]) = std::thread::scope(|scope| {
         // The Luau VM stays on the thread that made it.
+        let cancelled = &cancelled;
         let workers = lanes.map(|(spread, pricing)| {
             let (sender, sessions) = mpsc::sync_channel::<Arc<engine::Session>>(SESSIONS_AHEAD);
             let worker = scope.spawn(move || {
                 let mut run = Run::new(&request.strategy.source, params, spread, pricing, settings);
                 for (index, session) in sessions.into_iter().enumerate() {
+                    if cancelled.load(Ordering::Relaxed) {
+                        break;
+                    }
                     run.session(&session, &settings.policy)
                         .map_err(|error| (index, error.to_string()))?;
                 }
@@ -497,7 +531,15 @@ pub fn replay(
             (sender, worker)
         });
         let mut read_failure = None;
-        for data in data {
+        let mut data = data.into_iter();
+        loop {
+            if preempted() {
+                cancelled.store(true, Ordering::Relaxed);
+                break;
+            }
+            let Some(data) = data.next() else {
+                break;
+            };
             let data = match data {
                 Ok(data) => data,
                 Err(error) => {
@@ -507,6 +549,7 @@ pub fn replay(
             };
             match engine::Session::new(data) {
                 Ok(session) => {
+                    sessions.run_dates.push(session.session_date());
                     let session = Arc::new(session);
                     // A send fails only when its run has stopped on a failure.
                     if workers
@@ -533,6 +576,9 @@ pub fn replay(
     });
     // Each run failed at a session it was sent, so before any later read; a
     // run's own end comes after every read.
+    if cancelled.load(Ordering::Relaxed) || preempted() {
+        return Err("decision_preempted".into());
+    }
     let run_failure = [&normal_spread, &double_spread]
         .into_iter()
         .filter_map(|metrics| metrics.as_ref().err())

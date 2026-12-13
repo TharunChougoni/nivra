@@ -188,6 +188,7 @@ fn request(
         },
         release,
         spread_model: None,
+        instrument_split: None,
         sale_credit_bps: options.sale_credit_bps,
         archive_url: options.archive_url.clone(),
         archive_password_file: options.password_file.clone(),

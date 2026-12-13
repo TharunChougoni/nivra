@@ -61,7 +61,8 @@ pub(super) struct Summary {
     unfilled_signals: usize,
     rejected_signals: u64,
     fills: u64,
-    closed_trades: u64,
+    pub(super) closed_trades: u64,
+    pub(super) active_sessions: u32,
     pub(super) open_positions: usize,
     pub(super) qualification_net_pnl: Option<Amount>,
     daily_equity: Vec<(chrono::NaiveDate, Amount)>,
@@ -108,6 +109,7 @@ pub(super) struct Book<'a> {
     peak_equity: Amount,
     pending: BTreeMap<usize, Pending>,
     held: BTreeMap<usize, Position>,
+    last_fill_day: Option<chrono::NaiveDate>,
     total_fills: u64,
     total_closed_trades: u64,
     pub(super) summary: Summary,
@@ -165,6 +167,7 @@ impl<'a> Book<'a> {
             peak_equity: capital,
             pending: BTreeMap::new(),
             held: BTreeMap::new(),
+            last_fill_day: None,
             total_fills: 0,
             total_closed_trades: 0,
             summary: Summary {
@@ -176,6 +179,7 @@ impl<'a> Book<'a> {
                 unfilled_signals: 0,
                 rejected_signals: 0,
                 fills: 0,
+                active_sessions: 0,
                 closed_trades: 0,
                 open_positions: 0,
                 qualification_net_pnl: None,
@@ -347,6 +351,10 @@ impl<'a> Book<'a> {
                 .checked_add(proceeds.checked_sub(position.paid)?)?;
         }
         self.trace.traded_notional = self.trace.traded_notional.checked_add(notional.amount())?;
+        let day = nivra_core::time::ist_date(at);
+        if self.last_fill_day.replace(day) != Some(day) {
+            self.summary.active_sessions += 1;
+        }
         self.summary.fills += 1;
         self.total_fills += 1;
         self.summary.fees = self.summary.fees.checked_add(fee.amount())?;

@@ -48,16 +48,16 @@ impl ArenaId {
         }
     }
     pub fn abi(self) -> &'static str {
-        if self.slot().is_some() {
-            "option_candle_backtest_v1"
-        } else {
-            "archive_bars_luau_v1"
+        match self {
+            Self::CashIntraday => "strategy_actions_luau_v1",
+            Self::CashSwing => "archive_bars_luau_v1",
+            _ => "option_candle_backtest_v1",
         }
     }
     pub fn engine(self) -> &'static str {
         match self {
             Self::CashSwing => "archive_bars",
-            Self::CashIntraday => "minute_backtest",
+            Self::CashIntraday => "minute_replay",
             _ => "option_backtest",
         }
     }

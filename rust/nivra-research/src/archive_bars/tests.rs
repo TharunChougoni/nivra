@@ -91,6 +91,7 @@ fn fixture_request(batches: &[(i64, Vec<Bar>)], keys: &[String]) -> Request {
         sandbox: SandboxConfig::default(),
         release: None,
         spread_model: None,
+        instrument_split: None,
         sale_credit_bps: Some(10_000),
         archive_url: "postgresql://unused@127.0.0.1/unused".into(),
         archive_password_file: "/unused".into(),
@@ -166,7 +167,32 @@ fn a_luau_port_repeats_every_fill_holding_and_mark_of_its_python_original() -> R
     for (at, bars) in &batches {
         simulation.on_batch(*at, &keys, bars, &mut |batch| Ok(vm.on_bars(batch)?))?;
     }
-    let outcome = serde_json::to_value(simulation.finish()?)?;
+    let mut outcome = serde_json::to_value(simulation.finish()?)?;
+    // The historical fixture predates activity counts. Check those separately
+    // and still compare every original field against the frozen Python run.
+    for field in ["training", "test"] {
+        assert!(
+            outcome[field]
+                .as_object_mut()
+                .unwrap()
+                .remove("active_sessions")
+                .unwrap()
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+    }
+    for (index, (active, closed)) in [(10, 7), (9, 5), (10, 8)].into_iter().enumerate() {
+        let stress = outcome["adverse_slippage_folds"][index]
+            .as_object_mut()
+            .unwrap();
+        assert_eq!(stress.remove("active_sessions"), Some(json!(active)));
+        assert_eq!(stress.remove("closed_trades"), Some(json!(closed)));
+        if index > 0 {
+            let fold = outcome["folds"][index - 1].as_object_mut().unwrap();
+            assert_eq!(fold.remove("active_sessions"), Some(json!(active)));
+        }
+    }
     let golden: Value = serde_json::from_str(include_str!("python_parity.json"))?;
     let golden = golden["report"].as_object().unwrap();
     for (part, expected) in golden {
@@ -207,6 +233,25 @@ fn recorded_spread_model_prices_cash_bars_at_1x_and_2x_and_records_provenance() 
     );
 
     let mut request = fixture_request(&batches, &keys);
+    let split = InstrumentSplit::default();
+    for tier in [Tier::Explore, Tier::Validate] {
+        request.instrument_split = Some((split.clone(), tier));
+        let costs = adverse(&request.costs)?;
+        let mut simulation = Simulation::new(&request, &costs);
+        for (at, bars) in &batches {
+            simulation.on_batch(*at, &keys, bars, &mut |batch| {
+                assert!(
+                    batch
+                        .ids
+                        .iter()
+                        .all(|id| split.admits(tier, &keys[*id as usize - 1]))
+                );
+                Ok(vec![])
+            })?;
+        }
+        simulation.finish()?;
+    }
+    request.instrument_split = None;
     request.spread_model = Some(model.clone());
     assert!(request.valid());
 
@@ -252,6 +297,19 @@ fn recorded_spread_model_prices_cash_bars_at_1x_and_2x_and_records_provenance() 
         &stress_costs,
         &outcome,
     )?;
+    let evidence = report_evidence(&report_bytes)?;
+    assert_eq!(evidence.folds.len(), 3);
+    assert_eq!(evidence.scenarios.len(), 2);
+    assert_eq!(evidence.daily.len(), outcome.traces[1].daily_equity.len());
+    assert_eq!(
+        evidence.scenarios[0].1.net_pnl,
+        outcome.traces[1]
+            .daily_equity
+            .last()
+            .unwrap()
+            .1
+            .checked_sub(request.capital)?
+    );
     let report: Value = serde_json::from_slice(&report_bytes)?;
 
     assert_eq!(report["spread_model_version"], SPREAD_MODEL_VERSION);

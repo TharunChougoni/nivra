@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 /// Host-owned checks for a frozen autonomous replay and its action comparator.
 pub(crate) struct ReplayGate<'a> {
+    pub replay_universe_size: usize,
+    pub decision_latency_ms: u64,
     pub sessions: &'a [chrono::NaiveDate],
     pub parent: Option<(&'a [u8], &'a Value)>,
     pub max_drawdown_bps: i64,
@@ -152,7 +154,8 @@ pub(crate) fn strategy_backtest(
         window,
         capital,
         limits,
-        settings.replay_universe_size,
+        gate.as_ref()
+            .map_or(settings.replay_universe_size, |g| g.replay_universe_size),
         now,
         &stop,
     ) {
@@ -198,7 +201,10 @@ pub(crate) fn strategy_backtest(
             .map_or_else(|| cfg.risk.clone(), |g| g.risk_policy.clone()),
         params: args.params.clone(),
         top_n: 20,
-        decision_latency_ms: settings.decision_latency_ms,
+        decision_latency_ms: match &gate {
+            Some(g) => Some(i64::try_from(g.decision_latency_ms)?),
+            None => settings.decision_latency_ms,
+        },
         from_ms: Some(args.selection_from_ms),
         to_ms: Some(args.selection_to_ms),
     };

@@ -12,6 +12,8 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct QuoteManifest {
+    pub replay_universe_size: usize,
+    pub decision_latency_ms: u64,
     pub protocol: u32,
     pub abi: String,
     pub dataset_id: String,
@@ -142,6 +144,8 @@ pub(in crate::runtime::autoresearch) fn run_quote(
         now,
         preempted,
         Some(harness::ReplayGate {
+            replay_universe_size: manifest.replay_universe_size,
+            decision_latency_ms: manifest.decision_latency_ms,
             sessions: &manifest.sessions,
             parent: parent_source.as_deref().zip(parent_params.as_ref()),
             max_drawdown_bps: manifest.max_drawdown_bps,

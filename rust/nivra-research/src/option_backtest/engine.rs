@@ -218,7 +218,7 @@ impl Session {
         u64::from(self.data.lot_size)
     }
 
-    fn session_date(&self) -> NaiveDate {
+    pub(super) fn session_date(&self) -> NaiveDate {
         self.data.session.session
     }
 

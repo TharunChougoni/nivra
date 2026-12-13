@@ -25,6 +25,9 @@ use std::{
 };
 
 mod book;
+mod evidence;
+pub use evidence::report_evidence;
+use nivra_core::research::{InstrumentSplit, Tier};
 mod diagnostics;
 pub mod plan;
 mod simulation;
@@ -47,6 +50,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument_split: Option<(InstrumentSplit, Tier)>,
     pub window: BarWindow,
     pub splits: BacktestWindows,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,8 +140,25 @@ enum Split {
 }
 
 impl Request {
+    // Leave the pinned source snapshot and stable archive ids intact. Only
+    // admitted rows can reach a book or either Luau projection.
+    fn admitted<'a>(&self, keys: &[String], bars: &'a [Bar]) -> std::borrow::Cow<'a, [Bar]> {
+        match &self.instrument_split {
+            None => bars.into(),
+            Some((split, tier)) => bars
+                .iter()
+                .copied()
+                .filter(|b| split.admits(*tier, &keys[b.instrument]))
+                .collect::<Vec<_>>()
+                .into(),
+        }
+    }
     pub fn valid(&self) -> bool {
         self.window.validate()
+            && self
+                .instrument_split
+                .as_ref()
+                .is_none_or(|(s, _)| (1..10).contains(&s.explore_mod))
             && self.splits.training_from_ms >= 0
             && self.splits.training_from_ms <= self.splits.training_to_ms
             && self.splits.training_to_ms < self.splits.selection_from_ms
@@ -218,6 +240,8 @@ struct Report<'a> {
     unit: market_archive::BarUnit,
     from: chrono::NaiveDate,
     to: chrono::NaiveDate,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instrument_split: Option<&'a (InstrumentSplit, Tier)>,
     requested_instruments: Option<usize>,
     instrument_filter_sha256: String,
     splits: &'a BacktestWindows,
@@ -270,6 +294,7 @@ fn build_report(
         unit: request.window.unit,
         from: request.window.from,
         to: request.window.to,
+        instrument_split: request.instrument_split.as_ref(),
         requested_instruments: request.window.instruments.as_ref().map(Vec::len),
         instrument_filter_sha256: sha256(&serde_json::to_vec(&request.window.instruments)?),
         splits: &request.splits,

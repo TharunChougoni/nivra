@@ -1679,3 +1679,33 @@ A promotion starts in forward testing. Retry pending library registrations
 until acknowledged. Replay ordered forward rows through `forward_test` and
 report `statistically_confirmed` separately. A demoted or retired version
 cannot return to testing. Freeze a new candidate for changed code or parameters.
+
+### Research evaluators
+
+The arena libraries expose common evidence while the campaign coordinator
+continues to use its existing tools. Pin the request, data and evaluator
+digest for each run. A cancellation returns `decision_preempted` and produces
+no partial score.
+
+- `archive_bars::report_evidence` reads the test summary as the first fold.
+  Later folds carry cash, marks and the running peak. Only the final fold
+  determines remaining positions. The optional instrument split filters
+  training and test input before either book or the strategy sees it. The
+  source snapshot still covers the full requested window.
+- `option_backtest::run_blocks` accepts a primary request and optionally an
+  earlier challenge with the same strategy, costs, sizing and spread rules.
+  Each block starts fresh. Evidence orders daily results by date, including
+  idle sessions, and keeps both spread scores and acceptance per block.
+- `minute_replay` is a fast Explore proxy for cash action scripts. Supply a
+  pinned instrument master and a prior session of raw minute bars. It ranks
+  by the previous observed session's sum of close times volume and intersects
+  the top names with the requested tier. Strategies see completed minutes.
+  Orders use the first eligible open after the decision delay. The last
+  completed bar's volume supplies opening depth. Protection follows open,
+  low, high, close. Both spread runs use the paper MIS book. Missing depth
+  that prevents square-off invalidates the run.
+- Cash intraday validation needs recorded quotes. Autonomous quote manifests
+  freeze `decision_latency_ms` and `replay_universe_size` at submission.
+  `quote_replay::report_evidence` reads a full stored report and scores the
+  held-out leg. It contributes one normal scenario. A doubled-spread score
+  requires a separate stress run.

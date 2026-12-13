@@ -2,6 +2,9 @@
 //! original reviewed job queue.
 pub mod archive_bars;
 pub mod bubblewrap;
+mod evidence;
+pub mod minute_replay;
+pub mod quote_replay;
 pub mod worker;
 use nivra_store::research_jobs::{self as jobs, Spec, State};
 use rusqlite::Connection;

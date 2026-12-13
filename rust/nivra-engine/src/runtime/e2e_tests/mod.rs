@@ -15,6 +15,7 @@ pub(super) mod book_and_rollover;
 mod fake_pi;
 pub(super) mod lane_jobs;
 pub(super) mod market_feed_and_archive;
+mod minute_replay;
 pub(super) mod option_qualification;
 mod qualification;
 pub(super) mod sleeve_rotation;

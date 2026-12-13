@@ -65,6 +65,11 @@ pub fn translation_probes(
         if embargoed.contains(&nivra_core::time::ist_date(at)) {
             return Ok(());
         }
+        let admitted = request.admitted(keys, bars);
+        let bars = admitted.as_ref();
+        if bars.is_empty() {
+            return Ok(());
+        }
         let call = |worker: &mut BarWorkerProcess, projected| {
             worker
                 .on_bars(

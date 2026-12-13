@@ -19,6 +19,8 @@ pub(super) struct BookReset {
 
 #[derive(Serialize)]
 pub(super) struct StressFold {
+    closed_trades: u64,
+    active_sessions: u32,
     net_pnl: Option<Amount>,
     max_drawdown_bps: i64,
     open_positions: usize,
@@ -27,6 +29,8 @@ pub(super) struct StressFold {
 impl From<Summary> for StressFold {
     fn from(summary: Summary) -> Self {
         Self {
+            closed_trades: summary.closed_trades,
+            active_sessions: summary.active_sessions,
             net_pnl: summary.qualification_net_pnl,
             max_drawdown_bps: summary.max_drawdown_bps,
             open_positions: summary.open_positions,
@@ -170,6 +174,11 @@ impl<'a> Simulation<'a> {
         let Some(split) = self.request.split(at) else {
             return Ok(());
         };
+        let admitted = self.request.admitted(keys, bars);
+        let bars = admitted.as_ref();
+        if bars.is_empty() {
+            return Ok(());
+        }
         let reset = match split {
             Split::Training => {
                 let reset = !std::mem::replace(&mut self.training_started, true);
@@ -280,6 +289,8 @@ impl<'a> Simulation<'a> {
                         .last()
                         .map_or(0, |fold| fold.open_positions);
                     Some(StressFold {
+                        closed_trades: self.stress_folds.iter().map(|f| f.closed_trades).sum(),
+                        active_sessions: self.stress_folds.iter().map(|f| f.active_sessions).sum(),
                         net_pnl,
                         max_drawdown_bps,
                         open_positions,

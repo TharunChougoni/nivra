@@ -433,6 +433,8 @@ pub(super) fn submit(
                 None
             };
             let manifest = QuoteManifest {
+                replay_universe_size: strategy.replay_universe_size,
+                decision_latency_ms: u64::try_from(strategy.decision_latency_ms.unwrap_or(0))?,
                 protocol: nivra_core::autoresearch::PROTOCOL_VERSION,
                 abi: crate::runtime::strategy::ABI.into(),
                 dataset_id: harness::RECENT_ARCHIVE_DATASET_ID.into(),

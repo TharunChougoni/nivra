@@ -179,6 +179,46 @@ fn replayed(capital: i64) -> Report {
 #[test]
 fn candle_fills_spreads_and_rejections_on_a_synthetic_session() {
     let report = replayed(100_000);
+    let reads = std::cell::Cell::new(0);
+    let data = std::iter::from_fn(|| {
+        assert_eq!(reads.replace(1), 0, "read past cancellation");
+        Some(Ok(session("2026-01-05", 10_000)))
+    });
+    let error = replay_stoppable(
+        &request(100_000),
+        report.release.clone(),
+        SessionCounts::default(),
+        data,
+        &|| reads.get() == 1,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "decision_preempted");
+    let evidence = report_evidence(&report).unwrap();
+    assert_eq!(
+        evidence.daily,
+        vec![
+            (day("2026-01-05"), report.normal_spread.net_pnl),
+            (day("2026-01-06"), Amount::ZERO)
+        ]
+    );
+    assert_eq!(evidence.active_sessions, 1);
+    assert_eq!(
+        evidence.scenarios[1].1.net_pnl,
+        report.double_spread.net_pnl
+    );
+    let history = replay(
+        &request(100_000),
+        report.release.clone(),
+        SessionCounts::default(),
+        [Ok(session("2025-12-31", 10_000))],
+    )
+    .unwrap();
+    let combined = super::evidence::combine(vec![report.clone(), history]).unwrap();
+    assert_eq!(combined.evidence.daily[0].0, day("2025-12-31"));
+    assert_eq!(combined.evidence.scenarios.len(), 4);
+    assert_eq!(combined.evidence.trades, 2);
+    assert_eq!(combined.evidence.folds.len(), 2);
+    assert!(combined.blocks.iter().all(|b| !b.acceptance.passed));
     assert!(report.research_only);
     assert_eq!(report.release.manifest_sha256, SHA);
     assert_eq!((report.sessions.run, report.sessions.skipped), (2, 0));
