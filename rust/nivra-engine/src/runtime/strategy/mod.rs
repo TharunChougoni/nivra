@@ -28,7 +28,7 @@ pub(crate) use nivra_luau::luau::action::{
     ACTION_ABI as ABI, action_runner_sha256 as runner_sha256, planner_actions,
 };
 pub(crate) use observation::{Market, Observation};
-pub(crate) use worker::{Worker, WorkerConfig, WorkerKey};
+pub(crate) use worker::{WorkerConfig, WorkerKey};
 
 pub(crate) const MAX_PROSPECTS: usize = 50;
 

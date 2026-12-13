@@ -896,11 +896,15 @@ fn e2e_dashboard_research_projections() {
     assert_eq!(daily["rows"][0]["daily"][0]["net"], 6.0);
     assert_eq!(daily["rows"][0]["five"], Value::Null);
     let root = tmp.path().join("research");
-    drop(nivra_store::research_memory::Store::open(&root).unwrap());
-    let db = rusqlite::Connection::open(root.join("research.sqlite")).unwrap();
-    db.execute_batch("INSERT INTO qualification VALUES('v1','cash_swing',NULL,'candidate','shadow_pending',1,2,'2026-10-29',1,2);
- INSERT INTO scoreboard VALUES('v1','cash_swing',NULL,'2026-10-29','swing_dry_run','10',1,20,2,0,2,0,'[]',NULL,'private-marker',1);
- INSERT INTO research_funnel(night,updated_at_ms,goal_turns) VALUES('2026-10-29',1,3);").unwrap();
+    let store = nivra_store::research_memory::Store::open(&root).unwrap();
+    let db = nivra_store::research_v3::ArenaStore::new(store.into_connection())
+        .unwrap()
+        .into_connection();
+    db.execute_batch("INSERT INTO candidate VALUES(1,'cash_swing','fixture','source','params',NULL,NULL,1,NULL,1);
+    INSERT INTO promotion VALUES(1,'cash_swing','v1','forward','validated','1','1',1,1,2);
+    INSERT INTO scoreboard VALUES('v1','cash_swing',NULL,'2026-10-29','swing_dry_run','10',1,20,2,0,2,0,'[]',NULL,'private-marker',1);").unwrap();
+    db.execute("INSERT INTO research_day(night_id,kind,window_open_ms,window_close_ms,quotas,counters,updated_ms) VALUES('2026-10-29','after_session',1,2,?1,?2,2)",
+        rusqlite::params![serde_json::to_string(&[nivra_core::research::ArenaQuota::default(); 5]).unwrap(),json!({"goal_turns":3}).to_string()]).unwrap();
     db.execute_batch("INSERT INTO desk_decision(id,session,sleeve,turn_id,trigger,rationale,generation,valid_until_ms,state,created_ms,settled_ms)
     VALUES(1,'2026-10-29','cash_swing','private-marker','loss','private-marker',1,100,'applied',2,3);
     INSERT INTO desk_basis VALUES(1,NULL,2,X'707269766174652D6D61726B6572');

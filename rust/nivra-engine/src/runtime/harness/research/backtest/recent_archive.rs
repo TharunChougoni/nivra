@@ -57,60 +57,6 @@ impl RecentArchiveWindow {
         Err("candidate_recent_archive_sessions_unavailable")
     }
 
-    /// First complete exchange sessions after an executable was frozen, skipping
-    /// any day rejected by `is_blocked` so an already-exposed or sealed session
-    /// cannot deadlock a frozen draft permanently. Because a replay spans one
-    /// contiguous `[first_day open, last_day close]` interval, any blocked day
-    /// resets the run and starts looking after it.
-    pub(crate) fn after(
-        c: &Config,
-        settings: &CandidateStrategySettings,
-        frozen: NaiveDate,
-        now: i64,
-        is_blocked: &dyn Fn(NaiveDate) -> Result<bool>,
-    ) -> Result<Option<Self>> {
-        let today = nivra_core::time::ist_date(now);
-        let through = today.min(c.session);
-        let calendar = c
-            .calendar_at(through)
-            .map_err(|_| "candidate_archive_calendar_unavailable")?;
-        let mut sessions = Vec::new();
-        let mut first = None;
-        let epoch = |day, time: LocalTime| {
-            DateTime::parse_from_rfc3339(&format!("{day}T{time}+05:30"))
-                .map(|t| t.timestamp_millis())
-        };
-        for day in frozen.iter_days().skip(1).take_while(|day| *day <= through) {
-            let date = ExchangeDate::parse(&day.to_string())?;
-            let Some((open, close)) = calendar.hours(date)? else {
-                continue;
-            };
-            let close = epoch(day, close)?;
-            if close > now {
-                break;
-            }
-            if is_blocked(day)? {
-                sessions.clear();
-                first = None;
-                continue;
-            }
-            let (first_day, from) = *first.get_or_insert((day, epoch(day, open)?));
-            if (day - first_day).num_days() >= settings.max_archive_window_days {
-                return Err("candidate_archive_window_invalid".into());
-            }
-            sessions.push(day);
-            if sessions.len() == settings.recent_archive_sessions {
-                return Ok(Some(Self {
-                    dataset_id: RECENT_ARCHIVE_DATASET_ID,
-                    sessions,
-                    selection_from_ms: from,
-                    selection_to_ms: close - 1,
-                }));
-            }
-        }
-        Ok(None)
-    }
-
     pub(crate) fn session_bounds(&self) -> (NaiveDate, NaiveDate) {
         (self.sessions[0], self.sessions[self.sessions.len() - 1])
     }

@@ -1,6 +1,4 @@
 use super::*;
-use rusqlite::OpenFlags;
-use std::path::Path;
 
 fn exists(db: &Connection, name: &str) -> Result<bool> {
     Ok(db.query_row(
@@ -8,31 +6,6 @@ fn exists(db: &Connection, name: &str) -> Result<bool> {
         [name],
         |r| r.get(0),
     )?)
-}
-
-/// For an installed database, take a consistent SQLite snapshot (including
-/// committed WAL pages). Never replace an operator's previous backup.
-pub fn migrate_file(path: &Path) -> Result<()> {
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    if exists(&db, "arena")? {
-        return Ok(());
-    }
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".pre-v3-migrate");
-    let backup = Path::new(&name);
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(backup)?;
-    db.execute(
-        "VACUUM INTO ?1",
-        [backup
-            .to_str()
-            .ok_or(Error("research_store_path_invalid"))?],
-    )?;
-    migrate_v2_to_v3(&mut db)
 }
 
 /// Protocol version is independent of the legacy store's PRAGMA user_version.

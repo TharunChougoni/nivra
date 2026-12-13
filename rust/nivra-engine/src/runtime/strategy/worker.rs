@@ -342,18 +342,6 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn start(
-        source: Vec<u8>,
-        params: Value,
-        config: WorkerConfig,
-        now_ms: i64,
-        notify: Option<Notify>,
-    ) -> Self {
-        let mut worker = Self::new(source, params, config, notify, None);
-        worker.spawn_next(now_ms);
-        worker
-    }
-
     /// Prepare the process off the book thread. The host serializes startup
     /// so a cancelled launch is reaped before a replacement can spawn.
     pub(super) fn start_background(

@@ -38,7 +38,7 @@ impl Turns for RunnerTurns<'_, '_> {
 }
 
 /// Where the loop stands against the exchange calendar: whether today has a
-/// session, whether it is sealed and which session ends a new campaign.
+/// session, whether it is sealed and which session the scoreboard grades.
 pub(crate) fn calendar(c: &Config, now: i64) -> (bool, bool, NaiveDate) {
     let today = nivra_core::time::ist_date(now);
     let trading_today = c.is_trading_day(today).unwrap_or(false);
@@ -52,7 +52,6 @@ pub(crate) fn calendar(c: &Config, now: i64) -> (bool, bool, NaiveDate) {
     (trading_today, sealed_today, last_sealed)
 }
 
-/// Whether the archive's daily bars cover `day` without retryable gaps across
 /// the active universe. Falls back to the archive's bar watermark when no
 /// cached universe is available yet.
 pub(crate) fn archive_covers(c: &Config, day: NaiveDate) -> Result<bool> {
@@ -180,8 +179,7 @@ fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepRep
     {
         let mut runner = LaneRunner::new(&mut agent, &settings, c, cfg, &clock);
         while millis() < deadline {
-            let (trading_today, sealed_today, last_sealed) = calendar(c, millis());
-            let mut tape = |day| archive_covers(c, day);
+            let (_, sealed_today, last_sealed) = calendar(c, millis());
             let report = step(&mut Step {
                 c,
                 cfg,
@@ -192,8 +190,7 @@ fn tick(c: &Config, cfg: &PlannerConfig, max_minutes: u64) -> Result<Vec<StepRep
                     context: &mut context,
                 },
                 stop: &host_pressure,
-                tape: &mut tape,
-                trading_today,
+                runner: &super::runner::Archive,
                 sealed_today,
                 last_sealed,
             })?;

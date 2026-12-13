@@ -380,7 +380,7 @@ pub(super) fn checked_call_with(
     }
     let max_args = if name.starts_with("workspace_") {
         65_536
-    } else if name == "experiment_submit" {
+    } else if name == "evaluate" {
         140_000
     } else if name == "candidate_submit" {
         1_000_000
@@ -537,9 +537,10 @@ pub(super) fn checked_call_with(
         "web_search" | "web_fetch" | "news_lookup" => {
             Tool::Web(super::super::web_tools::parse_tool(name, args)?)
         }
-        "research_history" | "shadow_status" | "idea_record" | "finding_record"
-        | "experiment_submit" | "option_backtest" | "minute_backtest" | "goal_status"
-        | "idea_update" => Tool::Memory(super::super::autoresearch::parse_tool(name, args)?),
+        "research_history" | "shadow_status" | "idea_record" | "finding_record" | "evaluate"
+        | "request_validation" | "goal_status" | "idea_update" => {
+            Tool::Memory(super::super::autoresearch::parse_tool(name, args)?)
+        }
         _ => return Err("harness_tool_not_allowed".into()),
     };
     Ok((id, tool))
@@ -602,11 +603,9 @@ pub(super) fn research_quote_capture(
     if crate::runtime::autoresearch::enabled(cfg).is_some() {
         let from = nivra_core::time::ist_date(from_ms);
         let to = nivra_core::time::ist_date(to_ms);
-        let mut store = crate::runtime::autoresearch::open(c)?;
-        if store.holdout_overlaps(from, to)? {
+        if crate::runtime::autoresearch::sealed(c, from, to)? {
             return Err("research_holdout_sealed".into());
         }
-        store.record_replay_exposure(from, to)?;
     }
     let keys = keys.into_iter().collect::<std::collections::BTreeSet<_>>();
     // The archive source is the book directory (universe and journal), as

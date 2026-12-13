@@ -46,14 +46,13 @@ const SLOT_POLL: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 enum Work {
     Backtest {
-        candidate: CandidateComputeSettings,
-        author: Author,
+        candidate: Box<CandidateComputeSettings>,
         args: BacktestArgs,
         strategy: String,
     },
     Compare {
         settings: CandidateStrategySettings,
-        plan: Plan,
+        plan: Box<Plan>,
     },
 }
 
@@ -191,8 +190,7 @@ pub(crate) fn start(
         c: c.clone(),
         cfg: cfg.clone(),
         work: Work::Backtest {
-            candidate: candidate.clone(),
-            author,
+            candidate: Box::new(candidate.clone()),
             args: args.clone(),
             strategy,
         },
@@ -247,7 +245,7 @@ pub(crate) fn compare(
         cfg: cfg.clone(),
         work: Work::Compare {
             settings: settings.clone(),
-            plan,
+            plan: Box::new(plan),
         },
         task_id: task_id.clone(),
         path: record_path(c, &task_id)?,
@@ -410,15 +408,11 @@ fn run(queued: Queued, slot: AdvisoryLock) {
     // reader; only the diagnostic path skips grading, holdout and registration.
     let mut result = match &queued.work {
         Work::Backtest {
-            candidate,
-            author,
-            args,
-            ..
+            candidate, args, ..
         } => strategy_backtest(
             &queued.c,
             &queued.cfg,
             candidate,
-            author.clone(),
             args,
             queued.now,
             &|| false,

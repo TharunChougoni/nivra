@@ -9,7 +9,6 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 #[derive(Clone, Copy)]
 pub(in crate::runtime::wide) enum ReadKind {
     Held,
-    ShadowHeld,
     Scanner { metadata_only: bool },
     Options,
     Depth,
@@ -22,7 +21,6 @@ impl ReadKind {
             Self::Scanner { .. } => "scanner",
             Self::Options => "options",
             Self::Depth => "depth",
-            Self::ShadowHeld => "shadow_held",
         }
     }
 
@@ -38,7 +36,6 @@ impl ReadKind {
             Self::Scanner { .. } => 1,
             Self::Options => 2,
             Self::Depth => 3,
-            Self::ShadowHeld => 4,
         }
     }
 }
@@ -101,7 +98,7 @@ pub(super) struct QuoteReads {
     protection: Reader,
     options: Reader,
     market: Reader,
-    pending: [bool; 5],
+    pending: [bool; 4],
 }
 
 impl QuoteReads {
@@ -116,9 +113,9 @@ impl QuoteReads {
         Ok(Self {
             protection: lane("held-quotes", 1)?,
             options: lane("option-quotes", 1)?,
-            // Scanner, depth and shadow-held: one pending read each.
-            market: lane("market-quotes", 3)?,
-            pending: [false; 5],
+            // Scanner and depth: one pending read each.
+            market: lane("market-quotes", 2)?,
+            pending: [false; 4],
         })
     }
 
@@ -167,50 +164,6 @@ impl Controller {
         let Request { kind, instruments } = completed.request;
         self.quote_reads.pending[kind.slot()] = false;
         let cfg = self.event_config.as_ref();
-        if matches!(kind, ReadKind::ShadowHeld) {
-            if self
-                .runs
-                .get(&SleeveId::CashIntraday)
-                .and_then(|run| run.shadow_slot())
-                .is_none()
-            {
-                return Ok(());
-            }
-            let outcome = match completed.rows {
-                Ok(rows) => Some(apply_executable_quotes(
-                    rows,
-                    &self.config,
-                    &mut self.db,
-                    &mut self.p,
-                    &instruments,
-                    &mut self.last_fresh_receipt,
-                    cfg,
-                    &self.feature_store,
-                    QuoteReadTarget::Shadow,
-                    self.runs
-                        .get(&SleeveId::CashIntraday)
-                        .and_then(|run| run.shadow_slot()),
-                    self.archive.as_ref(),
-                )),
-                Err(_) => None,
-            };
-            let ok = outcome
-                .as_ref()
-                .is_some_and(|result| result.as_ref().is_ok_and(|o| o.failure.is_none()));
-            if !ok
-                && let Some(slot) = self
-                    .runs
-                    .get(&SleeveId::CashIntraday)
-                    .and_then(|run| run.shadow_slot())
-            {
-                slot.receipt_gap();
-            }
-            if let Some(outcome) = outcome {
-                let outcome = outcome?;
-                self.note_read_outcome(&outcome);
-            }
-            return Ok(());
-        }
         let outcome = match completed.rows {
             Err(error) => {
                 if matches!(kind, ReadKind::Options)
@@ -221,15 +174,6 @@ impl Controller {
                         millis(),
                         crate::runtime::market_archive::options::gap("option_read_unavailable"),
                     );
-                }
-                if matches!(kind, ReadKind::Held)
-                    && let Some(slot) = self
-                        .runs
-                        .get(&SleeveId::CashIntraday)
-                        .and_then(|run| run.shadow_slot())
-                    && slot.holds_any(&instruments)
-                {
-                    slot.receipt_gap();
                 }
                 ReadOutcome::failed(record_read_failure(
                     error,
@@ -261,7 +205,6 @@ impl Controller {
                                 .contains_key(&SleeveId::CashIntraday)
                                 .then_some(&mut self.scan),
                         },
-                        ReadKind::ShadowHeld => unreachable!("shadow-only read handled separately"),
                         ReadKind::Options => QuoteReadTarget::Options {
                             scan: &mut self.scan,
                             spot: crate::runtime::options::spot_quote(
@@ -286,9 +229,6 @@ impl Controller {
                         cfg,
                         &self.feature_store,
                         target,
-                        self.runs
-                            .get(&SleeveId::CashIntraday)
-                            .and_then(|run| run.shadow_slot()),
                         self.archive.as_ref(),
                     )?;
                     if matches!(kind, ReadKind::Options)

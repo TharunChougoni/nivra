@@ -208,7 +208,7 @@ pub(crate) fn backtest_submit(
     };
     if let Some(window) = &bar_window
         && crate::runtime::autoresearch::enabled(cfg).is_some()
-        && crate::runtime::autoresearch::open(c)?.holdout_overlaps(window.from, window.to)?
+        && crate::runtime::autoresearch::sealed(c, window.from, window.to)?
     {
         return Ok(not_dispatched("research_holdout_sealed"));
     }

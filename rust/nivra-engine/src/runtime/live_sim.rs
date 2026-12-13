@@ -1064,7 +1064,6 @@ fn execute(args: &Args) -> Result<()> {
                 .collect();
             worker.set_full_demand(Demand {
                 held: &held_instruments,
-                extra_shadow_slots: 0,
                 chain: &option_instruments,
                 ranked: cash_keys.iter().take(args.full).cloned().collect(),
                 tape: Vec::new(),

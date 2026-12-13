@@ -88,15 +88,9 @@ impl Store {
     /// Every digest the record references.
     pub(super) fn referenced(&self) -> Result<Vec<String>> {
         let mut statement = self.db.prepare(
-            "SELECT source_blob FROM experiment UNION SELECT params_blob FROM experiment
-             UNION SELECT manifest_blob FROM experiment
-             UNION SELECT report_blob FROM experiment WHERE report_blob IS NOT NULL
-             UNION SELECT source_blob FROM quote_draft UNION SELECT params_blob FROM quote_draft
-             UNION SELECT manifest_digest FROM campaign
-             UNION SELECT report_blob FROM holdout_report WHERE report_blob IS NOT NULL
+            "SELECT source_sha256 FROM candidate UNION SELECT params_sha256 FROM candidate
              UNION SELECT digest FROM skill_revision
-             UNION SELECT evidence_digest FROM finding WHERE evidence_digest IS NOT NULL
-             UNION SELECT json_extract(plan, '$.source_blob') FROM strategy_shadow_window",
+             UNION SELECT evidence_digest FROM finding WHERE evidence_digest IS NOT NULL",
         )?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
         let mut digests = Vec::new();

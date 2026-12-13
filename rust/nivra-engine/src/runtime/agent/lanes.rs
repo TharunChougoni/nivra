@@ -161,8 +161,8 @@ enum TurnScope<'a> {
     Book {
         session: NaiveDate,
     },
-    Campaign {
-        campaign_id: i64,
+    Night {
+        night: NaiveDate,
     },
     Review {
         session: NaiveDate,
@@ -651,12 +651,12 @@ impl<'a> LaneRunner<'a> {
         let selections = std::mem::take(&mut host.selections);
         let skill_verdicts = std::mem::take(&mut host.skill_verdicts);
         drop(host);
-        let scope = match (lane, auto.and_then(|plan| plan.campaign_id)) {
+        let scope = match (lane, auto.map(|plan| plan.grant.night)) {
             (Lane::Review, _) => TurnScope::Review {
                 session: self.c.session,
                 review_id: &id,
             },
-            (_, Some(campaign_id)) => TurnScope::Campaign { campaign_id },
+            (_, Some(night)) => TurnScope::Night { night },
             _ => TurnScope::Book {
                 session: self.c.session,
             },

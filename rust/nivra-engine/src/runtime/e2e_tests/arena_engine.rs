@@ -1,0 +1,749 @@
+//! The five-arena research engine end to end on a real research record and
+//! workspace, with the market engines replaced by a deterministic runner:
+//! Explore, the 1-bit validation look and its budget, promotion into the
+//! library, the forward test's graduation and overfit demotion, partition
+//! rolls, independent arena blocking, weekend nights and re-plans.
+use super::*;
+use crate::runtime::autoresearch::coordinator::{Step, TurnEnd, TurnPlan, TurnResult, Turns, step};
+use crate::runtime::autoresearch::runner::{ArenaRunner, Ran, Run};
+use crate::runtime::autoresearch::{
+    self, AutoGrant, AutoresearchSettings, TurnKind, arena, execute_with, parse_tool, promotion,
+};
+use crate::runtime::planner::PlannerConfig;
+use crate::runtime::strategy_library::{self, Library, reference};
+use chrono::{Datelike, NaiveDate, Weekday};
+use nivra_core::book::SleeveId;
+use nivra_core::finance::Amount;
+use nivra_core::qualification::{Evidence as Source, Rung, ScoreboardRow};
+use nivra_core::research::*;
+use nivra_store::research_memory::FindingQuery;
+use nivra_store::research_v3::{ArenaStore, ResearchDay};
+use serde_json::{Value, json};
+
+fn date(s: &str) -> NaiveDate {
+    s.parse().unwrap()
+}
+
+fn ist(day: &str, h: u32, m: u32) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(&format!("{day}T{h:02}:{m:02}:00+05:30"))
+        .unwrap()
+        .timestamp_millis()
+}
+
+/// Weekday P&L series: `base` rupees a day plus a deterministic wobble whose
+/// shape `pattern` picks, so two patterns are uncorrelated.
+fn evidence(from: NaiveDate, days: usize, base: i64, pattern: i64) -> Evidence {
+    let mut daily = Vec::new();
+    let mut day = from;
+    let mut i = 0i64;
+    while daily.len() < days {
+        if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+            let wobble = ((i * (7 + 6 * pattern)) % (11 + 2 * pattern)) - (5 + pattern);
+            daily.push((day, Amount::from_integer(base + wobble * 4)));
+            i += 1;
+        }
+        day = day.succ_opt().unwrap();
+    }
+    let third = daily.len() / 3;
+    let folds = (0..3)
+        .map(|f| {
+            let rows =
+                daily[f * third..if f == 2 { daily.len() } else { (f + 1) * third }].to_vec();
+            Fold {
+                qualification_net_pnl: Some(
+                    rows.iter()
+                        .try_fold(Amount::ZERO, |s, r| s.checked_add(r.1))
+                        .unwrap(),
+                ),
+                max_drawdown_bps: 50,
+                closed_trades: rows.len() as u64,
+                open_positions: 0,
+                daily_net_pnl: rows,
+            }
+        })
+        .collect();
+    let net = daily
+        .iter()
+        .try_fold(Amount::ZERO, |s, r| s.checked_add(r.1))
+        .unwrap();
+    let score = |net| ScenarioScore {
+        net_pnl: net,
+        max_drawdown_bps: 50,
+        trades: days as u64,
+        active_sessions: days as u32,
+        failures: 0,
+    };
+    Evidence {
+        trades: days as u64,
+        active_sessions: days as u32,
+        max_drawdown_bps: 50,
+        failures: 0,
+        open_positions: 0,
+        capital: Amount::from_integer(100_000),
+        scenarios: vec![
+            (SpreadScenario::Normal, score(net)),
+            (
+                SpreadScenario::Double,
+                score(net.checked_sub(Amount::from_integer(1)).unwrap()),
+            ),
+        ],
+        daily,
+        folds,
+    }
+}
+
+/// Scores a candidate from its params: `base` and `pattern` shape the curve,
+/// and validate reads the partition's validate block.
+struct Fake;
+
+impl ArenaRunner for Fake {
+    fn engine_sha256(&self, _: ArenaId) -> String {
+        nivra_core::hash::sha256_hex(b"fake-engine")
+    }
+    fn run(
+        &self,
+        _: &Config,
+        _: &PlannerConfig,
+        run: &Run<'_>,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Ran> {
+        let base = run.params["base"].as_i64().unwrap_or(40);
+        let pattern = run.params["pattern"].as_i64().unwrap_or(0);
+        let (from, days) = match run.tier {
+            Tier::Explore => (run.spec.explore.from, 120),
+            Tier::Validate => (run.spec.validate[0].from, 60),
+        };
+        let evidence = evidence(from, days, base, pattern);
+        Ok(Ran {
+            diagnostics: json!({"fake":true}),
+            report: Some(serde_json::to_vec(&json!({"fake_report":base}))?),
+            summary: json!({"normal_spread":{"max_drawdown_bps":50}}),
+            evidence,
+        })
+    }
+}
+
+fn settings(extra: Value) -> AutoresearchSettings {
+    let mut value = json!({
+        "enabled": true,
+        "skill_review": false,
+        "gates": {"min_dsr": 0.0},
+        "forward": {"swing_sessions": 3, "intraday_sessions": 3, "options_sessions": 3,
+            "min_check_sessions": 1, "min_trades": 1},
+        "arenas": {"options:open": {"look_budget": 5}},
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        value[k] = v.clone();
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+fn planner(dir: &std::path::Path, settings: AutoresearchSettings) -> PlannerConfig {
+    PlannerConfig {
+        autoresearch: Some(settings),
+        workspace: Some(serde_json::from_value(json!({"enabled": true})).unwrap()),
+        research_tools: Some(
+            serde_json::from_value(json!({
+                "queue": dir.join("jobs.sqlite"),
+                "stage_root": dir.join("stage"),
+                "registrations": [],
+            }))
+            .unwrap(),
+        ),
+        ..Default::default()
+    }
+}
+
+/// A shipped options reference script, written into the research workspace.
+fn options_script(c: &Config, cfg: &PlannerConfig) -> &'static str {
+    let action = reference::FILES
+        .iter()
+        .filter_map(|(path, _)| path.strip_suffix(".luau"))
+        .find_map(|name| reference::action(name).filter(|a| a.sleeve == SleeveId::Options))
+        .expect("a shipped options reference");
+    let root = crate::runtime::workspace::ensure(
+        &crate::runtime::workspace::WorkspaceRoot::research(c, cfg).unwrap(),
+        cfg.workspace.as_ref().unwrap(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("scratch")).unwrap();
+    std::fs::write(root.join("scratch/opt.luau"), action.source).unwrap();
+    "scratch/opt.luau"
+}
+
+/// Hold the coordinator lease and open tonight's partitions and quotas the
+/// way the coordinator does before a goal turn.
+fn night(c: &Config, cfg: &PlannerConfig, sealed: NaiveDate, now: i64) -> AutoGrant {
+    let settings = autoresearch::enabled(cfg).unwrap();
+    let lease = autoresearch::open(c)
+        .unwrap()
+        .acquire_lease("coordinator", "test", 1, now, 86_400_000, &|_| true)
+        .unwrap()
+        .unwrap();
+    let mut arenas = autoresearch::open_arena(c).unwrap();
+    let x = arena::Ctx {
+        c,
+        cfg,
+        settings,
+        runner: &Fake,
+        now,
+        stop: &|| false,
+    };
+    assert!(
+        arena::ensure_partitions(&x, &mut arenas, sealed, sealed)
+            .unwrap()
+            .is_empty()
+    );
+    let night = ResearchNight::at(now, 1230, 510, |_| true).unwrap();
+    arenas
+        .upsert_day(&ResearchDay {
+            night,
+            quotas: [ArenaQuota {
+                explore: 10,
+                compute_ms: 1,
+            }; 5],
+            plan_state: Some("written".into()),
+            plan_blob: None,
+            replans: 0,
+            stop_reason: None,
+            counters: json!({}),
+            updated_ms: now,
+        })
+        .unwrap();
+    AutoGrant {
+        generation: lease.generation,
+        kind: TurnKind::Goal,
+        night: night.night_id,
+    }
+}
+
+fn call(
+    c: &Config,
+    cfg: &PlannerConfig,
+    grant: AutoGrant,
+    name: &str,
+    args: Value,
+    now: i64,
+) -> Result<Value> {
+    execute_with(
+        &Fake,
+        c,
+        cfg,
+        Some(grant),
+        parse_tool(name, args)?,
+        now,
+        &|| false,
+    )
+}
+
+fn evaluate(
+    c: &Config,
+    cfg: &PlannerConfig,
+    g: AutoGrant,
+    path: &str,
+    params: Value,
+    now: i64,
+) -> Value {
+    call(
+        c,
+        cfg,
+        g,
+        "evaluate",
+        json!({"arena":"options:open","source_path":path,"params":params.to_string(),
+            "parent_candidate":null,"idea_id":null}),
+        now,
+    )
+    .unwrap()
+}
+
+fn scoreboard_row(version: &str, session: NaiveDate, net: i64) -> ScoreboardRow {
+    ScoreboardRow {
+        version: version.into(),
+        sleeve: SleeveId::Options,
+        slot: Some(nivra_core::book::SessionSlot::Open),
+        session,
+        evidence: Source::OptionEvidence,
+        net_pnl: Amount::from_integer(net),
+        trades: 2,
+        drawdown_bps: 10,
+        actions: 2,
+        refusals: 0,
+        calls: 4,
+        failures: 0,
+        regime_tags: Vec::new(),
+        inconclusive: None,
+        report_sha256: None,
+        recorded_at_ms: 0,
+    }
+}
+
+/// Explore → a 1-bit look → promotion → library registration → forward
+/// graduation; a second version is demoted as overfit and leaves a negative
+/// finding on its family.
+#[test]
+fn e2e_explore_validate_promote_and_forward_test() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut c = config(dir.path());
+    c.sleeves = test_sleeves("5000", "100000");
+    let sealed = date("2026-12-11");
+    c.session = sealed;
+    let cfg = planner(dir.path(), settings(json!({})));
+    let definitions =
+        crate::runtime::agent::tools::autonomous_definitions(&cfg, autoresearch::TurnKind::Goal)?;
+    for name in ["evaluate", "request_validation"] {
+        assert!(
+            definitions.iter().any(|d| d["name"] == name),
+            "{name} missing"
+        );
+    }
+    let settings = autoresearch::enabled(&cfg).unwrap().clone();
+    let now = ist("2026-12-11", 22, 0);
+    let g = night(&c, &cfg, sealed, now);
+    let path = options_script(&c, &cfg);
+
+    let explored = evaluate(&c, &cfg, g, path, json!({"base":40,"pattern":0}), now);
+    assert_eq!(explored["verdict"], "pass", "{explored}");
+    assert_eq!(explored["can_request_validation"], true);
+    assert!(explored["curve"]["sharpe"].as_f64().unwrap() > 0.);
+    assert!(explored["yearly_net"].is_object());
+    let first = explored["candidate_id"].as_i64().unwrap();
+    // The same source and params is a repeat: no second trial.
+    let again = evaluate(&c, &cfg, g, path, json!({"base":40,"pattern":0}), now + 1);
+    assert_eq!(
+        (again["repeat"].clone(), again["candidate_id"].as_i64()),
+        (json!(true), Some(first))
+    );
+    let arenas = autoresearch::open_arena(&c)?;
+    assert_eq!(arenas.arena_ledger(ArenaId::OptionsOpen)?.0, 1);
+
+    // The look answers one bit and nothing else.
+    let look = call(
+        &c,
+        &cfg,
+        g,
+        "request_validation",
+        json!({"candidate_id":first}),
+        now + 2,
+    )?;
+    assert_eq!(look, json!({"passed":true,"reason":"passed"}));
+    let again = call(
+        &c,
+        &cfg,
+        g,
+        "request_validation",
+        json!({"candidate_id":first}),
+        now + 3,
+    )?;
+    assert_eq!(again, json!({"passed":false,"reason":"look_already_used"}));
+
+    // Promotion starts the forward test and the outbox registers the version.
+    let arenas = autoresearch::open_arena(&c)?;
+    let promoted = arenas.promotions()?;
+    assert_eq!(promoted.len(), 1);
+    assert_eq!(promoted[0].state, PromotionState::Forward);
+    assert!(arenas.pending_library_registrations()?.is_empty());
+    let id = promoted[0].strategy_id.clone();
+    let library = Library::at(strategy_library::root(&c)?);
+    assert_eq!(library.options_entries()?.len(), 1);
+    // With no eligible version in the arena, the forward version is offered
+    // as probation.
+    promotion::publish_rungs(&c, &settings, &arenas)?;
+    let slot = Some(nivra_core::book::SessionSlot::Open);
+    assert_eq!(
+        library.rungs()?.rung(&id, SleeveId::Options, slot),
+        Rung::Probation
+    );
+
+    // Forward sessions near the validated expectation graduate it.
+    let mut store = autoresearch::open(&c)?;
+    let mut arenas = autoresearch::open_arena(&c)?;
+    let expected = promoted[0].expected_daily_net.to_f64().round() as i64;
+    for (i, day) in ["2026-12-14", "2026-12-15", "2026-12-16"]
+        .iter()
+        .enumerate()
+    {
+        store.record_score(&scoreboard_row(&id, date(day), expected + i as i64))?;
+    }
+    let moved = promotion::forward(&settings, &mut store, &mut arenas, now + 10)?;
+    assert_eq!(moved.len(), 1);
+    assert_eq!(
+        (moved[0].to, moved[0].reason.as_str()),
+        (PromotionState::Eligible, "forward_graduated")
+    );
+    promotion::publish_rungs(&c, &settings, &arenas)?;
+    assert_eq!(
+        library.rungs()?.rung(&id, SleeveId::Options, slot),
+        Rung::Eligible
+    );
+
+    // A second, uncorrelated version validates, then loses forward: the
+    // Pocock boundary rejects it as overfit and a negative finding names it.
+    let second = evaluate(&c, &cfg, g, path, json!({"base":45,"pattern":3}), now + 20);
+    assert_eq!(second["verdict"], "pass", "{second}");
+    assert_ne!(second["family"], explored["family"]);
+    let second = second["candidate_id"].as_i64().unwrap();
+    let look = call(
+        &c,
+        &cfg,
+        g,
+        "request_validation",
+        json!({"candidate_id":second}),
+        now + 21,
+    )?;
+    assert_eq!(look["passed"], true);
+    let id2 = autoresearch::open_arena(&c)?
+        .promotions()?
+        .into_iter()
+        .find(|p| p.candidate_id == second)
+        .unwrap()
+        .strategy_id;
+    store.record_score(&scoreboard_row(&id2, date("2026-12-14"), -5_000))?;
+    let moved = promotion::forward(&settings, &mut store, &mut arenas, now + 30)?;
+    assert_eq!(
+        (moved[0].to, moved[0].reason.as_str()),
+        (PromotionState::Demoted, "overfit_suspected")
+    );
+    let findings = store.findings(&FindingQuery {
+        candidate_id: Some(second),
+        limit: 5,
+        ..FindingQuery::default()
+    })?;
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].kind, "negative");
+    // Shadow status reports both forward tests.
+    let status = call(
+        &c,
+        &cfg,
+        g,
+        "shadow_status",
+        json!({"strategy_id":null}),
+        now + 31,
+    )?;
+    assert_eq!(status["forward_tests"].as_array().unwrap().len(), 2);
+    Ok(())
+}
+
+/// Refusals cost no look; the family cap and the look budget hold; the
+/// partition rolls once its looks are spent and the trial ledger only grows.
+#[test]
+fn e2e_looks_are_scarce_and_partitions_roll_with_a_monotonic_ledger() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut c = config(dir.path());
+    c.sleeves = test_sleeves("5000", "100000");
+    let sealed = date("2026-12-11");
+    c.session = sealed;
+    let cfg = planner(
+        dir.path(),
+        settings(json!({"arenas":{"options:open":{"look_budget":3,"forward_capacity":1}}})),
+    );
+    let now = ist("2026-12-11", 22, 0);
+    let g = night(&c, &cfg, sealed, now);
+    let path = options_script(&c, &cfg);
+    // A losing candidate fails Explore, and asking for its look costs nothing.
+    let loser = evaluate(&c, &cfg, g, path, json!({"base":-40,"pattern":1}), now);
+    assert_eq!(loser["verdict"], "reject");
+    let refused = call(
+        &c,
+        &cfg,
+        g,
+        "request_validation",
+        json!({"candidate_id":loser["candidate_id"]}),
+        now + 1,
+    )?;
+    assert_eq!(
+        refused,
+        json!({"passed":false,"reason":"explore_not_passed"})
+    );
+    let partition = |c: &Config| {
+        autoresearch::open_arena(c)
+            .unwrap()
+            .active_partition(ArenaId::OptionsOpen)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(partition(&c).looks_used, 0);
+
+    // Two variants of one family: at budget 3 the 40% family share allows
+    // one look, so the second refuses without spending.
+    let a = evaluate(&c, &cfg, g, path, json!({"base":40,"pattern":0}), now + 2);
+    let b = evaluate(&c, &cfg, g, path, json!({"base":41,"pattern":0}), now + 3);
+    assert_eq!(a["family"], b["family"], "{a} {b}");
+    let look = |id: &Value, at| {
+        call(
+            &c,
+            &cfg,
+            g,
+            "request_validation",
+            json!({"candidate_id":id}),
+            at,
+        )
+        .unwrap()
+    };
+    assert_eq!(look(&a["candidate_id"], now + 4)["passed"], true);
+    assert_eq!(
+        look(&b["candidate_id"], now + 5),
+        json!({"passed":false,"reason":"family_look_limit"})
+    );
+    // A different family spends the second look; its pass finds no forward
+    // slot, so it is not promoted.
+    let other = evaluate(&c, &cfg, g, path, json!({"base":44,"pattern":3}), now + 6);
+    assert_eq!(look(&other["candidate_id"], now + 7)["passed"], true);
+    assert_eq!(autoresearch::open_arena(&c)?.promotions()?.len(), 1);
+    let third = evaluate(&c, &cfg, g, path, json!({"base":43,"pattern":5}), now + 8);
+    assert_eq!(look(&third["candidate_id"], now + 9)["passed"], true);
+    assert_eq!(partition(&c).looks_used, 3);
+    let spent = evaluate(&c, &cfg, g, path, json!({"base":42,"pattern":6}), now + 10);
+    assert_eq!(
+        look(&spent["candidate_id"], now + 11),
+        json!({"passed":false,"reason":"look_budget_exhausted"})
+    );
+
+    // The next step rolls the spent partition; lifetime trials carry over
+    // and the earlier families count as prior effective trials.
+    let before = autoresearch::open_arena(&c)?.arena_ledger(ArenaId::OptionsOpen)?;
+    assert_eq!(before.0, 6);
+    let old = partition(&c);
+    let settings = autoresearch::enabled(&cfg).unwrap();
+    let x = arena::Ctx {
+        c: &c,
+        cfg: &cfg,
+        settings,
+        runner: &Fake,
+        now: now + 12,
+        stop: &|| false,
+    };
+    let mut arenas = autoresearch::open_arena(&c)?;
+    arena::ensure_partitions(&x, &mut arenas, sealed, sealed)?;
+    let new = partition(&c);
+    assert_eq!((new.version, new.looks_used), (old.version + 1, 0));
+    let after = arenas.arena_ledger(ArenaId::OptionsOpen)?;
+    assert_eq!(after.0, before.0);
+    assert!(after.1 > before.1, "{before:?} {after:?}");
+    // The other arenas never rolled.
+    assert_eq!(
+        arenas
+            .active_partition(ArenaId::CashIntraday)?
+            .unwrap()
+            .version,
+        1
+    );
+    Ok(())
+}
+
+/// Turns the coordinator asks for: the planner answers JSON, a goal turn
+/// evaluates the first queued idea and closes every idea it was given.
+struct Scripted<'a> {
+    c: &'a Config,
+    cfg: &'a PlannerConfig,
+    kinds: Vec<(TurnKind, NaiveDate)>,
+}
+
+impl Turns for Scripted<'_> {
+    fn run(&mut self, plan: &TurnPlan) -> Result<TurnEnd> {
+        self.kinds.push((plan.kind, plan.grant.night));
+        let night = plan.grant.night;
+        let text = match plan.kind {
+            TurnKind::Plan => {
+                let cards = plan.brief["arenas"].as_array().unwrap();
+                assert_eq!(cards.len(), 5);
+                json!({"ideas":[
+                    {"arena":"options:open","idea_path":format!("ideas/{night}/01-open.md"),
+                     "move":"new_family","hypothesis":"Opening drift persists.","falsifier":"No edge after costs."},
+                    {"arena":"cash_swing","idea_path":format!("ideas/{night}/02-swing.md"),
+                     "move":"new_family","hypothesis":"Momentum.","falsifier":"Flat."}
+                ]})
+                .to_string()
+            }
+            TurnKind::Goal => {
+                let path = options_script(self.c, self.cfg);
+                for idea in plan.brief["ideas"].as_array().unwrap() {
+                    if idea["arena"] == "options:open" {
+                        execute_with(
+                            &Fake,
+                            self.c,
+                            self.cfg,
+                            Some(plan.grant),
+                            parse_tool(
+                                "evaluate",
+                                json!({"arena":"options:open","source_path":path,
+                                "params":json!({"base":40}).to_string(),"parent_candidate":null,
+                                "idea_id":idea["idea_id"]}),
+                            )?,
+                            plan.cutoff_ms,
+                            &|| false,
+                        )?;
+                    }
+                    execute_with(
+                        &Fake,
+                        self.c,
+                        self.cfg,
+                        Some(plan.grant),
+                        parse_tool(
+                            "idea_update",
+                            json!({"idea_id":idea["idea_id"],
+                            "status":"exhausted","note":"done"}),
+                        )?,
+                        plan.cutoff_ms,
+                        &|| false,
+                    )?;
+                }
+                String::new()
+            }
+            TurnKind::SkillReview => String::new(),
+        };
+        Ok(TurnEnd {
+            result: TurnResult::Ok,
+            calls: 1,
+            cost_usd: 0.01,
+            skill_verdicts: Vec::new(),
+            text,
+        })
+    }
+}
+
+/// A blocked cash swing arena never holds the others; Saturday and Sunday
+/// are their own nights; an emptied queue re-plans while time is left.
+#[test]
+fn e2e_arenas_block_independently_and_weekend_nights_replan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut c = config(dir.path());
+    c.sleeves = test_sleeves("5000", "100000");
+    let sealed = date("2026-12-11");
+    c.session = sealed;
+    c.previous_session = date("2026-12-10");
+    let cfg = planner(
+        dir.path(),
+        settings(json!({
+            "plan": {"model": {"provider": "openai-codex", "id": "gpt-6.3-astra", "thinking": "high"}},
+            "replans_per_day": 1,
+            "arenas": {"cash_swing": {"history_from": "2026-11-01"}, "options:open": {"look_budget": 5}},
+        })),
+    );
+    let mut turns = Scripted {
+        c: &c,
+        cfg: &cfg,
+        kinds: Vec::new(),
+    };
+    let run = |at: i64, turns: &mut Scripted<'_>| {
+        let clock = move || at;
+        step(&mut Step {
+            c: &c,
+            cfg: &cfg,
+            owner: "test:1",
+            clock: &clock,
+            turns,
+            stop: &|| false,
+            runner: &Fake,
+            sealed_today: false,
+            last_sealed: sealed,
+        })
+        .unwrap()
+    };
+    let saturday = ist("2026-12-12", 22, 0);
+    assert_eq!(run(saturday, &mut turns).state, "night_planned");
+    let arenas = autoresearch::open_arena(&c)?;
+    let day = arenas.day(date("2026-12-12"))?.unwrap();
+    assert_eq!(day.night.kind, NightKind::NonSession);
+    assert_eq!(
+        day.counters["blocked"]["cash_swing"],
+        "partition_history_too_short"
+    );
+    assert_eq!(day.quotas[arena::index(ArenaId::CashSwing)].explore, 0);
+    assert!(day.quotas[arena::index(ArenaId::OptionsOpen)].explore > 0);
+    assert!(arenas.active_partition(ArenaId::CashSwing)?.is_none());
+    assert!(arenas.active_partition(ArenaId::CashIntraday)?.is_some());
+    // The plan's cash swing idea was dropped: that arena has no quota.
+    let refused: Value = serde_json::from_str(day.plan_blob.as_deref().unwrap())?;
+    assert_eq!(refused["refused"][0]["reason"], "arena_quota_spent");
+
+    assert_eq!(
+        run(saturday + 60_000, &mut turns).state,
+        "goal_step_finished"
+    );
+    let spent = autoresearch::open_arena(&c)?
+        .day(date("2026-12-12"))?
+        .unwrap();
+    assert_eq!(spent.counters["explore"]["options:open"], 1);
+    // The queue is empty with hours left: one re-plan, then the night ends.
+    assert_eq!(run(saturday + 120_000, &mut turns).state, "night_replanned");
+    assert_eq!(
+        run(saturday + 180_000, &mut turns).state,
+        "goal_step_finished"
+    );
+    assert_eq!(
+        run(saturday + 240_000, &mut turns).reason.as_deref(),
+        Some("ideas_exhausted")
+    );
+    // Sunday evening is a new night with its own plan and quotas.
+    let sunday = ist("2026-12-13", 21, 0);
+    assert_eq!(run(sunday, &mut turns).state, "night_planned");
+    let nights: Vec<NaiveDate> = turns.kinds.iter().map(|(_, n)| *n).collect();
+    assert!(nights.contains(&date("2026-12-12")) && nights.contains(&date("2026-12-13")));
+    assert_eq!(autoresearch::open_arena(&c)?.recent_nights(5)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn e2e_autoresearch_stall_notice_survives_refusal_and_settles_on_retry() {
+    use crate::runtime::autoresearch::stall;
+    let waiting = |nights: u32, night: &str| stall::NightWait {
+        night: date(night),
+        since: date("2026-11-25"),
+        nights,
+        reason: "partition_missing".into(),
+        detail: None,
+    };
+    let due = stall::due(Vec::new(), Some(&waiting(2, "2026-11-26")));
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0]["nights_waited"], 2);
+    let (held, failures) = stall::settle(due.clone(), |_| {
+        Err("research_loop_alert_unavailable".into())
+    });
+    assert_eq!(held, due);
+    assert_eq!(failures, vec!["research_loop_alert_unavailable".to_owned()]);
+    let refreshed = stall::due(held, Some(&waiting(3, "2026-11-27")));
+    assert_eq!(refreshed[0]["nights_waited"], 3);
+    let mut delivered = Vec::new();
+    let (remaining, failures) = stall::settle(refreshed, |notice| {
+        delivered.push(notice);
+        Ok(crate::alert::Queued::New)
+    });
+    assert!(remaining.is_empty() && failures.is_empty());
+    assert_eq!(delivered.len(), 1);
+}
+
+/// One research.sqlite hosts the lanes and the arena protocol; the read-only
+/// arena view never writes.
+#[test]
+fn e2e_research_sqlite_hosts_lane_messages_and_the_arena_protocol() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let c = config(dir.path());
+    // A missing swing tape survives restart without holding the options queue.
+    let first = date("2026-12-10");
+    let next = date("2026-12-11");
+    {
+        let mut store = autoresearch::open(&c)?;
+        store.queue_seal(first)?;
+        store.finish_scores(ArenaId::OptionsOpen, first)?;
+    }
+    let mut store = autoresearch::open(&c)?;
+    store.queue_seal(next)?;
+    store.queue_seal(next)?;
+    assert_eq!(
+        store.pending_scores(ArenaId::CashSwing, next)?,
+        [first, next]
+    );
+    assert_eq!(store.pending_scores(ArenaId::OptionsOpen, next)?, [next]);
+    let db = store.into_connection();
+    let tables: i64 = db.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN
+         ('lane_messages','lane_message_events','arena','promotion','forward_row')",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(tables, 5);
+    let arenas: ArenaStore = autoresearch::read_arena(&c)?.unwrap();
+    assert_eq!(arenas.arena_ledger(ArenaId::CashSwing)?, (0, 0.));
+    assert!(autoresearch::sealed_windows(&c)?.is_empty());
+    Ok(())
+}

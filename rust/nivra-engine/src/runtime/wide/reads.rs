@@ -161,7 +161,6 @@ pub(super) enum QuoteReadTarget<'a> {
         scan: &'a mut Scanner,
         spot: Option<super::super::options::SpotQuote>,
     },
-    Shadow,
     Depth {
         scan: &'a mut Scanner,
     },
@@ -385,7 +384,6 @@ pub(super) fn apply_executable_quotes(
     event_config: Option<&planner::PlannerConfig>,
     feature_store: &Arc<Mutex<FeatureStore>>,
     mut target: QuoteReadTarget<'_>,
-    shadow: Option<&strategy_run::shadow::ShadowSlot>,
     writer: Option<&super::super::market_archive::capture::Writer>,
 ) -> Result<ReadOutcome> {
     let FetchedQuoteRows {
@@ -408,9 +406,6 @@ pub(super) fn apply_executable_quotes(
             continue;
         };
         if !duplicate.insert(i.key.clone()) {
-            if matches!(target, QuoteReadTarget::Shadow) {
-                return Ok(ReadOutcome::failed("duplicate_quote"));
-            }
             if matches!(target, QuoteReadTarget::Options { .. })
                 && let Some(writer) = writer
             {
@@ -463,31 +458,6 @@ pub(super) fn apply_executable_quotes(
             writer.options.offer(c.session, receipt, event);
         }
     }
-    if matches!(target, QuoteReadTarget::Shadow) {
-        let purpose = "execution_or_protection";
-        let archive = serde_json::json!({"source":"upstox-readonly-v1","purpose":purpose,
-            "requested_ms":requested,"received_ms":receipt,"body":raw});
-        let evidence = stage_quote(writer, purpose, receipt, &archive.to_string());
-        if let Some(slot) = shadow {
-            if quotes.len() != instruments.len() {
-                slot.receipt_gap();
-            }
-            slot.receipts(quotes);
-        }
-        return Ok(ReadOutcome::from_evidence(&evidence));
-    }
-    if let Some(slot) = shadow {
-        slot.receipts(
-            quotes
-                .iter()
-                .filter(|(key, _)| {
-                    nivra_core::market::Segment::from_key(key)
-                        == Some(nivra_core::market::Segment::NseEq)
-                })
-                .map(|(key, quote)| (key.clone(), quote.clone()))
-                .collect(),
-        );
-    }
     let purpose = if matches!(target, QuoteReadTarget::Scan(_)) {
         "scanner"
     } else {
@@ -520,7 +490,7 @@ pub(super) fn apply_executable_quotes(
             update_regime_references(scan, &rows, receipt, event_config);
             Some((scan, false))
         }
-        QuoteReadTarget::Held { depth_sink: None } | QuoteReadTarget::Shadow => None,
+        QuoteReadTarget::Held { depth_sink: None } => None,
     };
     let archive=serde_json::json!({"source":"upstox-readonly-v1","purpose":purpose,"requested_ms":requested,"received_ms":receipt,"body":raw}).to_string();
     let evidence = stage_quote(writer, purpose, receipt, &archive);

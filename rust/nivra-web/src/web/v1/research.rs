@@ -63,24 +63,58 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
         .as_deref()
         .ok_or("research_store_unavailable")
         .and_then(|root| {
+            use nivra_store::research_v3::{ArenaStore, IdeaStatus};
             let store = nivra_store::research_memory::Store::open_read_only(root)
                 .map_err(|error| error.0)?;
-            let history = store
-                .history(&nivra_store::research_memory::HistoryQuery {
-                    campaign_id: None,
-                    family: None,
-                    mechanism: None,
-                    parent_experiment_id: None,
-                    before_id: None,
+            let arenas = ArenaStore::read_only(
+                nivra_store::research_memory::Store::open_read_only(root)
+                    .map_err(|error| error.0)?
+                    .into_connection(),
+            );
+            let findings = store
+                .findings(&nivra_store::research_memory::FindingQuery {
                     limit: MAX_IDEAS,
+                    ..Default::default()
                 })
                 .map_err(|error| error.0)?;
-            let ideas = history.ideas.iter().map(|idea| idea.id).collect::<Vec<_>>();
-            let lineage = store.lineage(&ideas).map_err(|error| error.0)?;
-            Ok((history, lineage))
+            let ideas: Vec<Value> = arenas
+                .ideas(
+                    None,
+                    &[
+                        IdeaStatus::Open,
+                        IdeaStatus::Testing,
+                        IdeaStatus::Promising,
+                        IdeaStatus::Exhausted,
+                        IdeaStatus::Blocked,
+                    ],
+                )
+                .map_err(|error| error.0)?
+                .into_iter()
+                .rev()
+                .take(MAX_IDEAS)
+                .map(|(id, i)| {
+                    json!({"id":id,"arena":i.arena,"move":i.move_kind,"path":i.path,
+                        "hypothesis":i.hypothesis,"falsifier":i.falsifier,"status":i.status,
+                        "note":i.note,"night":i.night_id,"created_ms":i.created_ms})
+                })
+                .collect();
+            let events = arenas.events(None, MAX_IDEAS).map_err(|error| error.0)?;
+            let promotions: Vec<Value> = arenas
+                .promotions()
+                .map_err(|error| error.0)?
+                .into_iter()
+                .map(|p| {
+                    json!({"candidate_id":p.candidate_id,"arena":p.arena,"strategy_id":p.strategy_id,
+                        "state":p.state,"reason":p.reason,"since_ms":p.since_ms})
+                })
+                .collect();
+            Ok((
+                json!({"findings":findings,"ideas":ideas,"events":events}),
+                json!({"promotions":promotions}),
+            ))
         });
     let (memory, mut lineage) = match record {
-        Ok((history, lineage)) => (json!(history), json!(lineage)),
+        Ok((memory, lineage)) => (memory, lineage),
         Err(reason) => (
             json!({"unavailable":true,"reason":reason}),
             json!({"unavailable":true,"reason":reason}),

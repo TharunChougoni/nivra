@@ -1,0 +1,491 @@
+//! What scores a frozen candidate in one arena and tier. The protocol in
+//! [`super::arena`] never reads market data itself: it asks an
+//! [`ArenaRunner`] for [`Evidence`], so the engines stay behind one seam.
+//!
+//! | Arena | Explore | Validate |
+//! | --- | --- | --- |
+//! | `cash_swing` | `archive_bars` on the 70% split and the explore range | `archive_bars` on the 30% split and the validate block |
+//! | `cash_intraday` | `minute_replay` proxy on the 70% split | `quote_replay` on recorded quotes at the frozen latency, plus a stress run |
+//! | `options:*` | `option_backtest` on the explore block, normal and double spread | the recent block and the pinned 2017–2020 challenge |
+use super::settings::{ArenaSettings, OPTIONS_PRIMARY_RELEASE};
+use crate::runtime::harness::research::{self as harness, CandidateComputeSettings};
+use crate::runtime::planner::PlannerConfig;
+use crate::runtime::{Config, Result};
+use chrono::{Months, NaiveDate};
+use nivra_core::finance::{Amount, Money};
+use nivra_core::market::Segment;
+use nivra_core::research::{ArenaId, DateRange, Evidence, PartitionSpec, SpreadScenario, Tier};
+use nivra_core::time::ist_midnight_ms;
+use nivra_research::{archive_bars, minute_replay, option_backtest};
+use nivra_store::market_archive::{self, BarUnit, BarWindow, ReleaseRef};
+use nivra_store::research_jobs::BacktestWindows;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// One frozen run: the candidate's code and params on the partition's data
+/// for `tier`. Nothing here is chosen by the model.
+pub(crate) struct Run<'a> {
+    pub arena: ArenaId,
+    pub tier: Tier,
+    pub spec: &'a PartitionSpec,
+    pub settings: &'a ArenaSettings,
+    pub source: &'a str,
+    pub params: &'a Value,
+}
+
+/// What a run produced. `report` and `summary` are what the library
+/// registers a promoted version from.
+pub(crate) struct Ran {
+    pub evidence: Evidence,
+    pub diagnostics: Value,
+    pub report: Option<Vec<u8>>,
+    pub summary: Value,
+}
+
+pub(crate) trait ArenaRunner {
+    /// The evaluator identity explore and validate evaluations are keyed by.
+    fn engine_sha256(&self, arena: ArenaId) -> String;
+    fn run(
+        &self,
+        c: &Config,
+        cfg: &PlannerConfig,
+        run: &Run<'_>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Ran>;
+}
+
+/// The production engines over the market archive.
+pub(crate) struct Archive;
+
+impl ArenaRunner for Archive {
+    fn engine_sha256(&self, arena: ArenaId) -> String {
+        match arena {
+            ArenaId::CashSwing => archive_bars::evaluator_sha256(),
+            ArenaId::CashIntraday => minute_replay::evaluator_sha256(),
+            _ => option_backtest::evaluator_sha256(),
+        }
+    }
+
+    fn run(
+        &self,
+        c: &Config,
+        cfg: &PlannerConfig,
+        run: &Run<'_>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Ran> {
+        match (run.arena, run.tier) {
+            (ArenaId::CashSwing, _) => swing(c, cfg, run, stop),
+            (ArenaId::CashIntraday, Tier::Explore) => minute(c, run, stop),
+            (ArenaId::CashIntraday, Tier::Validate) => quotes(c, cfg, run, stop),
+            _ => options(c, run, stop),
+        }
+    }
+}
+
+/// The candidate compute limits every loop evaluation runs under.
+pub(crate) fn candidate_settings(cfg: &PlannerConfig) -> Result<CandidateComputeSettings> {
+    cfg.research_tools
+        .as_ref()
+        .ok_or("autoresearch_research_tools_missing")?
+        .candidate_compute
+        .clone()
+        .filter(|candidate| candidate.enabled)
+        .ok_or_else(|| "candidate_compute_disabled".into())
+}
+
+/// The tier's single scored range: explore, or the non-historical validate block.
+fn scored_range(run: &Run<'_>) -> Result<DateRange> {
+    match run.tier {
+        Tier::Explore => Ok(run.spec.explore),
+        Tier::Validate => run
+            .spec
+            .validate
+            .iter()
+            .copied()
+            .find(|r| !run.spec.historical_challenge(*r))
+            .ok_or_else(|| "partition_validate_missing".into()),
+    }
+}
+
+fn months_before(day: NaiveDate, months: u32) -> Result<NaiveDate> {
+    day.checked_sub_months(Months::new(months))
+        .ok_or_else(|| "partition_range_invalid".into())
+}
+
+fn end_ms(day: NaiveDate) -> Result<i64> {
+    Ok(ist_midnight_ms(day.succ_opt().ok_or("partition_range_invalid")?) - 1)
+}
+
+fn pinned(settings: &ArenaSettings, prefix: &str) -> Option<ReleaseRef> {
+    settings
+        .release_refs
+        .iter()
+        .find(|r| r.name.starts_with(prefix))
+        .map(|r| ReleaseRef::pinned(r.name.clone(), r.manifest_sha256.clone()))
+}
+
+/// `archive_bars` on official daily bars. Explore warms up on its first year
+/// and scores the rest as three folds; validate warms up on the six months
+/// before its block and scores the block as one independent book.
+fn swing(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
+    let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
+    let range = scored_range(run)?;
+    let (from, selection_from) = match run.tier {
+        Tier::Explore => (
+            range.from,
+            range
+                .from
+                .checked_add_months(Months::new(12))
+                .ok_or("partition_range_invalid")?,
+        ),
+        Tier::Validate => (months_before(range.from, 6)?, range.from),
+    };
+    if selection_from >= range.to {
+        return Err("partition_range_too_short".into());
+    }
+    let capital = c.sleeves.cash_swing.capital;
+    if capital <= Amount::ZERO {
+        return Err("cash_sleeve_capital_required".into());
+    }
+    let window = BarWindow {
+        unit: BarUnit::Day,
+        from,
+        to: range.to,
+        instruments: None,
+        price_basis: Default::default(),
+    };
+    let splits = BacktestWindows {
+        training_from_ms: ist_midnight_ms(from),
+        training_to_ms: ist_midnight_ms(selection_from) - 1,
+        selection_from_ms: ist_midnight_ms(selection_from),
+        selection_to_ms: end_ms(range.to)?,
+    };
+    let span = (splits.selection_to_ms - splits.selection_from_ms) / 3;
+    let folds = [
+        splits.selection_from_ms + span,
+        splits.selection_from_ms + 2 * span,
+    ];
+    let mut db = crate::runtime::market_archive::connect(archive)
+        .map_err(|_| "archive_connection_failed")?;
+    let release = pinned(run.settings, "nse_daily");
+    let (release, snapshot) = match &release {
+        None => (
+            None,
+            market_archive::bar_snapshot(&mut db, &window, SNAPSHOT_BUDGET)
+                .map_err(|_| "archive_bars_snapshot_unavailable")?,
+        ),
+        Some(release) => {
+            let (info, snapshot) = market_archive::research_history::daily_snapshot(
+                &mut db,
+                release,
+                &window,
+                SNAPSHOT_BUDGET,
+            )
+            .map_err(|_| "archive_bars_snapshot_unavailable")?;
+            (
+                Some(ReleaseRef::pinned(info.name, info.manifest_sha256)),
+                snapshot,
+            )
+        }
+    };
+    let candidate = candidate_settings(cfg)?;
+    let mut request = harness::bar_request(
+        archive,
+        window,
+        splits,
+        capital,
+        c.paper_costs.clone().ok_or("paper_costs_required")?,
+        run.params.clone(),
+        &candidate,
+    )
+    .ok_or("candidate_archive_bars_invalid")?;
+    request.release = release;
+    request.instrument_split = run.spec.instrument_split.clone().map(|s| (s, run.tier));
+    request.qualification = Some(archive_bars::Qualification {
+        snapshot,
+        fold_boundaries_ms: (run.tier == Tier::Explore).then_some(folds),
+        embargo_sessions: 1,
+    });
+    let wall = match candidate.unit_wall_millis {
+        0 => candidate.wall_millis,
+        unit => candidate.wall_millis.min(unit),
+    };
+    let budget = Duration::from_millis(wall.into()).min(Duration::from_secs(600));
+    let Some(_slot) = harness::compute_slot(c)? else {
+        return Err("research_compute_busy".into());
+    };
+    let worker = harness::worker_program()?;
+    let report = archive_bars::run_stoppable(&request, run.source, &worker, &mut db, budget, stop)?;
+    let evidence = archive_bars::report_evidence(&report)?;
+    let diagnostics = archive_bars::report_diagnostics(&report)
+        .map(|d| json!(d))
+        .unwrap_or(Value::Null);
+    Ok(Ran {
+        evidence,
+        summary: diagnostics.clone(),
+        diagnostics,
+        report: Some(report),
+    })
+}
+
+/// How long one snapshot read of a run window may take.
+const SNAPSHOT_BUDGET: Duration = Duration::from_secs(20);
+
+/// The trading session before `day`, so a minute replay has one session of
+/// liquidity to rank its first universe by.
+fn previous_session(c: &Config, day: NaiveDate) -> Result<NaiveDate> {
+    let mut at = day;
+    for _ in 0..15 {
+        at = at.pred_opt().ok_or("partition_range_invalid")?;
+        if c.is_trading_day(at)? {
+            return Ok(at);
+        }
+    }
+    Err("calendar_session_missing".into())
+}
+
+/// The causal `minute_replay` proxy on the explore split. Both legs pay the
+/// paper MIS book's costs and everything squares off by 15:15.
+fn minute(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
+    let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
+    let range = scored_range(run)?;
+    let instruments = crate::runtime::wide::history_instruments(c)?
+        .into_iter()
+        .map(|i| (i.key.clone(), i))
+        .collect();
+    let request = minute_replay::Request {
+        strategy: option_backtest::Strategy {
+            source: run.source.to_owned(),
+            params: run.params.clone(),
+        },
+        budget: crate::runtime::strategy::worker::WorkerConfig::default().budget(),
+        capital: c.sleeves.cash_intraday.capital,
+        fees: c.paper_costs.clone().ok_or("paper_costs_required")?,
+        sizing: c.sleeves.cash_intraday.sizing.clone(),
+        mis: c.sleeves.mis_window(),
+        decision_latency_ms: run.settings.decision_latency_ms,
+        spread_bps: run.settings.spread_bps,
+        universe_size: run.settings.universe_size,
+        instrument_split: run.spec.instrument_split.clone().map(|s| (s, run.tier)),
+        instruments,
+        from: range.from,
+        to: range.to,
+    };
+    let warmup = previous_session(c, range.from)?;
+    let Some(_slot) = harness::compute_slot(c)? else {
+        return Err("research_compute_busy".into());
+    };
+    let mut db = crate::runtime::market_archive::connect(archive)
+        .map_err(|_| "archive_connection_failed")?;
+    let report = minute_replay::run_stoppable(&mut db, &request, warmup, stop)?;
+    let diagnostics = json!({"proxy":report.proxy,"fills":report.fills.len(),
+        "double_spread_fills":report.double_spread_fills.len(),"sessions":report.universes.len()});
+    Ok(Ran {
+        evidence: report.evidence,
+        summary: diagnostics.clone(),
+        diagnostics,
+        report: None,
+    })
+}
+
+/// Recorded-quote replay of the validate block at the frozen latency, then a
+/// stress run at double latency and double slippage. Both runs read the same
+/// sessions; neither registers anything.
+fn quotes(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
+    let range = scored_range(run)?;
+    let mut sessions = Vec::new();
+    let mut day = range.from;
+    while day <= range.to {
+        if c.is_trading_day(day)? {
+            sessions.push(day);
+        }
+        day = day.succ_opt().ok_or("partition_range_invalid")?;
+    }
+    let (first, last) = (
+        *sessions.first().ok_or("quote_tape_sessions_missing")?,
+        *sessions.last().ok_or("quote_tape_sessions_missing")?,
+    );
+    let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
+    let receipt_id = {
+        let mut db = crate::runtime::market_archive::connect(archive)
+            .map_err(|_| "archive_connection_failed")?;
+        market_archive::quote_watermark(&mut db).map_err(|_| "archive_quote_read_failed")?
+    };
+    if receipt_id == 0 {
+        return Err("quote_tape_missing".into());
+    }
+    let candidate = candidate_settings(cfg)?;
+    let worker = cfg.effective_strategy_worker();
+    let replay = |latency_ms: u64, slippage: Option<Money>| -> Result<(Vec<u8>, Value)> {
+        let Some(slot) = harness::compute_slot(c)? else {
+            return Err("research_compute_busy".into());
+        };
+        let mut book = c.clone();
+        if let (Some(costs), Some(slippage)) = (book.paper_costs.as_mut(), slippage) {
+            costs.slippage_bps = slippage;
+        }
+        let args = harness::BacktestArgs {
+            task_key: format!(
+                "arena-{}",
+                &nivra_core::replay::digest(run.source.as_bytes())[..16]
+            ),
+            strategy: None,
+            hypothesis: "arena validation".into(),
+            source: run.source.to_owned(),
+            params: run.params.clone(),
+            dataset_id: harness::RECENT_ARCHIVE_DATASET_ID.into(),
+            training_from_ms: ist_midnight_ms(first) - 2,
+            training_to_ms: ist_midnight_ms(first) - 1,
+            selection_from_ms: ist_midnight_ms(first),
+            selection_to_ms: end_ms(last)?,
+            archive_daily_window: None,
+            as_of_receipt_id: Some(receipt_id),
+            archive_bars: None,
+        };
+        let mut report = None;
+        let value = harness::strategy_backtest(
+            &book,
+            cfg,
+            &candidate,
+            &args,
+            crate::runtime::millis(),
+            stop,
+            Some(harness::ReplayGate {
+                validation_split: run.spec.instrument_split.clone(),
+                replay_universe_size: run.settings.universe_size,
+                decision_latency_ms: latency_ms,
+                sessions: &sessions,
+                parent: None,
+                max_drawdown_bps: 10_000,
+                sizing: &c.sleeves.cash_intraday.sizing,
+                exit_policy: &cfg.exit_policy,
+                risk_policy: &cfg.risk,
+                worker: &worker,
+                slot: &slot,
+                report: &mut report,
+            }),
+            None,
+        )?;
+        if value["status"] != "completed" {
+            return Err(value["reason"]
+                .as_str()
+                .unwrap_or("quote_replay_not_completed")
+                .to_owned()
+                .into());
+        }
+        Ok((report.ok_or("strategy_replay_report_unreadable")?, value))
+    };
+    let latency = run.settings.decision_latency_ms;
+    let (report, value) = replay(latency, None)?;
+    let mut evidence = nivra_research::quote_replay::report_evidence(&report)?;
+    let base = c
+        .paper_costs
+        .as_ref()
+        .ok_or("paper_costs_required")?
+        .slippage_bps;
+    let stressed = Money::try_from(
+        base.amount()
+            .checked_add(base.amount())?
+            .max(Amount::from_integer(i64::from(run.settings.spread_bps))),
+    )?;
+    let (stress, _) = replay(latency.saturating_mul(2).max(1), Some(stressed))?;
+    let stress = nivra_research::quote_replay::report_evidence(&stress)?;
+    let score = stress
+        .scenarios
+        .into_iter()
+        .find(|s| s.0 == SpreadScenario::Normal)
+        .map(|s| s.1)
+        .ok_or("quote_replay_stress_missing")?;
+    evidence.scenarios.push((SpreadScenario::Double, score));
+    let summary = value["summary"].clone();
+    Ok(Ran {
+        evidence,
+        diagnostics: json!({"sessions":sessions.len(),"latency_ms":latency,
+            "instrument_split":run.spec.instrument_split}),
+        report: Some(report),
+        summary,
+    })
+}
+
+/// The options book for one slot: the sleeve's costs, sizing and capital.
+pub(crate) fn option_policy(
+    c: &Config,
+    slot: Option<nivra_core::book::SessionSlot>,
+) -> Result<option_backtest::Policy> {
+    if c.sleeves.options.capital <= Amount::ZERO {
+        return Err("option_sleeve_capital_required".into());
+    }
+    Ok(option_backtest::Policy {
+        fees: c
+            .paper_costs_by_segment
+            .get(&Segment::NseFo)
+            .ok_or("option_costs_unavailable")?
+            .clone(),
+        sizing: c.sleeves.options.sizing.clone(),
+        capital: c.sleeves.options.capital,
+        session_start_minute: c.execution.session_start_minute,
+        session_end_minute: c.execution.session_end_minute,
+        slot: slot.map(|s| c.sleeves.options.slot_schedule.window(s)),
+    })
+}
+
+/// `option_backtest` at the host's spread, normal and double. Explore runs
+/// the explore block; validate runs the recent block and then the pinned
+/// 2017–2020 challenge as an independent book.
+fn options(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
+    if !c.nifty_options.enabled {
+        return Err("nifty_options_disabled".into());
+    }
+    let policy = option_policy(c, run.arena.slot())?;
+    let primary = pinned(run.settings, OPTIONS_PRIMARY_RELEASE)
+        .unwrap_or_else(|| ReleaseRef::active(OPTIONS_PRIMARY_RELEASE));
+    let request = |release: ReleaseRef, range: DateRange| option_backtest::Request {
+        release,
+        underlying: "NIFTY".into(),
+        from: range.from,
+        to: range.to,
+        strategy: option_backtest::Strategy {
+            source: run.source.to_owned(),
+            params: run.params.clone(),
+        },
+        settings: option_backtest::Settings {
+            policy: policy.clone(),
+            spread: option_backtest::Spread::Bps(run.settings.spread_bps),
+            spread_model: None,
+            budget: crate::runtime::strategy::worker::WorkerConfig::default().budget(),
+        },
+    };
+    let mut requests = vec![request(primary, scored_range(run)?)];
+    if run.tier == Tier::Validate {
+        let challenge = run
+            .settings
+            .challenge()
+            .ok_or("options_challenge_unpinned")?;
+        let range = run
+            .spec
+            .validate
+            .iter()
+            .copied()
+            .find(|r| run.spec.historical_challenge(*r))
+            .ok_or("options_challenge_unpinned")?;
+        requests.push(request(
+            ReleaseRef::pinned(challenge.name.clone(), challenge.manifest_sha256.clone()),
+            range,
+        ));
+    }
+    let Some(_slot) = harness::compute_slot(c)? else {
+        return Err("research_compute_busy".into());
+    };
+    let mut db = crate::runtime::market_archive::open(c)?;
+    let multi = option_backtest::run_blocks(&mut db, &requests, stop)?;
+    let primary = &multi.blocks[0];
+    let summary = crate::runtime::strategy_library::options::summary(&primary.report)?;
+    Ok(Ran {
+        diagnostics: json!({"blocks":multi.blocks.iter().map(|b| json!({
+            "release":b.report.release,"sessions":b.report.sessions,"acceptance":b.acceptance}))
+            .collect::<Vec<_>>()}),
+        report: Some(serde_json::to_vec(&primary.report)?),
+        summary,
+        evidence: multi.evidence,
+    })
+}

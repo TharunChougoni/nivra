@@ -1,6 +1,8 @@
 //! Owner projections. Keep the ledger, control records and report digests private.
 use super::*;
+use nivra_core::research::PromotionState;
 use nivra_store::research_memory::Store;
+use nivra_store::research_v3::ArenaStore;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,11 +86,27 @@ pub(super) fn read(
             return Ok(json!({"v":1,"rows":store.decision_results().map_err(|e|e.0)?}));
         }
         if matches!(route, Route::Progress) {
-            let nights=store.funnel_before(NaiveDate::from_ymd_opt(9999,12,31).ok_or("date_invalid")?,14).map_err(|e|e.0)?.into_iter().map(|n|json!({
-                "night":n.night,"plan_state":n.plan_state,"goal_turns":n.goal_turns,"blocking_reason":n.blocking_reason,
-                "backtests":{"bars":n.bar_backtests,"minute":n.minute_backtests,"quote_replay":n.quote_replay_backtests,"option":n.option_backtests,"total":n.backtests()},
-                "passed_holdout":n.passed_holdout,"verdicts":n.verdicts,"registrations":n.registrations,"progressed":n.progressed()
-            })).collect::<Vec<_>>();
+            let arenas = ArenaStore::read_only(
+                Store::open_read_only(&path)
+                    .map_err(|e| e.0)?
+                    .into_connection(),
+            );
+            let mut nights = vec![];
+            for night in arenas.recent_nights(14).map_err(|e| e.0)? {
+                let Some(day) = arenas.day(night).map_err(|e| e.0)? else {
+                    continue;
+                };
+                let explore: i64 = day.counters["explore"]
+                    .as_object()
+                    .map_or(0, |m| m.values().filter_map(Value::as_i64).sum());
+                nights.push(json!({
+                    "night":night,"kind":day.night.kind,"plan_state":day.plan_state,"replans":day.replans,
+                    "goal_turns":day.counters["goal_turns"].as_i64().unwrap_or(0),
+                    "blocking_reason":day.stop_reason,"blocked_arenas":day.counters["blocked"],
+                    "quotas":day.quotas,"explore":day.counters["explore"],
+                    "backtests":{"total":explore},"progressed":explore > 0
+                }));
+            }
             return Ok(json!({"v":1,"nights":nights,"jobs":store.job_counts().map_err(|e|e.0)?}));
         }
         let controls = controls(root)?;
@@ -105,24 +123,40 @@ pub(super) fn read(
                 policy,
             )
         };
-        let mut keys = store.qualifications().map_err(|e| e.0)?;
-        keys.sort_by_key(|k| (k.sleeve.as_str(), k.slot.map(|s| s.as_str())));
+        let arenas = ArenaStore::read_only(
+            Store::open_read_only(&path)
+                .map_err(|e| e.0)?
+                .into_connection(),
+        );
+        let mut keys = arenas.promotions().map_err(|e| e.0)?;
+        keys.sort_by_key(|p| {
+            (
+                p.arena.sleeve().as_str(),
+                p.arena.slot().map(|s| s.as_str()),
+            )
+        });
         let sessions = store.score_sessions(days).map_err(|e| e.0)?;
         let mut rows = vec![];
         let mut next = None;
         for key in keys {
-            let sleeve = key.sleeve.as_str();
-            let q = &key.qualification;
-            let running = key.slot.is_none_or(|k| slot == k.as_str())
+            let sleeve = key.arena.sleeve().as_str();
+            let slot_of = key.arena.slot();
+            let running = slot_of.is_none_or(|k| slot == k.as_str())
                 && sleeves.as_array().into_iter().flatten().any(|s| {
                     s["sleeve"] == sleeve
                         && s["entries"]["writers"]
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .any(|w| w["kind"] == "strategy_run" && w["id"] == key.version)
+                            .any(|w| w["kind"] == "strategy_run" && w["id"] == key.strategy_id)
                 });
-            let stage = if running { "running" } else { q.rung.as_str() };
+            let rung = match key.state {
+                PromotionState::Forward => "candidate",
+                PromotionState::Eligible | PromotionState::Probation => "eligible",
+                PromotionState::Demoted => "demoted",
+                PromotionState::Retired => "retired",
+            };
+            let stage = if running { "running" } else { rung };
             if query.is_some_and(|f| {
                 f.get("sleeve").is_some_and(|v| v != sleeve)
                     || f.get("stage").is_some_and(|v| v != stage)
@@ -137,11 +171,18 @@ pub(super) fn read(
                 next = Some((page_offset(query.unwrap(), "cursor")? + limit).to_string());
                 break;
             }
-            let scores=store.recent_scores(&key,days).map_err(|e|e.0)?.into_iter().filter(|s|query.is_none()||sessions.contains(&s.session)).map(|s|json!({
+            let forward = arenas
+                .forward_rows_for_candidate(key.candidate_id)
+                .map_err(|e| e.0)?;
+            let all = store
+                .version_scores(&key.strategy_id, key.arena.sleeve(), slot_of)
+                .map_err(|e| e.0)?;
+            let first_session = all.first().map(|s| s.session);
+            let scores=all.into_iter().rev().take(days as usize).filter(|s|query.is_none()||sessions.contains(&s.session)).map(|s|json!({
                 "session":s.session,"net_pnl":s.net_pnl,"trades":s.trades,"drawdown_bps":s.drawdown_bps,"actions":s.actions,"refusals":s.refusals,"failures":s.failures,"regime_tags":s.regime_tags,"inconclusive":s.inconclusive,
-                "breach":(s.inconclusive.is_none() && policy.clean(&s).is_err()) || (q.session==Some(s.session) && matches!(q.reason.as_str(),"shadow_refusals_over_limit"|"demoted_drawdown"|"demoted_strategy_failures"))
+                "breach":s.inconclusive.is_none() && policy.clean(&s).is_err()
             })).collect::<Vec<_>>();
-            rows.push(json!({"version":key.version,"sleeve":sleeve,"slot":key.slot,"rung":q.rung.as_str(),"stage":stage,"reason":q.reason,"clean_sessions":q.clean_sessions,"required_sessions":q.required_sessions,"at_ms":key.at_ms,"pinned":controls.pinned.get(sleeve)==Some(&key.version),"disabled":controls.disabled.contains(&key.version),"first_session":store.first_score(&key).map_err(|e|e.0)?,"scores":scores}));
+            rows.push(json!({"version":key.strategy_id,"arena":key.arena,"sleeve":sleeve,"slot":slot_of,"rung":rung,"state":key.state,"stage":stage,"reason":key.reason,"clean_sessions":forward.len(),"required_sessions":null,"at_ms":key.since_ms,"pinned":controls.pinned.get(sleeve)==Some(&key.strategy_id),"disabled":controls.disabled.contains(&key.strategy_id),"first_session":first_session,"scores":scores}));
         }
         Ok::<_, &str>(json!({"v":1,"rows":rows,"sessions":sessions,"next":next}))
     })();

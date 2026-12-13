@@ -6,9 +6,11 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 mod migrate;
 mod planning;
 mod promotion;
+mod queries;
 pub use migrate::*;
 pub use planning::*;
 pub use promotion::*;
+pub use queries::*;
 #[cfg(test)]
 mod tests;
 
@@ -266,6 +268,30 @@ impl ArenaStore {
         let tier = grant.tier();
         if let Some(g) = &grant.policy {
             check_look(&tx, k, g)?;
+        }
+        // A failed run is infrastructure, not evidence: the same frozen
+        // evaluation runs again without spending another trial.
+        let retried = tx.execute(
+            "UPDATE evaluation SET state='reserved', lease_generation=?5, reason=NULL, updated_ms=?6
+             WHERE candidate_id=?1 AND partition_id=?2 AND tier=?3 AND engine_sha256=?4 AND state='failed'",
+            params![
+                k.candidate_id,
+                k.partition_id,
+                tier.as_str(),
+                k.engine_sha256,
+                k.lease_generation,
+                now
+            ],
+        )?;
+        if retried == 1 {
+            let id = tx.query_row(
+                "SELECT id FROM evaluation WHERE candidate_id=?1 AND partition_id=?2 AND tier=?3 AND engine_sha256=?4",
+                params![k.candidate_id, k.partition_id, tier.as_str(), k.engine_sha256],
+                |r| r.get(0),
+            )?;
+            expose(&tx, &spec, tier, now)?;
+            tx.commit()?;
+            return Ok(id);
         }
         let sql = "INSERT INTO evaluation(candidate_id, partition_id, tier, engine_sha256, lease_generation,
              state, created_ms, updated_ms) VALUES(?1, ?2, ?3, ?4, ?5, 'reserved', ?6, ?6) ON CONFLICT

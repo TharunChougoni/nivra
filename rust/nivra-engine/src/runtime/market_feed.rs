@@ -66,9 +66,8 @@ pub(super) fn subscription_keys(
 
 /// What socket B should carry besides the derivative families.
 pub(super) struct Demand<'a> {
-    /// Held positions, then shadow holdings beyond them. Never dropped.
+    /// Held positions. Never dropped.
     pub held: &'a [Instrument],
-    pub extra_shadow_slots: usize,
     /// The tradeable option chain.
     pub chain: &'a [Instrument],
     /// The strategy and ranking shortlist, best first.
@@ -240,10 +239,7 @@ impl Worker {
             return Ok(());
         };
         let held: BTreeSet<String> = demand.held.iter().map(|i| i.key.clone()).collect();
-        let slots = self
-            .settings
-            .shortlist_size
-            .saturating_add(demand.extra_shadow_slots);
+        let slots = self.settings.shortlist_size;
         let shortlist: Vec<String> = demand
             .ranked
             .into_iter()

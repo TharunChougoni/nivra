@@ -7,7 +7,9 @@
 //! the book is marked at the official close against its value at the
 //! previous close. An order the open could not fill is a
 //! refusal: the simulated book then differs from the replay book the plan
-//! targeted.
+//! targeted. The simulated book is kept after every session and the next
+//! session starts from it, so refusals and drift compound as they would on
+//! paper instead of resetting to the replay book each night.
 use super::{Due, Key, Outcome, transient};
 use crate::runtime::Result;
 use crate::runtime::strategy_library::choice;
@@ -15,7 +17,7 @@ use nivra_core::book::{SleeveId, SwingOpenRun, simulate_swing_open};
 use nivra_core::finance::Amount;
 use nivra_core::qualification::{Evidence, ScoreboardRow, bps_of};
 use nivra_store::market_archive::{BarUnit, BarWindow, read_source_batches};
-use nivra_store::research_memory::Store;
+use nivra_store::research_memory::{Store, SwingShadow};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -93,11 +95,18 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
             return Ok(Outcome::Scored("scoreboard_swing"));
         }
     };
+    // The book the version held after the basis session, when the scoreboard
+    // ran it then; otherwise its replay book.
+    let kept: Option<ShadowBook> = store
+        .swing_shadow(version)?
+        .filter(|shadow| shadow.session == basis)
+        .and_then(|shadow| serde_json::from_slice(&shadow.state).ok());
     let symbols: Vec<String> = plan
         .orders
         .iter()
         .map(|o| o.symbol.clone())
         .chain(plan.replay_holdings.keys().cloned())
+        .chain(kept.iter().flat_map(|book| book.holdings.keys().cloned()))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -117,15 +126,22 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
         }
     };
     let capital = c.sleeves.cash_swing.capital;
-    let cash_paise =
-        nivra_core::finance::Money::try_from(plan.replay_cash.checked_add(plan.replay_unsettled)?)
+    let (holdings, cash_paise) = match kept {
+        Some(book) => (book.holdings, book.cash_paise),
+        None => (
+            plan.replay_holdings.clone(),
+            nivra_core::finance::Money::try_from(
+                plan.replay_cash.checked_add(plan.replay_unsettled)?,
+            )
             .ok()
             .and_then(|money| money.to_paise())
-            .ok_or("swing_dry_run_invalid")?;
+            .ok_or("swing_dry_run_invalid")?,
+        ),
+    };
     let costs = c.paper_costs.as_ref().ok_or("paper_costs_required")?;
     let result = simulate_swing_open(&SwingOpenRun {
         orders: &plan.orders,
-        holdings: &plan.replay_holdings,
+        holdings: &holdings,
         cash_paise,
         basis_close: &bars.basis_close,
         bars: &bars.session,
@@ -153,7 +169,25 @@ pub(super) fn score(due: &Due<'_>, store: &mut Store, version: &str) -> Result<O
         report_sha256: Some(plan.plan_digest.clone()),
         recorded_at_ms: due.now,
     })?;
+    store.save_swing_shadow(
+        version,
+        &SwingShadow {
+            session: due.session,
+            state: serde_json::to_vec(&ShadowBook {
+                holdings: result.holdings,
+                cash_paise: result.cash_paise,
+            })?,
+        },
+        due.now,
+    )?;
     Ok(Outcome::Scored("scoreboard_swing"))
+}
+
+/// A swing version's simulated book after a session.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ShadowBook {
+    holdings: BTreeMap<String, u64>,
+    cash_paise: i64,
 }
 
 /// The official daily bars the dry run reads, in paise.

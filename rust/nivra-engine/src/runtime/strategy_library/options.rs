@@ -20,7 +20,6 @@ use super::{
 };
 use crate::runtime::Result;
 use nivra_core::book::{SessionSlot, SleeveId};
-use nivra_core::qualification::Rung;
 use nivra_research::option_backtest::{Metrics, Report};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,8 +28,6 @@ use std::fs;
 const OPTIONS_ENTRY_VERSION: u32 = 2;
 /// The directory each accepted options version is published in.
 pub(crate) const ENTRIES: &str = "options-entries";
-
-pub(crate) use nivra_research::option_backtest::option_backtest_accepted;
 
 /// One accepted options version, bound to the session slot its backtest proved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,7 +59,7 @@ pub(crate) fn metrics(m: &Metrics) -> Result<Value> {
 }
 
 /// The backtest summary an entry keeps.
-fn summary(report: &Report) -> Result<Value> {
+pub(crate) fn summary(report: &Report) -> Result<Value> {
     Ok(json!({
         "release": report.release,
         "slot": report.slot,
@@ -108,18 +105,20 @@ fn parse_entry_file_name(name: &str) -> Option<(SessionSlot, &str)> {
 impl Library {
     /// Register an options backtest that passed the gate for its session slot.
     /// A repeat of the same slot, source and params keeps the first entry.
+    /// Register a version the arena protocol validated for `slot`. The
+    /// promotion outbox is the only caller; the validate gate already judged
+    /// `report_bytes`, the primary block's backtest.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn register_options(
         &self,
         source: &[u8],
         params: &Value,
-        report: &Report,
+        slot: SessionSlot,
+        report_bytes: &[u8],
+        summary: Value,
         author: Author,
         now: i64,
     ) -> Result<(OptionsEntry, RegistrationStatus)> {
-        if !option_backtest_accepted(report).passed {
-            return Err("option_backtest_not_accepted".into());
-        }
-        let slot = report.slot.ok_or("option_backtest_slot_required")?.slot;
         let source_sha256 = digest(source);
         let review =
             review::review_source(source, self.cached_review(&source_sha256).as_ref(), now)
@@ -129,8 +128,7 @@ impl Library {
         if let Some(entry) = self.options_entry_for_slot(slot, &id)? {
             return Ok((entry, RegistrationStatus::AlreadyRegistered));
         }
-        let report_bytes = artifact_bytes(report)?;
-        let report_sha256 = digest(&report_bytes);
+        let report_sha256 = digest(report_bytes);
         write_new(
             &self.dir("sources")?,
             &format!("{source_sha256}.luau"),
@@ -139,7 +137,7 @@ impl Library {
         write_new(
             &self.dir("reports")?,
             &format!("{report_sha256}.json"),
-            &report_bytes,
+            report_bytes,
         )?;
         self.save_review(&review)?;
         let entry = OptionsEntry {
@@ -150,7 +148,7 @@ impl Library {
             params: params.clone(),
             author,
             report_sha256,
-            summary: summary(report)?,
+            summary,
             review,
             registered_at_ms: now,
         };
@@ -298,8 +296,9 @@ impl Library {
         let mut selectable = Vec::new();
         for entry in self.options_entries()?.into_iter().rev() {
             if slot.is_some_and(|want| entry.slot != want)
-                || rungs.rung(&entry.strategy_id, SleeveId::Options, Some(entry.slot))
-                    != Rung::Eligible
+                || !rungs
+                    .rung(&entry.strategy_id, SleeveId::Options, Some(entry.slot))
+                    .qualified()
             {
                 continue;
             }
@@ -335,10 +334,10 @@ impl Library {
         if let Some(reason) = self.options_refusal(&entry)? {
             return Ok(Err(reason));
         }
-        if self
+        if !self
             .rungs()?
             .rung(&entry.strategy_id, SleeveId::Options, Some(entry.slot))
-            != Rung::Eligible
+            .qualified()
         {
             return Ok(Err("strategy_not_qualified"));
         }

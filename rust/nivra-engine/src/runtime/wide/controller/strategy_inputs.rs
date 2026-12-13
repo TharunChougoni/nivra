@@ -11,7 +11,6 @@ pub(super) struct Inputs {
     selected_for: Option<String>,
     refreshed_at: Option<i64>,
     pinned: BTreeSet<String>,
-    shadow_held: BTreeMap<String, Instrument>,
     pushed: BTreeMap<String, (i64, i64)>,
     rest: BTreeMap<String, (i64, i64)>,
 }
@@ -149,9 +148,7 @@ impl Inputs {
                 && self.rest.get(key) != Some(&clock(&quote))
             {
                 self.rest.insert(key.clone(), clock(&quote));
-                relevant |= self.pinned.contains(key)
-                    || self.shadow_held.contains_key(key)
-                    || self.selection.keys().contains(key);
+                relevant |= self.pinned.contains(key) || self.selection.keys().contains(key);
             }
         }
         relevant
@@ -178,14 +175,6 @@ impl Controller {
         let runs_options = self.runs.contains_key(&SleeveId::Options);
         let run = self.runs.get_mut(&SleeveId::CashIntraday);
         let id = run.as_ref().and_then(|run| run.desired_id());
-        let shadow_held: BTreeMap<_, _> = run
-            .as_ref()
-            .map(|run| run.shadow_held())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|instrument| (instrument.key.clone(), instrument))
-            .collect();
-        let shadow_changed = inputs.shadow_held != shadow_held;
         let switched = inputs.selected_for.as_deref() != id;
         let held_changed = inputs.pinned.len() != self.p.positions.len()
             || self
@@ -193,11 +182,7 @@ impl Controller {
                 .positions
                 .keys()
                 .any(|key| !inputs.pinned.contains(key));
-        if !switched
-            && !held_changed
-            && !shadow_changed
-            && !inputs.refresh_due(now, id.is_some(), ranked)
-        {
+        if !switched && !held_changed && !inputs.refresh_due(now, id.is_some(), ranked) {
             return Ok(());
         }
         if switched {
@@ -207,7 +192,6 @@ impl Controller {
         if held_changed {
             inputs.pinned = self.p.positions.keys().cloned().collect();
         }
-        inputs.shadow_held = shadow_held;
         let slots = self
             .feed_worker
             .as_ref()
@@ -224,11 +208,9 @@ impl Controller {
         inputs.refreshed_at = Some(now);
 
         let selected = inputs.selection.keys();
-        inputs.pushed.retain(|key, _| {
-            inputs.pinned.contains(key)
-                || inputs.shadow_held.contains_key(key)
-                || selected.contains(key)
-        });
+        inputs
+            .pushed
+            .retain(|key, _| inputs.pinned.contains(key) || selected.contains(key));
         let streaming = self.feed_full_live;
         if let Some(worker) = &self.feed_worker {
             let held: Vec<_> = self
@@ -236,27 +218,13 @@ impl Controller {
                 .positions
                 .values()
                 .map(|p| p.instrument.clone())
-                .chain(
-                    inputs
-                        .shadow_held
-                        .values()
-                        .filter(|i| !inputs.pinned.contains(&i.key))
-                        .take(
-                            crate::runtime::subscription_plan::SocketMode::Full
-                                .limit()
-                                .saturating_sub(inputs.pinned.len()),
-                        )
-                        .cloned(),
-                )
                 .collect();
             worker.set_full_demand(market_feed::Demand {
                 held: &held,
-                extra_shadow_slots: held.len().saturating_sub(inputs.pinned.len()),
                 chain: &self.option_instruments,
                 ranked: selected.to_vec(),
                 tape: self.tape.watched().cloned().collect(),
-                notify_strategy: id.is_some()
-                    || run.as_ref().is_some_and(|run| run.shadow_slot().is_some()),
+                notify_strategy: id.is_some(),
                 notify_chain: if runs_options {
                     option_inputs::strategy_keys(&self.p, &self.index_context, &self.config)
                 } else {
@@ -306,13 +274,6 @@ impl Controller {
             self.strategy_inputs.pushed.clear();
         }
         if updates.held_dropped > 0 {
-            if let Some(slot) = self
-                .runs
-                .get(&SleeveId::CashIntraday)
-                .and_then(|run| run.shadow_slot())
-            {
-                slot.receipt_gap();
-            }
             // The queue kept the newest frames; this forces a full held read so
             // protection still sees a complete, current quote set.
             self.last_protection_read = 0;
@@ -323,19 +284,12 @@ impl Controller {
             let before = Durable::of(&self.p);
             let mut newest_held = None;
             let mut held_samples = BTreeMap::new();
-            let mut shadow_receipts = Vec::new();
-            let shadowed = self
-                .runs
-                .get(&SleeveId::CashIntraday)
-                .and_then(|run| run.shadow_slot())
-                .is_some();
             for (key, point) in updates.held {
                 let Some(instrument) = self
                     .p
                     .positions
                     .get(&key)
                     .map(|position| &position.instrument)
-                    .or_else(|| self.strategy_inputs.shadow_held.get(&key))
                 else {
                     continue;
                 };
@@ -354,9 +308,6 @@ impl Controller {
                     continue;
                 };
                 changed |= quote.bid_units > 0 && quote.ask_units > 0;
-                if shadowed {
-                    shadow_receipts.push(BTreeMap::from([(key.clone(), quote.clone())]));
-                }
                 if !self.p.positions.contains_key(&key) {
                     if let Some(quote) = sample.executable.as_mut() {
                         self.p.restore_quote_depth(&key, quote);
@@ -390,15 +341,6 @@ impl Controller {
                 }
             }
             self.scan.samples.extend(held_samples);
-            if let Some(slot) = self
-                .runs
-                .get(&SleeveId::CashIntraday)
-                .and_then(|run| run.shadow_slot())
-            {
-                for receipt in shadow_receipts {
-                    slot.receipts(receipt);
-                }
-            }
         }
 
         for (key, point) in updates.prospects {
@@ -417,15 +359,6 @@ impl Controller {
                 now,
             )?;
             changed |= accepted;
-            if let Some(slot) = self
-                .runs
-                .get(&SleeveId::CashIntraday)
-                .and_then(|run| run.shadow_slot())
-                && let Some(quote) = executable(&self.scan, &key, now)
-                && quote.receipt == point.receipt
-            {
-                slot.receipts(BTreeMap::from([(key.clone(), quote)]));
-            }
             if accepted
                 && let Some(quote) = self
                     .scan
@@ -451,18 +384,18 @@ impl Controller {
             return Ok(());
         }
         let now = millis();
-        if let Some(capture) = run.capture_top_n(&self.db, &self.config, now)? {
+        if let Some(top_n) = run.take_observation(&self.db, &self.config, now)? {
             let frozen = Frozen::capture(
                 &self.scan,
                 now,
-                capture.top_n,
+                top_n,
                 &self.p,
                 &self.strategy_inputs.selection,
                 |key| self.tradable_by_key.get(key).map(|&i| &self.tradable[i]),
                 |key| self.strategy_inputs.covered(&self.scan, key, now, full),
             );
             if !frozen.quotes.is_empty() {
-                run.start_shared(frozen, &self.p, capture, &millis);
+                run.start(frozen, &self.p, &millis);
             }
         }
         Ok(())

@@ -475,13 +475,12 @@ fn run(agent: &mut Agent, spawn: &Spawn, job: WorkerJob) -> Finished {
 fn loop_step(
     runner: &mut LaneRunner<'_>,
     context: &mut TurnContext,
-    (trading_today, sealed_today, last_sealed): (bool, bool, chrono::NaiveDate),
+    (_, sealed_today, last_sealed): (bool, bool, chrono::NaiveDate),
 ) -> Result<autoresearch::StepReport> {
     let (c, cfg) = (runner.c, runner.cfg);
     let preempt = runner.preempt.clone();
     let stop = move || preempt.load(Ordering::Acquire) || autoresearch::cli::host_pressure();
     let owner = format!("controller:{}", std::process::id());
-    let mut tape = |day| autoresearch::cli::archive_covers(c, day);
     let clock = crate::runtime::millis;
     autoresearch::step(&mut autoresearch::Step {
         c,
@@ -490,8 +489,7 @@ fn loop_step(
         clock: &clock,
         turns: &mut autoresearch::cli::RunnerTurns { runner, context },
         stop: &stop,
-        tape: &mut tape,
-        trading_today,
+        runner: &autoresearch::runner::Archive,
         sealed_today,
         last_sealed,
     })

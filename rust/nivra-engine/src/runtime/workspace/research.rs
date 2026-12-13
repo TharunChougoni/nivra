@@ -333,25 +333,3 @@ pub(crate) fn record_journal(
         .join(file);
     host_write(&tree, &rel, text.as_bytes())
 }
-
-/// Write one file of an overnight experiment to `experiments/<campaign>/<n>/`.
-pub(crate) fn record_experiment(
-    root: &WorkspaceRoot,
-    campaign: &str,
-    ordinal: u32,
-    file: &str,
-    bytes: &[u8],
-) -> Result<String> {
-    if !strategy_name_ok(campaign) || !component_ok(file) {
-        return Err("workspace_path_invalid".into());
-    }
-    let tree = host_tree(root)?;
-    let rel = PathBuf::from("experiments")
-        .join(campaign)
-        .join(format!("{ordinal:04}"))
-        .join(file);
-    if regular(&tree.join(&rel)).is_some_and(|existing| existing == bytes) {
-        return Ok(rel_display(&rel));
-    }
-    host_write(&tree, &rel, bytes)
-}

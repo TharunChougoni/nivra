@@ -27,6 +27,7 @@ impl DailyWindow {
 }
 
 pub(crate) struct ArchiveWindow {
+    pub validation_split: Option<nivra_core::research::InstrumentSplit>,
     pub max_days: i64,
     pub from_session: NaiveDate,
     pub to_session: NaiveDate,
@@ -429,6 +430,13 @@ fn archive_window_tape_with(
     let (ranked, ranking) = scope_universe(&mut db, &union, first)?;
     let mut universe = BTreeMap::<String, Instrument>::new();
     for key in ranked {
+        if window
+            .validation_split
+            .as_ref()
+            .is_some_and(|split| !split.admits(nivra_core::research::Tier::Validate, &key))
+        {
+            continue;
+        }
         if let Some(instrument) = union.get(&key) {
             universe.insert(key, instrument.clone());
         }

@@ -1,81 +1,9 @@
-CREATE TABLE IF NOT EXISTS campaign(
-  id INTEGER PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE,
-  segment TEXT NOT NULL,
-  protocol_version INTEGER NOT NULL,
-  manifest_digest TEXT NOT NULL,
-  development_from TEXT NOT NULL,
-  development_to TEXT NOT NULL,
-  selection_from TEXT NOT NULL,
-  validation_from TEXT, validation_to TEXT,
-  holdout_from TEXT, holdout_to TEXT,
-  trial_cap INTEGER NOT NULL CHECK(trial_cap > 0),
-  finalist_experiment_id INTEGER REFERENCES experiment(id),
-  holdout_state TEXT NOT NULL DEFAULT 'unopened' CHECK(holdout_state IN ('unopened','reserved','opened','retired')),
-  status TEXT NOT NULL CHECK(status IN ('active','exhausted','closed')),
-  created_at_ms INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS campaign_holdout ON campaign(segment, holdout_from, holdout_to)
-  WHERE holdout_from IS NOT NULL AND holdout_from > development_to;
-CREATE TABLE IF NOT EXISTS idea(
-  id INTEGER PRIMARY KEY,
-  campaign_id INTEGER REFERENCES campaign(id),
-  origin_request_key TEXT UNIQUE,
-  family TEXT NOT NULL,
-  regime TEXT NOT NULL CHECK(regime IN ('trend','range','unknown')),
-  mechanism_key TEXT NOT NULL,
-  hypothesis TEXT NOT NULL,
-  falsifier TEXT NOT NULL,
-  comparator TEXT NOT NULL,
-  parent_experiment_id INTEGER REFERENCES experiment(id),
-  status TEXT NOT NULL CHECK(status IN ('open','testing','kept','rejected','invalid','exhausted')),
-  repairs INTEGER NOT NULL DEFAULT 0,
-  created_at_ms INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idea_family ON idea(campaign_id, family, regime);
-CREATE TABLE IF NOT EXISTS experiment(
-  id INTEGER PRIMARY KEY,
-  campaign_id INTEGER NOT NULL REFERENCES campaign(id),
-  idea_id INTEGER NOT NULL REFERENCES idea(id),
-  parent_id INTEGER REFERENCES experiment(id),
-  stage TEXT NOT NULL CHECK(stage IN ('bars','quote_replay')),
-  source_path TEXT NOT NULL,
-  source_blob TEXT NOT NULL,
-  params_blob TEXT NOT NULL,
-  manifest_blob TEXT NOT NULL,
-  evaluator_digest TEXT NOT NULL,
-  experiment_key TEXT NOT NULL UNIQUE,
-  ordinal INTEGER NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('reserved','scored','invalid','failed')),
-  score TEXT,
-  verdict TEXT CHECK(verdict IN ('keep','reject')),
-  reason TEXT,
-  report_blob TEXT,
-  interpreted INTEGER NOT NULL DEFAULT 0,
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  UNIQUE(campaign_id, ordinal)
-);
-CREATE TABLE IF NOT EXISTS attempt(
-  id INTEGER PRIMARY KEY,
-  experiment_id INTEGER NOT NULL REFERENCES experiment(id),
-  attempt_no INTEGER NOT NULL,
-  idempotency_key TEXT NOT NULL UNIQUE,
-  job_id TEXT,
-  job_revision INTEGER,
-  lease_generation INTEGER NOT NULL,
-  deadline_ms INTEGER NOT NULL,
-  state TEXT NOT NULL CHECK(state IN ('reserved','running','succeeded','invalid','failed','preempted')),
-  failure TEXT,
-  usage TEXT,
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  UNIQUE(experiment_id, attempt_no)
-);
 CREATE TABLE IF NOT EXISTS finding(
   id INTEGER PRIMARY KEY,
-  idea_id INTEGER REFERENCES idea(id),
-  experiment_id INTEGER REFERENCES experiment(id),
+  arena TEXT,
+  candidate_id INTEGER,
+  idea_id INTEGER,
+  family INTEGER,
   kind TEXT NOT NULL CHECK(kind IN ('positive','negative','inconclusive','procedure')),
   claim TEXT NOT NULL,
   scope TEXT NOT NULL,
@@ -99,14 +27,6 @@ CREATE TABLE IF NOT EXISTS skill_revision(
   UNIQUE(name, digest)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS skill_one_active ON skill_revision(name) WHERE status = 'approved';
-CREATE TABLE IF NOT EXISTS cell(
-  campaign_id INTEGER NOT NULL REFERENCES campaign(id),
-  segment TEXT NOT NULL,
-  family TEXT NOT NULL,
-  regime TEXT NOT NULL,
-  incumbent_experiment_id INTEGER NOT NULL REFERENCES experiment(id),
-  PRIMARY KEY(campaign_id, segment, family, regime)
-);
 CREATE TABLE IF NOT EXISTS lease(
   name TEXT PRIMARY KEY,
   owner TEXT NOT NULL,
@@ -137,44 +57,6 @@ CREATE TABLE IF NOT EXISTS loop_state(
   body TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS holdout_report(
-  campaign_id INTEGER PRIMARY KEY REFERENCES campaign(id),
-  verdict TEXT NOT NULL CHECK(verdict IN ('keep','reject','inconclusive')),
-  report_blob TEXT
-);
-
-CREATE TABLE IF NOT EXISTS replay_exposure(
-  from_day TEXT NOT NULL,
-  to_day TEXT NOT NULL,
-  PRIMARY KEY(from_day,to_day)
-);
-
-CREATE TABLE IF NOT EXISTS quote_draft(
-  idea_id INTEGER PRIMARY KEY REFERENCES idea(id),
-  source_blob TEXT NOT NULL,
-  params_blob TEXT NOT NULL,
-  frozen_at_ms INTEGER NOT NULL
-);
-
--- Independent forward evidence for any reviewed library entry, which need not
--- belong to a campaign.
-CREATE TABLE IF NOT EXISTS strategy_shadow_window(
-  id INTEGER PRIMARY KEY,
-  strategy_id TEXT NOT NULL UNIQUE,
-  plan TEXT NOT NULL,
-  state TEXT NOT NULL CHECK(state IN ('running','between_sessions','completed','inconclusive')),
-  reason TEXT,
-  summary TEXT NOT NULL DEFAULT '{}'
-);
-CREATE UNIQUE INDEX IF NOT EXISTS strategy_shadow_one_window
-  ON strategy_shadow_window((1)) WHERE state IN ('running','between_sessions');
-CREATE TABLE IF NOT EXISTS strategy_shadow_session(
-  window_id INTEGER NOT NULL REFERENCES strategy_shadow_window(id),
-  session TEXT NOT NULL,
-  ledger BLOB,
-  PRIMARY KEY(window_id, session)
-);
-
 -- Durable typed requests between the trading and research lanes.
 CREATE TABLE IF NOT EXISTS lane_messages(
   id TEXT PRIMARY KEY,
@@ -198,40 +80,6 @@ CREATE TABLE IF NOT EXISTS lane_message_events(
   reason TEXT NOT NULL,
   turn_id TEXT,
   at_ms INTEGER NOT NULL
-);
--- One row per research night, named by the sealed session that opened it (a
--- weekend folds into Friday's night). Counters only grow; the first blocking
--- reason is kept, later ones never overwrite it.
-CREATE TABLE IF NOT EXISTS research_funnel(
-  night TEXT PRIMARY KEY,
-  plan_state TEXT,
-  goal_turns INTEGER NOT NULL DEFAULT 0,
-  bar_backtests INTEGER NOT NULL DEFAULT 0,
-  quote_replay_backtests INTEGER NOT NULL DEFAULT 0,
-  minute_backtests INTEGER NOT NULL DEFAULT 0,
-  option_backtests INTEGER NOT NULL DEFAULT 0,
-  verdicts INTEGER NOT NULL DEFAULT 0,
-  registrations INTEGER NOT NULL DEFAULT 0,
-  passed_holdout INTEGER,
-  runnable_cash_intraday INTEGER,
-  runnable_options INTEGER,
-  runnable_cash_swing INTEGER,
-  blocking_reason TEXT,
-  blocking_at_ms INTEGER,
-  alerted_at_ms INTEGER,
-  updated_at_ms INTEGER NOT NULL,
-  idle_goal_turns INTEGER NOT NULL DEFAULT 0
-);
--- The night planner's idea files, one row per file the research lane has
--- reported on. A file with no row is still open.
-CREATE TABLE IF NOT EXISTS night_idea(
-  night TEXT NOT NULL,
-  path TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('open','promising','exhausted','blocked')),
-  note TEXT NOT NULL,
-  experiments TEXT NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  PRIMARY KEY(night, path)
 );
 -- Durable pi lane jobs: every trigger becomes one row before any turn runs.
 -- A queued duplicate (same session, lane and key) is superseded in place.
@@ -306,23 +154,6 @@ CREATE TABLE IF NOT EXISTS scoreboard(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS scoreboard_key
   ON scoreboard(version, sleeve, ifnull(slot,''), session);
--- The rung each version reached, derived by code from its scoreboard rows.
--- `at_ms` is when it reached that rung; `updated_ms` when it was last derived.
-CREATE TABLE IF NOT EXISTS qualification(
-  version TEXT NOT NULL,
-  sleeve TEXT NOT NULL CHECK(sleeve IN ('options','cash_intraday','cash_swing')),
-  slot TEXT CHECK(slot IN ('open','midday','afternoon')),
-  rung TEXT NOT NULL CHECK(rung IN ('candidate','eligible','demoted','retired')),
-  reason TEXT NOT NULL,
-  clean_sessions INTEGER NOT NULL CHECK(clean_sessions >= 0),
-  required_sessions INTEGER NOT NULL CHECK(required_sessions > 0),
-  session TEXT,
-  at_ms INTEGER NOT NULL,
-  updated_ms INTEGER NOT NULL,
-  CHECK((sleeve = 'options') = (slot IS NOT NULL))
-);
-CREATE UNIQUE INDEX IF NOT EXISTS qualification_key
-  ON qualification(version, sleeve, ifnull(slot,''));
 
 CREATE TABLE IF NOT EXISTS desk_basis(
  decision_id INTEGER PRIMARY KEY REFERENCES desk_decision(id),
@@ -338,6 +169,18 @@ CREATE INDEX IF NOT EXISTS desk_grade_session ON desk_grade(session);
 CREATE TABLE IF NOT EXISTS desk_report(
  session TEXT PRIMARY KEY, verdict TEXT NOT NULL, alerted INTEGER NOT NULL, at_ms INTEGER NOT NULL
 ) STRICT;
+-- The continuous shadow book of one swing version: the portfolio it holds
+-- after its newest scored session, so the next session continues it instead
+-- of re-deriving the holdings from the registration anchor.
+CREATE TABLE IF NOT EXISTS swing_shadow(
+ version TEXT PRIMARY KEY, session TEXT NOT NULL, state BLOB NOT NULL, updated_ms INTEGER NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS desk_regime(
  session TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(session,tag)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS scoreboard_pending(
+  arena TEXT NOT NULL,
+  session TEXT NOT NULL,
+  PRIMARY KEY(arena, session)
 ) STRICT;

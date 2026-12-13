@@ -83,7 +83,6 @@ fn e2e_cash_strategy_worker_fills_marks_stops_and_stale_quote_refusal() {
     };
     let frozen = Frozen {
         at_ms: now,
-        cutoff: 20,
         prospects: Vec::new(),
         quotes: BTreeMap::from([(inst.key.clone(), quote)]),
         universe: BTreeMap::from([(inst.key.clone(), inst.clone())]),

@@ -154,7 +154,6 @@ pub(super) struct Controller {
     reported: bool,
     retention_status: serde_json::Value,
     last_protection_read: i64,
-    last_shadow_read: i64,
     pub(in crate::runtime::wide) last_depth: i64,
     last_rank: i64,
     feed_fallback_seen: bool,
@@ -426,66 +425,17 @@ fn strategy_runner(
     notify: Notify,
 ) -> Result<Option<super::strategy_run::StrategyRun>> {
     let Some(cfg) = cfg.filter(|cfg| cfg.runs_strategies()) else {
-        stop_disabled_shadow(c);
         return Ok(None);
     };
     let worker = cfg.effective_strategy_worker();
     let policy = cfg.strategy_policy()?;
-    let mut run = super::strategy_run::StrategyRun::new(
+    let run = super::strategy_run::StrategyRun::new(
         super::super::strategy_library::Library::at(super::super::strategy_library::root(c)?),
         worker.clone(),
         policy.clone(),
         Some(notify.clone()),
     );
-    if let Some(settings) = super::super::autoresearch::enabled(cfg) {
-        let settings = settings.forward_sessions_paper;
-        let open_ms = session_minute_ms(c, c.execution.session_start_minute);
-        if let (Some(open_ms), Some(end_ms)) = (open_ms, session_end_ms(c)) {
-            let mut execution = c.execution.clone();
-            execution.exit_policy = cfg.exit_policy.clone();
-            if let Err(error) = run.start_shadow(super::strategy_run::shadow::Setup {
-                config: c.clone(),
-                choice: policy,
-                worker,
-                settings: execution,
-                risk_policy: cfg.risk.clone(),
-                sessions: settings,
-                open_ms,
-                end_ms,
-                notify: Some(notify),
-            }) {
-                eprintln!(
-                    "strategy_shadow_start_failed {}",
-                    failure_code(error.as_ref())
-                );
-            }
-        }
-    } else {
-        stop_disabled_shadow(c);
-    }
     Ok(Some(run))
-}
-
-fn stop_disabled_shadow(c: &Config) {
-    let Ok(root) = super::super::autoresearch::research_root(c) else {
-        return;
-    };
-    if !root.join("research.sqlite").is_file() {
-        return;
-    }
-    let task = std::thread::Builder::new()
-        .name("strategy-shadow-stop".into())
-        .spawn(move || {
-            if let Err(error) = super::strategy_run::shadow::disable(&root) {
-                eprintln!(
-                    "strategy_shadow_stop_failed {}",
-                    failure_code(error.as_ref())
-                );
-            }
-        });
-    if task.is_err() {
-        eprintln!("strategy_shadow_stop_failed");
-    }
 }
 
 fn watch_strategy_choices(
@@ -809,7 +759,6 @@ impl Controller {
             reported,
             retention_status: serde_json::json!({"status":"not_run"}),
             last_protection_read: 0,
-            last_shadow_read: 0,
             last_depth: 0,
             last_rank: 0,
             feed_fallback_seen: false,

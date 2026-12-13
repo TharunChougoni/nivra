@@ -6,7 +6,6 @@ use super::quotes::ReadKind;
 use super::rank_worker::{RankRequest, RankResult};
 use crate::runtime::controller_events::{Event as ControllerEvent, Events};
 
-const QUOTE_POLL_MS: i64 = 2000;
 /// Minimum interval between proactive REST protection reads for quiet holdings.
 /// At 2.5 s (<=720 reads/30 min) held protection leaves ample headroom inside
 /// Upstox's 1,800 reads/30 min shared cap for scanner, depth and options.
@@ -322,7 +321,6 @@ impl Controller {
                             .collect();
                         worker.set_full_demand(market_feed::Demand {
                             held: &held,
-                            extra_shadow_slots: 0,
                             chain: &self.option_instruments,
                             ranked: Vec::new(),
                             tape: Vec::new(),
@@ -492,34 +490,6 @@ impl Controller {
             if !held.is_empty() {
                 self.quote_reads.request(ReadKind::Held, held)?;
                 self.last_protection_read = now;
-            }
-        }
-        if now - self.last_shadow_read >= QUOTE_POLL_MS
-            && let Some(run) = self.runs.get(&SleeveId::CashIntraday)
-            && let Some(slot) = run.shadow_slot()
-            && !self.quote_reads.pending(ReadKind::ShadowHeld)
-        {
-            let held: Vec<_> = run
-                .shadow_held()
-                .into_iter()
-                .filter(|i| {
-                    !self.p.positions.contains_key(&i.key)
-                        && (!self.full_strategy_depth()
-                            || crate::runtime::strategy::selection::executable(
-                                &self.scan, &i.key, now,
-                            )
-                            .is_none())
-                })
-                .collect();
-            if !held.is_empty() {
-                if self
-                    .quote_reads
-                    .request(ReadKind::ShadowHeld, held)
-                    .is_err()
-                {
-                    slot.receipt_gap();
-                }
-                self.last_shadow_read = now;
             }
         }
         Ok(())

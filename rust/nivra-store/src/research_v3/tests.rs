@@ -45,29 +45,42 @@ fn freeze(s: &ArenaStore, name: &str) -> Result<i64> {
         frozen_ms: 1,
     })
 }
+/// A campaign-era record (schema 6) opens into the arena protocol: a
+/// snapshot is kept first, trial counts and exposures are imported, and the
+/// legacy tables are gone.
 #[test]
-fn migration_snapshots_legacy_wal_and_is_repeatable() -> Result<()> {
+fn a_campaign_record_upgrades_with_a_snapshot_and_is_repeatable() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = Store::open(dir.path())?.into_connection();
-    db.execute_batch("INSERT INTO campaign(id,name,segment,protocol_version,manifest_digest,development_from,development_to,selection_from,validation_from,validation_to,holdout_from,holdout_to,trial_cap,status,created_at_ms)
- VALUES(1,'a','nse_eq',2,'m','2016-01-01','2020-01-01','2019-01-01','2021-01-01','2022-01-01','2023-01-01','2026-01-01',5,'active',1);
- INSERT INTO idea(id,campaign_id,family,regime,mechanism_key,hypothesis,falsifier,comparator,status,created_at_ms) VALUES(1,1,'x','unknown','x','h','f','c','open',1);
- INSERT INTO experiment(campaign_id,idea_id,stage,source_path,source_blob,params_blob,manifest_blob,evaluator_digest,experiment_key,ordinal,status,created_at_ms,updated_at_ms)
- VALUES(1,1,'bars','a','b','p','m','e','k',1,'failed',1,1);
- INSERT INTO research_funnel(night,minute_backtests,option_backtests,updated_at_ms) VALUES('2026-01-01',11,7,1);
- INSERT INTO lease VALUES('coordinator','a',1,3,100);")?;
     let file = dir.path().join("research.sqlite");
-    migrate_file(&file)?;
-    migrate_file(&file)?;
-    let backup = Connection::open(dir.path().join("research.sqlite.pre-v3-migrate"))?;
+    {
+        let db = Connection::open(&file)?;
+        db.execute_batch("PRAGMA journal_mode=WAL;
+ CREATE TABLE campaign(id INTEGER PRIMARY KEY, development_from TEXT, development_to TEXT, validation_from TEXT,
+   validation_to TEXT, holdout_from TEXT, holdout_to TEXT, created_at_ms INTEGER NOT NULL);
+ CREATE TABLE idea(id INTEGER PRIMARY KEY);
+ CREATE TABLE experiment(id INTEGER PRIMARY KEY);
+ CREATE TABLE research_funnel(night TEXT PRIMARY KEY, minute_backtests INTEGER, option_backtests INTEGER);
+ CREATE TABLE strategy_shadow_window(id INTEGER PRIMARY KEY);
+ CREATE TABLE finding(id INTEGER PRIMARY KEY, idea_id INTEGER, experiment_id INTEGER, kind TEXT NOT NULL,
+   claim TEXT NOT NULL, scope TEXT NOT NULL, counterevidence TEXT NOT NULL, next_test TEXT NOT NULL,
+   evidence_digest TEXT, created_at_ms INTEGER NOT NULL);
+ CREATE TABLE lease(name TEXT PRIMARY KEY, owner TEXT NOT NULL, pid INTEGER NOT NULL, generation INTEGER NOT NULL,
+   expires_at_ms INTEGER NOT NULL);
+ CREATE TABLE desk_decision(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, sleeve TEXT NOT NULL,
+   slot TEXT, job_id INTEGER, turn_id TEXT NOT NULL, trigger TEXT NOT NULL, menu_sha256 TEXT, choice TEXT,
+   rationale TEXT NOT NULL, expected_outcome TEXT, generation INTEGER NOT NULL, valid_until_ms INTEGER NOT NULL,
+   state TEXT NOT NULL, refusal TEXT, created_ms INTEGER NOT NULL, settled_ms INTEGER);
+ INSERT INTO campaign VALUES(1,'2016-01-01','2020-01-01','2021-01-01','2022-01-01','2023-01-01','2026-01-01',1);
+ INSERT INTO experiment(id) VALUES(1);
+ INSERT INTO research_funnel VALUES('2026-01-01',11,7);
+ INSERT INTO finding VALUES(9,NULL,1,'negative','c','s','x','n',NULL,1);
+ INSERT INTO lease VALUES('coordinator','a',1,3,100);
+ PRAGMA user_version=6;")?;
+    }
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    let db = Store::open(dir.path())?.into_connection();
+    let backup = Connection::open(dir.path().join("research.sqlite.pre-arena"))?;
     assert_eq!(count(&backup, "SELECT count(*) FROM experiment"), 1);
-    assert_eq!(
-        count(
-            &backup,
-            "SELECT count(*) FROM sqlite_schema WHERE name='arena'"
-        ),
-        0
-    );
     assert_eq!(count(&db, "SELECT count(*) FROM arena"), 5);
     assert_eq!(
         count(
@@ -101,11 +114,33 @@ fn migration_snapshots_legacy_wal_and_is_repeatable() -> Result<()> {
         ),
         1
     );
+    for table in [
+        "campaign",
+        "experiment",
+        "research_funnel",
+        "strategy_shadow_window",
+    ] {
+        assert_eq!(
+            count(
+                &db,
+                &format!("SELECT count(*) FROM sqlite_schema WHERE name='{table}'")
+            ),
+            0,
+            "{table} is dropped"
+        );
+    }
+    assert_eq!(count(&db, "SELECT count(*) FROM finding WHERE id=9"), 1);
     let migrated = ArenaStore::new(db)?;
     assert!(migrated.was_exposed(ArenaId::OptionsOpen, spec().validate[0])?);
     let reopened = Store::open(dir.path())?.into_connection();
     assert_eq!(count(&reopened, "SELECT generation FROM lease"), 3);
-    assert_eq!(count(&reopened, "SELECT count(*) FROM experiment"), 1);
+    assert_eq!(
+        count(
+            &reopened,
+            "SELECT lifetime_trials FROM arena WHERE id='cash_intraday'"
+        ),
+        11
+    );
     assert_eq!(
         count(&reopened, "SELECT count(*) FROM pragma_foreign_key_check"),
         0

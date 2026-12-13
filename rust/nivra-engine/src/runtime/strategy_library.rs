@@ -250,11 +250,6 @@ pub(crate) fn resolve(
     }
 }
 
-pub(crate) struct Registration {
-    pub entry: Entry,
-    pub status: RegistrationStatus,
-}
-
 /// A validated lane choice, before it is recorded.
 pub(crate) struct Checked {
     /// The full accepted id, or `fallback:<name>`.
@@ -397,7 +392,7 @@ impl Library {
         review: &review::EntryReview,
         author: Author,
         now: i64,
-    ) -> Result<Registration> {
+    ) -> Result<RegistrationStatus> {
         if !review.is_current(&accepted.source_sha256) {
             return Err("strategy_review_required".into());
         }
@@ -434,10 +429,7 @@ impl Library {
                 || build_mismatch(&serde_json::from_slice(accepted.report)?).is_some())
             && entry.review.is_current(&entry.source_sha256)
         {
-            return Ok(Registration {
-                entry: entry.clone(),
-                status: RegistrationStatus::AlreadyRegistered,
-            });
+            return Ok(RegistrationStatus::AlreadyRegistered);
         }
         let sources = self.dir("sources")?;
         let reports = self.dir("reports")?;
@@ -482,10 +474,8 @@ impl Library {
             write_new(&entries, &name, &bytes)?;
             RegistrationStatus::Registered
         };
-        Ok(Registration {
-            entry: self.get(&id)?.ok_or("strategy_library_entry_invalid")?,
-            status,
-        })
+        self.get(&id)?.ok_or("strategy_library_entry_invalid")?;
+        Ok(status)
     }
 
     pub(crate) fn entry_build_mismatch(&self, entry: &Entry) -> Result<Option<&'static str>> {

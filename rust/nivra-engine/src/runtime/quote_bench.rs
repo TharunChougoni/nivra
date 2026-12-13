@@ -159,6 +159,7 @@ pub fn run(args: &Args) -> Result<()> {
                     let from_ms = ist_midnight_ms(day);
                     let to_ms = from_ms + 86_400_000 - 1;
                     let window = ArchiveWindow {
+                        validation_split: None,
                         max_days: 60,
                         from_session: day,
                         to_session: day,
@@ -204,7 +205,6 @@ pub fn run(args: &Args) -> Result<()> {
                                 from_ms: None,
                                 to_ms: None,
                             },
-                            parity: None,
                         })
                         .collect();
                     let compared = match replay::run_candidates(

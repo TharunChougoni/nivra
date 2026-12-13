@@ -37,6 +37,46 @@ impl Evidence {
     fn moments(&self) -> Option<DailyMoments> {
         moments_from_daily(self.daily.iter().map(|r| r.1), self.capital)
     }
+    /// The daily Sharpe ratio of the equity curve, when it is defined.
+    pub fn sharpe(&self) -> Option<f64> {
+        self.moments().map(|m| m.sharpe).filter(|s| s.is_finite())
+    }
+    /// Each listed date's P&L as a share of starting capital.
+    pub fn daily_returns(&self) -> Vec<(NaiveDate, f64)> {
+        let capital = self.capital.to_f64();
+        self.daily
+            .iter()
+            .map(|(d, v)| {
+                (
+                    *d,
+                    if capital > 0. {
+                        v.to_f64() / capital
+                    } else {
+                        0.
+                    },
+                )
+            })
+            .collect()
+    }
+    /// Mean and sample standard deviation of daily net P&L, in rupees.
+    pub fn daily_mean_sd(&self) -> (f64, f64) {
+        let n = self.daily.len() as f64;
+        if n < 2. {
+            return (self.daily.first().map_or(0., |d| d.1.to_f64()), 0.);
+        }
+        let mean = self.daily.iter().map(|d| d.1.to_f64()).sum::<f64>() / n;
+        let var = self
+            .daily
+            .iter()
+            .map(|d| (d.1.to_f64() - mean).powi(2))
+            .sum::<f64>()
+            / (n - 1.);
+        (mean, var.sqrt())
+    }
+    /// The named scenario's score.
+    pub fn scenario(&self, s: SpreadScenario) -> Option<&ScenarioScore> {
+        self.scenarios.iter().find(|r| r.0 == s).map(|r| &r.1)
+    }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Ledger {
@@ -58,7 +98,7 @@ impl Ledger {
         }
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Gates {
     pub min_dsr: f64,

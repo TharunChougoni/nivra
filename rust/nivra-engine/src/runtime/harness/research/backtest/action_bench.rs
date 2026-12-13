@@ -341,6 +341,7 @@ pub(super) fn run_plan(
     let mut infos = Vec::new();
     for plan_tape in &plan.tapes {
         let window = ArchiveWindow {
+            validation_split: None,
             max_days: 60,
             from_session: plan_tape.from_session,
             to_session: plan_tape.to_session,

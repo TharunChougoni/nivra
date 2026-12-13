@@ -51,13 +51,7 @@ pub(crate) fn grade_pair(
     for candidate in &plan.legs {
         let parameters = plan.parameters(candidate, window);
         let screen = preflight(&candidate.source, &parameters)?;
-        legs.push(Leg::start(
-            &candidate.source,
-            parameters,
-            screen,
-            None,
-            &shared,
-        )?);
+        legs.push(Leg::start(&candidate.source, parameters, screen, &shared)?);
     }
     let mut scanner = Scanner::default();
     crate::strategy_archive::load_daily_volume_baselines(&mut scanner, manifest)?;

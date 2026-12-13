@@ -115,6 +115,35 @@ impl Store {
         day_spend(&self.db, day)
     }
 
+    /// Count one evaluated variant against `day`. A repeat key spends nothing
+    /// and answers `Ok(false)`; `Err` names the exhausted ceiling.
+    pub fn reserve_variant(
+        &mut self,
+        key: &str,
+        day: NaiveDate,
+        limits: &DayLimits,
+        now: i64,
+    ) -> Result<std::result::Result<bool, &'static str>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx
+            .prepare("SELECT 1 FROM reservation WHERE key=?1")?
+            .exists([key])?
+        {
+            return Ok(Ok(false));
+        }
+        if let Some(reason) = limits.variant_refusal(&day_spend(&tx, day)?) {
+            return Ok(Err(reason));
+        }
+        tx.execute(
+            "INSERT INTO reservation(key,day,kind,calls,usd_micros,settled,created_at_ms) VALUES(?1,?2,'variant',0,0,1,?3)",
+            params![key, day.to_string(), now],
+        )?;
+        tx.commit()?;
+        Ok(Ok(true))
+    }
+
     /// Reserve one turn's worst-case calls and cost before the provider is
     /// asked. `Ok(Err(reason))` means today's ceilings refuse it.
     pub fn reserve_turn(
@@ -247,6 +276,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn generation_current(&self, generation: i64) -> Result<bool> {
         let current: Option<i64> = self
             .db

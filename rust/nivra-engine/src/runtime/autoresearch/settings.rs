@@ -1,77 +1,108 @@
-//! The planner's `autoresearch` block: whether the loop runs, its campaign,
-//! its IST-day ceilings and its per-turn reservation.
+//! The planner's `autoresearch` block: whether the five-arena loop runs, each
+//! arena's data split and budgets, the gates, the forward test, the night's
+//! IST ceilings and its per-turn reservation.
 use crate::runtime::Result;
 use crate::runtime::agent::ModelSpec;
-use nivra_core::autoresearch::{DayLimits, slug_ok, usd_micros};
-use nivra_store::market_archive::{BarUnit, ReleaseRef};
+use chrono::NaiveDate;
+use nivra_core::autoresearch::{DayLimits, usd_micros};
+use nivra_core::research::{ArenaId, ForwardPolicy, Gates, InstrumentSplit, PinnedRelease};
 use serde::{Deserialize, Serialize};
-
-/// The longest campaign window, in calendar months.
-pub(crate) const MAX_DEVELOPMENT_MONTHS: u32 = 240;
-/// The fewest scored months: the selection window is cut into three folds.
-pub(crate) const MIN_SELECTION_MONTHS: u32 = 3;
+use std::collections::BTreeMap;
 
 /// The longest delay after a close the loop accepts.
 pub(crate) const MAX_DELAY_AFTER_CLOSE_MINUTES: u32 = 8 * 60 + 30;
-
-/// How paper-mode autoresearch chooses its finalist confirmation window.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum PaperHoldoutMode {
-    /// Strict default: reserve two future calendar months after the freeze month.
-    #[default]
-    FutureMonths,
-    /// Paper dev fast-path: confirm immediately on the campaign's already-reserved
-    /// `selection_months` out-of-sample window so winners can translate to
-    /// `quote_replay` and enter shadow without a two-month calendar wait.
-    SelectionWindow,
-}
+/// The pinned release an options partition validates against as a historical
+/// challenge beside its recent block.
+pub(crate) const OPTIONS_CHALLENGE_RELEASE: &str = "nifty_options_minute_2017";
+/// The options release explore and the recent validate block read.
+pub(crate) const OPTIONS_PRIMARY_RELEASE: &str = "nifty_options_minute";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct AutoresearchSettings {
     pub enabled: bool,
-    pub campaign: CampaignSettings,
+    /// Every arena, keyed `cash_swing`, `cash_intraday`, `options:open`,
+    /// `options:midday` and `options:afternoon`. A missing key keeps its
+    /// default, and a key that is present overrides only the fields it names
+    /// on top of that arena's own defaults.
+    #[serde(deserialize_with = "arenas")]
+    pub arenas: BTreeMap<ArenaId, ArenaSettings>,
+    /// The explore and validate gates. `require_flat` is decided per arena:
+    /// only cash swing may hold positions at the end of a run.
+    pub gates: Gates,
+    pub forward: ForwardSettings,
+    /// Plan turns a night may run after its first, when the idea queue
+    /// empties with time and budget left.
+    pub replans_per_day: u32,
+    /// IST minute that ends the research night.
+    pub stop_minute: u32,
+    /// Minutes after a session's own close before the loop's first step.
+    pub delay_after_close_minutes: u32,
     pub day: DaySettings,
     pub turn: TurnSettings,
-    /// IST minute on a trading day after which the loop waits for the seal.
-    pub stop_minute: u32,
-    /// Minutes after a session's own close before the loop's first step, so the
-    /// overnight data and the day's books settle. Zero makes it step at the
-    /// close.
-    pub delay_after_close_minutes: u32,
-    /// The keep rule's drawdown limit; absent uses the strategy acceptance limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_drawdown_bps: Option<i64>,
-    /// Consecutive infrastructure failures that end the batch.
-    pub max_consecutive_failures: u32,
-    /// Attempts of one frozen experiment before it is abandoned.
-    pub max_attempts: u32,
-    /// Scored non-improvements that end a family branch.
-    pub family_stall: u32,
-    /// How long the controller waits before it asks the loop again while
-    /// the loop waits for tape, a budget or a window.
-    pub idle_poll_ms: i64,
-    /// Review learned skill drafts with a review-lane turn.
-    pub skill_review: bool,
-    /// What every research turn works toward. Each turn hill-climbs with
-    /// inline backtests until the target number of kept incumbents is reached
-    /// or the trial allowance, the day's budget or the window ends.
-    pub goal: GoalSettings,
-    /// Forward shadow sessions a paper candidate needs (phase 4).
-    pub forward_sessions_paper: u32,
-    /// Forward shadow sessions a live candidate would need. Live is out of scope.
-    pub forward_sessions_live: u32,
-    /// Paper-only holdout confirmation window policy.
-    pub paper_holdout: PaperHoldoutMode,
-    /// The night's plan step. Absent runs no plan step.
+    /// The night's plan turn. Absent runs no plan turn: the goal turns work
+    /// through the ideas already queued.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanSettings>,
+    /// Review learned skill drafts with a review-lane turn.
+    pub skill_review: bool,
+    /// How long the controller waits before it asks the loop again while
+    /// the loop waits for data, a budget or a window.
+    pub idle_poll_ms: i64,
+    /// Consecutive failed turns that end the night's work.
+    pub max_consecutive_failures: u32,
 }
 
-/// One `plan` turn per research night, before its first goal turn, on the
-/// research lane with its own model. It has the same `turn` allowance and
-/// timeout as a goal turn.
+/// One arena's data, split and budgets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ArenaSettings {
+    pub enabled: bool,
+    /// Pinned research-history releases this arena reads. Options validation
+    /// needs `nifty_options_minute_2017` pinned by its manifest.
+    pub release_refs: Vec<PinnedRelease>,
+    /// The first day explore may read.
+    pub history_from: NaiveDate,
+    /// The newest calendar months held out as the validate block.
+    pub validate_months: u32,
+    /// Validation looks a partition allows before it rolls.
+    pub look_budget: u32,
+    /// Months of new sealed data that roll a partition.
+    pub roll_months: u32,
+    /// Versions this arena may forward-test at once.
+    pub forward_capacity: u32,
+    /// The host's per-side spread in bps; the stress run doubles it.
+    pub spread_bps: u32,
+    /// The deterministic 70/30 instrument split for cash arenas.
+    pub instrument_split: Option<InstrumentSplit>,
+    /// Most liquid instruments a cash intraday run trades.
+    pub universe_size: usize,
+    /// The frozen decision latency of intraday replays.
+    pub decision_latency_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ForwardSettings {
+    pub swing_sessions: u32,
+    pub intraday_sessions: u32,
+    /// Sessions per options slot.
+    pub options_sessions: u32,
+    pub min_check_sessions: u32,
+    pub min_trades: u64,
+    pub max_drawdown_bps: i64,
+    /// The Pocock boundary's overall false-reject rate.
+    pub reject_alpha: f64,
+    /// A forward session's drawdown above this multiple of the validate
+    /// drawdown demotes, never above `max_drawdown_bps`.
+    pub drawdown_multiple: f64,
+    /// When an arena has no eligible version, its forward versions are
+    /// offered on the desk menu labelled `probation`.
+    pub probation_when_empty: bool,
+}
+
+/// One `plan` turn per research night, plus re-plans, on the research lane
+/// with its own model and the same turn allowance as a goal turn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlanSettings {
@@ -80,37 +111,15 @@ pub(crate) struct PlanSettings {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct CampaignSettings {
-    /// A new name starts a new campaign with fresh frozen bounds.
-    pub name: String,
-    pub unit: BarUnit,
-    /// Complete calendar months the campaign window spans, ending with the
-    /// last complete month before it starts.
-    pub development_months: u32,
-    /// The window's last months, scored as three folds. The months before
-    /// them are training.
-    pub selection_months: u32,
-    /// Read daily bars from this research history release instead of the live
-    /// archive. Without `manifest_sha256` the campaign freezes the release the
-    /// dataset has active when it starts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub research_history: Option<ReleaseRef>,
-    /// Previous exchange sessions of outcomes embargoed before each scored fold.
-    pub embargo_sessions: u32,
-    /// NSE_EQ keys; absent uses the archived cash universe.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub instruments: Option<Vec<String>>,
-    /// Scored variants the campaign may spend. Every trial is counted.
-    pub trial_cap: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub(crate) struct DaySettings {
+    /// Explore evaluations the night may spend across all arenas; the
+    /// allocator splits them into per-arena quotas.
     pub variants: u32,
     pub turns: u32,
     pub calls: u64,
     pub usd: f64,
+    /// Evaluator compute the allocator splits across arenas.
+    pub compute_minutes: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,26 +133,131 @@ pub(crate) struct TurnSettings {
     pub timeout_ms: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct GoalSettings {
-    /// Plain-language research objective the agent works toward continuously.
-    pub objective: String,
-    /// Number of kept incumbents in the campaign that completes the goal.
-    /// `0`, the default, runs without an early `goal_achieved` stop until
-    /// `trial_cap`, the daily budget or the overnight window ends.
-    pub target_incumbents: u32,
-    /// Goal turns in a row without a backtest that end the night with
-    /// `ideas_exhausted`: the research lane has nothing left to test.
-    pub max_idle_turns: u32,
+/// Each arena starts from its own defaults; the config overrides fields.
+fn arenas<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<ArenaId, ArenaSettings>, D::Error> {
+    use serde::de::Error;
+    let given: BTreeMap<ArenaId, serde_json::Value> = BTreeMap::deserialize(d)?;
+    ArenaId::ALL
+        .into_iter()
+        .map(|arena| {
+            let mut value = serde_json::to_value(ArenaSettings::default_for(arena))
+                .map_err(D::Error::custom)?;
+            if let Some(overrides) = given.get(&arena) {
+                let fields = overrides
+                    .as_object()
+                    .ok_or_else(|| D::Error::custom("arena_settings_invalid"))?;
+                for (key, field) in fields {
+                    value[key] = field.clone();
+                }
+            }
+            Ok((
+                arena,
+                serde_json::from_value(value).map_err(D::Error::custom)?,
+            ))
+        })
+        .collect()
 }
 
-impl Default for GoalSettings {
-    fn default() -> Self {
+fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, d).expect("valid date")
+}
+
+impl ArenaSettings {
+    pub(crate) fn default_for(arena: ArenaId) -> Self {
+        let cash = arena.slot().is_none();
         Self {
-            objective: "Find kept strategies that beat cash after modeled costs across the frozen folds within drawdown limits, then hill-climb the strongest incumbent(s).".into(),
-            target_incumbents: 0,
-            max_idle_turns: 2,
+            enabled: true,
+            release_refs: Vec::new(),
+            history_from: match arena {
+                ArenaId::CashSwing => date(2016, 1, 1),
+                ArenaId::CashIntraday => date(2025, 1, 1),
+                _ => date(2021, 5, 24),
+            },
+            validate_months: if arena == ArenaId::CashIntraday { 2 } else { 6 },
+            look_budget: 30,
+            roll_months: 3,
+            forward_capacity: 6,
+            spread_bps: 10,
+            instrument_split: cash.then(InstrumentSplit::default),
+            universe_size: 50,
+            decision_latency_ms: 50,
+        }
+    }
+
+    fn valid(&self, arena: ArenaId) -> bool {
+        (1..=60).contains(&self.validate_months)
+            && (1..=200).contains(&self.look_budget)
+            && (1..=24).contains(&self.roll_months)
+            && (1..=20).contains(&self.forward_capacity)
+            && (1..=500).contains(&self.spread_bps)
+            && (1..=500).contains(&self.universe_size)
+            && self.decision_latency_ms <= 10_000
+            && self
+                .instrument_split
+                .as_ref()
+                .is_none_or(|s| (1..10).contains(&s.explore_mod) && !s.salt.is_empty())
+            && (arena.slot().is_none() || self.instrument_split.is_none())
+            && self
+                .release_refs
+                .iter()
+                .all(|r| !r.name.is_empty() && nivra_core::hash::is_sha256_hex(&r.manifest_sha256))
+    }
+
+    /// The pinned historical options challenge, when configured.
+    pub(crate) fn challenge(&self) -> Option<&PinnedRelease> {
+        self.release_refs
+            .iter()
+            .find(|r| r.name == OPTIONS_CHALLENGE_RELEASE)
+    }
+}
+
+impl Default for ArenaSettings {
+    fn default() -> Self {
+        Self::default_for(ArenaId::CashSwing)
+    }
+}
+
+impl Default for ForwardSettings {
+    fn default() -> Self {
+        let policy = ForwardPolicy::default();
+        Self {
+            swing_sessions: 20,
+            intraday_sessions: 20,
+            options_sessions: 30,
+            min_check_sessions: policy.min_check_sessions as u32,
+            min_trades: policy.min_trades,
+            max_drawdown_bps: policy.max_drawdown_bps,
+            reject_alpha: policy.reject_alpha,
+            drawdown_multiple: 2.0,
+            probation_when_empty: true,
+        }
+    }
+}
+
+impl ForwardSettings {
+    /// The arena's forward policy. `validate_drawdown_bps` tightens the
+    /// drawdown limit to the configured multiple of what validation saw.
+    pub(crate) fn policy(
+        &self,
+        arena: ArenaId,
+        validate_drawdown_bps: Option<i64>,
+    ) -> ForwardPolicy {
+        let sessions = match arena {
+            ArenaId::CashSwing => self.swing_sessions,
+            ArenaId::CashIntraday => self.intraday_sessions,
+            _ => self.options_sessions,
+        };
+        let multiple = validate_drawdown_bps
+            .map(|bps| (bps.max(50) as f64 * self.drawdown_multiple).ceil() as i64);
+        ForwardPolicy {
+            min_sessions: sessions as usize,
+            min_check_sessions: self.min_check_sessions as usize,
+            min_trades: self.min_trades,
+            max_drawdown_bps: multiple
+                .map_or(self.max_drawdown_bps, |m| m.min(self.max_drawdown_bps)),
+            reject_alpha: self.reject_alpha,
         }
     }
 }
@@ -152,37 +266,21 @@ impl Default for AutoresearchSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            campaign: CampaignSettings::default(),
-            day: DaySettings::default(),
-            turn: TurnSettings::default(),
+            arenas: ArenaId::ALL
+                .into_iter()
+                .map(|arena| (arena, ArenaSettings::default_for(arena)))
+                .collect(),
+            gates: Gates::default(),
+            forward: ForwardSettings::default(),
+            replans_per_day: 2,
             stop_minute: 8 * 60 + 30,
             delay_after_close_minutes: 5 * 60,
-            max_drawdown_bps: None,
-            max_consecutive_failures: 2,
-            max_attempts: 3,
-            family_stall: 3,
-            idle_poll_ms: 300_000,
-            skill_review: true,
-            goal: GoalSettings::default(),
-            forward_sessions_paper: 1,
-            forward_sessions_live: 10,
-            paper_holdout: PaperHoldoutMode::FutureMonths,
+            day: DaySettings::default(),
+            turn: TurnSettings::default(),
             plan: None,
-        }
-    }
-}
-
-impl Default for CampaignSettings {
-    fn default() -> Self {
-        Self {
-            name: "bars-v2".into(),
-            unit: BarUnit::Day,
-            development_months: 11,
-            selection_months: 3,
-            research_history: None,
-            embargo_sessions: 1,
-            instruments: None,
-            trial_cap: 60,
+            skill_review: true,
+            idle_poll_ms: 300_000,
+            max_consecutive_failures: 2,
         }
     }
 }
@@ -194,6 +292,7 @@ impl Default for DaySettings {
             turns: 60,
             calls: 200,
             usd: 8.0,
+            compute_minutes: 360,
         }
     }
 }
@@ -211,23 +310,28 @@ impl Default for TurnSettings {
 
 impl AutoresearchSettings {
     pub(crate) fn validate(&self) -> Result<()> {
-        let c = &self.campaign;
-        let ok = slug_ok(&c.name, 48)
-            && (MIN_SELECTION_MONTHS..c.development_months).contains(&c.selection_months)
-            && c.development_months <= MAX_DEVELOPMENT_MONTHS
-            && c.research_history.as_ref().is_none_or(|release| {
-                release.validate() && c.unit == BarUnit::Day
-            })
-            && c.embargo_sessions <= 20
-            && (1..=10_000).contains(&c.trial_cap)
-            && c.instruments.as_ref().is_none_or(|keys| {
-                !keys.is_empty()
-                    && keys.len() <= 500
-                    && keys.iter().all(|k| k.starts_with("NSE_EQ|"))
-            })
+        let forward = &self.forward;
+        let ok = self.gates.validate().is_ok()
+            && self.arenas.iter().all(|(arena, s)| s.valid(*arena))
+            && [
+                forward.swing_sessions,
+                forward.intraday_sessions,
+                forward.options_sessions,
+            ]
+            .iter()
+            .all(|n| (forward.min_check_sessions.max(1)..=250).contains(n))
+            && forward.min_check_sessions >= 1
+            && forward.min_trades >= 1
+            && (1..=10_000).contains(&forward.max_drawdown_bps)
+            && forward.reject_alpha > 0.0
+            && forward.reject_alpha < 0.5
+            && forward.drawdown_multiple.is_finite()
+            && (1.0..=20.0).contains(&forward.drawdown_multiple)
+            && self.replans_per_day <= 10
             && (1..=1_000).contains(&self.day.variants)
             && (1..=1_000).contains(&self.day.turns)
             && (1..=100_000).contains(&self.day.calls)
+            && (1..=1_440).contains(&self.day.compute_minutes)
             && self.day.usd.is_finite()
             && self.day.usd > 0.0
             && self.day.usd <= 1_000.0
@@ -237,27 +341,13 @@ impl AutoresearchSettings {
             && self.turn.usd <= self.day.usd
             && (1..=2_000).contains(&self.turn.max_tool_calls)
             && (10_000..=18_000_000).contains(&self.turn.timeout_ms)
-            && !self.goal.objective.trim().is_empty()
-            && self.goal.objective.len() <= 2_000
-            && self.goal.target_incumbents <= 100
-            && (1..=10).contains(&self.goal.max_idle_turns)
             && self.stop_minute < 24 * 60
             // A longer delay would open the night after midnight, in the part of
             // the schedule the next session owns.
             && self.delay_after_close_minutes <= MAX_DELAY_AFTER_CLOSE_MINUTES
-            && self
-                .max_drawdown_bps
-                .is_none_or(|bps| (1..=10_000).contains(&bps))
             && (1..=10).contains(&self.max_consecutive_failures)
-            && (1..=10).contains(&self.max_attempts)
-            && (1..=20).contains(&self.family_stall)
             && (10_000..=3_600_000).contains(&self.idle_poll_ms)
-            && (1..=60).contains(&self.forward_sessions_paper)
-            && (1..=60).contains(&self.forward_sessions_live)
-            && self
-                .plan
-                .as_ref()
-                .is_none_or(|plan| plan.model.valid());
+            && self.plan.as_ref().is_none_or(|plan| plan.model.valid());
         if ok {
             Ok(())
         } else {
@@ -271,6 +361,22 @@ impl AutoresearchSettings {
             turns: self.day.turns,
             calls: self.day.calls,
             usd_micros: usd_micros(self.day.usd),
+        }
+    }
+
+    /// The arena's settings; a missing key keeps the arena's defaults.
+    pub(crate) fn arena(&self, arena: ArenaId) -> ArenaSettings {
+        self.arenas
+            .get(&arena)
+            .cloned()
+            .unwrap_or_else(|| ArenaSettings::default_for(arena))
+    }
+
+    /// The gates for one arena: only cash swing may end holding positions.
+    pub(crate) fn gates_for(&self, arena: ArenaId) -> Gates {
+        Gates {
+            require_flat: arena != ArenaId::CashSwing,
+            ..self.gates.clone()
         }
     }
 }

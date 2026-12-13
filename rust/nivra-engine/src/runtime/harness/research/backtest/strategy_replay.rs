@@ -4,7 +4,7 @@ use crate::runtime::paper_replay::{
     TapeLimits, archive_window_tape, execution_tape_bounded_with_stop,
 };
 use crate::runtime::strategy::{self, replay};
-use crate::runtime::strategy_library::{self, Author, Library, acceptance, review};
+use crate::runtime::strategy_library::{self, Library, acceptance, review};
 use std::os::unix::fs::DirBuilderExt;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 /// Host-owned checks for a frozen autonomous replay and its action comparator.
 pub(crate) struct ReplayGate<'a> {
     pub replay_universe_size: usize,
+    pub validation_split: Option<nivra_core::research::InstrumentSplit>,
     pub decision_latency_ms: u64,
     pub sessions: &'a [chrono::NaiveDate],
     pub parent: Option<(&'a [u8], &'a Value)>,
@@ -21,7 +22,6 @@ pub(crate) struct ReplayGate<'a> {
     pub risk_policy: &'a Option<nivra_core::risk::RiskPolicy>,
     pub worker: &'a strategy::WorkerConfig,
     pub slot: &'a AdvisoryLock,
-    pub parity: Option<replay::TranslationParity>,
     /// Receives the stored report's bytes when the replay completes, so the
     /// caller files them without reading the report back.
     pub report: &'a mut Option<Vec<u8>>,
@@ -36,11 +36,10 @@ pub(crate) fn strategy_backtest(
     c: &Config,
     cfg: &PlannerConfig,
     candidate: &CandidateComputeSettings,
-    author: Author,
     args: &BacktestArgs,
     now: i64,
     preempted: &dyn Fn() -> bool,
-    mut gate: Option<ReplayGate<'_>>,
+    gate: Option<ReplayGate<'_>>,
     held: Option<&AdvisoryLock>,
 ) -> Result<Value> {
     let started = Instant::now();
@@ -112,14 +111,12 @@ pub(crate) fn strategy_backtest(
     if gate.is_none()
         && crate::runtime::autoresearch::enabled(cfg).is_some()
         && let Some((from, to)) = bounds
+        && crate::runtime::autoresearch::sealed(c, from, to)?
     {
-        let mut store = crate::runtime::autoresearch::open(c)?;
-        if store.holdout_overlaps(from, to)? {
-            return Ok(not_dispatched("research_holdout_sealed"));
-        }
-        store.record_replay_exposure(from, to)?;
+        return Ok(not_dispatched("research_holdout_sealed"));
     }
     let window = bounds.map(|(from_session, to_session)| ArchiveWindow {
+        validation_split: gate.as_ref().and_then(|g| g.validation_split.clone()),
         max_days: settings.max_archive_window_days,
         from_session,
         to_session,
@@ -272,7 +269,6 @@ pub(crate) fn strategy_backtest(
         in_sample.as_ref(),
         gate.as_ref().and_then(|gate| gate.parent),
         &tape,
-        gate.as_mut().and_then(|g| g.parity.as_mut()),
     ) {
         Ok(Ok(compared)) => compared,
         // No report is kept for a partial replay.
@@ -328,13 +324,6 @@ pub(crate) fn strategy_backtest(
         } else {
             None
         };
-        if let Some(parity) = &gate.parity {
-            let (failure, evidence) = parity.verdict();
-            report["translation_parity"] = evidence;
-            if let Some(failure) = failure {
-                reason.get_or_insert(failure);
-            }
-        }
         // The parent is compared on the same held-out dates as the candidate,
         // from the report the shared pass already produced.
         let comparator = if gate.parent.is_some() {
@@ -440,8 +429,11 @@ pub(crate) fn strategy_backtest(
             })
             .map_err(|_| "strategy_holdout_unrecorded")?;
     }
+    // Only the arena protocol's promotion outbox registers versions; an
+    // ad-hoc replay reports its verdict and nothing else.
     let acceptance = match graded {
-        Ok(accepted) => register_accepted(c, &accepted, author, now),
+        Ok(accepted) => json!({"verdict":"accepted","registration":"promotion_required",
+            "thresholds":accepted.thresholds}),
         Err(refusal) => refusal,
     };
     if let Some(gate) = gate {
@@ -540,19 +532,16 @@ impl SegmentRun<'_> {
         in_sample: Option<&replay::Parameters>,
         parent: Option<(&[u8], &Value)>,
         tape: &Tape,
-        parity: Option<&mut replay::TranslationParity>,
     ) -> Result<std::result::Result<ComparedPass, replay::Stopped>> {
         let mut candidates: Vec<replay::Candidate<'_>> = Vec::with_capacity(3);
         candidates.push(replay::Candidate {
             source: self.source,
             parameters: graded.clone(),
-            parity,
         });
         if let Some(parameters) = in_sample {
             candidates.push(replay::Candidate {
                 source: self.source,
                 parameters: parameters.clone(),
-                parity: None,
             });
         }
         if let Some((source, params)) = parent {
@@ -562,7 +551,6 @@ impl SegmentRun<'_> {
                     params: params.clone(),
                     ..graded.clone()
                 },
-                parity: None,
             });
         }
         let compared = replay::run_candidates(
@@ -692,56 +680,5 @@ fn build_tape(
                 ));
             }
         }
-    }
-}
-
-/// Deterministic Luau static check and registration for a report that already
-/// passed acceptance. The verdict goes back to the model; failures are
-/// reported, never hidden.
-fn register_accepted(
-    c: &Config,
-    accepted: &acceptance::Accepted<'_>,
-    author: Author,
-    now: i64,
-) -> Value {
-    let thresholds = accepted.thresholds.clone();
-    let library = match strategy_library::root(c).map(Library::at) {
-        Ok(library) => library,
-        Err(error) => {
-            return json!({
-                "verdict": "accepted",
-                "registration": "failed",
-                "reason": crate::runtime::failure_code(error.as_ref()),
-                "thresholds": thresholds,
-            });
-        }
-    };
-    let cached = library.cached_review(&accepted.source_sha256);
-    let entry_review = match review::review_source(accepted.source, cached.as_ref(), now) {
-        Ok(review) => review,
-        Err(reasons) => {
-            return json!({
-                "verdict": "accepted",
-                "registration": "failed",
-                "reason": "strategy_review_unsafe",
-                "review_reasons": reasons,
-                "thresholds": thresholds,
-            });
-        }
-    };
-    match library.register(accepted, &entry_review, author, now) {
-        Ok(registration) => json!({
-            "verdict":"accepted",
-            "strategy_id":registration.entry.strategy_id,
-            "registration":registration.status,
-            "review_model":entry_review.model,
-            "thresholds":thresholds
-        }),
-        Err(error) => json!({
-            "verdict":"accepted",
-            "registration":"failed",
-            "reason":crate::runtime::failure_code(error.as_ref()),
-            "thresholds":thresholds
-        }),
     }
 }

@@ -16,7 +16,6 @@ use super::{
 use crate::runtime::Result;
 use chrono::NaiveDate;
 use nivra_core::book::SleeveId;
-use nivra_core::qualification::Rung;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -184,10 +183,10 @@ impl Library {
             Ok(entry) => entry,
             Err(reason) => return Ok(Err(reason)),
         };
-        if self
+        if !self
             .rungs()?
             .rung(&entry.strategy_id, SleeveId::CashSwing, None)
-            != Rung::Eligible
+            .qualified()
         {
             return Ok(Err("strategy_not_qualified"));
         }
@@ -214,22 +213,6 @@ impl Library {
             return Ok(Err(reason));
         }
         Ok(Ok(entry))
-    }
-
-    /// The worst drawdown of `entry`'s holdout, in bps: from its summary, or
-    /// for a version registered before the summary held it, from its kept
-    /// holdout report. None when neither records one.
-    pub(crate) fn swing_holdout_drawdown_bps(&self, entry: &SwingEntry) -> Option<u64> {
-        let bps = |value: &Value| value.as_u64();
-        bps(&entry.summary["holdout_max_drawdown_bps"]).or_else(|| {
-            let path = self
-                .root
-                .join("reports")
-                .join(format!("{}.json", entry.report_sha256));
-            let report: Value =
-                serde_json::from_slice(&crate::read_bounded(&path, 32 * 1024 * 1024).ok()?).ok()?;
-            bps(&report["score"]["max_drawdown_bps"])
-        })
     }
 
     /// Why `entry` cannot run here whatever its rung: the owner disabled it,

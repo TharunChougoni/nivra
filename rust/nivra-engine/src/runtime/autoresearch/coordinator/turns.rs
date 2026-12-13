@@ -1,11 +1,11 @@
-//! Autonomous turn contracts, budget-gated turn execution and unfinished-attempt retries.
+//! Autonomous turn contracts and budget-gated turn execution.
 use super::Step;
 use crate::runtime::Result;
 use crate::runtime::agent::{Lane, ModelSpec};
-use crate::runtime::autoresearch::{AutoGrant, AutoresearchSettings, TurnKind, jobs};
-use nivra_core::autoresearch::{Stage, usd_micros};
+use crate::runtime::autoresearch::{AutoGrant, AutoresearchSettings, TurnKind};
+use nivra_core::autoresearch::usd_micros;
 use nivra_core::time::ist_date;
-use nivra_store::research_memory::{Attempt, Experiment, FunnelCount, Outcome, Store};
+use nivra_store::research_memory::Store;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -17,7 +17,6 @@ pub(crate) struct TurnPlan {
     pub kind: TurnKind,
     pub brief: Value,
     pub grant: AutoGrant,
-    pub campaign_id: Option<i64>,
     pub cutoff_ms: i64,
     pub day_budget: Option<ResearchDayBudget>,
     pub calls: u64,
@@ -76,7 +75,6 @@ pub(super) fn plan(
     settings: &AutoresearchSettings,
     grant: AutoGrant,
     brief: Value,
-    campaign_id: Option<i64>,
     cutoff_ms: i64,
 ) -> TurnPlan {
     TurnPlan {
@@ -87,7 +85,6 @@ pub(super) fn plan(
         kind: grant.kind,
         brief,
         grant,
-        campaign_id,
         cutoff_ms,
         day_budget: None,
         calls: settings.turn.calls,
@@ -182,75 +179,5 @@ pub(super) fn gated_turn(
             store.settle_turn(&key, plan.calls, reserved)?;
             Err(error)
         }
-    }
-}
-
-/// Move the unfinished experiment one transition forward. Only the lease
-/// holder runs jobs, so an attempt still marked running belonged to a process
-/// that died: it fails, and the next step retries the frozen experiment as a
-/// new attempt without spending another trial.
-pub(super) fn drive(
-    s: &mut Step<'_>,
-    settings: &AutoresearchSettings,
-    store: &mut Store,
-    generation: i64,
-    experiment: &Experiment,
-    attempt: &Attempt,
-    now: i64,
-) -> Result<&'static str> {
-    match attempt.state.as_str() {
-        "reserved" => Ok(
-            match jobs::evaluate(
-                s.c, s.cfg, store, experiment, attempt.id, generation, now, s.stop,
-            )? {
-                Some((outcome, detail)) => {
-                    let night = s.last_sealed;
-                    if matches!(experiment.stage, Stage::QuoteReplay) {
-                        super::super::funnel::record_quote_acceptance(store, night, &detail, now)?;
-                    }
-                    store.funnel_count(
-                        night,
-                        match experiment.stage {
-                            Stage::QuoteReplay => FunnelCount::QuoteReplayBacktest,
-                            _ => FunnelCount::BarBacktest,
-                        },
-                        now,
-                    )?;
-                    if store
-                        .experiment(experiment.id)?
-                        .is_some_and(|e| e.verdict.is_some())
-                    {
-                        store.funnel_count(night, FunnelCount::Verdict, now)?;
-                    }
-                    outcome_state(&outcome)
-                }
-                None => "research_compute_busy",
-            },
-        ),
-        "running" => {
-            let interrupted = Outcome::Failed {
-                reason: "research_attempt_interrupted".into(),
-            };
-            store.finish(attempt.id, generation, &interrupted, now)?;
-            Ok(outcome_state(&interrupted))
-        }
-        "failed" if attempt.attempt_no >= settings.max_attempts => {
-            store.abandon(experiment.id, "research_attempts_exhausted", now)?;
-            Ok("abandoned")
-        }
-        _ => {
-            let deadline = now.saturating_add(settings.turn.timeout_ms as i64);
-            store.next_attempt(experiment.id, generation, deadline, now)?;
-            Ok("retrying")
-        }
-    }
-}
-
-fn outcome_state(outcome: &Outcome) -> &'static str {
-    match outcome {
-        Outcome::Scored { .. } => "scored",
-        Outcome::Invalid { .. } => "invalid",
-        Outcome::Failed { .. } => "failed",
-        Outcome::Preempted { .. } => "preempted",
     }
 }

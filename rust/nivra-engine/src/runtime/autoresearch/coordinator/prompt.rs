@@ -70,7 +70,7 @@ pub(crate) fn render(brief: &Value) -> String {
                 closed.join(", ")
             );
         }
-        out.push_str("## Where you are\n\nThis session already holds tonight's full brief and plan. Call `goal_status` for the idea files' status, tonight's backtests, the best results so far and the stop rule, and `research_history` for detail. Report each idea with `idea_update` as it turns promising, exhausted or blocked. Then continue the hill-climb.\n");
+        out.push_str("## Where you are\n\nThis session already holds tonight's full brief. Call `goal_status` for each arena's quota left, the idea queue and the forward tests, and `research_history` for findings and events. Report each idea with `idea_update` as it turns promising, exhausted or blocked. Then continue.\n");
         return out;
     }
     if let Some(task) = brief["executor_task"].as_str() {

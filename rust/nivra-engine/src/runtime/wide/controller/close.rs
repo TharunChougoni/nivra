@@ -11,7 +11,6 @@ impl Controller {
             return Ok(None);
         }
         if let Some(run) = self.runs.get_mut(&SleeveId::CashIntraday) {
-            run.finish_shadow(&self.db, &self.p);
             run.retire_call(&self.db, now)?;
         }
         if let Some(run) = self.runs.get_mut(&SleeveId::Options) {
@@ -309,7 +308,6 @@ impl Controller {
         self.strategy_inputs = strategy_inputs::Inputs::default();
         self.depth_candidates.clear();
         self.last_protection_read = 0;
-        self.last_shadow_read = 0;
         self.last_rank = 0;
         self.rank_epoch = self.rank_epoch.wrapping_add(1);
         self.discovery_projection = None;

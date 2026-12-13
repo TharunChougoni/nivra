@@ -58,6 +58,8 @@ pub(super) fn read(pass: &Pass<'_>, trigger: &str) -> Result<Option<Value>> {
             .iter()
             .map(|name| (format!("fallback:{name}"), Value::Null, Value::Null)),
     );
+    let rungs = library.rungs()?;
+    let forward = autoresearch::forward_status(c, None)?;
     let mut cards = Vec::new();
     for (id, backtest, holdout) in versions {
         if library.check_lane_choice(Some(&id), &policy).is_err() {
@@ -83,8 +85,18 @@ pub(super) fn read(pass: &Pass<'_>, trigger: &str) -> Result<Option<Value>> {
             .map(compact)
             .collect();
         let paper = session_strategy_pnl(&pass.s.portfolio, sleeve, i64::MIN, &id)?;
+        // A fallback has no rung; a version in probation is still in its
+        // forward test, offered because its arena has no eligible version.
+        let rung = (!choice::is_fallback(&id)).then(|| rungs.rung(&id, sleeve, slot));
+        let test = forward["forward_tests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|t| t["strategy_id"] == id.as_str())
+            .cloned();
         cards.push(json!({
-            "strategy_id": id, "backtest": backtest, "holdout": holdout,
+            "strategy_id": id, "rung": rung, "backtest": backtest, "holdout": holdout,
+            "forward_test": test,
             "last_10": recent, "paper_net_to_date": paper, "same_regime": matched,
         }));
     }

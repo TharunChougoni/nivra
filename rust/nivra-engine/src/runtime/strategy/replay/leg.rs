@@ -3,7 +3,7 @@
 //! scanner and universe and writes only its own book, selection, depth ledger,
 //! script and counters. Nothing one leg does reaches a sibling.
 use super::scan::{RANKED, Scanned};
-use super::{Parameters, TranslationParity, arithmetic, local, median, script::Script};
+use super::{Parameters, arithmetic, local, median, script::Script};
 use crate::runtime::Result;
 use crate::runtime::strategy::{
     ABI, ActionResult, Failure, Market, Observation, Prospect, WorkerConfig, planner_actions,
@@ -113,7 +113,6 @@ struct Pending {
     exec: BTreeMap<String, Quote>,
     /// The book the call was made on, for each sell fill's entry price.
     held: BTreeMap<String, Position>,
-    prospects: Vec<Prospect>,
     called: std::result::Result<Vec<Value>, Failure>,
 }
 
@@ -126,10 +125,9 @@ pub(super) enum Step {
 }
 
 /// One strategy replaying the shared tape on its own book and VM.
-pub(super) struct Leg<'a> {
+pub(super) struct Leg {
     source_sha256: String,
     parameters: Parameters,
-    parity: Option<&'a mut TranslationParity>,
     screen: Option<Screen>,
     script: Script,
     capital: Amount,
@@ -180,14 +178,13 @@ pub(super) fn preflight(
     Ok(screen)
 }
 
-impl<'a> Leg<'a> {
+impl Leg {
     /// Start one candidate's script and book. The candidate already passed
     /// [`preflight`].
     pub(super) fn start(
         source: &[u8],
         parameters: Parameters,
         screen: Option<Screen>,
-        parity: Option<&'a mut TranslationParity>,
         shared: &Shared<'_>,
     ) -> Result<Self> {
         let capital = parameters
@@ -230,7 +227,6 @@ impl<'a> Leg<'a> {
         Ok(Self {
             source_sha256,
             parameters,
-            parity,
             screen,
             script,
             capital,
@@ -474,7 +470,6 @@ impl<'a> Leg<'a> {
             instruments,
             held: self.portfolio.positions.clone(),
             exec: fresh,
-            prospects,
             called,
         });
         if gate_at == now {
@@ -507,7 +502,6 @@ impl<'a> Leg<'a> {
             instruments,
             exec,
             held,
-            prospects,
             called,
         }) = self.pending.take()
         else {
@@ -517,9 +511,6 @@ impl<'a> Leg<'a> {
         if time.hour() * 60 + time.minute() >= self.portfolio.settings.session_end_minute {
             nivra_core::decision::close_portfolio(&mut self.portfolio, gate_at)?;
             return Ok(());
-        }
-        if let Some(parity) = self.parity.as_deref_mut() {
-            parity.observe(at, &prospects, called.as_deref().ok());
         }
         match called {
             Err(Failure { code, message }) => {

@@ -1,8 +1,8 @@
 //! The published qualification rungs, `qualification.json` beside the
-//! entries. The nightly scoreboard derives each version's rung into
-//! `research.sqlite` and publishes the result here, so the executor, the desk
-//! menu and the choice watch read eligibility from the library alone. A
-//! version with no published rung is a candidate.
+//! entries. The arena protocol's promotions determine each version's rung and
+//! publish it here, so the executor, the desk menu and the choice watch read
+//! eligibility from the library alone. A version with no published rung is a
+//! candidate.
 use super::{Library, write_temp};
 use crate::runtime::Result;
 use nivra_core::book::{SessionSlot, SleeveId};
@@ -63,11 +63,12 @@ impl Rungs {
             .map_or(Rung::Candidate, |r| r.rung)
     }
 
-    /// The versions eligible in `sleeve` (and `slot`).
+    /// The versions that may run in `sleeve` (and `slot`): eligible, or in
+    /// probation while their arena has no eligible version.
     pub(crate) fn eligible(&self, sleeve: SleeveId, slot: Option<SessionSlot>) -> BTreeSet<String> {
         self.rungs
             .iter()
-            .filter(|r| r.sleeve == sleeve && r.slot == slot && r.rung == Rung::Eligible)
+            .filter(|r| r.sleeve == sleeve && r.slot == slot && r.rung.qualified())
             .map(|r| r.version.clone())
             .collect()
     }

@@ -144,10 +144,8 @@ mod multi;
 mod prefetch;
 mod scan;
 mod script;
-mod translation;
 pub(crate) use multi::{Candidate, CandidateOutcome, run_candidates};
 use prefetch::Prefetch;
-pub(crate) use translation::TranslationParity;
 
 /// Journal bytes are verified and decoded at the input boundary. The archive
 /// supplies the same event type directly.
@@ -186,34 +184,9 @@ pub(crate) fn run(
     events: EventSource<'_>,
     stop: &dyn Fn() -> Option<&'static str>,
 ) -> Result<std::result::Result<Value, Stopped>> {
-    run_with_parity(
-        worker_config,
-        source,
-        parameters,
-        manifest,
-        events,
-        stop,
-        None,
-    )
-}
-
-/// Replay `source` over the tape in one strategy VM. The report is
-/// deterministic for the same source, parameters, tape, engine and worker limits,
-/// holds no floats, and is hashed with the canonical artifact encoding. `stop`
-/// is asked before each strategy call; a reason ends the replay with no report.
-pub(crate) fn run_with_parity(
-    worker_config: &super::WorkerConfig,
-    source: &[u8],
-    parameters: &Parameters,
-    manifest: &[u8],
-    events: EventSource<'_>,
-    stop: &dyn Fn() -> Option<&'static str>,
-    parity: Option<&mut TranslationParity>,
-) -> Result<std::result::Result<Value, Stopped>> {
     let mut candidates = [Candidate {
         source,
         parameters: parameters.clone(),
-        parity,
     }];
     let compared = run_candidates(worker_config, &mut candidates, manifest, events, stop)?;
     if let Some(stopped) = compared.stopped {

@@ -90,7 +90,7 @@ pub fn transition(
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InstrumentSplit {
     pub salt: String,

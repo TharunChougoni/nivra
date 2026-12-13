@@ -17,7 +17,7 @@ pub(crate) mod playbooks;
 pub(crate) mod protocol;
 mod requests;
 pub(crate) mod service;
-mod tools;
+pub(crate) mod tools;
 pub(crate) mod triggers;
 pub mod turn_cli;
 

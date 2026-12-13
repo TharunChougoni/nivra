@@ -91,7 +91,8 @@ pub(crate) struct StrategyLibraryFacts {
     pub lane_selection: Option<crate::runtime::strategy_library::LaneSelection>,
     pub active_live_outcomes: BTreeMap<String, u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub forward_shadow: Option<Value>,
+    /// Promoted versions in their forward test, per arena.
+    pub forward_tests: Option<Value>,
     /// What each strategy that ran this session did, after costs, and which
     /// already lost. Read from the book, so switching strategy, disabling a
     /// library entry or restarting does not reset it mid-session.
@@ -466,7 +467,7 @@ pub(crate) fn strategy_facts(
                 owner_pinned: None,
                 lane_selection: None,
                 active_live_outcomes: BTreeMap::new(),
-                forward_shadow: None,
+                forward_tests: None,
                 session_results: crate::runtime::decision_journal::strategy_results(
                     db, c, p, None, now,
                 )?,
@@ -523,9 +524,10 @@ pub(crate) fn strategy_facts(
         owner_pinned: resolved.pinned.clone(),
         lane_selection: resolved.lane_selection.clone(),
         active_live_outcomes,
-        forward_shadow: crate::runtime::autoresearch::enabled(cfg).map(|_| {
-            crate::runtime::wide::strategy_run::shadow::status(c, None)
-                .unwrap_or_else(|_| serde_json::json!({"state":"unavailable","reason":"strategy_shadow_status_unavailable"}))
+        forward_tests: crate::runtime::autoresearch::enabled(cfg).map(|_| {
+            crate::runtime::autoresearch::forward_status(c, None).unwrap_or_else(
+                |_| serde_json::json!({"state":"unavailable","reason":"forward_status_unavailable"}),
+            )
         }),
         session_results,
         host_selection: crate::runtime::strategy_rotation::selection::SelectionRecord::read(

@@ -1,9 +1,8 @@
 //! `StrategyHost`: manages a small pool of persistent strategy workers
 //! (`WorkerKey = (source_sha256, params_sha256)`), running one live worker with
-//! non-blocking hot swap and activation generation tracking, plus one
-//! independent shadow slot.
+//! non-blocking hot swap and activation generation tracking.
 use super::worker::{Worker, WorkerConfig, WorkerKey};
-use crate::runtime::{controller_events::Notify, wide::strategy_run::shadow::ShadowSlot};
+use crate::runtime::controller_events::Notify;
 use nivra_core::replay::digest;
 use serde_json::Value;
 use std::{
@@ -24,7 +23,6 @@ pub(crate) struct StrategyHost {
     desired_live: Option<WorkerKey>,
     activation_generation: u64,
     retiring: BTreeMap<WorkerKey, i64>,
-    pub(crate) shadow: Option<ShadowSlot>,
     pending_live: Option<(Vec<u8>, Value)>,
 }
 
@@ -39,7 +37,6 @@ impl StrategyHost {
             desired_live: None,
             activation_generation: 0,
             retiring: BTreeMap::new(),
-            shadow: None,
             pending_live: None,
         }
     }
@@ -78,11 +75,6 @@ impl StrategyHost {
 
     pub(crate) fn pool_len(&self) -> usize {
         self.workers.len()
-            + usize::from(
-                self.shadow
-                    .as_ref()
-                    .is_some_and(ShadowSlot::worker_reserved),
-            )
     }
 
     fn evict_unused(&mut self, now_ms: i64) {
@@ -152,7 +144,6 @@ impl StrategyHost {
                 }
             }
             self.evict_unused(now_ms);
-            self.allow_shadow();
             return Ok(());
         };
 
@@ -177,12 +168,6 @@ impl StrategyHost {
         if self.pending_live.is_none() {
             return Ok(());
         }
-        if let Some(shadow) = &self.shadow
-            && self.workers.len() >= MAX_POOL_WORKERS - 1
-            && shadow.permit_worker(false)
-        {
-            return Ok(());
-        }
         self.evict_unused(now_ms);
         self.reserve_slot()?;
         let key = self
@@ -205,25 +190,10 @@ impl StrategyHost {
         Ok(())
     }
 
-    fn allow_shadow(&mut self) {
-        let Some(shadow) = self.shadow.as_ref().filter(|s| s.top_n().is_some()) else {
-            return;
-        };
-        if (self.live.is_none() || self.live == self.desired_live) && self.pending_live.is_none() {
-            for (key, _) in std::mem::take(&mut self.retiring) {
-                if let Some(mut worker) = self.workers.remove(&key) {
-                    worker.stop();
-                }
-            }
-            shadow.permit_worker(self.workers.len() < MAX_POOL_WORKERS);
-        }
-    }
-
     pub(crate) fn advance_activation(&mut self, now_ms: i64) -> Result<bool, &'static str> {
         self.evict_unused(now_ms);
         self.launch_desired(now_ms)?;
         let Some(desired) = self.desired_live.clone() else {
-            self.allow_shadow();
             return Ok(false);
         };
         if self.pending_live.is_some() {
@@ -234,7 +204,6 @@ impl StrategyHost {
             .get_mut(&desired)
             .ok_or("strategy_worker_unavailable")?;
         let ready = worker.ensure_ready(now_ms);
-        self.allow_shadow();
         if !ready? {
             return Ok(false);
         }
@@ -245,7 +214,6 @@ impl StrategyHost {
             }
             self.activation_generation = self.activation_generation.wrapping_add(1);
         }
-        self.allow_shadow();
         Ok(true)
     }
 

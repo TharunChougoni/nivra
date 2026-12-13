@@ -121,7 +121,8 @@ pub fn evaluator_sha256() -> String {
     sha256(
         format!(
             "nivra-bar-evaluator\nabi={ABI}\nsimulation={SIMULATION_VERSION}\nprotocol={}\nluau={}\n",
-            nivra_core::autoresearch::PROTOCOL_VERSION,
+            // The experiment protocol the first bar scores were keyed under.
+            2u32,
             nivra_luau::luau::luau_runtime_fingerprint(),
         )
         .as_bytes(),

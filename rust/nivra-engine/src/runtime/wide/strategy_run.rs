@@ -12,7 +12,7 @@ use crate::runtime::controller_events::Notify;
 use crate::runtime::file_stamp::Cached;
 use crate::runtime::options::strategy_view::OptionView;
 use crate::runtime::strategy::{
-    self, ActionResult, Market, Observation, Prospect, WorkerConfig, WorkerKey,
+    ActionResult, Market, Observation, Prospect, WorkerConfig, WorkerKey,
     host::StrategyHost,
     selection::{Screen, Selection, executable},
 };
@@ -35,7 +35,6 @@ mod status;
 pub(crate) use health::StrategyHealth;
 use health::{CallOutcome, HealthRun, Tracker};
 pub(in crate::runtime) use status::RunStatus;
-pub(crate) mod shadow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// How often the library is read again, so a pin, disable or new entry takes
@@ -152,7 +151,6 @@ struct Active {
 #[derive(Clone)]
 pub(in crate::runtime) struct Frozen {
     pub at_ms: i64,
-    pub cutoff: usize,
     pub prospects: Vec<Prospect>,
     pub quotes: BTreeMap<String, Quote>,
     pub universe: BTreeMap<String, Instrument>,
@@ -181,7 +179,6 @@ impl Frozen {
             .map(|position| position.instrument.key.as_str());
         Self {
             at_ms: now,
-            cutoff: 0,
             prospects: Vec::new(),
             quotes: offered()
                 .chain(held)
@@ -225,7 +222,6 @@ impl Frozen {
             .collect();
         Self {
             at_ms: now,
-            cutoff: top_n,
             prospects,
             quotes,
             universe,
@@ -264,12 +260,6 @@ struct StrategyBook<'a> {
     buy_gate: Option<&'static str>,
 }
 
-pub(super) struct Capture {
-    pub top_n: usize,
-    pub live: bool,
-    pub shadow: bool,
-}
-
 pub(in crate::runtime) struct StrategyRun {
     library: Library,
     host: StrategyHost,
@@ -295,9 +285,7 @@ pub(in crate::runtime) struct StrategyRun {
     failures: u64,
     skipped: u64,
     dirty: bool,
-    shadow_dirty: bool,
     last_call_at_ms: Option<i64>,
-    shadow_baseline: Option<shadow::LiveBaseline>,
     /// Buffered no-op call timings flushed with the next book transaction or batch.
     pending_timings: VecDeque<latency::Timing>,
     /// Capacity refusals journaled while the sleeve stays deployed, as
@@ -333,9 +321,7 @@ impl StrategyRun {
             failures: 0,
             skipped: 0,
             dirty: false,
-            shadow_dirty: false,
             last_call_at_ms: None,
-            shadow_baseline: None,
             pending_timings: VecDeque::new(),
             capacity_logged: BTreeSet::new(),
         }
@@ -457,7 +443,6 @@ impl StrategyRun {
             self.skipped += 1;
         }
         self.dirty = true;
-        self.shadow_dirty = true;
     }
 
     pub(in crate::runtime) fn take_observation(
@@ -928,7 +913,6 @@ impl StrategyRun {
             "last_call_us": self.host.last_call_us(),
             "calls": self.calls, "failures": self.failures, "skipped": self.skipped,
             "last_call_at_ms": self.last_call_at_ms, "last_failure": self.last_failure,
-            "forward_shadow": self.host.shadow.as_ref().map(shadow::ShadowSlot::status),
         });
         RunStatus {
             head,

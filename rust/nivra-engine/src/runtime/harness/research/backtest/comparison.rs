@@ -653,6 +653,7 @@ fn session_tape(
         return Err("comparison_window_unavailable".into());
     }
     let window = ArchiveWindow {
+        validation_split: None,
         max_days: 1,
         from_session: data.session,
         to_session: data.session,
@@ -849,7 +850,6 @@ fn pass(
         .map(|leg| replay::Candidate {
             source: &leg.source,
             parameters: plan.parameters(leg, window),
-            parity: None,
         })
         .collect();
     let compared = replay::run_candidates(&plan.worker, &mut candidates, manifest, events, stop)?;

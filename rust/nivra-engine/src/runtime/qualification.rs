@@ -7,21 +7,19 @@
 //! session's official open, or the options versions replayed on their slots
 //! of the session's recorded option tape. Once those batches finish, it
 //! grades one applied desk choice per step. Shadow sessions score only
-//! versions registered before the session opened. Once scoring and grading
-//! finish, the worker derives the rungs in `research.sqlite` and publishes
-//! them to the library's
-//! `qualification.json`, which the executor, the desk menu and the choice
-//! watch read. A step that finds the rows already written does nothing, so a
-//! crash or a restart resumes where it stopped. Paper only.
+//! versions registered before the session opened. The rows feed each
+//! promoted version's forward test in `autoresearch::promotion`, which
+//! publishes the rungs the executor, the desk menu and the choice watch
+//! read. A step that finds the rows already written does nothing, so a crash
+//! or a restart resumes where it stopped. Paper only.
 use crate::runtime::planner::PlannerConfig;
-use crate::runtime::strategy_library::qualification::{PublishedRung, Rungs};
 use crate::runtime::strategy_library::{self, Library};
 use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
 use nivra_core::book::{SessionSlot, SleeveId};
 use nivra_core::finance::Amount;
 use nivra_core::qualification::{
-    self as rules, Baseline, QualificationPolicy, RosterEntry, Rung, ScoreboardRow,
+    self as rules, QualificationPolicy, RosterEntry, Rung, ScoreboardRow,
 };
 use nivra_store::market_archive::options::OptionTape;
 use nivra_store::research_memory::Store;
@@ -77,25 +75,31 @@ pub(crate) fn step(
         stop,
         now,
     };
-    let cash = cash::due(&due, store)?;
-    let swing = swing::due(&due, store)?;
-    let options = options::due(&due, store)?;
-    if !cash.is_empty() || !swing.is_empty() || !options.is_empty() {
-        let Some(_slot) = crate::runtime::harness::research::compute_slot(c)? else {
-            return Ok(Outcome::Wait("research_compute_busy"));
-        };
-        if !cash.is_empty() {
-            return cash::score(&due, store, &cash);
+    store.queue_seal(session)?;
+    let mut waiting = None;
+    for arena in nivra_core::research::ArenaId::ALL {
+        for pending in store.pending_scores(arena, session)? {
+            let batch = Due {
+                session: pending,
+                tags: store.regime_tags(pending)?,
+                ..due
+            };
+            match batch.score_arena(arena, store, option_tape)? {
+                Outcome::Settled => store.finish_scores(arena, pending)?,
+                wait @ Outcome::Wait("scoreboard_data_unavailable" | "waiting_for_tape") => {
+                    waiting = Some(wait);
+                    break;
+                }
+                other => return Ok(other),
+            }
         }
-        if let Some(version) = swing.first() {
-            return swing::score(&due, store, version);
-        }
-        return options::score(&due, store, &options, option_tape);
+    }
+    if let Some(wait) = waiting {
+        return Ok(wait);
     }
     if let Some(outcome) = grade::step(&due, store, option_tape)? {
         return Ok(outcome);
     }
-    settle(c, store, &library, &policy, now)?;
     Ok(Outcome::Settled)
 }
 
@@ -112,6 +116,41 @@ struct Due<'a> {
 }
 
 impl Due<'_> {
+    /// Process each arena in session order so a swing portfolio never skips a seal.
+    fn score_arena(
+        &self,
+        arena: nivra_core::research::ArenaId,
+        store: &mut Store,
+        tape: OptionTapeReader<'_>,
+    ) -> Result<Outcome> {
+        let versions = match arena.sleeve() {
+            SleeveId::CashIntraday => cash::due(self, store)?,
+            SleeveId::CashSwing => swing::due(self, store)?,
+            SleeveId::Options => options::due(self, store)?
+                .into_iter()
+                .filter(|(_, slot)| *slot == arena.slot())
+                .map(|(id, _)| id)
+                .collect(),
+        };
+        let Some(first) = versions.first() else {
+            return Ok(Outcome::Settled);
+        };
+        let Some(_slot) = crate::runtime::harness::research::compute_slot(self.c)? else {
+            return Ok(Outcome::Wait("research_compute_busy"));
+        };
+        match arena.sleeve() {
+            SleeveId::CashIntraday => cash::score(self, store, &versions),
+            SleeveId::CashSwing => swing::score(self, store, first),
+            SleeveId::Options => {
+                let keys = versions
+                    .into_iter()
+                    .map(|id| (id, arena.slot()))
+                    .collect::<Vec<_>>();
+                options::score(self, store, &keys, tape)
+            }
+        }
+    }
+
     /// When the session opened: a version registered later was not frozen
     /// before it and is not scored on it.
     fn opened_ms(&self) -> i64 {
@@ -129,11 +168,13 @@ impl Due<'_> {
         versions: Vec<(Key, i64)>,
         running: &[Key],
     ) -> Result<Vec<Key>> {
-        let rungs: BTreeMap<Key, Rung> = store
-            .qualifications()?
+        let rungs: BTreeMap<Key, Rung> = self
+            .library
+            .rungs()?
+            .rungs
             .into_iter()
             .filter(|r| r.sleeve == sleeve)
-            .map(|r| ((r.version, r.slot), r.qualification.rung))
+            .map(|r| ((r.version, r.slot), r.rung))
             .collect();
         // Rows before this session only, so each step on it picks the same
         // roster. Rows come in session order.
@@ -212,90 +253,4 @@ impl Due<'_> {
 /// A transient failure the next step retries instead of recording.
 fn transient(code: &str) -> bool {
     code.starts_with("archive_") || code == "research_compute_busy"
-}
-
-/// Derive every version's rung from its rows, keep it in the store and
-/// publish every stored rung to the library.
-fn settle(
-    c: &Config,
-    store: &mut Store,
-    library: &Library,
-    policy: &QualificationPolicy,
-    now: i64,
-) -> Result<()> {
-    let capital = c.sleeves.cash_intraday.capital;
-    let intraday: Vec<(Key, Option<u64>)> = library
-        .entries()?
-        .into_iter()
-        .map(|entry| {
-            let holdout = serde_json::from_value::<Amount>(entry.summary["worst_drawdown"].clone())
-                .ok()
-                .filter(|_| capital > Amount::ZERO)
-                .map(|drawdown| rules::bps_of(drawdown, capital));
-            ((entry.strategy_id, None), holdout)
-        })
-        .collect();
-    let swing: Vec<(Key, Option<u64>)> = library
-        .swing_entries()?
-        .into_iter()
-        .map(|entry| {
-            let holdout = library.swing_holdout_drawdown_bps(&entry);
-            ((entry.strategy_id, None), holdout)
-        })
-        .collect();
-    // An options version's baseline is its accepted backtest's worst
-    // drawdown at the normal spread. One that no longer loads has none, but
-    // still takes its rung from its failed rows.
-    let roster = library.options_roster()?;
-    let options: Vec<(Key, Option<u64>)> = roster
-        .entries
-        .into_iter()
-        .map(|entry| {
-            let holdout = entry.summary["normal_spread"]["max_drawdown_bps"].as_u64();
-            ((entry.strategy_id, Some(entry.slot)), holdout)
-        })
-        .chain(
-            roster
-                .broken
-                .into_iter()
-                .map(|broken| ((broken.strategy_id, Some(broken.slot)), None)),
-        )
-        .collect();
-    for (sleeve, versions) in [
-        (SleeveId::CashIntraday, intraday),
-        (SleeveId::CashSwing, swing),
-        (SleeveId::Options, options),
-    ] {
-        let rows = store.scores(sleeve)?;
-        for ((version, slot), holdout_drawdown_bps) in versions {
-            let mine: Vec<ScoreboardRow> = rows
-                .iter()
-                .filter(|row| row.version == version && row.slot == slot)
-                .cloned()
-                .collect();
-            let baseline = Baseline {
-                holdout_drawdown_bps,
-                capital: c.sleeves.terms(sleeve).capital,
-            };
-            let q = rules::derive(policy, sleeve, &baseline, &mine);
-            store.set_qualification(&version, sleeve, slot, &q, now)?;
-        }
-    }
-    // Every stored rung is published, the options slots' included.
-    let rungs = store
-        .qualifications()?
-        .into_iter()
-        .map(|r| PublishedRung {
-            version: r.version,
-            sleeve: r.sleeve,
-            slot: r.slot,
-            rung: r.qualification.rung,
-            reason: r.qualification.reason,
-            clean_sessions: r.qualification.clean_sessions,
-            required_sessions: r.qualification.required_sessions,
-            at_ms: r.at_ms,
-        })
-        .collect();
-    library.publish_rungs(&Rungs::new(rungs))?;
-    Ok(())
 }

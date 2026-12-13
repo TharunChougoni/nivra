@@ -1,25 +1,21 @@
-//! The nightly scoreboard and the qualification it derives. One row per
-//! version, sleeve, options slot and session holds the shadow result; one
-//! row per version, sleeve and slot holds the rung code derived from those
-//! rows, and since when.
+//! The nightly scoreboard. One row per version, sleeve, options slot and
+//! session holds the shadow result the forward test reads. A swing version
+//! also keeps its continuous shadow book between sessions.
 use super::records::date;
 use super::{Result, Store};
 use chrono::NaiveDate;
 use nivra_core::book::{SessionSlot, SleeveId};
 use nivra_core::finance::Amount;
-use nivra_core::qualification::{Evidence, Qualification, Rung, ScoreboardRow};
+use nivra_core::qualification::{Evidence, ScoreboardRow};
 use rusqlite::{OptionalExtension, Row, params};
 use std::collections::BTreeSet;
 
-/// A version's derived rung as the store keeps it.
+/// A swing version's shadow book after `session`, as opaque JSON bytes the
+/// engine owns.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QualificationRecord {
-    pub version: String,
-    pub sleeve: SleeveId,
-    pub slot: Option<SessionSlot>,
-    pub qualification: Qualification,
-    /// When the version reached its current rung.
-    pub at_ms: i64,
+pub struct SwingShadow {
+    pub session: NaiveDate,
+    pub state: Vec<u8>,
 }
 
 const SCORE: &str = "SELECT version,sleeve,slot,session,evidence,net_pnl,trades,drawdown_bps,
@@ -120,76 +116,60 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Keep a version's derived rung. `at_ms` moves only when the rung
-    /// changes. Returns whether the rung changed.
-    pub fn set_qualification(
-        &mut self,
+    /// One version's rows in one sleeve and slot, oldest session first.
+    pub fn version_scores(
+        &self,
         version: &str,
         sleeve: SleeveId,
         slot: Option<SessionSlot>,
-        q: &Qualification,
-        now: i64,
-    ) -> Result<bool> {
-        let tx = self.db.transaction()?;
-        let previous: Option<String> = tx
-            .query_row(
-                "SELECT rung FROM qualification WHERE version=?1 AND sleeve=?2
-                 AND ifnull(slot,'')=ifnull(?3,'')",
-                params![version, sleeve.as_str(), slot.map(SessionSlot::as_str)],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let changed = previous.as_deref() != Some(q.rung.as_str());
-        tx.execute(
-            "INSERT INTO qualification(version,sleeve,slot,rung,reason,clean_sessions,
-                required_sessions,session,at_ms,updated_ms)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
-             ON CONFLICT(version,sleeve,ifnull(slot,'')) DO UPDATE SET
-                rung=excluded.rung, reason=excluded.reason,
-                clean_sessions=excluded.clean_sessions,
-                required_sessions=excluded.required_sessions, session=excluded.session,
-                at_ms=CASE WHEN rung=excluded.rung THEN at_ms ELSE excluded.at_ms END,
-                updated_ms=excluded.updated_ms",
-            params![
-                version,
-                sleeve.as_str(),
-                slot.map(SessionSlot::as_str),
-                q.rung.as_str(),
-                q.reason,
-                q.clean_sessions,
-                q.required_sessions,
-                q.session.map(|day| day.to_string()),
-                now,
-            ],
-        )?;
-        tx.commit()?;
-        Ok(changed)
+    ) -> Result<Vec<ScoreboardRow>> {
+        let mut statement = self.db.prepare(&format!(
+            "{SCORE} WHERE version=?1 AND sleeve=?2 AND ifnull(slot,'')=?3 ORDER BY session"
+        ))?;
+        Ok(statement
+            .query_map(
+                params![
+                    version,
+                    sleeve.as_str(),
+                    slot.map(SessionSlot::as_str).unwrap_or("")
+                ],
+                score_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Every derived rung, by version.
-    pub fn qualifications(&self) -> Result<Vec<QualificationRecord>> {
-        let mut statement = self.db.prepare(
-            "SELECT version,sleeve,slot,rung,reason,clean_sessions,required_sessions,session,at_ms
-             FROM qualification ORDER BY version, sleeve, ifnull(slot,'')",
+    /// The continuous shadow book of a swing version, if one was kept.
+    pub fn swing_shadow(&self, version: &str) -> Result<Option<SwingShadow>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT session, state FROM swing_shadow WHERE version=?1",
+                [version],
+                |r| {
+                    Ok(SwingShadow {
+                        session: date(r.get(0)?)?,
+                        state: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Keep a swing version's book after `session`. An older session never
+    /// replaces a newer one, so a replayed step cannot rewind the book.
+    pub fn save_swing_shadow(
+        &mut self,
+        version: &str,
+        shadow: &SwingShadow,
+        now: i64,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO swing_shadow(version, session, state, updated_ms) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(version) DO UPDATE SET session=excluded.session, state=excluded.state,
+             updated_ms=excluded.updated_ms WHERE excluded.session>swing_shadow.session",
+            params![version, shadow.session.to_string(), shadow.state, now],
         )?;
-        Ok(statement
-            .query_map([], |r| {
-                Ok(QualificationRecord {
-                    version: r.get(0)?,
-                    sleeve: r.get::<_, String>(1)?.parse().map_err(invalid)?,
-                    slot: slot(r.get(2)?)?,
-                    qualification: Qualification {
-                        rung: Rung::parse(&r.get::<_, String>(3)?)
-                            .ok_or(rusqlite::Error::InvalidQuery)?,
-                        reason: r.get(4)?,
-                        clean_sessions: r.get(5)?,
-                        required_sessions: r.get(6)?,
-                        session: r.get::<_, Option<String>>(7)?.map(date).transpose()?,
-                    },
-                    at_ms: r.get(8)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?)
+        Ok(())
     }
 }
 
@@ -202,32 +182,51 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn recent_scores(
-        &self,
-        key: &QualificationRecord,
-        limit: i64,
-    ) -> Result<Vec<ScoreboardRow>> {
-        Ok(self.db.prepare(&format!("{SCORE} WHERE version=? AND sleeve=? AND ifnull(slot,'')=? ORDER BY session DESC LIMIT ?"))?
-          .query_map(params![key.version,key.sleeve.as_str(),key.slot.map(SessionSlot::as_str).unwrap_or(""),limit],score_row)?
-          .collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// The first session the scoreboard scored `key`; cells before it
-    /// predate the version.
-    pub fn first_score(&self, key: &QualificationRecord) -> Result<Option<NaiveDate>> {
-        let first: Option<String> = self.db.query_row(
-            "SELECT min(session) FROM scoreboard WHERE version=? AND sleeve=? AND ifnull(slot,'')=?",
-            params![key.version, key.sleeve.as_str(), key.slot.map(SessionSlot::as_str).unwrap_or("")],
-            |r| r.get(0),
-        )?;
-        first.map(date).transpose().map_err(Into::into)
-    }
-
     pub fn job_counts(&self) -> Result<std::collections::BTreeMap<String, i64>> {
         Ok(self
             .db
             .prepare("SELECT state,count(*) FROM lane_job WHERE state!='done' GROUP BY state")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+impl Store {
+    /// Queue the seal for every arena before any replay can block or crash.
+    pub fn queue_seal(&mut self, session: NaiveDate) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for arena in nivra_core::research::ArenaId::ALL {
+            tx.execute(
+                "INSERT OR IGNORE INTO scoreboard_pending VALUES(?1,?2)",
+                params![arena.as_str(), session.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn pending_scores(
+        &self,
+        arena: nivra_core::research::ArenaId,
+        through: NaiveDate,
+    ) -> Result<Vec<NaiveDate>> {
+        let mut stmt = self.db.prepare("SELECT session FROM scoreboard_pending WHERE arena=?1 AND session<=?2 ORDER BY session")?;
+        Ok(stmt
+            .query_map(params![arena.as_str(), through.to_string()], |r| {
+                date(r.get(0)?)
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn finish_scores(
+        &self,
+        arena: nivra_core::research::ArenaId,
+        session: NaiveDate,
+    ) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM scoreboard_pending WHERE arena=?1 AND session=?2",
+            params![arena.as_str(), session.to_string()],
+        )?;
+        Ok(())
     }
 }

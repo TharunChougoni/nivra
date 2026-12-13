@@ -6,7 +6,7 @@
 //! siblings untouched.
 use super::leg::{Leg, Shared, Step, preflight};
 use super::scan::Scan;
-use super::{EventSource, Parameters, Prefetch, Stopped, TranslationParity};
+use super::{EventSource, Parameters, Prefetch, Stopped};
 use crate::runtime::Result;
 use crate::runtime::strategy::{WorkerConfig, selection::Screen};
 use nivra_core::{
@@ -20,9 +20,6 @@ use std::collections::BTreeMap;
 pub(crate) struct Candidate<'a> {
     pub source: &'a [u8],
     pub parameters: Parameters,
-    /// Observed on this candidate's calls; `None` for a candidate whose
-    /// translation is not being checked.
-    pub parity: Option<&'a mut TranslationParity>,
 }
 
 /// What one candidate produced in the pass.
@@ -154,19 +151,17 @@ fn pass<'scope, 'a>(
         execution,
         first_at_ms,
     };
-    let mut legs: Vec<(usize, Leg<'_>)> = Vec::with_capacity(candidates.len());
+    let mut legs: Vec<(usize, Leg)> = Vec::with_capacity(candidates.len());
     let mut refused = refused;
     for (index, candidate) in candidates.iter_mut().enumerate() {
         if refused.contains_key(&index) {
             continue;
         }
         let screen = screens.get_mut(index).and_then(Option::take);
-        let parity = candidate.parity.take();
         match Leg::start(
             candidate.source,
             candidate.parameters.clone(),
             screen,
-            parity,
             &shared,
         ) {
             Ok(leg) => legs.push((index, leg)),

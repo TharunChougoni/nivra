@@ -73,29 +73,21 @@ pub(crate) const TOOLS: &[BridgeTool] = &[
     tool("research_history", "research_history", &[E, R]),
     tool("shadow_status", "shadow_status", &[E, R]),
     tool("idea_record", "idea_record", &[R]),
-    tool("option_backtest", "option_backtest", &[R]),
-    tool("minute_backtest", "minute_backtest", &[R]),
+    tool("evaluate", "evaluate", &[R]),
+    tool("request_validation", "request_validation", &[R]),
     tool("finding_record", "finding_record", &[R]),
     tool("goal_status", "goal_status", &[R]),
     tool("idea_update", "idea_update", &[R]),
 ];
 
-/// The pi specs of an autonomous loop turn: exactly the step's tools, with
-/// `backtest` bound to the frozen experiment submit.
+/// The pi specs of an autonomous loop turn: exactly the tools for this step.
 pub(crate) fn autonomous_definitions(cfg: &PlannerConfig, kind: TurnKind) -> Result<Vec<Value>> {
     let published = lane_definitions(cfg, Lane::Research, false, false)?;
-    let rust = bridge_definitions(cfg, false)?;
     Ok(kind
         .tools()
         .iter()
         .filter_map(|&(name, executor)| match executor {
             None => Some(crate::runtime::autoresearch::skill_verdict_definition()),
-            Some("experiment_submit") => rust
-                .iter()
-                .find(|definition| definition["name"] == "experiment_submit")
-                .map(|definition| {
-                    json!({"name":name,"description":definition["description"],"parameters":definition["parameters"]})
-                }),
             Some(_) => published
                 .iter()
                 .find(|definition| definition["name"] == name)

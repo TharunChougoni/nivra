@@ -14,6 +14,19 @@ pub struct Promotion {
     pub since_ms: i64,
     pub updated_ms: i64,
 }
+pub(super) fn promotion_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Promotion> {
+    Ok(Promotion {
+        candidate_id: r.get(0)?,
+        arena: parse(r, 1)?,
+        strategy_id: r.get(2)?,
+        state: parse(r, 3)?,
+        reason: r.get(4)?,
+        expected_daily_net: parse(r, 5)?,
+        expected_sd: parse(r, 6)?,
+        since_ms: r.get(7)?,
+        updated_ms: r.get(8)?,
+    })
+}
 pub(super) fn parse<T: FromStr>(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<T> {
     r.get::<_, String>(i)?
         .parse()
@@ -89,19 +102,7 @@ impl ArenaStore {
         Ok(self
             .db
             .prepare(sql)?
-            .query_map([], |r| {
-                Ok(Promotion {
-                    candidate_id: r.get(0)?,
-                    arena: parse(r, 1)?,
-                    strategy_id: r.get(2)?,
-                    state: parse(r, 3)?,
-                    reason: r.get(4)?,
-                    expected_daily_net: parse(r, 5)?,
-                    expected_sd: parse(r, 6)?,
-                    since_ms: r.get(7)?,
-                    updated_ms: r.get(8)?,
-                })
-            })?
+            .query_map([], promotion_row)?
             .collect::<rusqlite::Result<_>>()?)
     }
     pub fn mark_registered_in_library(&self, id: i64, now: i64) -> Result<()> {

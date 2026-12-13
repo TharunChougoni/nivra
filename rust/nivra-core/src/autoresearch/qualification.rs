@@ -1,4 +1,3 @@
-use super::{Decision, Score, Verdict};
 use crate::finance::{Amount, FinancialError};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -12,8 +11,18 @@ pub struct Fold {
     pub daily_net_pnl: Vec<(NaiveDate, Amount)>,
 }
 
-pub fn pooled(folds: &[Fold]) -> Result<Score, FinancialError> {
-    let mut score = Score {
+/// The folds summed: net, trades and positions add up, the drawdown is the
+/// worst fold's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pooled {
+    pub net_pnl: Amount,
+    pub max_drawdown_bps: i64,
+    pub closed_trades: u64,
+    pub open_positions: u64,
+}
+
+pub fn pooled(folds: &[Fold]) -> Result<Pooled, FinancialError> {
+    let mut score = Pooled {
         net_pnl: Amount::ZERO,
         max_drawdown_bps: 0,
         closed_trades: 0,
@@ -94,32 +103,6 @@ pub fn paired(
             .map(|(day, _)| *day),
         weekly_block_interval_rupees: weekly_interval(&daily),
     }))
-}
-
-pub fn verdict(score: &Score, comparison: Option<&Comparison>, max_drawdown_bps: i64) -> Decision {
-    let delta = comparison.map_or(Amount::ZERO, |c| c.median_delta);
-    let reason = if score.max_drawdown_bps > max_drawdown_bps {
-        "drawdown_exceeded"
-    } else if score.net_pnl <= Amount::ZERO {
-        "net_not_positive"
-    } else if let Some(c) = comparison {
-        if c.median_delta <= Amount::ZERO || c.wins <= c.fold_deltas.len() / 2 {
-            "paired_folds_not_improved"
-        } else {
-            return Decision {
-                verdict: Verdict::Keep,
-                reason: "paired_folds_improved",
-                delta,
-            };
-        }
-    } else {
-        "paired_evidence_unavailable"
-    };
-    Decision {
-        verdict: Verdict::Reject,
-        reason,
-        delta,
-    }
 }
 
 fn as_float(amount: Amount) -> f64 {
@@ -319,51 +302,18 @@ mod tests {
             .collect()
     }
 
-    fn judge(folds: &[Fold], parent: Option<&[Fold]>, limit: i64) -> Decision {
-        let score = pooled(folds).expect("pooled");
-        let comparison = paired(folds, parent, rupees(5_000)).expect("paired");
-        verdict(&score, comparison.as_ref(), limit)
-    }
-
-    #[test]
-    fn walk_forward_keep_needs_two_of_three_folds_and_a_positive_pooled_net() {
-        let two_wins = judge(&folds("d", &[10, 10, -5]), None, 300);
-        assert_eq!(two_wins.verdict, Verdict::Keep, "{two_wins:?}");
-        assert_eq!(two_wins.reason, "paired_folds_improved");
-        assert_eq!(two_wins.delta, rupees(10));
-        assert_eq!(
-            judge(&folds("d", &[-20, 10, 30]), None, 300).verdict,
-            Verdict::Keep
-        );
-        // A negative pooled net rejects before the paired comparison is read.
-        assert_eq!(
-            judge(&folds("d", &[10, -10, -10]), None, 300).reason,
-            "net_not_positive"
-        );
-        // Positive pooled net but a losing median fold difference rejects.
-        let losing_median = judge(&folds("d", &[-5, -10, 30]), None, 300);
-        assert_eq!(losing_median.verdict, Verdict::Reject);
-        assert_eq!(losing_median.reason, "paired_folds_not_improved");
-        // A positive median cannot rescue a negative pooled net.
-        let dragged = [fold(10, &[]), fold(10, &[]), fold(-50, &[])];
-        assert_eq!(judge(&dragged, None, 300).reason, "net_not_positive");
-        // Two wins and a positive median still obey the drawdown limit.
-        let mut drawn = folds("d", &[10, 10, -5]);
-        drawn[2].max_drawdown_bps = 301;
-        assert_eq!(judge(&drawn, None, 300).reason, "drawdown_exceeded");
-    }
-
     #[test]
     fn a_parent_comparison_is_paired_on_identical_dates_and_ties_retain_it() {
         let candidate = folds("c", &[10, 10, -5]);
-        let identical = judge(&candidate, Some(&candidate), 300);
-        assert_eq!(identical.verdict, Verdict::Reject);
-        assert_eq!(identical.reason, "paired_folds_not_improved");
+        let identical = paired(&candidate, Some(&candidate), rupees(5_000))
+            .unwrap()
+            .unwrap();
+        assert_eq!((identical.wins, identical.median_delta), (0, Amount::ZERO));
         let worse_parent = folds("c", &[0, 0, 0]);
-        assert_eq!(
-            judge(&candidate, Some(&worse_parent), 300).verdict,
-            Verdict::Keep
-        );
+        let better = paired(&candidate, Some(&worse_parent), rupees(5_000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(better.wins, 2);
         let mut shifted = folds("c", &[10, 10, -5]);
         shifted[0].daily_net_pnl[0].0 = shifted[0].daily_net_pnl[0].0.succ_opt().expect("date");
         assert!(
@@ -377,15 +327,6 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "only a one-fold holdout or three declared folds carry a verdict"
-        );
-    }
-
-    #[test]
-    fn a_single_holdout_fold_keeps_only_a_strictly_positive_difference() {
-        assert_eq!(judge(&folds("h", &[25]), None, 300).verdict, Verdict::Keep);
-        assert_eq!(
-            judge(&folds("h", &[0]), None, 300).reason,
-            "net_not_positive"
         );
     }
 
