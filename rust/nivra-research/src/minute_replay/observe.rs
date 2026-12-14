@@ -125,7 +125,7 @@ impl Lane {
                 continue;
             }
             let current = s.history[s.len - 1];
-            if !(current > 0.0) {
+            if !current.is_finite() || current <= 0.0 {
                 continue;
             }
             let feats = &mut self.scanner.feature_bufs[idx];

@@ -182,7 +182,7 @@ impl Filler {
         })
     }
 
-    fn write_columns<'a>(&mut self, lua: &Lua, cols: &[&'a [i64]]) -> mlua::Result<Buffer> {
+    fn write_columns(&mut self, lua: &Lua, cols: &[&[i64]]) -> mlua::Result<Buffer> {
         let total_bytes: usize = cols.iter().map(|c| c.len() * 8).sum();
         self.bytes.clear();
         self.bytes.reserve(total_bytes);
