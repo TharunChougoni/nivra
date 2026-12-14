@@ -870,6 +870,71 @@ end
         vec![("NSE_EQ|SWING_A", 40, 50), ("NSE_EQ|SWING_X", 25, 0)]
     );
 
+    // Catch-up buys: a fresh book (or strategy switch) holding 0 shares of a
+    // symbol the replay holds (and is not exiting on basis_date) must receive
+    // opening buy orders, scaled down if replay holdings appreciated past live
+    // capital, instead of sitting idle with orders_total == 0.
+    let hold_source = r#"
+function on_bars(at_ms, split, bars, execution, params, state)
+    state.calls = (state.calls or 0) + 1
+    if state.calls == 1 then
+        return { { id = 1, units = 50 }, { id = 2, units = 50 } }
+    end
+    return {}
+end
+"#;
+    let d3_basis = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+    let d3_plan = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+    let d3_ms = ist_midnight_ms(d3_basis) + 15 * 3_600_000;
+    let empty_live = BTreeMap::new();
+    let catchup_input = SwingPlanInput {
+        plan_date: d3_plan,
+        anchor_date: anchor,
+        basis_date: d3_basis,
+        strategy_id: "fallback:swing_regime_trend",
+        source: hold_source,
+        params: &params,
+        capital: Amount::from_integer(150_000),
+        costs: &cash_costs,
+        sale_credit_bps: 8_000,
+        wall_ms: 5_000,
+        live_holdings: &empty_live,
+    };
+    // d1 emits targets 50+50; d2 open fills both at Rs 1,000 (= Rs 100k <= Rs 150k);
+    // d3 doubles price to Rs 2,000 (= Rs 200k > Rs 150k) with no new pending targets ->
+    // catch-up buys scale proportionally to 37 shares each (37 * 2,000 * 2 = Rs 148k <= 150k).
+    let catchup_plan = replay_swing_plan_from_batches(
+        &catchup_input,
+        &keys,
+        &[
+            (
+                d1_ms,
+                vec![bar(0, 100_000), bar(1, 100_000), bar(2, 40_000)],
+            ),
+            (
+                d2_ms,
+                vec![bar(0, 100_000), bar(1, 100_000), bar(2, 40_000)],
+            ),
+            (
+                d3_ms,
+                vec![bar(0, 200_000), bar(1, 200_000), bar(2, 41_000)],
+            ),
+        ],
+    )
+    .unwrap();
+    let catchup_orders: Vec<_> = catchup_plan
+        .orders
+        .iter()
+        .map(|o| (o.side, o.symbol.as_str(), o.units, o.reference_paise))
+        .collect();
+    assert_eq!(
+        catchup_orders,
+        vec![
+            (Side::Buy, "NSE_EQ|SWING_A", 37, 200_000),
+            (Side::Buy, "NSE_EQ|SWING_B", 37, 200_000),
+        ]
+    );
+
     // 3. Idempotent 09:15-09:45 open execution: sells first (80% BuyOnly credit
     //    scoped strictly to cash_swing), buys second, shortfall/circuit/window abandonments.
     let book_dir = dir.path().join("swing_book");

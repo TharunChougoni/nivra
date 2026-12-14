@@ -207,6 +207,13 @@ impl Controller {
             )?;
             if outcome.complete {
                 self.swing_plan_done_for = Some(self.config.session);
+                self.pending_swing_keys.clear();
+            } else if outcome.changed {
+                self.pending_swing_keys =
+                    crate::runtime::swing::pending_order_keys(&self.db, self.config.session)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect();
             }
         }
         self.fast_trade(now, events)?;
@@ -312,13 +319,9 @@ impl Controller {
                     self.events.notify(),
                 ) {
                     Ok(worker) => {
-                        // Pin positions from the opening book on socket B.
-                        let held: Vec<_> = self
-                            .p
-                            .positions
-                            .values()
-                            .map(|position| position.instrument.clone())
-                            .collect();
+                        // Pin positions from the opening book and any pending
+                        // swing opening orders on socket B.
+                        let held = self.held_and_swing_instruments();
                         worker.set_full_demand(market_feed::Demand {
                             held: &held,
                             chain: &self.option_instruments,
@@ -737,9 +740,9 @@ impl Controller {
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
         let shortlist_keys = self
-            .strategy_inputs
-            .selection()
+            .pending_swing_keys
             .iter()
+            .chain(self.strategy_inputs.selection().iter())
             .map(String::as_str)
             .filter(|key| !held_keys.contains(key))
             .collect::<Vec<_>>();
@@ -758,7 +761,9 @@ impl Controller {
     pub(in crate::runtime::wide) fn depth_rest_wanted(&self) -> bool {
         let uncovered =
             |key: &String| !self.p.positions.contains_key(key) && !self.feed_carried.contains(key);
-        self.strategy_inputs.selection().iter().any(uncovered) || self.tape.watched().any(uncovered)
+        self.pending_swing_keys.iter().any(uncovered)
+            || self.strategy_inputs.selection().iter().any(uncovered)
+            || self.tape.watched().any(uncovered)
     }
 
     /// Where executable depth comes from now, and how much of it the REST poll

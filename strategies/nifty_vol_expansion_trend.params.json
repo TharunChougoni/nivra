@@ -23,6 +23,6 @@
     "cooldown_ms": 1800000,
     "max_itm_strikes": 3,
     "max_otm_strikes": 0,
-    "conviction_bps": 6000
+    "conviction_bps": 10000
   }
 }

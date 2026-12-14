@@ -112,7 +112,7 @@ local function base_params(raw, d_first, d_last, d_stop, d_tgt, d_hold)
         cooldown_ms = pnum(raw, "cooldown_ms", 1800000),
         max_itm = pnum(raw, "max_itm_strikes", 3),
         max_otm = pnum(raw, "max_otm_strikes", 0),
-        conviction = pnum(raw, "conviction_bps", 7000) / 10000.0,
+        conviction = pnum(raw, "conviction_bps", 10000) / 10000.0,
     }
 end
 

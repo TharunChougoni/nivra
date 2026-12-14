@@ -2,7 +2,7 @@
 //! workspace seeds it read-only for the lanes; the executor runs a named
 //! action strategy from it as a labelled fallback. Paper only.
 use super::super::Result;
-use nivra_core::book::SleeveId;
+use nivra_core::book::{SessionSlot, SleeveId, SlotSchedule};
 use serde_json::Value;
 use std::{collections::BTreeSet, sync::Mutex};
 
@@ -52,6 +52,34 @@ impl ReferenceAction {
             passed().insert(self.name);
         }
         reviewed
+    }
+
+    /// The `(first_entry_minute, last_entry_minute)` IST window declared in
+    /// the reference's params, when both integers are present and ordered.
+    pub(crate) fn entry_window(&self) -> Option<(u32, u32)> {
+        let first = u32::try_from(self.params.get("first_entry_minute")?.as_u64()?).ok()?;
+        let last = u32::try_from(self.params.get("last_entry_minute")?.as_u64()?).ok()?;
+        (first < last).then_some((first, last))
+    }
+
+    /// True when this reference's declared entry window fits inside `slot`
+    /// (dedicated to that options session slot rather than spanning all day).
+    pub(crate) fn slot_dedicated(&self, slot: SessionSlot) -> bool {
+        let Some((first, last)) = self.entry_window() else {
+            return false;
+        };
+        let window = SlotSchedule::NSE.window(slot);
+        first >= window.entry_from && last <= window.flatten_at
+    }
+
+    /// True when this reference's declared entry window overlaps `slot`'s entry
+    /// window (or when no entry window is declared).
+    pub(crate) fn slot_overlaps(&self, slot: SessionSlot) -> bool {
+        let Some((first, last)) = self.entry_window() else {
+            return true;
+        };
+        let window = SlotSchedule::NSE.window(slot);
+        first < window.entry_until && last > window.entry_from
     }
 }
 

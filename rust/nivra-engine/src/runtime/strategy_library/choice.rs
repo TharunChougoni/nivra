@@ -212,13 +212,30 @@ pub(crate) fn choose(library: &Library, policy: &ChoicePolicy) -> Result<Choice>
                 Err(_) => blocked = Some("strategy_library_unavailable"),
             }
         }
-        let running = preferred
-            .into_iter()
-            .chain(fallback.iter().map(String::as_str))
-            .filter(|_| !stood_down)
-            .filter_map(reference::action)
-            .find(|reference| reference.is_reviewed())
-            .map(Running::Fallback);
+        let running = if stood_down {
+            None
+        } else {
+            let reviewed = |name: &str| reference::action(name).filter(|r| r.is_reviewed());
+            preferred
+                .and_then(reviewed)
+                .or_else(|| {
+                    let candidates: Vec<_> = fallback
+                        .iter()
+                        .filter_map(|name| reviewed(name.as_str()))
+                        .collect();
+                    if let Some(slot) = policy.slot {
+                        candidates
+                            .iter()
+                            .find(|r| r.slot_dedicated(slot))
+                            .or_else(|| candidates.iter().find(|r| r.slot_overlaps(slot)))
+                            .or_else(|| candidates.first())
+                            .cloned()
+                    } else {
+                        candidates.into_iter().next()
+                    }
+                })
+                .map(Running::Fallback)
+        };
         return Ok(Choice {
             resolved,
             running,

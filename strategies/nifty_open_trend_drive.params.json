@@ -17,11 +17,11 @@
     "max_cost_bps": 120,
     "edge_margin": 4,
     "min_depth_lots": 1,
-    "min_days_to_expiry": 2,
+    "min_days_to_expiry": 1,
     "max_entries_per_day": 1,
     "cooldown_ms": 1800000,
     "max_itm_strikes": 3,
     "max_otm_strikes": 0,
-    "conviction_bps": 6500
+    "conviction_bps": 10000
   }
 }

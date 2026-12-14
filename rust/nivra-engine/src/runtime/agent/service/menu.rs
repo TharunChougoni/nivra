@@ -52,10 +52,28 @@ pub(super) fn read(pass: &Pass<'_>, trigger: &str) -> Result<Option<Value>> {
             }
         }
     }
-    versions.extend(
-        policy
+    let fallback_names: Vec<&String> = if sleeve == SleeveId::Options
+        && let Some(slot) = slot
+    {
+        let overlapping: Vec<&String> = policy
             .fallback
             .iter()
+            .filter(|name| {
+                strategy_library::reference::action(name)
+                    .is_some_and(|reference| reference.slot_overlaps(slot))
+            })
+            .collect();
+        if overlapping.is_empty() {
+            policy.fallback.iter().collect()
+        } else {
+            overlapping
+        }
+    } else {
+        policy.fallback.iter().collect()
+    };
+    versions.extend(
+        fallback_names
+            .into_iter()
             .map(|name| (format!("fallback:{name}"), Value::Null, Value::Null)),
     );
     let rungs = library.rungs()?;
@@ -94,8 +112,14 @@ pub(super) fn read(pass: &Pass<'_>, trigger: &str) -> Result<Option<Value>> {
             .flatten()
             .find(|t| t["strategy_id"] == id.as_str())
             .cloned();
+        let entry_window = id
+            .strip_prefix(strategy_library::reference::FALLBACK_PREFIX)
+            .and_then(strategy_library::reference::action)
+            .and_then(|reference| reference.entry_window())
+            .map(|(first, last)| json!([first, last]));
         cards.push(json!({
-            "strategy_id": id, "rung": rung, "backtest": backtest, "holdout": holdout,
+            "strategy_id": id, "rung": rung, "entry_window": entry_window,
+            "backtest": backtest, "holdout": holdout,
             "forward_test": test,
             "last_10": recent, "paper_net_to_date": paper, "same_regime": matched,
         }));

@@ -176,12 +176,20 @@ impl Controller {
         let run = self.runs.get_mut(&SleeveId::CashIntraday);
         let id = run.as_ref().and_then(|run| run.desired_id());
         let switched = inputs.selected_for.as_deref() != id;
-        let held_changed = inputs.pinned.len() != self.p.positions.len()
-            || self
-                .p
+        let pinned_keys = || {
+            self.p
                 .positions
                 .keys()
-                .any(|key| !inputs.pinned.contains(key));
+                .chain(self.pending_swing_keys.iter())
+        };
+        let pinned_count = self.p.positions.len()
+            + self
+                .pending_swing_keys
+                .iter()
+                .filter(|key| !self.p.positions.contains_key(*key))
+                .count();
+        let held_changed = inputs.pinned.len() != pinned_count
+            || pinned_keys().any(|key| !inputs.pinned.contains(key));
         if !switched && !held_changed && !inputs.refresh_due(now, id.is_some(), ranked) {
             return Ok(());
         }
@@ -190,7 +198,7 @@ impl Controller {
             inputs.selection.clear();
         }
         if held_changed {
-            inputs.pinned = self.p.positions.keys().cloned().collect();
+            inputs.pinned = pinned_keys().cloned().collect();
         }
         let slots = self
             .feed_worker
@@ -213,12 +221,12 @@ impl Controller {
             .retain(|key, _| inputs.pinned.contains(key) || selected.contains(key));
         let streaming = self.feed_full_live;
         if let Some(worker) = &self.feed_worker {
-            let held: Vec<_> = self
-                .p
-                .positions
-                .values()
-                .map(|p| p.instrument.clone())
-                .collect();
+            let held = super::held_and_swing_instruments(
+                &self.p,
+                &self.pending_swing_keys,
+                &self.tradable_by_key,
+                &self.tradable,
+            );
             worker.set_full_demand(market_feed::Demand {
                 held: &held,
                 chain: &self.option_instruments,
@@ -290,6 +298,11 @@ impl Controller {
                     .positions
                     .get(&key)
                     .map(|position| &position.instrument)
+                    .or_else(|| {
+                        self.tradable_by_key
+                            .get(&key)
+                            .map(|&index| &self.tradable[index])
+                    })
                 else {
                     continue;
                 };

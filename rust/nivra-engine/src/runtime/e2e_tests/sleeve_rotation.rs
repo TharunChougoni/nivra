@@ -138,6 +138,46 @@ fn e2e_library_lock_and_choice_watch_cover_cash_and_options() {
             .as_deref(),
         Some("fallback:nifty_option_orb_vwap")
     );
+
+    // Slot-aware options fallback defaulting: when the configured list contains
+    // slot-dedicated references alongside universal ones, each slot defaults to
+    // its dedicated fallback instead of running a universal fallback in all three.
+    let slotted_cfg = PlannerConfig {
+        strategy_execution: Some(StrategyExecution {
+            enabled: true,
+            options_fallback: vec![
+                "nifty_vol_expansion_trend".into(),
+                "nifty_vol_exp_active".into(),
+                "nifty_midday_breakout".into(),
+                "nifty_afternoon_momentum".into(),
+                "nifty_afternoon_breakout".into(),
+                "nifty_open_trend_drive".into(),
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let slotted_base = slotted_cfg.sleeve_policy(SleeveId::Options).unwrap();
+    for (slot, expected) in [
+        (
+            nivra_core::book::SessionSlot::Open,
+            "fallback:nifty_open_trend_drive",
+        ),
+        (
+            nivra_core::book::SessionSlot::Midday,
+            "fallback:nifty_midday_breakout",
+        ),
+        (
+            nivra_core::book::SessionSlot::Afternoon,
+            "fallback:nifty_afternoon_momentum",
+        ),
+    ] {
+        let picked = choice::choose(&library, &slotted_base.with_slot(Some(slot)))
+            .unwrap()
+            .running
+            .map(|r| r.run_id());
+        assert_eq!(picked.as_deref(), Some(expected));
+    }
 }
 
 #[test]

@@ -139,6 +139,22 @@ pub(crate) fn load_orders(db: &Connection, plan_date: NaiveDate) -> Result<Vec<S
     Ok(orders)
 }
 
+/// Symbols of currently `Pending` swing rebalance orders for `plan_date`.
+pub(crate) fn pending_order_keys(db: &Connection, plan_date: NaiveDate) -> Result<Vec<String>> {
+    let mut stmt = db.prepare(
+        "SELECT symbol
+         FROM swing_rebalance_orders
+         WHERE plan_date = ?1 AND state = 'pending'
+         ORDER BY CASE side WHEN 'sell' THEN 0 ELSE 1 END, symbol",
+    )?;
+    let mut rows = stmt.query([plan_date.to_string()])?;
+    let mut keys = Vec::new();
+    while let Some(row) = rows.next()? {
+        keys.push(row.get(0)?);
+    }
+    Ok(keys)
+}
+
 fn update_order_state(
     db: &Connection,
     plan_date: NaiveDate,
@@ -482,14 +498,23 @@ pub(crate) fn execute_open(
                 continue;
             }
         };
-        // Size strictly against CashSwing's spendable cash (settled + 80% BuyOnly).
+        // Size strictly against CashSwing's spendable cash (settled + 80% BuyOnly)
+        // and max_position_bps cap so a catch-up buy never loops on risk refusal.
         let spendable = p.sleeve_spendable_cash(SleeveId::CashSwing, now_ms)?;
+        let sleeve_equity = p.sleeve_equity(SleeveId::CashSwing)?;
+        let pos_cap = sleeve_equity
+            .max(Amount::ZERO)
+            .checked_mul(Amount::from_unsigned(u64::from(
+                c.sleeves.cash_swing.sizing.max_position_bps,
+            )))?
+            .checked_div(Amount::from_integer(10_000))?;
+        let budget = spendable.min(pos_cap);
         let fee_policy = p.fee_policy(symbol)?;
         let exec_ask =
             Portfolio::execution_with_costs(quote.ask, instrument.tick, true, &fee_policy)?;
         let affordable = fee_policy.affordable_cash_lots(
             exec_ask,
-            spendable,
+            budget,
             i64::try_from(quote.ask_units)?,
             CostKind::delivery(instrument.cost_class()),
             false,

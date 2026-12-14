@@ -174,7 +174,7 @@ function on_observation(obs)
     local raw = rawget(obs, "params")
     if type(raw) ~= "table" then return {} end
     sync_opt_day(obs)
-    local p = base_params(raw, 585, 875, 915, 2400, 4600, 2100000, 6500)
+    local p = base_params(raw, 585, 875, 915, 2400, 4600, 2100000, 10000)
     local at = obs.at_ms
     local now_m = nivra.ist_minute(at)
     local view = obs.options

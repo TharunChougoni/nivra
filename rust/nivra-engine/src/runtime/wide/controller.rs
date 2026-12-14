@@ -177,6 +177,9 @@ pub(super) struct Controller {
     /// Session date whose `cash_swing` opening rebalance plan is already
     /// terminal (or absent), so `trade_session` skips SQLite lookups per tick.
     swing_plan_done_for: Option<NaiveDate>,
+    /// Symbols of currently pending `swing_rebalance_orders` for `config.session`,
+    /// pinned to Full depth alongside held positions during the opening window.
+    pub(in crate::runtime::wide) pending_swing_keys: BTreeSet<String>,
     scan: Scanner,
     retry: i64,
     rollover_seen: bool,
@@ -731,6 +734,11 @@ impl Controller {
         if let (Some(writer), Some(u)) = (&archive, &universe) {
             writer.offer_universe(u.session, u.instruments.clone());
         }
+        let pending_swing_keys: BTreeSet<String> =
+            crate::runtime::swing::pending_order_keys(&db, c.session)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
         let mut controller = Self {
             rank_worker,
             rank_epoch: 0,
@@ -774,6 +782,7 @@ impl Controller {
             last_scan: 0,
             last_scanner_checkpoint: millis(),
             swing_plan_done_for: None,
+            pending_swing_keys,
             scan,
             retry: 0,
             rollover_seen: false,
@@ -1166,6 +1175,17 @@ impl Controller {
         Ok(())
     }
 
+    /// Held positions plus pending opening swing rebalance order instruments
+    /// so Socket B streams executable depth for swing buys as well as exits.
+    pub(super) fn held_and_swing_instruments(&self) -> Vec<Instrument> {
+        held_and_swing_instruments(
+            &self.p,
+            &self.pending_swing_keys,
+            &self.tradable_by_key,
+            &self.tradable,
+        )
+    }
+
     /// Advance the options sleeve authority in `sleeve_authority` atomically
     /// with `BookStore`, syncing `Portfolio::options_authority` and updating
     /// the options `StrategyRun` slot only when flat on a new `Active` grant.
@@ -1302,4 +1322,23 @@ fn sleeve_runs(
         .into_iter()
         .filter_map(|(sleeve, run)| Some((sleeve, run?)))
         .collect()
+}
+
+/// Held positions plus pending opening swing rebalance order instruments so
+/// Socket B streams executable depth for swing buys as well as exits.
+pub(super) fn held_and_swing_instruments(
+    p: &Portfolio,
+    pending_swing_keys: &BTreeSet<String>,
+    tradable_by_key: &BTreeMap<String, usize>,
+    tradable: &[Instrument],
+) -> Vec<Instrument> {
+    let mut out: Vec<Instrument> = p.positions.values().map(|p| p.instrument.clone()).collect();
+    for key in pending_swing_keys {
+        if !p.positions.contains_key(key)
+            && let Some(&index) = tradable_by_key.get(key)
+        {
+            out.push(tradable[index].clone());
+        }
+    }
+    out
 }

@@ -246,6 +246,7 @@ impl Controller {
             }
         }
         self.swing_plan_done_for = None;
+        self.pending_swing_keys.clear();
         if !self.p.closed {
             self.p.risk_evaluate(now)?;
         }

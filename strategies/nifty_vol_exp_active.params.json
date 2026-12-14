@@ -8,7 +8,7 @@
     "stop_bps": 2400,
     "target_bps": 4600,
     "hold_ms": 2100000,
-    "conviction_bps": 6500,
+    "conviction_bps": 10000,
     "min_premium_paise": 6000,
     "max_premium_paise": 30000,
     "min_days_to_expiry": 1

@@ -521,6 +521,13 @@ impl Controller {
                         if self.swing_plan_done_for == Some(plan.plan_date) {
                             self.swing_plan_done_for = None;
                         }
+                        if plan.plan_date == self.config.session {
+                            self.pending_swing_keys =
+                                crate::runtime::swing::pending_order_keys(&self.db, plan.plan_date)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .collect();
+                        }
                     }
                     Err(error) => {
                         eprintln!(

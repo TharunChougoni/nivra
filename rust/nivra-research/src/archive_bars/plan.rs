@@ -46,6 +46,7 @@ struct SwingPlanReplay<'a> {
     snapshot: BarSnapshotBuilder,
     keys: Vec<String>,
     last_close: BTreeMap<usize, i64>,
+    last_bar_day: BTreeMap<usize, NaiveDate>,
     last_day: Option<NaiveDate>,
     book: Book<'a>,
     vm: BarVm,
@@ -74,6 +75,7 @@ impl<'a> SwingPlanReplay<'a> {
             snapshot: BarSnapshotBuilder::default(),
             keys: Vec::new(),
             last_close: BTreeMap::new(),
+            last_bar_day: BTreeMap::new(),
             last_day: None,
             book,
             vm,
@@ -94,6 +96,7 @@ impl<'a> SwingPlanReplay<'a> {
         self.book.on_open(at, keys, bars)?;
         for bar in bars {
             self.last_close.insert(bar.instrument, bar.close);
+            self.last_bar_day.insert(bar.instrument, day);
         }
         let execution = self.book.execution(self.first)?;
         self.first = false;
@@ -171,6 +174,64 @@ impl<'a> SwingPlanReplay<'a> {
             let order = SwingRebalanceOrder {
                 symbol: symbol.clone(),
                 side: Side::Sell,
+                units,
+                reference_paise,
+            };
+            order.validate().map_err(|e| e.0)?;
+            orders.push(order);
+        }
+        // Catch-up buys: when the live book is flat in a symbol the replay book
+        // still holds (and is not exiting in `pending_targets`), emit an opening
+        // buy so a fresh book or strategy switch aligns with the model portfolio
+        // instead of sitting idle in cash until the next rotation. Scale down
+        // proportionally if the replay portfolio appreciated above live capital.
+        let capital_paise = u128::try_from(
+            self.input
+                .capital
+                .checked_floor_ratio(Amount::from_paise(1))?,
+        )?;
+        let mut replay_value_paise = 0_u128;
+        for (symbol, &held) in &replay_holdings {
+            if held == 0 {
+                continue;
+            }
+            if let Some(instrument) = self.keys.iter().position(|key| key == symbol)
+                && let Some(&close) = self.last_close.get(&instrument)
+                && close > 0
+            {
+                replay_value_paise =
+                    replay_value_paise.saturating_add(u128::from(held) * close as u128);
+            }
+        }
+        for (symbol, &held) in &replay_holdings {
+            if held == 0
+                || self.input.live_holdings.get(symbol).copied().unwrap_or(0) > 0
+                || orders.iter().any(|order| &order.symbol == symbol)
+            {
+                continue;
+            }
+            let Some(instrument) = self.keys.iter().position(|key| key == symbol) else {
+                continue;
+            };
+            if self.last_bar_day.get(&instrument) != Some(&self.input.basis_date) {
+                continue;
+            }
+            let Some(&reference_paise) = self.last_close.get(&instrument).filter(|&&c| c > 0)
+            else {
+                continue;
+            };
+            let units = if replay_value_paise > capital_paise && replay_value_paise > 0 {
+                u64::try_from(u128::from(held).saturating_mul(capital_paise) / replay_value_paise)
+                    .unwrap_or(0)
+            } else {
+                held
+            };
+            if units == 0 {
+                continue;
+            }
+            let order = SwingRebalanceOrder {
+                symbol: symbol.clone(),
+                side: Side::Buy,
                 units,
                 reference_paise,
             };
