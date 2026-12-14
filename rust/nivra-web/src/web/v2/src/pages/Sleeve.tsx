@@ -49,7 +49,7 @@ export const paths = {
   cash_swing: "sleeve/swing",
 } as const;
 export function useDeskData() {
-  const revision = useRevision("agent"),
+  const revision = `${useRevision("research")}|${useRevision("agent")}`,
     [state] = useWorkspace();
   const p = useRead(
     (a) => a.performance(),
@@ -197,7 +197,10 @@ export function Returns({
 }
 export function Attention() {
   const [state] = useWorkspace(),
-    p = useRead((a) => a.progress(), useRevision("agent")),
+    p = useRead(
+      (a) => a.progress(),
+      `${useRevision("research")}|${useRevision("agent")}`,
+    ),
     n = p.value?.nights?.[0],
     exits = Object.values(state.portfolio?.positions ?? {}).filter(
       (l) => l.exit_trigger,

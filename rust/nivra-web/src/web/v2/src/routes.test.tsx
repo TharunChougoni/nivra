@@ -65,66 +65,327 @@ test("every route shows its recorded data from the fixture day", async () => {
   );
 });
 
-test("research shows the loop, its turns, record, workspace and trigger journal", async () => {
-  await mountWorkspace({ hash: "#/research" });
-  await screen.findByRole("heading", {
-    level: 1,
-    name: "Idea lineage & notes",
+test("research shows the 5-arena hillclimb, idea queue, candidates, workspace and progress", async () => {
+  const arenasPatch = [
+    {
+      arena: "cash_swing",
+      partition: {
+        id: 1,
+        version: 2,
+        opened_ms: 1_732_000_000_000,
+        explore: { from: "2020-01-01", to: "2025-12-31" },
+        validate: [
+          { from: "2026-01-01", to: "2026-06-30", historical_challenge: false },
+        ],
+        looks_used: 3,
+        look_budget: 20,
+        looks_reserved: 1,
+      },
+      lifetime_trials: 42,
+      prior_effective: 11.5,
+      explore: {
+        scored: 8,
+        passed: 3,
+        rejected: 5,
+        invalid: 0,
+        failed: 0,
+        pending: 1,
+        best: {
+          candidate_id: 12,
+          sharpe: 1.65,
+          net_pnl: "4200.00",
+          max_drawdown_bps: 110,
+          trades: 34,
+          updated_ms: 1_732_074_000_000,
+        },
+        best_passing: {
+          candidate_id: 12,
+          sharpe: 1.65,
+          net_pnl: "4200.00",
+          max_drawdown_bps: 110,
+          trades: 34,
+          updated_ms: 1_732_074_000_000,
+        },
+        trajectory: [
+          {
+            evaluation_id: 1,
+            candidate_id: 11,
+            updated_ms: 1_732_070_000_000,
+            sharpe: 1.1,
+            passed: true,
+            best_passing_sharpe: 1.1,
+          },
+          {
+            evaluation_id: 2,
+            candidate_id: 12,
+            updated_ms: 1_732_074_000_000,
+            sharpe: 1.65,
+            passed: true,
+            best_passing_sharpe: 1.65,
+          },
+        ],
+      },
+      candidates: [
+        {
+          id: 12,
+          parent_id: 11,
+          idea_id: 7,
+          family: 11,
+          family_hint: "vwap_trend",
+          source_path: "strategies/vwap_trend/STRATEGY.md",
+          frozen_ms: 1_732_073_000_000,
+          explore: {
+            state: "scored",
+            created_ms: 1_732_073_000_000,
+            updated_ms: 1_732_074_000_000,
+            verdict: "pass",
+            reason: "passed",
+            score: {
+              sharpe: 1.65,
+              net_pnl: "4200.00",
+              max_drawdown_bps: 110,
+              trades: 34,
+            },
+          },
+          validate: {
+            state: "passed",
+            passed: true,
+            reason: "passed",
+            at_ms: 1_732_074_500_000,
+          },
+          promotion: "forward",
+        },
+        {
+          id: 11,
+          parent_id: null,
+          idea_id: 7,
+          family: 11,
+          family_hint: "vwap_trend",
+          source_path: "strategies/vwap_trend/STRATEGY.md",
+          frozen_ms: 1_732_069_000_000,
+          explore: {
+            state: "scored",
+            created_ms: 1_732_069_000_000,
+            updated_ms: 1_732_070_000_000,
+            verdict: "pass",
+            reason: "passed",
+            score: {
+              sharpe: 1.1,
+              net_pnl: "2500.00",
+              max_drawdown_bps: 150,
+              trades: 28,
+            },
+          },
+          validate: null,
+          promotion: null,
+        },
+      ],
+      families: [
+        {
+          family: 11,
+          scored: 2,
+          passed: 2,
+          looks_used: 1,
+          best_candidate_id: 12,
+          best_sharpe: 1.65,
+        },
+      ],
+      promotion_counts: {
+        forward: 1,
+        eligible: 0,
+        probation: 0,
+        demoted: 0,
+        retired: 0,
+      },
+      ideas: [
+        {
+          id: 7,
+          arena: "cash_swing",
+          move: "mutate_parent",
+          path: "strategies/vwap_trend/STRATEGY.md",
+          family_hint: "vwap_trend",
+          hypothesis: "Tighten pullback entry on strong volume",
+          falsifier: "Fails if Sharpe drops below 1.2",
+          parent_candidate: 11,
+          max_variants: 3,
+          status: "testing",
+          note: "Testing variant 2",
+          night: "2026-11-23",
+          created_ms: 1_732_060_000_000,
+          updated_ms: 1_732_070_000_000,
+        },
+      ],
+    },
+  ];
+  await mountWorkspace({
+    hash: "#/research",
+    patch: {
+      summary: (b) => ({
+        ...b,
+        research_loop: {
+          ...(b.research_loop as object),
+          night: { night: "2026-11-23", plan_state: "written", replans: 1 },
+          plan_model: { provider: "openai-codex", id: "gpt-6.3-astra" },
+          arenas: [
+            {
+              arena: "cash_swing",
+              enabled: true,
+              quota: 6,
+              explore_spent: 2,
+              forward: 1,
+              eligible: 0,
+              probation: 0,
+              demoted: 0,
+              retired: 0,
+              forward_capacity: 6,
+              min_forward_sessions: 20,
+              partition: { version: 2, looks_used: 3, look_budget: 20 },
+              trials: { n: 42 },
+            },
+          ],
+        },
+      }),
+      research: (b) => ({
+        ...b,
+        arenas: arenasPatch,
+        plan: {
+          night: "2026-11-23",
+          kind: "after_session",
+          plan_state: "written",
+          replans: 1,
+          idea_ids: [7],
+          refused: [{ arena: "options:open", reason: "arena_quota_spent" }],
+        },
+        memory: {
+          ...(b.memory as object),
+          events: [
+            {
+              id: 101,
+              night: "2026-11-23",
+              arena: "cash_swing",
+              entity_kind: "candidate",
+              entity_id: "12",
+              event: "explore_scored",
+              reason: "passed",
+              at_ms: 1_732_074_000_000,
+            },
+          ],
+        },
+      }),
+      "research/progress": () => ({
+        v: 1,
+        nights: [
+          {
+            night: "2026-11-23",
+            kind: "after_session",
+            plan_state: "written",
+            replans: 1,
+            goal_turns: 4,
+            backtests: { total: 5 },
+            progressed: true,
+            plan: {
+              night: "2026-11-23",
+              kind: "after_session",
+              plan_state: "written",
+              replans: 1,
+              idea_ids: [7],
+              refused: [{ arena: "options:open", reason: "arena_quota_spent" }],
+            },
+            arenas: [
+              {
+                arena: "cash_swing",
+                quota: 6,
+                explore_spent: 5,
+                explore_scored: 5,
+                explore_passed: 2,
+                validation_queued: 1,
+                validation_looked: 1,
+                promoted_forward: 1,
+                blocked: null,
+              },
+            ],
+          },
+        ],
+        trajectories: [
+          {
+            arena: "cash_swing",
+            partitions: [
+              {
+                partition_id: 1,
+                partition_version: 2,
+                opened_ms: 1_732_000_000_000,
+                retired_ms: null,
+                looks_used: 3,
+                look_budget: 20,
+                scored: 8,
+                passed: 3,
+                points: arenasPatch[0].explore.trajectory,
+              },
+            ],
+          },
+        ],
+        forward_tests: [
+          {
+            candidate_id: 12,
+            arena: "cash_swing",
+            strategy_id: "strat-swing-12",
+            state: "forward",
+            reason: "validated",
+            since_ms: 1_732_075_000_000,
+            sessions: 6,
+            trades: 9,
+            forward_net: 1450,
+            forward_mean: 241.67,
+            expected_daily_net: "200.00",
+            expected_sd: "120.00",
+            worst_drawdown_bps: 95,
+            statistically_confirmed: false,
+          },
+        ],
+      }),
+    },
   });
+  await screen.findByRole("heading", { level: 1, name: "Research" });
   await waitFor(() => assert.match(text(), /Waiting for the session to close/));
-  assert.match(text(), /17 \/ 40/);
-  await waitFor(() =>
-    assert.match(text(), /Depth filter halves false breakouts/),
+  assert.match(text(), /gpt-6\.3-astra/);
+  // All 5 arenas appear on the board.
+  for (const label of [
+    "Cash swing",
+    "Cash intraday",
+    "Options · Open",
+    "Options · Midday",
+    "Options · Afternoon",
+  ]) {
+    assert.ok(text().includes(label), `missing arena ${label}`);
+  }
+  assert.match(text(), /Tighten pullback entry on strong volume/);
+  assert.match(text(), /Fails if Sharpe drops below 1\.2/);
+  // Expanding a candidate shows parent-relative delta.
+  await act(async () => fireEvent.click(screen.getByText("#12")));
+  assert.match(text(), /vs parent/);
+  assert.match(text(), /\+0\.55/);
+  // Clicking "Open idea file" jumps the workspace viewer straight to the file.
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: /Open idea file/ })),
   );
-  assert.match(text(), /Wrong if: Fewer than half of breakouts hold/);
-  const record = await screen.findByRole("region", {
-    name: "Idea lineage",
-  });
-  assert.match(record.textContent ?? "", /VWAP reversion/);
-  assert.doesNotMatch(record.textContent ?? "", /Vwap reversion/);
-  // The lineage view traces one idea to its status: campaign trials and
-  // holdout metadata, the graded qualifying trial with its frozen digests,
-  // attempts and selection, and the diagnostic
-  // comparisons beside them.
-  const lineage = record.textContent ?? "";
-  assert.match(lineage, /cash-bars-2026/);
-  assert.match(lineage, /17 \/ 40/);
-  assert.match(lineage, /Holdout/);
-  assert.match(lineage, /Reserved/);
-  assert.match(lineage, /2026-11-24 to 2026-12-04/);
-  assert.match(lineage, /These dates are sealed/);
-  assert.match(lineage, /Qualifying/);
-  assert.match(lineage, /Trial #2/);
-  assert.match(lineage, /Strategy replay env invalid/);
-  assert.match(lineage, /Incumbent/);
-  assert.match(lineage, /Diagnostic comparisons/);
-  assert.match(lineage, /Diagnostic/);
-  assert.match(lineage, /Finished/);
-  assert.match(lineage, /Running/);
+  await screen.findByRole("heading", { name: "VWAP trend" });
+  assert.match(text(), /Status: fallback/);
   assert.ok(
     screen
       .getAllByRole("link")
-      .some((l) =>
-        (l.getAttribute("href") ?? "").startsWith("#/lanes/research/"),
-      ),
+      .some((l) => (l.getAttribute("href") ?? "").startsWith("#/lanes/research")),
   );
   const [journal] = await screen.findAllByRole("region", {
     name: "Trigger journal",
   });
   assert.match(journal.textContent ?? "", /Triggers fired/);
 
-  // The workspace opens folders and renders a strategy document.
-  await act(async () =>
-    fireEvent.click(await screen.findByRole("button", { name: "strategies" })),
-  );
-  await act(async () =>
-    fireEvent.click(await screen.findByRole("button", { name: "vwap_trend" })),
-  );
-  await act(async () =>
-    fireEvent.click(await screen.findByRole("button", { name: "STRATEGY.md" })),
-  );
-  await screen.findByRole("heading", { name: "VWAP trend" });
-  assert.match(text(), /Status: fallback/);
+  // Progress page renders 14-night 5-arena breakdown, trajectories and forward board.
+  await page("#/progress", "Progress & qualification");
+  await waitFor(() => assert.match(text(), /Arena trajectories/));
+  assert.match(text(), /Admitted ideas: 1/);
+  assert.match(text(), /Forward tests & promotions/);
+  assert.match(text(), /6 \/ 20/);
 });
 
 test("strategies show the run with its forward test beside it", async () => {

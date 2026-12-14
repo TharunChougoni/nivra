@@ -75,7 +75,7 @@ test("navigation reaches every page and the command palette runs commands", asyn
     ["Swing", "Swing"],
     ["Progress & qualification", "Progress & qualification"],
     ["Scoreboard", "Scoreboard"],
-    ["Idea lineage & notes", "Idea lineage & notes"],
+    ["Research", "Research"],
     ["Charts", "Charts"],
     ["Backtest lab", "Backtest lab"],
     ["Sessions", "Sessions"],

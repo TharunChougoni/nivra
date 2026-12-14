@@ -77,7 +77,7 @@ pub(super) fn read(
     if matches!(path.join("research.sqlite").try_exists(), Ok(false)) {
         return json_reply(
             head,
-            json!({"v":1,"rows":[],"sessions":[],"nights":[],"jobs":{},"next":null}),
+            json!({"v":1,"rows":[],"sessions":[],"nights":[],"trajectories":[],"forward_tests":[],"next":null}),
         );
     }
     let result = (|| {
@@ -86,25 +86,16 @@ pub(super) fn read(
             return Ok(json!({"v":1,"rows":store.decision_results().map_err(|e|e.0)?}));
         }
         if matches!(route, Route::Progress) {
-            let jobs = store.job_counts().map_err(|e| e.0)?;
             let arenas = ArenaStore::read_only(store.into_connection());
-            let mut nights = vec![];
-            for night in arenas.recent_nights(14).map_err(|e| e.0)? {
-                let Some(day) = arenas.day(night).map_err(|e| e.0)? else {
-                    continue;
-                };
-                let explore: i64 = day.counters["explore"]
-                    .as_object()
-                    .map_or(0, |m| m.values().filter_map(Value::as_i64).sum());
-                nights.push(json!({
-                    "night":night,"kind":day.night.kind,"plan_state":day.plan_state,"replans":day.replans,
-                    "goal_turns":day.counters["goal_turns"].as_i64().unwrap_or(0),
-                    "blocking_reason":day.stop_reason,"blocked_arenas":day.counters["blocked"],
-                    "quotas":day.quotas,"explore":day.counters["explore"],
-                    "backtests":{"total":explore},"progressed":explore > 0
-                }));
-            }
-            return Ok(json!({"v":1,"nights":nights,"jobs":jobs}));
+            let nights = arenas.dashboard_nights(14).map_err(|e| e.0)?;
+            let trajectories = arenas.dashboard_trajectories().map_err(|e| e.0)?;
+            let forward_tests = arenas.dashboard_forward_tests().map_err(|e| e.0)?;
+            return Ok(json!({
+                "v": 1,
+                "nights": nights,
+                "trajectories": trajectories,
+                "forward_tests": forward_tests,
+            }));
         }
         let controls = controls(root)?;
         let (sleeves, slot, policy) = {

@@ -1,5 +1,5 @@
 import { ChevronRight, FileText, Folder } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { laneHref } from "../../app/router";
 import { useWorkspace } from "../../app/workspace";
 import { clock, datetime } from "../../data";
@@ -13,11 +13,8 @@ import {
   triggerSummary,
 } from "../../labels";
 import { useRead, useRevision } from "../../reads";
-import type {
-  ResearchFile,
-  ResearchResponse,
-  TriggerRow,
-} from "../../types";
+import type { ArenaId, ResearchFile, TriggerRow } from "../../types";
+import { ARENA_ORDER } from "../../types";
 import { cn } from "../../ui/cn";
 import { Markdown } from "../../ui/Markdown";
 import { PageHeader } from "../../ui/PageHeader";
@@ -26,7 +23,7 @@ import { Empty, Loadable, Panel } from "../../ui/primitives";
 import { Table } from "../../ui/Table";
 import { TurnRow } from "../lanes/parts";
 import { ResearchLoop } from "./Loop";
-import { Lineage } from "./Lineage";
+import { ArenaBoard, ArenaDetail, Comparisons } from "./Lineage";
 
 /** What a trigger row says in words: its kinds and reasons, or the row's own reason. */
 export function triggerWhy(row: TriggerRow): string {
@@ -72,9 +69,23 @@ function FileView({ file }: { file: ResearchFile }) {
 }
 
 /** A read-only browser over the research workspace: folders on the left, one file on the right. */
-function WorkspaceBrowser({ revision }: { revision: string }) {
+function WorkspaceBrowser({
+  revision,
+  openPath,
+}: {
+  revision: string;
+  openPath: string | null;
+}) {
   const [dir, setDir] = useState("");
   const [file, setFile] = useState<string | null>(null);
+  useEffect(() => {
+    if (!openPath) return;
+    const clean = openPath.replace(/^\/+|\/+$/g, "");
+    if (!clean) return;
+    const slash = clean.lastIndexOf("/");
+    setDir(slash >= 0 ? clean.slice(0, slash) : "");
+    setFile(clean);
+  }, [openPath]);
   const listing = useRead(
     (api) => api.researchFiles(dir),
     `${dir}|${revision}`,
@@ -171,22 +182,122 @@ function WorkspaceBrowser({ revision }: { revision: string }) {
 
 export function ResearchPage() {
   const [state] = useWorkspace();
-  const revision = useRevision("agent");
+  const researchRev = useRevision("research");
+  const agentRev = useRevision("agent");
+  const revision = `${researchRev}|${agentRev}`;
   const research = useRead((api) => api.research(), revision);
   const body = research.value;
   const turns = body?.turns ?? [];
+  const arenas = body?.arenas ?? [];
+  const loopArenas = state.summary?.research_loop?.arenas ?? [];
+  const [selectedArena, setSelectedArena] = useState<ArenaId>("cash_swing");
+  const [openFile, setOpenFile] = useState<string | null>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+
+  const selectedData = useMemo(() => {
+    const found = arenas.find((a) => a.arena === selectedArena);
+    if (found) return found;
+    return {
+      arena: selectedArena,
+      partition: null,
+      lifetime_trials: 0,
+      prior_effective: 0,
+      explore: {
+        scored: 0,
+        passed: 0,
+        rejected: 0,
+        invalid: 0,
+        failed: 0,
+        pending: 0,
+        best: null,
+        best_passing: null,
+        trajectory: [],
+      },
+      candidates: [],
+      families: [],
+      promotion_counts: {
+        forward: 0,
+        eligible: 0,
+        probation: 0,
+        demoted: 0,
+        retired: 0,
+      },
+      ideas: [],
+    };
+  }, [arenas, selectedArena]);
+
+  const handleOpenFile = (path: string) => {
+    setOpenFile(path);
+    workspaceRef.current?.scrollIntoView?.({
+      behavior: "smooth",
+      block: "start",
+    });
+  };
+
+  // Keep selectedArena valid if ARENA_ORDER is ever narrowed.
+  const activeArena: ArenaId = ARENA_ORDER.includes(selectedArena)
+    ? selectedArena
+    : "cash_swing";
+
   return (
     <Stagger className="space-y-4">
       <Rise>
-        <PageHeader route="research" />
+        <PageHeader
+          route="research"
+          actions={
+            <a
+              href={laneHref("research")}
+              className="inline-flex h-8 items-center gap-1.5 rounded-control border border-line bg-raised px-3 text-dense font-medium text-text transition-colors duration-[120ms] hover:border-line-strong hover:text-accent"
+            >
+              {RESEARCH.openLane}
+            </a>
+          }
+        />
       </Rise>
       <Rise>
         <Panel title={STRATEGIES.loop}>
-          <ResearchLoop loop={state.summary?.research_loop} />
+          <ResearchLoop
+            loop={state.summary?.research_loop}
+            plan={body?.plan}
+          />
         </Panel>
       </Rise>
+      <Rise>
+        <Loadable state={research.state} hasValue={!!body} rows={5}>
+          <ArenaBoard
+            arenas={arenas}
+            loopArenas={loopArenas}
+            selected={activeArena}
+            onSelect={setSelectedArena}
+          />
+        </Loadable>
+      </Rise>
+      <Rise>
+        <Loadable state={research.state} hasValue={!!body} rows={6}>
+          <ArenaDetail
+            key={activeArena}
+            arena={selectedData}
+            events={body?.memory?.events ?? []}
+            onOpenFile={handleOpenFile}
+          />
+        </Loadable>
+      </Rise>
+      <Rise>
+        <div ref={workspaceRef}>
+          <Panel
+            title={RESEARCH.workspace}
+            description={RESEARCH.workspaceHint}
+          >
+            {body && body.workspace?.available === false ? (
+              <Empty icon={Folder} title={RESEARCH.workspaceUnavailable} />
+            ) : (
+              <WorkspaceBrowser revision={revision} openPath={openFile} />
+            )}
+          </Panel>
+        </div>
+      </Rise>
       <div className="grid gap-4 xl:grid-cols-12">
-        <Rise className="xl:col-span-5">
+        <Rise className="xl:col-span-7">
           <Panel
             fill
             title={RESEARCH.turns}
@@ -195,7 +306,7 @@ export function ResearchPage() {
           >
             <Loadable state={research.state} hasValue={!!body} rows={4}>
               {turns.length ? (
-                <ul className="max-h-[560px] overflow-y-auto [&>li]:border-b [&>li]:border-line-subtle">
+                <ul className="max-h-[420px] overflow-y-auto [&>li]:border-b [&>li]:border-line-subtle">
                   {turns.map((t) => (
                     <TurnRow
                       key={t.turn_id}
@@ -210,28 +321,19 @@ export function ResearchPage() {
             </Loadable>
           </Panel>
         </Rise>
-        <Rise className="xl:col-span-7">
+        <Rise className="xl:col-span-5">
           <Panel
             fill
-            title={RESEARCH.record}
-            description={RESEARCH.recordHint}
+            title={RESEARCH.comparisons}
+            description={RESEARCH.comparisonsHint}
             flush
           >
             <Loadable state={research.state} hasValue={!!body} rows={4}>
-              <Lineage research={body} />
+              <Comparisons research={body} />
             </Loadable>
           </Panel>
         </Rise>
       </div>
-      <Rise>
-        <Panel title={RESEARCH.workspace} description={RESEARCH.workspaceHint}>
-          {body && body.workspace?.available === false ? (
-            <Empty icon={Folder} title={RESEARCH.workspaceUnavailable} />
-          ) : (
-            <WorkspaceBrowser revision={revision} />
-          )}
-        </Panel>
-      </Rise>
       <Rise>
         <Panel
           title={RESEARCH.journal}
@@ -242,7 +344,7 @@ export function ResearchPage() {
             caption={RESEARCH.journal}
             rows={body?.triggers ?? []}
             rowKey={(row, i) => `${row.at_ms ?? ""}-${row.event}-${i}`}
-            maxHeight="max-h-[480px]"
+            maxHeight="max-h-[420px]"
             empty={<Empty title={RESEARCH.noTriggers} />}
             columns={[
               {

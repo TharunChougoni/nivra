@@ -12,12 +12,17 @@ import { LazyMotion, domAnimation } from "motion/react";
 import type { ReactNode } from "react";
 import type { TranscriptExchange, TranscriptItem } from "./types";
 import { Markdown } from "./ui/Markdown";
-import { Exchange, stillWorking } from "./pages/lanes/Transcript";
+import { Exchange, stillWorking, triggerText } from "./pages/lanes/Transcript";
 import { blocksOf, briefMarkdown, splitWork } from "./pages/lanes/blocks";
 import { OperationalPanel } from "./pages/Health";
-import { experimentOutcome } from "./pages/research/Loop";
 import { TimeChart } from "./charts/TimeChart";
-import { BarList, LaneTimeline, Sparkline } from "./charts/small";
+import {
+  BarList,
+  LaneTimeline,
+  Sparkline,
+  StepSparkline,
+  TrajectoryChart,
+} from "./charts/small";
 import { rankCommands } from "./shell/rank";
 
 afterEach(cleanup);
@@ -137,10 +142,41 @@ test("an exchange reads like a chat: brief bubble, worked-for fold, tool rows", 
 
 test("an unfinished exchange shows its work as it streams", () => {
   const live = { ...exchange(false, [tool("snapshot", true)]), at_ms: Date.now() };
-  wrap(<Exchange id="w" exchange={live} />);
+  wrap(
+    <Exchange
+      id="w"
+      exchange={live}
+      session={{ id: "s", provider: "openai-codex", model: "gpt-6.3-astra" }}
+    />,
+  );
   assert.ok(screen.getByText("Working…"));
+  assert.ok(screen.getByText("gpt-6.3-astra"));
   assert.ok(screen.getByRole("button", { name: /Ran 1 tool/ }));
   assert.equal(screen.queryByRole("button", { name: /Worked for/ }), null);
+  assert.equal(
+    triggerText({
+      turn_id: "p",
+      lane: "research",
+      trigger: { kind: "autoresearch", step: "plan" },
+    }),
+    "Night plan",
+  );
+  assert.equal(
+    triggerText({
+      turn_id: "g",
+      lane: "research",
+      trigger: { kind: "autoresearch", step: "goal" },
+    }),
+    "Research goal",
+  );
+  assert.equal(
+    triggerText({
+      turn_id: "sr",
+      lane: "research",
+      trigger: { kind: "autoresearch", step: "skill_review" },
+    }),
+    "Skill review",
+  );
 });
 
 test("an unfinished exchange is working until its turn is journaled or it goes quiet", () => {
@@ -262,31 +298,70 @@ test("chart wrappers show designed empty states, summaries and marks", () => {
   assert.equal(timeline.querySelectorAll(".bg-loss").length, 1);
 });
 
-test("experiment outcomes mark failed, invalid and abandoned runs as faults", () => {
-  assert.deepEqual(experimentOutcome({ status: "scored", verdict: "keep" }), {
-    status: "ok",
-    label: "Kept",
-  });
-  assert.deepEqual(experimentOutcome({ status: "scored", verdict: "reject" }), {
-    status: "fault",
-    label: "Rejected",
-  });
-  assert.deepEqual(experimentOutcome({ status: "failed", verdict: null }), {
-    status: "fault",
-    label: "Backtest failed",
-  });
-  assert.deepEqual(experimentOutcome({ status: "invalid", verdict: null }), {
-    status: "fault",
-    label: "Strategy did not run",
-  });
-  assert.deepEqual(experimentOutcome({ status: "abandoned", verdict: null }), {
-    status: "fault",
-    label: "Gave up on a backtest",
-  });
-  assert.deepEqual(experimentOutcome({ status: "queued", verdict: null }), {
-    status: "pending",
-    label: "Backtest queued",
-  });
+test("step sparkline and trajectory chart handle empty, negative, flat and passing series", () => {
+  const empty = wrap(
+    <StepSparkline values={[]} label="Empty spark" />,
+  ).container;
+  assert.ok(empty.querySelector('svg[aria-label="Empty spark"] line'));
+  cleanup();
+
+  const neg = wrap(
+    <StepSparkline values={[-0.4, -0.4, 0.25, 0.8]} label="Cash swing spark" />,
+  ).container;
+  assert.match(neg.querySelector("path")?.getAttribute("d") ?? "", /H.*V/);
+  cleanup();
+
+  const single = wrap(
+    <StepSparkline values={[0.5]} label="Single spark" />,
+  ).container;
+  assert.ok(single.querySelector("circle"));
+  cleanup();
+
+  wrap(<TrajectoryChart points={[]} label="Empty traj" />);
+  assert.ok(screen.getByText("No scored Explore attempts on this partition yet."));
+  cleanup();
+
+  let clicked: number | null = null;
+  const traj = wrap(
+    <TrajectoryChart
+      label="Swing traj"
+      selectedCandidateId={2}
+      onSelectCandidate={(id) => {
+        clicked = id;
+      }}
+      points={[
+        {
+          evaluation_id: 1,
+          candidate_id: 1,
+          updated_ms: 10,
+          sharpe: -0.2,
+          passed: false,
+          best_passing_sharpe: null,
+        },
+        {
+          evaluation_id: 2,
+          candidate_id: 2,
+          updated_ms: 20,
+          sharpe: 1.35,
+          passed: true,
+          best_passing_sharpe: 1.35,
+        },
+        {
+          evaluation_id: 3,
+          candidate_id: 3,
+          updated_ms: 30,
+          sharpe: 1.1,
+          passed: true,
+          best_passing_sharpe: 1.35,
+        },
+      ]}
+    />,
+  ).container;
+  assert.ok(traj.querySelector('svg[aria-label="Swing traj"] path'));
+  const groups = traj.querySelectorAll("g.cursor-pointer");
+  assert.equal(groups.length, 3);
+  fireEvent.click(groups[1]);
+  assert.equal(clicked, 2);
 });
 
 test("a JSON brief reads as labelled rows, with the raw JSON one toggle away", async () => {

@@ -299,6 +299,28 @@ test("laneStats orders lanes, counts failures and fallbacks, and takes totals fr
   // no API row: sum what was loaded and say so
   assert.equal(stats[1].cost_usd, 0.5);
   assert.equal(stats[1].usage_basis, "loaded");
+
+  // Astra night-planner turns are excluded from Research lane fallback usage sums.
+  const researchOnly = laneStats(
+    [
+      turn("research", {
+        at_ms: 10,
+        trigger: { kind: "autoresearch", step: "plan" },
+        usage: { input: 500, output: 100, cost_usd: 3.5, calls: 2 },
+      }),
+      turn("research", {
+        at_ms: 11,
+        trigger: { kind: "autoresearch", step: "goal" },
+        usage: { input: 20, output: 10, cost_usd: 0.25, calls: 1 },
+      }),
+    ],
+    null,
+  );
+  const research = researchOnly.find((s) => s.lane === "research")!;
+  assert.equal(research.turns, 2);
+  assert.equal(research.cost_usd, 0.25);
+  assert.equal(research.input, 20);
+  assert.equal(research.output, 10);
 });
 test("laneStats keeps unknown usage unknown instead of zero", () => {
   const [equity, review] = laneStats(
