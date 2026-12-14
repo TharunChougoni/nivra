@@ -316,6 +316,21 @@ export interface ResearchCandidate {
 export interface ResearchTasksStatus {
   status?: string | null;
 }
+export type ArenaId =
+  | "cash_swing"
+  | "cash_intraday"
+  | "options:open"
+  | "options:midday"
+  | "options:afternoon";
+
+export const ARENA_ORDER: readonly ArenaId[] = [
+  "cash_swing",
+  "cash_intraday",
+  "options:open",
+  "options:midday",
+  "options:afternoon",
+] as const;
+
 /** One arena's live partition, lifetime trials, promotions and night quota. */
 export interface ArenaLoopRow {
   arena: string;
@@ -332,7 +347,11 @@ export interface ArenaLoopRow {
   } | null;
   forward?: number;
   eligible?: number;
+  probation?: number;
   demoted?: number;
+  retired?: number;
+  forward_capacity?: number;
+  min_forward_sessions?: number;
   quota?: number | null;
   explore_spent?: number | null;
   blocked?: string | null;
@@ -374,6 +393,7 @@ export interface ResearchLoopStatus {
   } | null;
   night?: ResearchNightSummary | null;
   arenas?: ArenaLoopRow[];
+  plan_model?: { provider?: string; id?: string } | null;
   campaign?: {
     name?: string;
     trials_used?: number | null;
@@ -396,6 +416,187 @@ export interface ResearchLoopStatus {
     previous?: ResearchNight[];
   } | null;
 }
+export interface DashboardValidateRange {
+  from: string;
+  to: string;
+  historical_challenge: boolean;
+}
+export interface DashboardPartition {
+  id: number;
+  version: number;
+  opened_ms: number;
+  explore: { from: string; to: string };
+  validate: DashboardValidateRange[];
+  looks_used: number;
+  look_budget: number;
+  looks_reserved: number;
+}
+export interface DashboardBest {
+  candidate_id: number;
+  sharpe: number;
+  net_pnl?: string | null;
+  max_drawdown_bps?: number | null;
+  trades?: number | null;
+  updated_ms: number;
+}
+export interface DashboardTrajectoryPoint {
+  evaluation_id: number;
+  candidate_id: number;
+  updated_ms: number;
+  sharpe: number | null;
+  passed: boolean;
+  best_passing_sharpe: number | null;
+}
+export interface DashboardExplore {
+  scored: number;
+  passed: number;
+  rejected: number;
+  invalid: number;
+  failed: number;
+  pending: number;
+  best?: DashboardBest | null;
+  best_passing?: DashboardBest | null;
+  trajectory: DashboardTrajectoryPoint[];
+}
+export interface DashboardExploreScore {
+  sharpe: number | null;
+  net_pnl?: string | null;
+  max_drawdown_bps?: number | null;
+  trades?: number | null;
+}
+export interface DashboardCandidateExplore {
+  state: string;
+  created_ms: number;
+  updated_ms: number;
+  verdict?: string | null;
+  reason?: string | null;
+  score?: DashboardExploreScore | null;
+}
+export interface DashboardCandidateValidate {
+  state: string;
+  passed: boolean | null;
+  reason?: string | null;
+  at_ms?: number | null;
+}
+export interface DashboardCandidate {
+  id: number;
+  parent_id?: number | null;
+  idea_id?: number | null;
+  family?: number | null;
+  family_hint?: string | null;
+  source_path: string;
+  frozen_ms: number;
+  explore?: DashboardCandidateExplore | null;
+  validate?: DashboardCandidateValidate | null;
+  promotion?: string | null;
+}
+export interface DashboardFamily {
+  family: number;
+  scored: number;
+  passed: number;
+  looks_used: number;
+  best_candidate_id?: number | null;
+  best_sharpe?: number | null;
+}
+export interface DashboardPromotionCounts {
+  forward: number;
+  eligible: number;
+  probation: number;
+  demoted: number;
+  retired: number;
+}
+export interface DashboardIdea {
+  id: number;
+  arena: string;
+  move: string;
+  path?: string | null;
+  family_hint?: string | null;
+  hypothesis: string;
+  falsifier: string;
+  parent_candidate?: number | null;
+  max_variants?: number | null;
+  status: string;
+  note?: string | null;
+  night?: string | null;
+  created_ms: number;
+  updated_ms: number;
+}
+export interface DashboardPlanRefusal {
+  arena: string;
+  reason: string;
+}
+export interface DashboardNightPlan {
+  night: string;
+  kind?: string;
+  plan_state?: string | null;
+  replans: number;
+  idea_ids: number[];
+  refused: DashboardPlanRefusal[];
+}
+export interface DashboardArena {
+  arena: ArenaId | string;
+  partition?: DashboardPartition | null;
+  lifetime_trials: number;
+  prior_effective: number;
+  explore: DashboardExplore;
+  candidates: DashboardCandidate[];
+  families: DashboardFamily[];
+  promotion_counts: DashboardPromotionCounts;
+  ideas: DashboardIdea[];
+}
+export interface DashboardNightArena {
+  arena: ArenaId | string;
+  quota: number;
+  explore_spent: number;
+  explore_scored: number;
+  explore_passed: number;
+  validation_queued: number;
+  validation_looked: number;
+  promoted_forward: number;
+  blocked?: string | null;
+}
+export interface DashboardPartitionTrajectory {
+  partition_id: number;
+  partition_version: number;
+  opened_ms: number;
+  retired_ms?: number | null;
+  looks_used: number;
+  look_budget: number;
+  scored: number;
+  passed: number;
+  points: DashboardTrajectoryPoint[];
+}
+export interface DashboardArenaTrajectory {
+  arena: ArenaId | string;
+  partitions: DashboardPartitionTrajectory[];
+}
+export interface DashboardForwardTest {
+  candidate_id: number;
+  arena: ArenaId | string;
+  strategy_id: string;
+  state: string;
+  reason: string;
+  since_ms: number;
+  sessions: number;
+  trades: number;
+  forward_net: number;
+  forward_mean: number;
+  expected_daily_net: Decimal;
+  expected_sd: Decimal;
+  worst_drawdown_bps?: number | null;
+  statistically_confirmed: boolean;
+}
+export interface ResearchEventRow {
+  id: number;
+  night?: string | null;
+  arena?: string | null;
+  entity_kind: string;
+  entity_id: string;
+  event: string;
+  reason?: string | null;
+  at_ms: number;
+}
+
 /** One research night's funnel: from goal turns to runnable library versions. */
 export interface ResearchNight {
   passed_holdout?: number | null;
@@ -412,6 +613,8 @@ export interface ResearchNight {
     total: number;
   };
   explore?: Record<string, number> | null;
+  plan?: DashboardNightPlan | null;
+  arenas?: DashboardNightArena[] | null;
   verdicts?: number;
   registrations?: number;
   runnable?: { cash_intraday: number; options: number; cash_swing: number } | null;
@@ -427,7 +630,8 @@ export type RevisionName =
   | "health"
   | "alerts"
   | "agent"
-  | "agent_turns";
+  | "agent_turns"
+  | "research";
 export type Revisions = Partial<Record<RevisionName, string>>;
 /** One strategy action and what the execution gate did with it. */
 export interface StrategyAction {
@@ -1422,11 +1626,14 @@ export interface ResearchResponse extends Availability {
   v?: number;
   turns?: AgentTurn[];
   triggers?: TriggerRow[];
+  arenas?: DashboardArena[];
+  plan?: DashboardNightPlan | null;
   memory?:
     | (Availability & {
         ideas?: ResearchIdea[];
         experiments?: ResearchExperiment[];
         findings?: ResearchFinding[];
+        events?: ResearchEventRow[];
       })
     | null;
   lineage?: ResearchLineage | null;
@@ -1506,7 +1713,12 @@ export type Stage=keyof typeof import("./labels").stages
 export interface Score {session:string; net_pnl:string; trades:number; drawdown_bps:number;actions:number;refusals:number;failures:number;regime_tags:string[];inconclusive:string|null;breach:boolean}
 export interface Version {version:string;sleeve:Desk;slot:string|null;stage:Stage;rung:Stage;reason:string;clean_sessions:number;required_sessions:number;at_ms:number;pinned:boolean;disabled:boolean;first_session:string|null;scores:Score[]}
 export interface Board extends Availability {rows:Version[];sessions:string[];next:string|null}
-export interface Progress extends Availability {nights:ResearchNight[];jobs:Record<string,number>}
+export interface Progress extends Availability {
+  nights: ResearchNight[];
+  trajectories?: DashboardArenaTrajectory[];
+  forward_tests?: DashboardForwardTest[];
+  jobs?: Record<string, number>;
+}
 export interface Daily {date:string;net:number|null;equity:number|null}
 export interface PerformanceRow {sleeve:Desk;daily:Daily[];today:number|null;five:number|null;since_start:number|null;fees:number|null;drawdown:number;trades:number|null;avg_win:number|null;avg_loss:number|null;win_rate:number|null;slot_net:Record<string,number>}
 export interface DeskResult {sleeve:Desk;at_ms:number;slot:string|null;choice:string|null;state:string;action:string|null;advantage:string|null;verdict:string|null}

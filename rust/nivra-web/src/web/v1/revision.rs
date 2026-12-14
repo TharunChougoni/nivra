@@ -111,22 +111,39 @@ fn newest_session(dir: &Path, depth: u8) -> Value {
     newest.map_or(Value::Null, |(secs, nanos, len)| json!([secs, nanos, len]))
 }
 
+fn file_stamp(path: Option<PathBuf>) -> Value {
+    let Some(path) = path else {
+        return json!("absent");
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            use std::os::unix::fs::MetadataExt;
+            json!([meta.len(), meta.ino(), meta.mtime(), meta.mtime_nsec()])
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!("absent"),
+        Err(_) => json!("unavailable"),
+    }
+}
+
 fn agent_revision(root: Option<&Path>, files: &[&str]) -> String {
     let stats = files
         .iter()
-        .map(|file| {
-            let Some(root) = root else {
-                return json!("absent");
-            };
-            match std::fs::symlink_metadata(root.join("model/agent").join(file)) {
-                Ok(meta) => {
-                    use std::os::unix::fs::MetadataExt;
-                    json!([meta.len(), meta.ino(), meta.mtime(), meta.mtime_nsec()])
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!("absent"),
-                Err(_) => json!("unavailable"),
-            }
-        })
+        .map(|file| file_stamp(root.map(|r| r.join("model/agent").join(file))))
+        .collect::<Vec<_>>();
+    short_hash(&stats.iter().collect::<Vec<_>>())
+}
+
+const RESEARCH_DB_FILES: [&str; 3] = [
+    "research.sqlite",
+    "research.sqlite-wal",
+    "research.sqlite-shm",
+];
+
+fn research_revision(root: Option<&Path>) -> String {
+    let dir = root.and_then(|r| r.parent()).map(|s| s.join("research"));
+    let stats = RESEARCH_DB_FILES
+        .iter()
+        .map(|file| file_stamp(dir.as_ref().map(|d| d.join(file))))
         .collect::<Vec<_>>();
     short_hash(&stats.iter().collect::<Vec<_>>())
 }
@@ -201,5 +218,6 @@ pub(crate) fn revisions(view: &Value, root: Option<&Path>) -> Value {
             &json!(agent_revision(root, &AGENT_FILES[..1])),
             &live_sessions(root),
         ]),
+        "research": research_revision(root),
     })
 }

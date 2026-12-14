@@ -45,6 +45,10 @@ export function LaneReader({ lane, turn }: { lane: string; turn?: string }) {
     [state.fills, state.scanner],
   );
   const exchanges = read.value?.exchanges ?? [];
+  const sessionsById = useMemo(
+    () => new Map((read.value?.sessions ?? []).map((s) => [s.id, s])),
+    [read.value?.sessions],
+  );
 
   const close = () => navigate(win, "lanes");
   useEffect(() => {
@@ -170,6 +174,7 @@ export function LaneReader({ lane, turn }: { lane: string; turn?: string }) {
                       exchange={x}
                       id={`x-${lane}-${i}`}
                       index={index}
+                      session={sessionsById.get(x.session)}
                     />
                   ))}
                   {(read.value?.next || read.value?.truncated) &&

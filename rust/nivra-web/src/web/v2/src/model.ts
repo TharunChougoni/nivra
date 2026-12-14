@@ -395,7 +395,11 @@ export function laneStats(
       .filter((v): v is number => v !== null)
       .sort((a, b) => a - b);
     const api = usage?.lanes?.[lane];
-    const loadedUsage = rows.filter((t) => t.usage);
+    const loadedUsage = rows.filter(
+      (t) =>
+        t.usage &&
+        !(t.trigger?.kind === "autoresearch" && t.trigger?.step === "plan"),
+    );
     const sum = (pick: (u: NonNullable<AgentTurn["usage"]>) => unknown) => {
       const values = loadedUsage
         .map((t) => numeric(pick(t.usage!)))

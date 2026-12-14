@@ -94,7 +94,7 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
                         "note":i.note,"night":i.night_id,"created_ms":i.created_ms})
                 })
                 .collect();
-            let events = arenas.events(None, MAX_IDEAS).map_err(|error| error.0)?;
+            let events = arenas.events(None, 80).map_err(|error| error.0)?;
             let promotions: Vec<Value> = arenas
                 .promotions()
                 .map_err(|error| error.0)?
@@ -104,16 +104,22 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
                         "state":p.state,"reason":p.reason,"since_ms":p.since_ms})
                 })
                 .collect();
+            let arena_rows = arenas.dashboard_arenas().map_err(|error| error.0)?;
+            let plan = arenas.dashboard_latest_plan().map_err(|error| error.0)?;
             Ok((
                 json!({"findings":findings,"ideas":ideas,"events":events}),
                 json!({"promotions":promotions}),
+                json!(arena_rows),
+                json!(plan),
             ))
         });
-    let (memory, mut lineage) = match record {
-        Ok((memory, lineage)) => (memory, lineage),
+    let (memory, mut lineage, arenas, plan) = match record {
+        Ok((memory, lineage, arenas, plan)) => (memory, lineage, arenas, plan),
         Err(reason) => (
             json!({"unavailable":true,"reason":reason}),
             json!({"unavailable":true,"reason":reason}),
+            json!([]),
+            Value::Null,
         ),
     };
     lineage["comparisons"] = json!(comparisons(session_root));
@@ -123,7 +129,7 @@ pub(super) fn research(head: &str, root: Option<&Path>) -> Response {
     json_reply(
         head,
         json!({"v":1,"turns":turns,"triggers":triggers,"memory":memory,
-            "lineage":lineage,
+            "lineage":lineage,"arenas":arenas,"plan":plan,
             "workspace":{"available":workspace},"execution_authorized":false}),
     )
 }

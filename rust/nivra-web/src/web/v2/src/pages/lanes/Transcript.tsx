@@ -13,11 +13,13 @@ import type {
   AgentTurn,
   TranscriptExchange,
   TranscriptItem,
+  TranscriptSession,
   TranscriptText,
 } from "../../types";
 import { clock, count, duration, usd } from "../../data";
 import type { InstrumentRecord } from "../../model";
 import {
+  AUTORESEARCH_STEP_LABELS,
   LANES,
   TOOL_LABELS,
   plain,
@@ -395,6 +397,9 @@ function Meta({
 }
 
 export function triggerText(turn: AgentTurn | null | undefined): string {
+  if (turn?.trigger?.kind === "autoresearch" && turn.trigger.step) {
+    return plain(turn.trigger.step, AUTORESEARCH_STEP_LABELS);
+  }
   return (
     triggerSummary(turn?.trigger?.kind, turn?.trigger?.reason) ?? plain(null)
   );
@@ -419,15 +424,19 @@ export function Exchange({
   exchange,
   id,
   index,
+  session,
 }: {
   exchange: TranscriptExchange;
   id: string;
   index?: Map<string, InstrumentRecord>;
+  session?: TranscriptSession | null;
 }) {
   const { work, answer } = splitWork(exchange);
   const [open, setOpen] = useState(!exchange.complete);
   const elapsed =
     exchange.ended_ms != null ? exchange.ended_ms - exchange.at_ms : null;
+  const modelName = exchange.turn?.model ?? session?.model ?? null;
+  const providerName = exchange.turn?.provider ?? session?.provider ?? null;
   return (
     <m.article
       initial={{ opacity: 0 }}
@@ -440,6 +449,14 @@ export function Exchange({
       <div className="flex items-center gap-3 text-caption text-text-4">
         <span className="num">{clock(exchange.at_ms)}</span>
         <span className="truncate">{triggerText(exchange.turn)}</span>
+        {modelName && (
+          <span
+            title={providerName ? `${modelName} · ${providerName}` : modelName}
+            className="shrink-0 rounded-chip border border-line-subtle bg-raised px-1.5 py-0.5 font-mono text-[11px] text-text-3"
+          >
+            {modelName}
+          </span>
+        )}
         <span aria-hidden className="h-px flex-1 bg-line-subtle" />
       </div>
       <Brief brief={exchange.brief} id={`${id}-brief`} />

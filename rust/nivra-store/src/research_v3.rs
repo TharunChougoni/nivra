@@ -3,10 +3,12 @@ use crate::research_memory::{Error, Result};
 use nivra_core::{finance::Amount, research::*};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+mod dashboard;
 mod migrate;
 mod planning;
 mod promotion;
 mod queries;
+pub use dashboard::*;
 pub use migrate::*;
 pub use planning::*;
 pub use promotion::*;

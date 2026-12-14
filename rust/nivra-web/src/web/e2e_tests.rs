@@ -910,19 +910,83 @@ fn e2e_dashboard_research_projections() {
     assert_eq!(daily["rows"][0]["daily"][0]["net"], 6.0);
     assert_eq!(daily["rows"][0]["five"], Value::Null);
     let root = tmp.path().join("research");
+    let rev_before = crate::web::v1::revisions(
+        &json!({}),
+        Some(tmp.path().join("2026-10-29").as_path()),
+    )["research"]
+        .clone();
     let store = nivra_store::research_memory::Store::open(&root).unwrap();
-    let db = nivra_store::research_v3::ArenaStore::new(store.into_connection())
-        .unwrap()
-        .into_connection();
-    db.execute_batch("INSERT INTO candidate VALUES(1,'cash_swing','fixture','source','params',NULL,NULL,1,NULL,1);
+    let mut arena_store =
+        nivra_store::research_v3::ArenaStore::new(store.into_connection()).unwrap();
+    let swing_spec = nivra_core::research::PartitionSpec {
+        arena: nivra_core::research::ArenaId::CashSwing,
+        explore: nivra_core::research::DateRange {
+            from: chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            to: chrono::NaiveDate::from_ymd_opt(2025, 12, 31).unwrap(),
+        },
+        validate: vec![nivra_core::research::DateRange {
+            from: chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            to: chrono::NaiveDate::from_ymd_opt(2026, 6, 30).unwrap(),
+        }],
+        instrument_split: None,
+        look_budget: 20,
+        release_refs: vec![],
+        costs_sha256: "a".repeat(64),
+        gate_version: 1,
+    };
+    let part_id = arena_store
+        .roll_partition(&swing_spec, "initial", 10)
+        .unwrap();
+    let db = arena_store.into_connection();
+    db.execute_batch("INSERT INTO candidate VALUES(1,'cash_swing','/private-marker/host/workspace/strategies/swing_a.luau','source','params',NULL,NULL,1,'momentum',1);
+    INSERT INTO candidate VALUES(2,'cash_swing','strategies/swing_b.luau','source2','params2',1,NULL,1,'momentum',2);
+    INSERT INTO evaluation(id,candidate_id,partition_id,tier,engine_sha256,lease_generation,state,net_pnl,sharpe,max_drawdown_bps,trades,evidence_blob,verdict,reason,created_ms,updated_ms)
+    VALUES(1,1,1,'explore','eng1',1,'scored','1200.50',1.42,140,42,'{\"secret\":\"private-marker\"}','pass','passed',10,20);
+    INSERT INTO evaluation(id,candidate_id,partition_id,tier,engine_sha256,lease_generation,state,net_pnl,sharpe,max_drawdown_bps,trades,evidence_blob,verdict,reason,created_ms,updated_ms)
+    VALUES(2,2,1,'explore','eng1',1,'scored','-250.00',0.35,280,18,'{\"secret\":\"private-marker\"}','reject','paired_folds_not_improved',21,30);
+    INSERT INTO evaluation(id,candidate_id,partition_id,tier,engine_sha256,lease_generation,state,net_pnl,sharpe,max_drawdown_bps,trades,evidence_blob,verdict,reason,created_ms,updated_ms)
+    VALUES(3,1,1,'validate','eng1',1,'scored','99999.99',9.87,12,99,'{\"secret\":\"private-marker\"}','pass','passed',31,40);
+    INSERT INTO evaluation(id,candidate_id,partition_id,tier,engine_sha256,lease_generation,state,created_ms,updated_ms)
+    VALUES(4,2,1,'validate','eng1',1,'reserved',41,42);
+    INSERT INTO look(partition_id,candidate_id,family,alpha,passed,reason,at_ms) VALUES(1,1,1,0.05,1,'passed',40);
+    UPDATE partition SET looks_used=1 WHERE id=1;
     INSERT INTO promotion VALUES(1,'cash_swing','v1','forward','validated','1','1',1,1,2);
     INSERT INTO scoreboard VALUES('v1','cash_swing',NULL,'2026-10-29','swing_dry_run','10',1,20,2,0,2,0,'[]',NULL,'private-marker',1);").unwrap();
-    db.execute("INSERT INTO research_day(night_id,kind,window_open_ms,window_close_ms,quotas,counters,updated_ms) VALUES('2026-10-29','after_session',1,2,?1,?2,2)",
-        rusqlite::params![serde_json::to_string(&[nivra_core::research::ArenaQuota::default(); 5]).unwrap(),json!({"goal_turns":3}).to_string()]).unwrap();
+    let plan_blob = json!({
+        "ideas": [1],
+        "refused": [{"arena": "options:open", "idea_path": "private-marker.md", "reason": "arena_quota_spent"}],
+        "text": "raw planner private-marker prose"
+    });
+    db.execute(
+        "INSERT INTO research_day(night_id,kind,window_open_ms,window_close_ms,quotas,plan_state,plan_blob,replans,counters,updated_ms) VALUES('2026-10-29','after_session',1,2,?1,'written',?2,1,?3,2)",
+        rusqlite::params![
+            serde_json::to_string(&[nivra_core::research::ArenaQuota { explore: 6, compute_ms: 30_000 }; 5]).unwrap(),
+            plan_blob.to_string(),
+            json!({"goal_turns":3,"explore":{"cash_swing":2},"blocked":{"options:afternoon":"validate_looks_spent"}}).to_string()
+        ],
+    )
+    .unwrap();
+    db.execute_batch("INSERT INTO arena_idea(id,night_id,arena,path,family_hint,move_kind,hypothesis,falsifier,parent_candidate,grid_json,max_variants,status,note,created_ms,updated_ms)
+    VALUES(1,'2026-10-29','cash_swing','ideas/2026-10-29/01-swing.md','momentum','new_family','Breakout holds','Fails if sharpe < 0.5',NULL,NULL,3,'testing','running',10,20);
+    INSERT INTO research_event(night_id,arena,entity_kind,entity_id,event_kind,reason,body,at_ms)
+    VALUES('2026-10-29','cash_swing','candidate','1','explore_scored','passed','{\"secret\":\"private-marker\"}',20),
+          ('2026-10-29','cash_swing','candidate','1','validation_queued',NULL,NULL,31),
+          ('2026-10-29','cash_swing','candidate','1','validation_looked','passed','{\"secret\":\"private-marker\"}',40),
+          ('2026-10-29','cash_swing','candidate','1','promoted_forward',NULL,NULL,45);").unwrap();
+    let _ = part_id;
     db.execute_batch("INSERT INTO desk_decision(id,session,sleeve,turn_id,trigger,rationale,generation,valid_until_ms,state,created_ms,settled_ms)
     VALUES(1,'2026-10-29','cash_swing','private-marker','loss','private-marker',1,100,'applied',2,3);
     INSERT INTO desk_basis VALUES(1,NULL,2,X'707269766174652D6D61726B6572');
     INSERT INTO desk_grade VALUES(1,'2026-10-29','better','{\"action\":\"stand_down\",\"advantage\":\"3\",\"extra\":\"private-marker\"}');").unwrap();
+    let rev_after = crate::web::v1::revisions(
+        &json!({}),
+        Some(tmp.path().join("2026-10-29").as_path()),
+    )["research"]
+        .clone();
+    assert_ne!(
+        rev_before, rev_after,
+        "research revision tracks sqlite creation"
+    );
     assert_eq!(read("desk-decisions")["rows"][0]["advantage"], "3");
     let lib = tmp.path().join("strategy-library");
     fs::create_dir(&lib).unwrap();
@@ -937,7 +1001,41 @@ fn e2e_dashboard_research_projections() {
         1
     );
     assert_eq!(read("scoreboard?sleeve=options")["rows"], json!([]));
-    assert_eq!(read("research/progress")["nights"][0]["goal_turns"], 3);
+    let prog = read("research/progress");
+    assert!(prog.get("jobs").is_none());
+    assert_eq!(prog["nights"][0]["goal_turns"], 3);
+    assert_eq!(prog["nights"][0]["plan"]["idea_ids"], json!([1]));
+    assert_eq!(
+        prog["nights"][0]["plan"]["refused"],
+        json!([{"arena":"options:open","reason":"arena_quota_spent"}])
+    );
+    assert_eq!(prog["nights"][0]["arenas"].as_array().unwrap().len(), 5);
+    assert_eq!(prog["nights"][0]["arenas"][0]["explore_scored"], 1);
+    assert_eq!(prog["nights"][0]["arenas"][0]["explore_passed"], 1);
+    assert_eq!(prog["nights"][0]["arenas"][0]["validation_looked"], 1);
+    assert_eq!(prog["nights"][0]["arenas"][0]["promoted_forward"], 1);
+    assert_eq!(prog["trajectories"].as_array().unwrap().len(), 5);
+    assert_eq!(prog["forward_tests"].as_array().unwrap().len(), 1);
+    let res = read("research");
+    assert_eq!(res["arenas"].as_array().unwrap().len(), 5);
+    let swing = &res["arenas"][0];
+    assert_eq!(swing["arena"], "cash_swing");
+    assert_eq!(swing["partition"]["looks_used"], 1);
+    assert_eq!(swing["partition"]["looks_reserved"], 1);
+    assert_eq!(swing["explore"]["scored"], 2);
+    assert_eq!(swing["explore"]["passed"], 1);
+    assert_eq!(swing["explore"]["best_passing"]["candidate_id"], 1);
+    assert_eq!(swing["candidates"][0]["id"], 1);
+    assert_eq!(
+        swing["candidates"][0]["source_path"],
+        "strategies/swing_a.luau"
+    );
+    assert_eq!(swing["candidates"][0]["validate"]["passed"], true);
+    assert!(swing["candidates"][0]["validate"].get("sharpe").is_none());
+    assert!(!res.to_string().contains("99999.99"));
+    assert_eq!(swing["families"][0]["looks_used"], 1);
+    assert_eq!(swing["ideas"][0]["id"], 1);
+    assert_eq!(res["plan"]["idea_ids"], json!([1]));
 }
 
 /// Daily results come from each session's fixed opening less its transfers
