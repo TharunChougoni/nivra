@@ -2857,14 +2857,20 @@ impl Scanner {
         stale_ms: i64,
         fields: Option<&MarketFields>,
     ) -> Result<()> {
-        let s = self.samples.entry(key.to_owned()).or_default();
+        let s = if let Some(existing) = self.samples.get_mut(key) {
+            existing
+        } else {
+            self.samples.entry(key.to_owned()).or_default()
+        };
         s.scan_activity = None;
         s.seen = receipt;
-        s.price_kind = Some("last_price".into());
+        if s.price_kind.as_deref() != Some("last_price") {
+            s.price_kind = Some("last_price".into());
+        }
         s.current = Some(price);
         s.source = Some(source);
         s.fresh_for_ms = Some(stale_ms);
-        s.reason = if ![source, receipt].into_iter().all(|at| {
+        let reason = if ![source, receipt].into_iter().all(|at| {
             now.checked_sub(at)
                 .is_some_and(|age| (0..=stale_ms).contains(&age))
         }) {
@@ -2876,8 +2882,11 @@ impl Scanner {
                 .reason(price.amount(), fields)?
         } else {
             "missing_market_fields"
+        };
+        if s.reason != reason {
+            s.reason.clear();
+            s.reason.push_str(reason);
         }
-        .into();
         if s.reason == "stale" {
             return Ok(());
         }

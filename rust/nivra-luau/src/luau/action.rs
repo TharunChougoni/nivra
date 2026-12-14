@@ -284,7 +284,8 @@ pub struct ActionVm {
     on_observation: Function,
     params: Table,
     strict: Table,
-    /// Built at the first call, and again after a call whose input failed.
+    /// Built before the untrusted script loads so its fill helpers capture
+    /// pristine stdlib functions; rebuilt only if a fill error leaves partial state.
     input: Option<Input>,
 }
 
@@ -297,24 +298,24 @@ impl ActionVm {
             ..LuauLimits::default()
         })?;
         let params = params_table(&vm, params_json)?;
+        let (strict, input) = vm.trusted(|lua| {
+            let strict = strict_metatable(lua)?;
+            let input = Input::new(lua, &strict, &params)?;
+            Ok((strict, input))
+        })?;
         vm.load(source)?;
         vm.require(ACTION_ENTRYPOINT)?;
         if vm.has_function(START_ENTRYPOINT) {
             vm.call::<()>(START_ENTRYPOINT, &params)?;
         }
-        let (on_observation, strict) = vm.run(|lua| {
-            Ok((
-                lua.globals().get(ACTION_ENTRYPOINT)?,
-                strict_metatable(lua)?,
-            ))
-        })?;
+        let on_observation = vm.run(|lua| lua.globals().get(ACTION_ENTRYPOINT))?;
         vm.set_wall(budget.call);
         Ok(Self {
             vm,
             on_observation,
             params,
             strict,
-            input: None,
+            input: Some(input),
         })
     }
 
@@ -324,24 +325,30 @@ impl ActionVm {
         &mut self,
         obs: &ActionObservation<'_>,
     ) -> Result<Vec<ActionOutput>, LuauError> {
-        self.vm
-            .run(|lua| {
-                let input = match &mut self.input {
-                    Some(input) => input,
-                    None => self
-                        .input
-                        .insert(Input::new(lua, &self.strict, &self.params)?),
-                };
-                let input = match input.fill(lua, obs) {
-                    Ok(input) => input,
-                    Err(error) => {
-                        self.input = None;
-                        if let mlua::Error::MemoryError(_) = error {
-                            return Err(error);
-                        }
-                        return Ok(Err((LuauErrorCode::InputInvalid, error.to_string())));
+        let filled = self.vm.trusted(|lua| {
+            let input = match &mut self.input {
+                Some(input) => input,
+                None => self
+                    .input
+                    .insert(Input::new(lua, &self.strict, &self.params)?),
+            };
+            match input.fill(lua, obs) {
+                Ok(table) => Ok(Ok(table)),
+                Err(error) => {
+                    self.input = None;
+                    if let mlua::Error::MemoryError(_) = error {
+                        return Err(error);
                     }
-                };
+                    Ok(Err((LuauErrorCode::InputInvalid, error.to_string())))
+                }
+            }
+        })?;
+        let input = match filled {
+            Ok(table) => table,
+            Err((code, message)) => return Err(LuauError::new(code, message)),
+        };
+        self.vm
+            .run(|_| {
                 let returned = self.on_observation.call::<Value>(input)?;
                 Ok(actions(&returned, obs)?
                     .map_err(|message| (LuauErrorCode::OutputInvalid, message)))

@@ -385,6 +385,67 @@ pub fn minute_daily_turnover(
     Ok(out)
 }
 
+/// Authoritative append-only watermark of the public archive tables read by
+/// bar backtests (`minute_bars`, `daily_bars`, `instruments`, `corporate_actions`).
+/// Because bar and corporate-action tables reject UPDATE/DELETE via `append_only`
+/// triggers and every bar write requires a monotonically increasing `receipts.id`,
+/// an unchanged watermark across a repeatable-read snapshot guarantees identical
+/// archive contents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveBarWatermark {
+    pub database: String,
+    pub max_receipt_id: i64,
+    pub max_instrument_id: i32,
+    pub instrument_count: i64,
+    pub corporate_action_count: i64,
+    pub max_corporate_action_ms: i64,
+    pub minute_chunk_count: i64,
+    pub minute_chunk_min_ms: i64,
+    pub minute_chunk_max_ms: i64,
+}
+
+/// Read the current public archive bar watermark inside a single repeatable-read
+/// snapshot. Used to key and validate verified on-disk bar caches.
+pub fn bar_watermark(db: &mut Client) -> Result<ArchiveBarWatermark> {
+    let mut tx = db
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()?;
+    tx.query_one(
+        "SELECT set_config('statement_timeout', '10000ms', true)",
+        &[],
+    )?;
+    let row = tx.query_one(
+        "SELECT
+            current_database(),
+            (SELECT COALESCE(max(id), 0) FROM receipts),
+            (SELECT COALESCE(max(id), 0) FROM instruments),
+            (SELECT count(*) FROM instruments),
+            (SELECT count(*) FROM corporate_actions),
+            (SELECT COALESCE(max(recorded_ms), 0) FROM corporate_actions),
+            (SELECT count(*) FROM timescaledb_information.chunks
+             WHERE hypertable_schema = current_schema() AND hypertable_name = 'minute_bars'),
+            (SELECT COALESCE(min(range_start_integer), 0) FROM timescaledb_information.chunks
+             WHERE hypertable_schema = current_schema() AND hypertable_name = 'minute_bars'),
+            (SELECT COALESCE(max(range_end_integer), 0) FROM timescaledb_information.chunks
+             WHERE hypertable_schema = current_schema() AND hypertable_name = 'minute_bars')",
+        &[],
+    )?;
+    tx.commit()?;
+    Ok(ArchiveBarWatermark {
+        database: row.get(0),
+        max_receipt_id: row.get(1),
+        max_instrument_id: row.get(2),
+        instrument_count: row.get(3),
+        corporate_action_count: row.get(4),
+        max_corporate_action_ms: row.get(5),
+        minute_chunk_count: row.get(6),
+        minute_chunk_min_ms: row.get(7),
+        minute_chunk_max_ms: row.get(8),
+    })
+}
+
 /// A `date` literal for a `COPY` select, which takes no parameters.
 pub(super) fn date_literal(day: NaiveDate) -> String {
     format!("DATE '{day}'")

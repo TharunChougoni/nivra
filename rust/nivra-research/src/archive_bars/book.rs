@@ -429,22 +429,26 @@ impl<'a> Book<'a> {
         self.summary.last_bar_ms = at;
         // Execute pending sells before pending buys so freed sale credit funds
         // same-session purchases regardless of instrument key order.
-        let mut pending_buys = Vec::new();
-        for bar in bars {
-            if let Some(order) = self.pending.remove(&bar.instrument) {
-                if order.units == 0 {
-                    self.fill(&keys[bar.instrument], bar, at, order)?;
-                } else {
-                    pending_buys.push((bar, order));
+        if !self.pending.is_empty() {
+            let mut pending_buys = Vec::new();
+            for bar in bars {
+                if let Some(order) = self.pending.remove(&bar.instrument) {
+                    if order.units == 0 {
+                        self.fill(&keys[bar.instrument], bar, at, order)?;
+                    } else {
+                        pending_buys.push((bar, order));
+                    }
                 }
             }
+            for (bar, order) in pending_buys {
+                self.fill(&keys[bar.instrument], bar, at, order)?;
+            }
         }
-        for (bar, order) in pending_buys {
-            self.fill(&keys[bar.instrument], bar, at, order)?;
-        }
-        for bar in bars {
-            if let Some(position) = self.held.get_mut(&bar.instrument) {
-                position.mark = bar.close;
+        if !self.held.is_empty() {
+            for bar in bars {
+                if let Some(position) = self.held.get_mut(&bar.instrument) {
+                    position.mark = bar.close;
+                }
             }
         }
         let equity = self.equity()?;

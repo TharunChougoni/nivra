@@ -115,25 +115,59 @@ impl Column {
     }
 }
 
-/// Copies one column into a script array in one call. A Rust table write
-/// is a protected call of its own once the VM has a memory limit, which made
-/// the copy cost more than many scripts. `readf64` is captured before the
-/// script loads, so a script that shadows `buffer` cannot run inside it.
-const FILL_COLUMN: &str = r#"
+/// Copies six columns (or two when projected) into script arrays in one Luau
+/// call. A Rust table write is a protected call of its own once the VM has a
+/// memory limit, which made per-value copies cost more than many scripts.
+/// `readf64` is captured before the script loads, so a script that shadows
+/// `buffer` cannot run inside it.
+const FILL_BATCH_2: &str = r#"
 local readf64 = buffer.readf64
-return function(column, values, len, previous)
+return function(c1, c2, values, len, previous)
+    local stride = len * 8
     for i = 1, len do
-        column[i] = readf64(values, (i - 1) * 8)
+        local off = (i - 1) * 8
+        c1[i] = readf64(values, off)
+        c2[i] = readf64(values, stride + off)
     end
     for i = len + 1, previous do
-        column[i] = nil
+        c1[i] = nil
+        c2[i] = nil
+    end
+end
+"#;
+
+const FILL_BATCH_6: &str = r#"
+local readf64 = buffer.readf64
+return function(c1, c2, c3, c4, c5, c6, values, len, previous)
+    local s1 = len * 8
+    local s2 = s1 * 2
+    local s3 = s1 * 3
+    local s4 = s1 * 4
+    local s5 = s1 * 5
+    for i = 1, len do
+        local off = (i - 1) * 8
+        c1[i] = readf64(values, off)
+        c2[i] = readf64(values, s1 + off)
+        c3[i] = readf64(values, s2 + off)
+        c4[i] = readf64(values, s3 + off)
+        c5[i] = readf64(values, s4 + off)
+        c6[i] = readf64(values, s5 + off)
+    end
+    for i = len + 1, previous do
+        c1[i] = nil
+        c2[i] = nil
+        c3[i] = nil
+        c4[i] = nil
+        c5[i] = nil
+        c6[i] = nil
     end
 end
 "#;
 
 /// The batch's values as little-endian `f64`s, the numbers a script sees.
 struct Filler {
-    function: Function,
+    fill_2: Function,
+    fill_6: Function,
     buffer: Option<Buffer>,
     bytes: Vec<u8>,
 }
@@ -141,19 +175,22 @@ struct Filler {
 impl Filler {
     fn new(lua: &Lua) -> mlua::Result<Self> {
         Ok(Self {
-            function: lua.load(FILL_COLUMN).set_name("=nivra_fill").eval()?,
+            fill_2: lua.load(FILL_BATCH_2).set_name("=nivra_fill2").eval()?,
+            fill_6: lua.load(FILL_BATCH_6).set_name("=nivra_fill6").eval()?,
             buffer: None,
             bytes: Vec::new(),
         })
     }
 
-    fn fill(&mut self, lua: &Lua, column: &mut Column, values: &[i64]) -> mlua::Result<()> {
+    fn write_columns<'a>(&mut self, lua: &Lua, cols: &[&'a [i64]]) -> mlua::Result<Buffer> {
+        let total_bytes: usize = cols.iter().map(|c| c.len() * 8).sum();
         self.bytes.clear();
-        self.bytes.extend(
-            values
-                .iter()
-                .flat_map(|value| (*value as f64).to_le_bytes()),
-        );
+        self.bytes.reserve(total_bytes);
+        for col in cols {
+            for &value in *col {
+                self.bytes.extend_from_slice(&(value as f64).to_le_bytes());
+            }
+        }
         let buffer = match &self.buffer {
             Some(buffer) if buffer.len() >= self.bytes.len() => buffer,
             _ => self
@@ -161,13 +198,7 @@ impl Filler {
                 .insert(lua.create_buffer_with_capacity(self.bytes.len())?),
         };
         buffer.write_bytes(0, &self.bytes);
-        let previous = std::mem::replace(&mut column.len, values.len());
-        column.table.set_readonly(false);
-        let filled = self
-            .function
-            .call::<()>((&column.table, buffer, values.len(), previous));
-        column.table.set_readonly(true);
-        filled
+        Ok(buffer.clone())
     }
 }
 
@@ -181,11 +212,12 @@ struct Bars {
     id: Column,
     close: Column,
     detail: [Column; 4],
+    detail_shown: Option<bool>,
     filler: Filler,
 }
 
 impl Bars {
-    /// Make before the script loads; see [`FILL_COLUMN`].
+    /// Make before the script loads; see [`FILL_BATCH_6`].
     fn new(lua: &Lua) -> mlua::Result<Self> {
         let bars = Self {
             table: lua.create_table()?,
@@ -197,6 +229,7 @@ impl Bars {
                 Column::new(lua)?,
                 Column::new(lua)?,
             ],
+            detail_shown: None,
             filler: Filler::new(lua)?,
         };
         bars.table.raw_set("id", &bars.id.table)?;
@@ -207,26 +240,100 @@ impl Bars {
     }
 
     fn fill(&mut self, lua: &Lua, batch: &BarWorkerBatch) -> mlua::Result<()> {
-        self.filler.fill(lua, &mut self.id, &batch.ids)?;
-        self.filler.fill(lua, &mut self.close, &batch.close_paise)?;
-        self.table.set_readonly(false);
-        self.table.raw_set("len", batch.ids.len())?;
+        let len = batch.ids.len();
         match &batch.detail {
             Some(detail) => {
-                for ((name, column), values) in
-                    DETAIL.iter().zip(&mut self.detail).zip(detail.columns())
-                {
-                    self.filler.fill(lua, column, values)?;
-                    self.table.raw_set(*name, &column.table)?;
+                let cols: [&[i64]; 6] = [
+                    &batch.ids,
+                    &batch.close_paise,
+                    &detail.open_paise,
+                    &detail.high_paise,
+                    &detail.low_paise,
+                    &detail.volume,
+                ];
+                let buffer = self.filler.write_columns(lua, &cols)?;
+                let previous = self
+                    .id
+                    .len
+                    .max(self.close.len)
+                    .max(self.detail[0].len)
+                    .max(self.detail[1].len)
+                    .max(self.detail[2].len)
+                    .max(self.detail[3].len);
+                self.id.len = len;
+                self.close.len = len;
+                for col in &mut self.detail {
+                    col.len = len;
                 }
+                self.id.table.set_readonly(false);
+                self.close.table.set_readonly(false);
+                for col in &self.detail {
+                    col.table.set_readonly(false);
+                }
+                let res = self.filler.fill_6.call::<()>((
+                    &self.id.table,
+                    &self.close.table,
+                    &self.detail[0].table,
+                    &self.detail[1].table,
+                    &self.detail[2].table,
+                    &self.detail[3].table,
+                    buffer,
+                    len,
+                    previous,
+                ));
+                self.id.table.set_readonly(true);
+                self.close.table.set_readonly(true);
+                for col in &self.detail {
+                    col.table.set_readonly(true);
+                }
+                res?;
+                self.table.set_readonly(false);
+                let set_res: mlua::Result<()> = (|| {
+                    self.table.raw_set("len", len)?;
+                    if self.detail_shown != Some(true) {
+                        for (name, column) in DETAIL.iter().zip(&self.detail) {
+                            self.table.raw_set(*name, &column.table)?;
+                        }
+                        self.detail_shown = Some(true);
+                    }
+                    Ok(())
+                })();
+                self.table.set_readonly(true);
+                set_res?;
             }
             None => {
-                for name in DETAIL {
-                    self.table.raw_set(name, false)?;
-                }
+                let cols: [&[i64]; 2] = [&batch.ids, &batch.close_paise];
+                let buffer = self.filler.write_columns(lua, &cols)?;
+                let previous = self.id.len.max(self.close.len);
+                self.id.len = len;
+                self.close.len = len;
+                self.id.table.set_readonly(false);
+                self.close.table.set_readonly(false);
+                let res = self.filler.fill_2.call::<()>((
+                    &self.id.table,
+                    &self.close.table,
+                    buffer,
+                    len,
+                    previous,
+                ));
+                self.id.table.set_readonly(true);
+                self.close.table.set_readonly(true);
+                res?;
+                self.table.set_readonly(false);
+                let set_res: mlua::Result<()> = (|| {
+                    self.table.raw_set("len", len)?;
+                    if self.detail_shown != Some(false) {
+                        for name in DETAIL {
+                            self.table.raw_set(name, false)?;
+                        }
+                        self.detail_shown = Some(false);
+                    }
+                    Ok(())
+                })();
+                self.table.set_readonly(true);
+                set_res?;
             }
         }
-        self.table.set_readonly(true);
         Ok(())
     }
 }

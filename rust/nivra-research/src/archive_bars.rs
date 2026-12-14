@@ -25,7 +25,9 @@ use std::{
 };
 
 mod book;
+mod cache;
 mod evidence;
+pub use cache::{PreparedBarTape, prepare_tape};
 pub use evidence::report_evidence;
 use nivra_core::research::{InstrumentSplit, Tier};
 mod diagnostics;
@@ -342,6 +344,85 @@ pub fn run_stoppable(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>> {
     Ok(run_traced(request, source, worker, db, budget, stop)?.report)
+}
+
+/// Replay a strategy against a [`PreparedBarTape`] prepared once from
+/// PostgreSQL or the SHA-256-verified on-disk bar cache. If the cached tape
+/// fails integrity verification, removes the corrupt file and transparently
+/// falls back to PostgreSQL (`run_stoppable`).
+pub fn run_prepared(
+    request: &Request,
+    source: &str,
+    worker: &Path,
+    tape: &PreparedBarTape,
+    db: &mut ArchiveClient,
+    budget: Duration,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<u8>> {
+    if !request.valid() || budget.is_zero() || budget > Duration::from_secs(600) {
+        return Err("archive_bars_request_invalid".into());
+    }
+    if stop() {
+        return Err("decision_preempted".into());
+    }
+    let started = Instant::now();
+    let remaining = || budget.saturating_sub(started.elapsed());
+    let mut strategy = BarWorkerProcess::start(
+        worker,
+        source,
+        &request.params,
+        &request.sandbox,
+        remaining(),
+    )?;
+    let stress_costs = adverse(&request.costs)?;
+    let mut simulation = Simulation::new(request, &stress_costs);
+    let mut snapshot = BarSnapshotBuilder::default();
+    let replay_res = tape.replay_batches(|at, keys, bars| {
+        if stop() {
+            return Err("decision_preempted".into());
+        }
+        if remaining().is_zero() {
+            return Err("archive_bars_wall_budget".into());
+        }
+        snapshot.push(at, keys, bars);
+        simulation.on_batch(at, keys, bars, &mut |batch| {
+            Ok(strategy.on_bars(batch, remaining())?)
+        })
+    });
+    let coverage = match replay_res {
+        Ok(coverage) => coverage,
+        Err(cache::TapeReadError::Callback(err)) => {
+            drop(strategy);
+            return Err(err);
+        }
+        Err(cache::TapeReadError::Corrupt) => {
+            drop(strategy);
+            tape.invalidate_if_persistent();
+            return run_stoppable(
+                request,
+                source,
+                worker,
+                db,
+                remaining().max(Duration::from_secs(1)),
+                stop,
+            );
+        }
+    };
+    let _usage = strategy.finish()?;
+    let snapshot = snapshot.finish();
+    if request
+        .qualification
+        .as_ref()
+        .is_some_and(|q| q.snapshot != snapshot)
+    {
+        return Ok(serde_json::to_vec(&json!({"status":"unreproducible",
+            "reason":"archive_bars_snapshot_changed","bar_snapshot":snapshot}))?);
+    }
+    if remaining().is_zero() {
+        return Err("archive_bars_wall_budget".into());
+    }
+    let outcome = simulation.finish()?;
+    build_report(request, source, snapshot, coverage, &stress_costs, &outcome)
 }
 
 pub struct TracedRun {

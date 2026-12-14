@@ -1,12 +1,16 @@
 use super::*;
 use nivra_core::{
+    execution::minutes_since_open,
     market::MAX_FINANCIAL_AGE_MS,
-    strategy::{Feature, indexed_features, median_move, screening_move},
+    strategy::{Feature, median_move},
 };
 use nivra_luau::luau::action::{
-    ActionBook, ActionCosts, ActionHeld, ActionInstrument, ActionObservation, ActionProspect,
-    ActionQuote, ActionSizing,
+    ActionBook, ActionHeld, ActionInstrument, ActionObservation, ActionProspect, ActionQuote,
 };
+
+const LOOKBACK: usize = 20;
+const SESSION_START_MINUTE: u32 = 555;
+const HISTORY_INTERVAL_MS: i64 = 30_000;
 
 fn paise(value: Amount) -> Result<i64> {
     Ok(i64::try_from(
@@ -14,95 +18,252 @@ fn paise(value: Amount) -> Result<i64> {
     )?)
 }
 
+#[derive(Clone, Copy, Default)]
+struct FastSample {
+    seen: i64,
+    last: i64,
+    len: usize,
+    history: [f64; LOOKBACK],
+}
+
+impl FastSample {
+    #[inline]
+    fn observe(&mut self, at: i64, price: f64) {
+        self.seen = at;
+        if at - self.last >= HISTORY_INTERVAL_MS || self.len == 0 {
+            self.last = at;
+            if self.len < LOOKBACK {
+                self.history[self.len] = price;
+                self.len += 1;
+            } else {
+                self.history.copy_within(1..LOOKBACK, 0);
+                self.history[LOOKBACK - 1] = price;
+            }
+        }
+    }
+
+    #[inline]
+    fn is_current(&self, now: i64) -> bool {
+        self.seen > 0
+            && now
+                .checked_sub(self.seen)
+                .is_some_and(|age| (0..=MAX_FINANCIAL_AGE_MS).contains(&age))
+    }
+
+    #[inline]
+    fn screening_move(&self, now: i64) -> Option<f64> {
+        if !self.is_current(now) || self.len == 0 {
+            return None;
+        }
+        let first = self.history[0];
+        let current = self.history[self.len - 1];
+        Some((current / first - 1.0) * 10_000.0)
+    }
+}
+
+/// Zero-allocation per-day feature scanner matching `Scanner::observe_price` +
+/// `indexed_features` with `fields = None` bit-for-bit.
+#[derive(Default)]
+pub(super) struct FastScanner {
+    samples: Vec<FastSample>,
+    moves: Vec<f64>,
+    feature_bufs: Vec<Vec<(&'static str, f64)>>,
+}
+
+impl FastScanner {
+    pub(super) fn reset(&mut self) {
+        self.samples.clear();
+    }
+
+    fn ensure_len(&mut self, n: usize) {
+        if self.samples.len() < n {
+            self.samples.resize(n, FastSample::default());
+        }
+        if self.feature_bufs.len() < n {
+            self.feature_bufs.resize_with(n, || Vec::with_capacity(8));
+        }
+    }
+}
+
 impl Lane {
-    pub(super) fn observe(
+    pub(super) fn observe_dense(
         &mut self,
         r: &Request,
         at: i64,
-        rows: &[Row<'_>],
-        quotes: &Quotes,
+        day: &DayContext<'_>,
+        close_buf: &[Option<FastQuote>],
     ) -> Result<()> {
-        for (key, q) in quotes {
-            self.scanner
-                .observe_price(at, key, q.bid, at, at, MAX_FINANCIAL_AGE_MS, None)?;
+        let n = day.selected.len();
+        self.scanner.ensure_len(n);
+
+        // Observe close bids (bid_paise / 100.0 is IEEE-identical to
+        // Amount::from_paise(bid_paise).to_f64() for all valid paise < 2^53).
+        for &idx in &day.lex_order {
+            if let Some(q) = close_buf[idx] {
+                let price = q.bid_paise as f64 / 100.0;
+                self.scanner.samples[idx].observe(at, price);
+            }
         }
-        let median = median_move(
-            self.scanner
-                .samples
-                .values()
-                .filter_map(|s| screening_move(s, at)),
-        );
-        let keys = rows
-            .iter()
-            .map(|(i, _, _)| &i.key)
-            .filter(|k| quotes.contains_key(*k) && !self.book.positions.contains_key(*k));
-        let features = indexed_features(&self.scanner, keys, at, median);
-        let prospects = features
-            .iter()
-            .enumerate()
-            .map(|(n, row)| ActionProspect {
-                key: &row.key,
-                rank: n as u64 + 1,
-                score: row
-                    .features
-                    .get(&Feature::AbsoluteMoveBps)
-                    .copied()
-                    .unwrap_or_default(),
-                features: row.features.iter().map(|(f, v)| (f.as_str(), *v)).collect(),
-            })
-            .collect();
-        let instruments: Vec<_> = quotes
-            .keys()
-            .chain(
-                self.book
-                    .positions
-                    .keys()
-                    .filter(|k| !quotes.contains_key(*k)),
-            )
-            .map(|key| r.instruments[key].clone())
-            .collect();
-        let equity = self.book.equity()?;
-        let capital = self.book.allocation()?;
-        let realised = self
-            .book
-            .realised_net_pnl()
-            .into_iter()
-            .flatten()
-            .try_fold(Amount::ZERO, |sum, p| sum.checked_add(p))?;
-        let bps = |m: Money| m.amount().to_f64();
-        let fees = &r.fees;
-        let obs = ActionObservation {
-            at_ms: at,
-            prospects,
-            options: None,
-            instruments: instruments
-                .iter()
-                .map(|i| {
-                    Ok(ActionInstrument {
-                        key: &i.key,
-                        tick_paise: paise(i.tick.amount())?,
+
+        self.scanner.moves.clear();
+        for s in &self.scanner.samples[..n] {
+            if let Some(m) = s.screening_move(at) {
+                self.scanner.moves.push(m);
+            }
+        }
+        let median = median_move(self.scanner.moves.iter().copied());
+        let mins = minutes_since_open(at, SESSION_START_MINUTE);
+
+        let mut prospects: Vec<ActionProspect<'_>> = Vec::with_capacity(n);
+        let mut rank = 0u64;
+        for (idx, key) in day.selected.iter().enumerate() {
+            if close_buf[idx].is_none() || self.book.positions.contains_key(key) {
+                continue;
+            }
+            let s = &self.scanner.samples[idx];
+            if !s.is_current(at) || s.len == 0 {
+                continue;
+            }
+            let current = s.history[s.len - 1];
+            if !(current > 0.0) {
+                continue;
+            }
+            let feats = &mut self.scanner.feature_bufs[idx];
+            feats.clear();
+            feats.push((Feature::Price.as_str(), current));
+            if let Some(m) = mins
+                && m.is_finite()
+            {
+                feats.push((Feature::MinutesSinceOpen.as_str(), m));
+            }
+            let first = s.history[0];
+            let mut abs_move = 0.0;
+            if first > 0.0 {
+                let change = (current / first - 1.0) * 10_000.0;
+                if change.is_finite() {
+                    feats.push((Feature::MoveBps.as_str(), change));
+                    abs_move = change.abs();
+                    feats.push((Feature::AbsoluteMoveBps.as_str(), abs_move));
+                    if let Some(med) = median {
+                        let rel = change - med;
+                        if rel.is_finite() {
+                            feats.push((Feature::MarketRelativeBps.as_str(), rel));
+                            feats.push((Feature::AbsoluteMarketRelativeBps.as_str(), rel.abs()));
+                        }
+                    }
+                }
+            }
+            if s.len > 1 {
+                let prices = &s.history[..s.len];
+                let mut lo = current;
+                let mut hi = current;
+                for &p in prices {
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+                if hi > lo {
+                    let rp = (current - lo) / (hi - lo);
+                    if rp.is_finite() {
+                        feats.push((Feature::RangePosition.as_str(), rp));
+                    }
+                }
+                let mut ret_buf = [0.0f64; LOOKBACK];
+                let mut ret_len = 0usize;
+                let mut sum = 0.0f64;
+                for w in prices.windows(2) {
+                    if w[0] > 0.0 {
+                        let ret = (w[1] / w[0] - 1.0) * 10_000.0;
+                        ret_buf[ret_len] = ret;
+                        ret_len += 1;
+                        sum += ret;
+                    }
+                }
+                if ret_len > 0 {
+                    let mean = sum / ret_len as f64;
+                    let mut var = 0.0f64;
+                    for &v in &ret_buf[..ret_len] {
+                        let d = v - mean;
+                        var += d * d;
+                    }
+                    let vol = (var / ret_len as f64).sqrt();
+                    if vol.is_finite() {
+                        feats.push((Feature::VolatilityBps.as_str(), vol));
+                    }
+                }
+            }
+            rank += 1;
+            prospects.push(ActionProspect {
+                key: key.as_str(),
+                rank,
+                score: abs_move,
+                features: feats.clone(),
+            });
+        }
+
+        // Build ActionInstrument and ActionQuote slices directly from the
+        // pre-sorted lexicographic index without cloning Instrument structs
+        // or round-tripping paise through Decimal.
+        let mut action_instruments =
+            Vec::with_capacity(day.lex_order.len() + self.book.positions.len());
+        let mut action_quotes = Vec::with_capacity(day.lex_order.len());
+        for &idx in &day.lex_order {
+            if let Some(q) = close_buf[idx] {
+                let key = day.selected[idx].as_str();
+                action_instruments.push(ActionInstrument {
+                    key,
+                    tick_paise: day.ticks[idx],
+                    lot_size: 1,
+                });
+                action_quotes.push((
+                    key,
+                    ActionQuote {
+                        bid_paise: Some(q.bid_paise),
+                        ask_paise: Some(q.ask_paise),
+                        bid_units: q.units,
+                        ask_units: q.units,
+                        last_paise: None,
+                        at_ms: at,
+                    },
+                ));
+            }
+        }
+        if !self.book.positions.is_empty() {
+            for key in self.book.positions.keys() {
+                let in_close = day
+                    .key_to_selected
+                    .get(key.as_str())
+                    .is_some_and(|&idx| close_buf[idx].is_some());
+                if !in_close {
+                    action_instruments.push(ActionInstrument {
+                        key: key.as_str(),
+                        tick_paise: self.ticks[key],
                         lot_size: 1,
-                    })
-                })
-                .collect::<Result<_>>()?,
-            quotes: quotes
-                .iter()
-                .map(|(key, q)| {
-                    Ok((
-                        key.as_str(),
-                        ActionQuote {
-                            bid_paise: Some(paise(q.bid.amount())?),
-                            ask_paise: Some(paise(q.ask.amount())?),
-                            bid_units: q.bid_units,
-                            ask_units: q.ask_units,
-                            last_paise: None,
-                            at_ms: q.receipt,
-                        },
-                    ))
-                })
-                .collect::<Result<_>>()?,
-            positions: self
+                    });
+                }
+            }
+        }
+
+        let equity = if self.book.positions.is_empty() {
+            self.book.cash
+        } else {
+            self.book.equity()?
+        };
+        let capital = self.book.allocation()?;
+        if self.book.fills.len() != self.realised_fills_len {
+            let realised = self
                 .book
+                .realised_net_pnl()
+                .into_iter()
+                .flatten()
+                .try_fold(Amount::ZERO, |sum, p| sum.checked_add(p))?;
+            self.realised_today_paise = paise(realised)?;
+            self.realised_fills_len = self.book.fills.len();
+        }
+
+        let positions: Vec<(&str, ActionHeld)> = if self.book.positions.is_empty() {
+            Vec::new()
+        } else {
+            self.book
                 .positions
                 .iter()
                 .map(|(key, p)| {
@@ -122,14 +283,23 @@ impl Lane {
                         },
                     ))
                 })
-                .collect::<Result<_>>()?,
+                .collect::<Result<_>>()?
+        };
+
+        let obs = ActionObservation {
+            at_ms: at,
+            prospects,
+            options: None,
+            instruments: action_instruments,
+            quotes: action_quotes,
+            positions,
             book: ActionBook {
                 sleeve: SLEEVE,
                 equity_paise: paise(equity)?,
                 cash_paise: paise(self.book.sleeve_spendable_cash(SLEEVE, at)?)?,
                 open_positions: self.book.positions.len() as u64,
                 max_positions: r.sizing.max_positions.into(),
-                realised_today_paise: paise(realised)?,
+                realised_today_paise: self.realised_today_paise,
                 drawdown_bps: u64::try_from(
                     capital
                         .checked_sub(equity)?
@@ -138,35 +308,43 @@ impl Lane {
                         .checked_floor_ratio(capital)?,
                 )?,
             },
-            sizing: ActionSizing {
-                risk_per_trade_bps: r.sizing.risk_per_trade_bps.into(),
-                max_position_bps: r.sizing.max_position_bps.into(),
-                max_positions: r.sizing.max_positions.into(),
-            },
-            costs: ActionCosts {
-                slippage_bps: bps(fees.slippage_bps),
-                brokerage_bps: bps(fees.brokerage_bps),
-                exchange_bps: bps(fees.exchange_bps),
-                sebi_bps: bps(fees.sebi_bps),
-                stamp_duty_buy_bps: bps(fees.stamp_duty_buy_bps),
-                gst_bps: bps(fees.gst_bps),
-                ..Default::default()
-            },
+            sizing: self.sizing,
+            costs: self.costs,
         };
-        match self
-            .script
-            .call(&obs)
-            .map_err(|_| "strategy_call_failed")
-            .and_then(|outputs| planner_actions(outputs, &instruments))
-        {
-            Ok(actions) if !actions.is_empty() => {
-                self.pending = Some(Pending {
-                    due: at + i64::try_from(r.decision_latency_ms)?,
-                    instruments,
-                    intents: actions.into_iter().map(Intent::from).collect(),
-                })
+
+        match self.script.call(&obs) {
+            Ok(outputs) if outputs.is_empty() => (),
+            Ok(outputs) => {
+                // Only materialize owned Instrument structs when the strategy
+                // actually emitted actions.
+                let mut shown: Vec<Instrument> =
+                    Vec::with_capacity(day.lex_order.len() + self.book.positions.len());
+                for &idx in &day.lex_order {
+                    if close_buf[idx].is_some() {
+                        shown.push(day.instruments[idx].clone());
+                    }
+                }
+                for key in self.book.positions.keys() {
+                    let in_close = day
+                        .key_to_selected
+                        .get(key.as_str())
+                        .is_some_and(|&idx| close_buf[idx].is_some());
+                    if !in_close {
+                        shown.push(r.instruments[key].clone());
+                    }
+                }
+                match planner_actions(outputs, &shown) {
+                    Ok(actions) if !actions.is_empty() => {
+                        self.pending = Some(Pending {
+                            due: at + i64::try_from(r.decision_latency_ms)?,
+                            instruments: shown,
+                            intents: actions.into_iter().map(Intent::from).collect(),
+                        });
+                    }
+                    Ok(_) => (),
+                    Err(_) => self.failures += 1,
+                }
             }
-            Ok(_) => (),
             Err(_) => self.failures += 1,
         }
         Ok(())

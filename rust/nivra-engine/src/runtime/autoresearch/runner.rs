@@ -214,26 +214,9 @@ fn swing(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool
     let mut db = crate::runtime::market_archive::connect(archive)
         .map_err(|_| "archive_connection_failed")?;
     let release = pinned(run.spec, "nse_daily");
-    let (release, snapshot) = match &release {
-        None => (
-            None,
-            market_archive::bar_snapshot(&mut db, &window, SNAPSHOT_BUDGET)
-                .map_err(|_| "archive_bars_snapshot_unavailable")?,
-        ),
-        Some(release) => {
-            let (info, snapshot) = market_archive::research_history::daily_snapshot(
-                &mut db,
-                release,
-                &window,
-                SNAPSHOT_BUDGET,
-            )
+    let (release, tape) =
+        archive_bars::prepare_tape(&mut db, release.as_ref(), &window, SNAPSHOT_BUDGET)
             .map_err(|_| "archive_bars_snapshot_unavailable")?;
-            (
-                Some(ReleaseRef::pinned(info.name, info.manifest_sha256)),
-                snapshot,
-            )
-        }
-    };
     let candidate = candidate_settings(cfg)?;
     let mut request = harness::bar_request(
         archive,
@@ -248,7 +231,7 @@ fn swing(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool
     request.release = release;
     request.instrument_split = run.spec.instrument_split.clone().map(|s| (s, run.tier));
     request.qualification = Some(archive_bars::Qualification {
-        snapshot,
+        snapshot: tape.snapshot.clone(),
         fold_boundaries_ms: (run.tier == Tier::Explore).then_some(folds),
         embargo_sessions: 1,
     });
@@ -261,7 +244,8 @@ fn swing(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool
         return Err("research_compute_busy".into());
     };
     let worker = harness::worker_program()?;
-    let report = archive_bars::run_stoppable(&request, run.source, &worker, &mut db, budget, stop)?;
+    let report =
+        archive_bars::run_prepared(&request, run.source, &worker, &tape, &mut db, budget, stop)?;
     let evidence = archive_bars::report_evidence(&report)?;
     let diagnostics = archive_bars::report_diagnostics(&report)
         .map(|d| json!(d))

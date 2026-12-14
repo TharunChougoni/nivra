@@ -102,6 +102,10 @@ pub(super) struct Simulation<'a> {
     request: &'a Request,
     boundaries: Option<[i64; 2]>,
     embargoed: BTreeSet<chrono::NaiveDate>,
+    /// Cached per-instrument split admission mask, built once from `keys` so
+    /// we don't recompute SHA-256 on every bar across 10 years of daily data.
+    admitted_mask: Option<Vec<bool>>,
+    admitted_buf: Vec<Bar>,
     training: Book<'a>,
     test: Book<'a>,
     /// The test book again at adverse slippage, when the test has folds.
@@ -140,6 +144,8 @@ impl<'a> Simulation<'a> {
             boundaries,
             embargoed: qualification
                 .map_or_else(BTreeSet::new, |q| q.embargoed_dates(&request.splits)),
+            admitted_mask: None,
+            admitted_buf: Vec::new(),
             training: Book::new_with_policy(
                 request.capital,
                 &request.costs,
@@ -174,45 +180,67 @@ impl<'a> Simulation<'a> {
         let Some(split) = self.request.split(at) else {
             return Ok(());
         };
-        let admitted = self.request.admitted(keys, bars);
-        let bars = admitted.as_ref();
-        if bars.is_empty() {
-            return Ok(());
-        }
-        let reset = match split {
-            Split::Training => {
-                let reset = !std::mem::replace(&mut self.training_started, true);
-                self.training.on_open(at, keys, bars)?;
-                reset
-            }
-            Split::Test => {
-                let reset = !std::mem::replace(&mut self.test_started, true);
-                self.enter_fold(at)?;
-                self.test.on_open(at, keys, bars)?;
-                if let Some(book) = self.stress.as_mut() {
-                    book.on_open(at, keys, bars)?;
+        let mut owned_admitted = std::mem::take(&mut self.admitted_buf);
+        let bars: &[Bar] = match &self.request.instrument_split {
+            None => bars,
+            Some((inst_split, tier)) => {
+                let mask = self.admitted_mask.get_or_insert_with(|| {
+                    keys.iter().map(|k| inst_split.admits(*tier, k)).collect()
+                });
+                if mask.len() != keys.len() {
+                    *mask = keys.iter().map(|k| inst_split.admits(*tier, k)).collect();
                 }
-                reset
+                owned_admitted.clear();
+                for &bar in bars {
+                    if mask.get(bar.instrument).copied().unwrap_or(false) {
+                        owned_admitted.push(bar);
+                    }
+                }
+                &owned_admitted
             }
         };
-        if reset {
-            self.book_resets.push(BookReset { at_ms: at, split });
-        }
-        if self.embargoed.contains(&nivra_core::time::ist_date(at)) {
+        if bars.is_empty() {
+            self.admitted_buf = owned_admitted;
             return Ok(());
         }
-        let book = match split {
-            Split::Training => &mut self.training,
-            Split::Test => &mut self.test,
-        };
-        let execution = book.execution(reset)?;
-        let targets = strategy(&strategy_batch(at, split, bars, false, Some(execution)))?;
-        if split == Split::Test
-            && let Some(stress) = self.stress.as_mut()
-        {
-            stress.orders(at, bars, targets.clone())?;
-        }
-        book.orders(at, bars, targets)
+        let res = (|| {
+            let reset = match split {
+                Split::Training => {
+                    let reset = !std::mem::replace(&mut self.training_started, true);
+                    self.training.on_open(at, keys, bars)?;
+                    reset
+                }
+                Split::Test => {
+                    let reset = !std::mem::replace(&mut self.test_started, true);
+                    self.enter_fold(at)?;
+                    self.test.on_open(at, keys, bars)?;
+                    if let Some(book) = self.stress.as_mut() {
+                        book.on_open(at, keys, bars)?;
+                    }
+                    reset
+                }
+            };
+            if reset {
+                self.book_resets.push(BookReset { at_ms: at, split });
+            }
+            if self.embargoed.contains(&nivra_core::time::ist_date(at)) {
+                return Ok(());
+            }
+            let book = match split {
+                Split::Training => &mut self.training,
+                Split::Test => &mut self.test,
+            };
+            let execution = book.execution(reset)?;
+            let targets = strategy(&strategy_batch(at, split, bars, false, Some(execution)))?;
+            if split == Split::Test
+                && let Some(stress) = self.stress.as_mut()
+            {
+                stress.orders(at, bars, targets.clone())?;
+            }
+            book.orders(at, bars, targets)
+        })();
+        self.admitted_buf = owned_admitted;
+        res
     }
 
     /// Close the report of the fold before `at` and carry its book on.

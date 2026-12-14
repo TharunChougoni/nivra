@@ -8,9 +8,9 @@ pub mod intraday;
 mod layout;
 mod paise;
 pub use backtest::{
-    Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ZERO_PRICE_BAR,
-    bar_snapshot, bar_snapshot_with_prefix, minute_daily_turnover, read_bar_batches,
-    read_source_batches,
+    ArchiveBarWatermark, Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow,
+    ZERO_PRICE_BAR, bar_snapshot, bar_snapshot_with_prefix, bar_watermark, minute_daily_turnover,
+    read_bar_batches, read_source_batches,
 };
 pub use backup::{
     BACKUP_MANIFEST_VERSION, BACKUP_TABLES, BackupFileEntry, BackupManifest, BackupReport,
@@ -51,7 +51,7 @@ pub use reader::{
 pub use research_history::{
     HistoryIndexBar, HistoryOptionBar, HistoryOptionContract, OptionSessionData, OptionSessionRef,
     ReleaseInfo, ReleaseRef, daily_snapshot, option_session_data, read_daily_batches,
-    release_max_date, resolve_release, usable_option_sessions,
+    release_max_date, resolve_daily_release, resolve_release, usable_option_sessions,
 };
 pub use retention::{
     MaintenanceReport, Request as MaintenanceRequest, RetentionWindows, TableRetention, maintenance,

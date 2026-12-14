@@ -103,6 +103,15 @@ pub fn resolve_release(db: &mut Client, release: &ReleaseRef) -> Result<ReleaseI
     Ok(info)
 }
 
+/// Resolve a release to the one complete daily release it names, refusing
+/// missing, incomplete or non-daily releases.
+pub fn resolve_daily_release(db: &mut Client, release: &ReleaseRef) -> Result<ReleaseInfo> {
+    let mut tx = read_only(db, RESOLVE_BUDGET)?;
+    let info = resolve_in(&mut tx, release, Some("day"))?;
+    tx.commit()?;
+    Ok(info)
+}
+
 /// Latest usable session date inside one complete release, read in a single
 /// repeatable-read snapshot.
 pub fn release_max_date(db: &mut Client, release: &ReleaseRef) -> Result<Option<NaiveDate>> {

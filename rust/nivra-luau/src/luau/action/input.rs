@@ -7,11 +7,71 @@ use super::{
     ActionObservation, ActionOptionView, ActionProspect, ActionQuote, ActionSizing, ActionSpotBar,
     check_exact_i64, check_finite_f64,
 };
-use mlua::{Lua, LuaString, Table, Value};
+use mlua::{Buffer, Function, Lua, LuaString, Table, Value};
 use nivra_core::quant::OptionKind;
 use std::collections::HashMap;
 
-const MAX_INTERNED_STRINGS: usize = 512;
+const MAX_INTERNED_STRINGS: usize = 2048;
+
+/// Fills every pooled quote table (and rebuilds the `quotes` map only when the
+/// key set changed) in a single Luau call, avoiding hundreds of per-field
+/// `lua_pcall` round-trips per minute under a VM memory limit.
+const FILL_QUOTES_LUA: &str = r#"
+local readu32 = buffer.readu32
+local readf64 = buffer.readf64
+local clear = table.clear
+local band = bit32.band
+return function(map, pool, keys, buf, count, rebuild)
+    if rebuild then
+        clear(map)
+    end
+    for i = 1, count do
+        local off = (i - 1) * 56
+        local flags = readu32(buf, off)
+        local q = pool[i]
+        q.bid_paise = if band(flags, 1) ~= 0 then readf64(buf, off + 8) else false
+        q.ask_paise = if band(flags, 2) ~= 0 then readf64(buf, off + 16) else false
+        q.last_paise = if band(flags, 4) ~= 0 then readf64(buf, off + 24) else false
+        q.bid_units = readf64(buf, off + 32)
+        q.ask_units = readf64(buf, off + 40)
+        q.at_ms = readf64(buf, off + 48)
+        if rebuild then
+            map[keys[i]] = q
+        end
+    end
+end
+"#;
+
+/// Fills `prospects` and each prospect's `features` table in a single Luau call.
+const FILL_PROSPECTS_LUA: &str = r#"
+local readu32 = buffer.readu32
+local readf64 = buffer.readf64
+local clear = table.clear
+return function(arr, pool, fpool, keys, fnames, buf, count, prev_count)
+    local off = 0
+    for i = 1, count do
+        local p = pool[i]
+        local f = fpool[i]
+        p.key = keys[i]
+        p.rank = readf64(buf, off)
+        p.score = readf64(buf, off + 8)
+        p.features = f
+        local fc = readu32(buf, off + 16)
+        off += 20
+        clear(f)
+        for _ = 1, fc do
+            local fid = readu32(buf, off)
+            local val = readf64(buf, off + 4)
+            f[fnames[fid]] = val
+            off += 12
+        end
+        arr[i] = p
+    end
+    for i = count + 1, prev_count do
+        arr[i] = nil
+    end
+end
+"#;
 
 fn intern(
     strings: &mut HashMap<String, LuaString>,
@@ -113,14 +173,8 @@ names!(
     sizing,
     costs,
     key,
-    rank,
-    score,
-    features,
     bid_paise,
     ask_paise,
-    last_paise,
-    bid_units,
-    ask_units,
     units,
     entry_paise,
     mark_paise,
@@ -222,9 +276,25 @@ pub(super) struct Input {
     options_shown: Option<bool>,
     prospects: Table,
     prospect_pool: Pool<ProspectTables>,
+    prospect_pool_lua: Table,
+    features_pool_lua: Table,
+    prospect_keys_lua: Table,
+    prospect_keys_shown: Vec<String>,
+    prospects_prev_len: usize,
     prospects_empty: bool,
+    feat_names_lua: Table,
+    feat_name_ids: HashMap<String, u32>,
+    fill_prospects_fn: Function,
+    prospect_buf: Option<Buffer>,
+    prospect_bytes: Vec<u8>,
     quotes: Table,
     quote_pool: Pool<Table>,
+    quote_pool_lua: Table,
+    quote_keys_lua: Table,
+    quote_keys_shown: Vec<String>,
+    fill_quotes_fn: Function,
+    quote_buf: Option<Buffer>,
+    quote_bytes: Vec<u8>,
     positions: Table,
     held_pool: Pool<HeldTables>,
     positions_empty: bool,
@@ -249,6 +319,14 @@ pub(super) struct Input {
 
 impl Input {
     pub(super) fn new(lua: &Lua, strict: &Table, params: &Table) -> mlua::Result<Self> {
+        let fill_quotes_fn: Function = lua
+            .load(FILL_QUOTES_LUA)
+            .set_name("=nivra_action_fill_quotes")
+            .eval()?;
+        let fill_prospects_fn: Function = lua
+            .load(FILL_PROSPECTS_LUA)
+            .set_name("=nivra_action_fill_prospects")
+            .eval()?;
         let input = Self {
             names: Names::new(lua)?,
             abi: lua.create_string(ACTION_ABI)?,
@@ -260,9 +338,25 @@ impl Input {
             options_shown: None,
             prospects: container(lua)?,
             prospect_pool: Pool::new(),
+            prospect_pool_lua: lua.create_table()?,
+            features_pool_lua: lua.create_table()?,
+            prospect_keys_lua: lua.create_table()?,
+            prospect_keys_shown: Vec::new(),
+            prospects_prev_len: 0,
             prospects_empty: true,
+            feat_names_lua: lua.create_table()?,
+            feat_name_ids: HashMap::new(),
+            fill_prospects_fn,
+            prospect_buf: None,
+            prospect_bytes: Vec::new(),
             quotes: container(lua)?,
             quote_pool: Pool::new(),
+            quote_pool_lua: lua.create_table()?,
+            quote_keys_lua: lua.create_table()?,
+            quote_keys_shown: Vec::new(),
+            fill_quotes_fn,
+            quote_buf: None,
+            quote_bytes: Vec::new(),
             positions: container(lua)?,
             held_pool: Pool::new(),
             positions_empty: true,
@@ -344,64 +438,188 @@ impl Input {
             return Ok(());
         }
         self.prospects_empty = false;
-        let n = &self.names;
-        let (pool, strict, strings) = (&mut self.prospect_pool, &self.strict, &mut self.strings);
-        rewrite(&self.prospects, |array| {
-            array.clear()?;
-            for (index, p) in prospects.iter().enumerate() {
-                let tables = pool.get(index, || {
-                    Ok(ProspectTables {
-                        prospect: record(lua, strict)?,
-                        features: container(lua)?,
-                    })
-                })?;
-                rewrite(&tables.features, |features| {
-                    features.clear()?;
-                    p.features
-                        .iter()
-                        .filter(|(_, value)| value.is_finite())
-                        .try_for_each(|(name, value)| features.raw_set(*name, *value))
-                })?;
-                set_fields(
-                    &tables.prospect,
-                    [
-                        (&n.key, Value::String(intern(strings, lua, p.key)?)),
-                        (&n.rank, count(p.rank)?),
-                        (&n.score, float(p.score)?),
-                        (&n.features, Value::Table(tables.features.clone())),
-                    ],
-                )?;
-                array.raw_set(index + 1, &tables.prospect)?;
+        let count = prospects.len();
+        while self.prospect_pool.items.len() < count {
+            let idx = self.prospect_pool.items.len();
+            let tables = ProspectTables {
+                prospect: record(lua, &self.strict)?,
+                features: container(lua)?,
+            };
+            self.prospect_pool_lua.raw_set(idx + 1, &tables.prospect)?;
+            self.features_pool_lua.raw_set(idx + 1, &tables.features)?;
+            self.prospect_pool.items.push(tables);
+        }
+        let keys_same = self.prospect_keys_shown.len() == count
+            && self
+                .prospect_keys_shown
+                .iter()
+                .zip(prospects)
+                .all(|(shown, p)| shown == p.key);
+        if !keys_same {
+            self.prospect_keys_shown.clear();
+            for (i, p) in prospects.iter().enumerate() {
+                let s = intern(&mut self.strings, lua, p.key)?;
+                self.prospect_keys_lua.raw_set(i + 1, s)?;
+                self.prospect_keys_shown.push(p.key.to_owned());
             }
-            Ok(())
-        })?;
-        self.prospects_empty = prospects.is_empty();
+        }
+        self.prospect_bytes.clear();
+        for p in prospects {
+            let rank = i64::try_from(p.rank).unwrap_or(i64::MAX) as f64;
+            check_exact_i64(rank, "observation value").map_err(mlua::Error::runtime)?;
+            check_finite_f64(p.score, "observation value").map_err(mlua::Error::runtime)?;
+            self.prospect_bytes.extend_from_slice(&rank.to_le_bytes());
+            self.prospect_bytes
+                .extend_from_slice(&p.score.to_le_bytes());
+            let count_pos = self.prospect_bytes.len();
+            self.prospect_bytes.extend_from_slice(&0u32.to_le_bytes());
+            let mut fc = 0u32;
+            for &(name, value) in &p.features {
+                if !value.is_finite() {
+                    continue;
+                }
+                let fid = if let Some(&id) = self.feat_name_ids.get(name) {
+                    id
+                } else {
+                    let id = (self.feat_name_ids.len() + 1) as u32;
+                    let s = intern(&mut self.strings, lua, name)?;
+                    self.feat_names_lua.raw_set(id, s)?;
+                    self.feat_name_ids.insert(name.to_owned(), id);
+                    id
+                };
+                self.prospect_bytes.extend_from_slice(&fid.to_le_bytes());
+                self.prospect_bytes.extend_from_slice(&value.to_le_bytes());
+                fc += 1;
+            }
+            self.prospect_bytes[count_pos..count_pos + 4].copy_from_slice(&fc.to_le_bytes());
+        }
+        let buf = match &self.prospect_buf {
+            Some(b) if b.len() >= self.prospect_bytes.len() => b,
+            _ => self
+                .prospect_buf
+                .insert(lua.create_buffer_with_capacity(self.prospect_bytes.len().max(64))?),
+        };
+        if !self.prospect_bytes.is_empty() {
+            buf.write_bytes(0, &self.prospect_bytes);
+        }
+        self.prospects.set_readonly(false);
+        for item in &self.prospect_pool.items[..count] {
+            item.prospect.set_readonly(false);
+            item.features.set_readonly(false);
+        }
+        let res = self.fill_prospects_fn.call::<()>((
+            &self.prospects,
+            &self.prospect_pool_lua,
+            &self.features_pool_lua,
+            &self.prospect_keys_lua,
+            &self.feat_names_lua,
+            buf,
+            count,
+            self.prospects_prev_len,
+        ));
+        for item in &self.prospect_pool.items[..count] {
+            item.features.set_readonly(true);
+            item.prospect.set_readonly(true);
+        }
+        self.prospects.set_readonly(true);
+        res?;
+        self.prospects_prev_len = count;
+        self.prospects_empty = count == 0;
         Ok(())
     }
 
     fn quotes(&mut self, lua: &Lua, quotes: &[(&str, ActionQuote)]) -> mlua::Result<()> {
-        let n = &self.names;
-        let (pool, strict, strings) = (&mut self.quote_pool, &self.strict, &mut self.strings);
-        rewrite(&self.quotes, |map| {
-            map.clear()?;
-            for (index, (key, q)) in quotes.iter().enumerate() {
-                let table = pool.get(index, || record(lua, strict))?;
-                set_fields(
-                    table,
-                    [
-                        (&n.bid_paise, optional(q.bid_paise)?),
-                        (&n.ask_paise, optional(q.ask_paise)?),
-                        (&n.last_paise, optional(q.last_paise)?),
-                        (&n.bid_units, count(q.bid_units)?),
-                        (&n.ask_units, count(q.ask_units)?),
-                        (&n.at_ms, int(q.at_ms)?),
-                    ],
-                )?;
-                let key = intern(strings, lua, key)?;
-                map.raw_set(key, table)?;
+        let count = quotes.len();
+        while self.quote_pool.items.len() < count {
+            let idx = self.quote_pool.items.len();
+            let table = record(lua, &self.strict)?;
+            self.quote_pool_lua.raw_set(idx + 1, &table)?;
+            self.quote_pool.items.push(table);
+        }
+        let keys_same = self.quote_keys_shown.len() == count
+            && self
+                .quote_keys_shown
+                .iter()
+                .zip(quotes)
+                .all(|(shown, (k, _))| shown == *k);
+        if !keys_same {
+            self.quote_keys_shown.clear();
+            for (i, (key, _)) in quotes.iter().enumerate() {
+                let s = intern(&mut self.strings, lua, key)?;
+                self.quote_keys_lua.raw_set(i + 1, s)?;
+                self.quote_keys_shown.push((*key).to_owned());
             }
-            Ok(())
-        })
+        }
+        self.quote_bytes.clear();
+        self.quote_bytes.reserve(count * 56);
+        let opt_val = |v: Option<i64>| -> mlua::Result<(bool, f64)> {
+            match v {
+                Some(n) => {
+                    let f = n as f64;
+                    check_exact_i64(f, "observation value").map_err(mlua::Error::runtime)?;
+                    Ok((true, f))
+                }
+                None => Ok((false, 0.0)),
+            }
+        };
+        let exact_u64 = |v: u64| -> mlua::Result<f64> {
+            let f = i64::try_from(v).unwrap_or(i64::MAX) as f64;
+            check_exact_i64(f, "observation value").map_err(mlua::Error::runtime)?;
+            Ok(f)
+        };
+        for (_, q) in quotes {
+            let (has_bid, bid) = opt_val(q.bid_paise)?;
+            let (has_ask, ask) = opt_val(q.ask_paise)?;
+            let (has_last, last) = opt_val(q.last_paise)?;
+            let bid_u = exact_u64(q.bid_units)?;
+            let ask_u = exact_u64(q.ask_units)?;
+            let at = q.at_ms as f64;
+            check_exact_i64(at, "observation value").map_err(mlua::Error::runtime)?;
+            let flags: u32 =
+                u32::from(has_bid) | (u32::from(has_ask) << 1) | (u32::from(has_last) << 2);
+            self.quote_bytes.extend_from_slice(&flags.to_le_bytes());
+            self.quote_bytes.extend_from_slice(&0u32.to_le_bytes());
+            self.quote_bytes.extend_from_slice(&bid.to_le_bytes());
+            self.quote_bytes.extend_from_slice(&ask.to_le_bytes());
+            self.quote_bytes.extend_from_slice(&last.to_le_bytes());
+            self.quote_bytes.extend_from_slice(&bid_u.to_le_bytes());
+            self.quote_bytes.extend_from_slice(&ask_u.to_le_bytes());
+            self.quote_bytes.extend_from_slice(&at.to_le_bytes());
+        }
+        let buf = match &self.quote_buf {
+            Some(b) if b.len() >= self.quote_bytes.len() => b,
+            _ => self
+                .quote_buf
+                .insert(lua.create_buffer_with_capacity(self.quote_bytes.len().max(64))?),
+        };
+        if !self.quote_bytes.is_empty() {
+            buf.write_bytes(0, &self.quote_bytes);
+        }
+        let rebuild = !keys_same;
+        if rebuild {
+            self.quotes.set_readonly(false);
+        }
+        for table in &self.quote_pool.items[..count] {
+            table.set_readonly(false);
+        }
+        let res = self.fill_quotes_fn.call::<()>((
+            &self.quotes,
+            &self.quote_pool_lua,
+            &self.quote_keys_lua,
+            buf,
+            count,
+            rebuild,
+        ));
+        for table in &self.quote_pool.items[..count] {
+            table.set_readonly(true);
+        }
+        if rebuild {
+            self.quotes.set_readonly(true);
+        }
+        if res.is_err() {
+            self.quote_keys_shown.clear();
+        }
+        res
     }
 
     fn positions(&mut self, lua: &Lua, positions: &[(&str, ActionHeld)]) -> mlua::Result<()> {
