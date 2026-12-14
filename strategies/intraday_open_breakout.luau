@@ -168,16 +168,14 @@ end
 local function run_strategy(obs, select_fn)
     local p = obs.params
     local at = obs.at_ms
-    local cd_ms = pnum(p, "cooldown_ms", 3600000)
+    local cd_ms = pnum(p, "cooldown_ms", 60000)
     sync_state(obs, cd_ms)
     local actions = manage_exits(obs, p)
-    local last = pnum(p, "last_entry_minute", 865)
+    local last = pnum(p, "last_entry_minute", 900)
     if at >= nivra.ist_cutoff_ms(at, math.floor(last / 60), last % 60) then return actions end
-    local max_daily = pnum(p, "max_entries_per_day", 2)
-    if entries_today >= max_daily then return actions end
+    local max_daily = pnum(p, "max_entries_per_day", 0)
+    if max_daily > 0 and entries_today >= max_daily then return actions end
     local book = obs.book
-    -- Daily soft loss guard: pause new entries if already down > 0.7% today
-    if book.realised_today_paise < -book.equity_paise * 0.007 then return actions end
     local slots = book.max_positions - book.open_positions
     if slots <= 0 then return actions end
 
@@ -187,12 +185,12 @@ local function run_strategy(obs, select_fn)
         if a.score ~= b.score then return a.score > b.score end
         return a.key < b.key
     end)
-    local max_sym = pnum(p, "max_per_symbol", 1)
+    local max_sym = pnum(p, "max_per_symbol", 0)
     local added = 0
     for _, pick in ipairs(picks) do
         if slots <= 0 or added >= 1 then break end
         if obs.positions[pick.key] ~= nil or obs.instruments[pick.key] == nil then continue end
-        if (traded_today[pick.key] or 0) >= max_sym then continue end
+        if max_sym > 0 and (traded_today[pick.key] or 0) >= max_sym then continue end
         if cd_until[pick.key] ~= nil and at < cd_until[pick.key] then continue end
         local act = build_entry(obs, p, pick)
         if act ~= nil then

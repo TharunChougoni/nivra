@@ -22,6 +22,7 @@
 
 ### Changed
 
+- **Uncapped intraday fallback trade counts.** Removed hardcoded `max_entries_per_day`, `max_per_symbol`, `max_concurrent`, and script-level daily loss pauses from all 6 shipped `intraday_*` fallback strategies, lowered per-symbol re-entry `cooldown_ms` from 60 min to 60 s, and extended `last_entry_minute` / all-day `mins` ceilings to `15:00 IST` (`900` / `345`) so entries are governed by each strategy's signal rules and deterministic sleeve risk/position limits. Updated `agent/prompts/tasks/autoresearch_plan.md` with the same `cash_intraday` design guidance. Upgrade: deploy the updated binary and copy `agent/prompts/tasks/autoresearch_plan.md` to the host agent.
 - **The night planner sizes its own plan.** The plan prompt no longer asks for 5 to 10 experiments or a 12,000-character plan. The planner chooses as many experiments as the night can test, from the window left, the allowance and earlier nights' throughput, and is told the night stops early once the research lane runs out of ideas. The saved plan's safety bound rises from 16,000 to 64,000 characters. Upgrade: deploy the binary; copy `agent/prompts/tasks/autoresearch_plan.md` to the host agent's `prompts/tasks/`.
 
 ### Changed (breaking)

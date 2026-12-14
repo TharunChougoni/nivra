@@ -168,16 +168,14 @@ end
 local function run_strategy(obs, select_fn)
     local p = obs.params
     local at = obs.at_ms
-    local cd_ms = pnum(p, "cooldown_ms", 3600000)
+    local cd_ms = pnum(p, "cooldown_ms", 60000)
     sync_state(obs, cd_ms)
     local actions = manage_exits(obs, p)
-    local last = pnum(p, "last_entry_minute", 865)
+    local last = pnum(p, "last_entry_minute", 900)
     if at >= nivra.ist_cutoff_ms(at, math.floor(last / 60), last % 60) then return actions end
-    local max_daily = pnum(p, "max_entries_per_day", 2)
-    if entries_today >= max_daily then return actions end
+    local max_daily = pnum(p, "max_entries_per_day", 0)
+    if max_daily > 0 and entries_today >= max_daily then return actions end
     local book = obs.book
-    -- Daily soft loss guard: pause new entries if already down > 0.7% today
-    if book.realised_today_paise < -book.equity_paise * 0.007 then return actions end
     local slots = book.max_positions - book.open_positions
     if slots <= 0 then return actions end
 
@@ -187,12 +185,12 @@ local function run_strategy(obs, select_fn)
         if a.score ~= b.score then return a.score > b.score end
         return a.key < b.key
     end)
-    local max_sym = pnum(p, "max_per_symbol", 1)
+    local max_sym = pnum(p, "max_per_symbol", 0)
     local added = 0
     for _, pick in ipairs(picks) do
         if slots <= 0 or added >= 1 then break end
         if obs.positions[pick.key] ~= nil or obs.instruments[pick.key] == nil then continue end
-        if (traded_today[pick.key] or 0) >= max_sym then continue end
+        if max_sym > 0 and (traded_today[pick.key] or 0) >= max_sym then continue end
         if cd_until[pick.key] ~= nil and at < cd_until[pick.key] then continue end
         local act = build_entry(obs, p, pick)
         if act ~= nil then
@@ -215,7 +213,7 @@ local function select_picks(obs, p, at, mkt, mema)
             "minutes_since_open", "price", "session_vwap", "market_relative_bps",
             "range_position", "book_imbalance", "rel_volume_tod", "volatility_bps", "traded_value", "circuit_distance_bps")
         if mins == nil or vwap <= 0 then continue end
-        if mins < 25 or mins > 260 or price < 100 or price > 5000 or tv < 90000000 or circ < 300 then continue end
+        if mins < 25 or mins > 345 or price < 100 or price > 5000 or tv < 90000000 or circ < 300 then continue end
         local vwap_bps = (price / vwap - 1.0) * 10000.0
         if vwap_bps < 20 or vwap_bps > 150 or rpos < 0.75 or bimb < 0.28 or rvol < 2.0 or vol > 32 or mrel < 28 then continue end
         local sp, ask, _, timb = spread_info(obs, key)

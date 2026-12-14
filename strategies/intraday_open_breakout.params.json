@@ -3,10 +3,8 @@
   "params": {
     "headroom_bps": 6,
     "flat_minute": 905,
-    "last_entry_minute": 865,
-    "cooldown_ms": 3600000,
-    "max_entries_per_day": 2,
-    "max_per_symbol": 1,
+    "last_entry_minute": 900,
+    "cooldown_ms": 60000,
     "max_spread_bps": 5,
     "trail_arm_bps": 140,
     "trail_drop_bps": 45,

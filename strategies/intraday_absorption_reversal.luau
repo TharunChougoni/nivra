@@ -170,28 +170,29 @@ end
 local function run_challenger(obs, exit_fn, select_fn)
     local p = obs.params
     local at = obs.at_ms
-    local m_now = sync_state(obs, pnum(p, "cooldown_ms", 3600000))
+    local m_now = sync_state(obs, pnum(p, "cooldown_ms", 60000))
     local regime, a_val = market_regime(m_now)
     local fmap = fresh_prospect_map(obs)
     local actions = exit_fn(obs, p, at, regime, fmap)
 
-    local last = pnum(p, "last_entry_minute", 865)
+    local last = pnum(p, "last_entry_minute", 900)
     if at >= nivra.ist_cutoff_ms(at, math.floor(last / 60), last % 60) then return actions end
     if regime == "accel_sell" or regime == "warmup" then return actions end
-    if entries_today >= pnum(p, "max_entries_per_day", 2) then return actions end
+    local max_daily = pnum(p, "max_entries_per_day", 0)
+    if max_daily > 0 and entries_today >= max_daily then return actions end
     local book = obs.book
-    if book.realised_today_paise < -book.equity_paise * 0.0045 then return actions end
-    local max_conc = pnum(p, "max_concurrent", 1)
-    if book.open_positions >= max_conc or book.open_positions >= book.max_positions then return actions end
+    local max_conc = pnum(p, "max_concurrent", 0)
+    if (max_conc > 0 and book.open_positions >= max_conc) or book.open_positions >= book.max_positions then return actions end
 
     local picks = select_fn(obs, p, at, m_now, regime, a_val)
     table.sort(picks, function(a, b)
         if a.score ~= b.score then return a.score > b.score end
         return a.key < b.key
     end)
+    local max_sym = pnum(p, "max_per_symbol", 0)
     for _, pick in ipairs(picks) do
         if obs.positions[pick.key] ~= nil or obs.instruments[pick.key] == nil then continue end
-        if (traded_today[pick.key] or 0) >= 1 then continue end
+        if max_sym > 0 and (traded_today[pick.key] or 0) >= max_sym then continue end
         if cd_until[pick.key] ~= nil and at < cd_until[pick.key] then continue end
         local act = build_entry(obs, p, pick)
         if act ~= nil then
@@ -245,7 +246,7 @@ local function select_picks(obs, p, at, m_now, regime)
             "minutes_since_open", "price", "session_vwap", "market_relative_bps",
             "range_position", "book_imbalance", "rel_volume_tod", "volatility_bps", "traded_value", "circuit_distance_bps")
         if mins == nil or vwap <= 0 then continue end
-        if mins < 30 or mins > 255 or price < 100 or price > 4000 or tv < 50000000 or circ < 300 then continue end
+        if mins < 30 or mins > 345 or price < 100 or price > 4000 or tv < 50000000 or circ < 300 then continue end
         local sp, ask, bid, imb = spread_info(obs, key)
         if sp == nil or sp > 5 then continue end
         local x = (price / vwap - 1.0) * 10000.0
