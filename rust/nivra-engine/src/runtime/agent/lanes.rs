@@ -46,6 +46,10 @@ struct InFlight {
     lane: String,
     pid: u32,
     usage: Usage,
+    /// Planner turns (e.g. night plan on a separate planner model) are kept
+    /// out of the research lane's spend and daily cost ceiling.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plan: bool,
 }
 
 /// Keyed by lane name, so a ledger keeps the spend of a lane this build no
@@ -54,6 +58,8 @@ struct InFlight {
 struct Spend {
     date: String,
     lanes: BTreeMap<String, Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<Usage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     in_flight: BTreeMap<String, InFlight>,
 }
@@ -113,7 +119,11 @@ impl Ledger {
             .collect();
         for id in crashed {
             if let Some(turn) = spend.in_flight.remove(&id) {
-                add(spend.lanes.entry(turn.lane).or_default(), &turn.usage);
+                if turn.plan {
+                    add(spend.plan.get_or_insert_with(Usage::default), &turn.usage);
+                } else {
+                    add(spend.lanes.entry(turn.lane).or_default(), &turn.usage);
+                }
             }
         }
         let value = change(&mut spend);
@@ -125,7 +135,7 @@ impl Ledger {
         self.update(|spend| spend.lanes.get(lane.as_str()).cloned().unwrap_or_default())
     }
 
-    fn checkpoint(&self, turn_id: &str, lane: Lane, usage: &Usage) -> Result<()> {
+    fn checkpoint(&self, turn_id: &str, lane: Lane, usage: &Usage, plan: bool) -> Result<()> {
         self.update(|spend| {
             spend.in_flight.insert(
                 turn_id.to_owned(),
@@ -133,17 +143,23 @@ impl Ledger {
                     lane: lane.as_str().to_owned(),
                     pid: std::process::id(),
                     usage: usage.clone(),
+                    plan,
                 },
             );
         })
     }
 
-    fn settle(&self, turn_id: &str, lane: Lane, usage: &Usage) -> Result<Usage> {
+    fn settle(&self, turn_id: &str, lane: Lane, usage: &Usage, plan: bool) -> Result<Usage> {
         self.update(|spend| {
             spend.in_flight.remove(turn_id);
-            let total = spend.lanes.entry(lane.as_str().to_owned()).or_default();
-            add(total, usage);
-            total.clone()
+            if plan {
+                add(spend.plan.get_or_insert_with(Usage::default), usage);
+                spend.lanes.get(lane.as_str()).cloned().unwrap_or_default()
+            } else {
+                let total = spend.lanes.entry(lane.as_str().to_owned()).or_default();
+                add(total, usage);
+                total.clone()
+            }
         })
     }
 }
@@ -518,11 +534,15 @@ impl<'a> LaneRunner<'a> {
             max_tool_calls: lane_settings.max_tool_calls,
             timeout: Duration::from_millis(lane_settings.turn_timeout_ms.min(left_ms)),
         };
+        let is_plan =
+            auto.is_some_and(|plan| plan.kind == crate::runtime::autoresearch::TurnKind::Plan);
         let spent = match auto {
             None => lane_spent,
             Some(plan) => {
-                // The book's lane ceiling binds only on the book's own day.
-                let same_day = nivra_core::time::ist_date(now) == self.c.session;
+                // Planner turns run on their own model and are accounted apart
+                // from the research lane's daily budget. Other autonomous turns
+                // are still capped by the book's lane ceiling on its own day.
+                let same_day = !is_plan && nivra_core::time::ist_date(now) == self.c.session;
                 let (calls_left, usd_left) = if same_day {
                     (
                         lane_settings.daily_calls.saturating_sub(lane_spent.calls),
@@ -589,13 +609,14 @@ impl<'a> LaneRunner<'a> {
             on_usage: Some(Box::new(move |usage: &Usage| {
                 // A failed checkpoint only loses crash accounting; the turn's
                 // final usage is still charged when it settles.
-                let _ = checkpoints.checkpoint(&turn_id, lane, usage);
+                let _ = checkpoints.checkpoint(&turn_id, lane, usage, is_plan);
             })),
         };
         let session = match auto {
-            // One pi session per research day, outside every book.
+            // One pi session per research night, outside every book, so a night
+            // crossing midnight never shares a directory with the next evening.
             Some(plan) => {
-                let day = nivra_core::time::ist_date(now).to_string();
+                let night = plan.grant.night.to_string();
                 // The planner keeps its own short session, so its model never
                 // reads the goal turns' long history.
                 let folder = match plan.kind {
@@ -605,8 +626,8 @@ impl<'a> LaneRunner<'a> {
                 let dir = crate::runtime::autoresearch::research_root(self.c)?
                     .join("pi")
                     .join(folder)
-                    .join(&day);
-                (day, dir)
+                    .join(&night);
+                (night, dir)
             }
             None => (
                 self.c.session.to_string(),
@@ -674,7 +695,7 @@ impl<'a> LaneRunner<'a> {
                 return Err(error);
             }
         };
-        let total = ledger.settle(&id, lane, &outcome.usage)?;
+        let total = ledger.settle(&id, lane, &outcome.usage, is_plan)?;
         let budget_left = match auto {
             Some(plan) => plan.day_budget.map(|budget| {
                 let usd = budget
@@ -986,7 +1007,9 @@ impl SpendReader {
 pub(crate) fn read_spend(c: &Config) -> Result<BTreeMap<String, Usage>> {
     let mut spend = Ledger::new(c).read()?;
     for turn in spend.in_flight.into_values() {
-        add(spend.lanes.entry(turn.lane).or_default(), &turn.usage);
+        if !turn.plan {
+            add(spend.lanes.entry(turn.lane).or_default(), &turn.usage);
+        }
     }
     Ok(spend.lanes)
 }

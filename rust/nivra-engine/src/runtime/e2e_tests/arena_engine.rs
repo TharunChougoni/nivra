@@ -616,10 +616,15 @@ impl Turns for Scripted<'_> {
             }
             TurnKind::SkillReview => String::new(),
         };
+        let (calls, cost_usd) = if plan.kind == TurnKind::Plan {
+            (25, 2.50)
+        } else {
+            (1, 0.01)
+        };
         Ok(TurnEnd {
             result: TurnResult::Ok,
-            calls: 1,
-            cost_usd: 0.01,
+            calls,
+            cost_usd,
             skill_verdicts: Vec::new(),
             text,
         })
@@ -666,6 +671,11 @@ fn e2e_arenas_block_independently_and_weekend_nights_replan() -> Result<()> {
     };
     let saturday = ist("2026-12-12", 22, 0);
     assert_eq!(run(saturday, &mut turns).state, "night_planned");
+    // Planner (Astra) cost and calls are isolated from the research day budget.
+    let plan_spend = autoresearch::open(&c)?.day_spend(date("2026-12-12"))?;
+    assert_eq!(plan_spend.turns, 0);
+    assert_eq!(plan_spend.calls, 0);
+    assert_eq!(plan_spend.usd_micros, 0);
     let arenas = autoresearch::open_arena(&c)?;
     let day = arenas.day(date("2026-12-12"))?.unwrap();
     assert_eq!(day.night.kind, NightKind::NonSession);

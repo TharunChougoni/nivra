@@ -655,43 +655,57 @@ fn e2e_agent_selection_research_workspace_jail_and_rollover() {
     assert_ne!(traversal.code, "200 OK");
 
     // The research lane's chat shows the night planner's sessions next to the
-    // goal turns', in time order, each with its own model and tool calls.
-    let session = |folder: &str, file: &str, id: &str, model: &str, tool: &str| {
-        let dir = sessions.join("research/pi").join(folder).join("2026-10-29");
+    // goal turns' and book after-close turns, sorted by actual exchange time
+    // even when a reused plan file has an older creation filename.
+    let write_session = |dir: PathBuf, file: &str, id: &str, model: &str, ts: &str, tool: &str| {
         fs::create_dir_all(&dir).unwrap();
         let lines = [
-            json!({"type":"session","version":3,"id":id,"timestamp":"2026-10-29T17:00:00.000Z"}),
+            json!({"type":"session","version":3,"id":id,"timestamp":ts}),
             json!({"type":"model_change","provider":"openai-codex","modelId":model}),
-            json!({"type":"message","timestamp":"2026-10-29T17:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Brief: night"}]}}),
-            json!({"type":"message","timestamp":"2026-10-29T17:00:02.000Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":format!("{id}-call"),"name":tool,"arguments":{"path":"ideas/2026-10-29/01.md"}}]}}),
+            json!({"type":"message","timestamp":ts,"message":{"role":"user","content":[{"type":"text","text":format!("Brief: {id}")}]}}),
+            json!({"type":"message","timestamp":ts,"message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":format!("{id}-call"),"name":tool,"arguments":{"path":"ideas/2026-10-29/01.md"}}]}}),
         ];
         let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
         fs::write(dir.join(file), body).unwrap();
     };
-    session(
-        "plan",
-        "2026-10-29T17-00-00-000Z_plan.jsonl",
+    // Book after-close turn at 10:01Z (15:31 IST).
+    write_session(
+        day1.join("model/agent/pi/research"),
+        "2026-10-29T10-01-00-000Z_book.jsonl",
+        "book",
+        "deepseek",
+        "2026-10-29T10:01:00.000Z",
+        "read",
+    );
+    // Plan file created on an earlier UTC date (2026-10-28T19-10Z) but carrying
+    // tonight's 17:00Z Astra plan turn.
+    write_session(
+        sessions.join("research/pi/plan/2026-10-29"),
+        "2026-10-28T19-10-00-000Z_plan.jsonl",
         "plan",
         "gpt-6.3-astra",
+        "2026-10-29T17:00:00.000Z",
         "write",
     );
-    session(
-        "research",
+    // Goal turn at 17:05Z.
+    write_session(
+        sessions.join("research/pi/research/2026-10-29"),
         "2026-10-29T17-05-00-000Z_goal.jsonl",
         "goal",
         "deepseek",
+        "2026-10-29T17:05:00.000Z",
         "read",
     );
     let chat = ctx.respond(&req("GET /api/v1/agent/transcript?lane=research", ""), b"");
     assert_eq!(chat.code, "200 OK");
     let chat: Value = serde_json::from_slice(&chat.body).unwrap();
-    let models: Vec<&str> = chat["sessions"]
+    let order: Vec<&str> = chat["exchanges"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| s["model"].as_str().unwrap())
+        .map(|e| e["session"].as_str().unwrap())
         .collect();
-    assert_eq!(models, ["gpt-6.3-astra", "deepseek"]);
+    assert_eq!(order, ["goal", "plan", "book"], "{chat}");
     assert!(chat.to_string().contains("plan-call"), "{chat}");
     // A turn still running moves the lane chat's revision as its pi session
     // grows, so an open chat refetches before the turn is journaled.

@@ -116,6 +116,8 @@ pub(crate) fn clamp_turn_reservation(
 /// Reserve the turn's worst case against today's ceilings, run it, then
 /// settle the reservation to what the provider reported, once. `Ok(Err)` means
 /// the model did no work, so the caller keeps its item for a later turn.
+/// Planner turns (`TurnKind::Plan`) run on their own model and are excluded
+/// from the research lane's daily spend, call ceilings and outage backoff.
 pub(super) fn gated_turn(
     s: &mut Step<'_>,
     settings: &AutoresearchSettings,
@@ -123,12 +125,35 @@ pub(super) fn gated_turn(
     mut plan: TurnPlan,
     now: i64,
 ) -> Result<std::result::Result<TurnEnd, &'static str>> {
-    if store
-        .model_outage()?
-        .retry_at_ms()
-        .is_some_and(|retry_at| now < retry_at)
+    let is_plan = plan.kind == TurnKind::Plan;
+    if !is_plan
+        && store
+            .model_outage()?
+            .retry_at_ms()
+            .is_some_and(|retry_at| now < retry_at)
     {
         return Ok(Err(MODEL_UNAVAILABLE));
+    }
+    let publish_running = |store: &mut Store| -> Result<()> {
+        // Publish the running turn before the model is asked, so the dashboard
+        // shows it for the hours a turn can run instead of the last finished step.
+        let mut state = store.loop_state()?.unwrap_or_else(|| json!({}));
+        state["at_ms"] = json!(now);
+        state["owner"] = json!(s.owner);
+        state["report"] = json!({
+            "state": match plan.kind {
+                TurnKind::Plan => "plan_turn_running",
+                TurnKind::Goal => "goal_turn_running",
+                TurnKind::SkillReview => "skill_review_running",
+            },
+            "next_step_ms": now,
+        });
+        store.set_loop_state(&state)?;
+        Ok(())
+    };
+    if is_plan {
+        publish_running(store)?;
+        return Ok(Ok(s.turns.run(&plan)?));
     }
     let key = format!(
         "turn:{}:{now}:{}",
@@ -143,20 +168,7 @@ pub(super) fn gated_turn(
     if let Err(reason) = store.reserve_turn(&key, day, reserve_calls, reserved, &limits, now)? {
         return Ok(Err(reason));
     }
-    // Publish the running turn before the model is asked, so the dashboard
-    // shows it for the hours a turn can run instead of the last finished step.
-    let mut state = store.loop_state()?.unwrap_or_else(|| json!({}));
-    state["at_ms"] = json!(now);
-    state["owner"] = json!(s.owner);
-    state["report"] = json!({
-        "state": match plan.kind {
-            TurnKind::Plan => "plan_turn_running",
-            TurnKind::Goal => "goal_turn_running",
-            TurnKind::SkillReview => "skill_review_running",
-        },
-        "next_step_ms": now,
-    });
-    store.set_loop_state(&state)?;
+    publish_running(store)?;
     plan.calls = reserve_calls;
     plan.cost_usd = reserved as f64 / 1_000_000.0;
     plan.day_budget = Some(ResearchDayBudget {
@@ -164,9 +176,7 @@ pub(super) fn gated_turn(
         usd_micros: limits.usd_micros.saturating_sub(spent.usd_micros),
     });
     match s.turns.run(&plan) {
-        // The planner's own model being out says nothing about the research
-        // model, so it starts no outage backoff for the goal turns.
-        Ok(end) if end.result == TurnResult::Unanswered && plan.kind != TurnKind::Plan => {
+        Ok(end) if end.result == TurnResult::Unanswered => {
             store.settle_unanswered_turn(&key, end.calls, usd_micros(end.cost_usd))?;
             Ok(Err(MODEL_UNAVAILABLE))
         }

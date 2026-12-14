@@ -9,11 +9,16 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Newest session files read per lane.
-const MAX_FILES: usize = 8;
+const MAX_FILES: usize = 16;
+/// Minimum newest night-plan files retained on the research lane even when
+/// many goal or book session files exist.
+const MIN_PLAN_FILES: usize = 4;
 /// Newest bytes held per session file.
 const FILE_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
-/// A turn row is stamped this long, at most, before its user message.
-const TURN_LEAD_MS: i64 = 5000;
+/// A turn row is stamped this long, at most, before its user message. Cold
+/// session startup or model switches can take several seconds before pi stamps
+/// the user message.
+const TURN_LEAD_MS: i64 = 60_000;
 
 static NULL: Value = Value::Null;
 
@@ -463,14 +468,20 @@ impl Caps {
     }
 }
 
-/// The latest turn row of `lane` stamped within [`TURN_LEAD_MS`] before `at_ms`.
-fn turn_for<'t>(turns: &[&'t Value], at_ms: i64) -> Option<&'t Value> {
-    turns
-        .iter()
-        .filter_map(|turn| Some((turn["at_ms"].as_i64()?, *turn)))
-        .filter(|(turn_ms, _)| (at_ms - TURN_LEAD_MS..=at_ms).contains(turn_ms))
-        .max_by_key(|(turn_ms, _)| *turn_ms)
-        .map(|(_, turn)| turn)
+/// The latest turn row of `lane` stamped within [`TURN_LEAD_MS`] before
+/// `at_ms`, preferring a turn whose recorded `session_file` matches `file`.
+fn turn_for<'t>(turns: &[&'t Value], file: &str, at_ms: i64) -> Option<&'t Value> {
+    let window = at_ms - TURN_LEAD_MS..=at_ms;
+    let pick = |require_file: bool| {
+        turns
+            .iter()
+            .filter(|turn| !require_file || turn["artifact"]["session_file"].as_str() == Some(file))
+            .filter_map(|turn| Some((turn["at_ms"].as_i64()?, *turn)))
+            .filter(|(turn_ms, _)| window.contains(turn_ms))
+            .max_by_key(|(turn_ms, _)| *turn_ms)
+            .map(|(_, turn)| turn)
+    };
+    pick(true).or_else(|| pick(false))
 }
 
 fn lane_is_valid(lane: &str) -> bool {
@@ -498,9 +509,18 @@ fn bounded(
     }
 }
 
+/// One discovered session file with its last-modified time and folder tag.
+struct SessionFile {
+    name: String,
+    path: PathBuf,
+    mtime: (i64, i64),
+    is_plan: bool,
+}
+
 /// Names and paths of regular `*.jsonl` files directly in `dir`. Symlinks,
 /// directories and other names are skipped. A missing directory has none.
-fn collect_jsonl(dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
+fn collect_jsonl(dir: &Path, is_plan: bool, out: &mut Vec<SessionFile>) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(std::io::ErrorKind::InvalidInput.into()),
@@ -513,28 +533,40 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Resul
             && let Ok(name) = entry.file_name().into_string()
             && name.ends_with(".jsonl")
         {
-            out.push((name, entry.path()));
+            let path = entry.path();
+            let mtime = entry
+                .metadata()
+                .map(|m| (m.mtime(), m.mtime_nsec()))
+                .unwrap_or((0, 0));
+            out.push(SessionFile {
+                name,
+                path,
+                mtime,
+                is_plan,
+            });
         }
     }
     Ok(())
 }
 
 /// Names and paths of the newest [`MAX_FILES`] regular `*.jsonl` files for
-/// `lane`, oldest first, across both the book's `model/agent/pi/<lane>/` and
-/// the autonomous research loop's `<sessions_root>/research/pi/<folder>/<day>/`,
-/// and whether older ones were left out. The research lane also shows the
-/// night planner's own `plan` sessions, which run on the research lane.
+/// `lane`, ordered by modification time (oldest first), across both the book's
+/// `model/agent/pi/<lane>/` and the autonomous research loop's
+/// `<sessions_root>/research/pi/<folder>/<night>/`, and whether older ones were
+/// left out. The research lane always retains its newest night-plan sessions
+/// beside goal sessions so planner runs are never evicted or misordered when a
+/// session file is reused across replans or midnight boundaries.
 fn session_files(root: &Path, lane: &str) -> std::io::Result<(Vec<(String, PathBuf)>, bool)> {
     let mut found = Vec::new();
     let book_dir = root.join("model").join("agent").join("pi").join(lane);
-    collect_jsonl(&book_dir, &mut found)?;
+    collect_jsonl(&book_dir, false, &mut found)?;
     let folders: &[&str] = if lane == "research" {
         &["research", "plan"]
     } else {
         &[lane]
     };
     if let Some(sessions_root) = root.parent() {
-        for folder in folders {
+        for &folder in folders {
             let research_lane = sessions_root.join("research").join("pi").join(folder);
             if let Ok(meta) = std::fs::symlink_metadata(&research_lane)
                 && meta.is_dir()
@@ -542,18 +574,49 @@ fn session_files(root: &Path, lane: &str) -> std::io::Result<(Vec<(String, PathB
                 for entry in std::fs::read_dir(&research_lane)? {
                     let entry = entry?;
                     if entry.file_type()?.is_dir() {
-                        collect_jsonl(&entry.path(), &mut found)?;
+                        collect_jsonl(&entry.path(), folder == "plan", &mut found)?;
                     }
                 }
             }
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    // Sort by (mtime, filename, path) so actively appended files stay newest
+    // even when their creation filename is older.
+    found.sort_by(|a, b| {
+        a.mtime
+            .cmp(&b.mtime)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.path.cmp(&b.path))
+    });
     let older = found.len() > MAX_FILES;
-    Ok((
-        found.split_off(found.len().saturating_sub(MAX_FILES)),
-        older,
-    ))
+    let kept = if found.len() <= MAX_FILES {
+        found
+    } else {
+        let split = found.len() - MAX_FILES;
+        let tail = found.split_off(split);
+        let plan_in_tail = tail.iter().filter(|f| f.is_plan).count();
+        if lane == "research" && plan_in_tail < MIN_PLAN_FILES {
+            let needed = MIN_PLAN_FILES - plan_in_tail;
+            let extra_plans: Vec<SessionFile> = found
+                .into_iter()
+                .filter(|f| f.is_plan)
+                .rev()
+                .take(needed)
+                .collect();
+            let mut merged = tail;
+            merged.extend(extra_plans);
+            merged.sort_by(|a, b| {
+                a.mtime
+                    .cmp(&b.mtime)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.path.cmp(&b.path))
+            });
+            merged
+        } else {
+            tail
+        }
+    };
+    Ok((kept.into_iter().map(|f| (f.name, f.path)).collect(), older))
 }
 
 pub(crate) fn agent_transcript(
@@ -610,6 +673,10 @@ pub(crate) fn agent_transcript(
                 folder.push(Line::parse(row));
             }
         }
+        // Interleaved session files (book after-close, night plan, goal turns,
+        // replans) must appear in actual exchange timestamp order rather than
+        // file creation order.
+        folder.exchanges.sort_by_key(|exchange| exchange.at_ms);
         let lane_turns: Vec<&Value> = turns.rows().filter(|turn| turn["lane"] == lane).collect();
         let total = folder.exchanges.len();
         let page: Vec<Value> = folder
@@ -619,10 +686,11 @@ pub(crate) fn agent_transcript(
             .skip(offset)
             .take(limit)
             .map(|exchange| {
+                let session = &folder.sessions[exchange.session];
                 caps.exchange(
                     exchange,
-                    folder.sessions[exchange.session].id,
-                    turn_for(&lane_turns, exchange.at_ms),
+                    session.id,
+                    turn_for(&lane_turns, session.file, exchange.at_ms),
                 )
             })
             .collect();
