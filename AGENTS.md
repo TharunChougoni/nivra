@@ -149,6 +149,29 @@ The workspace is layered. A crate may depend only on crates below it:
 - Commit in small units that each pass the gate. Merge parallel work one
   branch at a time and run the gate after each.
 
+### Local staging QA (`.qa/`)
+
+Unit tests mock Postgres and skip `#[ignore]`d archive tests, so major changes
+must also pass local staging QA against the git-ignored `.qa/` clone of the
+paper host's TimescaleDB, `research.sqlite`, `strategy-library`, and sanitized
+`paper.qa.json` before deploying:
+
+- **When to run**: after any major change to evaluators (`archive_bars`,
+  `minute_replay`, `option_backtest`, `quote_replay`), autoresearch
+  partitions/gates/promotion, `strategy_library`, sleeve execution, options
+  catalog/slots, or `market_archive` readers — and always before deploying
+  those changes to the paper host.
+- **How to run**:
+  ```sh
+  scripts/qa-run.sh          # real-DB 5-arena Validate + library registration + option_backtest parity
+  scripts/qa-run.sh --full   # also runs #[ignore]d shipped_option_strategies_backtest_loaded_releases
+  scripts/qa-run.sh --tla    # also runs TLC across .agents/skills/*/model/*.tla (requires TLA2TOOLS)
+  ```
+- **Refresh the clone** when `paper.json` or `public.*` archive data changes
+  meaningfully on the paper host: `scripts/qa-sync.sh` (reads host SSH details
+  from git-ignored `.qa/source.env`, never hardcoding inventory or secrets).
+- Never commit `.qa/` or copy live broker tokens or webhook secrets into it.
+
 ### Dashboard frontend
 
 After frontend changes, build the bundle and commit source, lockfile and

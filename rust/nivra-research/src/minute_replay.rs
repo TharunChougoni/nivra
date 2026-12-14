@@ -61,8 +61,10 @@ pub struct Report {
     pub universes: BTreeMap<NaiveDate, Vec<String>>,
 }
 
-/// Read raw minute bars in one repeatable-read snapshot. Include at least
-/// one prior trading session in the window for initial liquidity.
+/// Rank each session's causal top-N liquid universe from the prior session's
+/// regular-hours turnover, then read and replay only those selected
+/// instruments one session at a time so no Postgres `COPY` stays open during
+/// Luau execution. Include at least one prior trading session in `warmup_from`.
 pub fn run_stoppable(
     db: &mut Client,
     request: &Request,
@@ -73,16 +75,71 @@ pub fn run_stoppable(
     if preempted() {
         return Err("decision_preempted".into());
     }
-    let window = BarWindow {
-        unit: BarUnit::Minute,
-        from: warmup_from,
-        to: request.to,
-        instruments: Some(request.instruments.keys().cloned().collect()),
-        price_basis: PriceBasis::Source,
-    };
-    market_archive::read_bar_batches(db, &window, Duration::from_secs(60), |at, keys, bars| {
-        replay.batch(at, keys, bars, preempted)
-    })?;
+    let all_keys: Vec<String> = request.instruments.keys().cloned().collect();
+    let daily_turnovers = market_archive::minute_daily_turnover(
+        db,
+        warmup_from,
+        request.to,
+        &all_keys,
+        Duration::from_secs(120),
+    )?;
+    let mut prev_turnovers: Option<Vec<(String, i128)>> = None;
+    for (day, turnovers) in daily_turnovers {
+        if preempted() {
+            return Err("decision_preempted".into());
+        }
+        if day >= request.from {
+            let mut ranked: Vec<_> = prev_turnovers
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(_, v)| *v > 0)
+                .collect();
+            if ranked.is_empty() {
+                return Err("minute_replay_liquidity_missing".into());
+            }
+            ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let selected: Vec<String> = ranked
+                .into_iter()
+                .take(request.universe_size)
+                .map(|(key, _)| key)
+                .filter(|key| {
+                    request
+                        .instrument_split
+                        .as_ref()
+                        .is_none_or(|(s, t)| s.admits(*t, key))
+                })
+                .collect();
+            replay.start_scored_day(day, selected.clone())?;
+            if !selected.is_empty() {
+                let window = BarWindow {
+                    unit: BarUnit::Minute,
+                    from: day,
+                    to: day,
+                    instruments: Some(selected),
+                    price_basis: PriceBasis::Source,
+                };
+                let mut day_keys: Vec<String> = Vec::new();
+                let mut day_batches: Vec<(i64, Vec<Bar>)> = Vec::new();
+                market_archive::read_bar_batches(
+                    db,
+                    &window,
+                    Duration::from_secs(60),
+                    |at, keys, bars| {
+                        if day_keys.is_empty() {
+                            day_keys = keys.to_vec();
+                        }
+                        day_batches.push((at, bars.to_vec()));
+                        Ok(())
+                    },
+                )?;
+                for (at, bars) in &day_batches {
+                    replay.selected_batch(*at, &day_keys, bars, preempted)?;
+                }
+            }
+        }
+        prev_turnovers = Some(turnovers);
+    }
     replay.finish()
 }
 
@@ -159,6 +216,75 @@ impl<'a> Replay<'a> {
             depth: BTreeMap::new(),
             lanes: [Lane::new(r, 1)?, Lane::new(r, 2)?],
         })
+    }
+    fn start_scored_day(&mut self, day: NaiveDate, selected: Vec<String>) -> Result<()> {
+        self.selected = selected;
+        self.universes.insert(day, self.selected.clone());
+        self.depth.clear();
+        for lane in &mut self.lanes {
+            lane.start_day(self.request)?;
+        }
+        Ok(())
+    }
+    fn selected_batch(
+        &mut self,
+        at: i64,
+        keys: &[String],
+        bars: &[Bar],
+        stop: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        if stop() {
+            return Err("decision_preempted".into());
+        }
+        let r = self.request;
+        if ist_date(at) > r.to {
+            return Ok(());
+        }
+        if at % 60_000 != 0 || self.last.is_some_and(|t| t >= at) {
+            return Err("minute_replay_clock_invalid".into());
+        }
+        if !(555..930).contains(&ist_minute(at)) {
+            return Ok(());
+        }
+        self.last = Some(at);
+        let mut rows = BTreeMap::new();
+        for bar in bars {
+            let key = keys
+                .get(bar.instrument)
+                .ok_or("minute_replay_key_missing")?;
+            if !r.instruments.contains_key(key) {
+                continue;
+            }
+            if bar.low <= 0
+                || bar.low > bar.open.min(bar.close)
+                || bar.high < bar.open.max(bar.close)
+                || bar.volume < 0
+                || rows.insert(key.as_str(), bar).is_some()
+            {
+                return Err("minute_replay_bar_invalid".into());
+            }
+        }
+        if ist_minute(at) > r.mis.square_off_minute {
+            return Ok(());
+        }
+        let visible: Vec<_> = self
+            .selected
+            .iter()
+            .filter_map(|key| {
+                Some((
+                    &r.instruments[key],
+                    *rows.get(key.as_str())?,
+                    self.depth.get(key).copied().unwrap_or_default(),
+                ))
+            })
+            .collect();
+        for lane in &mut self.lanes {
+            lane.minute(r, at, &visible)?;
+        }
+        for (i, b, _) in visible {
+            self.depth.insert(i.key.clone(), b.volume as u64);
+        }
+        Ok(())
     }
     fn batch(
         &mut self,

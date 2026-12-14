@@ -35,6 +35,9 @@ token*.txt
 # Private host and deployment inventory (never commit addresses/key paths)
 /.vm/
 
+# Local QA staging clone (DB credentials, cloned SQLite books/library, QA run artifacts)
+/.qa/
+
 # Stale nested repo copy
 /nivra/
 

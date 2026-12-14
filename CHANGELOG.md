@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **`minute_replay` no longer times out on Postgres `statement_timeout` during `cash_intraday` runs.** `minute_replay::run_stoppable` now pre-aggregates regular-hours daily turnover per `(day, instrument_id)` in Postgres (`minute_daily_turnover`) to rank each session's causal top-`N` universe, then fetches only the selected instruments one session at a time into memory before executing Luau — eliminating the 60 s `statement_timeout` failure from holding a 2,000-instrument `COPY` open during Luau execution and cutting scanned rows 15–32×. Upgrade: deploy the updated `nivra` and `nivra-analysis` binaries.
 - **Options expiry-day catalog roll, `option_backtest` performance, and deterministic 5-arena validation blockers.**
   - On weekly expiry days (0-DTE), `options/universe.rs` now rolls the live option catalog to the next weekly expiry (`expiry > session`) when the book holds no contract expiring today, keeping today's expiry only while managing an open expiring lot (preventing 0-DTE `OptionContractInvalid` lockout on Tuesday Nifty expiries).
   - Sped up `option_backtest` with an immutable content-keyed streaming session cache (`NVOBC001` with trailing SHA-256 verification), single-query bulk session loading from Postgres, zero-copy incremental `spot_bars` & Luau string interning, and Explore fail-fast skipping of `double_spread` when `normal_spread` already fails hard gates.
@@ -15,6 +16,7 @@
 
 ### Added
 
+- **Local staging QA harness (`.qa/`, `scripts/qa-sync.sh`, `scripts/qa-run.sh`, `nivra-tools qa-smoke`).** Syncs a sanitized snapshot of the paper host's `public.*` market tables, `research.sqlite`, `strategy-library`, `wide-universe.json` (plus public instrument masters), and `paper.qa.json` into a git-ignored `.qa/` folder backed by local Docker TimescaleDB, then verifies real-DB 5-arena partition clamping, `cash_swing` / `cash_intraday` / dual-block `options:open` Validate + `Library` registration, bit-for-bit `option_backtest` uncached vs warm-cache parity, and optional `--full` / `--tla` checks. Documented in `AGENTS.md`.
 - **Shared research evidence and intraday simulation.** Bar runs support the deterministic 70/30 instrument split. Options runs can stop between sessions and score a primary block with a separate historical challenge. The new Explore proxy runs cash action scripts on completed minutes with MIS fees and mandatory square-off. See [research evaluators](docs/RESEARCH.md#research-evaluators).
 
 - **Research arena libraries.** Added the five-arena protocol, statistical gates and a SQLite migration on writable open. The previous record is saved as `research.sqlite.pre-arena`. See the [arena migration notes](docs/RESEARCH.md#arena-protocol-for-developers).

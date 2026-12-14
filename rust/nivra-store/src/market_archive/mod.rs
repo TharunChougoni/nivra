@@ -9,7 +9,8 @@ mod layout;
 mod paise;
 pub use backtest::{
     Bar, BarCoverage, BarSnapshot, BarSnapshotBuilder, BarUnit, BarWindow, ZERO_PRICE_BAR,
-    bar_snapshot, bar_snapshot_with_prefix, read_bar_batches, read_source_batches,
+    bar_snapshot, bar_snapshot_with_prefix, minute_daily_turnover, read_bar_batches,
+    read_source_batches,
 };
 pub use backup::{
     BACKUP_MANIFEST_VERSION, BACKUP_TABLES, BackupFileEntry, BackupManifest, BackupReport,

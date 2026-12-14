@@ -101,6 +101,8 @@ enum Task {
     PerfBench,
     /// Multi-session offline quote-tape benchmark for cash_intraday action strategies.
     QuoteBench(nivra_engine::runtime::quote_bench::Args),
+    /// Run real-DB local staging QA smoke tests against `.qa/` snapshot & local TimescaleDB.
+    QaSmoke(nivra_engine::runtime::qa_smoke::Args),
     /// Backtest every bar strategy in a directory against an archive and write a leaderboard.
     BarBench {
         /// Archive URL without a password, as in `market_archive.url`.
@@ -297,6 +299,13 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("quote_bench_failed {error}");
+                ExitCode::FAILURE
+            }
+        },
+        Task::QaSmoke(args) => match nivra_engine::runtime::qa_smoke::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("qa_smoke_failed {error}");
                 ExitCode::FAILURE
             }
         },

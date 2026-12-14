@@ -329,6 +329,62 @@ pub fn read_bar_batches(
     Ok(coverage)
 }
 
+/// Regular-hours (09:15..15:30 IST) daily turnover (`SUM(close * volume)`) per
+/// session and instrument over `from..=to`, used by `minute_replay` to rank
+/// each session's top-N liquid universe before fetching only those instruments'
+/// minute bars one session at a time.
+pub fn minute_daily_turnover(
+    db: &mut Client,
+    from: NaiveDate,
+    to: NaiveDate,
+    instruments: &[String],
+    statement_budget: Duration,
+) -> Result<BTreeMap<NaiveDate, Vec<(String, i128)>>> {
+    if from > to {
+        return Err("archive_bars_window_invalid".into());
+    }
+    let Some(next) = to.succ_opt() else {
+        return Err("archive_bars_window_invalid".into());
+    };
+    let mut tx = db
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()?;
+    let timeout = format!("{}ms", statement_budget.as_millis().clamp(1, 600_000));
+    tx.query_one(
+        "SELECT set_config('statement_timeout', $1, true)",
+        &[&timeout],
+    )?;
+    let from_ms = nivra_core::time::ist_midnight_ms(from);
+    let to_ms = nivra_core::time::ist_midnight_ms(next);
+    let rows = tx.query(
+        "SELECT g.day, i.key, g.turnover::text
+         FROM (
+           SELECT day, instrument_id, SUM(c::numeric * volume::numeric) AS turnover
+           FROM minute_bars
+           WHERE bar_ms >= $1 AND bar_ms < $2
+             AND ((bar_ms + 19800000) % 86400000) >= 33300000
+             AND ((bar_ms + 19800000) % 86400000) < 55800000
+           GROUP BY day, instrument_id
+         ) g
+         JOIN instruments i ON i.id = g.instrument_id
+         WHERE starts_with(i.key, 'NSE_EQ|') AND i.key = ANY($3)
+         ORDER BY g.day, i.key COLLATE \"C\"",
+        &[&from_ms, &to_ms, &instruments],
+    )?;
+    tx.commit()?;
+    let mut out: BTreeMap<NaiveDate, Vec<(String, i128)>> = BTreeMap::new();
+    for row in rows {
+        let day: NaiveDate = row.get(0);
+        let key: String = row.get(1);
+        let raw: String = row.get(2);
+        let turnover: i128 = raw.parse().map_err(|_| "minute_replay_turnover_overflow")?;
+        out.entry(day).or_default().push((key, turnover));
+    }
+    Ok(out)
+}
+
 /// A `date` literal for a `COPY` select, which takes no parameters.
 pub(super) fn date_literal(day: NaiveDate) -> String {
     format!("DATE '{day}'")

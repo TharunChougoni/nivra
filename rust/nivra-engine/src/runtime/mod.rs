@@ -29,6 +29,7 @@ pub mod perf_bench;
 pub(crate) mod phases;
 pub mod planner;
 pub mod preparation;
+pub mod qa_smoke;
 pub(crate) mod qualification;
 pub mod quote_bench;
 pub mod readiness;
