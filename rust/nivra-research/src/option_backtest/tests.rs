@@ -156,6 +156,7 @@ fn request(capital: i64) -> Request {
                 startup: Duration::from_secs(2),
                 call: Duration::from_millis(250),
             },
+            fail_fast_double_spread: None,
         },
     }
 }

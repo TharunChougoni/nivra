@@ -143,6 +143,7 @@ fn roll_reason(
                 .as_ref()
                 .map(|s| (&s.salt, s.explore_mod))
         || spec.validate.len() != want.validate.len()
+        || want.validate[0].to < recent_to
     {
         Some("terms_changed")
     } else {
@@ -164,7 +165,18 @@ pub(crate) fn ensure_partitions(
         if !s.enabled {
             continue;
         }
-        let want = match partition_spec(x.c, x.settings, arena, last_sealed) {
+        let sealed = match x.runner.data_max_date(x.c, arena, &s) {
+            Ok(Some(max_date)) => last_sealed.min(max_date),
+            Ok(None) => last_sealed,
+            Err(error) => {
+                blocked.push((
+                    arena,
+                    crate::runtime::harness::failure_reason(error.as_ref()),
+                ));
+                continue;
+            }
+        };
+        let want = match partition_spec(x.c, x.settings, arena, sealed) {
             Ok(spec) => spec,
             Err(error) => {
                 blocked.push((
@@ -399,6 +411,7 @@ pub(crate) fn evaluate(
     {
         let _ = arenas.update_idea(id, IdeaStatus::Testing, None, x.now);
     }
+    let gates = x.settings.gates_for(a.arena);
     let ran = match x.runner.run(
         x.c,
         x.cfg,
@@ -407,6 +420,7 @@ pub(crate) fn evaluate(
             tier: Tier::Explore,
             spec: &partition.spec,
             settings: &s,
+            gates: &gates,
             source: &source,
             params: &params,
         },
@@ -425,7 +439,6 @@ pub(crate) fn evaluate(
             return Err(reason.into());
         }
     };
-    let gates = x.settings.gates_for(a.arena);
     let others = arenas
         .scored(partition.id, Tier::Explore)?
         .into_iter()
@@ -680,6 +693,7 @@ fn run_validation(
             tier: Tier::Validate,
             spec: &partition.spec,
             settings: &s,
+            gates: &gates,
             source: &source,
             params: &params,
         },

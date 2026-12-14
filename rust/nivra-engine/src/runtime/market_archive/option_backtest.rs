@@ -139,6 +139,7 @@ fn request(args: &Args) -> Result<Request> {
             spread,
             spread_model,
             budget: WorkerConfig::default().budget(),
+            fail_fast_double_spread: None,
         },
     })
 }

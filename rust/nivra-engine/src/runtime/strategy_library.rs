@@ -478,6 +478,60 @@ impl Library {
         Ok(status)
     }
 
+    /// Register a `cash_intraday` version already validated by the five-arena
+    /// protocol. Verifies static safety, source digest, and report metadata
+    /// without re-running legacy single-window acceptance thresholds.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn register_intraday(
+        &self,
+        source: &[u8],
+        params: &Value,
+        report_bytes: &[u8],
+        summary: Value,
+        author: Author,
+        now: i64,
+    ) -> Result<RegistrationStatus> {
+        if !params.is_object() {
+            return Err("intraday_params_invalid".into());
+        }
+        let source_sha256 = digest(source);
+        let value: Value =
+            serde_json::from_slice(report_bytes).map_err(|_| "strategy_library_report_invalid")?;
+        if value["source_sha256"].as_str() != Some(source_sha256.as_str()) {
+            return Err("strategy_library_source_mismatch".into());
+        }
+        let metadata =
+            acceptance::metadata_of(&value).map_err(|_| "strategy_library_metadata_invalid")?;
+        let review =
+            review::review_source(source, self.cached_review(&source_sha256).as_ref(), now)
+                .map_err(|_| "strategy_review_unsafe")?;
+        let tape_dates = value["tape"]["dates"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let accepted = acceptance::Accepted {
+            report: report_bytes,
+            report_sha256: digest(report_bytes),
+            source,
+            source_sha256,
+            params: params.clone(),
+            summary: if summary.is_null() {
+                value["summary"].clone()
+            } else {
+                summary
+            },
+            tape_dates,
+            thresholds: acceptance::Thresholds::default(),
+            metadata,
+        };
+        self.register(&accepted, &review, author, now)
+    }
+
     pub(crate) fn entry_build_mismatch(&self, entry: &Entry) -> Result<Option<&'static str>> {
         self.report(entry).map(|report| build_mismatch(&report))
     }

@@ -315,7 +315,7 @@ impl<'a> ActionOptionView<'a> {
     fn decode(input: &mut Reader<'a>) -> Decoded<Self> {
         Ok(Self {
             underlying_key: input.text()?,
-            expiry: input.text()?.into(),
+            expiry: std::borrow::Cow::Borrowed(input.text()?),
             expiry_day: input.flag()?,
             spot_paise: input.i64()?,
             spot_age_ms: input.i64()?,
@@ -324,7 +324,7 @@ impl<'a> ActionOptionView<'a> {
             open_minute: input.i64()?,
             entries_today: input.u64()?,
             last_exit_at_ms: input.optional(Reader::i64)?,
-            spot_bars: input.list(|input| {
+            spot_bars: std::borrow::Cow::Owned(input.list(|input| {
                 Ok(ActionSpotBar {
                     minute: input.i64()?,
                     open_paise: input.i64()?,
@@ -332,7 +332,7 @@ impl<'a> ActionOptionView<'a> {
                     low_paise: input.i64()?,
                     close_paise: input.i64()?,
                 })
-            })?,
+            })?),
             rows: input.list(|input| {
                 Ok(ActionChainRow {
                     instrument_key: input.text()?,

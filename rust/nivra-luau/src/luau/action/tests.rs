@@ -87,13 +87,13 @@ fn options() -> ActionObservation<'static> {
         open_minute: 555,
         entries_today: 0,
         last_exit_at_ms: None,
-        spot_bars: vec![ActionSpotBar {
+        spot_bars: std::borrow::Cow::Owned(vec![ActionSpotBar {
             minute: 555,
             open_paise: 2_600_000,
             high_paise: 2_600_900,
             low_paise: 2_599_500,
             close_paise: 2_600_500,
-        }],
+        }]),
         rows: vec![ActionChainRow {
             instrument_key: "NSE_EQ|A",
             option: OptionKind::Put,
@@ -189,7 +189,7 @@ fn an_action_script_sees_the_observation_exactly_and_cannot_change_it() {
     assert_eq!(vm.on_observation(&options()), Ok(vec![]));
 
     let mut inexact = options();
-    inexact.options.as_mut().unwrap().spot_bars[0].close_paise = (1 << 53) + 2;
+    inexact.options.as_mut().unwrap().spot_bars.to_mut()[0].close_paise = (1 << 53) + 2;
     let error = vm.on_observation(&inexact).unwrap_err();
     assert_eq!(error.code, LuauErrorCode::InputInvalid, "{error}");
     // A failed input leaves no part of itself behind.
@@ -233,7 +233,7 @@ fn reused_tables_show_each_call_as_new_ones_would() {
         let mut obs = options();
         let view = obs.options.as_mut().unwrap();
         view.rows = std::iter::repeat_n(view.rows[0], rows).collect();
-        view.spot_bars = bars;
+        view.spot_bars = std::borrow::Cow::Owned(bars);
         obs
     };
     let grown = (0..5)

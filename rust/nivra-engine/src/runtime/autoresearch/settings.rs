@@ -79,6 +79,10 @@ pub(crate) struct ArenaSettings {
     pub universe_size: usize,
     /// The frozen decision latency of intraday replays.
     pub decision_latency_ms: u64,
+    /// Optional per-arena max drawdown ceiling in bps (overrides `gates.max_drawdown_bps`
+    /// and caps the arena's forward drawdown ceiling).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_drawdown_bps: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,6 +187,7 @@ impl ArenaSettings {
             instrument_split: cash.then(InstrumentSplit::default),
             universe_size: 50,
             decision_latency_ms: 50,
+            max_drawdown_bps: None,
         }
     }
 
@@ -194,6 +199,9 @@ impl ArenaSettings {
             && (1..=500).contains(&self.spread_bps)
             && (1..=500).contains(&self.universe_size)
             && self.decision_latency_ms <= 10_000
+            && self
+                .max_drawdown_bps
+                .is_none_or(|bps| (1..=10_000).contains(&bps))
             && self
                 .instrument_split
                 .as_ref()
@@ -372,11 +380,30 @@ impl AutoresearchSettings {
             .unwrap_or_else(|| ArenaSettings::default_for(arena))
     }
 
-    /// The gates for one arena: only cash swing may end holding positions.
+    /// The gates for one arena: only cash swing may end holding positions, and
+    /// an arena may override the global drawdown ceiling.
     pub(crate) fn gates_for(&self, arena: ArenaId) -> Gates {
-        Gates {
+        let mut gates = Gates {
             require_flat: arena != ArenaId::CashSwing,
             ..self.gates.clone()
+        };
+        if let Some(bps) = self.arena(arena).max_drawdown_bps {
+            gates.max_drawdown_bps = bps;
         }
+        gates
+    }
+
+    /// The arena's forward policy, honoring an arena-specific drawdown ceiling
+    /// when configured.
+    pub(crate) fn forward_policy(
+        &self,
+        arena: ArenaId,
+        validate_drawdown_bps: Option<i64>,
+    ) -> ForwardPolicy {
+        let mut forward = self.forward.clone();
+        if let Some(bps) = self.arena(arena).max_drawdown_bps {
+            forward.max_drawdown_bps = forward.max_drawdown_bps.max(bps);
+        }
+        forward.policy(arena, validate_drawdown_bps)
     }
 }

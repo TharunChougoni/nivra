@@ -17,6 +17,7 @@
 //! A report is never evidence for live or paper trading: it says
 //! `research_only: true` and names the pinned release it read.
 mod acceptance;
+mod cache;
 mod engine;
 mod evidence;
 pub use acceptance::*;
@@ -144,6 +145,44 @@ pub(super) fn ceil_div(value: i64, divisor: i64) -> i64 {
     -(-value).div_euclid(divisor)
 }
 
+/// Hard-gate bounds checked on `normal_spread` before running `double_spread`.
+/// When `normal_spread` already fails any bound, `double_spread` is skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoubleSpreadGate {
+    pub min_trades: u64,
+    pub min_active_sessions: u32,
+    pub max_drawdown_bps: u64,
+}
+
+impl DoubleSpreadGate {
+    pub fn passed(self, m: &Metrics) -> bool {
+        if m.net_pnl <= Amount::ZERO
+            || m.trades < self.min_trades
+            || !m.strategy_failures.is_empty()
+            || m.max_drawdown_bps > self.max_drawdown_bps
+        {
+            return false;
+        }
+        if self.min_active_sessions > 0 {
+            let mut active = 0u32;
+            let mut prev = None;
+            for trade in &m.trade_log {
+                if prev != Some(trade.session) {
+                    active = active.saturating_add(1);
+                    prev = Some(trade.session);
+                    if active >= self.min_active_sessions {
+                        break;
+                    }
+                }
+            }
+            if active < self.min_active_sessions {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// The deterministic book a backtest runs: the options sleeve's capital,
 /// sizing and cost stack, the spread (flat or recorded spread model) and the
 /// strategy's call budget.
@@ -153,6 +192,10 @@ pub struct Settings {
     pub spread: Spread,
     pub spread_model: Option<SpreadModel>,
     pub budget: ActionBudget,
+    /// Optional Explore fail-fast gate: run `normal_spread` first and skip
+    /// `double_spread` when `normal_spread` already fails this hard gate.
+    /// Always `None` for Validate, CLI, and acceptance checks.
+    pub fail_fast_double_spread: Option<DoubleSpreadGate>,
 }
 
 /// The options sleeve's cost stack, sizing, capital and trading window.
@@ -380,6 +423,8 @@ pub struct Report {
     pub sessions: SessionCounts,
     pub normal_spread: Metrics,
     pub double_spread: Metrics,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub double_spread_skipped: bool,
     pub runtime_ms: u64,
 }
 
@@ -427,11 +472,15 @@ pub fn nearest_expiries(refs: &[OptionSessionRef]) -> (Vec<OptionSessionRef>, us
 }
 
 /// Run the strategy over every usable session of the release in the window,
-/// once with the spread and once with it doubled. The listing and every
-/// session are read in one snapshot of the release it resolved first.
+/// once with the spread and once with it doubled (unless `fail_fast_double_spread`
+/// skips the doubled pass after `normal_spread` fails its hard gate). The
+/// listing and every session are read in one snapshot of the release it
+/// resolved first, with a verified immutable local cache keyed by release
+/// manifest and session list.
 pub fn run(db: &mut Client, request: &Request) -> Result<Report> {
     run_stoppable(db, request, &|| false)
 }
+
 pub fn run_stoppable(
     db: &mut Client,
     request: &Request,
@@ -445,23 +494,243 @@ pub fn run_stoppable(
     let mut reader =
         OptionSessionReader::open(db, &request.release, &request.underlying, READ_BUDGET)?;
     let refs = reader.sessions((request.from, request.to))?;
-    let info = reader.release();
+    let info = reader.release().clone();
+    reader.finish()?;
     let release = PinnedRelease {
         name: info.name.clone(),
         manifest_sha256: info.manifest_sha256.clone(),
     };
     let (chosen, farther) = nearest_expiries(&refs);
-    let sessions = SessionCounts {
+    let base_sessions = SessionCounts {
         usable_session_expiries: refs.len(),
         usable_sessions: chosen.len(),
         farther_expiries_not_run: farther,
         ..SessionCounts::default()
     };
-    let data = chosen.into_iter().map(|session| reader.read(session));
-    let mut report = replay_stoppable(request, release, sessions, data, preempted)?;
-    reader.finish()?;
-    report.runtime_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Ok(report)
+
+    let key = cache::cache_key(&info, &request.underlying, STRIKES_NEAR, &chosen);
+    let cache_loc = cache::cache_dir().map(|dir| {
+        let path = cache::cache_path(&dir, &key);
+        (dir, path)
+    });
+
+    let pinned_ref = ReleaseRef::pinned(info.name.clone(), info.manifest_sha256.clone());
+    let settings = &request.settings;
+    let normal_lane = lane_pricing(settings, settings.spread, SpreadScale::Normal);
+    let double_lane = lane_pricing(settings, settings.spread.doubled(), SpreadScale::Double);
+
+    let mut sessions = base_sessions.clone();
+    let (normal_spread, double_spread, double_spread_skipped) =
+        if let Some(gate) = settings.fail_fast_double_spread {
+            let [normal] = run_from_cache_or_db(
+                db,
+                &pinned_ref,
+                &info,
+                request,
+                &chosen,
+                &key,
+                cache_loc.as_ref(),
+                [normal_lane],
+                &mut sessions,
+                true,
+                preempted,
+            )?;
+            if gate.passed(&normal) {
+                let mut ignored = SessionCounts::default();
+                let [double] = run_from_cache_or_db(
+                    db,
+                    &pinned_ref,
+                    &info,
+                    request,
+                    &chosen,
+                    &key,
+                    cache_loc.as_ref(),
+                    [double_lane],
+                    &mut ignored,
+                    false,
+                    preempted,
+                )?;
+                (normal, double, false)
+            } else {
+                let double = Run::empty_metrics(
+                    double_lane.0,
+                    double_lane.1.scale(),
+                    settings.policy.capital,
+                );
+                (normal, double, true)
+            }
+        } else {
+            let [normal, double] = run_from_cache_or_db(
+                db,
+                &pinned_ref,
+                &info,
+                request,
+                &chosen,
+                &key,
+                cache_loc.as_ref(),
+                [normal_lane, double_lane],
+                &mut sessions,
+                true,
+                preempted,
+            )?;
+            (normal, double, false)
+        };
+
+    build_report(
+        request,
+        release,
+        sessions,
+        normal_spread,
+        double_spread,
+        double_spread_skipped,
+        started,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_from_cache_or_db<const N: usize>(
+    db: &mut Client,
+    pinned_ref: &ReleaseRef,
+    info: &nivra_store::market_archive::research_history::ReleaseInfo,
+    request: &Request,
+    chosen: &[OptionSessionRef],
+    key: &[u8; 32],
+    cache_loc: Option<&(std::path::PathBuf, std::path::PathBuf)>,
+    lanes: [(Spread, engine::SpreadPricing); N],
+    sessions: &mut SessionCounts,
+    record_sessions: bool,
+    preempted: &dyn Fn() -> bool,
+) -> Result<[Metrics; N]> {
+    if let Some((_, path)) = cache_loc
+        && path.exists()
+    {
+        let mut attempt_sessions = sessions.clone();
+        let mut corrupt = false;
+        let cached = run_lanes(
+            request,
+            lanes.clone(),
+            &mut attempt_sessions,
+            record_sessions,
+            preempted,
+            |send| match cache::stream_cached(
+                path,
+                key,
+                info,
+                &request.underlying,
+                chosen,
+                preempted,
+                |data| {
+                    let _ = send(data);
+                    Ok(())
+                },
+            ) {
+                Ok(()) => Ok(()),
+                Err(cache::CacheReadError::Corrupt) => {
+                    corrupt = true;
+                    Err("option_backtest_cache_corrupt".into())
+                }
+                Err(cache::CacheReadError::Consumer(error)) => Err(error),
+            },
+        );
+        if !corrupt {
+            *sessions = attempt_sessions;
+            return cached;
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    let mut owned_reader =
+        OptionSessionReader::open(db, pinned_ref, &request.underlying, READ_BUDGET)?;
+    let reader = &mut owned_reader;
+
+    let mut writer =
+        cache_loc.and_then(|(dir, _)| cache::CacheWriter::create(dir, key, chosen.len()).ok());
+    let mut stopped_early = false;
+    let result = run_lanes(
+        request,
+        lanes,
+        sessions,
+        record_sessions,
+        preempted,
+        |send| {
+            let outcome = reader.stream_near(chosen, STRIKES_NEAR as usize, preempted, |data| {
+                if let Some(w) = writer.as_mut()
+                    && w.write_session(&data).is_err()
+                {
+                    writer = None;
+                }
+                if !send(data) {
+                    stopped_early = true;
+                    return Err("option_backtest_worker_stopped".into());
+                }
+                Ok(())
+            });
+            match outcome {
+                Ok(()) => Ok(()),
+                Err(_) if stopped_early => Ok(()),
+                Err(error) => Err(error),
+            }
+        },
+    );
+    let finished = owned_reader.finish();
+    if result.is_ok()
+        && !stopped_early
+        && let Some(w) = writer
+    {
+        let _ = w.finish();
+    }
+    let metrics = result?;
+    finished?;
+    Ok(metrics)
+}
+
+fn lane_pricing(
+    settings: &Settings,
+    spread: Spread,
+    scale: SpreadScale,
+) -> (Spread, engine::SpreadPricing) {
+    let pricing = match &settings.spread_model {
+        Some(model) => engine::SpreadPricing::Model {
+            model: Box::new(model.clone()),
+            scale,
+        },
+        None => engine::SpreadPricing::Flat(spread),
+    };
+    (spread, pricing)
+}
+
+fn build_report(
+    request: &Request,
+    release: PinnedRelease,
+    sessions: SessionCounts,
+    normal_spread: Metrics,
+    double_spread: Metrics,
+    double_spread_skipped: bool,
+    started: Instant,
+) -> Result<Report> {
+    let settings = &request.settings;
+    Ok(Report {
+        abi: ABI,
+        research_only: true,
+        release,
+        underlying: request.underlying.clone(),
+        from: request.from,
+        to: request.to,
+        strategy: request.identity()?,
+        slot: settings.policy.slot,
+        capital: settings.policy.capital,
+        sizing: settings.policy.sizing.clone(),
+        fees: settings.policy.fees.clone(),
+        fill_model: FillModel::new(settings.spread, settings.spread_model.is_some()),
+        spread_model_version: settings.spread_model.as_ref().map(|m| m.version),
+        spread_model_sessions: settings.spread_model.as_ref().map(|m| m.sessions.clone()),
+        spread_model_caveat: settings.spread_model.as_ref().map(|m| m.caveat.clone()),
+        sessions,
+        normal_spread,
+        double_spread,
+        double_spread_skipped,
+        runtime_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    })
 }
 
 /// Run sessions already read, in order. `sessions` carries the counts of the
@@ -487,38 +756,121 @@ fn replay_stoppable(
     data: impl IntoIterator<Item = Result<OptionSessionData>>,
     preempted: &dyn Fn() -> bool,
 ) -> Result<Report> {
+    request.validate()?;
+    let started = Instant::now();
+    let settings = &request.settings;
+    let normal_lane = lane_pricing(settings, settings.spread, SpreadScale::Normal);
+    let double_lane = lane_pricing(settings, settings.spread.doubled(), SpreadScale::Double);
+
+    let (normal_spread, double_spread, double_spread_skipped) =
+        if let Some(gate) = settings.fail_fast_double_spread {
+            let mut buffered = Vec::new();
+            let [normal] = run_lanes(
+                request,
+                [normal_lane],
+                &mut sessions,
+                true,
+                preempted,
+                |send| {
+                    for item in data {
+                        if preempted() {
+                            return Err("decision_preempted".into());
+                        }
+                        let item = item?;
+                        buffered.push(item.clone());
+                        if !send(item) {
+                            break;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            if gate.passed(&normal) {
+                let mut ignored = SessionCounts::default();
+                let [double] = run_lanes(
+                    request,
+                    [double_lane],
+                    &mut ignored,
+                    false,
+                    preempted,
+                    |send| {
+                        for item in buffered {
+                            if preempted() {
+                                return Err("decision_preempted".into());
+                            }
+                            if !send(item) {
+                                break;
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+                (normal, double, false)
+            } else {
+                let double = Run::empty_metrics(
+                    double_lane.0,
+                    double_lane.1.scale(),
+                    settings.policy.capital,
+                );
+                (normal, double, true)
+            }
+        } else {
+            let [normal, double] = run_lanes(
+                request,
+                [normal_lane, double_lane],
+                &mut sessions,
+                true,
+                preempted,
+                |send| {
+                    for item in data {
+                        if preempted() {
+                            return Err("decision_preempted".into());
+                        }
+                        let item = item?;
+                        if !send(item) {
+                            break;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            (normal, double, false)
+        };
+
+    build_report(
+        request,
+        release,
+        sessions,
+        normal_spread,
+        double_spread,
+        double_spread_skipped,
+        started,
+    )
+}
+
+fn run_lanes<const N: usize>(
+    request: &Request,
+    lanes: [(Spread, engine::SpreadPricing); N],
+    sessions: &mut SessionCounts,
+    record_sessions: bool,
+    preempted: &dyn Fn() -> bool,
+    drive: impl FnOnce(&mut dyn FnMut(OptionSessionData) -> bool) -> Result<()>,
+) -> Result<[Metrics; N]> {
     use std::sync::atomic::{AtomicBool, Ordering};
     // Only the archive reader owns the callback. Workers discard buffered
     // sessions on cancellation instead of draining the read-ahead queue.
     let cancelled = AtomicBool::new(false);
-
-    request.validate()?;
-    let started = Instant::now();
     let settings = &request.settings;
     let params = request.strategy.params.to_string();
-    let lanes = [
-        (settings.spread, SpreadScale::Normal),
-        (settings.spread.doubled(), SpreadScale::Double),
-    ]
-    .map(|(spread, scale)| {
-        let pricing = match &settings.spread_model {
-            Some(model) => engine::SpreadPricing::Model {
-                model: Box::new(model.clone()),
-                scale,
-            },
-            None => engine::SpreadPricing::Flat(spread),
-        };
-        (spread, pricing)
-    });
     let params = params.as_str();
-    let (read_failure, [normal_spread, double_spread]) = std::thread::scope(|scope| {
+    let (read_failure, results) = std::thread::scope(|scope| {
         // The Luau VM stays on the thread that made it.
         let cancelled = &cancelled;
         let workers = lanes.map(|(spread, pricing)| {
-            let (sender, sessions) = mpsc::sync_channel::<Arc<engine::Session>>(SESSIONS_AHEAD);
+            let (sender, rx) = mpsc::sync_channel::<Arc<engine::Session>>(SESSIONS_AHEAD);
             let worker = scope.spawn(move || {
                 let mut run = Run::new(&request.strategy.source, params, spread, pricing, settings);
-                for (index, session) in sessions.into_iter().enumerate() {
+                for (index, session) in rx.into_iter().enumerate() {
                     if cancelled.load(Ordering::Relaxed) {
                         break;
                     }
@@ -530,42 +882,48 @@ fn replay_stoppable(
             });
             (sender, worker)
         });
-        let mut read_failure = None;
-        let mut data = data.into_iter();
-        loop {
+        let mut sent = 0usize;
+        let mut send_one = |data: OptionSessionData| -> bool {
             if preempted() {
                 cancelled.store(true, Ordering::Relaxed);
-                break;
+                return false;
             }
-            let Some(data) = data.next() else {
-                break;
-            };
-            let data = match data {
-                Ok(data) => data,
-                Err(error) => {
-                    read_failure = Some((sessions.run, error));
-                    break;
-                }
-            };
             match engine::Session::new(data) {
                 Ok(session) => {
-                    sessions.run_dates.push(session.session_date());
+                    if record_sessions {
+                        sessions.run_dates.push(session.session_date());
+                    }
                     let session = Arc::new(session);
                     // A send fails only when its run has stopped on a failure.
                     if workers
                         .iter()
                         .any(|(sender, _)| sender.send(Arc::clone(&session)).is_err())
                     {
-                        break;
+                        return false;
                     }
-                    sessions.run += 1;
+                    sent += 1;
+                    if record_sessions {
+                        sessions.run += 1;
+                    }
+                    true
                 }
                 Err(reason) => {
-                    sessions.skipped += 1;
-                    *sessions.skipped_reasons.entry(reason).or_default() += 1;
+                    if record_sessions {
+                        sessions.skipped += 1;
+                        *sessions.skipped_reasons.entry(reason).or_default() += 1;
+                    }
+                    true
                 }
             }
-        }
+        };
+        let read_failure = match drive(&mut send_one) {
+            Ok(()) => None,
+            Err(error) if error.to_string() == "decision_preempted" => {
+                cancelled.store(true, Ordering::Relaxed);
+                None
+            }
+            Err(error) => Some((sent, error)),
+        };
         let results = workers.map(|(sender, worker)| {
             drop(sender);
             worker
@@ -579,8 +937,8 @@ fn replay_stoppable(
     if cancelled.load(Ordering::Relaxed) || preempted() {
         return Err("decision_preempted".into());
     }
-    let run_failure = [&normal_spread, &double_spread]
-        .into_iter()
+    let run_failure = results
+        .iter()
         .filter_map(|metrics| metrics.as_ref().err())
         .min_by_key(|(at, _)| *at);
     if let Some((read_at, error)) = read_failure
@@ -591,25 +949,5 @@ fn replay_stoppable(
     if let Some((_, code)) = run_failure {
         return Err(code.as_str().into());
     }
-    Ok(Report {
-        abi: ABI,
-        research_only: true,
-        release,
-        underlying: request.underlying.clone(),
-        from: request.from,
-        to: request.to,
-        strategy: request.identity()?,
-        slot: settings.policy.slot,
-        capital: settings.policy.capital,
-        sizing: settings.policy.sizing.clone(),
-        fees: settings.policy.fees.clone(),
-        fill_model: FillModel::new(settings.spread, settings.spread_model.is_some()),
-        spread_model_version: settings.spread_model.as_ref().map(|m| m.version),
-        spread_model_sessions: settings.spread_model.as_ref().map(|m| m.sessions.clone()),
-        spread_model_caveat: settings.spread_model.as_ref().map(|m| m.caveat.clone()),
-        sessions,
-        normal_spread: normal_spread.map_err(|(_, code)| code)?,
-        double_spread: double_spread.map_err(|(_, code)| code)?,
-        runtime_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-    })
+    Ok(results.map(|r| r.expect("checked for errors above")))
 }

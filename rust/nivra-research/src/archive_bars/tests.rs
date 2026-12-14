@@ -348,6 +348,68 @@ fn recorded_spread_model_prices_cash_bars_at_1x_and_2x_and_records_provenance() 
         double_total < normal_total,
         "2x spread stress ({double_total}) should reduce net P&L below 1x ({normal_total})"
     );
+
+    // Single-fold Validate qualification (`fold_boundaries_ms: None`, `spread_model: None`)
+    // must still run the adverse-slippage stress book and emit SpreadScenario::Double.
+    let mut validate_req = fixture_request(&batches, &keys);
+    validate_req
+        .qualification
+        .as_mut()
+        .unwrap()
+        .fold_boundaries_ms = None;
+    let adverse_costs = adverse(&validate_req.costs)?;
+    let mut vm = BarVm::new(&BarWorkerInit {
+        source: PARITY.into(),
+        params_json: validate_req.params.to_string(),
+        memory_limit: BAR_MEMORY_LIMIT as u64,
+        wall_ms: 30_000,
+    })?;
+    let mut sim = Simulation::new(&validate_req, &adverse_costs);
+    for (at, bars) in &batches {
+        sim.on_batch(*at, &keys, bars, &mut |batch| Ok(vm.on_bars(batch)?))?;
+    }
+    let outcome = sim.finish()?;
+    let val_snapshot = validate_req
+        .qualification
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .clone();
+    let val_coverage = market_archive::BarCoverage {
+        unit: validate_req.window.unit,
+        from: validate_req.window.from,
+        to: validate_req.window.to,
+        requested_instruments: None,
+        observed_days: DAYS,
+        bars: batches.iter().map(|(_, b)| b.len()).sum(),
+        first_day: Some(validate_req.window.from),
+        last_day: Some(validate_req.window.to),
+        market_days: DAYS,
+        closed_weekdays: 0,
+        missing_days: Vec::new(),
+        missing_days_total: 0,
+        partial_days: Vec::new(),
+        partial_days_total: 0,
+        rejected: BTreeMap::new(),
+        price_basis: Default::default(),
+        corporate_actions: Default::default(),
+        source_sha256: val_snapshot.ordered_sha256.clone(),
+        complete: true,
+    };
+    let bytes = build_report(
+        &validate_req,
+        PARITY,
+        val_snapshot,
+        val_coverage,
+        &adverse_costs,
+        &outcome,
+    )?;
+    let ev = report_evidence(&bytes)?;
+    assert!(
+        ev.scenario(nivra_core::research::SpreadScenario::Double)
+            .is_some(),
+        "single-fold qualification must emit SpreadScenario::Double"
+    );
     Ok(())
 }
 

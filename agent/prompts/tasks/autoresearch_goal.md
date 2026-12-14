@@ -4,8 +4,8 @@ Call goal_status and work continuously through open ideas in the database within
 
 Call evaluate with arena, source_path, params and, when applicable, idea_id and parent_candidate. This spends Explore quota only. The host fixes dates, instruments, costs and spreads.
 
-- cash_swing uses daily archive bars and carries positions between sessions.
-- cash_intraday uses the actions ABI. The minute proxy uses prior-day liquidity, MIS costs on both legs and a 15:15 square-off. Held-out validation uses quote replay.
+- cash_swing uses daily archive bars and carries positions between sessions. On `execution.reset` in forward chronology, clear only open positions/orders/review timers and preserve price ring buffers and `prev_seen` so 137–200 day indicators stay warm across the Validate split boundary.
+- cash_intraday uses the actions ABI. The minute proxy uses prior-day liquidity, MIS costs on both legs and a 15:15 square-off. Held-out validation uses recorded quote replay once 8+ ISO weeks of quotes cover the Validate block, and held-out minute replay on the 30% unseen instruments until then.
 - options:open, options:midday and options:afternoon use the actions ABI for the selected slot. Check both normal and double spreads.
 
 Compare Explore results across folds, years, drawdowns and families. Record findings with finding_record and progress with idea_update. Use research_history to avoid repeats and shadow_status for forward progress. Stop a family when closed.

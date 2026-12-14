@@ -117,7 +117,14 @@ pub(crate) fn strategy_backtest(
     }
     let window = bounds.map(|(from_session, to_session)| ArchiveWindow {
         validation_split: gate.as_ref().and_then(|g| g.validation_split.clone()),
-        max_days: settings.max_archive_window_days,
+        max_days: if gate.is_some() {
+            (to_session - from_session)
+                .num_days()
+                .saturating_add(1)
+                .max(settings.max_archive_window_days)
+        } else {
+            settings.max_archive_window_days
+        },
         from_session,
         to_session,
         from_ms: args.selection_from_ms,
@@ -228,7 +235,14 @@ pub(crate) fn strategy_backtest(
                 .collect()
         },
     );
-    let split = acceptance::split(&sessions, args.selection_from_ms, args.selection_to_ms);
+    // The 5-arena Validate gate already replays a held-out partition tracked in
+    // `research.sqlite`, so it scores the whole Validate block without cutting
+    // it a second time or consuming the legacy single-shot holdout ledger.
+    let split = if gate.is_some() {
+        None
+    } else {
+        acceptance::split(&sessions, args.selection_from_ms, args.selection_to_ms)
+    };
     let source_sha256 = digest(args.source.as_bytes());
     let strategy_id = strategy_library::strategy_id(&source_sha256, &args.params)?;
     // One held-out date grades one strategy. The same source and params may be

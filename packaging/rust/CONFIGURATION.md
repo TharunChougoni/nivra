@@ -536,6 +536,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `arenas.<id>.instrument_split` | 70/30 (`explore_mod: 7`) on cash arenas, `null` on options | `{"salt", "explore_mod": 1..9}` | Deterministic SHA-256 instrument split so Explore sees 70% and Validate sees the held-out 30% |
 | `arenas.<id>.universe_size` | `50` | 1 to 500 | Most liquid point-in-time T-1 instruments for intraday runs |
 | `arenas.<id>.decision_latency_ms` | `50` | 0 to 10000 | Frozen decision latency in milliseconds for intraday replays |
+| `arenas.<id>.max_drawdown_bps` | *(uses `gates.max_drawdown_bps`)* | 1 to 10000 | Optional per-arena drawdown ceiling override (also raises the arena's forward ceiling when higher than `forward.max_drawdown_bps`) |
 | `gates.min_dsr` | `0.95` | 0 to 1 | Minimum Deflated Sharpe probability required to pass Explore when `min_dates` are present |
 | `gates.min_dates` | `60` | ≥ 60 | Minimum daily return observations for mandatory DSR evaluation |
 | `gates.max_drawdown_bps` | `300` | 0 to 10000 | Maximum drawdown allowed across all scenarios |

@@ -34,14 +34,14 @@ pub use history::{
     DailyCoverage, adjust_daily_bars, archive_daily_bars, archive_daily_bars_adjusted,
     archive_minute_bars, archive_minute_bars_adjusted, covered_days, daily_bars,
     daily_bars_adjusted, daily_coverage, daily_instrument_keys, daily_source_sha256, equity_keys,
-    last_daily_bar_day, latest_daily_bars, lock_history_download, minute_source_sha256,
-    top_liquid_keys,
+    last_daily_bar_day, last_minute_bar_day, latest_daily_bars, lock_history_download,
+    minute_source_sha256, top_liquid_keys,
 };
 pub use layout::LayoutStatus;
 pub use postgres::Client as ArchiveClient;
 pub use quote_replay::{
     QuoteBackfill, QuoteReplayCoverage, QuoteReplayRows, ReplayQuote, ReplayQuoteFields,
-    backfill_quotes, quote_replay_coverage,
+    backfill_quotes, quote_obs_sessions_in, quote_replay_coverage,
 };
 pub use reader::{
     MAX_QUOTE_BODY_BYTES, QuoteBodies, quote_receipt_bodies, quote_receipt_ids, quote_reference,
@@ -50,7 +50,7 @@ pub use reader::{
 pub use research_history::{
     HistoryIndexBar, HistoryOptionBar, HistoryOptionContract, OptionSessionData, OptionSessionRef,
     ReleaseInfo, ReleaseRef, daily_snapshot, option_session_data, read_daily_batches,
-    resolve_release, usable_option_sessions,
+    release_max_date, resolve_release, usable_option_sessions,
 };
 pub use retention::{
     MaintenanceReport, Request as MaintenanceRequest, RetentionWindows, TableRetention, maintenance,

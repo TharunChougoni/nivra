@@ -26,6 +26,8 @@ pub(crate) mod stall;
 
 pub(crate) use coordinator::{StatusReader, Step, StepReport, step};
 pub(crate) use runner::option_policy;
+#[cfg(test)]
+pub(crate) use settings::ArenaSettings;
 pub(crate) use settings::AutoresearchSettings;
 
 /// The one lease both entry points share.

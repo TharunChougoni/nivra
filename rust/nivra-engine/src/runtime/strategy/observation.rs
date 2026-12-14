@@ -129,24 +129,25 @@ fn option_view(view: &OptionView) -> Result<ActionOptionView<'_>> {
         underlying_key: &chain.underlying_key,
         spot_paise: paise(chain.spot_amount, Round::Nearest)?,
         spot_age_ms: chain.spot_age_ms,
-        expiry: chain.expiry.to_string(),
+        expiry: std::borrow::Cow::Owned(chain.expiry.to_string()),
         days_to_expiry: chain.days_to_expiry,
         expiry_day: chain.expiry_day,
         atm_strike_paise: paise(chain.atm_strike_amount, Round::Nearest)?,
         open_minute: view.open_minute.into(),
         entries_today: view.entries_today as u64,
         last_exit_at_ms: view.last_exit_at_ms,
-        spot_bars: view
-            .spot_bars
-            .iter()
-            .map(|bar| ActionSpotBar {
-                minute: bar.minute.into(),
-                open_paise: bar_paise(bar.open),
-                high_paise: bar_paise(bar.high),
-                low_paise: bar_paise(bar.low),
-                close_paise: bar_paise(bar.close),
-            })
-            .collect(),
+        spot_bars: std::borrow::Cow::Owned(
+            view.spot_bars
+                .iter()
+                .map(|bar| ActionSpotBar {
+                    minute: bar.minute.into(),
+                    open_paise: bar_paise(bar.open),
+                    high_paise: bar_paise(bar.high),
+                    low_paise: bar_paise(bar.low),
+                    close_paise: bar_paise(bar.close),
+                })
+                .collect(),
+        ),
         rows: chain
             .rows
             .iter()

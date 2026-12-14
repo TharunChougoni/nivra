@@ -11,10 +11,12 @@ use super::settings::{ArenaSettings, OPTIONS_PRIMARY_RELEASE};
 use crate::runtime::harness::research::{self as harness, CandidateComputeSettings};
 use crate::runtime::planner::PlannerConfig;
 use crate::runtime::{Config, Result};
-use chrono::{Months, NaiveDate};
+use chrono::{Datelike, Months, NaiveDate};
 use nivra_core::finance::{Amount, Money};
 use nivra_core::market::Segment;
-use nivra_core::research::{ArenaId, DateRange, Evidence, PartitionSpec, SpreadScenario, Tier};
+use nivra_core::research::{
+    ArenaId, DateRange, Evidence, Gates, PartitionSpec, SpreadScenario, Tier,
+};
 use nivra_core::time::ist_midnight_ms;
 use nivra_research::{archive_bars, minute_replay, option_backtest};
 use nivra_store::market_archive::{self, BarUnit, BarWindow, ReleaseRef};
@@ -29,6 +31,7 @@ pub(crate) struct Run<'a> {
     pub tier: Tier,
     pub spec: &'a PartitionSpec,
     pub settings: &'a ArenaSettings,
+    pub gates: &'a Gates,
     pub source: &'a str,
     pub params: &'a Value,
 }
@@ -45,6 +48,16 @@ pub(crate) struct Ran {
 pub(crate) trait ArenaRunner {
     /// The evaluator identity explore and validate evaluations are keyed by.
     fn engine_sha256(&self, arena: ArenaId) -> String;
+    /// Latest session date actually present in this arena's primary data source.
+    /// `None` keeps the calendar's `last_sealed`.
+    fn data_max_date(
+        &self,
+        _c: &Config,
+        _arena: ArenaId,
+        _settings: &ArenaSettings,
+    ) -> Result<Option<NaiveDate>> {
+        Ok(None)
+    }
     fn run(
         &self,
         c: &Config,
@@ -66,6 +79,38 @@ impl ArenaRunner for Archive {
         }
     }
 
+    fn data_max_date(
+        &self,
+        c: &Config,
+        arena: ArenaId,
+        settings: &ArenaSettings,
+    ) -> Result<Option<NaiveDate>> {
+        let Some(archive) = c.market_archive.as_ref() else {
+            return Ok(None);
+        };
+        let mut db = crate::runtime::market_archive::connect(archive)
+            .map_err(|_| "archive_connection_failed")?;
+        let find_pinned = |name: &str| {
+            settings
+                .release_refs
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| ReleaseRef::pinned(r.name.clone(), r.manifest_sha256.clone()))
+        };
+        match arena {
+            ArenaId::CashSwing => match find_pinned("nse_daily") {
+                Some(release) => market_archive::release_max_date(&mut db, &release),
+                None => market_archive::last_daily_bar_day(&mut db),
+            },
+            ArenaId::CashIntraday => market_archive::last_minute_bar_day(&mut db),
+            _ => {
+                let release = find_pinned(OPTIONS_PRIMARY_RELEASE)
+                    .unwrap_or_else(|| ReleaseRef::active(OPTIONS_PRIMARY_RELEASE));
+                market_archive::release_max_date(&mut db, &release)
+            }
+        }
+    }
+
     fn run(
         &self,
         c: &Config,
@@ -75,7 +120,7 @@ impl ArenaRunner for Archive {
     ) -> Result<Ran> {
         match (run.arena, run.tier) {
             (ArenaId::CashSwing, _) => swing(c, cfg, run, stop),
-            (ArenaId::CashIntraday, Tier::Explore) => minute(c, run, stop),
+            (ArenaId::CashIntraday, Tier::Explore) => minute(c, cfg, run, stop),
             (ArenaId::CashIntraday, Tier::Validate) => quotes(c, cfg, run, stop),
             _ => options(c, run, stop),
         }
@@ -124,9 +169,10 @@ fn pinned(settings: &PartitionSpec, name: &str) -> Option<ReleaseRef> {
         .map(|r| ReleaseRef::pinned(r.name.clone(), r.manifest_sha256.clone()))
 }
 
-/// `archive_bars` on official daily bars. Explore warms up on its first year
-/// and scores the rest as three folds; validate warms up on the six months
-/// before its block and scores the block as one independent book.
+/// `archive_bars` on official daily bars. Both explore and validate warm up on
+/// the twelve months before their scored block so 137–200 session indicators
+/// are live on day one; explore scores three folds and validate scores one
+/// independent book with normal and adverse-slippage stress.
 fn swing(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
     let range = scored_range(run)?;
@@ -138,7 +184,7 @@ fn swing(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool
                 .checked_add_months(Months::new(12))
                 .ok_or("partition_range_invalid")?,
         ),
-        Tier::Validate => (months_before(range.from, 6)?, range.from),
+        Tier::Validate => (months_before(range.from, 12)?, range.from),
     };
     if selection_from >= range.to {
         return Err("partition_range_too_short".into());
@@ -244,15 +290,17 @@ fn previous_session(c: &Config, day: NaiveDate) -> Result<NaiveDate> {
     Err("calendar_session_missing".into())
 }
 
-/// The causal `minute_replay` proxy on the explore split. Both legs pay the
-/// paper MIS book's costs and everything squares off by 15:15.
-fn minute(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
+/// The causal `minute_replay` engine. Explore runs on the 70% instrument split;
+/// Validate falls back here on the held-out 30% split + Validate dates when
+/// fewer than 8 ISO weeks of recorded `quote_obs` cover the Validate window.
+fn minute(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
     let range = scored_range(run)?;
     let instruments = crate::runtime::wide::history_instruments(c)?
         .into_iter()
         .map(|i| (i.key.clone(), i))
         .collect();
+    let fees = c.paper_costs.clone().ok_or("paper_costs_required")?;
     let request = minute_replay::Request {
         strategy: option_backtest::Strategy {
             source: run.source.to_owned(),
@@ -260,7 +308,7 @@ fn minute(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
         },
         budget: crate::runtime::strategy::worker::WorkerConfig::default().budget(),
         capital: c.sleeves.cash_intraday.capital,
-        fees: c.paper_costs.clone().ok_or("paper_costs_required")?,
+        fees: fees.clone(),
         sizing: c.sleeves.cash_intraday.sizing.clone(),
         mis: c.sleeves.mis_window(),
         decision_latency_ms: run.settings.decision_latency_ms,
@@ -278,19 +326,77 @@ fn minute(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
     let mut db = crate::runtime::market_archive::connect(archive)
         .map_err(|_| "archive_connection_failed")?;
     let report = minute_replay::run_stoppable(&mut db, &request, warmup, stop)?;
-    let diagnostics = json!({"proxy":report.proxy,"fills":report.fills.len(),
-        "double_spread_fills":report.double_spread_fills.len(),"sessions":report.universes.len()});
+    let diagnostics = json!({
+        "proxy": report.proxy,
+        "fills": report.fills.len(),
+        "double_spread_fills": report.double_spread_fills.len(),
+        "sessions": report.universes.len(),
+        "mode": if run.tier == Tier::Validate { "minute_replay_validate" } else { "minute_replay_explore" },
+    });
+    let registration_report = if run.tier == Tier::Validate {
+        let dates: Vec<String> = report
+            .evidence
+            .daily
+            .iter()
+            .map(|(d, _)| d.to_string())
+            .collect();
+        let manifest_sha256 = nivra_core::replay::digest(&crate::canonical_json::bytes(&json!({
+            "kind": "minute_replay_validate",
+            "from": range.from,
+            "to": range.to,
+            "universes": report.universes,
+        }))?);
+        let events_sha256 =
+            nivra_core::replay::digest(&crate::canonical_json::bytes(&report.fills)?);
+        let normal = report.evidence.scenario(SpreadScenario::Normal);
+        let mut params_block = json!({
+            "params": run.params,
+            "decision_latency_ms": i64::try_from(run.settings.decision_latency_ms)?,
+        });
+        if let Some(risk) = cfg.risk.as_ref() {
+            params_block["risk_policy"] = serde_json::to_value(risk)?;
+        }
+        let value = json!({
+            "abi": crate::runtime::strategy::ABI,
+            "report_version": 1,
+            "paper_only": true,
+            "evidence": "minute_replay_validate",
+            "source_sha256": nivra_core::replay::digest(run.source.as_bytes()),
+            "manifest_sha256": manifest_sha256,
+            "events_sha256": events_sha256,
+            "engine_sha256": nivra_core::replay::engine_fingerprint(),
+            "adapter_sha256": crate::runtime::strategy::replay::adapter_sha256(),
+            "capital": c.sleeves.cash_intraday.capital,
+            "costs": fees,
+            "parameters": params_block,
+            "tape": {
+                "dates": dates,
+            },
+            "summary": {
+                "net_pnl": normal.map_or(Amount::ZERO, |s| s.net_pnl),
+                "trades": report.evidence.trades,
+                "open_positions": report.evidence.open_positions,
+                "max_drawdown_bps": report.evidence.max_drawdown_bps,
+            },
+            "fills": report.fills,
+        });
+        Some(crate::canonical_json::bytes(&value)?)
+    } else {
+        None
+    };
     Ok(Ran {
         evidence: report.evidence,
         summary: diagnostics.clone(),
         diagnostics,
-        report: None,
+        report: registration_report,
     })
 }
 
 /// Recorded-quote replay of the validate block at the frozen latency, then a
-/// stress run at double latency and double slippage. Both runs read the same
-/// sessions; neither registers anything.
+/// stress run at double latency and double slippage. When recorded `quote_obs`
+/// does not yet cover the full validate block with at least 8 ISO weeks, falls
+/// back to `minute_replay` on the held-out 30% instrument split and validate
+/// dates so `cash_intraday` can still validate and enter forward paper testing.
 fn quotes(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
     let range = scored_range(run)?;
     let mut sessions = Vec::new();
@@ -306,13 +412,23 @@ fn quotes(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> boo
         *sessions.last().ok_or("quote_tape_sessions_missing")?,
     );
     let archive = c.market_archive.as_ref().ok_or("archive_config_missing")?;
-    let receipt_id = {
+    let (receipt_id, quote_ready) = {
         let mut db = crate::runtime::market_archive::connect(archive)
             .map_err(|_| "archive_connection_failed")?;
-        market_archive::quote_watermark(&mut db).map_err(|_| "archive_quote_read_failed")?
+        let wm =
+            market_archive::quote_watermark(&mut db).map_err(|_| "archive_quote_read_failed")?;
+        if wm == 0 {
+            (0, false)
+        } else {
+            let covered = market_archive::quote_obs_sessions_in(&mut db, &sessions, wm)
+                .map_err(|_| "archive_quote_read_failed")?;
+            let weeks: std::collections::BTreeSet<_> =
+                covered.iter().map(|d| d.iso_week()).collect();
+            (wm, covered.len() == sessions.len() && weeks.len() >= 8)
+        }
     };
-    if receipt_id == 0 {
-        return Err("quote_tape_missing".into());
+    if !quote_ready {
+        return minute(c, cfg, run, stop);
     }
     let candidate = candidate_settings(cfg)?;
     let worker = cfg.effective_strategy_worker();
@@ -439,6 +555,12 @@ fn options(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
     let policy = option_policy(c, run.arena.slot())?;
     let primary = pinned(run.spec, OPTIONS_PRIMARY_RELEASE)
         .unwrap_or_else(|| ReleaseRef::active(OPTIONS_PRIMARY_RELEASE));
+    let fail_fast_double_spread =
+        (run.tier == Tier::Explore).then(|| option_backtest::DoubleSpreadGate {
+            min_trades: run.gates.min_trades,
+            min_active_sessions: run.gates.min_active_sessions,
+            max_drawdown_bps: u64::try_from(run.gates.max_drawdown_bps.max(0)).unwrap_or(u64::MAX),
+        });
     let request = |release: ReleaseRef, range: DateRange| option_backtest::Request {
         release,
         underlying: "NIFTY".into(),
@@ -453,6 +575,7 @@ fn options(c: &Config, run: &Run<'_>, stop: &dyn Fn() -> bool) -> Result<Ran> {
             spread: option_backtest::Spread::Bps(run.settings.spread_bps),
             spread_model: None,
             budget: crate::runtime::strategy::worker::WorkerConfig::default().budget(),
+            fail_fast_double_spread,
         },
     };
     let mut requests = vec![request(primary, scored_range(run)?)];

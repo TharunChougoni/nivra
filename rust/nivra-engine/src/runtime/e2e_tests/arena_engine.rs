@@ -788,5 +788,91 @@ fn e2e_research_sqlite_hosts_lane_messages_and_the_arena_protocol() -> Result<()
     let arenas: ArenaStore = autoresearch::read_arena(&c)?.unwrap();
     assert_eq!(arenas.arena_ledger(ArenaId::CashSwing)?, (0, 0.));
     assert!(autoresearch::sealed_windows(&c)?.is_empty());
+
+    // Data-bound partition clamping & per-arena drawdown overrides.
+    struct Capped(NaiveDate);
+    impl ArenaRunner for Capped {
+        fn engine_sha256(&self, arena: ArenaId) -> String {
+            Fake.engine_sha256(arena)
+        }
+        fn data_max_date(
+            &self,
+            _c: &Config,
+            arena: ArenaId,
+            _settings: &crate::runtime::autoresearch::ArenaSettings,
+        ) -> Result<Option<NaiveDate>> {
+            Ok((arena == ArenaId::OptionsOpen).then_some(self.0))
+        }
+        fn run(
+            &self,
+            c: &Config,
+            cfg: &PlannerConfig,
+            run: &Run<'_>,
+            stop: &dyn Fn() -> bool,
+        ) -> Result<Ran> {
+            Fake.run(c, cfg, run, stop)
+        }
+    }
+    let mut cfg_settings = settings(json!({
+        "gates": {"min_dsr": 0.0, "max_drawdown_bps": 1500},
+        "forward": {"swing_sessions": 3, "intraday_sessions": 3, "options_sessions": 3,
+            "min_check_sessions": 1, "min_trades": 1, "max_drawdown_bps": 1500},
+        "arenas": {"options:open": {"look_budget": 5, "max_drawdown_bps": 3000}}
+    }));
+    assert_eq!(
+        cfg_settings
+            .gates_for(ArenaId::OptionsOpen)
+            .max_drawdown_bps,
+        3000
+    );
+    assert_eq!(
+        cfg_settings
+            .gates_for(ArenaId::CashIntraday)
+            .max_drawdown_bps,
+        1500
+    );
+    assert_eq!(
+        cfg_settings
+            .forward_policy(ArenaId::OptionsOpen, Some(2000))
+            .max_drawdown_bps,
+        3000
+    );
+    let cfg = planner(dir.path(), cfg_settings.clone());
+    let mut arenas = autoresearch::open_arena(&c)?;
+    let now = 1_797_200_000_000;
+    let uncapped = arena::Ctx {
+        c: &c,
+        cfg: &cfg,
+        settings: &cfg_settings,
+        runner: &Fake,
+        now,
+        stop: &|| false,
+    };
+    assert!(
+        arena::ensure_partitions(
+            &uncapped,
+            &mut arenas,
+            date("2026-12-11"),
+            date("2026-12-11")
+        )?
+        .is_empty()
+    );
+    let v1 = arenas.active_partition(ArenaId::OptionsOpen)?.unwrap();
+    assert_eq!(v1.spec.validate[0].to, date("2026-12-11"));
+    let capped_runner = Capped(date("2026-07-02"));
+    let capped = arena::Ctx {
+        runner: &capped_runner,
+        now: now + 1,
+        ..uncapped
+    };
+    assert!(
+        arena::ensure_partitions(&capped, &mut arenas, date("2026-12-11"), date("2026-12-11"))?
+            .is_empty()
+    );
+    let v2 = arenas.active_partition(ArenaId::OptionsOpen)?.unwrap();
+    assert_eq!(v2.version, v1.version + 1);
+    assert_eq!(v2.spec.validate[0].to, date("2026-07-02"));
+    assert_eq!(v2.spec.validate[0].from, date("2026-01-03"));
+    cfg_settings.enabled = true;
     Ok(())
 }

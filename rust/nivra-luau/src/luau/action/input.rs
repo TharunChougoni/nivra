@@ -9,6 +9,25 @@ use super::{
 };
 use mlua::{Lua, LuaString, Table, Value};
 use nivra_core::quant::OptionKind;
+use std::collections::HashMap;
+
+const MAX_INTERNED_STRINGS: usize = 512;
+
+fn intern(
+    strings: &mut HashMap<String, LuaString>,
+    lua: &Lua,
+    text: &str,
+) -> mlua::Result<LuaString> {
+    if let Some(existing) = strings.get(text) {
+        return Ok(existing.clone());
+    }
+    if strings.len() >= MAX_INTERNED_STRINGS {
+        strings.clear();
+    }
+    let created = lua.create_string(text)?;
+    strings.insert(text.to_owned(), created.clone());
+    Ok(created)
+}
 
 fn int(value: i64) -> mlua::Result<Value> {
     let exact = value as f64;
@@ -197,21 +216,28 @@ pub(super) struct Input {
     abi: LuaString,
     call: LuaString,
     put: LuaString,
+    strings: HashMap<String, LuaString>,
     strict: Table,
     obs: Table,
+    options_shown: Option<bool>,
     prospects: Table,
     prospect_pool: Pool<ProspectTables>,
+    prospects_empty: bool,
     quotes: Table,
     quote_pool: Pool<Table>,
     positions: Table,
     held_pool: Pool<HeldTables>,
+    positions_empty: bool,
     instruments: Table,
     instrument_pool: Pool<Table>,
     /// What `instruments` holds, as `(key, tick_paise, lot_size)`.
     instruments_shown: Vec<(String, i64, u64)>,
     book: Table,
+    book_shown: Option<ActionBook>,
     sizing: Table,
+    sizing_shown: Option<ActionSizing>,
     costs: Table,
+    costs_shown: Option<ActionCosts>,
     options: Table,
     spot_bars: Table,
     bar_pool: Pool<Table>,
@@ -228,20 +254,27 @@ impl Input {
             abi: lua.create_string(ACTION_ABI)?,
             call: lua.create_string("CE")?,
             put: lua.create_string("PE")?,
+            strings: HashMap::new(),
             strict: strict.clone(),
             obs: record(lua, strict)?,
+            options_shown: None,
             prospects: container(lua)?,
             prospect_pool: Pool::new(),
+            prospects_empty: true,
             quotes: container(lua)?,
             quote_pool: Pool::new(),
             positions: container(lua)?,
             held_pool: Pool::new(),
+            positions_empty: true,
             instruments: container(lua)?,
             instrument_pool: Pool::new(),
             instruments_shown: Vec::new(),
             book: record(lua, strict)?,
+            book_shown: None,
             sizing: record(lua, strict)?,
+            sizing_shown: None,
             costs: record(lua, strict)?,
+            costs_shown: None,
             options: record(lua, strict)?,
             spot_bars: container(lua)?,
             bar_pool: Pool::new(),
@@ -284,6 +317,7 @@ impl Input {
         self.book(lua, &obs.book)?;
         self.sizing(&obs.sizing)?;
         self.costs(&obs.costs)?;
+        let has_options = obs.options.is_some();
         let options = match &obs.options {
             Some(view) => {
                 self.option_view(lua, view)?;
@@ -292,16 +326,26 @@ impl Input {
             None => Value::Boolean(false),
         };
         let n = &self.names;
-        set_fields(
-            &self.obs,
-            [(&n.at_ms, int(obs.at_ms)?), (&n.options, options)],
-        )?;
+        if self.options_shown == Some(has_options) {
+            set_fields(&self.obs, [(&n.at_ms, int(obs.at_ms)?)])?;
+        } else {
+            self.options_shown = None;
+            set_fields(
+                &self.obs,
+                [(&n.at_ms, int(obs.at_ms)?), (&n.options, options)],
+            )?;
+            self.options_shown = Some(has_options);
+        }
         Ok(self.obs.clone())
     }
 
     fn prospects(&mut self, lua: &Lua, prospects: &[ActionProspect<'_>]) -> mlua::Result<()> {
+        if prospects.is_empty() && self.prospects_empty {
+            return Ok(());
+        }
+        self.prospects_empty = false;
         let n = &self.names;
-        let (pool, strict) = (&mut self.prospect_pool, &self.strict);
+        let (pool, strict, strings) = (&mut self.prospect_pool, &self.strict, &mut self.strings);
         rewrite(&self.prospects, |array| {
             array.clear()?;
             for (index, p) in prospects.iter().enumerate() {
@@ -321,7 +365,7 @@ impl Input {
                 set_fields(
                     &tables.prospect,
                     [
-                        (&n.key, Value::String(lua.create_string(p.key)?)),
+                        (&n.key, Value::String(intern(strings, lua, p.key)?)),
                         (&n.rank, count(p.rank)?),
                         (&n.score, float(p.score)?),
                         (&n.features, Value::Table(tables.features.clone())),
@@ -330,12 +374,14 @@ impl Input {
                 array.raw_set(index + 1, &tables.prospect)?;
             }
             Ok(())
-        })
+        })?;
+        self.prospects_empty = prospects.is_empty();
+        Ok(())
     }
 
     fn quotes(&mut self, lua: &Lua, quotes: &[(&str, ActionQuote)]) -> mlua::Result<()> {
         let n = &self.names;
-        let (pool, strict) = (&mut self.quote_pool, &self.strict);
+        let (pool, strict, strings) = (&mut self.quote_pool, &self.strict, &mut self.strings);
         rewrite(&self.quotes, |map| {
             map.clear()?;
             for (index, (key, q)) in quotes.iter().enumerate() {
@@ -351,15 +397,20 @@ impl Input {
                         (&n.at_ms, int(q.at_ms)?),
                     ],
                 )?;
-                map.raw_set(*key, table)?;
+                let key = intern(strings, lua, key)?;
+                map.raw_set(key, table)?;
             }
             Ok(())
         })
     }
 
     fn positions(&mut self, lua: &Lua, positions: &[(&str, ActionHeld)]) -> mlua::Result<()> {
+        if positions.is_empty() && self.positions_empty {
+            return Ok(());
+        }
+        self.positions_empty = false;
         let n = &self.names;
-        let (pool, strict) = (&mut self.held_pool, &self.strict);
+        let (pool, strict, strings) = (&mut self.held_pool, &self.strict, &mut self.strings);
         rewrite(&self.positions, |map| {
             map.clear()?;
             for (index, (key, held)) in positions.iter().enumerate() {
@@ -388,10 +439,13 @@ impl Input {
                         (&n.exit_intent, Value::Table(tables.exit.clone())),
                     ],
                 )?;
-                map.raw_set(*key, &tables.held)?;
+                let key = intern(strings, lua, key)?;
+                map.raw_set(key, &tables.held)?;
             }
             Ok(())
-        })
+        })?;
+        self.positions_empty = positions.is_empty();
+        Ok(())
     }
 
     /// The instruments rarely change between calls, so an unchanged set
@@ -411,20 +465,21 @@ impl Input {
         // Forget the old set first, so a failed write is never skipped.
         self.instruments_shown.clear();
         let n = &self.names;
-        let (pool, strict) = (&mut self.instrument_pool, &self.strict);
+        let (pool, strict, strings) = (&mut self.instrument_pool, &self.strict, &mut self.strings);
         rewrite(&self.instruments, |map| {
             map.clear()?;
             for (index, i) in instruments.iter().enumerate() {
                 let table = pool.get(index, || record(lua, strict))?;
+                let key = intern(strings, lua, i.key)?;
                 set_fields(
                     table,
                     [
-                        (&n.key, Value::String(lua.create_string(i.key)?)),
+                        (&n.key, Value::String(key.clone())),
                         (&n.tick_paise, int(i.tick_paise)?),
                         (&n.lot_size, count(i.lot_size)?),
                     ],
                 )?;
-                map.raw_set(i.key, table)?;
+                map.raw_set(key, table)?;
             }
             Ok(())
         })?;
@@ -436,15 +491,17 @@ impl Input {
         Ok(())
     }
 
-    fn book(&self, lua: &Lua, book: &ActionBook) -> mlua::Result<()> {
+    fn book(&mut self, lua: &Lua, book: &ActionBook) -> mlua::Result<()> {
+        if self.book_shown == Some(*book) {
+            return Ok(());
+        }
+        self.book_shown = None;
+        let sleeve = intern(&mut self.strings, lua, book.sleeve.as_str())?;
         let n = &self.names;
         set_fields(
             &self.book,
             [
-                (
-                    &n.sleeve,
-                    Value::String(lua.create_string(book.sleeve.as_str())?),
-                ),
+                (&n.sleeve, Value::String(sleeve)),
                 (&n.equity_paise, int(book.equity_paise)?),
                 (&n.cash_paise, int(book.cash_paise)?),
                 (&n.open_positions, count(book.open_positions)?),
@@ -452,10 +509,16 @@ impl Input {
                 (&n.realised_today_paise, int(book.realised_today_paise)?),
                 (&n.drawdown_bps, count(book.drawdown_bps)?),
             ],
-        )
+        )?;
+        self.book_shown = Some(*book);
+        Ok(())
     }
 
-    fn sizing(&self, sizing: &ActionSizing) -> mlua::Result<()> {
+    fn sizing(&mut self, sizing: &ActionSizing) -> mlua::Result<()> {
+        if self.sizing_shown == Some(*sizing) {
+            return Ok(());
+        }
+        self.sizing_shown = None;
         let n = &self.names;
         set_fields(
             &self.sizing,
@@ -464,10 +527,16 @@ impl Input {
                 (&n.max_position_bps, count(sizing.max_position_bps)?),
                 (&n.max_positions, count(sizing.max_positions)?),
             ],
-        )
+        )?;
+        self.sizing_shown = Some(*sizing);
+        Ok(())
     }
 
-    fn costs(&self, costs: &ActionCosts) -> mlua::Result<()> {
+    fn costs(&mut self, costs: &ActionCosts) -> mlua::Result<()> {
+        if self.costs_shown == Some(*costs) {
+            return Ok(());
+        }
+        self.costs_shown = None;
         let n = &self.names;
         set_fields(
             &self.costs,
@@ -481,23 +550,24 @@ impl Input {
                 (&n.buy_bps, float(costs.buy_bps)?),
                 (&n.sell_bps, float(costs.sell_bps)?),
             ],
-        )
+        )?;
+        self.costs_shown = Some(*costs);
+        Ok(())
     }
 
     fn option_view(&mut self, lua: &Lua, view: &ActionOptionView<'_>) -> mlua::Result<()> {
         self.spot_bars(lua, &view.spot_bars)?;
         self.rows(lua, &view.rows)?;
+        let underlying_key = intern(&mut self.strings, lua, view.underlying_key)?;
+        let expiry = intern(&mut self.strings, lua, &view.expiry)?;
         let n = &self.names;
         set_fields(
             &self.options,
             [
-                (
-                    &n.underlying_key,
-                    Value::String(lua.create_string(view.underlying_key)?),
-                ),
+                (&n.underlying_key, Value::String(underlying_key)),
                 (&n.spot_paise, int(view.spot_paise)?),
                 (&n.spot_age_ms, int(view.spot_age_ms)?),
-                (&n.expiry, Value::String(lua.create_string(&view.expiry)?)),
+                (&n.expiry, Value::String(expiry)),
                 (&n.days_to_expiry, int(view.days_to_expiry)?),
                 (&n.expiry_day, Value::Boolean(view.expiry_day)),
                 (&n.atm_strike_paise, int(view.atm_strike_paise)?),
@@ -511,13 +581,19 @@ impl Input {
     /// A session's bars grow by one a minute, so a call writes only the bars
     /// after the ones the last call already wrote.
     fn spot_bars(&mut self, lua: &Lua, bars: &[ActionSpotBar]) -> mlua::Result<()> {
-        let same = self
-            .bars_shown
-            .iter()
-            .zip(bars)
-            .take_while(|(shown, bar)| shown == bar)
-            .count();
         let shown = self.bars_shown.len();
+        let same = if bars.len() >= shown && bars[..shown] == self.bars_shown[..] {
+            shown
+        } else {
+            self.bars_shown
+                .iter()
+                .zip(bars)
+                .take_while(|(shown, bar)| shown == bar)
+                .count()
+        };
+        if same == bars.len() && shown == bars.len() {
+            return Ok(());
+        }
         // Forget the bars about to change first, so a failed write is never
         // skipped.
         self.bars_shown.truncate(same);
@@ -546,7 +622,7 @@ impl Input {
 
     fn rows(&mut self, lua: &Lua, rows: &[ActionChainRow<'_>]) -> mlua::Result<()> {
         let n = &self.names;
-        let (pool, strict) = (&mut self.row_pool, &self.strict);
+        let (pool, strict, strings) = (&mut self.row_pool, &self.strict, &mut self.strings);
         let (call, put) = (&self.call, &self.put);
         rewrite(&self.rows, |array| {
             let shown = array.raw_len();
@@ -556,13 +632,11 @@ impl Input {
                     OptionKind::Call => call,
                     OptionKind::Put => put,
                 };
+                let instrument_key = intern(strings, lua, row.instrument_key)?;
                 set_fields(
                     table,
                     [
-                        (
-                            &n.instrument_key,
-                            Value::String(lua.create_string(row.instrument_key)?),
-                        ),
+                        (&n.instrument_key, Value::String(instrument_key)),
                         (&n.option, Value::String(option.clone())),
                         (&n.strike_paise, int(row.strike_paise)?),
                         (&n.offset, int(row.offset)?),

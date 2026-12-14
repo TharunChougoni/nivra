@@ -103,6 +103,37 @@ pub fn resolve_release(db: &mut Client, release: &ReleaseRef) -> Result<ReleaseI
     Ok(info)
 }
 
+/// Latest usable session date inside one complete release, read in a single
+/// repeatable-read snapshot.
+pub fn release_max_date(db: &mut Client, release: &ReleaseRef) -> Result<Option<NaiveDate>> {
+    let mut tx = read_only(db, Duration::from_secs(10))?;
+    let info = resolve_in(&mut tx, release, None)?;
+    let unit: Option<String> = tx
+        .query_one(
+            "SELECT manifest->>'unit' FROM research_history.releases WHERE release_id = $1",
+            &[&info.release_id],
+        )?
+        .get(0);
+    let max_date = match unit.as_deref() {
+        Some("day") => tx
+            .query_one(
+                "SELECT max(day) FROM research_history.daily_bars WHERE release_id = $1",
+                &[&info.release_id],
+            )?
+            .get(0),
+        Some("minute") => tx
+            .query_one(
+                "SELECT max(session) FROM research_history.option_sessions
+                 WHERE release_id = $1 AND usable",
+                &[&info.release_id],
+            )?
+            .get(0),
+        _ => None,
+    };
+    tx.commit()?;
+    Ok(max_date)
+}
+
 pub(super) fn read_only(db: &mut Client, budget: Duration) -> Result<Transaction<'_>> {
     let mut tx = db
         .build_transaction()

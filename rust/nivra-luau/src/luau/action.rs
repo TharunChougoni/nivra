@@ -17,7 +17,10 @@ use input::Input;
 use mlua::{Function, Table, Value};
 use nivra_core::{book::SleeveId, execution::Instrument, finance::Amount, quant::OptionKind};
 use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant};
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
+};
 
 pub use wire::{decode_ready, decode_reply, max_reply_bytes};
 
@@ -107,7 +110,7 @@ pub struct ActionOptionView<'a> {
     pub underlying_key: &'a str,
     pub spot_paise: i64,
     pub spot_age_ms: i64,
-    pub expiry: String,
+    pub expiry: Cow<'a, str>,
     pub days_to_expiry: i64,
     pub expiry_day: bool,
     pub atm_strike_paise: i64,
@@ -115,7 +118,7 @@ pub struct ActionOptionView<'a> {
     pub open_minute: i64,
     pub entries_today: u64,
     pub last_exit_at_ms: Option<i64>,
-    pub spot_bars: Vec<ActionSpotBar>,
+    pub spot_bars: Cow<'a, [ActionSpotBar]>,
     pub rows: Vec<ActionChainRow<'a>>,
 }
 

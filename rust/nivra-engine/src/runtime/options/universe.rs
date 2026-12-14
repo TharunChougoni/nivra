@@ -479,13 +479,39 @@ pub(crate) fn build(
     if parsed.is_empty() {
         return Err("option_contracts_empty".into());
     }
-    // The catalog holds one expiry: the nearest weekly that has not passed.
-    let expiry = parsed
-        .iter()
-        .map(|row| row.expiry)
-        .filter(|expiry| *expiry >= session)
-        .min()
-        .ok_or("option_expiry_past")?;
+    // The catalog holds one expiry: if the book still holds a contract expiring
+    // today, keep today's expiry so exits and settlement have its catalog. When
+    // flat (or holding no expiring contract), roll to the next weekly expiry
+    // (`expiry > session`), falling back to `>= session` only if no future
+    // expiry is listed yet.
+    let holds_expiring_today = held
+        .recorded
+        .values()
+        .any(|contract| contract.expiry == session)
+        || parsed
+            .iter()
+            .any(|row| row.expiry == session && held.keys.contains(&row.key));
+    let expiry = if holds_expiring_today {
+        parsed
+            .iter()
+            .map(|row| row.expiry)
+            .filter(|expiry| *expiry >= session)
+            .min()
+    } else {
+        parsed
+            .iter()
+            .map(|row| row.expiry)
+            .filter(|expiry| *expiry > session)
+            .min()
+            .or_else(|| {
+                parsed
+                    .iter()
+                    .map(|row| row.expiry)
+                    .filter(|expiry| *expiry >= session)
+                    .min()
+            })
+    }
+    .ok_or("option_expiry_past")?;
     let listed = parsed.len();
     parsed.retain(|row| row.expiry == expiry);
     if parsed.len() < listed {

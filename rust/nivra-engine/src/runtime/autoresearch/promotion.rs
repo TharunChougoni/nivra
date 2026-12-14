@@ -6,7 +6,7 @@ use super::arena::evidence_of;
 use super::settings::AutoresearchSettings;
 use crate::runtime::planner::PlannerConfig;
 use crate::runtime::strategy_library::qualification::{PublishedRung, Rungs};
-use crate::runtime::strategy_library::{self, Author, Library, acceptance, review};
+use crate::runtime::strategy_library::{self, Author, Library};
 use crate::runtime::{Config, Result};
 use nivra_core::qualification::Rung;
 use nivra_core::research::*;
@@ -47,7 +47,7 @@ fn note(arenas: &ArenaStore, p: &Promotion, kind: &str, reason: Option<&str>, no
 /// is idempotent: the library keeps the first entry for a version.
 pub(crate) fn flush_library(
     c: &Config,
-    cfg: &PlannerConfig,
+    _cfg: &PlannerConfig,
     store: &mut Store,
     arenas: &mut ArenaStore,
     now: i64,
@@ -55,7 +55,7 @@ pub(crate) fn flush_library(
     let library = Library::at(strategy_library::root(c)?);
     let mut registered = 0;
     for p in arenas.pending_library_registrations()? {
-        match register(c, cfg, store, arenas, &library, &p, now) {
+        match register(c, store, arenas, &library, &p, now) {
             Ok(()) => {
                 arenas.mark_registered_in_library(p.candidate_id, now)?;
                 note(arenas, &p, "library_registered", None, now);
@@ -89,7 +89,6 @@ pub(crate) fn flush_library(
 
 fn register(
     c: &Config,
-    cfg: &PlannerConfig,
     store: &Store,
     arenas: &ArenaStore,
     library: &Library,
@@ -130,23 +129,14 @@ fn register(
         }
         ArenaId::CashIntraday => {
             let report = report.ok_or("validation_report_missing")?;
-            let value: Value = serde_json::from_slice(&report)?;
-            let thresholds = cfg.strategy_acceptance.clone().unwrap_or_default();
-            let accepted = acceptance::accept_parsed(
+            library.register_intraday(
+                &source,
+                &params,
                 &report,
-                &value,
-                &nivra_core::replay::digest(&report),
-                &source,
-                &thresholds,
-            )
-            .map_err(|_| "library_acceptance_refused")?;
-            let review = review::review_source(
-                &source,
-                library.cached_review(&candidate.source_sha256).as_ref(),
+                blob["summary"].clone(),
+                author,
                 now,
-            )
-            .map_err(|_| "strategy_review_unsafe")?;
-            library.register(&accepted, &review, author, now)?;
+            )?;
         }
         arena => {
             let slot = arena.slot().ok_or("arena_slot_missing")?;
@@ -221,9 +211,7 @@ pub(crate) fn forward(
             .latest_scored(p.candidate_id, Tier::Validate)?
             .map(|e| evidence_of(e.evidence_blob.as_deref()))
             .transpose()?;
-        let policy = settings
-            .forward
-            .policy(p.arena, validated.map(|e| e.max_drawdown_bps));
+        let policy = settings.forward_policy(p.arena, validated.map(|e| e.max_drawdown_bps));
         let expected = Expectation {
             daily_mean: p.expected_daily_net.to_f64(),
             daily_sd: p.expected_sd.to_f64(),
@@ -341,7 +329,7 @@ pub(crate) fn publish_rungs(
                 p.reason.clone()
             },
             clean_sessions: sessions,
-            required_sessions: settings.forward.policy(p.arena, None).min_sessions as u32,
+            required_sessions: settings.forward_policy(p.arena, None).min_sessions as u32,
             at_ms: p.since_ms,
         });
     }

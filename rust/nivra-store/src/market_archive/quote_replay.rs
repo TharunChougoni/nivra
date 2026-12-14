@@ -87,6 +87,36 @@ pub fn quote_replay_coverage(
         }))
 }
 
+/// Which sessions in `sessions` have at least one replayable `quote_obs` row
+/// at or before `watermark`.
+pub fn quote_obs_sessions_in(
+    db: &mut ArchiveClient,
+    sessions: &[chrono::NaiveDate],
+    watermark: i64,
+) -> Result<Vec<chrono::NaiveDate>> {
+    let stmt = db.prepare(
+        "SELECT EXISTS (
+             SELECT 1 FROM quote_obs
+             WHERE receipt_ms BETWEEN $1 AND $2 AND receipt_id <= $3
+               AND purpose IN (1, 2, 3) AND source_ms <= receipt_ms
+             LIMIT 1
+         )",
+    )?;
+    let mut present = Vec::new();
+    for &day in sessions {
+        let Some(next) = day.succ_opt() else {
+            continue;
+        };
+        let from_ms = nivra_core::time::ist_midnight_ms(day);
+        let to_ms = nivra_core::time::ist_midnight_ms(next) - 1;
+        let has: bool = db.query_one(&stmt, &[&from_ms, &to_ms, &watermark])?.get(0);
+        if has {
+            present.push(day);
+        }
+    }
+    Ok(present)
+}
+
 /// Own the connection so the iterator can outlive a call without borrowing
 /// itself. Dropping it closes any open cursor and rolls back the read-only
 /// transaction. REST and pushed receipts are merged by receipt clock, so a

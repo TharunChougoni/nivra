@@ -132,7 +132,7 @@ impl<'a> Simulation<'a> {
                 Some((model, SpreadScale::Double)),
                 sale_credit_bps,
             )),
-            None => boundaries
+            None => qualification
                 .map(|_| Book::new_with_policy(request.capital, adverse, None, sale_credit_bps)),
         };
         Self {
@@ -301,6 +301,7 @@ impl<'a> Simulation<'a> {
             } else if self.request.spread_model.is_some() {
                 Some(final_fold)
             } else {
+                self.stress_folds.push(final_fold);
                 None
             }
         } else {

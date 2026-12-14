@@ -674,6 +674,151 @@ fn e2e_options_strategy_worker_starts_isolated_from_cash_sleeve() {
 }
 
 #[test]
+fn e2e_options_universe_rolls_expiry_day_when_flat_and_keeps_held_expiry() {
+    use crate::runtime::options::universe::{HeldContracts, SpotQuote, build};
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(dir.path());
+    c.session = "2026-12-15".parse().unwrap();
+    c.nifty_options.enabled = true;
+    c.nifty_options.expected_lot_size = Some(65);
+
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-15T09:20:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let spot = SpotQuote {
+        key: c.nifty_options.underlying_key.clone(),
+        price: Price::parse("25000.00").unwrap(),
+        source_at: now - 500,
+        received_at: now - 100,
+    };
+    let expiry_ms = |date: &str| {
+        chrono::DateTime::parse_from_rfc3339(&format!("{date}T15:30:00+05:30"))
+            .unwrap()
+            .timestamp_millis()
+    };
+    let contract_row = |key: &str, symbol: &str, expiry: &str, kind: &str| {
+        json!({
+            "segment": "NSE_FO",
+            "exchange": "NSE",
+            "instrument_type": kind,
+            "underlying_key": c.nifty_options.underlying_key,
+            "underlying_symbol": c.nifty_options.underlying_symbol,
+            "instrument_key": key,
+            "trading_symbol": symbol,
+            "expiry": expiry,
+            "strike_price": 25000,
+            "lot_size": 65,
+            "minimum_lot": 65,
+            "tick_size": 5,
+            "freeze_quantity": 1755,
+            "weekly": true,
+        })
+    };
+    let bod_row = |key: &str, expiry: &str, kind: &str| {
+        json!({
+            "segment": "NSE_FO",
+            "exchange": "NSE",
+            "instrument_type": kind,
+            "underlying_key": c.nifty_options.underlying_key,
+            "underlying_symbol": c.nifty_options.underlying_symbol,
+            "instrument_key": key,
+            "expiry": expiry_ms(expiry),
+            "strike_price": 25000,
+            "lot_size": 65,
+            "minimum_lot": 65,
+            "tick_size": 5,
+            "freeze_quantity": 1755,
+            "weekly": true,
+        })
+    };
+    let encode_bod = |rows: Value| -> Vec<u8> {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&serde_json::to_vec(&rows).unwrap()).unwrap();
+        gz.finish().unwrap()
+    };
+
+    let today_key = "NSE_FO|40001";
+    let next_key = "NSE_FO|40002";
+    let contract_body = json!({
+        "status": "success",
+        "data": [
+            contract_row(today_key, "NIFTY 25000 CE 15 DEC 26", "2026-12-15", "CE"),
+            contract_row(next_key, "NIFTY 25000 CE 22 DEC 26", "2026-12-22", "CE"),
+        ],
+    })
+    .to_string();
+    let bod = encode_bod(json!([
+        bod_row(today_key, "2026-12-15", "CE"),
+        bod_row(next_key, "2026-12-22", "CE"),
+    ]));
+
+    // 1. Flat on expiry day rolls to the next weekly expiry (`2026-12-22`).
+    let flat = build(
+        &c,
+        spot.clone(),
+        &contract_body,
+        &bod,
+        now,
+        &HeldContracts::default(),
+    )
+    .unwrap();
+    assert_eq!(flat.expiry.to_string(), "2026-12-22");
+    assert_eq!(flat.contracts.len(), 1);
+    assert_eq!(flat.contracts[0].key, next_key);
+
+    // 2. Holding a recorded contract expiring today retains today's expiry (`2026-12-15`).
+    let mut held_recorded = HeldContracts::default();
+    held_recorded.keys.insert(today_key.to_owned());
+    held_recorded.recorded.insert(
+        today_key.to_owned(),
+        nivra_core::market::OptionContract {
+            key: today_key.to_owned(),
+            symbol: "NIFTY 25000 CE 15 DEC 26".into(),
+            underlying_key: c.nifty_options.underlying_key.clone(),
+            underlying_symbol: c.nifty_options.underlying_symbol.clone(),
+            expiry: nivra_core::time::ExchangeDate::parse("2026-12-15").unwrap(),
+            strike: Price::parse("25000").unwrap(),
+            option: nivra_core::market::InstrumentKind::Call,
+            lot_size: 65,
+            tick: Price::parse("0.05").unwrap(),
+            freeze_quantity: Some(1755),
+            weekly: true,
+        },
+    );
+    let kept = build(&c, spot.clone(), &contract_body, &bod, now, &held_recorded).unwrap();
+    assert_eq!(kept.expiry.to_string(), "2026-12-15");
+    assert_eq!(kept.contracts.len(), 1);
+    assert_eq!(kept.contracts[0].key, today_key);
+
+    // 3. Holding only the expiring key (before a recorded contract is available) also retains today.
+    let mut held_key_only = HeldContracts::default();
+    held_key_only.keys.insert(today_key.to_owned());
+    let kept_by_key = build(&c, spot.clone(), &contract_body, &bod, now, &held_key_only).unwrap();
+    assert_eq!(kept_by_key.expiry.to_string(), "2026-12-15");
+
+    // 4. Flat when only today's expiry is listed falls back to `>= session`.
+    let only_today_body = json!({
+        "status": "success",
+        "data": [contract_row(today_key, "NIFTY 25000 CE 15 DEC 26", "2026-12-15", "CE")],
+    })
+    .to_string();
+    let only_today_bod = encode_bod(json!([bod_row(today_key, "2026-12-15", "CE")]));
+    let fallback = build(
+        &c,
+        spot,
+        &only_today_body,
+        &only_today_bod,
+        now,
+        &HeldContracts::default(),
+    )
+    .unwrap();
+    assert_eq!(fallback.expiry.to_string(), "2026-12-15");
+}
+
+#[test]
 fn e2e_strategy_check_and_receipt_replay_reconciliation() {
     let dir = tempfile::tempdir().unwrap();
     let src_path = dir.path().join("strategy.luau");

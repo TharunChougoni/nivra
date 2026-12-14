@@ -6,55 +6,60 @@
 				"enabled": true,
 				"history_from": "2016-01-01",
 				"validate_months": 6,
-				"look_budget": 30,
+				"look_budget": 10,
 				"roll_months": 3,
-				"forward_capacity": 6
+				"forward_capacity": 6,
+				"max_drawdown_bps": 2500
 			},
 			"cash_intraday": {
 				"enabled": true,
 				"history_from": "2026-01-02",
 				"validate_months": 2,
-				"look_budget": 30,
+				"look_budget": 10,
 				"roll_months": 3,
 				"forward_capacity": 6,
 				"universe_size": 50,
-				"decision_latency_ms": 50
+				"decision_latency_ms": 50,
+				"max_drawdown_bps": 1500
 			},
 			"options:open": {
 				"enabled": true,
 				"history_from": "2021-05-24",
 				"validate_months": 6,
-				"look_budget": 30,
+				"look_budget": 10,
 				"roll_months": 3,
 				"forward_capacity": 6,
-				"spread_bps": 10
+				"spread_bps": 10,
+				"max_drawdown_bps": 3000
 			},
 			"options:midday": {
 				"enabled": true,
 				"history_from": "2021-05-24",
 				"validate_months": 6,
-				"look_budget": 30,
+				"look_budget": 10,
 				"roll_months": 3,
 				"forward_capacity": 6,
-				"spread_bps": 10
+				"spread_bps": 10,
+				"max_drawdown_bps": 3000
 			},
 			"options:afternoon": {
 				"enabled": true,
 				"history_from": "2021-05-24",
 				"validate_months": 6,
-				"look_budget": 30,
+				"look_budget": 10,
 				"roll_months": 3,
 				"forward_capacity": 6,
-				"spread_bps": 10
+				"spread_bps": 10,
+				"max_drawdown_bps": 3000
 			}
 		},
 		"gates": {
-			"min_dsr": 0.95,
+			"min_dsr": 0.85,
 			"min_dates": 60,
-			"max_drawdown_bps": 300,
+			"max_drawdown_bps": 1500,
 			"min_trades": 10,
 			"min_active_sessions": 5,
-			"validate_alpha": 0.05,
+			"validate_alpha": 0.15,
 			"min_validate_sharpe_ratio": 0.5,
 			"max_family_look_share": 0.4
 		},

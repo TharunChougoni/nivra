@@ -195,6 +195,13 @@ pub fn last_daily_bar_day(db: &mut Client) -> Result<Option<NaiveDate>> {
     Ok(db.query_one("SELECT max(day) FROM daily_bars", &[])?.get(0))
 }
 
+pub fn last_minute_bar_day(db: &mut Client) -> Result<Option<NaiveDate>> {
+    let max_ms: Option<i64> = db
+        .query_one("SELECT max(bar_ms) FROM minute_bars", &[])?
+        .get(0);
+    Ok(max_ms.map(nivra_core::time::ist_date))
+}
+
 pub fn latest_daily_bars(
     db: &mut Client,
     keys: &[&str],

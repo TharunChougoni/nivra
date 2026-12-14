@@ -82,10 +82,11 @@ calendar and source caveats are in
 
 The option gate is separate from the cash gate. Only the
 shortlist of one Nifty weekly expiry, resolved from the contract API and the BOD
-join, is tradeable: the nearest weekly that has not expired. Nifty weeklies
-expire on Tuesday, so from Wednesday that is next week's. Monthly contracts are
-not weekly and never enter it, so in a monthly expiry week the shortlist is the
-following weekly. Each
+join, is tradeable: the nearest weekly after the session when flat (so weekly
+expiry day rolls straight to next week's expiry), or today's expiring weekly
+while the book still holds a contract expiring today. Nifty weeklies expire on
+Tuesday. Monthly contracts are not weekly and never enter it, so in a monthly
+expiry week the shortlist is the following weekly. Each
 option order must:
 
 - be a Call or Put on the configured Nifty underlying,
@@ -152,9 +153,11 @@ gate checks the original quote, depth, cash, fees, stop and target again. The
 stop, target, time exit and expiry handling run in Rust on each held quote, with
 no strategy call.
 
-The mandate admits weekly contracts and no buy on expiry day. The options sleeve
-therefore opens nothing on expiry day. In a monthly expiry week it trades the
-following weekly.
+The mandate admits weekly contracts and no buy on a contract's own expiry day.
+When the options sleeve is flat on weekly expiry day, the shortlist rolls to the
+next weekly expiry so the sleeve can keep trading; when it still holds an
+expiring contract, the shortlist stays on today's expiry for exits and
+settlement. In a monthly expiry week it trades the following weekly.
 
 The desk lane chooses which of the configured strategies runs, or stands the
 sleeve down. See [who enters option positions](AGENT.md#who-enters-option-positions).
