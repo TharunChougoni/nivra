@@ -127,8 +127,17 @@ export function createApi({ fetchImpl, getToken, onUnauthorized }: ApiOptions) {
       get<AlertsResponse>("/api/v1/alerts" + query(parameters)),
     agent: (parameters?: Query) =>
       get<AgentResponse>("/api/v1/agent" + query(parameters)),
+    agentTranscriptPath: (parameters: Query) =>
+      "/api/v1/agent/transcript" + query(parameters),
     agentTranscript: (parameters: Query) =>
       get<AgentTranscript>("/api/v1/agent/transcript" + query(parameters)),
+    peek: <T>(path: string): { etag: string | null; body: T } | null => {
+      const entry = cache.get(path);
+      return entry ? { etag: entry.etag, body: entry.body as T } : null;
+    },
+    prime: (path: string, etag: string | null, body: unknown) => {
+      if (!cache.has(path) && getToken()) cacheSet(path, { etag, body });
+    },
     performance: () =>
       get<import("./types").ResultRows<import("./types").PerformanceRow>>(
         "/api/v1/sleeves/performance",

@@ -3,8 +3,8 @@ import { MessagesSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useWindow, useWorkspace } from "../../app/workspace";
 import { hrefFor, laneHref, navigate } from "../../app/router";
-import { useRead, useRevision } from "../../reads";
-import type { AgentTranscript } from "../../types";
+import { useRevision } from "../../reads";
+import type { AgentTranscript, LoadState } from "../../types";
 import { duration, usd } from "../../data";
 import { LANE_ORDER, instrumentIndex, laneStats } from "../../model";
 import { LANES, laneLabel } from "../../labels";
@@ -12,7 +12,131 @@ import { cn } from "../../ui/cn";
 import { DURATION, EASE_OUT, prefersReducedMotion } from "../../ui/motion";
 import { Button, Empty, IconButton, Loadable } from "../../ui/primitives";
 import { Exchange } from "./Transcript";
+import { liveRuns } from "./blocks";
 import { LiveNow, TurnRow } from "./parts";
+
+/**
+ * Stale-while-revalidate transcript reader:
+ * 1. Synchronously serves the in-memory API cache on lane switches / return
+ *    navigation (0 ms, no skeleton flash).
+ * 2. Hydrates from tab-local IndexedDB on page reloads and primes the ETag so
+ *    the background revalidation returns 304 when unchanged.
+ * 3. Revalidates immediately on mount, `agent_turns` revision changes, and
+ *    completed live tool/run steps for this lane.
+ */
+function useLaneTranscript(lane: string, limit: number) {
+  const [state, app] = useWorkspace();
+  const revision = useRevision("agent_turns");
+  const path = app.api.agentTranscriptPath({ lane, limit });
+  const cacheKey = `${state.summary?.binding ?? ""}|${path}`;
+
+  // Track completed live steps / run endings on this lane so returning or
+  // watching a live run pulls newer tool calls promptly instead of waiting for
+  // the 5 s summary refresh.
+  const liveSignal = useMemo(() => {
+    const run = liveRuns(state.events).find((r) => r.lane === lane);
+    if (!run) return "";
+    const finishedTools = run.steps.filter(
+      (s) => s.kind === "tool" && s.status !== "running",
+    ).length;
+    return `${run.run}:${run.ended ? 1 : 0}:${finishedTools}`;
+  }, [state.events, lane]);
+
+  const [throttledLive, setThrottledLive] = useState(liveSignal);
+  useEffect(() => {
+    if (!liveSignal || liveSignal === throttledLive) return;
+    if (liveSignal.includes(":1:")) {
+      setThrottledLive(liveSignal);
+      return;
+    }
+    const timer = setTimeout(() => setThrottledLive(liveSignal), 1500);
+    return () => clearTimeout(timer);
+  }, [liveSignal, throttledLive]);
+
+  const peeked = state.token ? app.api.peek<AgentTranscript>(path)?.body ?? null : null;
+  const [read, setRead] = useState<{
+    lane: string;
+    value: AgentTranscript | null;
+    state: LoadState;
+  }>(() => ({
+    lane,
+    value: peeked,
+    state: peeked ? (peeked.unavailable ? "unavailable" : "ready") : "idle",
+  }));
+
+  useEffect(() => {
+    let active = true;
+    let settled = false;
+    if (!state.token) {
+      setRead({ lane, value: null, state: "idle" });
+      return;
+    }
+    const fetchFresh = () =>
+      app.api
+        .agentTranscript({ lane, limit })
+        .then((value) => {
+          if (!active) return;
+          settled = true;
+          setRead({
+            lane,
+            value,
+            state: value?.unavailable ? "unavailable" : "ready",
+          });
+          if (value && !value.unavailable) {
+            const etag = app.api.peek<AgentTranscript>(path)?.etag ?? null;
+            void app.transcriptCache.put(cacheKey, { etag, body: value });
+          }
+        })
+        .catch(() => {
+          if (!active) return;
+          settled = true;
+          setRead((prev) =>
+            prev.lane === lane && prev.value
+              ? prev
+              : { lane, value: null, state: "error" },
+          );
+        });
+
+    const mem = app.api.peek<AgentTranscript>(path)?.body ?? null;
+    if (mem) {
+      setRead({
+        lane,
+        value: mem,
+        state: mem.unavailable ? "unavailable" : "ready",
+      });
+      void fetchFresh();
+    } else {
+      setRead((prev) =>
+        prev.lane === lane && prev.value
+          ? { ...prev, state: "loading" }
+          : { lane, value: null, state: "loading" },
+      );
+      // Hydrate from IndexedDB (~5 ms) and prime the ETag first so a hot
+      // reload renders immediately and revalidates with If-None-Match (304).
+      void app.transcriptCache
+        .get(cacheKey)
+        .catch(() => null)
+        .then((cached) => {
+          if (!active) return;
+          if (!settled && cached?.body) {
+            app.api.prime(path, cached.etag, cached.body);
+            setRead({
+              lane,
+              value: cached.body,
+              state: cached.body.unavailable ? "unavailable" : "ready",
+            });
+          }
+          return fetchFresh();
+        });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [state.token, lane, limit, path, cacheKey, revision, throttledLive]);
+
+  return read;
+}
 
 /**
  * One lane's conversation as a full reading view below the top bar. Close,
@@ -24,11 +148,7 @@ export function LaneReader({ lane, turn }: { lane: string; turn?: string }) {
   const thread = useRef<HTMLDivElement>(null);
   const [limit, setLimit] = useState(20);
   const [focused, setFocused] = useState<string | undefined>(turn);
-  const revision = useRevision("agent_turns");
-  const read = useRead<AgentTranscript>(
-    (api) => api.agentTranscript({ lane, limit }),
-    `${lane}|${limit}|${revision}`,
-  );
+  const read = useLaneTranscript(lane, limit);
   const stats = useMemo(
     () => laneStats(state.agent?.turns, state.agent?.usage),
     [state.agent],
@@ -168,11 +288,11 @@ export function LaneReader({ lane, turn }: { lane: string; turn?: string }) {
             <Loadable state={read.state} hasValue={!!read.value} rows={10}>
               {exchanges.length ? (
                 <div className="space-y-12">
-                  {exchanges.map((x, i) => (
+                  {exchanges.map((x) => (
                     <Exchange
                       key={`${x.session}-${x.at_ms}`}
                       exchange={x}
-                      id={`x-${lane}-${i}`}
+                      id={`x-${lane}-${x.session}-${x.at_ms}`}
                       index={index}
                       session={sessionsById.get(x.session)}
                     />

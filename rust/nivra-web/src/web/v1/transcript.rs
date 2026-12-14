@@ -6,7 +6,80 @@ use super::journal::{self, Journal, Project};
 use super::*;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+
+/// Bounded server-side cache of folded, redacted, pre-gzipped transcript
+/// responses so unchanged reads return 304 in <1 ms and reloads skip re-folding
+/// and re-compressing megabytes of session JSONL.
+const MAX_TRANSCRIPT_CACHE: usize = 8;
+
+type FileMetaStamp = Option<(u64, u64, u64, i64, i64)>;
+
+#[derive(Clone, PartialEq, Eq)]
+struct TranscriptCacheKey {
+    lane: String,
+    limit: usize,
+    offset: usize,
+    text_cap: usize,
+    args_cap: usize,
+    gzip_min_bytes: usize,
+    older_files: bool,
+    files: Vec<(PathBuf, FileMetaStamp)>,
+}
+
+struct CachedTranscript {
+    key: TranscriptCacheKey,
+    etag: String,
+    plain: Vec<u8>,
+    gz: Option<Vec<u8>>,
+}
+
+static TRANSCRIPT_CACHE: Mutex<VecDeque<CachedTranscript>> = Mutex::new(VecDeque::new());
+
+fn file_meta_stamp(path: &Path) -> FileMetaStamp {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map(|meta| {
+            (
+                meta.dev(),
+                meta.ino(),
+                meta.len(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+            )
+        })
+}
+
+fn reply_from_cached(head: &str, entry: &CachedTranscript) -> Response {
+    let matched = values(head, "if-none-match") == [entry.etag.as_str()];
+    let mut reply = response(
+        if matched {
+            "304 Not Modified"
+        } else {
+            "200 OK"
+        },
+        "application/json",
+        "",
+    );
+    reply.cache = Cow::Borrowed("private, no-cache");
+    reply.etag = Some(entry.etag.clone());
+    reply.vary = true;
+    if !matched {
+        if let Some(gz) = entry
+            .gz
+            .as_ref()
+            .filter(|_| super::super::accepts_gzip(head))
+        {
+            reply.body = gz.clone();
+            reply.encoding = Some("gzip");
+        } else {
+            reply.body = entry.plain.clone();
+        }
+    }
+    reply
+}
 
 /// Newest session files read per lane.
 const MAX_FILES: usize = 16;
@@ -664,6 +737,27 @@ pub(crate) fn agent_transcript(
         text: settings.transcript_text_max_bytes,
         args: settings.transcript_args_max_bytes,
     };
+    let cache_key = TranscriptCacheKey {
+        lane: lane.to_owned(),
+        limit,
+        offset,
+        text_cap: caps.text,
+        args_cap: caps.args,
+        gzip_min_bytes: settings.gzip_min_bytes,
+        older_files,
+        files: files
+            .iter()
+            .map(|(path, _, _)| (path.clone(), file_meta_stamp(path)))
+            .collect(),
+    };
+    if let Ok(mut cache) = TRANSCRIPT_CACHE.lock()
+        && let Some(pos) = cache.iter().position(|entry| entry.key == cache_key)
+        && let Some(entry) = cache.remove(pos)
+    {
+        let reply = reply_from_cached(head, &entry);
+        cache.push_back(entry);
+        return reply;
+    }
     let read = journal::with_journal_list(&files, |held: &[&Journal]| {
         let (turns, sessions) = held.split_last().expect("the turn journal is last");
         let mut folder = Folder::default();
@@ -707,7 +801,26 @@ pub(crate) fn agent_transcript(
         })
     });
     match read {
-        Ok(body) => json_reply(head, body),
+        Ok(body) => {
+            let plain = crate::transcript::redact(&body).to_string().into_bytes();
+            let etag = format!("\"{}\"", &digest(&plain)[..16]);
+            let gz = (plain.len() > settings.gzip_min_bytes).then(|| super::super::gzip(&plain, 1));
+            let entry = CachedTranscript {
+                key: cache_key,
+                etag,
+                plain,
+                gz,
+            };
+            let reply = reply_from_cached(head, &entry);
+            if let Ok(mut cache) = TRANSCRIPT_CACHE.lock() {
+                cache.retain(|existing| existing.key != entry.key);
+                if cache.len() >= MAX_TRANSCRIPT_CACHE {
+                    cache.pop_front();
+                }
+                cache.push_back(entry);
+            }
+            reply
+        }
         Err(_) => unavailable(),
     }
 }

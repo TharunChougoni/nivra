@@ -1,4 +1,4 @@
-import type { SeriesResponse } from "./types";
+import type { AgentTranscript, SeriesResponse } from "./types";
 export type BrowserWindow = Pick<
   Window,
   "sessionStorage" | "crypto" | "indexedDB" | "document" | "fetch"
@@ -6,10 +6,20 @@ export type BrowserWindow = Pick<
 export interface CachedEvidence {
   body: SeriesResponse;
 }
+export interface CachedTranscript {
+  etag: string | null;
+  body: AgentTranscript;
+}
 interface CacheRecord {
   key: string;
   tab: string;
   payload: CachedEvidence;
+  saved_at: number;
+}
+interface TranscriptRecord {
+  key: string;
+  tab: string;
+  payload: CachedTranscript;
   saved_at: number;
 }
 export interface EvidenceCache {
@@ -19,13 +29,18 @@ export interface EvidenceCache {
     payload: CachedEvidence,
     metadata?: { binding?: string; kind?: string; instrument?: string },
   ): Promise<boolean>;
+  getTranscript?(key: string): Promise<CachedTranscript | null>;
+  putTranscript?(key: string, payload: CachedTranscript): Promise<boolean>;
   clear(): Promise<unknown>;
   close?(): void;
 }
-// Bounded, tab-local chart evidence cache. Records never contain credentials,
-// account payloads or trading controls; every cache hit must be shown as stale.
+// Bounded, tab-local chart evidence and redacted transcript cache. Records
+// never contain credentials, account payloads or trading controls.
 const DATABASE = "nivra-evidence-v1";
+const DB_VERSION = 2;
 const STORE = "series";
+const TRANSCRIPTS = "transcripts";
+const TRANSCRIPT_LIMIT = 8;
 
 function tabId(win: BrowserWindow) {
   const key = "nivraEvidenceTab";
@@ -66,12 +81,17 @@ export function createEvidenceCache(win: BrowserWindow, { limit = 24 } = {}) {
     if (!win.indexedDB) return Promise.resolve(null);
     if (database) return database;
     database = new Promise((resolve) => {
-      const value = win.indexedDB.open(DATABASE, 1);
+      const value = win.indexedDB.open(DATABASE, DB_VERSION);
       value.onupgradeneeded = () => {
-        const store = value.result.createObjectStore(STORE, {
-          keyPath: "key",
-        });
-        store.createIndex("tab", "tab", { unique: false });
+        const db = value.result;
+        if (!db.objectStoreNames.contains(STORE)) {
+          const store = db.createObjectStore(STORE, { keyPath: "key" });
+          store.createIndex("tab", "tab", { unique: false });
+        }
+        if (!db.objectStoreNames.contains(TRANSCRIPTS)) {
+          const store = db.createObjectStore(TRANSCRIPTS, { keyPath: "key" });
+          store.createIndex("tab", "tab", { unique: false });
+        }
       };
       value.onsuccess = () => {
         value.result.onversionchange = () => value.result.close();
@@ -124,6 +144,49 @@ export function createEvidenceCache(win: BrowserWindow, { limit = 24 } = {}) {
         return false;
       }
     },
+    async getTranscript(key: string): Promise<CachedTranscript | null> {
+      const db = await open();
+      if (!db || !db.objectStoreNames.contains(TRANSCRIPTS)) return null;
+      try {
+        const store = db
+          .transaction(TRANSCRIPTS, "readonly")
+          .objectStore(TRANSCRIPTS);
+        const record = await request<TranscriptRecord | undefined>(
+          store.get(`${id}|${key}`),
+        );
+        return record?.tab === id ? (record.payload ?? null) : null;
+      } catch {
+        return null;
+      }
+    },
+    async putTranscript(key: string, payload: CachedTranscript) {
+      const db = await open();
+      if (!db || !db.objectStoreNames.contains(TRANSCRIPTS)) return false;
+      try {
+        const transaction = db.transaction(TRANSCRIPTS, "readwrite");
+        const store = transaction.objectStore(TRANSCRIPTS);
+        store.put({
+          key: `${id}|${key}`,
+          tab: id,
+          saved_at: Date.now(),
+          payload,
+        });
+        if (!(await complete(transaction))) return false;
+        const pruneTx = db.transaction(TRANSCRIPTS, "readwrite");
+        const pruneStore = pruneTx.objectStore(TRANSCRIPTS);
+        const rows =
+          (await request<TranscriptRecord[]>(
+            pruneStore.index("tab").getAll(id),
+          )) || [];
+        rows
+          .sort((a, b) => Number(b.saved_at) - Number(a.saved_at))
+          .slice(TRANSCRIPT_LIMIT)
+          .forEach((row) => pruneStore.delete(row.key));
+        return complete(pruneTx);
+      } catch {
+        return false;
+      }
+    },
     async prune() {
       const db = await open();
       if (!db) return false;
@@ -145,11 +208,18 @@ export function createEvidenceCache(win: BrowserWindow, { limit = 24 } = {}) {
       const db = await open();
       if (!db) return false;
       try {
-        const transaction = db.transaction(STORE, "readwrite");
-        const store = transaction.objectStore(STORE);
-        const rows =
-          (await request<CacheRecord[]>(store.index("tab").getAll(id))) || [];
-        rows.forEach((row) => store.delete(row.key));
+        const stores = [STORE, TRANSCRIPTS].filter((name) =>
+          db.objectStoreNames.contains(name),
+        );
+        if (!stores.length) return true;
+        const transaction = db.transaction(stores, "readwrite");
+        for (const name of stores) {
+          const store = transaction.objectStore(name);
+          const rows =
+            (await request<{ key: string }[]>(store.index("tab").getAll(id))) ||
+            [];
+          rows.forEach((row) => store.delete(row.key));
+        }
         return complete(transaction);
       } catch {
         return false;

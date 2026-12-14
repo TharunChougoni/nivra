@@ -8,7 +8,7 @@ import {
   X,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type {
   AgentTurn,
   TranscriptExchange,
@@ -420,7 +420,7 @@ export function stillWorking(
 }
 
 /** One brief → model exchange, laid out like an agent chat thread. */
-export function Exchange({
+export const Exchange = memo(function Exchange({
   exchange,
   id,
   index,
@@ -501,4 +501,4 @@ export function Exchange({
       {exchange.turn && <Meta turn={exchange.turn} index={index} />}
     </m.article>
   );
-}
+});

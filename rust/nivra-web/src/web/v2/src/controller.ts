@@ -717,15 +717,29 @@ export function createController(
   }
   const visible = () => {
     if (win.document.hidden || !state.meta) return;
-    void reload("all");
+    void reload("changed");
     if (chartDeferred) {
       chartDeferred = false;
       loadSeries();
     }
   };
+  const transcriptCache = {
+    get: async (key: string) => {
+      if (!state.token || !evidence.getTranscript) return null;
+      return evidence.getTranscript(key);
+    },
+    put: async (
+      key: string,
+      payload: { etag: string | null; body: import("./types").AgentTranscript },
+    ) => {
+      if (!state.token || !evidence.putTranscript) return false;
+      return evidence.putTranscript(key, payload);
+    },
+  };
   win.document.addEventListener("visibilitychange", visible);
   return {
     api,
+    transcriptCache,
     getSnapshot: () => state,
     subscribe: (fn: () => void) => {
       listeners.add(fn);
