@@ -639,7 +639,12 @@ impl Controller {
         let events = Inbox::new();
         let runs = sleeve_runs(
             strategy_runner(c, event_config.as_ref(), events.notify())?,
-            option_inputs::runner(c, event_config.as_ref(), events.notify())?,
+            option_inputs::runner(
+                c,
+                event_config.as_ref(),
+                p.options_authority,
+                events.notify(),
+            )?,
         );
         let choice_watch = watch_strategy_choices(c, !runs.is_empty(), events.notify());
         let quote_reads = quotes::QuoteReads::start(c, events.notify())?;
@@ -1203,6 +1208,11 @@ impl Controller {
         if let Some(current) = self.p.options_authority
             && current.advance(&schedule, minute, now, flat) == current
         {
+            if let nivra_core::book::OptionsAuthority::Active { slot, .. } = current
+                && let Some(run) = self.runs.get_mut(&SleeveId::Options)
+            {
+                run.set_policy_slot(Some(slot));
+            }
             return Ok(());
         }
         let tx = self

@@ -14,15 +14,20 @@ use serde_json::{Value, json};
 pub(super) fn runner(
     c: &Config,
     cfg: Option<&planner::PlannerConfig>,
+    initial_authority: Option<OptionsAuthority>,
     notify: Notify,
 ) -> Result<Option<super::super::strategy_run::StrategyRun>> {
     let Some(cfg) = cfg.filter(|cfg| cfg.runs_options(c)) else {
         return Ok(None);
     };
+    let slot = match initial_authority {
+        Some(OptionsAuthority::Active { slot, .. }) => Some(slot),
+        _ => None,
+    };
     Ok(Some(super::super::strategy_run::StrategyRun::new(
         crate::runtime::strategy_library::Library::at(crate::runtime::strategy_library::root(c)?),
         cfg.effective_strategy_worker(),
-        cfg.sleeve_policy(SleeveId::Options)?,
+        cfg.sleeve_policy(SleeveId::Options)?.with_slot(slot),
         Some(notify),
     )))
 }

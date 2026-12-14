@@ -346,6 +346,7 @@ impl Controller {
             option_inputs::runner(
                 &self.config,
                 self.event_config.as_ref(),
+                self.p.options_authority,
                 self.events.notify(),
             )?,
         );
