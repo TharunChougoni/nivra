@@ -69,12 +69,12 @@ hold the options sleeve's facts. Rules and exits are in
 | --- | --- | --- | --- |
 | `nifty_option_orb_vwap` | Crabel ORB on spot with a session-average filter; buys the call or put nearest the money | Trend days that leave the opening range early | Range days, where false breakouts pay premium and spread |
 | `nifty_option_momentum_pullback` | Trend, pullback, resumption on spot | Steady trends with shallow pullbacks | Reversals, and slow drifts where time decay wins |
-| `nifty_vol_expansion_trend` | Universal Nifty ITM (`-1..-3` strikes) volatility-expansion ignition: enters on aligned 5m/15m directional impulse with expanding 5m bar range | Expanding intraday trend moves across any slot | Low-volatility dead chop |
-| `nifty_vol_exp_active` | Universal Nifty volatility-expansion ignition with conviction-aware lot eligibility (`{-1, -2, 0, -3}`) and active trailing profit lock (`+20%` arm / `9%` trail) | Expanding trend sessions across all lot regimes (50/65/75) | Low-volatility chop |
-| `nifty_midday_breakout` | Midday slot (10:45–13:00 IST) 30-minute range breakout continuation on ITM (`>= 2` DTE) contracts | Mid-session trend breakouts | Range-bound lunch chop |
-| `nifty_afternoon_momentum` | Afternoon slot (13:15–14:50 IST) ITM volatility-expansion directional momentum | Late-day institutional positioning moves | Flat pre-close drift |
-| `nifty_afternoon_breakout` | Afternoon slot (13:20–14:45 IST) 45-minute range breakout aligned with session trend on ITM contracts | Persistent afternoon trend days | Late-day mean reversion |
-| `nifty_open_trend_drive` | Open slot (09:28–10:15 IST) high-efficiency opening drive (`ER >= 0.50`, `>= 2` DTE, conviction-aware `{-1, -2, 0}` strike selection) | Clean directional opening drives | Two-sided opening whipsaws |
+| `nifty_vol_expansion_trend` | Universal Nifty volatility-expansion ignition (`{-1, 0, 1, 2, -2, -3}` strikes): enters on aligned 5m/15m directional impulse with expanding 5m bar range | Expanding intraday trend moves across any slot | Low-volatility dead chop |
+| `nifty_vol_exp_active` | Universal Nifty volatility-expansion ignition with conviction-aware lot eligibility (`{-1, 0, 1, 2, -2, -3}`) and active trailing profit lock (`+20%` arm / `9%` trail) | Expanding trend sessions across all lot regimes (50/65/75) | Low-volatility chop |
+| `nifty_midday_breakout` | Midday slot (10:45–13:00 IST) aligned 5m/15m volatility-expansion (`1.6×` TR) momentum with session-average alignment, 1-lot sizing (`{-1, 0, 1, 2}`), and active `+15% -> +2%` profit lock | Mid-session directional volatility expansions | Flat lunch chop |
+| `nifty_afternoon_momentum` | Afternoon slot (13:15–14:55 IST) aligned 5m/15m volatility-expansion (`1.4×` TR) momentum with 5m option-premium breakout (`> +5%` vs ask), 1-lot sizing (`{-1, 0, 1, 2}`), and active `+15% -> +2%` profit lock | Late-day institutional positioning moves | Flat pre-close drift |
+| `nifty_afternoon_breakout` | Afternoon slot (13:15–14:55 IST) aligned volatility-expansion + option-premium breakout with 12-minute stagnation exit and 1-lot sizing (`{-1, 0, 1, 2}`) | Persistent afternoon trend moves with fast follow-through | Slow sideways drift |
+| `nifty_open_trend_drive` | Open slot (09:20–10:30 IST) tight 10m opening-range (`<= 45 bps`) breakout with `1.4×` volatility expansion, 5m option-premium confirmation, `16%` stop (`{-1, 0, 1, 2}`), and 12-minute stagnation exit | Clean breakouts from tight opening ranges | Wide opening whipsaws |
 
 They cannot run in `replay-strategy`, `action-bench` or the research backtest,
 which replay cash tapes. No backtest supports their parameters yet.

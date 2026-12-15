@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **Upgraded Nifty options fallbacks across all 3 slots (`open`, `midday`, `afternoon`) and fixed 7-DTE strike lockout.**
+  - Replaced the bleeding `nifty_open_trend_drive` and `nifty_midday_breakout` fallbacks and drawdown-heavy `nifty_afternoon_momentum` / `nifty_afternoon_breakout` fallbacks with 1-lot, 7-DTE-compatible (`{-1, 0, 1, 2}` strike lookup) implementations featuring volatility-expansion gating, option-premium confirmation, and active profit-lock / 12-minute stagnation exits (all positive across 2017–2026 under both normal and double spreads with `< 26%` max drawdown and zero failures on `.qa/`), and enabled OTM `+1/+2` fallback on `nifty_vol_exp_active` and `nifty_vol_expansion_trend`.
+  - Updated `agent/prompts/tasks/autoresearch_plan.md` with non-restrictive 6–7 DTE strike-fallback awareness so overnight research avoids ITM/ATM-only risk lockouts.
+  - Upgrade: deploy the updated `nivra` binary and copy `agent/prompts/tasks/autoresearch_plan.md` to the host agent.
 - **Proactive held-position REST refresh before 2 s staleness and cleaner Overview `Needs you` card.**
   - Fixed quiet-holding `held_quote_stale` cycling in `wide/controller/trading.rs`: lowered `HELD_POLL_MS` (`2500 -> 1650` ms) and `HELD_REFRESH_LEAD_MS` (`1800 -> 1350` ms) so quiet NSE holdings refresh ahead of the `2000 ms` `MAX_FINANCIAL_AGE_MS` ceiling, and batched all currently open holdings into the single `ReadKind::Held` REST call whenever any holding is due (same 1 read quota unit, eliminating staggered mid-cooldown staleness).
   - Scoped Overview's right-rail `Needs you` panel (`Sleeve.tsx`) to actionable operator alerts (halts, stops, risk latches, protective exits, feed/read failures, blocked models, low disk) while collapsing informational/transient system notices (`history_partial`, `book_closed`, `held_quote_stale:*`) into a single 1-line link to `#/health` so they never stretch the card beside the returns chart.

@@ -57,7 +57,7 @@ end
 local function pick_itm(obs, p, opt_code, sign, stop_bps, target_bps, rationale)
     local rows = obs.options.rows
     if type(rows) ~= "table" then return nil end
-    local order = { -1, -2, -3, 0 }
+    local order = { -1, 0, 1, 2, -2, -3 }
     for _, want_k in ipairs(order) do
         if want_k >= -p.max_itm and want_k <= p.max_otm then
             for i = 1, #rows do

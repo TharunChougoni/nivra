@@ -22,7 +22,7 @@
     "max_entries_per_day": 1,
     "cooldown_ms": 1800000,
     "max_itm_strikes": 3,
-    "max_otm_strikes": 0,
+    "max_otm_strikes": 2,
     "conviction_bps": 10000
   }
 }

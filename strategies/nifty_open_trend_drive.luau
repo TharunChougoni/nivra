@@ -1,166 +1,123 @@
 --!nonstrict
-local function finite(x)
-    return type(x) == "number" and x == x and x ~= math.huge and x ~= -math.huge
-end
-
-local function pnum(raw, k, def)
-    local v = tonumber(rawget(raw, k))
-    if finite(v) then return v end
-    return def
-end
-
-local function build_buy(obs, p, row, stop_bps, target_bps, rationale)
+local function buy(obs, row, p)
     local key = row.instrument_key
     local q, inst = obs.quotes[key], obs.instruments[key]
-    if type(q) ~= "table" or type(inst) ~= "table" then return nil end
-    local bid, ask, tick = q.bid_paise, q.ask_paise, inst.tick_paise
-    if not (finite(bid) and finite(ask) and finite(tick)) then return nil end
-    if bid <= 0 or ask < bid or tick <= 0 then return nil end
-    local lot = row.lot_size
-    if not finite(lot) or lot <= 0 then return nil end
-    if ask < p.min_prem or ask > p.max_prem then return nil end
-    if (ask - bid) * 20000 > p.max_spread_bps * (ask + bid) then return nil end
-    if math.min(q.bid_units, q.ask_units) < p.min_depth_lots * lot then return nil end
-    if not finite(row.affordable_lots) or row.affordable_lots < 1 then return nil end
-    local c = row.round_trip_cost_bps
-    if not finite(c) or c <= 0 or c > p.max_cost_bps then return nil end
-    local slip = obs.costs.slippage_bps or 5
-
-    local ok_m, max_p = pcall(nivra.adjust_tick_paise, ask, p.headroom_bps, tick, "up")
-    local ok_s, stop_p = pcall(nivra.adjust_tick_paise, ask, -stop_bps, tick, "down")
-    local ok_g, tgt_p = pcall(nivra.adjust_tick_paise, ask, target_bps, tick, "down")
-    if not (ok_m and ok_s and ok_g) then return nil end
-    if not (stop_p > 0 and stop_p < bid and tgt_p > max_p) then return nil end
-    if (tgt_p - max_p) * 10000 < p.edge_margin * c * ask then return nil end
-
-    local book, sizing = obs.book, obs.sizing
-    local eq, cash = book.equity_paise, book.cash_paise
-    local risk_need = lot * (max_p - stop_p) + lot * ask * (c + slip) / 10000
-    if risk_need > eq * p.conviction * sizing.risk_per_trade_bps / 10000 * 0.95 then return nil end
-    if lot * max_p > math.min(cash, eq * sizing.max_position_bps / 10000) then return nil end
-
-    local at = obs.at_ms
-    local flat_ms = nivra.ist_cutoff_ms(at, math.floor(p.flat_minute / 60), p.flat_minute % 60)
-    if not finite(flat_ms) then return nil end
-    local exit_ms = math.min(at + p.hold_ms, flat_ms)
-    if exit_ms <= at + 60000 then return nil end
+    if not q or not inst or not q.ask_paise or not q.bid_paise then return nil end
+    local ask, bid, lot, tick = q.ask_paise, q.bid_paise, row.lot_size, inst.tick_paise
+    if ask < 4500 or ask > 26000 or bid <= 0 or bid > ask or lot <= 0 or tick <= 0 then return nil end
+    if row.quote_age_ms > 2000 or row.affordable_lots < 1 or math.min(q.ask_units, q.bid_units) < lot then return nil end
+    local cost = row.round_trip_cost_bps
+    if cost <= 0 or cost > 120 or (ask - bid) * 20000 > 80 * (ask + bid) then return nil end
+    local limit = nivra.adjust_tick_paise(ask, 40, tick, "up")
+    local stop = nivra.adjust_tick_paise(ask, -p.stop_bps, tick, "down")
+    local target = nivra.adjust_tick_paise(ask, p.target_bps, tick, "down")
+    if stop <= 0 or stop >= bid or (target - limit) * 10000 < 4 * cost * ask then return nil end
+    local equity = obs.book.equity_paise
+    local budget = equity * obs.sizing.risk_per_trade_bps / 10000
+    local risk = lot * (limit - stop + ask * (cost + obs.costs.slippage_bps) / 10000)
+    if risk > 0.95 * budget then return nil end
+    if lot * limit > math.min(obs.book.cash_paise, equity * obs.sizing.max_position_bps / 10000) then return nil end
+    local flat = nivra.ist_cutoff_ms(obs.at_ms, math.floor(p.flat_minute / 60), p.flat_minute % 60)
+    -- Size for one lot, even when the replay book grows.
     return {
-        instrument_key = key,
-        side = "buy",
-        max_price_paise = max_p,
-        conviction = p.conviction,
-        rationale = rationale,
-        exit_intent = { target_paise = tgt_p, stop_paise = stop_p, time_ms = exit_ms },
+        instrument_key = key, side = "buy", max_price_paise = limit,
+        conviction = math.min(1, risk / (0.95 * budget)),
+        rationale = "open_break",
+        exit_intent = { stop_paise = stop, target_paise = target, time_ms = math.min(flat, obs.at_ms + p.hold_ms) },
     }
 end
-
-local function pick_itm(obs, p, opt_code, sign, stop_bps, target_bps, rationale)
-    local rows = obs.options.rows
-    if type(rows) ~= "table" then return nil end
-    local order = { -1, -2, 0 }
-    for _, want_k in ipairs(order) do
-        if want_k >= -p.max_itm and want_k <= p.max_otm then
-            for i = 1, #rows do
-                local row = rows[i]
-                if row.option == opt_code and sign * row.offset == want_k then
-                    local act = build_buy(obs, p, row, stop_bps, target_bps, rationale)
-                    if act ~= nil then return act end
+local day = nil
+local history = {}
+local function remember(view, now)
+    local slot = now % 6
+    local frame = history[slot]
+    if not frame or frame.minute ~= now then
+        frame = {minute = now, asks = {}}
+        history[slot] = frame
+    end
+    for _, row in ipairs(view.rows) do
+        if row.ask_paise and row.ask_paise > 0 then
+            frame.asks[row.instrument_key] = row.ask_paise
+        end
+    end
+end
+local function confirmed(row, now)
+    local ref = 0
+    for back = 5, 1, -1 do
+        local frame = history[(now - back) % 6]
+        if not frame or frame.minute ~= now - back then return false end
+        local ask = frame.asks[row.instrument_key]
+        if not ask then return false end
+        ref = math.max(ref, ask)
+    end
+    return row.bid_paise and row.bid_paise * 10000 > ref * 10000
+end
+local signal, peak, origin, direction, signal_at = nil, 0, 0, 0, 0
+local function manage(obs)
+    local key = signal
+    if not key or not obs.positions[key] then
+        key = next(obs.positions)
+        if not key then return {} end
+        signal, peak, signal_at = key, 0, obs.at_ms
+    end
+    local pos, q, inst = obs.positions[key], obs.quotes[key], obs.instruments[key]
+    if not pos or not q or not inst or not q.bid_paise then return {} end
+    local gain = q.bid_paise / pos.entry_paise - 1
+    peak = math.max(peak, gain)
+    local age = (obs.at_ms - signal_at) / 60000
+    if age >= 12 and gain <= 0 then
+        local price = nivra.adjust_tick_paise(q.bid_paise, -80, inst.tick_paise, "down")
+        if price > 0 then
+            return {{side = "sell", units = pos.units, instrument_key = key, min_price_paise = price, rationale = "stale"}}
+        end
+    end
+    return {}
+end
+function on_observation(obs)
+    local view, p = obs.options, obs.params
+    if not view or view.days_to_expiry < 1 or view.days_to_expiry > 7 or view.spot_age_ms > 2000 then return {} end
+    local now = nivra.ist_minute(obs.at_ms)
+    local today = nivra.ist_day(obs.at_ms)
+    if today ~= day then
+        day = today
+        history = {}
+        signal = nil
+    end
+    if next(obs.positions) ~= nil then return manage(obs) end
+    if now < p.first_entry_minute or now >= p.last_entry_minute - 1 then return {} end
+    if view.last_exit_at_ms and nivra.ist_minute(view.last_exit_at_ms) > p.first_entry_minute then return {} end
+    remember(view, now)
+    local bars, spot = view.spot_bars, view.spot_paise
+    local n = #bars
+    while n > 0 and bars[n].minute >= now do n -= 1 end
+    if n < 1 or bars[n].minute ~= now - 1 or spot <= 0 then return {} end
+    if n < 16 or bars[1].minute ~= view.open_minute or bars[n-15].minute ~= now-16 then return {} end
+    local hi, lo = 0, math.huge
+    for i = 1, p.range_minutes do
+        hi = math.max(hi, bars[i].high_paise)
+        lo = math.min(lo, bars[i].low_paise)
+    end
+    if (hi-lo) * 10000 > p.width_bps * bars[1].open_paise or (spot <= hi and spot >= lo) then return {} end
+    local dir = if spot > hi then 1 else -1
+    if dir * 10000 * (spot / bars[n-4].close_paise - 1) <= 8 then return {} end
+    local total = 0
+    for i = n-14, n do
+        local b, prev = bars[i], bars[i-1].close_paise
+        total += math.max(b.high_paise, prev) - math.min(b.low_paise, prev)
+    end
+    if dir * (spot - bars[n].close_paise) * 1500 < total * p.expansion_pct then return {} end
+    local option = if dir == 1 then "CE" else "PE"
+    for _, offset in ipairs({-1, 0, 1, 2}) do
+        for _, row in ipairs(view.rows) do
+            if row.option == option and dir * row.offset == offset then
+                local action = buy(obs, row, p)
+                if action then
+                    if not confirmed(row, now) then return {} end
+                    signal, peak, origin, direction, signal_at = row.instrument_key, 0, spot, dir, obs.at_ms
+                    return {action}
                 end
             end
         end
-    end
-    return nil
-end
-
-local function collect_bars(view, now_m)
-    local bars = view.spot_bars
-    if type(bars) ~= "table" then return nil, 0 end
-    local done = {}
-    local typ_sum = 0.0
-    for i = 1, #bars do
-        local b = bars[i]
-        if b.minute >= view.open_minute and b.minute < now_m then
-            local o, h, l, c = b.open_paise, b.high_paise, b.low_paise, b.close_paise
-            if o > 0 and h > 0 and l > 0 and c > 0 then
-                typ_sum += (h + l + c) / 3.0
-                local prev_c = if #done > 0 then done[#done].c else o
-                local tr = math.max(h - l, math.abs(h - prev_c), math.abs(l - prev_c))
-                table.insert(done, { m = b.minute, o = o, h = h, l = l, c = c, tr = tr })
-            end
-        end
-    end
-    return done, typ_sum
-end
-
-local function base_params(raw, d_first, d_last, d_stop, d_tgt, d_hold)
-    return {
-        first_min = pnum(raw, "first_entry_minute", d_first),
-        last_min = pnum(raw, "last_entry_minute", d_last),
-        flat_minute = pnum(raw, "flat_minute", 915),
-        stop_bps = pnum(raw, "stop_bps", d_stop),
-        target_bps = pnum(raw, "target_bps", d_tgt),
-        hold_ms = pnum(raw, "hold_ms", d_hold),
-        headroom_bps = pnum(raw, "headroom_bps", 40),
-        min_prem = pnum(raw, "min_premium_paise", 6000),
-        max_prem = pnum(raw, "max_premium_paise", 28000),
-        max_spread_bps = pnum(raw, "max_spread_bps", 80),
-        max_cost_bps = pnum(raw, "max_cost_bps", 120),
-        edge_margin = pnum(raw, "edge_margin", 4),
-        min_depth_lots = pnum(raw, "min_depth_lots", 1),
-        min_dte = pnum(raw, "min_days_to_expiry", 1),
-        max_entries = pnum(raw, "max_entries_per_day", 1),
-        cooldown_ms = pnum(raw, "cooldown_ms", 1800000),
-        max_itm = pnum(raw, "max_itm_strikes", 3),
-        max_otm = pnum(raw, "max_otm_strikes", 0),
-        conviction = pnum(raw, "conviction_bps", 10000) / 10000.0,
-    }
-end
-
-local function can_trade(obs, p)
-    local at = obs.at_ms
-    local now_m = nivra.ist_minute(at)
-    local view = obs.options
-    if now_m < p.first_min or now_m >= p.last_min then return nil end
-    if view.days_to_expiry < p.min_dte or view.entries_today >= p.max_entries then return nil end
-    if next(obs.positions) ~= nil or obs.book.open_positions >= obs.book.max_positions then return nil end
-    if type(view.last_exit_at_ms) == "number" and (at - view.last_exit_at_ms) < p.cooldown_ms then return nil end
-    local spot = view.spot_paise
-    if not finite(spot) or spot <= 0 then return nil end
-    return now_m, view, spot
-end
-
-
-function on_observation(obs)
-    if type(obs) ~= "table" or type(obs.options) ~= "table" then return {} end
-    local raw = rawget(obs, "params")
-    if type(raw) ~= "table" then return {} end
-    local p = base_params(raw, 568, 615, 2400, 4200, 2100000)
-    local min_move = pnum(raw, "min_move_bps", 22)
-    local min_er = pnum(raw, "min_er_bps", 5000) / 10000.0
-
-    local now_m, view, spot = can_trade(obs, p)
-    if now_m == nil then return {} end
-    local done, typ_sum = collect_bars(view, now_m)
-    if done == nil or #done < 13 then return {} end
-    local n = #done
-    local last = done[n]
-    if last.m < now_m - 1 then return {} end
-    local open_p = done[1].o
-    if open_p <= 0 then return {} end
-    local path = 0.0
-    for k = 2, n do path += math.abs(done[k].c - done[k - 1].c) end
-    local er = if path > 0 then math.abs(last.c - open_p) / path else 0.0
-    if er < min_er then return {} end
-
-    local r_open = 10000.0 * (last.c / open_p - 1.0)
-    local r5 = 10000.0 * (last.c / done[n - 5].c - 1.0)
-    local avg = typ_sum / n
-    if r_open >= min_move and r5 >= 8 and spot > avg and last.c > last.o then
-        local act = pick_itm(obs, p, "CE", 1, p.stop_bps, p.target_bps, "nifty open trend drive CE")
-        if act ~= nil then return { act } end
-    elseif r_open <= -min_move and r5 <= -8 and spot < avg and last.c < last.o then
-        local act = pick_itm(obs, p, "PE", -1, p.stop_bps, p.target_bps, "nifty open trend drive PE")
-        if act ~= nil then return { act } end
     end
     return {}
 end

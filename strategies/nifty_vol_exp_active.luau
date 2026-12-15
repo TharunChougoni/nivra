@@ -207,10 +207,10 @@ function on_observation(obs)
     local r5 = 10000.0 * (last.c / done[n - 5].c - 1.0)
     local r15 = 10000.0 * (last.c / done[n - 15].c - 1.0)
     if r5 >= 20.0 and r15 >= 25.0 and spot > avg and last.c > last.o then
-        local act = pick_order(obs, p, "CE", 1, { -1, -2, 0, -3 }, p.stop_bps, p.target_bps, "vol expansion active CE", { dir = 1 })
+        local act = pick_order(obs, p, "CE", 1, { -1, 0, 1, 2, -2, -3 }, p.stop_bps, p.target_bps, "vol expansion active CE", { dir = 1 })
         if act ~= nil then return { act } end
     elseif r5 <= -20.0 and r15 <= -25.0 and spot < avg and last.c < last.o then
-        local act = pick_order(obs, p, "PE", -1, { -1, -2, 0, -3 }, p.stop_bps, p.target_bps, "vol expansion active PE", { dir = -1 })
+        local act = pick_order(obs, p, "PE", -1, { -1, 0, 1, 2, -2, -3 }, p.stop_bps, p.target_bps, "vol expansion active PE", { dir = -1 })
         if act ~= nil then return { act } end
     end
     return {}
