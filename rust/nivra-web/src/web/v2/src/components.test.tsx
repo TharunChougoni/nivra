@@ -15,6 +15,7 @@ import { Markdown } from "./ui/Markdown";
 import { Exchange, stillWorking, triggerText } from "./pages/lanes/Transcript";
 import { blocksOf, briefMarkdown, splitWork } from "./pages/lanes/blocks";
 import { OperationalPanel } from "./pages/Health";
+import { splitAttentionAlerts } from "./pages/Sleeve";
 import { TimeChart } from "./charts/TimeChart";
 import { MultiTimeChart, alignSeries } from "./charts/MultiTimeChart";
 import {
@@ -370,6 +371,26 @@ test("chart wrappers show designed empty states, summaries and marks", () => {
   assert.ok(screen.getByText("Options"));
   assert.ok(screen.getByText("0.25%"));
   assert.ok(screen.getByText("-0.10%"));
+
+  const split = splitAttentionAlerts([
+    { id: "history_partial", severity: "info", message: "History incomplete" },
+    {
+      id: "held_quote_stale:NSE_EQ|INE191H01014",
+      severity: "warning",
+      message: "No executable quote",
+    },
+    { id: "book_closed", severity: "info", message: "Book closed" },
+    { id: "feed_stale", severity: "warning", message: "Feed stale" },
+    { id: "book_halted", severity: "critical", message: "Book halted" },
+  ]);
+  assert.deepEqual(
+    split.actionable.map((a) => a.id),
+    ["feed_stale", "book_halted"],
+  );
+  assert.deepEqual(
+    split.background.map((a) => a.id),
+    ["history_partial", "held_quote_stale:NSE_EQ|INE191H01014", "book_closed"],
+  );
 });
 
 test("step sparkline and trajectory chart handle empty, negative, flat and passing series", () => {

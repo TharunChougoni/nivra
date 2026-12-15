@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **Proactive held-position REST refresh before 2 s staleness and cleaner Overview `Needs you` card.**
+  - Fixed quiet-holding `held_quote_stale` cycling in `wide/controller/trading.rs`: lowered `HELD_POLL_MS` (`2500 -> 1650` ms) and `HELD_REFRESH_LEAD_MS` (`1800 -> 1350` ms) so quiet NSE holdings refresh ahead of the `2000 ms` `MAX_FINANCIAL_AGE_MS` ceiling, and batched all currently open holdings into the single `ReadKind::Held` REST call whenever any holding is due (same 1 read quota unit, eliminating staggered mid-cooldown staleness).
+  - Scoped Overview's right-rail `Needs you` panel (`Sleeve.tsx`) to actionable operator alerts (halts, stops, risk latches, protective exits, feed/read failures, blocked models, low disk) while collapsing informational/transient system notices (`history_partial`, `book_closed`, `held_quote_stale:*`) into a single 1-line link to `#/health` so they never stretch the card beside the returns chart.
+  - Upgrade: deploy the updated `nivra` binary.
 - **Dashboard chart proportions, crisp multi-series returns canvas, and sleeve market-open trimming.**
   - Replaced the stretched SVG in Overview's `Return on allocated capital` panel with a new `uPlot`-based `MultiTimeChart` (`rust/nivra-web/src/web/v2/src/charts/MultiTimeChart.tsx`) featuring crisp `1.5px` HiDPI strokes, dashed `0%` baseline, subtle horizontal gridlines, IST time axis, `%` Y-axis, and interactive hover legend readouts without extrapolating past a series's final observation.
   - Balanced chart aspect ratios across Overview and Sleeve views: paired `Return on allocated capital` (`xl:col-span-8`, `height={280}`) beside `Attention` (`xl:col-span-4`, stacked), paired the Sleeve page's `Sleeve equity` (`xl:col-span-8`, `height={300}`) beside `Figures` (`xl:col-span-4`, 2-column rail), trimmed the Sleeve page's equity curve with `fromMarketOpen` (removing pre-09:15 overnight flatlines), and raised `SleeveCurve` (`180px`) and `HoldingChart` (`200px`) default heights.

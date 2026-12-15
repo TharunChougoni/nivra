@@ -21,6 +21,7 @@ import {
 } from "../data";
 import { fromMarketOpen, rebased, sleeveCurve } from "../series";
 import type {
+  Alert,
   Desk,
   Version,
   PerformanceRow,
@@ -162,6 +163,21 @@ export function Returns({
     </Panel>
   );
 }
+const isBackgroundAlert = (alert: Alert) =>
+  alert.id === "history_partial" ||
+  alert.id === "book_closed" ||
+  Boolean(alert.id?.startsWith("held_quote_stale:"));
+
+export function splitAttentionAlerts(alerts: Alert[]) {
+  const actionable: Alert[] = [];
+  const background: Alert[] = [];
+  for (const alert of alerts) {
+    if (isBackgroundAlert(alert)) background.push(alert);
+    else actionable.push(alert);
+  }
+  return { actionable, background };
+}
+
 export function Attention({ stacked = false }: { stacked?: boolean }) {
   const [state] = useWorkspace(),
     p = useRead(
@@ -169,8 +185,12 @@ export function Attention({ stacked = false }: { stacked?: boolean }) {
       `${useRevision("research")}|${useRevision("agent")}`,
     ),
     n = p.value?.nights?.[0],
+    latches = state.summary?.risk?.latches ?? [],
     exits = Object.values(state.portfolio?.positions ?? {}).filter(
       (l) => l.exit_trigger,
+    ),
+    { actionable, background } = splitAttentionAlerts(
+      state.summary?.alerts ?? [],
     );
   return (
     <div className={stacked ? "space-y-4" : "grid gap-4 md:grid-cols-2"}>
@@ -178,7 +198,7 @@ export function Attention({ stacked = false }: { stacked?: boolean }) {
         {n ? <Funnel night={n} /> : statusText(p.state)}
       </Panel>
       <Panel title={t.needs}>
-        {state.summary?.risk?.latches?.map((l, i) => (
+        {latches.map((l, i) => (
           <p className="text-warn" key={i}>
             {riskLatchLabel(l)}
           </p>
@@ -188,10 +208,19 @@ export function Attention({ stacked = false }: { stacked?: boolean }) {
             {t.exit} · {l.instrument?.symbol} · {plain(l.exit_trigger)}
           </p>
         ))}
-        <AlertList
-          alerts={state.summary?.alerts ?? []}
-          empty={OVERVIEW.noAlerts}
-        />
+        {(actionable.length > 0 || (!latches.length && !exits.length)) && (
+          <AlertList alerts={actionable} empty={OVERVIEW.noAlerts} />
+        )}
+        {background.length > 0 && (
+          <p className="mt-2 border-t border-line-subtle pt-2 text-caption text-text-3">
+            <a
+              href="#/health"
+              className="transition-colors hover:text-text-2"
+            >
+              {t.healthNotices(background.length)}
+            </a>
+          </p>
+        )}
       </Panel>
     </div>
   );

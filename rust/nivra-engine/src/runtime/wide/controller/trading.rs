@@ -7,12 +7,14 @@ use super::rank_worker::{RankRequest, RankResult};
 use crate::runtime::controller_events::{Event as ControllerEvent, Events};
 
 /// Minimum interval between proactive REST protection reads for quiet holdings.
-/// At 2.5 s (<=720 reads/30 min) held protection leaves ample headroom inside
-/// Upstox's 1,800 reads/30 min shared cap for scanner, depth and options.
-const HELD_POLL_MS: i64 = 2500;
-/// Proactively refresh a held position over REST once its last mark or pushed
-/// quote reaches this age, before it crosses `MAX_FINANCIAL_AGE_MS` (2000 ms).
-const HELD_REFRESH_LEAD_MS: i64 = 1800;
+/// At 1.65 s (<=1,090 reads/30 min) held protection refreshes before the 2 s
+/// `MAX_FINANCIAL_AGE_MS` ceiling while staying safely inside Upstox's
+/// 1,800 reads/30 min shared cap alongside scanner, depth and options reads.
+const HELD_POLL_MS: i64 = 1650;
+/// Proactively refresh held positions over REST once any holding's last mark or
+/// pushed quote reaches this age, leaving ~650 ms headroom for poll cadence and
+/// REST round-trip latency before `MAX_FINANCIAL_AGE_MS` (2000 ms).
+const HELD_REFRESH_LEAD_MS: i64 = 1350;
 /// The Nifty chain read when socket B is unavailable (<=360 reads/30 min).
 const OPTION_CHAIN_POLL_MS: i64 = 5000;
 /// The Nifty chain backfill read while socket B is live and only silent
@@ -474,23 +476,27 @@ impl Controller {
                         .is_some_and(|contract| contract.expiry <= session)
                 })
             };
-            let held: Vec<_> = self
-                .p
-                .positions
-                .values()
-                .filter(|p| {
-                    expiring(&p.instrument.key)
-                        || now.saturating_sub(p.marked_at) >= HELD_REFRESH_LEAD_MS
-                        || crate::runtime::strategy::selection::executable(
-                            &self.scan,
-                            &p.instrument.key,
-                            now,
-                        )
-                        .is_none_or(|q| now.saturating_sub(q.receipt) >= HELD_REFRESH_LEAD_MS)
-                })
-                .map(|p| p.instrument.clone())
-                .collect();
-            if !held.is_empty() {
+            let any_due = self.p.positions.values().any(|p| {
+                expiring(&p.instrument.key)
+                    || now.saturating_sub(p.marked_at) >= HELD_REFRESH_LEAD_MS
+                    || crate::runtime::strategy::selection::executable(
+                        &self.scan,
+                        &p.instrument.key,
+                        now,
+                    )
+                    .is_none_or(|q| now.saturating_sub(q.receipt) >= HELD_REFRESH_LEAD_MS)
+            });
+            if any_due {
+                // One batched REST quote read covers up to 500 keys at the same
+                // quota cost as a single key, so refresh every open holding
+                // together to prevent staggered positions from crossing 2 s
+                // while `last_protection_read` is on cooldown.
+                let held: Vec<_> = self
+                    .p
+                    .positions
+                    .values()
+                    .map(|p| p.instrument.clone())
+                    .collect();
                 self.quote_reads.request(ReadKind::Held, held)?;
                 self.last_protection_read = now;
             }
