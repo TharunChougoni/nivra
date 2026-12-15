@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useWorkspace } from "../app/workspace";
 import { useRead, useRevision } from "../reads";
 import {
@@ -19,7 +19,7 @@ import {
   istDateString,
   signed,
 } from "../data";
-import { rebased, sleeveCurve } from "../series";
+import { fromMarketOpen, rebased, sleeveCurve } from "../series";
 import type {
   Desk,
   Version,
@@ -32,7 +32,8 @@ import { PageHeader } from "../ui/PageHeader";
 import { Chip, Panel } from "../ui/primitives";
 import { Tabs, TabPanel } from "../ui/controls";
 import { HoldingChart, SleeveCurve } from "./SleeveCharts";
-import { FillsTable, AlertList, useTextScale } from "./shared";
+import { MultiTimeChart } from "../charts/MultiTimeChart";
+import { FillsTable, AlertList } from "./shared";
 import { StrategiesPage } from "./Strategies";
 import {
   colour,
@@ -40,6 +41,7 @@ import {
   heat,
   Identity,
   Funnel,
+  series as seriesIndex,
   statusText,
 } from "./Progress";
 
@@ -70,10 +72,12 @@ export function Figures({
   s,
   p,
   compact = false,
+  columns = "wide",
 }: {
   s: SleeveView;
   p?: PerformanceRow;
   compact?: boolean;
+  columns?: "wide" | "rail";
 }) {
   const fields = [
     [t.today, signed(p?.today ?? null)],
@@ -93,7 +97,10 @@ export function Figures({
   ];
   return (
     <div
-      className={"grid grid-cols-2 gap-3 " + (compact ? "" : "md:grid-cols-5")}
+      className={
+        "grid grid-cols-2 gap-3 " +
+        (compact || columns === "rail" ? "" : "md:grid-cols-5")
+      }
     >
       {fields.map(([k, v]) => (
         <div key={k}>
@@ -118,84 +125,44 @@ export function Counts({ rows }: { rows: Version[] }) {
 export function Returns({
   sleeves,
   points,
+  fill = false,
 }: {
   sleeves: SleeveView[];
   points: Point[];
+  fill?: boolean;
 }) {
-  const lines = sleeves.map((s) => ({
-    d: s.sleeve as Desk,
-    data: rebased(sleeveCurve(points, s.sleeve), numeric(s.capital)),
-  }));
-  const values = lines.flatMap((l) =>
-    l.data.flatMap((p) => (p.value === null ? [] : [p.value])),
+  const series = useMemo(
+    () =>
+      sleeves.map((s) => {
+        const d = s.sleeve as Desk;
+        return {
+          id: d,
+          label: desks[d],
+          color: seriesIndex[d],
+          points: rebased(sleeveCurve(points, s.sleeve), numeric(s.capital)),
+        };
+      }),
+    [sleeves, points],
   );
-  const lo = Math.min(0, ...values),
-    hi = Math.max(0, ...values),
-    first = points[0]?.at ?? 0,
-    span = (points.at(-1)?.at ?? 0) - first || 1;
-  const y = (v: number) => 142 - (132 * (v - lo)) / (hi - lo || 1);
-  const text = useTextScale(900),
-    // The value gutter grows with the text so labels never run into the lines.
-    left = Math.min(60 * text.scale, 300);
+  const summary = series
+    .map((s) => `${s.label} ${percentPoints(s.points.at(-1)?.value)}`)
+    .join(", ");
   return (
-    <Panel title={t.returns}>
-      <div className="flex flex-wrap gap-6">
-        {lines.map((l) => (
-          <span key={l.d} style={{ color: colour(l.d) }}>
-            ● {desks[l.d]} · {percentPoints(l.data.at(-1)?.value)}
-          </span>
-        ))}
-      </div>
-      {values.length ? (
-        <svg
-          ref={text.ref}
-          viewBox="0 0 900 164"
-          role="img"
-          aria-label={t.returns}
-          className="mt-3 w-full"
-        >
-          <path
-            d={"M" + left + " " + y(0) + "H900"}
-            stroke="var(--c-line-strong)"
-            strokeDasharray="4 4"
-          />
-          {[lo, hi].map((v, i) => (
-            <text
-              key={i}
-              x="0"
-              y={y(v) + 4}
-              fill="var(--c-text-3)"
-              fontSize={Math.min(13 * text.scale, 40)}
-            >
-              {percentPoints(v)}
-            </text>
-          ))}
-          {lines.map((l) => (
-            <path
-              key={l.d}
-              fill="none"
-              stroke={colour(l.d)}
-              strokeWidth="2"
-              d={l.data
-                .map((p, i) =>
-                  p.value === null
-                    ? ""
-                    : (p.gap || l.data[i - 1]?.value == null ? "M" : "L") +
-                      (left + ((895 - left) * (p.at - first)) / span) +
-                      " " +
-                      y(p.value),
-                )
-                .join(" ")}
-            />
-          ))}
-        </svg>
-      ) : (
-        r.empty
-      )}
+    <Panel title={t.returns} fill={fill} bodyClassName={fill ? "flex flex-col" : undefined}>
+      <MultiTimeChart
+        series={series}
+        label={t.returns}
+        summary={summary || r.empty}
+        format={(v) => percentPoints(v)}
+        baseline={0}
+        height={280}
+        stretch={fill}
+        empty={<p className="text-dense text-text-3">{r.empty}</p>}
+      />
     </Panel>
   );
 }
-export function Attention() {
+export function Attention({ stacked = false }: { stacked?: boolean }) {
   const [state] = useWorkspace(),
     p = useRead(
       (a) => a.progress(),
@@ -206,7 +173,7 @@ export function Attention() {
       (l) => l.exit_trigger,
     );
   return (
-    <div className="grid gap-4 md:grid-cols-2">
+    <div className={stacked ? "space-y-4" : "grid gap-4 md:grid-cols-2"}>
       <Panel title={<a href="#/progress">{r.night} ↗</a>}>
         {n ? <Funnel night={n} /> : statusText(p.state)}
       </Panel>
@@ -311,29 +278,44 @@ function Money({ desk }: { desk: Desk }) {
   const equity = numeric(s?.equity),
     room = numeric(s?.loss_room),
     floor = equity !== null && room !== null ? equity - room : null;
+  const session = state.summary?.session ?? state.portfolio?.session;
+  const plotted = useMemo(
+    () => fromMarketOpen(state.series.equity, session),
+    [state.series.equity, session],
+  );
   return (
     <div className="space-y-4">
-      {s && (
-        <Panel title={amount(s.equity)} eyebrow={desks[desk]}>
-          <Figures s={s} p={p} />
-        </Panel>
-      )}
-      <Panel
-        title={t.curve}
-        description={
-          t.capital +
-          " · " +
-          amount(s?.capital) +
-          (floor === null ? "" : "    " + t.limit + " · " + amount(floor))
-        }
-      >
-        <SleeveCurve
-          sleeve={desk}
-          series={state.series.equity}
-          capital={numeric(s?.capital)}
-          floor={floor}
-        />
-      </Panel>
+      <div className="grid gap-4 xl:grid-cols-12">
+        <div className={s ? "xl:col-span-8" : "xl:col-span-12"}>
+          <Panel
+            fill
+            bodyClassName="flex flex-col"
+            title={t.curve}
+            description={
+              t.capital +
+              " · " +
+              amount(s?.capital) +
+              (floor === null ? "" : "    " + t.limit + " · " + amount(floor))
+            }
+          >
+            <SleeveCurve
+              sleeve={desk}
+              series={plotted}
+              capital={numeric(s?.capital)}
+              floor={floor}
+              height={300}
+              stretch
+            />
+          </Panel>
+        </div>
+        {s && (
+          <div className="xl:col-span-4">
+            <Panel fill title={amount(s.equity)} eyebrow={desks[desk]}>
+              <Figures s={s} p={p} columns="rail" />
+            </Panel>
+          </div>
+        )}
+      </div>
       {desk === "options" && (
         <Panel title={t.windows}>
           <div className="grid gap-3 md:grid-cols-3">

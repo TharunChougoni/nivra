@@ -220,7 +220,16 @@ export function OverviewPage() {
         </section>
       </Rise>
 
-      {current && <Returns points={plotted} sleeves={sleeves ?? []} />}
+      {current && (
+        <div className="grid gap-4 xl:grid-cols-12">
+          <Rise className="xl:col-span-8">
+            <Returns points={plotted} sleeves={sleeves ?? []} fill />
+          </Rise>
+          <Rise className="xl:col-span-4">
+            <Attention stacked />
+          </Rise>
+        </div>
+      )}
       {current && (
         <Rise>
           <Panel title={OVERVIEW.sleeves} flush>
@@ -418,7 +427,6 @@ export function OverviewPage() {
         </Rise>
       )}
 
-      {current && <Attention />}
       <div className="grid gap-4 xl:grid-cols-12">
         <Rise className="xl:col-span-8">
           <Panel
@@ -450,7 +458,7 @@ export function OverviewPage() {
               )}${marksStale ? ` ${OVERVIEW.staleValuation(staleMarks)}` : ""}`}
               format={compactInr}
               baseline={capital}
-              height={240}
+              height={260}
               stretch
               loading={
                 state.series.equityState === "loading" ||

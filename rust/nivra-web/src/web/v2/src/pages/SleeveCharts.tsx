@@ -22,17 +22,22 @@ export function SleeveCurve({
   sleeve,
   capital,
   floor = null,
+  height = 180,
+  stretch = false,
 }: {
   series: Point[];
   sleeve: string;
   floor?: number | null;
   capital: number | null;
+  height?: number;
+  stretch?: boolean;
 }) {
   const points = useMemo(() => sleeveCurve(series, sleeve), [series, sleeve]);
   return (
     <TimeChart
       points={points}
-      height={125}
+      height={height}
+      stretch={stretch}
       baseline={capital}
       floor={floor}
       color={seriesIndex[sleeve as Desk]}
@@ -113,7 +118,7 @@ function PriceHistory({
       </p>
       <TimeChart
         points={points}
-        height={140}
+        height={200}
         color={2}
         fill={false}
         baseline={first.value}

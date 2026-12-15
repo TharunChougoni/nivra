@@ -16,6 +16,7 @@ import { Exchange, stillWorking, triggerText } from "./pages/lanes/Transcript";
 import { blocksOf, briefMarkdown, splitWork } from "./pages/lanes/blocks";
 import { OperationalPanel } from "./pages/Health";
 import { TimeChart } from "./charts/TimeChart";
+import { MultiTimeChart, alignSeries } from "./charts/MultiTimeChart";
 import {
   BarList,
   LaneTimeline,
@@ -296,6 +297,79 @@ test("chart wrappers show designed empty states, summaries and marks", () => {
   assert.equal(dots.length, 2);
   assert.ok(dots.some((dot) => dot.getAttribute("title")?.includes("New pick")));
   assert.equal(timeline.querySelectorAll(".bg-loss").length, 1);
+  cleanup();
+
+  wrap(
+    <MultiTimeChart
+      series={[{ id: "a", label: "Options", color: 3, points: [] }]}
+      label="Returns"
+      summary="empty"
+      format={(v) => (v == null ? "—" : `${v.toFixed(2)}%`)}
+    />,
+  );
+  assert.ok(screen.getByText("No points recorded yet."));
+  cleanup();
+
+  const aligned = alignSeries([
+    {
+      id: "a",
+      label: "Options",
+      color: 3,
+      points: [
+        { at: 1_000, value: 0 },
+        { at: 3_000, value: null },
+        { at: 4_000, value: 0.5 },
+      ],
+    },
+    {
+      id: "b",
+      label: "Swing",
+      color: 4,
+      points: [
+        { at: 2_000, value: -0.2 },
+        { at: 5_000, value: 0.1 },
+      ],
+    },
+  ]);
+  assert.deepEqual(aligned.stamps, [1_000, 2_000, 3_000, 4_000, 5_000]);
+  assert.deepEqual(aligned.data[1], [0, 0, null, 0.5, null]);
+  assert.deepEqual(aligned.data[2], [null, -0.2, -0.2, -0.2, 0.1]);
+  assert.deepEqual(aligned.latest, [0.5, 0.1]);
+
+  const multi = wrap(
+    <MultiTimeChart
+      series={[
+        {
+          id: "a",
+          label: "Options",
+          color: 3,
+          points: [
+            { at: 1_000, value: 0 },
+            { at: 2_000, value: 0.25 },
+          ],
+        },
+        {
+          id: "b",
+          label: "Swing",
+          color: 4,
+          points: [
+            { at: 1_000, value: 0 },
+            { at: 2_000, value: -0.1 },
+          ],
+        },
+      ]}
+      label="Return on allocated capital"
+      summary="Options 0.25%, Swing -0.10%"
+      format={(v) => (v == null ? "—" : `${v.toFixed(2)}%`)}
+    />,
+  ).container;
+  assert.equal(
+    multi.querySelector("figure")?.getAttribute("aria-label"),
+    "Return on allocated capital",
+  );
+  assert.ok(screen.getByText("Options"));
+  assert.ok(screen.getByText("0.25%"));
+  assert.ok(screen.getByText("-0.10%"));
 });
 
 test("step sparkline and trajectory chart handle empty, negative, flat and passing series", () => {

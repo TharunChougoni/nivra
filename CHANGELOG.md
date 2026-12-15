@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **Dashboard chart proportions, crisp multi-series returns canvas, and sleeve market-open trimming.**
+  - Replaced the stretched SVG in Overview's `Return on allocated capital` panel with a new `uPlot`-based `MultiTimeChart` (`rust/nivra-web/src/web/v2/src/charts/MultiTimeChart.tsx`) featuring crisp `1.5px` HiDPI strokes, dashed `0%` baseline, subtle horizontal gridlines, IST time axis, `%` Y-axis, and interactive hover legend readouts without extrapolating past a series's final observation.
+  - Balanced chart aspect ratios across Overview and Sleeve views: paired `Return on allocated capital` (`xl:col-span-8`, `height={280}`) beside `Attention` (`xl:col-span-4`, stacked), paired the Sleeve page's `Sleeve equity` (`xl:col-span-8`, `height={300}`) beside `Figures` (`xl:col-span-4`, 2-column rail), trimmed the Sleeve page's equity curve with `fromMarketOpen` (removing pre-09:15 overnight flatlines), and raised `SleeveCurve` (`180px`) and `HoldingChart` (`200px`) default heights.
+  - Upgrade: deploy the updated `nivra` binary (embeds the rebuilt `v2` bundle).
 - **Retired legacy `strategy_search` trigger, fixed multi-session quote-replay risk rollover and transient pre-open desk expiry, and moved all research prompts to live disk files.**
   - Retired `TriggerKind::StrategySearch` (which ran obsolete `backtest` calls on legacy cash scripts that could no longer register into `strategy-library/` after the 5-arena cutover) and updated session research playbooks and skills (`after_close.md`, `agenda.md`, `request.md`, `strategy-library/SKILL.md`, `backtest-methodology/SKILL.md`, `strategy-review/SKILL.md`) to reflect the 18 validated 3-sleeve fallbacks and the 5-arena `autoresearch` promotion pipeline.
   - Fixed `risk_session_mismatch` on multi-session quote replays in `strategy/replay/leg.rs`: `Leg::advance` now rolls `portfolio.risk` via `attach_risk` on each `new_session` (protecting both ad-hoc replays and 5-arena `cash_intraday` quote-replay validation).
