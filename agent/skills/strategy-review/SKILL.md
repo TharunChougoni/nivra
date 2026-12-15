@@ -1,27 +1,27 @@
 ---
 name: strategy-review
-description: Post-session checklist for the review lane when auditing a newly accepted or active strategy_actions_luau_v1 strategy.
+description: Post-session checklist for the review lane when auditing a newly promoted or active paper strategy across any sleeve.
 ---
 
 # Strategy Review Checklist
 
-Run this checklist when reviewing a session with a newly accepted or active `strategy_actions_luau_v1` strategy. You are read-only: use `list`, `read`, `portfolio`, `decisions`, `evidence`, `intraday`, `session`, and `research_result` to verify facts; never claim a trade or policy change.
+Run this checklist when reviewing a session with a newly promoted or active paper strategy (`cash_intraday`, `cash_swing`, or `options`). You are read-only: use `list`, `read`, `portfolio`, `decisions`, `evidence`, `intraday`, `session`, and `research_result` to verify facts; never claim a trade or policy change.
 
-## 1. Verify Replay Provenance and Acceptance
+## 1. Verify Provenance and Qualification State
 
-- Check `list` and `read` on `strategies/<name>/` (`STRATEGY.md`, `replays/`, `versions/`) for the strategy's recorded `source_sha256`, `report_sha256`, `params`, assumed `paper_costs`, and trial count.
-- Verify the accepted replay met the acceptance bars: >= 10 closed trades, `net_pnl > 0` after costs, `worst_drawdown` <= 300 bps of capital, >= 3 distinct `tape_dates`, strategy failure rate <= 100 bps, and 0 `open_positions` at tape end.
+- Check `decisions` and `brief.strategies` for which strategy ran in each sleeve/slot (`accepted` library version vs `fallback:<name>`), its `strategy_id`, and its rung/forward-test progress (`forward_tests`).
+- If a workspace folder exists under `strategies/<name>/` or `ideas/`, cross-check its recorded hypothesis, params, and recent findings.
 
-## 2. Compare Live Paper Execution Against Replay
+## 2. Compare Live Paper Execution Against Expectations
 
-- Inspect `brief.fills`, `brief.positions`, `decisions`, and `portfolio`: compare live closed-trade count, fees, realized P&L, and exit reasons (target, stop, time) against the replay `summary`.
-- Check for `execution_refusals` (such as `stale_quote`, `price_above_max`, `insufficient_cash`, `insufficient_depth`) or `below_min_price` screen reasons that indicate bad `tick` rounding, tight `max_price` headroom, or oversized orders.
+- Inspect `brief.fills`, `brief.positions`, `decisions`, and `portfolio`: compare live trade count, fees, realized P&L, drawdown, and exit reasons (target, stop, time, flatten) per sleeve.
+- Check for `execution_refusals` (`stale_quote`, `price_above_max`, `insufficient_cash`, `insufficient_depth`, risk latches) or repeated worker failures that point to bad tick rounding, tight headroom, or sizing issues.
 
 ## 3. Check Regime Fit and Concentration
 
 - Note `brief.regime` (`label`, `session_return`, `realised_volatility`, `breadth`, `source`).
-- Verify whether today's regime was represented in the accepted `tape_dates`, and check if P&L was driven by one outlier trade or consistent across entries.
+- Check whether today's P&L was driven by one outlier trade or consistent setups, and whether any fallback or promoted version struggled in today's regime.
 
 ## 4. Write Concrete Next-Session Memory
 
-- Summarize verified **Worked**, **Failed**, and **Open Research Questions** (e.g., untested regimes, execution refusals, exit-horizon tuning) so the next desk turn and `after_close` research turn act on facts.
+- Summarize verified **Worked**, **Failed**, and **Open Research Questions** (scoped by arena: `cash_swing`, `cash_intraday`, `options:open`, `options:midday`, `options:afternoon`) so tomorrow's desk lane and tonight's 5-arena research loop act on facts.

@@ -46,7 +46,7 @@ function turn(id: string, lane: TurnRequest["lane"], dir: string, date = "2026-1
 async function harness(
   script: FakeScript,
   answer: (name: string, args: unknown) => { ok: boolean; output?: unknown; error?: string },
-  options: { skillsDir?: string; workspaceSkillsDir?: string } = {},
+  options: { promptsDir?: string; skillsDir?: string; workspaceSkillsDir?: string } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "nivra-agent-test-"));
   const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
@@ -541,6 +541,34 @@ test("malformed and colliding skills produce diagnostics without failing the tur
   assert.equal(emitted.length, diagnostics.length);
   // Default skills still loaded cleanly.
   assert.equal(agent.loadedSkills("review").length, 6);
+  agent.dispose();
+});
+
+test("editing a lane prompt file on disk reloads on the next turn without restarting", async () => {
+  const customPrompts = mkdtempSync(join(tmpdir(), "nivra-prompts-reload-"));
+  mkdirSync(join(customPrompts, "tasks"), { recursive: true });
+  writeFileSync(join(customPrompts, "research.md"), "Prompt v1");
+  writeFileSync(join(customPrompts, "tasks", "request.md"), "Task v1");
+
+  const script: FakeScript = {
+    turns: [
+      { lane: "research", steps: [{ text: "first" }] },
+      { lane: "research", steps: [{ text: "second" }] },
+    ],
+  };
+  const { dir, agent, run } = await harness(script, () => ({ ok: true, output: {} }), {
+    promptsDir: customPrompts,
+  });
+
+  const first = await run(turn("p1", "research", dir, "2026-12-15", []));
+  assert.equal(first.status, "ok", first.error);
+  assert.ok(agent.systemPrompt("research")?.includes("Prompt v1"));
+
+  writeFileSync(join(customPrompts, "research.md"), "Prompt v2 edited on vm");
+  const second = await run(turn("p2", "research", dir, "2026-12-15", []));
+  assert.equal(second.status, "ok", second.error);
+  assert.notEqual(second.prompt_sha256, first.prompt_sha256);
+  assert.ok(agent.systemPrompt("research")?.includes("Prompt v2 edited on vm"));
   agent.dispose();
 });
 

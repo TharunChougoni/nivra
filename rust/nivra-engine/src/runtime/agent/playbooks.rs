@@ -31,8 +31,6 @@ pub(crate) struct Playbook {
     /// one of pi's coding tools on the research lane.
     #[serde(skip)]
     pub tools: &'static [&'static str],
-    #[serde(skip)]
-    pub text: &'static str,
 }
 
 const SELECT: &str =
@@ -47,7 +45,6 @@ macro_rules! playbook {
             terminal: Terminal::$terminal,
             allowed: $allowed,
             tools: &[$($tool),*],
-            text: include_str!(concat!("../../../../../agent/prompts/tasks/", $name, ".md")),
         };
     };
 }
@@ -120,32 +117,11 @@ playbook!(
     REPORT,
     [
         "research_history",
-        "backtest",
+        "shadow_status",
         "bash",
         "read",
         "edit",
         "write",
-        "idea_record",
-        "finding_record"
-    ]
-);
-playbook!(
-    STRATEGY_SEARCH,
-    "strategy_search",
-    Research,
-    Report,
-    REPORT,
-    [
-        "bash",
-        "read",
-        "edit",
-        "write",
-        "grep",
-        "find",
-        "ls",
-        "backtest",
-        "backtest_status",
-        "backtest_result",
         "finding_record"
     ]
 );
@@ -167,7 +143,6 @@ pub(crate) const fn playbook(kind: TriggerKind) -> &'static Playbook {
         TriggerKind::AfterClose => &AFTER_CLOSE,
 
         TriggerKind::Agenda => &AGENDA,
-        TriggerKind::StrategySearch => &STRATEGY_SEARCH,
         TriggerKind::Seal => &SEAL,
     }
 }

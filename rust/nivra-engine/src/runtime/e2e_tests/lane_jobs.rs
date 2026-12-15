@@ -429,8 +429,6 @@ fn e2e_desk_loss_steps_survive_restart_and_deadline_keeps_fallback() {
         swing: true,
         loss_bps: 99,
         strategy_supervision: true,
-        strategy_accepted: true,
-        research_budget_left: false,
         requests_queued: 0,
         after_close_due: false,
         review_running: false,
@@ -1041,4 +1039,49 @@ fn e2e_research_loop_step_runs_without_reading_live_session_context() {
     );
     service.stop();
     assert!(recorded, "research_loop step never wrote loop_state");
+}
+
+#[test]
+fn e2e_transient_unprepared_pre_open_does_not_expire_desk_job() {
+    let lanes = Lanes::new(SESSION, PRE_OPEN, 0);
+    let mut service = lanes.start(&Script::new([Act::Select(serde_json::json!({
+        "strategy_id": "fallback:vwap_trend",
+        "reason": "pre-open choice",
+    }))]));
+    // Enqueue a pre_open desk job directly as if choose_options waited behind
+    // an earlier pre_open turn.
+    let now = (lanes.clock)();
+    let trigger = crate::runtime::agent::triggers::Trigger::new(
+        crate::runtime::agent::triggers::TriggerKind::PreOpen,
+        "choose_strategy",
+        now,
+    );
+    let settings = lanes.cfg.agent.as_ref().unwrap().triggers();
+    jobs::enqueue(&mut lanes.store(), &lanes.c, &settings, &trigger, now).unwrap();
+
+    // Offer transiently unprepared snapshots during PreOpen (before 09:15):
+    // the desk job must stay queued rather than expiring as agent_book_not_trading.
+    for _ in 0..10 {
+        service.offer(LaneSnapshot {
+            prepared: false,
+            ..lanes.snapshot()
+        });
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        lanes
+            .jobs()
+            .iter()
+            .all(|job| job.state != JobState::Expired),
+        "transient unprepared snapshot expired pre_open job: {:?}",
+        lanes.jobs()
+    );
+
+    // Once prepared recovers, the desk job runs and finishes cleanly.
+    assert!(
+        lanes.drive(&mut service, pre_open_done, Duration::from_secs(10)),
+        "pre_open job did not run after prepared recovered: {:?}",
+        lanes.jobs()
+    );
+    service.stop();
 }

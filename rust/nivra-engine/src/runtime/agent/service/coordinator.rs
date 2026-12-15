@@ -335,7 +335,6 @@ impl Coordinator {
             } else {
                 0
             },
-            research_budget_left: research && self.fraction(Lane::Research, &spent) < 1.0,
             requests_queued: self.requests.1,
             after_close_due: research
                 && phase == Phase::Sealed
@@ -344,7 +343,6 @@ impl Coordinator {
             open: &open,
             strategy_supervision: supervision.supervised
                 && !(s.portfolio.halted || s.portfolio.stopped || s.portfolio.closed),
-            strategy_accepted: supervision.accepted(),
         });
         let settings = self.engine.settings().clone();
         let mut journalled = 0;
@@ -489,6 +487,20 @@ impl Coordinator {
         if matches!(route, Route::Parked(_)) {
             return Ok(false);
         }
+        let p = &s.portfolio;
+        let in_session = crate::runtime::local(now).date_naive() == c.session;
+        if lane == Lane::Desk
+            && !(phase.trading() || phase == Phase::PreOpen)
+            && in_session
+            && s.minute < c.execution.session_end_minute
+            && !s.sealed
+            && !(p.halted || p.stopped || p.closed)
+        {
+            // Transient pre-open or intraday readiness dip (e.g. a brief feed
+            // read failure): leave the desk job queued until readiness recovers
+            // or the job's own deadline expires it.
+            return Ok(false);
+        }
         let mut claimed = self.store(now)?.claim_jobs(c.session, lane.as_str(), now)?;
         if claimed.is_empty() {
             return Ok(false);
@@ -501,7 +513,6 @@ impl Coordinator {
             )?;
             return Ok(false);
         };
-        let p = &s.portfolio;
         if lane == Lane::Desk
             && (!(phase.trading() || phase == Phase::PreOpen) || p.halted || p.stopped || p.closed)
         {
@@ -559,13 +570,6 @@ impl Coordinator {
                     "review":consumes_agenda.then_some(self.agenda.as_deref()).flatten()})
             }
             Lane::Research if consumes_agenda => json!({"kind":"agenda","review":self.agenda}),
-            Lane::Research
-                if triggers
-                    .iter()
-                    .any(|t| t.kind == TriggerKind::StrategySearch) =>
-            {
-                strategy_search_task(&c, &self.cfg, now)
-            }
             Lane::Research => json!({"kind":first.kind}),
             Lane::Desk => json!({"kind":first.kind,"reason":first.reason}),
             Lane::Review => json!({"kind":"review","session":c.session.to_string()}),
@@ -699,22 +703,6 @@ fn clone_snapshot(s: &LaneSnapshot) -> LaneSnapshot {
         options_health: s.options_health.clone(),
         options_status: s.options_status.clone(),
     }
-}
-
-fn strategy_search_task(c: &Config, cfg: &PlannerConfig, now: i64) -> Value {
-    let window = cfg
-        .research_tools
-        .as_ref()
-        .and_then(|r| r.candidate_compute.as_ref())
-        .and_then(|candidate| candidate.strategy.as_ref())
-        .map(|settings| {
-            crate::runtime::harness::research::RecentArchiveWindow::resolve(c, settings, now)
-                .map_or_else(
-                    |reason| json!({"unavailable":reason}),
-                    |window| json!(window),
-                )
-        });
-    json!({"kind":"strategy_search","session":c.session.to_string(),"recent_archive":window})
 }
 
 #[cfg(test)]

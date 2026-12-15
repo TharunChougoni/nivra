@@ -29,11 +29,25 @@ pub(crate) use status::{StatusReader, status};
 pub(crate) use turns::{SkillVerdict, TurnEnd, TurnPlan, TurnResult, Turns};
 use turns::{gated_turn, plan as turn_plan};
 
-const REVIEW_TASK: &str = "Review each learned skill draft below for the research lane. Approve a reproducible procedure supported by findings from at least two distinct candidates that uses only research tools. Reject a performance claim dressed as a procedure, a draft that conflicts with recorded evidence, or one that asks for tools research does not have. Call skill_verdict once per draft with its name and digest.";
-
-const PLAN_TASK: &str = "Plan tonight's research across the five arenas. Each card below is the host's deterministic record of one arena: its partition and validation looks left, trial counts, versions in forward test with their forward-versus-backtest ratio, recent demotions and why, families (closed ones refuse new variants) and negative findings, and tonight's Explore quota. Spend each arena's quota where it is most likely to produce a validated, forward-robust version: favour arenas with no eligible version and free forward slots, avoid closed families and repeated failure modes. Write one markdown idea file per idea under the night's ideas folder with the mechanism and exact rules, then answer with one JSON object and nothing else: {\"ideas\":[{\"arena\":\"cash_swing\",\"idea_path\":\"ideas/<night>/01-name.md\",\"move\":\"new_family|mutate_parent|repair_failure|revalidate\",\"parent_candidate\":null,\"family_hint\":\"slug\",\"hypothesis\":\"...\",\"falsifier\":\"...\",\"grid\":null,\"max_variants\":3}]}. Ideas beyond an arena's quota, for a disabled arena, or without a falsifier are dropped.";
-
-const GOAL_TASK: &str = "Work continuously through tonight's open idea queue in this single turn — do not stop after one or two ideas for a status update. You have a multi-hour turn timeout, a large tool-call budget and a large context window with automatic host compaction; never end a turn early or refuse tool calls over context length. For each open idea, read its idea file, implement the exact rules in the research workspace, check the script with `nivra strategy-check`, then call `evaluate` with the idea's arena and id. Explore is the free tier within the arena's quota: read its full diagnostics (curve, years, drawdown, deflated Sharpe, family) and hill-climb with small, causal changes. Spend `request_validation` only on a candidate whose Explore passed and that you would put on paper: it answers one bit from held-out data and every look is scarce. Cash intraday pays MIS costs on both legs and squares off by 15:15; re-test any arena whose partition version rolled since an earlier block. Report each idea with `idea_update` as it turns promising, exhausted or blocked, record findings (negative ones included) with `finding_record`, and immediately continue to the next open idea. End the turn only when no open ideas remain across unblocked arenas, quotas or budgets are exhausted, or the host stops you. The host's record is the leaderboard; do not keep one in markdown.";
+/// Load an editable autoresearch task prompt from `<prompts_dir>/tasks/<name>.md`
+/// on every turn so edits on the host take effect without recompiling Rust.
+/// When no `agent` prompts directory is configured (in-process unit tests),
+/// return a short placeholder rather than compiling prompt prose into the binary.
+fn load_task_prompt(cfg: &PlannerConfig, name: &str) -> Result<String> {
+    if let Some(dir) = cfg.agent.as_ref().and_then(|a| a.prompts_dir()) {
+        let path = dir.join("tasks").join(format!("{name}.md"));
+        let text = std::fs::read_to_string(&path)
+            .map_err(|_| format!("autoresearch_prompt_missing:{name}"))?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(format!("autoresearch_prompt_empty:{name}").into());
+        }
+        return Ok(trimmed.to_owned());
+    }
+    Ok(format!(
+        "Execute task `{name}` according to the brief below."
+    ))
+}
 
 /// Night idle goal turns (no Explore spent) that end a night whose queue is
 /// empty.
@@ -446,9 +460,10 @@ fn advance(
                 card["parents"] = json!(plan::parents(&arenas, arena)?);
                 cards.push(card);
             }
+            let instructions = load_task_prompt(s.cfg, "autoresearch_plan")?;
             let brief = json!({
                 "kind":"autoresearch_plan","night":id,"ideas_dir":format!("ideas/{id}"),
-                "instructions":PLAN_TASK,"replan":!first,
+                "instructions":instructions,"replan":!first,
                 "arenas":cards,"queue":plan::queue(&arenas, id)?,
             });
             let mut turn = turn_plan(settings, grant(TurnKind::Plan), brief, now);
@@ -504,9 +519,14 @@ fn advance(
     }
     let spent_before = explore_spent(&day);
     let continuing = day.counters["goal_turns"].as_i64().unwrap_or(0) > 0;
+    let instructions = load_task_prompt(s.cfg, "autoresearch_goal")?;
+    let continuing_instructions = continuing
+        .then(|| load_task_prompt(s.cfg, "autoresearch_goal_continuing"))
+        .transpose()?;
     let brief = json!({
         "continuing":continuing,
-        "kind":"autoresearch_goal","night":id,"instructions":GOAL_TASK,
+        "kind":"autoresearch_goal","night":id,"instructions":instructions,
+        "continuing_instructions":continuing_instructions,
         "quota_left":quota,"ideas":queue.iter().take(12).collect::<Vec<_>>(),
         "blocked":day.counters["blocked"].clone(),
     });
@@ -566,7 +586,8 @@ fn review(
         items
             .push(json!({"name":draft.name,"digest":draft.digest,"text":text,"findings":findings}));
     }
-    let brief = json!({"kind":"skill_review","drafts":items,"instructions":REVIEW_TASK});
+    let instructions = load_task_prompt(s.cfg, "skill_review")?;
+    let brief = json!({"kind":"skill_review","drafts":items,"instructions":instructions});
     let turn = turn_plan(settings, grant, brief, now);
     Ok(Some(match gated_turn(s, settings, store, turn, now)? {
         Err(reason) => Err(reason),
@@ -586,4 +607,50 @@ fn review(
             Ok("skills_reviewed")
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_task_prompt;
+    use crate::runtime::agent::AgentSettings;
+    use crate::runtime::planner::PlannerConfig;
+    use serde_json::json;
+
+    #[test]
+    fn autoresearch_task_prompts_load_fresh_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = dir.path().join("tasks");
+        std::fs::create_dir_all(&tasks).unwrap();
+        let plan_file = tasks.join("autoresearch_plan.md");
+        std::fs::write(&plan_file, "initial plan instructions\n").unwrap();
+        let agent: AgentSettings = serde_json::from_value(json!({
+            "node": "/usr/bin/node",
+            "entry": "/opt/nivra/agent/dist/src/main.js",
+            "agent_dir": "/var/lib/nivra/pi",
+            "prompts": dir.path(),
+            "lanes": {
+                "research": {
+                    "model": {"provider": "fake", "id": "m"},
+                    "daily_calls": 10,
+                    "daily_cost_usd": 1.0,
+                    "turn_timeout_ms": 60000
+                }
+            }
+        }))
+        .unwrap();
+        let cfg = PlannerConfig {
+            agent: Some(agent),
+            ..Default::default()
+        };
+        assert_eq!(
+            load_task_prompt(&cfg, "autoresearch_plan").unwrap(),
+            "initial plan instructions"
+        );
+        std::fs::write(&plan_file, "edited directly on vm\n").unwrap();
+        assert_eq!(
+            load_task_prompt(&cfg, "autoresearch_plan").unwrap(),
+            "edited directly on vm"
+        );
+        assert!(load_task_prompt(&cfg, "missing_task").is_err());
+    }
 }

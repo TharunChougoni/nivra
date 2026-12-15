@@ -126,9 +126,6 @@ pub(crate) enum TriggerKind {
     AfterClose,
 
     Agenda,
-    /// No accepted strategy can run today: replay references over recent
-    /// sessions and register what passes.
-    StrategySearch,
     Seal,
 }
 
@@ -206,7 +203,6 @@ pub(crate) struct Observation<'a> {
     pub options: Option<SlotSchedule>,
     pub swing: bool,
     pub loss_bps: u64,
-    pub research_budget_left: bool,
     pub requests_queued: usize,
     /// A research lane is configured and this session's after-close turn has
     /// not been claimed on disk.
@@ -216,8 +212,6 @@ pub(crate) struct Observation<'a> {
     /// Kinds with a job still queued or running.
     pub open: &'a BTreeSet<TriggerKind>,
     pub strategy_supervision: bool,
-    /// An accepted library version, not a fallback, is what runs.
-    pub strategy_accepted: bool,
 }
 
 #[derive(Clone, Default)]
@@ -226,7 +220,6 @@ pub(crate) struct TriggerEngine {
     slots: BTreeSet<SessionSlot>,
     losses: BTreeSet<u32>,
     pre_open: BTreeSet<String>,
-    strategy_search: bool,
 
     sealed: bool,
     after_close: bool,
@@ -274,7 +267,6 @@ impl TriggerEngine {
         } else {
             self.pre_open(o, &mut fired);
         }
-        self.strategy_search(o, &mut fired);
         if o.requests_queued > 0 && !o.open.contains(&TriggerKind::Request) {
             fired.push(Trigger::new(TriggerKind::Request, "lane_request", o.now));
         }
@@ -331,7 +323,6 @@ impl TriggerEngine {
                 }
                 self.pre_open.insert(reason.to_owned());
             }
-            (TriggerKind::StrategySearch, _) => self.strategy_search = true,
             (TriggerKind::Seal, _) => self.sealed = true,
             (TriggerKind::AfterClose, _) => self.after_close = true,
             _ => {}
@@ -356,29 +347,6 @@ impl TriggerEngine {
                     fired.push(trigger);
                 }
             }
-        }
-    }
-
-    /// Once a session, from the pre-open turn or the open, when no accepted
-    /// version runs: research replays references over recent sessions while
-    /// desk makes the day's choice from what exists.
-    fn strategy_search(&mut self, o: &Observation<'_>, fired: &mut Vec<Trigger>) {
-        let due = fired.iter().any(|t| {
-            t.kind == TriggerKind::PreOpen
-                || (t.kind == TriggerKind::Schedule && t.reason == "open")
-        });
-        if due
-            && o.strategy_supervision
-            && !o.strategy_accepted
-            && o.research_budget_left
-            && !self.strategy_search
-        {
-            self.strategy_search = true;
-            fired.push(Trigger::new(
-                TriggerKind::StrategySearch,
-                "no_accepted_strategy",
-                o.now,
-            ));
         }
     }
 }

@@ -9,6 +9,7 @@ use std::fmt::Write;
 const LEAD: &[&str] = &[
     "kind",
     "instructions",
+    "continuing_instructions",
     "night_plan",
     "executor_task",
     "continuing",
@@ -66,11 +67,13 @@ pub(crate) fn render(brief: &Value) -> String {
         if !closed.is_empty() {
             let _ = writeln!(
                 out,
-                "## Closed families\n\nThese families ended on repeated rejects and `idea_record` refuses them; build on a different mechanism: {}.\n",
+                "## Closed families\n\nThese families ended on repeated rejects and `evaluate` refuses them; build on a different mechanism: {}.\n",
                 closed.join(", ")
             );
         }
-        out.push_str("## Where you are\n\nThis session already holds tonight's full brief, and the host automatically compacts long sessions — do not stop early or refuse tool calls over context length. Call `goal_status` for each arena's quota left, partition versions, the open idea queue and the forward tests, and `research_history` for findings and events. Re-test any arena whose partition rolled since an earlier block. Work continuously through the remaining open ideas in this single turn, updating each idea with `idea_update` and recording findings with `finding_record`, until no open ideas remain across unblocked arenas or budgets are spent.\n");
+        if let Some(text) = brief["continuing_instructions"].as_str() {
+            let _ = writeln!(out, "## Where you are\n\n{}\n", text.trim());
+        }
         return out;
     }
     if let Some(task) = brief["executor_task"].as_str() {

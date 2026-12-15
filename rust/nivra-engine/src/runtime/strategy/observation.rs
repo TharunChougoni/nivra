@@ -235,7 +235,7 @@ impl<'a> Observation<'a> {
         let positions = portfolio
             .positions
             .iter()
-            .filter(|(key, _)| Segment::from_key(key) == Some(sleeve.segment()))
+            .filter(|(_, p)| p.sleeve == sleeve)
             .map(|(key, p)| {
                 instruments.insert(key.as_str(), &p.instrument);
                 let held = ActionHeld {

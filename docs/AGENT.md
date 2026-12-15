@@ -20,7 +20,7 @@ keep their stops, targets and expiry handling ([DIRECTION](DIRECTION.md)).
 | Lane | Role | Owns | Ends each turn with |
 | --- | --- | --- | --- |
 | `desk` | `portfolio` | Pre-open choices, option slots and intraday cash loss steps | `strategy_select` for the requested sleeve and slot |
-| `research` | `researcher` | Requests, `strategy_search`, after-close, agenda and the research loop | A short report and workspace files |
+| `research` | `researcher` | Requests, after-close, agenda and the 5-arena research loop | A short report and workspace files |
 | `review` | `reviewer` | Once, after the session seal | Memory carried into the next session |
 
 Each line of `turns.ndjson` and each turn in `/api/v1/agent` carries the lane and
@@ -99,7 +99,6 @@ turn never waits behind research, and no turn is preempted.
 | `schedule` | Desk | Once per options slot at entry start, with up to 15 minutes to respond and never past the slot's last entry minute. The pre-open options choice answers for the opening slot, so the opening slot asks again only when the pre-open turn did not fire |
 | `request` | Research | The desk lane queued a research request |
 | `after_close` | Research | Once per session, after the seal, when the review turn has finished, failed or been skipped |
-| `strategy_search` | Research | Once per session, with the `pre_open` turn or the open, when no accepted strategy runs and research budget is left. It runs on research after desk's choice; the task carries the `recent_archive` window and research replays one shipped reference over the window and registers it when it passes (skill `strategy-library`). A window's held-out dates grade one strategy, so a replay spends them and the next attempt needs a later window. The next scheduled desk turn sees newly eligible versions |
 | `agenda` | Research | The review finished and left text |
 | `seal` | Review | The session is reported and sealed |
 

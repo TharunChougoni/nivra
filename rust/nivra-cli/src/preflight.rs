@@ -147,10 +147,7 @@ fn agent_install(settings: &AgentSettings) -> Result<(), &'static str> {
     }
     // The agent reads `<lane>.md` from `--prompts`, or from its package's
     // `prompts/`; a lane without one fails every turn.
-    let prompts = settings
-        .prompts
-        .clone()
-        .or_else(|| package.map(|package| package.join("prompts")));
+    let prompts = settings.prompts_dir();
     if !prompts.is_some_and(|dir| {
         settings
             .lanes

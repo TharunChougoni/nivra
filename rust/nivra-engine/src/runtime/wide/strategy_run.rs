@@ -64,15 +64,6 @@ pub(crate) struct SupervisionState {
     pub supervised: bool,
 }
 
-impl SupervisionState {
-    /// An accepted library version runs, not a fallback.
-    pub(crate) fn accepted(&self) -> bool {
-        self.active_id
-            .as_deref()
-            .is_some_and(|id| !choice::is_fallback(id))
-    }
-}
-
 /// What the executor would run now when `strategy_execution` is enabled. The
 /// library is resolved again only after its published choices change: sources
 /// and reports are content-addressed, so the controls and the entry directory
@@ -213,12 +204,17 @@ impl Frozen {
             .iter()
             .map(|prospect| &prospect.key)
             .filter_map(|key| executable(scan, key, now).map(|quote| (key.clone(), quote)))
-            .chain(p.positions.keys().filter_map(|key| {
-                let quote = scan.samples.get(key)?.executable.as_ref()?;
-                quote
-                    .fresh(now, nivra_core::market::MAX_FINANCIAL_AGE_MS)
-                    .then(|| (key.clone(), quote.clone()))
-            }))
+            .chain(
+                p.positions
+                    .iter()
+                    .filter(|(_, position)| position.sleeve == SleeveId::CashIntraday)
+                    .filter_map(|(key, _)| {
+                        let quote = scan.samples.get(key)?.executable.as_ref()?;
+                        quote
+                            .fresh(now, nivra_core::market::MAX_FINANCIAL_AGE_MS)
+                            .then(|| (key.clone(), quote.clone()))
+                    }),
+            )
             .collect();
         Self {
             at_ms: now,

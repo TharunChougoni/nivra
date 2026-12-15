@@ -172,6 +172,17 @@ fn is_default_background_idle_ms(value: &u64) -> bool {
 }
 
 impl AgentSettings {
+    /// Directory holding editable lane and task prompts (`prompts`, else `<agent package>/prompts`).
+    pub fn prompts_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.prompts {
+            return Some(dir.clone());
+        }
+        self.entry
+            .ancestors()
+            .find(|dir| dir.join("package.json").is_file())
+            .map(|package| package.join("prompts"))
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         let ok = self.node.is_absolute()
             && self.entry.is_absolute()

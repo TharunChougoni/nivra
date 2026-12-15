@@ -50,6 +50,7 @@ interface LaneSession {
   date: string;
   dir: string;
   toolsKey: string;
+  promptSha256: string;
   session: AgentSession;
   skillsState: { current: LoadedLaneSkills };
   loadSkills: () => LoadedLaneSkills;
@@ -78,7 +79,7 @@ interface Failure {
 
 const LANE_PLAYBOOKS: Record<Lane, readonly string[]> = {
   desk: ["pre_open", "schedule", "strategy_health_losing"],
-  research: ["request", "after_close", "agenda", "strategy_search"],
+  research: ["request", "after_close", "agenda"],
   review: ["seal"],
 };
 
@@ -189,7 +190,6 @@ function resourceLoader(
  */
 export class LaneAgent {
   private readonly sessions = new Map<Lane, LaneSession>();
-  private readonly prompts = new Map<Lane, { text: string; sha256: string }>();
   private active: ActiveTurn | undefined;
 
   constructor(private readonly options: AgentOptions) {}
@@ -263,27 +263,22 @@ export class LaneAgent {
   }
 
   private prompt(lane: Lane): { text: string; sha256: string } {
-    let prompt = this.prompts.get(lane);
-    if (!prompt) {
-      const sections = [readFileSync(join(this.options.promptsDir, `${lane}.md`), "utf8").trim()];
-      const tasksDir = join(this.options.promptsDir, "tasks");
-      const loaded: string[] = [];
-      for (const name of LANE_PLAYBOOKS[lane]) {
-        const file = join(tasksDir, `${name}.md`);
-        if (existsSync(file)) {
-          loaded.push(`### Playbook: ${name}\n\n${readFileSync(file, "utf8").trim()}`);
-        }
+    const sections = [readFileSync(join(this.options.promptsDir, `${lane}.md`), "utf8").trim()];
+    const tasksDir = join(this.options.promptsDir, "tasks");
+    const loaded: string[] = [];
+    for (const name of LANE_PLAYBOOKS[lane]) {
+      const file = join(tasksDir, `${name}.md`);
+      if (existsSync(file)) {
+        loaded.push(`### Playbook: ${name}\n\n${readFileSync(file, "utf8").trim()}`);
       }
-      if (loaded.length > 0) {
-        sections.push(
-          `## Trigger playbooks\n\nEach turn brief lists \`playbooks\` by name. Follow the matching section(s) below.\n\n${loaded.join("\n\n---\n\n")}`,
-        );
-      }
-      const text = `${sections.join("\n\n")}\n`;
-      prompt = { text, sha256: createHash("sha256").update(text).digest("hex") };
-      this.prompts.set(lane, prompt);
     }
-    return prompt;
+    if (loaded.length > 0) {
+      sections.push(
+        `## Trigger playbooks\n\nEach turn brief lists \`playbooks\` by name. Follow the matching section(s) below.\n\n${loaded.join("\n\n---\n\n")}`,
+      );
+    }
+    const text = `${sections.join("\n\n")}\n`;
+    return { text, sha256: createHash("sha256").update(text).digest("hex") };
   }
 
   private bridgeTool(spec: ToolSpec): ToolDefinition {
@@ -316,20 +311,25 @@ export class LaneAgent {
     };
   }
 
-  private async laneSession(turn: TurnRequest, model: Model<string>, fallback: Model<string> | undefined): Promise<LaneSession> {
+  private async laneSession(
+    turn: TurnRequest,
+    model: Model<string>,
+    fallback: Model<string> | undefined,
+    prompt: { text: string; sha256: string },
+  ): Promise<LaneSession> {
     const key = toolsKey(turn);
     const current = this.sessions.get(turn.lane);
     // A lane's slot is its session date and directory. Rust passes a date-scoped
     // directory, so a restarted agent resumes this slot's session below.
     const slot = current !== undefined && current.date === turn.session.date && current.dir === turn.session.dir;
-    if (slot && current.toolsKey === key) {
+    if (slot && current.toolsKey === key && current.promptSha256 === prompt.sha256) {
       const nextSkills = current.loadSkills();
       const changed = nextSkills.signature !== current.skillsState.current.signature;
       current.skillsState.current = nextSkills;
       if (changed) await current.session.reload();
       return current;
     }
-    // A changed tool set reopens the slot's file; a new slot starts a new session.
+    // A changed tool set or edited prompt reopens the slot's file; a new slot starts a new session.
     const file = slot ? current.session.sessionFile : undefined;
     current?.session.dispose();
     this.sessions.delete(turn.lane);
@@ -362,7 +362,7 @@ export class LaneAgent {
       model,
       thinkingLevel: turn.model.thinking ?? "medium",
       modelRuntime: this.options.runtime,
-      resourceLoader: resourceLoader(this.prompt(turn.lane).text, skillsState, reloadSkills),
+      resourceLoader: resourceLoader(prompt.text, skillsState, reloadSkills),
       tools: [...native, ...turn.tools.map((tool) => tool.name)],
       customTools,
       sessionManager,
@@ -375,6 +375,7 @@ export class LaneAgent {
       date: turn.session.date,
       dir: turn.session.dir,
       toolsKey: key,
+      promptSha256: prompt.sha256,
       session,
       skillsState,
       loadSkills: reloadSkills,
@@ -521,7 +522,7 @@ export class LaneAgent {
     let session: AgentSession | undefined;
     let unsubscribe = () => {};
     try {
-      const laneState = await this.laneSession(request, model, fallbackModel || undefined);
+      const laneState = await this.laneSession(request, model, fallbackModel || undefined, prompt);
       session = laneState.session;
       await useModel(session, model, request.model.thinking);
       // An abort that arrived while the session was being opened has no

@@ -1,13 +1,15 @@
 # Research request
 
-Goal: answer the question in `task.question` with evidence. The desk lane asked it and reads your answer in a later brief.
+Goal: answer the desk lane's question in `task.question` with verified evidence. The desk reads your answer in a later brief.
 
 Check:
-- `research_history` for earlier ideas, experiments and findings on the same question.
-- The references in `task.refs`.
-- Your own analysis in the workspace, with `bash` and anything you need from the internet.
-- Replay evidence for any performance claim: a `recent_archive`, `archive_window` or `archive_bars` backtest runs in the background, so check `backtest_status` later and do not spin.
+- `research_history` and `shadow_status` for earlier evaluations, forward tests, and findings on the same sleeve, strategy, or regime.
+- The references in `task.refs` and shipped baselines under `reference/strategies/` (including `intraday_*`, `nifty_*`, and `swing_*` fallbacks).
+- Your own analysis in the workspace with `bash` / `read`.
+- When diagnostic quote/bar replay evidence is genuinely needed, note that ad-hoc `backtest` is diagnostic only (it never registers strategies into the library and refuses windows overlapping sealed `autoresearch` validate blocks).
 
-Tools: `research_history`, `backtest`, `backtest_status`, `backtest_result`, `bash`, `read`, `edit`, `write`, `finding_record`.
+Record durable findings with `finding_record` when the investigation uncovers a reusable lesson.
 
-Finish: end with a short plain-text report: the answer, the evidence (experiment and finding ids, workspace paths) and what remains uncertain.
+Tools: `research_history`, `shadow_status`, `backtest`, `backtest_status`, `backtest_result`, `bash`, `read`, `edit`, `write`, `finding_record`.
+
+Finish: end with a short plain-text report: the answer, the evidence (candidate/finding ids, workspace paths), and what remains uncertain.

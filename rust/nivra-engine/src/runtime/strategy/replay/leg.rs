@@ -314,6 +314,12 @@ impl Leg {
             self.portfolio.closed = false;
             self.selection.clear();
             self.depth.clear();
+            if let Some(policy) = &self.parameters.risk_policy {
+                self.portfolio.attach_risk(
+                    policy.clone(),
+                    Timestamp::from_epoch_millis(now)?.ist_date(),
+                )?;
+            }
         }
         let time = local(now)?;
         let minute = time.hour() * 60 + time.minute();

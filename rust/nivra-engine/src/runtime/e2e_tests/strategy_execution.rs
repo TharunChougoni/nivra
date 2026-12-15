@@ -858,3 +858,141 @@ fn e2e_strategy_check_and_receipt_replay_reconciliation() {
     assert_eq!(report["paper_only"], true);
     assert!(report["fills"].is_array());
 }
+
+#[test]
+fn e2e_multi_session_quote_replay_rolls_risk_session() {
+    // Duplicate the fixture's session events one calendar day later so the tape
+    // spans two IST sessions, and attach a RiskPolicy (as live backtest and
+    // 5-arena quote-replay validation do).
+    const DAY_MS: i64 = 86_400_000;
+    let mut lines: Vec<String> = Vec::new();
+    let day1: Vec<Value> = EVENTS
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for event in &day1 {
+        lines.push(serde_json::to_string(event).unwrap());
+    }
+    for event in &day1 {
+        let mut shifted = event.clone();
+        shifted["at"] = json!(shifted["at"].as_i64().unwrap() + DAY_MS);
+        shifted["available_at"] = json!(shifted["available_at"].as_i64().unwrap() + DAY_MS);
+        if let Some(obs) = shifted["observations"].as_array_mut() {
+            for item in obs {
+                for field in ["source", "receipt"] {
+                    if let Some(ts) = item["quote"][field].as_i64() {
+                        item["quote"][field] = json!(ts + DAY_MS);
+                    }
+                }
+            }
+        }
+        lines.push(serde_json::to_string(&shifted).unwrap());
+    }
+    let multi_events = format!("{}\n", lines.join("\n"));
+    let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["previous_session"] = json!("2026-11-25");
+    manifest["session"] = json!("2026-11-26");
+    manifest["events_sha256"] = json!(nivra_core::replay::digest(multi_events.as_bytes()));
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    let mut params: crate::runtime::strategy::replay::Parameters =
+        serde_json::from_str(PARAMETERS).unwrap();
+    // Trigger buys on day 2 while the tape starts on day 1 (exact holdout /
+    // multi-session scenario).
+    params.params["start_ms"] = json!(params.params["start_ms"].as_i64().unwrap() + DAY_MS);
+    params.risk_policy = Some(
+        serde_json::from_value(json!({
+            "max_quote_age_ms": 2000,
+            "daily_loss_bps": 1200,
+            "drawdown_bps": 2000,
+            "max_order_rupees": "50000",
+            "max_position_bps": 6000,
+            "max_group_bps": 6000,
+            "buys": {"actions": 10, "window_ms": 300000},
+            "revisions": {"actions": 10, "window_ms": 300000},
+            "reset_drawdown_on_open": false,
+            "allow_reset_while_open": false,
+            "allow_reset_with_positions": false
+        }))
+        .unwrap(),
+    );
+    let report = crate::runtime::strategy::replay::run(
+        &WorkerConfig::default(),
+        SOURCE,
+        &params,
+        &manifest_bytes,
+        crate::runtime::strategy::replay::EventSource::journal(multi_events.as_bytes()),
+        &|| None,
+    )
+    .expect("multi-session replay with risk_policy must roll risk session instead of failing with risk_session_mismatch")
+    .expect("replay should complete without stopping");
+    assert_eq!(report["tape"]["dates"].as_array().unwrap().len(), 2);
+    assert!(
+        report["fills"].as_array().unwrap().len() >= 2,
+        "expected fills across both sessions: {}",
+        report["fills"]
+    );
+}
+
+#[test]
+fn e2e_cash_intraday_observation_hides_cash_swing_positions() {
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    let costs: nivra_core::finance::CostStack =
+        serde_json::from_value(manifest["paper_costs"].clone()).unwrap();
+    let universe_vec: Vec<Instrument> =
+        serde_json::from_value(manifest["universe"].clone()).unwrap();
+    let swing_inst = &universe_vec[0];
+    let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T09:20:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let quote = Quote {
+        bid: Price::parse("100.00").unwrap(),
+        ask: Price::parse("100.05").unwrap(),
+        bid_units: 500,
+        deeper_bids: Vec::new(),
+        ask_units: 500,
+        source: now,
+        receipt: now,
+    };
+    let mut sleeves = test_sleeves("20000", "0");
+    sleeves.cash_swing.capital = nivra_core::execution::a("150000");
+    let mut p = Portfolio::with_allocations(sleeves.allocations(now));
+    p.costs = Some(costs.clone());
+    p.sizing = Some(sleeves.policies());
+    p.model_led = true;
+    // Open a CNC CashSwing position in NSE_EQ.
+    p.execute_plan(
+        now,
+        swing_inst,
+        &quote,
+        nivra_core::execution::PlanOrder {
+            sleeve: SleeveId::CashSwing,
+            buy: true,
+            units: 10,
+            max_price: Price::parse("101.00").unwrap(),
+            exit: nivra_core::execution::ExitIntent::default(),
+            decision: "swing-open",
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(p.positions.contains_key(&swing_inst.key));
+
+    let quotes = BTreeMap::from([(swing_inst.key.clone(), quote)]);
+    let universe = BTreeMap::from([(swing_inst.key.clone(), swing_inst.clone())]);
+    let obs = crate::runtime::strategy::Observation::new(
+        now,
+        crate::runtime::strategy::Market::Cash(&[]),
+        &quotes,
+        &p,
+        &universe,
+        &costs,
+    )
+    .unwrap();
+    assert!(
+        obs.input.positions.is_empty(),
+        "cash_intraday observation leaked cash_swing position: {:?}",
+        obs.input.positions
+    );
+    assert_eq!(obs.input.book.open_positions, 0);
+}

@@ -1,29 +1,27 @@
 ---
 name: backtest-methodology
-description: "Backtest discipline for Nivra research: quote tape vs bar backtests, train/OOS splits, walk-forward checks, costs always on, lookahead/survivorship avoidance, and trial-count control."
+description: "Backtest discipline for Nivra's 5-arena research loop: Explore vs Validate tiers, arena evaluators, costs always on, lookahead/survivorship avoidance, and trial-count/DSR control."
 ---
 
 # Backtest Methodology
 
-## Quote Tape vs Bar Backtests
+## 5-Arena Evaluators (`evaluate` / `request_validation`)
 
-- **Action strategies (`strategy_actions_luau_v1`, written in Luau)**: Use `backtest` over an `archive_window` dataset. This replays real recorded depth quotes (`quotes`), enforces the 2 s freshness gate, whole shares, ticks, depth consumption, and `paper_costs`, and returns net P&L and acceptance verdicts. Verify syntax and contract first with `nivra strategy-check --source <path> --params <path> --kind action`. Use `quotes` when you need to inspect raw archived receipt coverage for specific keys.
-- **Bar strategies (`archive_bars_luau_v1`, written in Luau)**: Submit an `archive_bars` job with `backtest`. Verify locally with `nivra strategy-check --source <path> --params <path> --kind bar`, then poll with `backtest_status` and fetch the verified report with `backtest_result`.
-- If a strategy replay hits `strategy_replay_wall_budget` or tape caps, narrow `archive_daily_window` (IST minutes, e.g., `{"from_minute": 570, "to_minute": 630}`). Pin `tape.archive_window.as_of_receipt_id` when reproducing comparisons.
+All strategy qualification goes through the 5-arena `autoresearch` loop (`evaluate` on Explore, `request_validation` on held-out Validate):
 
-## Splits, Walk-Forward, and Tape Dates
+- **`cash_swing` (`archive_bars_luau_v1`, daily)**: Evaluates over pinned daily archive bars with CNC delivery costs and settlement rules. On `execution.reset` in forward chronology, clear only open positions/orders/timers and preserve price ring buffers so long lookbacks stay warm across split boundaries.
+- **`cash_intraday` (`strategy_actions_luau_v1`)**: Explore uses `minute_replay` (prior-day liquidity, MIS costs on both legs, 15:15 square-off). Note that `minute_replay` supplies `bid_paise`, `ask_paise`, `prospects[].features`, and synthetic spread floors rather than live `last_paise` or `session_vwap` — build signals from ABI-guaranteed fields. Held-out Validate uses recorded quote replay once 8+ ISO weeks of quotes cover the Validate block, and held-out `minute_replay` on the 30% unseen instruments until then.
+- **`options:open`, `options:midday`, `options:afternoon` (`strategy_actions_luau_v1`)**: Evaluates Nifty options over pinned option-minute releases for the specific slot under both normal and double spreads, plus a separate historical regime check on Validate.
+- Verify syntax, sandbox rules, and contract compliance locally before calling `evaluate`:
+  `nivra strategy-check --source <path> --params <path> --kind <action|bar>`
 
-- Set `training_from_ms`/`training_to_ms` strictly before `selection_from_ms`/`selection_to_ms`. Never fit thresholds on the same window used for selection.
-- Span at least **3 distinct NSE session dates** (`min_tape_dates: 3`) in the selection/replay window.
-- Validate walk-forward: verify parameters chosen on earlier sessions still hold positive net P&L on held-out later sessions rather than tuning across the whole archive window.
+## Diagnostic Ad-Hoc Replays (`backtest`)
 
-## Costs Always On
+- Ad-hoc `backtest` is for one-off diagnostics only; it never registers a strategy into `strategy-library/` and refuses windows overlapping sealed Validate partitions.
 
-- Every strategy evaluation uses the `paper_costs` statutory stack: brokerage, exchange, SEBI, stamp duty, GST, STT by class and settlement, the delivered-sale DP charge, slippage and the rounding step. See `docs/STRATEGY.md#fees`.
-- Reject setups whose expected move or target distance is smaller than round-trip spread + slippage + brokerage.
+## Costs, Bias, and Multiple-Testing Discipline
 
-## Bias and Multiple-Testing Discipline
-
-- **No lookahead**: Use only `observation` data at `at_ms`. Never assume future closes, session highs/lows, or unscored future quotes.
-- **No survivorship bias**: Test across the full scanner/prospect stream rather than hand-picking post-hoc winners.
-- **Deflated Sharpe / trial budget**: Searching dozens of parameter combinations inflates apparent Sharpe and net P&L from noise alone. Keep strategies simple (<= 2-3 parameters), record every trial count and `source_sha256` in the strategy's `STRATEGY.md`, and require wider net P&L margin and consistent win/payoff structure as trial count grows. Discard brittle parameter spikes.
+- **Costs always on**: Every evaluation applies the configured `paper_costs` statutory stack (brokerage, exchange, SEBI, stamp duty, GST, STT, DP charge, slippage, spread). Reject setups whose target cannot clear round-trip spread + costs with margin.
+- **No lookahead / no survivorship bias**: Use only information available at `at_ms`. Never assume future closes or hand-pick symbols post-hoc.
+- **Deflated Sharpe (DSR) & trial discipline**: Spraying dozens of noisy one-shot scripts inflates effective trial count (`n_eff`) and makes DSR harder for every subsequent candidate to pass. Analyze data in Python first (`bash`), start from economically sound mechanisms or shipped baselines in `reference/strategies/`, keep parameters minimal, and iterate causally on promising leads rather than brute-forcing random guesses.
+- **Validate looks are scarce**: Only call `request_validation(candidate_id)` when `evaluate` passes Explore (`can_request_validation: true`) with robust fold/year consistency and clean drawdown.

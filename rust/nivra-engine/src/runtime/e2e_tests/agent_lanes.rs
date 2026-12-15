@@ -78,7 +78,7 @@ fn e2e_lane_queue_idempotency_claim_and_complete_in_research_sqlite() {
     //    a second trigger with the same key supersedes the waiting job in place.
     use crate::runtime::agent::triggers::{Trigger, TriggerKind, TriggerSettings};
     let trigger = Trigger::new(TriggerKind::PreOpen, "pre_open", now);
-    assert!(!playbooks::for_trigger(&trigger).text.is_empty());
+    assert_eq!(playbooks::for_trigger(&trigger).name, "pre_open");
     let mut store = autoresearch::open(&c).unwrap();
     let settings = TriggerSettings::default();
     let losing = |at| Trigger::new(TriggerKind::StrategyHealth, "losing", at);

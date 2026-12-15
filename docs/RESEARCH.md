@@ -1477,10 +1477,9 @@ null.
 - `recent_archive` is a rolling archive window over the most recent
   `candidate_compute.strategy.recent_archive_sessions` (3, at most 20) closed
   trading sessions within `max_archive_window_days`. It needs no dated
-  dataset. The selection window must fall inside those sessions; the
-  `strategy_search` task gives the exact `selection_from_ms` and
-  `selection_to_ms`. A replay on the current build replaces an acceptance
-  made on an older engine or adapter under the same `strategy_id`.
+  dataset. The selection window must fall inside those sessions. Ad-hoc replays
+  produce diagnostic evidence only; strategy registration goes exclusively
+  through the 5-arena autonomous research promotion outbox.
 - `archive_bars` queues a [bar job](#backtest-years-of-archived-bars). Poll
   it with `backtest_status` and read it with `backtest_result`.
 
