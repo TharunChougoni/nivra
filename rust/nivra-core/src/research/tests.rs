@@ -168,24 +168,127 @@ fn exploration_requires_stress_paired_gain_and_available_deflation() {
         effective_trials: 2.,
         comparable_sharpes: vec![],
     };
-    assert_eq!(explore_gate(&ev, None, &l, &g).reason, "dsr_unavailable");
-    l.comparable_sharpes = vec![0., 1.];
-    assert!(explore_gate(&ev, None, &l, &g).passed);
     assert_eq!(
-        explore_gate(&ev, Some(&ev), &l, &g).reason,
+        explore_gate(&ev, None, None, &l, &g).reason,
+        "dsr_unavailable"
+    );
+    l.comparable_sharpes = vec![0., 1.];
+    assert!(explore_gate(&ev, None, None, &l, &g).passed);
+    assert_eq!(
+        explore_gate(&ev, Some(&ev), Some(3), &l, &g).reason,
         "paired_folds_not_improved"
     );
     l.effective_trials = 0.;
     assert_eq!(
-        explore_gate(&ev, None, &l, &g).reason,
+        explore_gate(&ev, None, None, &l, &g).reason,
         "dsr_below_threshold"
     );
     ev.scenarios[1].1.net_pnl = Amount::ZERO;
-    assert_eq!(explore_gate(&ev, None, &l, &g).reason, "scenario_failed");
+    assert_eq!(
+        explore_gate(&ev, None, None, &l, &g).reason,
+        "scenario_failed"
+    );
     ev.scenarios.pop();
-    assert_eq!(explore_gate(&ev, None, &l, &g).reason, "scenario_missing");
+    assert_eq!(
+        explore_gate(&ev, None, None, &l, &g).reason,
+        "scenario_missing"
+    );
     ev.open_positions = 1;
-    assert_eq!(explore_gate(&ev, None, &l, &g).reason, "open_positions");
+    assert_eq!(
+        explore_gate(&ev, None, None, &l, &g).reason,
+        "open_positions"
+    );
+}
+#[test]
+fn explore_gate_reports_paired_clean_and_dsr_calibration_and_single_fold_pareto() {
+    let g = Gates::default();
+    let ledger = Ledger {
+        lifetime_trials: 25,
+        effective_trials: 4.,
+        comparable_sharpes: vec![0., 0.2, 0.4, 0.6],
+    };
+    let ev = evidence();
+    let rejected = explore_gate(&ev, Some(&ev), Some(7), &ledger, &g);
+    assert_eq!(rejected.reason, "paired_folds_not_improved");
+    let d = &rejected.diagnostics;
+    assert_eq!(d["parent_candidate_id"], 7);
+    assert_eq!(d["total_folds"], 1);
+    assert_eq!(d["wins"], 0);
+    assert_eq!(d["pooled_net"], serde_json::json!("168"));
+    assert!(d["fold_deltas"].is_array());
+    assert!(d["median_delta_bps"].is_number());
+    assert!(d["worst_date"].is_string());
+    assert!(d["weekly_block_interval_rupees"].is_array());
+    assert!(d["candidate_sharpe"].is_number() && d["parent_sharpe"].is_number());
+    assert_eq!(d["candidate_drawdown_bps"], d["parent_drawdown_bps"]);
+    assert_eq!(d["candidate_net_pnl"], d["parent_net_pnl"]);
+
+    let mut bad = evidence();
+    bad.max_drawdown_bps = 400;
+    let clean_reject = explore_gate(&bad, None, None, &ledger, &g);
+    assert_eq!(clean_reject.reason, "drawdown_exceeded");
+    let c = &clean_reject.diagnostics;
+    assert_eq!(c["drawdown_bps"], 400);
+    assert_eq!(c["max_drawdown_bps"], 300);
+    assert_eq!(c["trades"], 84);
+    assert_eq!(c["min_trades"], 10);
+    assert_eq!(c["active_sessions"], 84);
+    assert_eq!(c["min_active_sessions"], 5);
+    assert_eq!(c["failures"], 0);
+    assert_eq!(c["open_positions"], 0);
+    assert_eq!(c["scenarios"].as_array().map(Vec::len), Some(2));
+    assert_eq!(c["scenarios"][0]["scenario"], "normal");
+
+    let dsr = explore_gate(&ev, None, None, &ledger, &g);
+    assert!(dsr.passed, "{dsr:?}");
+    let d = &dsr.diagnostics;
+    assert_eq!(d["min_dsr"], 0.95);
+    assert!(d["dsr_probability"].as_f64().unwrap() >= 0.95);
+    let required = d["required_sharpe"].as_f64().unwrap();
+    assert!(required.is_finite());
+    assert!(ev.sharpe().unwrap() >= required - 1e-6);
+    assert_eq!(d["raw_trials"], 25);
+    assert_eq!(d["effective_trials"], 4.0);
+    assert_eq!(d["comparable_trials"], 4);
+    assert!(d["dispersion"].as_f64().unwrap() > 0.);
+    assert_eq!(d["comparison"]["wins"], 1);
+
+    let mut candidate = evidence();
+    let daily: Vec<_> = (0..84)
+        .map(|i| (day(i), money(if i % 2 == 0 { 1 } else { 2 })))
+        .collect();
+    candidate.folds[0].daily_net_pnl = daily.clone();
+    candidate.folds[0].qualification_net_pnl = Some(money(126));
+    candidate.daily = daily;
+    candidate.max_drawdown_bps = 2;
+    for (_, score) in &mut candidate.scenarios {
+        score.net_pnl = money(126);
+    }
+    let mut parent = evidence();
+    parent.max_drawdown_bps = 15;
+    let g0 = Gates {
+        min_dsr: 0.0,
+        ..Gates::default()
+    };
+    let pareto = explore_gate(&candidate, Some(&parent), Some(4), &ledger, &g0);
+    assert!(pareto.passed, "{pareto:?}");
+    let d = &pareto.diagnostics;
+    let comparison = &d["comparison"];
+    assert_eq!(comparison["pareto_risk_adjusted"], true);
+    assert!(
+        comparison["fold_deltas"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("-")
+    );
+    assert!(
+        comparison["candidate_sharpe"].as_f64().unwrap()
+            > comparison["parent_sharpe"].as_f64().unwrap()
+    );
+    assert!(
+        comparison["candidate_drawdown_bps"].as_i64().unwrap()
+            <= comparison["parent_drawdown_bps"].as_i64().unwrap()
+    );
 }
 #[test]
 fn weekly_bootstrap_requires_paired_gain_and_limits_sharpe_decay() {

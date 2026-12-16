@@ -12,8 +12,8 @@ use nivra_core::research::*;
 use nivra_core::time::ist_date;
 use nivra_store::research_memory::Store;
 use nivra_store::research_v3::{
-    ActivePartition, ArenaStore, Candidate, CandidateRow, EvaluationKey, IdeaStatus, Promotion,
-    ResearchEvent, Score, TierGrant,
+    ActivePartition, ArenaStore, Candidate, CandidateRow, EvaluationKey, EvaluationRow, IdeaStatus,
+    Promotion, ResearchEvent, Score, TierGrant,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -241,6 +241,162 @@ pub(crate) fn evidence_of(blob: Option<&str>) -> Result<Evidence> {
     let value: Value = serde_json::from_str(blob.ok_or("evaluation_evidence_missing")?)?;
     Ok(serde_json::from_value(value["evidence"].clone())?)
 }
+fn evidence_and_summary_of(blob: Option<&str>) -> Result<(Evidence, Value)> {
+    let value: Value = serde_json::from_str(blob.ok_or("evaluation_evidence_missing")?)?;
+    let evidence = serde_json::from_value(value["evidence"].clone())?;
+    Ok((
+        evidence,
+        value.get("summary").cloned().unwrap_or(Value::Null),
+    ))
+}
+
+/// The minimal projection of a stored evidence blob the Explore loop reads for
+/// cluster and duplicate checks. Unknown fields (folds, scenarios, diagnostics,
+/// summaries) are skipped without building a `Value` tree.
+#[derive(Deserialize)]
+struct StoredEvidence {
+    daily: Vec<(NaiveDate, Amount)>,
+    capital: Amount,
+}
+#[derive(Deserialize)]
+struct StoredBlob {
+    evidence: StoredEvidence,
+}
+fn stored_daily_returns(blob: Option<&str>) -> Result<Vec<(NaiveDate, f64)>> {
+    let parsed: StoredBlob = serde_json::from_str(blob.ok_or("evaluation_evidence_missing")?)?;
+    let capital = parsed.evidence.capital.to_f64();
+    Ok(parsed
+        .evidence
+        .daily
+        .into_iter()
+        .map(|(day, pnl)| {
+            (
+                day,
+                if capital > 0. {
+                    pnl.to_f64() / capital
+                } else {
+                    0.
+                },
+            )
+        })
+        .collect())
+}
+fn duplicate_target(reason: &str) -> Option<i64> {
+    reason.strip_prefix("duplicate_of_candidate:")?.parse().ok()
+}
+
+/// A compact view of the evaluator summary for the research model: the
+/// rejection mix, exits, fees and gross P&L, worst drawdown episode, yearly
+/// drawdowns and failure counts, without trade logs or reports.
+fn compact_summary(summary: &Value, failures: u64) -> Value {
+    let metrics = summary
+        .get("normal_spread")
+        .filter(|value| value.is_object())
+        .unwrap_or(summary);
+    let mut out = serde_json::Map::new();
+    for key in [
+        "entry_rejections",
+        "exits",
+        "fees",
+        "gross_pnl",
+        "net_pnl",
+        "trades",
+        "wins",
+        "losses",
+        "entries",
+        "buy_signals",
+        "worst_drawdown",
+        "yearly",
+        "strategy_failures",
+        "proxy",
+        "fills",
+        "double_spread_fills",
+        "sessions",
+        "mode",
+    ] {
+        if let Some(value) = metrics.get(key) {
+            out.insert(key.to_owned(), value.clone());
+        }
+    }
+    if let Some(double) = summary
+        .get("double_spread")
+        .filter(|value| value.is_object())
+    {
+        let mut compact = serde_json::Map::new();
+        for key in [
+            "net_pnl",
+            "max_drawdown_bps",
+            "trades",
+            "entry_rejections",
+            "exits",
+            "fees",
+            "gross_pnl",
+            "strategy_failures",
+            "worst_drawdown",
+        ] {
+            if let Some(value) = double.get(key) {
+                compact.insert(key.to_owned(), value.clone());
+            }
+        }
+        out.insert("double_spread".into(), Value::Object(compact));
+    }
+    out.insert("failures".into(), json!(failures));
+    let first_failure = metrics
+        .get("strategy_failures")
+        .and_then(Value::as_object)
+        .and_then(|map| {
+            map.iter().next().map(
+                |(code, count)| json!({"kind": "strategy_failure", "code": code, "count": count}),
+            )
+        })
+        .or_else(|| {
+            metrics
+                .get("entry_rejections")
+                .and_then(Value::as_object)
+                .and_then(|map| {
+                    map.iter().next().map(|(code, count)| {
+                        json!({"kind": "entry_rejection", "code": code, "count": count})
+                    })
+                })
+        });
+    if let Some(value) = first_failure {
+        out.insert("first_failure".into(), value);
+    }
+    Value::Object(out)
+}
+
+/// Families closed by PBO on active partitions, for `goal_status`.
+pub(crate) fn closed_families(arenas: &ArenaStore) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for arena in ArenaId::ALL {
+        let Some(partition) = arenas.active_partition(arena)? else {
+            continue;
+        };
+        let mut by = std::collections::BTreeMap::<i64, (u32, u32, bool)>::new();
+        for e in arenas.scored(partition.id, Tier::Explore)? {
+            let family = arenas
+                .candidate(e.candidate_id)?
+                .and_then(|candidate| candidate.family)
+                .unwrap_or(-e.candidate_id);
+            let entry = by.entry(family).or_default();
+            entry.0 += 1;
+            entry.1 += u32::from(e.verdict.as_deref() == Some("pass"));
+            entry.2 |= e.reason.as_deref() == Some("family_closed_pbo");
+        }
+        for (family, (variants, passes, closed)) in by {
+            if closed {
+                out.push(json!({
+                    "arena": arena,
+                    "family": family,
+                    "variants": variants,
+                    "explore_passes": passes,
+                    "reason": "family_closed_pbo",
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
 
 /// Equal-weight blocks of daily returns on the dates every member shares:
 /// rows are blocks, columns members. `None` when there is too little overlap.
@@ -313,6 +469,32 @@ pub(crate) fn count(
     Ok(())
 }
 
+/// A repeat answer for a candidate whose behavior already matches a scored
+/// candidate on this partition.
+fn duplicate_report(
+    arenas: &ArenaStore,
+    partition: &ActivePartition,
+    duplicate: &EvaluationRow,
+) -> Result<Value> {
+    let (evidence, summary) = evidence_and_summary_of(duplicate.evidence_blob.as_deref())?;
+    let compact = compact_summary(&summary, evidence.failures);
+    let mut answer = report(
+        arenas,
+        partition,
+        &ReportInput {
+            candidate_id: duplicate.candidate_id,
+            evidence: &evidence,
+            summary: compact,
+            passed: duplicate.verdict.as_deref() == Some("pass"),
+            reason: duplicate.reason.as_deref().unwrap_or(""),
+            diagnostics: Value::Null,
+        },
+    )?;
+    answer["repeat"] = json!(true);
+    answer["duplicate_of_candidate"] = json!(duplicate.candidate_id);
+    Ok(answer)
+}
+
 /// Run one Explore evaluation and answer with its full diagnostics.
 pub(crate) fn evaluate(
     x: &Ctx<'_>,
@@ -345,6 +527,47 @@ pub(crate) fn evaluate(
     };
     let source_sha256 = store.put_object(source.as_bytes())?;
     let params_sha256 = store.put_object(&canonical(&params)?)?;
+    let engine = x.runner.engine_sha256(a.arena);
+    if let (Some(id), Some(max)) = (a.idea_id, idea.as_ref().and_then(|i| i.max_variants)) {
+        let repeat = match arenas.candidate_for(a.arena, &source_sha256, &params_sha256)? {
+            Some(candidate_id) => {
+                match arenas.evaluation(candidate_id, partition.id, Tier::Explore)? {
+                    Some(e) if e.engine_sha256 == engine && e.state == "scored" => true,
+                    Some(e) if e.engine_sha256 == engine && e.state == "invalid" => e
+                        .reason
+                        .as_deref()
+                        .and_then(duplicate_target)
+                        .is_some_and(|duplicate| {
+                            arenas
+                                .evaluation(duplicate, partition.id, Tier::Explore)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|d| d.engine_sha256 == engine && d.state == "scored")
+                        }),
+                    _ => false,
+                }
+            }
+            None => false,
+        };
+        let used = arenas.idea_variants_used(id)?;
+        if !repeat && used >= max {
+            let body = json!({"max_variants": max, "used": used, "remaining": 0});
+            event(
+                arenas,
+                ResearchEvent {
+                    night_id: Some(night),
+                    arena: Some(a.arena),
+                    entity_kind: "idea",
+                    entity_id: &id.to_string(),
+                    event_kind: "idea_variants_spent",
+                    reason: Some("idea_variants_spent"),
+                    body: Some(&body),
+                    at_ms: x.now,
+                },
+            );
+            return Err("idea_variants_spent".into());
+        }
+    }
     let parent = a
         .parent_candidate
         .or(idea.as_ref().and_then(|i| i.parent_candidate));
@@ -360,30 +583,41 @@ pub(crate) fn evaluate(
             frozen_ms: x.now,
         })
         .map_err(|_| "research_parent_unavailable")?;
-    let engine = x.runner.engine_sha256(a.arena);
     if let Some(done) = arenas.evaluation(candidate_id, partition.id, Tier::Explore)?
         && done.engine_sha256 == engine
     {
         match done.state.as_str() {
             "scored" => {
-                let evidence = evidence_of(done.evidence_blob.as_deref())?;
+                let (evidence, summary) = evidence_and_summary_of(done.evidence_blob.as_deref())?;
+                let compact = compact_summary(&summary, evidence.failures);
                 let mut answer = report(
                     arenas,
                     &partition,
-                    candidate_id,
-                    &evidence,
-                    done.verdict.as_deref() == Some("pass"),
-                    done.reason.as_deref().unwrap_or(""),
-                    Value::Null,
+                    &ReportInput {
+                        candidate_id,
+                        evidence: &evidence,
+                        summary: compact,
+                        passed: done.verdict.as_deref() == Some("pass"),
+                        reason: done.reason.as_deref().unwrap_or(""),
+                        diagnostics: Value::Null,
+                    },
                 )?;
                 answer["repeat"] = json!(true);
                 return Ok(answer);
             }
             "invalid" => {
-                return Err(done
+                if let Some(dup_id) = done.reason.as_deref().and_then(duplicate_target)
+                    && let Some(duplicate) = arenas
+                        .evaluation(dup_id, partition.id, Tier::Explore)?
+                        .filter(|e| e.state == "scored" && e.engine_sha256 == engine)
+                {
+                    return duplicate_report(arenas, &partition, &duplicate);
+                }
+                let reason = done
                     .reason
-                    .unwrap_or_else(|| "evaluation_invalid".into())
-                    .into());
+                    .filter(|reason| duplicate_target(reason).is_none())
+                    .unwrap_or_else(|| "evaluation_invalid".into());
+                return Err(reason.into());
             }
             _ => {}
         }
@@ -444,15 +678,40 @@ pub(crate) fn evaluate(
         .into_iter()
         .filter(|e| e.engine_sha256 == engine)
         .collect::<Vec<_>>();
-    let mut series = Vec::new();
+    let candidate_returns = ran.evidence.daily_returns();
+    let candidate_sharpe = ran.evidence.sharpe();
+    let candidate_net = ran
+        .evidence
+        .scenario(SpreadScenario::Normal)
+        .map_or(Amount::ZERO, |s| s.net_pnl);
+    let mut duplicate = None;
+    let mut series = Vec::with_capacity(others.len() + 1);
     let mut sharpes = Vec::new();
     for other in &others {
-        let evidence = evidence_of(other.evidence_blob.as_deref())?;
-        series.push((other.candidate_id, evidence.daily_returns()));
+        let returns = stored_daily_returns(other.evidence_blob.as_deref())?;
+        if duplicate.is_none()
+            && other.trades == Some(ran.evidence.trades)
+            && other.max_drawdown_bps == Some(ran.evidence.max_drawdown_bps)
+            && other
+                .net_pnl
+                .as_deref()
+                .and_then(|text| Amount::parse(text).ok())
+                == Some(candidate_net)
+            && other.sharpe == candidate_sharpe
+            && returns == candidate_returns
+        {
+            duplicate = Some(other.clone());
+        }
+        series.push((other.candidate_id, returns));
         sharpes.extend(other.sharpe);
     }
-    series.push((candidate_id, ran.evidence.daily_returns()));
-    sharpes.extend(ran.evidence.sharpe());
+    if let Some(duplicate) = duplicate {
+        arenas.discard_duplicate_evaluation(&grant, duplicate.candidate_id, x.now)?;
+        count(arenas, night, &["explore", a.arena.as_str()], -1, x.now)?;
+        return duplicate_report(arenas, &partition, &duplicate);
+    }
+    series.push((candidate_id, candidate_returns));
+    sharpes.extend(candidate_sharpe);
     let groups = cluster_returns(&series, CORRELATION_THRESHOLD);
     let (lifetime, prior) = arenas.arena_ledger(a.arena)?;
     let ledger = Ledger::clustered(lifetime, prior, &groups, sharpes);
@@ -469,7 +728,13 @@ pub(crate) fn evaluate(
             .transpose()?,
         None => None,
     };
-    let mut result = explore_gate(&ran.evidence, parent_evidence.as_ref(), &ledger, &gates);
+    let mut result = explore_gate(
+        &ran.evidence,
+        parent_evidence.as_ref(),
+        parent,
+        &ledger,
+        &gates,
+    );
     // A family whose variants overfit their own folds is closed: past eight
     // variants, a probability of backtest overfitting above one half refuses
     // every further variant.
@@ -482,19 +747,31 @@ pub(crate) fn evaluate(
         .then(|| blocks(&members, 8).and_then(|b| pbo_cscv(&b)))
         .flatten();
     if pbo.is_some_and(|p| p > 0.5) {
+        let mut diagnostics = match result.diagnostics {
+            Value::Object(map) => map,
+            Value::Null => serde_json::Map::new(),
+            other => {
+                let mut map = serde_json::Map::new();
+                map.insert("underlying".into(), other);
+                map
+            }
+        };
+        diagnostics.insert("pbo".into(), json!(pbo));
         result = GateResult {
             passed: false,
             reason: "family_closed_pbo",
-            diagnostics: json!({"pbo":pbo}),
+            diagnostics: Value::Object(diagnostics),
         };
     }
     let body = blob(store, &ran)?;
-    let normal = ran.evidence.scenario(SpreadScenario::Normal);
+    let passed = result.passed;
+    let reason = result.reason;
+    let gate = std::mem::take(&mut result.diagnostics);
     arenas.score_evaluation(
         &grant,
         &Score {
-            net_pnl: normal.map_or(Amount::ZERO, |s| s.net_pnl),
-            sharpe: ran.evidence.sharpe(),
+            net_pnl: candidate_net,
+            sharpe: candidate_sharpe,
             max_drawdown_bps: ran.evidence.max_drawdown_bps,
             trades: ran.evidence.trades,
             evidence_blob: &body.to_string(),
@@ -511,20 +788,24 @@ pub(crate) fn evaluate(
             entity_kind: "candidate",
             entity_id: &candidate_id.to_string(),
             event_kind: "explore_scored",
-            reason: Some(result.reason),
+            reason: Some(reason),
             body: None,
             at_ms: x.now,
         },
     );
+    let summary = compact_summary(&ran.summary, ran.evidence.failures);
     let mut answer = report(
         arenas,
         &partition,
-        candidate_id,
-        &ran.evidence,
-        result.passed,
-        result.reason,
-        json!({"gate":result.diagnostics,"pbo":pbo,"engine":ran.diagnostics,
-            "n":ledger.lifetime_trials,"n_eff":ledger.effective_trials}),
+        &ReportInput {
+            candidate_id,
+            evidence: &ran.evidence,
+            summary,
+            passed,
+            reason,
+            diagnostics: json!({"gate":gate,"pbo":pbo,"engine":ran.diagnostics,
+                "n":ledger.lifetime_trials,"n_eff":ledger.effective_trials}),
+        },
     )?;
     answer["repeat"] = json!(false);
     Ok(answer)
@@ -541,17 +822,24 @@ fn unscored_state(reason: &str) -> &'static str {
     if retryable { "failed" } else { "invalid" }
 }
 
+struct ReportInput<'a> {
+    candidate_id: i64,
+    evidence: &'a Evidence,
+    summary: Value,
+    passed: bool,
+    reason: &'a str,
+    diagnostics: Value,
+}
+
 /// The Explore answer: the curve, its drawdowns and years, the gate and
 /// whether a validation look may be requested now.
 fn report(
     arenas: &ArenaStore,
     partition: &ActivePartition,
-    candidate_id: i64,
-    e: &Evidence,
-    passed: bool,
-    reason: &str,
-    diagnostics: Value,
+    input: &ReportInput<'_>,
 ) -> Result<Value> {
+    let candidate_id = input.candidate_id;
+    let e = input.evidence;
     let candidate = arenas.candidate(candidate_id)?.ok_or("candidate_unknown")?;
     let (mean, sd) = e.daily_mean_sd();
     let mut years = std::collections::BTreeMap::<i32, f64>::new();
@@ -566,16 +854,17 @@ fn report(
         "arena":candidate.arena,
         "partition":{"id":partition.id,"version":partition.version,"explore":partition.spec.explore,
             "looks_used":partition.looks_used,"look_budget":partition.look_budget},
-        "verdict":if passed {"pass"} else {"reject"},
-        "reason":reason,
+        "verdict":if input.passed {"pass"} else {"reject"},
+        "reason":input.reason,
         "family":candidate.family,
         "curve":{"days":e.daily.len(),"mean_daily_net":mean,"sd_daily_net":sd,"sharpe":e.sharpe(),
             "best_day":best,"worst_day":worst,"active_sessions":e.active_sessions,"trades":e.trades},
         "yearly_net":years,
         "max_drawdown_bps":e.max_drawdown_bps,
         "scenarios":e.scenarios,
-        "diagnostics":diagnostics,
-        "can_request_validation":passed && !looked && partition.looks_used < partition.look_budget,
+        "summary":input.summary,
+        "diagnostics":input.diagnostics,
+        "can_request_validation":input.passed && !looked && partition.looks_used < partition.look_budget,
         "evidence_only":true,"execution_authorized":false,
     }))
 }
@@ -925,4 +1214,455 @@ pub(crate) fn drain_validations(
         }
     }
     Ok(ran)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::autoresearch::runner::{ArenaRunner, Ran, Run};
+    use crate::runtime::autoresearch::{self, AutoGrant, TurnKind, execute_with, parse_tool};
+    use crate::runtime::e2e_tests;
+    use crate::runtime::planner::PlannerConfig;
+    use chrono::Datelike;
+    use nivra_core::book::SleeveId;
+    use nivra_core::research::{ArenaQuota, Evidence, ResearchMove, ResearchNight, ScenarioScore};
+    use nivra_store::research_v3::{ArenaIdea, ResearchDay};
+
+    fn date(text: &str) -> NaiveDate {
+        text.parse().unwrap()
+    }
+    fn ist(day: &str, hour: u32, minute: u32) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(&format!("{day}T{hour:02}:{minute:02}:00+05:30"))
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    /// Weekday P&L series like the e2e fake runner, with three explores folds.
+    fn test_evidence(from: NaiveDate, days: usize, base: i64, pattern: i64) -> Evidence {
+        let mut daily = Vec::new();
+        let mut day = from;
+        let mut i = 0i64;
+        while daily.len() < days {
+            if !matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+                let wobble = ((i * (7 + 6 * pattern)) % (11 + 2 * pattern)) - (5 + pattern);
+                daily.push((day, Amount::from_integer(base + wobble * 4)));
+                i += 1;
+            }
+            day = day.succ_opt().unwrap();
+        }
+        let third = daily.len() / 3;
+        let folds = (0..3)
+            .map(|f| {
+                let rows =
+                    daily[f * third..if f == 2 { daily.len() } else { (f + 1) * third }].to_vec();
+                Fold {
+                    qualification_net_pnl: Some(
+                        rows.iter()
+                            .try_fold(Amount::ZERO, |s, r| s.checked_add(r.1))
+                            .unwrap(),
+                    ),
+                    max_drawdown_bps: 50,
+                    closed_trades: rows.len() as u64,
+                    open_positions: 0,
+                    daily_net_pnl: rows,
+                }
+            })
+            .collect();
+        let net = daily
+            .iter()
+            .try_fold(Amount::ZERO, |s, r| s.checked_add(r.1))
+            .unwrap();
+        let score = |net| ScenarioScore {
+            net_pnl: net,
+            max_drawdown_bps: 50,
+            trades: days as u64,
+            active_sessions: days as u32,
+            failures: 0,
+        };
+        Evidence {
+            trades: days as u64,
+            active_sessions: days as u32,
+            max_drawdown_bps: 50,
+            failures: 0,
+            open_positions: 0,
+            capital: Amount::from_integer(100_000),
+            scenarios: vec![
+                (SpreadScenario::Normal, score(net)),
+                (
+                    SpreadScenario::Double,
+                    score(net.checked_sub(Amount::from_integer(1)).unwrap()),
+                ),
+            ],
+            daily,
+            folds,
+        }
+    }
+
+    struct Fake;
+    impl ArenaRunner for Fake {
+        fn engine_sha256(&self, _: ArenaId) -> String {
+            nivra_core::hash::sha256_hex(b"fake-engine")
+        }
+        fn run(
+            &self,
+            _: &Config,
+            _: &PlannerConfig,
+            run: &Run<'_>,
+            _: &dyn Fn() -> bool,
+        ) -> Result<Ran> {
+            let base = run.params["base"].as_i64().unwrap_or(40);
+            let pattern = run.params["pattern"].as_i64().unwrap_or(0);
+            let (from, days) = match run.tier {
+                Tier::Explore => (run.spec.explore.from, 120),
+                Tier::Validate => (run.spec.validate[0].from, 60),
+            };
+            let mut evidence = test_evidence(from, days, base, pattern);
+            if run.tier == Tier::Validate && run.arena.slot().is_some() {
+                for (current, historical) in [
+                    (SpreadScenario::Normal, SpreadScenario::HistoricalNormal),
+                    (SpreadScenario::Double, SpreadScenario::HistoricalDouble),
+                ] {
+                    evidence
+                        .scenarios
+                        .push((historical, evidence.scenario(current).unwrap().clone()));
+                }
+            }
+            Ok(Ran {
+                diagnostics: json!({"fake": true}),
+                report: Some(serde_json::to_vec(&json!({"fake_report": base}))?),
+                summary: json!({"normal_spread": {
+                    "entry_rejections": {"no_signal": 3},
+                    "exits": {"time": 2},
+                    "fees": "4",
+                    "gross_pnl": "100",
+                    "worst_drawdown": {"peak_session": "2026-11-02",
+                        "trough_session": "2026-11-03", "drawdown_bps": 50},
+                    "yearly": [{"year": 2026, "net_pnl": "96", "max_drawdown_bps": 50}],
+                    "strategy_failures": {"bad_action": 1}
+                }}),
+                evidence,
+            })
+        }
+    }
+
+    fn settings(extra: Value) -> AutoresearchSettings {
+        let mut value = json!({
+            "enabled": true,
+            "skill_review": false,
+            "gates": {"min_dsr": 0.0},
+            "forward": {"swing_sessions": 3, "intraday_sessions": 3, "options_sessions": 3,
+                "min_check_sessions": 1, "min_trades": 1},
+            "arenas": {"options:open": {"look_budget": 5}},
+        });
+        for (key, item) in extra.as_object().unwrap() {
+            value[key] = item.clone();
+        }
+        value["arenas"]["options:open"]["release_refs"] =
+            json!([{"name": "nifty_options_minute_2017", "manifest_sha256": "a".repeat(64)}]);
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn planner(dir: &std::path::Path, settings: AutoresearchSettings) -> PlannerConfig {
+        PlannerConfig {
+            autoresearch: Some(settings),
+            workspace: Some(serde_json::from_value(json!({"enabled": true})).unwrap()),
+            research_tools: Some(
+                serde_json::from_value(json!({
+                    "queue": dir.join("jobs.sqlite"),
+                    "stage_root": dir.join("stage"),
+                    "registrations": [],
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    fn script(c: &Config, cfg: &PlannerConfig) -> String {
+        let root = crate::runtime::workspace::ensure(
+            &crate::runtime::workspace::WorkspaceRoot::research(c, cfg).unwrap(),
+            cfg.workspace.as_ref().unwrap(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("scratch")).unwrap();
+        std::fs::write(root.join("scratch/probe.luau"), "return {}\n").unwrap();
+        "scratch/probe.luau".into()
+    }
+
+    fn night(c: &Config, cfg: &PlannerConfig, sealed: NaiveDate, now: i64) -> AutoGrant {
+        let settings = autoresearch::enabled(cfg).unwrap();
+        let lease = autoresearch::open(c)
+            .unwrap()
+            .acquire_lease("coordinator", "test", 1, now, 86_400_000, &|_| true)
+            .unwrap()
+            .unwrap();
+        let mut arenas = autoresearch::open_arena(c).unwrap();
+        let x = Ctx {
+            c,
+            cfg,
+            settings,
+            runner: &Fake,
+            now,
+            stop: &|| false,
+        };
+        assert!(
+            ensure_partitions(&x, &mut arenas, sealed, sealed)
+                .unwrap()
+                .is_empty()
+        );
+        let night = ResearchNight::at(now, 1230, 510, |_| true).unwrap();
+        arenas
+            .upsert_day(&ResearchDay {
+                night,
+                quotas: [ArenaQuota {
+                    explore: 10,
+                    compute_ms: 1,
+                }; 5],
+                plan_state: Some("written".into()),
+                plan_blob: None,
+                replans: 0,
+                stop_reason: None,
+                counters: json!({}),
+                updated_ms: now,
+            })
+            .unwrap();
+        AutoGrant {
+            generation: lease.generation,
+            kind: TurnKind::Goal,
+            night: night.night_id,
+        }
+    }
+
+    fn call(
+        c: &Config,
+        cfg: &PlannerConfig,
+        grant: AutoGrant,
+        name: &str,
+        args: Value,
+        now: i64,
+    ) -> Result<Value> {
+        execute_with(
+            &Fake,
+            c,
+            cfg,
+            Some(grant),
+            parse_tool(name, args)?,
+            now,
+            &|| false,
+        )
+    }
+
+    /// Cosmetic edits producing identical trades are repeats, ideas stop at
+    /// `max_variants`, and goal status reports PBO-closed families.
+    #[test]
+    fn behavior_duplicates_idea_variants_and_goal_closed_families() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut c = e2e_tests::config(dir.path());
+        c.sleeves = e2e_tests::test_sleeves("5000", "100000");
+        let sealed = date("2026-12-11");
+        c.session = sealed;
+        let cfg = planner(dir.path(), settings(json!({})));
+        let now = ist("2026-12-11", 22, 0);
+        let g = night(&c, &cfg, sealed, now);
+        let path = script(&c, &cfg);
+        let idea_id = {
+            let arenas = autoresearch::open_arena(&c)?;
+            arenas.create_idea(&ArenaIdea {
+                night_id: Some(g.night),
+                arena: ArenaId::OptionsOpen,
+                path: None,
+                family_hint: None,
+                move_kind: ResearchMove::NewFamily,
+                hypothesis: "Probe drift.".into(),
+                falsifier: "No edge after costs.".into(),
+                parent_candidate: None,
+                grid: None,
+                max_variants: Some(2),
+                status: IdeaStatus::Open,
+                note: None,
+                created_ms: now,
+                updated_ms: now,
+            })?
+        };
+        let evaluate = |params: Value, at: i64| {
+            call(
+                &c,
+                &cfg,
+                g,
+                "evaluate",
+                json!({"arena": "options:open", "source_path": &path,
+                    "params": params.to_string(), "parent_candidate": null,
+                    "idea_id": idea_id}),
+                at,
+            )
+        };
+        let first = evaluate(json!({"base": 40, "pattern": 0}), now)?;
+        assert_eq!(first["verdict"], "pass", "{first}");
+        let candidate = first["candidate_id"].as_i64().unwrap();
+        assert_eq!(first["summary"]["entry_rejections"]["no_signal"], 3);
+        assert_eq!(first["summary"]["first_failure"]["code"], "bad_action");
+        assert_eq!(
+            first["summary"]["worst_drawdown"]["trough_session"],
+            "2026-11-03"
+        );
+        assert_eq!(first["summary"]["fees"], "4");
+        assert_eq!(first["summary"]["failures"], 0);
+
+        let cosmetic = evaluate(
+            json!({"base": 40, "pattern": 0, "cosmetic_note": "no-op edit"}),
+            now + 1,
+        )?;
+        assert_eq!(cosmetic["repeat"], true, "{cosmetic}");
+        assert_eq!(cosmetic["duplicate_of_candidate"], candidate);
+        assert_eq!(cosmetic["candidate_id"], candidate);
+        let rollup = autoresearch::open_arena(&c)?;
+        assert_eq!(rollup.arena_ledger(ArenaId::OptionsOpen)?.0, 1);
+        assert_eq!(
+            rollup
+                .scored(
+                    rollup.active_partition(ArenaId::OptionsOpen)?.unwrap().id,
+                    Tier::Explore
+                )?
+                .len(),
+            1
+        );
+        assert_eq!(
+            rollup.day(g.night)?.unwrap().counters["explore"]["options:open"],
+            1
+        );
+        drop(rollup);
+
+        let third = evaluate(json!({"base": 41, "pattern": 1}), now + 2)?;
+        assert_eq!(third["verdict"], "pass", "{third}");
+        assert_ne!(third["candidate_id"], candidate);
+        let fourth = evaluate(json!({"base": 42, "pattern": 2}), now + 3);
+        assert_eq!(fourth.unwrap_err().to_string(), "idea_variants_spent");
+        let repeat = evaluate(json!({"base": 40, "pattern": 0}), now + 4)?;
+        assert_eq!(
+            (repeat["repeat"].clone(), repeat["candidate_id"].as_i64()),
+            (json!(true), Some(candidate))
+        );
+        let mut arenas = autoresearch::open_arena(&c)?;
+        assert_eq!(arenas.arena_ledger(ArenaId::OptionsOpen)?.0, 2);
+        assert_eq!(arenas.idea_variants_used(idea_id)?, 2);
+
+        // Seed a PBO-closed family on the active partition and read it through
+        // goal_status.
+        let partition = arenas.active_partition(ArenaId::OptionsOpen)?.unwrap();
+        let engine = Fake.engine_sha256(ArenaId::OptionsOpen);
+        let closed_id = arenas.freeze_candidate(&Candidate {
+            arena: ArenaId::OptionsOpen,
+            source_path: "scratch/closed.luau",
+            source_sha256: "closed-source-sha",
+            params_sha256: "closed-params-sha",
+            parent_id: None,
+            idea_id: None,
+            family_hint: None,
+            frozen_ms: now,
+        })?;
+        let key = EvaluationKey {
+            candidate_id: closed_id,
+            partition_id: partition.id,
+            engine_sha256: &engine,
+            lease_generation: g.generation,
+        };
+        let grant = TierGrant::explore(key);
+        arenas.reserve_evaluation(&grant, now + 5)?;
+        let closed_gate = GateResult {
+            passed: false,
+            reason: "family_closed_pbo",
+            diagnostics: json!({"pbo": 0.6}),
+        };
+        arenas.score_evaluation(
+            &grant,
+            &Score {
+                net_pnl: Amount::from_integer(1),
+                sharpe: Some(0.1),
+                max_drawdown_bps: 10,
+                trades: 10,
+                evidence_blob: "{}",
+                result: &closed_gate,
+            },
+            now + 5,
+        )?;
+        let scored = arenas.scored(partition.id, Tier::Explore)?;
+        let series: Vec<_> = scored
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                (
+                    row.candidate_id,
+                    vec![(date("2025-01-02") + chrono::Days::new(index as u64), 1.0)],
+                )
+            })
+            .collect();
+        arenas.cluster_ledger(key, &series, now + 5)?;
+        let status = call(&c, &cfg, g, "goal_status", json!({}), now + 6)?;
+        let closed = status["closed_families"].as_array().unwrap();
+        assert!(
+            closed.iter().any(|family| {
+                family["arena"] == "options:open"
+                    && family["family"] == closed_id
+                    && family["reason"] == "family_closed_pbo"
+            }),
+            "{status}"
+        );
+        Ok(())
+    }
+
+    /// Reading 200 stored evidence blobs for clustering costs only the daily
+    /// curve, and matches the full `Evidence::daily_returns` projection.
+    #[test]
+    fn lightweight_blob_projection_matches_full_evidence_over_200_evaluations() -> Result<()> {
+        let start = date("2024-01-01");
+        let daily: Vec<_> = (0..120u64)
+            .map(|index| {
+                (
+                    start + chrono::Days::new(index),
+                    Amount::from_integer(index as i64 % 7 - 3),
+                )
+            })
+            .collect();
+        let fold = Fold {
+            qualification_net_pnl: Some(Amount::from_integer(1)),
+            max_drawdown_bps: 5,
+            closed_trades: 120,
+            open_positions: 0,
+            daily_net_pnl: daily.clone(),
+        };
+        let scenario = ScenarioScore {
+            net_pnl: Amount::from_integer(10),
+            max_drawdown_bps: 5,
+            trades: 120,
+            active_sessions: 120,
+            failures: 0,
+        };
+        let evidence = Evidence {
+            daily,
+            folds: vec![fold.clone(), fold.clone(), fold],
+            trades: 120,
+            active_sessions: 120,
+            max_drawdown_bps: 5,
+            failures: 0,
+            open_positions: 0,
+            capital: Amount::from_integer(250_000),
+            scenarios: vec![
+                (SpreadScenario::Normal, scenario.clone()),
+                (SpreadScenario::Double, scenario),
+            ],
+        };
+        let blob = serde_json::to_string(&json!({
+            "evidence": evidence,
+            "diagnostics": {"pad": "x".repeat(16_384)},
+            "summary": {"normal_spread": {"entry_rejections": {"no_signal": 1},
+                "pad": "y".repeat(16_384)}},
+        }))?;
+        let expected = evidence_of(Some(&blob))?.daily_returns();
+        for _ in 0..200 {
+            assert_eq!(stored_daily_returns(Some(&blob))?, expected);
+        }
+        // Keep the options sleeve import used by the shared test helpers.
+        assert_eq!(ArenaId::OptionsOpen.sleeve(), SleeveId::Options);
+        Ok(())
+    }
 }
