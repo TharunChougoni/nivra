@@ -73,6 +73,21 @@ pub(crate) fn stop_classification(portfolio: &serde_json::Value) -> Option<&'sta
         }
     })
 }
+/// True while the controller is in an active trading session. A sleeping or
+/// closed book carries overnight marks that are expected to be old, so its
+/// held-quote freshness is valuation context, not an operator alert. Older
+/// views without the explicit flag fall back to `closed` and the status line.
+fn session_active(view: &serde_json::Value) -> bool {
+    if let Some(active) = view.get("session_active").and_then(|value| value.as_bool()) {
+        return active;
+    }
+    if view["portfolio"]["closed"] == true {
+        return false;
+    }
+    !view["status"]
+        .as_str()
+        .is_some_and(|status| status.starts_with("sleeping_"))
+}
 /// `reason` for a book latch, `reason:sleeve` for a sleeve latch.
 fn risk_latch_code(latch: &serde_json::Value) -> Option<String> {
     let reason = latch["reason"].as_str()?;
@@ -192,18 +207,20 @@ pub(crate) fn derived_alerts(view: &serde_json::Value) -> Vec<serde_json::Value>
             "operational_health",
         );
     }
-    for mark in stale_held_marks(view) {
-        alerts.push(json!({
-            "id":format!("held_quote_stale:{}", mark.instrument_key),
-            "severity":"warning",
-            "message":format!(
-                "{} has no executable quote; entries in the {} sleeve wait for a fresh mark.",
-                mark.instrument_key,
-                mark.sleeve.as_str()
-            ),
-            "source":"portfolio","observed_at_ms":at,
-            "delivery":"workspace_only","execution_authority":false
-        }));
+    if session_active(view) {
+        for mark in stale_held_marks(view) {
+            alerts.push(json!({
+                "id":format!("held_quote_stale:{}", mark.instrument_key),
+                "severity":"warning",
+                "message":format!(
+                    "{} has no executable quote; entries in the {} sleeve wait for a fresh mark.",
+                    mark.instrument_key,
+                    mark.sleeve.as_str()
+                ),
+                "source":"portfolio","observed_at_ms":at,
+                "delivery":"workspace_only","execution_authority":false
+            }));
+        }
     }
     alerts
 }
@@ -660,4 +677,49 @@ pub(crate) fn summary(
     }
     reply.vary = true;
     reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn held_quote_stale_alerts_only_fire_while_the_session_is_active() {
+        let base = json!({
+            "as_of_ms": 1_795_000_000_000_i64,
+            "status": "strategy_execution_active",
+            "session_active": true,
+            "portfolio_stale_marks": [{
+                "instrument_key": "NSE_EQ|GCSL",
+                "sleeve": "cash_swing",
+                "age_ms": 36_000_000
+            }]
+        });
+        let active = derived_alerts(&base);
+        assert!(
+            active
+                .iter()
+                .any(|alert| alert["id"] == "held_quote_stale:NSE_EQ|GCSL")
+        );
+
+        let mut sleeping = base.clone();
+        sleeping["session_active"] = json!(false);
+        sleeping["status"] = json!("sleeping_until_configured_session");
+        assert!(derived_alerts(&sleeping).iter().all(|alert| {
+            !alert["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("held_quote_stale:"))
+        }));
+
+        // Views from older builds infer closure from the book and phase.
+        let mut closed = base.clone();
+        closed.as_object_mut().unwrap().remove("session_active");
+        closed["portfolio"] = json!({"closed": true});
+        assert!(derived_alerts(&closed).iter().all(|alert| {
+            !alert["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("held_quote_stale:"))
+        }));
+    }
 }

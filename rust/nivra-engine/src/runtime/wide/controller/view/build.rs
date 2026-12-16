@@ -27,6 +27,7 @@ pub(in crate::runtime::wide::controller) struct Snapshot {
     pub(super) equity: Option<Amount>,
     pub(super) equity_series: Arc<Mutex<web::EquitySeries>>,
     pub(super) status: String,
+    pub(super) session_active: bool,
     pub(super) entry_status: &'static str,
     pub(super) history_admitted: bool,
     pub(super) research_context_unavailable: bool,
@@ -231,6 +232,7 @@ impl ViewBuilder {
             p,
             equity,
             status,
+            session_active,
             entry_status,
             history_admitted,
             research_context_unavailable,
@@ -311,7 +313,7 @@ impl ViewBuilder {
         )?;
         let swing_plan = crate::runtime::swing::summary(db, c.session)
             .unwrap_or_else(|_| serde_json::json!({"plan_date": c.session, "present": false}));
-        let mut v_json = serde_json::json!({"research_library":research_library,"instrument_display":display,"paper_only":true,"live_enabled":LIVE_ENABLED,"account":c.account,"authorized_session":c.session,"next_session_config":c.next_sessions(day)?,"policy":p.policy,"model_led":p.model_led,"strategy_decision":rollover::published_decision(&c),"status":status,"as_of_ms":completed_at_ms,"universe_size":universe.as_ref().map(|u|u.instruments.len()),"universe_exclusions":universe.as_ref().map(|u|&u.exclusions),"security_ready":universe.is_some(),"scanned_count":scanned_count,"pending_count":universe.as_ref().map(|u|u.instruments.len().saturating_sub(scanned_count as usize)),"market_feed":statuses.feed,"oldest_scan_age_ms":oldest,"screen_reasons":reasons,"discovery":discovery,"ranking":ranking,"capital":p.allocation()?,"sleeves":sleeves,"planner":planner_status,"nifty_options":statuses.options,"research_tasks":statuses.research_tasks,"activity_attribution":owner_activity,"retention":statuses.retention,"readiness":statuses.readiness,"history_preparation":statuses.history,"model_initialization":initialization,"model_status":"model-led","entry_status":entry_status,"realised_net_pnl_by_fill":p.realised_net_pnl(),"portfolio":p,"read_failure_reason":statuses.read_failure,"read_failures":statuses.read_failures,"market_archive":statuses.archive,"fee_policy":format!("SIMULATION_ONLY: {}", serde_json::to_string(&p.costs.clone().ok_or("paper_costs_required")?)?),"updater":crate::updater_status::dashboard_status()});
+        let mut v_json = serde_json::json!({"research_library":research_library,"instrument_display":display,"paper_only":true,"live_enabled":LIVE_ENABLED,"account":c.account,"authorized_session":c.session,"next_session_config":c.next_sessions(day)?,"policy":p.policy,"model_led":p.model_led,"strategy_decision":rollover::published_decision(&c),"status":status,"session_active":session_active,"as_of_ms":completed_at_ms,"universe_size":universe.as_ref().map(|u|u.instruments.len()),"universe_exclusions":universe.as_ref().map(|u|&u.exclusions),"security_ready":universe.is_some(),"scanned_count":scanned_count,"pending_count":universe.as_ref().map(|u|u.instruments.len().saturating_sub(scanned_count as usize)),"market_feed":statuses.feed,"oldest_scan_age_ms":oldest,"screen_reasons":reasons,"discovery":discovery,"ranking":ranking,"capital":p.allocation()?,"sleeves":sleeves,"planner":planner_status,"nifty_options":statuses.options,"research_tasks":statuses.research_tasks,"activity_attribution":owner_activity,"retention":statuses.retention,"readiness":statuses.readiness,"history_preparation":statuses.history,"model_initialization":initialization,"model_status":"model-led","entry_status":entry_status,"realised_net_pnl_by_fill":p.realised_net_pnl(),"portfolio":p,"read_failure_reason":statuses.read_failure,"read_failures":statuses.read_failures,"market_archive":statuses.archive,"fee_policy":format!("SIMULATION_ONLY: {}", serde_json::to_string(&p.costs.clone().ok_or("paper_costs_required")?)?),"updater":crate::updater_status::dashboard_status()});
         if let Some((agent, research_loop)) = statuses.agent {
             v_json["agent"] = agent;
             v_json["research_loop"] = research_loop;

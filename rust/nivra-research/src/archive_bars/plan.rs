@@ -204,10 +204,7 @@ impl<'a> SwingPlanReplay<'a> {
             }
         }
         for (symbol, &held) in &replay_holdings {
-            if held == 0
-                || self.input.live_holdings.get(symbol).copied().unwrap_or(0) > 0
-                || orders.iter().any(|order| &order.symbol == symbol)
-            {
+            if held == 0 || orders.iter().any(|order| &order.symbol == symbol) {
                 continue;
             }
             let Some(instrument) = self.keys.iter().position(|key| key == symbol) else {
@@ -220,15 +217,17 @@ impl<'a> SwingPlanReplay<'a> {
             else {
                 continue;
             };
-            let units = if replay_value_paise > capital_paise && replay_value_paise > 0 {
+            let target = if replay_value_paise > capital_paise && replay_value_paise > 0 {
                 u64::try_from(u128::from(held).saturating_mul(capital_paise) / replay_value_paise)
                     .unwrap_or(0)
             } else {
                 held
             };
-            if units == 0 {
+            let live = self.input.live_holdings.get(symbol).copied().unwrap_or(0);
+            if target <= live {
                 continue;
             }
+            let units = target - live;
             let order = SwingRebalanceOrder {
                 symbol: symbol.clone(),
                 side: Side::Buy,

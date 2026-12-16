@@ -183,6 +183,7 @@ CREATE TABLE IF NOT EXISTS swing_rebalance_orders (
     fill_idx INTEGER,
     shortfall_bps INTEGER,
     updated_ms INTEGER NOT NULL,
+    filled_units INTEGER NOT NULL DEFAULT 0 CHECK (filled_units >= 0),
     PRIMARY KEY (plan_date, symbol)
 ) STRICT, WITHOUT ROWID;
 ";
@@ -288,6 +289,30 @@ pub(crate) fn init_book(db: &mut Connection, c: &Config, binding: &str, now_ms: 
     book_store::init_connection(db, binding, &capitals, initial_session, now_ms)
         .map_err(|e| Fail::new(e.0))?;
     db.execute_batch(RUNTIME_SCHEMA)?;
+    ensure_swing_filled_units(db)?;
+    Ok(())
+}
+
+/// Existing live books predate the `filled_units` column; add it once and
+/// treat earlier `filled` orders as fully filled.
+fn ensure_swing_filled_units(db: &Connection) -> Result<()> {
+    let mut stmt = db.prepare("PRAGMA table_info(swing_rebalance_orders)")?;
+    let mut rows = stmt.query([])?;
+    let mut has = false;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(1)? == "filled_units" {
+            has = true;
+            break;
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    if !has {
+        db.execute_batch(
+            "ALTER TABLE swing_rebalance_orders ADD COLUMN filled_units INTEGER NOT NULL DEFAULT 0 CHECK (filled_units >= 0);
+             UPDATE swing_rebalance_orders SET filled_units = units WHERE state = 'filled';",
+        )?;
+    }
     Ok(())
 }
 

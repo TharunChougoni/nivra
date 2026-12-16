@@ -996,3 +996,132 @@ fn e2e_cash_intraday_observation_hides_cash_swing_positions() {
     );
     assert_eq!(obs.input.book.open_positions, 0);
 }
+
+#[test]
+fn nifty_trailing_profit_lock_exits_on_peak_giveback() {
+    use nivra_luau::luau::action::{
+        ActionBook, ActionBudget, ActionCosts, ActionExitIntent, ActionHeld, ActionInstrument,
+        ActionObservation, ActionOptionView, ActionQuote, ActionSizing, ActionVm,
+    };
+    use std::{borrow::Cow, time::Duration};
+
+    let key = "NSE_FO|NIFTY2612240000CE";
+    let at = chrono::DateTime::parse_from_rfc3339("2026-12-16T09:40:00+05:30")
+        .unwrap()
+        .timestamp_millis();
+    let observation = |bid: i64, at_ms: i64| -> ActionObservation<'static> {
+        ActionObservation {
+            at_ms,
+            prospects: Vec::new(),
+            quotes: vec![(
+                key,
+                ActionQuote {
+                    bid_paise: Some(bid),
+                    ask_paise: Some(bid + 50),
+                    last_paise: None,
+                    bid_units: 1_000,
+                    ask_units: 1_000,
+                    at_ms,
+                },
+            )],
+            positions: vec![(
+                key,
+                ActionHeld {
+                    units: 65,
+                    entry_paise: 10_000,
+                    mark_paise: bid,
+                    marked_at_ms: at_ms,
+                    exit_intent: ActionExitIntent {
+                        target_paise: Some(13_500),
+                        stop_paise: Some(8_400),
+                        time_ms: Some(at_ms + 3_600_000),
+                    },
+                },
+            )],
+            instruments: vec![ActionInstrument {
+                key,
+                tick_paise: 5,
+                lot_size: 65,
+            }],
+            book: ActionBook {
+                sleeve: SleeveId::Options,
+                equity_paise: 1_500_000,
+                cash_paise: 1_000_000,
+                open_positions: 1,
+                max_positions: 1,
+                realised_today_paise: 0,
+                drawdown_bps: 0,
+            },
+            options: Some(ActionOptionView {
+                underlying_key: "NSE_INDEX|Nifty 50",
+                spot_paise: 2_500_000,
+                spot_age_ms: 0,
+                expiry: Cow::Borrowed("2026-12-24"),
+                days_to_expiry: 3,
+                expiry_day: false,
+                atm_strike_paise: 2_500_000,
+                open_minute: 555,
+                entries_today: 1,
+                last_exit_at_ms: None,
+                spot_bars: Cow::Borrowed(&[]),
+                rows: Vec::new(),
+            }),
+            sizing: ActionSizing {
+                risk_per_trade_bps: 1_000,
+                max_position_bps: 10_000,
+                max_positions: 1,
+            },
+            costs: ActionCosts::default(),
+        }
+    };
+    let budget = ActionBudget {
+        startup: Duration::from_secs(5),
+        call: Duration::from_secs(2),
+    };
+    for (source, params_file) in [
+        (
+            include_str!("../../../../../strategies/nifty_open_trend_drive.luau"),
+            include_str!("../../../../../strategies/nifty_open_trend_drive.params.json"),
+        ),
+        (
+            include_str!("../../../../../strategies/nifty_midday_breakout.luau"),
+            include_str!("../../../../../strategies/nifty_midday_breakout.params.json"),
+        ),
+        (
+            include_str!("../../../../../strategies/nifty_afternoon_momentum.luau"),
+            include_str!("../../../../../strategies/nifty_afternoon_momentum.params.json"),
+        ),
+    ] {
+        let params: Value = serde_json::from_str(params_file).unwrap();
+        let params_json = params["params"].to_string();
+        let mut vm = ActionVm::load(source, &params_json, budget).unwrap();
+        // Peak +26.9% arms the lock; a giveback to +15% exits above the +5% floor.
+        assert!(
+            vm.on_observation(&observation(12_690, at))
+                .unwrap()
+                .is_empty()
+        );
+        let actions = vm
+            .on_observation(&observation(11_500, at + 60_000))
+            .unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].rationale, "lock");
+        assert_eq!(actions[0].units, Some(65));
+        assert!(actions[0].limit_price_paise.unwrap() > 0);
+
+        // A +14% peak never arms, so a pullback to +5% holds for the hard exits.
+        let mut quiet = ActionVm::load(source, &params_json, budget).unwrap();
+        assert!(
+            quiet
+                .on_observation(&observation(11_400, at))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            quiet
+                .on_observation(&observation(10_500, at + 60_000))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
