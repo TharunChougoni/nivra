@@ -1639,12 +1639,19 @@ no partial score.
   idle sessions, and keeps both spread scores and acceptance per block.
 - `minute_replay` is a fast Explore proxy for cash action scripts. Supply a
   pinned instrument master and a prior session of raw minute bars. It ranks
-  by the previous observed session's sum of close times volume and intersects
-  the top names with the requested tier. Strategies see completed minutes.
-  Orders use the first eligible open after the decision delay. The last
-  completed bar's volume supplies opening depth. Protection follows open,
-  low, high, close. Both spread runs use the paper MIS book. Missing depth
-  that prevents square-off invalidates the run.
+  by the previous observed session's sum of close times volume, filters the
+  requested tier (70/30 split) before taking the top `universe_size` names,
+  and replays only those instruments. Strategies see completed minutes.
+  Alongside the retained-price features, each prospect carries causal proxies
+  derived from completed OHLCV bars: `session_vwap` and cumulative
+  `traded_value` in rupees, `rel_volume_tod` on the live time-of-day curve
+  from trailing replayed sessions, `book_imbalance` from the close's position
+  in the bar range (with matching touch depth), and `circuit_distance_bps` to
+  a ±10% band around the prior replayed close or first open. Orders use the
+  first eligible open after the decision delay. The last completed bar's
+  volume supplies opening depth. Protection follows open, low, high, close.
+  Both spread runs use the paper MIS book. Missing depth that prevents
+  square-off invalidates the run.
 - Cash intraday validation needs recorded quotes. Autonomous quote manifests
   freeze `decision_latency_ms` and `replay_universe_size` at submission.
   `quote_replay::report_evidence` reads a full stored report and scores the

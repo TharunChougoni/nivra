@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **`minute_replay` causal split capacity, live-compatible intraday feature proxies, and hot-loop allocation cleanup.**
+  - The 70/30 instrument split now filters each tier before taking the top `universe_size` names in both the DB/cache feed and pinned replay paths, so Explore and Validate each get their full admitted capacity instead of shrinking Validate after the top-N cut.
+  - The minute proxy now derives `session_vwap` (rupees), cumulative `traded_value` (rupees), `rel_volume_tod` (live `FeatureSettings` time-of-day curve over trailing replayed sessions), `book_imbalance` (close-in-range pressure, also mapped to touch depth for the strategy ABI), and `circuit_distance_bps` (±10% band around the prior replayed close, or first open) from completed OHLCV bars with zero lookahead. The six shipped `strategies/intraday_*.luau` scripts evaluate these features and trade on minute tapes again.
+  - Observation buffers (prospect features, instruments, quotes and positions) are reused per day instead of cloning feature vectors per instrument per minute. The minute-replay cache magic is bumped to `NVMRC002` and the evaluator simulation revision to `2`, so old cached day tapes are ignored automatically.
+  - Upgrade: deploy the updated `nivra` and `nivra-analysis` binaries; no config or database change is needed.
 - **Upgraded Nifty options fallbacks across all 3 slots (`open`, `midday`, `afternoon`) and fixed 7-DTE strike lockout.**
   - Replaced the bleeding `nifty_open_trend_drive` and `nifty_midday_breakout` fallbacks and drawdown-heavy `nifty_afternoon_momentum` / `nifty_afternoon_breakout` fallbacks with 1-lot, 7-DTE-compatible (`{-1, 0, 1, 2}` strike lookup) implementations featuring volatility-expansion gating, option-premium confirmation, and active profit-lock / 12-minute stagnation exits (all positive across 2017–2026 under both normal and double spreads with `< 26%` max drawdown and zero failures on `.qa/`), and enabled OTM `+1/+2` fallback on `nifty_vol_exp_active` and `nifty_vol_expansion_trend`.
   - Updated `agent/prompts/tasks/autoresearch_plan.md` with non-restrictive 6–7 DTE strike-fallback awareness so overnight research avoids ITM/ATM-only risk lockouts.

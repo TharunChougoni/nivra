@@ -227,7 +227,10 @@ impl FeatureSettings {
         }
         Ok(())
     }
-    fn relative_volume(
+    /// Cumulative-volume ratio against the average daily volume scaled by the
+    /// session time-of-day curve. Shared by live screening and the intraday
+    /// bar proxy so both read `rel_volume_tod` with the same units.
+    pub fn relative_volume(
         &self,
         volume: u64,
         average: Option<f64>,
