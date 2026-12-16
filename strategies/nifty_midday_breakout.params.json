@@ -11,7 +11,7 @@
     "expansion_pct": 160,
     "move_bps": 13,
     "profit_lock_arm_bps": 1500,
-    "profit_lock_giveback_bps": 800,
+    "profit_lock_giveback_bps": 1600,
     "profit_lock_floor_bps": 500
   }
 }

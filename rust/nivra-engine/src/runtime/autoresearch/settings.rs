@@ -183,7 +183,13 @@ impl ArenaSettings {
             look_budget: 30,
             roll_months: 3,
             forward_capacity: 6,
-            spread_bps: 10,
+            // Recorded top-50 NSE cash quotes show a ~2.2 bps full spread
+            // (~1.1 bps per side); options stay at their wider 10 bps per
+            // side host assumption.
+            spread_bps: match arena {
+                ArenaId::CashIntraday => 1,
+                _ => 10,
+            },
             instrument_split: cash.then(InstrumentSplit::default),
             universe_size: 50,
             decision_latency_ms: 50,
@@ -405,5 +411,30 @@ impl AutoresearchSettings {
             forward.max_drawdown_bps = forward.max_drawdown_bps.max(bps);
         }
         forward.policy(arena, validate_drawdown_bps)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cash_intraday_default_spread_matches_measured_cash_spread() {
+        assert_eq!(
+            ArenaSettings::default_for(ArenaId::CashIntraday).spread_bps,
+            1
+        );
+        assert_eq!(
+            ArenaSettings::default_for(ArenaId::OptionsOpen).spread_bps,
+            10
+        );
+        assert_eq!(
+            ArenaSettings::default_for(ArenaId::OptionsMidday).spread_bps,
+            10
+        );
+        assert_eq!(
+            ArenaSettings::default_for(ArenaId::OptionsAfternoon).spread_bps,
+            10
+        );
     }
 }

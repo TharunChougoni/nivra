@@ -18,6 +18,7 @@
 				"look_budget": 10,
 				"roll_months": 3,
 				"forward_capacity": 6,
+				"spread_bps": 1,
 				"universe_size": 50,
 				"decision_latency_ms": 50,
 				"max_drawdown_bps": 1500

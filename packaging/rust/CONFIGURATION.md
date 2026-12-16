@@ -543,7 +543,7 @@ review. The block is operational: it never enters the planner policy hash.
 | `arenas.<id>.look_budget` | `30` | 1 to 200 | Validate looks per partition. Exhaustion triggers a roll after another sealed session arrives |
 | `arenas.<id>.roll_months` | `3` | 1 to 24 | Months of new sealed data that trigger an automatic partition roll |
 | `arenas.<id>.forward_capacity` | `6` | 1 to 20 | Concurrent versions forward-tested in this arena |
-| `arenas.<id>.spread_bps` | `10` | 1 to 500 | Host per-side spread in bps; the stress scenario doubles it |
+| `arenas.<id>.spread_bps` | `1` (`cash_intraday`) / `10` (others) | 1 to 500 | Host per-side spread in bps; the stress scenario doubles it. Intraday cash uses 1 bps per side, matching the measured ~2.2 bps full spread of the top-50 NSE cash universe |
 | `arenas.<id>.instrument_split` | 70/30 (`explore_mod: 7`) on cash arenas, `null` on options | `{"salt", "explore_mod": 1..9}` | Deterministic SHA-256 instrument split so Explore sees 70% and Validate sees the held-out 30% |
 | `arenas.<id>.universe_size` | `50` | 1 to 500 | Most liquid point-in-time T-1 instruments for intraday runs |
 | `arenas.<id>.decision_latency_ms` | `50` | 0 to 10000 | Frozen decision latency in milliseconds for intraday replays |

@@ -1078,31 +1078,43 @@ fn nifty_trailing_profit_lock_exits_on_peak_giveback() {
         startup: Duration::from_secs(5),
         call: Duration::from_secs(2),
     };
-    for (source, params_file) in [
+    for (source, params_file, hold_bid, lock_bid) in [
         (
             include_str!("../../../../../strategies/nifty_open_trend_drive.luau"),
             include_str!("../../../../../strategies/nifty_open_trend_drive.params.json"),
+            11_900,
+            11_500,
         ),
         (
             include_str!("../../../../../strategies/nifty_midday_breakout.luau"),
             include_str!("../../../../../strategies/nifty_midday_breakout.params.json"),
+            11_500,
+            11_050,
         ),
         (
             include_str!("../../../../../strategies/nifty_afternoon_momentum.luau"),
             include_str!("../../../../../strategies/nifty_afternoon_momentum.params.json"),
+            11_900,
+            11_500,
         ),
     ] {
         let params: Value = serde_json::from_str(params_file).unwrap();
         let params_json = params["params"].to_string();
         let mut vm = ActionVm::load(source, &params_json, budget).unwrap();
-        // Peak +26.9% arms the lock; a giveback to +15% exits above the +5% floor.
+        // Peak +26.9% arms the lock; a giveback past the configured threshold
+        // exits above the +5% floor.
         assert!(
             vm.on_observation(&observation(12_690, at))
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            vm.on_observation(&observation(hold_bid, at + 60_000))
+                .unwrap()
+                .is_empty()
+        );
         let actions = vm
-            .on_observation(&observation(11_500, at + 60_000))
+            .on_observation(&observation(lock_bid, at + 120_000))
             .unwrap();
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].rationale, "lock");
