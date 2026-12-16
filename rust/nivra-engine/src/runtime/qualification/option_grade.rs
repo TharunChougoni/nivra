@@ -83,10 +83,7 @@ pub(crate) fn replay(
     let p = &mut basis.portfolio;
     wide::attach_runtime_policies(c, p)?;
     p.options = Some(catalog);
-    p.risk_policy = cfg.risk.clone().map(|mut policy| {
-        policy.sleeves = c.sleeves.limits();
-        policy
-    });
+    p.risk_policy = c.risk_policy_with_sleeves(cfg);
     let window = Window {
         library: crate::runtime::strategy_library::Library::at(
             crate::runtime::strategy_library::root(c)?,

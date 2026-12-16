@@ -337,7 +337,7 @@ fn minute(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> boo
             "params": run.params,
             "decision_latency_ms": i64::try_from(run.settings.decision_latency_ms)?,
         });
-        if let Some(risk) = cfg.risk.as_ref() {
+        if let Some(risk) = c.risk_policy_with_sleeves(cfg) {
             params_block["risk_policy"] = serde_json::to_value(risk)?;
         }
         let value = json!({
@@ -416,6 +416,7 @@ fn quotes(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> boo
     }
     let candidate = candidate_settings(cfg)?;
     let worker = cfg.effective_strategy_worker();
+    let risk_policy = c.risk_policy_with_sleeves(cfg);
     let replay = |latency_ms: u64, slippage: Option<Money>| -> Result<(Vec<u8>, Value)> {
         let Some(slot) = harness::compute_slot(c)? else {
             return Err("research_compute_busy".into());
@@ -459,7 +460,7 @@ fn quotes(c: &Config, cfg: &PlannerConfig, run: &Run<'_>, stop: &dyn Fn() -> boo
                 max_drawdown_bps: 10_000,
                 sizing: &c.sleeves.cash_intraday.sizing,
                 exit_policy: &cfg.exit_policy,
-                risk_policy: &cfg.risk,
+                risk_policy: &risk_policy,
                 worker: &worker,
                 slot: &slot,
                 report: &mut report,
@@ -523,6 +524,7 @@ pub(crate) fn option_policy(
             .clone(),
         sizing: c.sleeves.options.sizing.clone(),
         capital: c.sleeves.options.capital,
+        loss_bps: Some(c.sleeves.options.loss_bps),
         session_start_minute: c.execution.session_start_minute,
         session_end_minute: c.execution.session_end_minute,
         slot: slot.map(|s| c.sleeves.options.slot_schedule.window(s)),

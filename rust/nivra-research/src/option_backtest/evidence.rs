@@ -3,7 +3,7 @@ use nivra_core::research::{Evidence, ScenarioScore, SpreadScenario};
 
 /// Bump the simulation revision with any change to fills, fees or sizing.
 pub fn evaluator_sha256() -> String {
-    sha256(format!("{ABI}\n{ACTION_ABI}\nsimulation=1\nnext-open,stop-first,gap-open,last-close,outward-tick={TICK_PAISE},spread=1x/2x,model={}\n{}",
+    sha256(format!("{ABI}\n{ACTION_ABI}\nsimulation=2\nnext-open,stop-first,gap-open,last-close,outward-tick={TICK_PAISE},spread=1x/2x,loss-latch=optional,model={}\n{}",
         nivra_core::spread::SPREAD_MODEL_VERSION,nivra_luau::luau::action::action_runner_sha256()).as_bytes())
 }
 

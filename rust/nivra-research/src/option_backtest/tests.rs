@@ -37,6 +37,34 @@ function on_observation(obs)
 end
 "#;
 
+/// Buy the at-the-money call whenever flat, from `buy_minute` onward.
+const BUY_WHEN_FLAT: &str = r#"
+function on_observation(obs)
+    local p = obs.params
+    if nivra.ist_minute(obs.at_ms) < p.buy_minute or next(obs.positions) ~= nil then
+        return {}
+    end
+    for _, row in ipairs(obs.options.rows) do
+        if row.option == "CE" and row.offset == 0 then
+            local ask = obs.quotes[row.instrument_key].ask_paise
+            return { {
+                instrument_key = row.instrument_key,
+                side = "buy",
+                units = p.units > 0 and p.units or nil,
+                max_price_paise = ask + p.headroom_paise,
+                rationale = "test",
+                exit_intent = {
+                    target_paise = p.target_paise,
+                    stop_paise = p.stop_paise,
+                    time_ms = obs.at_ms + 3600000,
+                },
+            } }
+        end
+    end
+    return {}
+end
+"#;
+
 fn day(text: &str) -> NaiveDate {
     text.parse().unwrap()
 }
@@ -146,6 +174,7 @@ fn request(capital: i64) -> Request {
                     min_order_rupees: Amount::ZERO,
                 },
                 capital: Amount::from_integer(capital),
+                loss_bps: None,
                 session_start_minute: OPEN_MINUTE as u32,
                 session_end_minute: 930,
                 slot: None,
@@ -396,6 +425,7 @@ fn shipped_policy() -> Policy {
         fees: serde_json::from_value(config["paper_costs_by_segment"]["NSE_FO"].clone()).unwrap(),
         sizing: sleeve.sizing.clone(),
         capital: sleeve.capital,
+        loss_bps: Some(sleeve.loss_bps),
         session_start_minute: 555,
         session_end_minute: 930,
         slot: None,
@@ -600,4 +630,75 @@ fn yearly_split_and_worst_drawdown_episode_follow_the_sessions() {
     )
     .unwrap();
     assert_eq!(outside_report.normal_spread.trades, 0);
+}
+
+#[test]
+fn daily_loss_room_caps_size_and_latch_refuses_later_buys() {
+    let mut gapped = session("2026-01-05", 10_000);
+    let gap_at = at(day("2026-01-05"), OPEN_MINUTE + 7);
+    for bar in &mut gapped.bars {
+        if bar.contract == 2 && bar.bar_ms == gap_at {
+            // The bar gaps through the 90-rupee stop but closes back at 100
+            // so a later buy signal is still valid to send.
+            bar.open = 7_000;
+            bar.high = 10_000;
+            bar.low = 6_500;
+            bar.close = 10_000;
+        }
+    }
+    let mut capped = request(100_000);
+    capped.strategy.source = BUY_WHEN_FLAT.into();
+    capped.settings.policy.loss_bps = Some(100);
+    capped.settings.policy.sizing.max_position_bps = 10_000;
+    let mut uncapped = capped.clone();
+    uncapped.settings.policy.loss_bps = None;
+    let release = PinnedRelease {
+        name: "synthetic_options".into(),
+        manifest_sha256: SHA.into(),
+    };
+    let run = |request: &Request| {
+        replay(
+            request,
+            release.clone(),
+            SessionCounts::default(),
+            [Ok(gapped.clone())],
+        )
+        .unwrap()
+    };
+
+    // The 100-bps (1,000-rupee) room fits one lot's 832.50-rupee stop loss
+    // rather than the position cap's many lots. The gap loses 2,265 rupees,
+    // firing the latch; later buy signals are refused with no room left.
+    let capped = run(&capped);
+    let metrics = &capped.normal_spread;
+    assert_eq!((metrics.entries, metrics.trades), (1, 1));
+    assert_eq!(metrics.trade_log[0].units, 75);
+    assert_eq!(metrics.latched_at_ms, Some(gap_at));
+    assert!(
+        metrics.strategy_failures.is_empty(),
+        "{:?}",
+        metrics.strategy_failures
+    );
+    assert!(
+        metrics
+            .entry_rejections
+            .get("sleeve_loss_room_insufficient")
+            .copied()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(metrics.affordability_rejections > 0);
+
+    // Without the sleeve limit the same book sizes far larger and re-enters
+    // after the stop instead of staying latched.
+    let uncapped = run(&uncapped);
+    let metrics = &uncapped.normal_spread;
+    assert!(metrics.entries > 1, "{metrics:?}");
+    assert!(metrics.trade_log[0].units > 75);
+    assert_eq!(metrics.latched_at_ms, None);
+    assert!(
+        metrics.strategy_failures.is_empty(),
+        "{:?}",
+        metrics.strategy_failures
+    );
 }

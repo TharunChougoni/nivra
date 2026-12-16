@@ -339,10 +339,9 @@ pub(super) fn attach_risk_policy(
     p: &mut Portfolio,
     cfg: Option<&planner::PlannerConfig>,
 ) -> Result<()> {
-    let Some(mut policy) = cfg.and_then(|cfg| cfg.risk.clone()) else {
+    let Some(policy) = cfg.and_then(|cfg| c.risk_policy_with_sleeves(cfg)) else {
         return Ok(());
     };
-    policy.sleeves = c.sleeves.limits();
     let session = nivra_core::time::ExchangeDate::parse(&c.session.to_string())?;
     if p.closed {
         if p.risk

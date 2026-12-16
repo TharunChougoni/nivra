@@ -246,10 +246,7 @@ fn intraday(due: &Due<'_>, basis: &mut DeskBasis, g: &DeskGrade) -> Result<[Amou
     let opening = &mut basis.portfolio;
     crate::runtime::wide::attach_runtime_policies(due.c, opening)?;
     opening.settings.exit_policy = plan.exit_policy.clone();
-    opening.risk_policy = plan.risk_policy.clone().map(|mut policy| {
-        policy.sleeves = due.c.sleeves.limits();
-        policy
-    });
+    opening.risk_policy = due.c.risk_policy_with_sleeves(due.cfg);
     let stop = comparison::wall_stop(settings, due.stop);
     comparison::grade_pair(due.c, settings, &plan, opening, &stop)
 }

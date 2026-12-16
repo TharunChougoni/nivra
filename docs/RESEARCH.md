@@ -405,13 +405,20 @@ those fields are omitted and the flat spread applies unchanged.
 Each call's actions pass the paper planner's checks first
 (`ActionBook::check`), as a live call's do, so buys are sized in whole lots
 with the sleeve's sizing policy, as the paper book sizes them. The backtest
-keeps no daily loss latch, so no loss room caps a buy. A refusal only a wrong
-script causes, such as a buy that names `units` or a price off the tick,
-counts in `strategy_failures` and fails
+also runs the options sleeve's daily risk limits from `sleeves.options.loss_bps`:
+each session opens its loss baseline at its carried equity, sizing caps a buy
+at the sleeve's daily loss room (`sleeve_loss_room_insufficient`), and once a
+session's loss passes that limit the latch fires and refuses every later buy
+of the session (the spent room refuses them as `sleeve_loss_room_insufficient`;
+the latch also refuses any accepted buy as `sleeve_risk_reducing`); the next
+session opens with a clean latch and baseline. A refusal only a wrong script causes, such as a buy that names
+`units` or a price off the tick, counts in `strategy_failures` and fails
 [acceptance](#options-acceptance). A buy that the sleeve cannot pay for or
-risk counts in `affordability_rejections`, and `entry_rejections` lists every
-other refusal by code. A strategy sell may sell part of a lot. `unaffordable_observations` counts the calls where no row had one
-affordable lot. Read these counts before reading zero trades as no signal.
+risk, including one over its daily loss room, counts in
+`affordability_rejections`, and `entry_rejections` lists every other refusal
+by code. A strategy sell may sell part of a lot.
+`unaffordable_observations` counts the calls where no row had one affordable
+lot. Read these counts before reading zero trades as no signal.
 
 The report says `research_only: true`. It names the release and its
 manifest SHA-256, the strategy's source and params SHA-256, the session
@@ -426,6 +433,8 @@ P&L, return, maximum drawdown and the trade log. Each spread also has:
 - `worst_drawdown`: the `peak_session` that set the equity peak, the
   `trough_session` of the deepest fall below it, and its `drawdown_bps`
   (equal to `max_drawdown_bps`). It is null when equity never fell.
+- `latched_at_ms`: when the options sleeve's daily loss latch first fired in
+  the run. It is null when no session crossed `sleeves.options.loss_bps`.
 
 Standard output carries the same report without the trade logs.
 

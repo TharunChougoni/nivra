@@ -200,9 +200,10 @@ pub(crate) fn strategy_backtest(
         exit_policy: gate
             .as_ref()
             .map_or_else(|| cfg.exit_policy.clone(), |g| g.exit_policy.clone()),
-        risk_policy: gate
-            .as_ref()
-            .map_or_else(|| cfg.risk.clone(), |g| g.risk_policy.clone()),
+        risk_policy: gate.as_ref().map_or_else(
+            || c.risk_policy_with_sleeves(cfg),
+            |g| g.risk_policy.clone(),
+        ),
         params: args.params.clone(),
         top_n: 20,
         decision_latency_ms: match &gate {

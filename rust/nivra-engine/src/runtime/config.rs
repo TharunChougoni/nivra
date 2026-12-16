@@ -648,6 +648,19 @@ impl Config {
         }
         Ok(capital)
     }
+    /// The planner's risk policy with this config's per-sleeve loss and
+    /// drawdown limits attached, as the live paper book attaches them. Every
+    /// research replay and comparison reads the policy through this so its
+    /// sleeve latches match live.
+    pub(crate) fn risk_policy_with_sleeves(
+        &self,
+        cfg: &super::planner::PlannerConfig,
+    ) -> Option<nivra_core::risk::RiskPolicy> {
+        cfg.risk.clone().map(|mut policy| {
+            policy.sleeves = self.sleeves.limits();
+            policy
+        })
+    }
     /// Build the per-segment fee lookup. `paper_costs` remains the cash
     /// schedule; `paper_costs_by_segment` only adds non-cash entries.
     pub(crate) fn fee_schedule(&self) -> Result<nivra_core::finance::FeeSchedule> {

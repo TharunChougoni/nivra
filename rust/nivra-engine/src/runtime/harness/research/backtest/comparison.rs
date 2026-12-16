@@ -578,7 +578,7 @@ pub(crate) fn plan(c: &Config, cfg: &PlannerConfig, legs: Vec<Leg>, data: Data) 
         costs,
         sizing: c.sleeves.cash_intraday.sizing.clone(),
         exit_policy: cfg.exit_policy.clone(),
-        risk_policy: cfg.risk.clone(),
+        risk_policy: c.risk_policy_with_sleeves(cfg),
         execution: c.execution.clone(),
         policy_sha256: policy_sha256(c, &policy.policy_sha256)?,
         worker: cfg.effective_strategy_worker(),

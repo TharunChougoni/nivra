@@ -17,6 +17,7 @@ use nivra_core::{
     finance::{Amount, CostClass, CostKind, CostOrder, CostStack, Money, Price, Side},
     market::{InstrumentKind, NiftyOptionMandate, OptionContract},
     quant::OptionKind,
+    risk::{Equity, SleeveSessionLoss},
     sleeve::HoldingRisk,
     spread::{SpreadModel, SpreadScale},
     time::{ExchangeDate, ist_minute},
@@ -470,6 +471,11 @@ pub(super) struct Run {
     year_peak: Amount,
     /// The session being run.
     session: Option<NaiveDate>,
+    /// The sleeve's opening equity of the session being run, as the paper
+    /// book's session baseline.
+    session_baseline: Amount,
+    /// When the current session's daily loss latch fired, if it has.
+    session_latched_at_ms: Option<i64>,
     metrics: Metrics,
 }
 
@@ -508,6 +514,7 @@ impl Run {
             affordability_rejections: 0,
             price_limit_rejections: 0,
             entry_rejections: BTreeMap::new(),
+            latched_at_ms: None,
             ambiguous_bars: 0,
             starting_cash: capital,
             ending_cash: capital,
@@ -558,6 +565,8 @@ impl Run {
             peak_session: None,
             year_peak: capital,
             session: None,
+            session_baseline: capital,
+            session_latched_at_ms: None,
             metrics: Self::empty_metrics(spread, spread_scale, capital),
         }
     }
@@ -585,6 +594,7 @@ impl Run {
         match code {
             "price_above_limit" => self.metrics.price_limit_rejections += 1,
             "sleeve_cash_insufficient"
+            | "sleeve_loss_room_insufficient"
             | "size_below_lot"
             | "size_below_min_order"
             | "sizing_policy_exceeded" => self.metrics.affordability_rejections += 1,
@@ -705,10 +715,49 @@ impl Run {
             .ok_or("option_backtest_session_missing")?)
     }
 
+    /// The sleeve's loss this session against its opening equity, when the
+    /// policy names a daily limit. The baseline rolls with the carried cash,
+    /// as the paper book's session baseline does.
+    fn session_loss(&self, day: &Day, policy: &Policy) -> Result<Option<SleeveSessionLoss>> {
+        let Some(loss_bps) = policy.loss_bps else {
+            return Ok(None);
+        };
+        SleeveSessionLoss::measure(
+            Equity::settled(self.session_baseline),
+            Equity::settled(self.equity(day)?),
+            loss_bps,
+        )
+    }
+
+    /// What the sleeve may still lose before its daily loss latch fires.
+    fn loss_room(&self, day: &Day, policy: &Policy) -> Result<Option<Amount>> {
+        self.session_loss(day, policy)?
+            .map(SleeveSessionLoss::room)
+            .transpose()
+    }
+
+    /// Fire the sleeve's daily loss latch once the session loss passes its
+    /// limit, as the paper book does on each minute's marks.
+    fn latch_daily_loss(&mut self, day: &Day, at: i64, policy: &Policy) -> Result<()> {
+        if self.session_latched_at_ms.is_none()
+            && self
+                .session_loss(day, policy)?
+                .is_some_and(SleeveSessionLoss::breached)
+        {
+            self.session_latched_at_ms = Some(at);
+            if self.metrics.latched_at_ms.is_none() {
+                self.metrics.latched_at_ms = Some(at);
+            }
+        }
+        Ok(())
+    }
+
     /// Run one session. Nothing is held across sessions.
     pub(super) fn session(&mut self, s: &Session, policy: &Policy) -> Result<()> {
         let date = s.session_date();
         self.session = Some(date);
+        self.session_baseline = self.cash;
+        self.session_latched_at_ms = None;
         // The capital is the first peak, held from the first session run.
         self.peak_session.get_or_insert(date);
         if self.metrics.yearly.last().map(|y| y.year) != Some(date.year()) {
@@ -745,6 +794,7 @@ impl Run {
                 self.protect(s, minute, &mut day, policy, clock)?;
             }
             self.mark_drawdown(&day)?;
+            self.latch_daily_loss(&day, minute.at, policy)?;
             let clock_i64 = i64::from(clock);
             let flat = day.held.is_empty() && day.entries.is_empty();
             if clock_i64 >= end && flat {
@@ -770,7 +820,8 @@ impl Run {
             let fill = Fill::at(last, price, "session_close");
             self.exit(s, &mut day, contract, units, fill)?;
         }
-        self.mark_drawdown(&day)
+        self.mark_drawdown(&day)?;
+        self.latch_daily_loss(&day, last, policy)
     }
 
     /// Fill the entries decided one minute ago at this minute's opens.
@@ -1253,8 +1304,7 @@ impl Run {
             sleeve: SleeveId::Options,
             cash: self.cash,
             equity,
-            // The backtest keeps no daily loss latch, so no room caps a buy.
-            loss_room: None,
+            loss_room: self.loss_room(day, policy)?,
             sizing: Ok(&policy.sizing),
             fees: Some(self.costs.clone()),
             options: Some(OptionScope {
@@ -1311,6 +1361,10 @@ impl Run {
                         && !(slot.entry_from..slot.entry_until).contains(&clock)
                     {
                         self.reject("options_slot_closed");
+                        continue;
+                    }
+                    if self.session_latched_at_ms.is_some() {
+                        self.reject("sleeve_risk_reducing");
                         continue;
                     }
                     let max_price = action.max_price.ok_or("option_backtest_max_price")?;

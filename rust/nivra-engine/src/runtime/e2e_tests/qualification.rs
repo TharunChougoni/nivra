@@ -456,3 +456,41 @@ fn e2e_desk_grade_report_survives_a_step_cut_off_after_the_grade() {
     );
     assert_eq!(notes().len(), 1);
 }
+
+#[test]
+fn research_replay_risk_policies_attach_sleeve_limits_like_live() {
+    use crate::runtime::harness::research::backtest::comparison::{self, Data};
+    use nivra_core::book::SleeveId;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = config(tmp.path());
+    c.session = "2026-11-25".parse().unwrap();
+    c.previous_session = "2026-11-24".parse().unwrap();
+    c.sleeves = test_sleeves("5000", "30000");
+    c.sleeves.cash_intraday.loss_bps = 700;
+    c.sleeves.options.loss_bps = 1200;
+    c.paper_costs_by_segment
+        .insert(nivra_core::market::Segment::NseFo, test_costs());
+    let mut cfg = planner(tmp.path());
+    cfg.risk = Some(
+        serde_json::from_value(json!({
+            "max_quote_age_ms": 2000,
+            "daily_loss_bps": 5000,
+            "drawdown_bps": 5000,
+            "max_order_rupees": "15000",
+            "max_position_bps": 10000,
+            "max_group_bps": 10000,
+            "buys": {"actions": 20, "window_ms": 60000},
+            "revisions": {"actions": 20, "window_ms": 60000}
+        }))
+        .unwrap(),
+    );
+    let expected = c.sleeves.limits();
+    let plan = comparison::plan(&c, &cfg, Vec::new(), Data::freeze(&c, 0)).unwrap();
+    assert_eq!(plan.risk_policy.as_ref().unwrap().sleeves, expected);
+    assert_eq!(c.risk_policy_with_sleeves(&cfg).unwrap().sleeves, expected);
+    assert_eq!(expected.loss_bps(SleeveId::CashIntraday), Some(700));
+    assert_eq!(expected.loss_bps(SleeveId::Options), Some(1200));
+    assert_eq!(expected.loss_bps(SleeveId::CashSwing), None);
+    let policy = crate::runtime::autoresearch::option_policy(&c, None).unwrap();
+    assert_eq!(policy.loss_bps, Some(1200));
+}

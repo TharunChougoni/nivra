@@ -205,6 +205,10 @@ pub struct Policy {
     pub fees: CostStack,
     pub sizing: SizingPolicy,
     pub capital: Amount,
+    /// The sleeve's session daily loss limit, basis points of its session
+    /// opening equity. `None` keeps the legacy uncapped gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss_bps: Option<u32>,
     pub session_start_minute: u32,
     pub session_end_minute: u32,
     /// Optional options session slot window: entries in `entry_from..entry_until`,
@@ -219,6 +223,12 @@ impl Policy {
         self.sizing.validate()?;
         if self.capital <= Amount::ZERO {
             return Err("option_sleeve_capital_required".into());
+        }
+        if self
+            .loss_bps
+            .is_some_and(|points| !(1..=10_000).contains(&points))
+        {
+            return Err("option_backtest_loss_bps_invalid".into());
         }
         if self.session_start_minute >= self.session_end_minute || self.session_end_minute > 1440 {
             return Err("option_backtest_session_invalid".into());
@@ -360,6 +370,9 @@ pub struct Metrics {
     pub price_limit_rejections: u64,
     /// Every refused buy by code, the two counts above included.
     pub entry_rejections: BTreeMap<String, u64>,
+    /// When the sleeve's daily loss latch first fired in the run, across its
+    /// sessions; `None` when no session breached its `loss_bps` limit.
+    pub latched_at_ms: Option<i64>,
     /// Bars that touched both the stop and the target; each exited at the stop.
     pub ambiguous_bars: u64,
     pub starting_cash: Amount,
