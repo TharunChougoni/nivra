@@ -7,11 +7,14 @@ use super::*;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 /// Bounded server-side cache of folded, redacted, pre-gzipped transcript
 /// responses so unchanged reads return 304 in <1 ms and reloads skip re-folding
 /// and re-compressing megabytes of session JSONL.
 const MAX_TRANSCRIPT_CACHE: usize = 8;
+/// Total retained plain and gzipped response bytes across cached transcripts.
+const MAX_TRANSCRIPT_CACHE_BYTES: usize = 12 * 1024 * 1024;
 
 type FileMetaStamp = Option<(u64, u64, u64, i64, i64)>;
 
@@ -22,6 +25,7 @@ struct TranscriptCacheKey {
     offset: usize,
     text_cap: usize,
     args_cap: usize,
+    max_bytes: usize,
     gzip_min_bytes: usize,
     older_files: bool,
     files: Vec<(PathBuf, FileMetaStamp)>,
@@ -30,8 +34,8 @@ struct TranscriptCacheKey {
 struct CachedTranscript {
     key: TranscriptCacheKey,
     etag: String,
-    plain: Vec<u8>,
-    gz: Option<Vec<u8>>,
+    plain: Arc<[u8]>,
+    gz: Option<Arc<[u8]>>,
 }
 
 static TRANSCRIPT_CACHE: Mutex<VecDeque<CachedTranscript>> = Mutex::new(VecDeque::new());
@@ -72,17 +76,58 @@ fn reply_from_cached(head: &str, entry: &CachedTranscript) -> Response {
             .as_ref()
             .filter(|_| super::super::accepts_gzip(head))
         {
-            reply.body = gz.clone();
+            reply.body = gz.to_vec();
             reply.encoding = Some("gzip");
         } else {
-            reply.body = entry.plain.clone();
+            reply.body = entry.plain.to_vec();
         }
     }
     reply
 }
 
+fn cached_bytes(entry: &CachedTranscript) -> usize {
+    entry.plain.len() + entry.gz.as_ref().map_or(0, |gz| gz.len())
+}
+
+fn insert_transcript(
+    cache: &mut VecDeque<CachedTranscript>,
+    entry: CachedTranscript,
+    max_entries: usize,
+    max_bytes: usize,
+) {
+    let entry_bytes = cached_bytes(&entry);
+    cache.retain(|existing| existing.key != entry.key);
+    if entry_bytes > max_bytes {
+        return;
+    }
+    let mut total: usize = cache.iter().map(cached_bytes).sum();
+    while !cache.is_empty()
+        && (cache.len() >= max_entries || total.saturating_add(entry_bytes) > max_bytes)
+    {
+        let Some(evicted) = cache.pop_front() else {
+            break;
+        };
+        total = total.saturating_sub(cached_bytes(&evicted));
+    }
+    cache.push_back(entry);
+}
+
+fn lookup_cached(
+    cache: &mut VecDeque<CachedTranscript>,
+    key: &TranscriptCacheKey,
+    head: &str,
+) -> Option<Response> {
+    let position = cache.iter().position(|entry| entry.key == *key)?;
+    let entry = cache.remove(position)?;
+    let reply = reply_from_cached(head, &entry);
+    cache.push_back(entry);
+    Some(reply)
+}
+
 /// Newest session files read per lane.
-const MAX_FILES: usize = 16;
+const MAX_FILES: usize = 8;
+/// Newest nightly archive directories scanned per autonomous folder.
+const MAX_SCAN_DIRS: usize = 8;
 /// Minimum newest night-plan files retained on the research lane even when
 /// many goal or book session files exist.
 const MIN_PLAN_FILES: usize = 4;
@@ -529,15 +574,47 @@ impl Caps {
         }
     }
 
-    fn exchange(&self, exchange: &Exchange<'_>, id: &str, turn: Option<&Value>) -> Value {
-        let mut brief = self.text(&exchange.brief);
-        brief["bytes"] = json!(exchange.brief.len());
-        json!({
-            "session":id,"at_ms":exchange.at_ms,"ended_ms":exchange.ended_ms,
-            "complete":exchange.complete,"brief":brief,
-            "items":exchange.items.iter().map(|item| self.item(item)).collect::<Vec<_>>(),
-            "turn":turn
-        })
+    /// One exchange bounded to `budget` serialized bytes. The fixed envelope
+    /// is measured first; trailing items are then added only while they fit,
+    /// so one huge session line cannot blow up response memory.
+    fn bounded_exchange(
+        &self,
+        exchange: &Exchange<'_>,
+        id: &str,
+        turn: Option<&Value>,
+        budget: usize,
+    ) -> Option<(Value, usize)> {
+        if budget == 0 {
+            return None;
+        }
+        let build = |items: Vec<Value>| {
+            let mut brief = self.text(&exchange.brief);
+            brief["bytes"] = json!(exchange.brief.len());
+            json!({
+                "session":id,"at_ms":exchange.at_ms,"ended_ms":exchange.ended_ms,
+                "complete":exchange.complete,"brief":brief,
+                "items":items,"turn":turn
+            })
+        };
+        let base_len = serde_json::to_vec(&build(Vec::new())).ok()?.len();
+        if base_len > budget {
+            return None;
+        }
+        let remaining = budget - base_len;
+        let mut items = Vec::new();
+        let mut items_len = 0usize;
+        for item in &exchange.items {
+            let value = self.item(item);
+            let len = serde_json::to_vec(&value).ok()?.len();
+            let added = if items.is_empty() { len } else { len + 1 };
+            if items_len + added > remaining {
+                break;
+            }
+            items_len += added;
+            items.push(value);
+        }
+        let size = base_len + items_len;
+        Some((build(items), size))
     }
 }
 
@@ -630,6 +707,7 @@ fn collect_jsonl(dir: &Path, is_plan: bool, out: &mut Vec<SessionFile>) -> std::
 /// beside goal sessions so planner runs are never evicted or misordered when a
 /// session file is reused across replans or midnight boundaries.
 fn session_files(root: &Path, lane: &str) -> std::io::Result<(Vec<(String, PathBuf)>, bool)> {
+    use std::os::unix::fs::MetadataExt;
     let mut found = Vec::new();
     let book_dir = root.join("model").join("agent").join("pi").join(lane);
     collect_jsonl(&book_dir, false, &mut found)?;
@@ -638,17 +716,33 @@ fn session_files(root: &Path, lane: &str) -> std::io::Result<(Vec<(String, PathB
     } else {
         &[lane]
     };
+    let mut skipped_dirs = false;
     if let Some(sessions_root) = root.parent() {
         for &folder in folders {
             let research_lane = sessions_root.join("research").join("pi").join(folder);
             if let Ok(meta) = std::fs::symlink_metadata(&research_lane)
                 && meta.is_dir()
             {
+                let mut dirs = Vec::new();
                 for entry in std::fs::read_dir(&research_lane)? {
                     let entry = entry?;
                     if entry.file_type()?.is_dir() {
-                        collect_jsonl(&entry.path(), folder == "plan", &mut found)?;
+                        let mtime = entry
+                            .metadata()
+                            .map(|m| (m.mtime(), m.mtime_nsec()))
+                            .unwrap_or((0, 0));
+                        dirs.push((entry.file_name(), mtime, entry.path()));
                     }
+                }
+                // Night directories are dated. Scan only the newest ones so
+                // an unbounded archive never turns into an unbounded walk.
+                dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                if dirs.len() > MAX_SCAN_DIRS {
+                    skipped_dirs = true;
+                }
+                dirs.truncate(MAX_SCAN_DIRS);
+                for (_, _, path) in dirs {
+                    collect_jsonl(&path, folder == "plan", &mut found)?;
                 }
             }
         }
@@ -661,7 +755,7 @@ fn session_files(root: &Path, lane: &str) -> std::io::Result<(Vec<(String, PathB
             .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.path.cmp(&b.path))
     });
-    let older = found.len() > MAX_FILES;
+    let older = found.len() > MAX_FILES || skipped_dirs;
     let kept = if found.len() <= MAX_FILES {
         found
     } else {
@@ -743,6 +837,7 @@ pub(crate) fn agent_transcript(
         offset,
         text_cap: caps.text,
         args_cap: caps.args,
+        max_bytes: settings.transcript_max_bytes,
         gzip_min_bytes: settings.gzip_min_bytes,
         older_files,
         files: files
@@ -751,13 +846,11 @@ pub(crate) fn agent_transcript(
             .collect(),
     };
     if let Ok(mut cache) = TRANSCRIPT_CACHE.lock()
-        && let Some(pos) = cache.iter().position(|entry| entry.key == cache_key)
-        && let Some(entry) = cache.remove(pos)
+        && let Some(reply) = lookup_cached(&mut cache, &cache_key, head)
     {
-        let reply = reply_from_cached(head, &entry);
-        cache.push_back(entry);
         return reply;
     }
+    let max_bytes = settings.transcript_max_bytes;
     let read = journal::with_journal_list(&files, |held: &[&Journal]| {
         let (turns, sessions) = held.split_last().expect("the turn journal is last");
         let mut folder = Folder::default();
@@ -773,54 +866,180 @@ pub(crate) fn agent_transcript(
         folder.exchanges.sort_by_key(|exchange| exchange.at_ms);
         let lane_turns: Vec<&Value> = turns.rows().filter(|turn| turn["lane"] == lane).collect();
         let total = folder.exchanges.len();
-        let page: Vec<Value> = folder
-            .exchanges
+        let wanted = total.saturating_sub(offset).min(limit);
+        let truncated_journals =
+            older_files || sessions.iter().any(|journal| journal.not_loaded > 0);
+        let sessions_json: Vec<Value> = folder
+            .sessions
             .iter()
-            .rev()
-            .skip(offset)
-            .take(limit)
-            .map(|exchange| {
-                let session = &folder.sessions[exchange.session];
-                caps.exchange(
-                    exchange,
-                    session.id,
-                    turn_for(&lane_turns, session.file, exchange.at_ms),
-                )
+            .map(|s| {
+                json!({
+                    "id":s.id,"file":s.file,"started_ms":s.started_ms,
+                    "provider":s.provider,"model":s.model,"thinking":s.thinking
+                })
             })
             .collect();
-        let next = (offset + page.len() < total).then(|| (offset + page.len()).to_string());
-        json!({
-            "v":1,"lane":lane,
-            "sessions":folder.sessions.iter().map(|s| json!({
-                "id":s.id,"file":s.file,"started_ms":s.started_ms,
-                "provider":s.provider,"model":s.model,"thinking":s.thinking
-            })).collect::<Vec<_>>(),
-            "exchanges":page,"total":total,"next":next,
-            "truncated":older_files || sessions.iter().any(|journal| journal.not_loaded > 0),
-            "execution_authorized":false
-        })
+        let envelope_bytes = serde_json::to_vec(&json!({
+            "v":1,"lane":lane,"sessions":sessions_json.clone(),
+            "exchanges":[],"total":total,"next":null,
+            "truncated":truncated_journals,"execution_authorized":false
+        }))
+        .map_or(16 * 1024, |bytes| bytes.len());
+        let mut budget = max_bytes.saturating_sub(envelope_bytes.saturating_add(256));
+        loop {
+            let mut page: Vec<Value> = Vec::new();
+            let mut used = 0usize;
+            let mut byte_truncated = false;
+            if wanted > 0 && budget > 0 {
+                for exchange in folder.exchanges.iter().rev().skip(offset).take(wanted) {
+                    let session = &folder.sessions[exchange.session];
+                    let turn = turn_for(&lane_turns, session.file, exchange.at_ms);
+                    let remaining = budget.saturating_sub(used);
+                    let Some((value, size)) =
+                        caps.bounded_exchange(exchange, session.id, turn, remaining)
+                    else {
+                        byte_truncated = true;
+                        break;
+                    };
+                    used += size;
+                    page.push(value);
+                }
+            }
+            let next = (offset + page.len() < total).then(|| (offset + page.len()).to_string());
+            let truncated = truncated_journals || byte_truncated || page.len() < wanted;
+            let body = json!({
+                "v":1,"lane":lane,"sessions":sessions_json.clone(),
+                "exchanges":page,"total":total,"next":next,
+                "truncated":truncated,"execution_authorized":false
+            });
+            let plain = crate::transcript::redact(&body).to_string().into_bytes();
+            if plain.len() <= max_bytes || page.is_empty() {
+                return plain;
+            }
+            let excess = plain.len() - max_bytes;
+            budget = budget.saturating_sub(excess.saturating_add(1024));
+        }
     });
     match read {
-        Ok(body) => {
-            let plain = crate::transcript::redact(&body).to_string().into_bytes();
+        Ok(plain) => {
             let etag = format!("\"{}\"", &digest(&plain)[..16]);
-            let gz = (plain.len() > settings.gzip_min_bytes).then(|| super::super::gzip(&plain, 1));
+            let gz = (plain.len() > settings.gzip_min_bytes)
+                .then(|| Arc::from(super::super::gzip(&plain, 1)));
             let entry = CachedTranscript {
                 key: cache_key,
                 etag,
-                plain,
+                plain: Arc::from(plain),
                 gz,
             };
             let reply = reply_from_cached(head, &entry);
             if let Ok(mut cache) = TRANSCRIPT_CACHE.lock() {
-                cache.retain(|existing| existing.key != entry.key);
-                if cache.len() >= MAX_TRANSCRIPT_CACHE {
-                    cache.pop_front();
-                }
-                cache.push_back(entry);
+                insert_transcript(
+                    &mut cache,
+                    entry,
+                    MAX_TRANSCRIPT_CACHE,
+                    MAX_TRANSCRIPT_CACHE_BYTES,
+                );
             }
             reply
         }
         Err(_) => unavailable(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(lane: &str) -> TranscriptCacheKey {
+        TranscriptCacheKey {
+            lane: lane.to_owned(),
+            limit: 20,
+            offset: 0,
+            text_cap: 1024,
+            args_cap: 256,
+            max_bytes: 65_536,
+            gzip_min_bytes: 1024,
+            older_files: false,
+            files: Vec::new(),
+        }
+    }
+
+    fn entry(lane: &str, plain: usize, gz: usize) -> CachedTranscript {
+        CachedTranscript {
+            key: key(lane),
+            etag: format!("\"{lane}\""),
+            plain: Arc::from(vec![b'p'; plain]),
+            gz: (gz > 0).then(|| Arc::from(vec![b'g'; gz])),
+        }
+    }
+
+    #[test]
+    fn transcript_cache_evicts_over_byte_budget_and_reuses_lru() {
+        let mut cache = VecDeque::new();
+        insert_transcript(&mut cache, entry("a", 400, 100), 8, 1_000);
+        insert_transcript(&mut cache, entry("b", 400, 100), 8, 1_000);
+        assert_eq!(cache.len(), 2);
+        insert_transcript(&mut cache, entry("c", 400, 100), 8, 1_000);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.iter().all(|cached| cached.key.lane != "a"));
+        assert!(cache.iter().map(cached_bytes).sum::<usize>() <= 1_000);
+
+        let head = "GET / HTTP/1.1\r\nIf-None-Match: \"b\"\r\n";
+        let reply = lookup_cached(&mut cache, &key("b"), head).expect("cached reply");
+        assert_eq!(reply.code, "304 Not Modified");
+        assert_eq!(cache.back().unwrap().key.lane, "b");
+        insert_transcript(&mut cache, entry("b", 300, 0), 8, 1_000);
+        assert_eq!(
+            cache.iter().filter(|cached| cached.key.lane == "b").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn transcript_enforces_max_bytes_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("2026-10-29");
+        let dir = root.join("model/agent/pi/research");
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = "x".repeat(20_000);
+        let mut body = String::new();
+        for i in 0..20 {
+            let ts = format!("2026-10-29T10:{i:02}:00.000Z");
+            body.push_str(&format!(
+                "{}\n",
+                json!({"type":"session","version":3,"id":"big","timestamp":ts})
+            ));
+            body.push_str(&format!(
+                "{}\n",
+                json!({"type":"message","timestamp":ts,"message":{"role":"user","content":[{"type":"text","text":format!("Brief {i}: {big}")}]}})
+            ));
+            body.push_str(&format!(
+                "{}\n",
+                json!({"type":"message","timestamp":ts,"message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":big}]}})
+            ));
+        }
+        std::fs::write(dir.join("2026-10-29T10-00-00-000Z_big.jsonl"), body).unwrap();
+        let settings = DashboardSettings {
+            transcript_max_bytes: 65_536,
+            ..DashboardSettings::default()
+        };
+        let query = router::Query::parse("lane=research", &["lane", "limit", "cursor"]).unwrap();
+        let reply = agent_transcript(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:8771\r\n",
+            query,
+            Some(&root),
+            &settings,
+        );
+        assert_eq!(reply.code, "200 OK");
+        assert!(
+            reply.body.len() <= settings.transcript_max_bytes,
+            "{} > {}",
+            reply.body.len(),
+            settings.transcript_max_bytes
+        );
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["total"], 20);
+        assert_eq!(body["truncated"], true);
+        assert!(body["exchanges"].as_array().unwrap().len() < 20);
     }
 }

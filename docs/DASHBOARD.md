@@ -181,7 +181,7 @@ All routes live in `rust/nivra-web/src/web/` and return JSON with
 | `GET /api/v1/agent` | pi lane turns, newest first, with tool calls, usage, restarts, trigger counts and per-lane totals. Each turn carries its canonical `role` (`portfolio`, `researcher` or `reviewer`; `null` on older rows) and the evidence the journal recorded: the plan's requested actions with the host's per-action verdicts, the desk lane's recorded strategy choice, the paper desk's decision joined from `plans.ndjson` by turn id, and the book, campaign or review ID, the evidence cutoff, the remaining lane or autonomous research budget after the turn, and the recorded hashes. A fact the journal does not hold is null, never inferred. `limit` is 1 to 200, default 50. |
 | `GET /api/v1/research` | Research-lane turns (newest 50), the trigger journal (newest 100 rows: event, lane, time and the trigger kinds and reasons), and the research record's newest 30 ideas with their experiments and findings, read from `research.sqlite` opened read only. `memory.unavailable` with a reason when the record does not exist. The `lineage` block follows each idea to its status: campaigns with trial use and holdout metadata only (window, state and a verdict after retirement), the experiments' attempts and frozen source, params, tape and evaluator digests, shadow windows and incumbent cells, plus the newest ten diagnostic comparisons from `strategy-comparison-jobs` as job status metadata. |
 | `GET /api/v1/research/files?path=` | One folder listing or one text file under `<sessions_root>/research/workspace`. The path is relative; hidden names, `..` and symbolic links are refused. Folders list up to 500 entries, folders first. Text files (`.md`, `.txt`, `.json`, `.luau`, `.py`, `.csv`, `.yaml`, `.yml`, `.toml`, `.ndjson`) return up to 512 KiB; other files return no text. |
-| `GET /api/v1/agent/transcript?lane=` | One lane's newest eight session files as chat exchanges. `limit` is 1 to 50, default 20. System prompts are not served. |
+| `GET /api/v1/agent/transcript?lane=` | One lane's newest eight session files as chat exchanges, capped at `transcript_max_bytes` with `truncated` set when the cap cuts a page. `limit` is 1 to 50, default 20. System prompts are not served. |
 | `GET /api/v1/selection?cursor=&limit=` | The `desk` array gives the newest settled desk decision per sleeve in the current session’s retained trigger journal. It is independent of selection pagination. The per-sleeve selection record: `latest` is the record file the next scan and a restart read, one per sleeve, and `history` is every decision the host rotation or a desk lane turn journalled to `triggers.ndjson`, newest first. Each row carries the cutoff, incumbent and challenger, each leg's after-cost result, drawdown and fees on the legs' common dates, the cash baseline, the decision and its durable reason, the lane `turn_id` when a lane made the call, and the next review. Read only: a refresh never starts a replay, a comparison or a model turn. `limit` is 1 to 100, default 50. |
 | `GET /api/v1/events` | The event stream. `?poll=1&after=N` is the long-poll fallback. |
 | `GET /api/v1/backtest/example` | A labelled synthetic backtest input. |
@@ -285,6 +285,7 @@ range of each key.
 | `sse_heartbeat_ms` | 15000 | Event stream heartbeat. |
 | `sse_write_timeout_ms` | 30000 | Timeout for one stream write. |
 | `longpoll_hold_ms` | 25000 | Long-poll hold time. |
+| `transcript_max_bytes` | 2097152 | Cap on one assembled transcript response in bytes. |
 | `transcript_text_max_bytes` | 16384 | Cap on transcript text per field. |
 | `transcript_args_max_bytes` | 4096 | Cap on tool arguments per call. |
 | `series_max_points` | 2000 | Points in one series response. |
@@ -299,9 +300,9 @@ range of each key.
 | `model_prices.*` | none | INR per million input, output and cached tokens, for cost figures. |
 | `instrument_catalog` | none | Leave unset for the NSE BOD archive. Set `source` to `"complete"` for the complete-market BOD capture. |
 
-The config still accepts `history_read_max_bytes`, `history_max_files`,
-`transcript_max_bytes` and `blob_slice_max_bytes` so that existing config
-hashes stay the same. The workspace does not use them.
+The config still accepts `history_read_max_bytes`, `history_max_files` and
+`blob_slice_max_bytes` so that existing config hashes stay the same. The
+workspace does not use them.
 
 [Operations](OPERATIONS.md) describes archive retention.
 
