@@ -1,4 +1,9 @@
 --!nonstrict
+local function pnum(raw, k, def)
+    local v = rawget(raw, k)
+    if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then return v end
+    return def
+end
 local function buy(obs, row, p)
     local key = row.instrument_key
     local q, inst = obs.quotes[key], obs.instruments[key]
@@ -62,8 +67,18 @@ local function manage(obs)
     end
     local pos, q, inst = obs.positions[key], obs.quotes[key], obs.instruments[key]
     if not pos or not q or not inst or not q.bid_paise then return {} end
+    local p = obs.params
     local gain = q.bid_paise / pos.entry_paise - 1
     peak = math.max(peak, gain)
+    local arm = pnum(p, "profit_lock_arm_bps", 1500) / 10000
+    local giveback = pnum(p, "profit_lock_giveback_bps", 800) / 10000
+    local floor_min = pnum(p, "profit_lock_floor_bps", 500) / 10000
+    if peak >= arm and gain <= math.max(floor_min, peak - giveback) then
+        local price = nivra.adjust_tick_paise(q.bid_paise, -80, inst.tick_paise, "down")
+        if price > 0 then
+            return {{side = "sell", units = pos.units, instrument_key = key, min_price_paise = price, rationale = "lock"}}
+        end
+    end
     local age = (obs.at_ms - signal_at) / 60000
     if age >= 12 and gain <= 0 then
         local price = nivra.adjust_tick_paise(q.bid_paise, -80, inst.tick_paise, "down")

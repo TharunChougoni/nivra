@@ -31,6 +31,7 @@ pub(crate) struct StoredSwingOrder {
     pub state: SwingRebalanceState,
     pub fill_idx: Option<usize>,
     pub shortfall_bps: Option<i64>,
+    pub filled_units: u64,
 }
 
 /// Persist a nightly `SwingRebalancePlan` idempotently into `paper.sqlite`.
@@ -78,8 +79,8 @@ pub(crate) fn store_plan(
         tx.execute(
             "INSERT INTO swing_rebalance_orders (
                 plan_date, symbol, side, units, reference_paise, plan_digest,
-                state, fill_idx, shortfall_bps, updated_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', NULL, NULL, ?7)",
+                state, fill_idx, shortfall_bps, updated_ms, filled_units
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', NULL, NULL, ?7, 0)",
             params![
                 plan.plan_date.to_string(),
                 order.symbol,
@@ -101,7 +102,7 @@ pub(crate) fn store_plan(
 /// Load all swing rebalance orders for `plan_date`, sells before buys.
 pub(crate) fn load_orders(db: &Connection, plan_date: NaiveDate) -> Result<Vec<StoredSwingOrder>> {
     let mut stmt = db.prepare(
-        "SELECT symbol, side, units, reference_paise, plan_digest, state, fill_idx, shortfall_bps
+        "SELECT symbol, side, units, reference_paise, plan_digest, state, fill_idx, shortfall_bps, filled_units
          FROM swing_rebalance_orders
          WHERE plan_date = ?1
          ORDER BY CASE side WHEN 'sell' THEN 0 ELSE 1 END, symbol",
@@ -134,6 +135,7 @@ pub(crate) fn load_orders(db: &Connection, plan_date: NaiveDate) -> Result<Vec<S
             state,
             fill_idx,
             shortfall_bps: row.get(7)?,
+            filled_units: u64::try_from(row.get::<_, i64>(8)?)?,
         });
     }
     Ok(orders)
@@ -155,6 +157,16 @@ pub(crate) fn pending_order_keys(db: &Connection, plan_date: NaiveDate) -> Resul
     Ok(keys)
 }
 
+struct OrderProgress<'a> {
+    plan_date: NaiveDate,
+    symbol: &'a str,
+    state: SwingRebalanceState,
+    fill_idx: Option<usize>,
+    shortfall_bps: Option<i64>,
+    filled_units: Option<u64>,
+    now_ms: i64,
+}
+
 fn update_order_state(
     db: &Connection,
     plan_date: NaiveDate,
@@ -164,17 +176,34 @@ fn update_order_state(
     shortfall_bps: Option<i64>,
     now_ms: i64,
 ) -> Result<()> {
+    update_order_progress(
+        db,
+        OrderProgress {
+            plan_date,
+            symbol,
+            state,
+            fill_idx,
+            shortfall_bps,
+            filled_units: None,
+            now_ms,
+        },
+    )
+}
+
+fn update_order_progress(db: &Connection, progress: OrderProgress<'_>) -> Result<()> {
     db.execute(
         "UPDATE swing_rebalance_orders
-         SET state = ?3, fill_idx = ?4, shortfall_bps = ?5, updated_ms = ?6
+         SET state = ?3, fill_idx = ?4, shortfall_bps = ?5, updated_ms = ?6,
+             filled_units = COALESCE(?7, filled_units)
          WHERE plan_date = ?1 AND symbol = ?2 AND state = 'pending'",
         params![
-            plan_date.to_string(),
-            symbol,
-            state.as_str(),
-            fill_idx.map(|i| i as i64),
-            shortfall_bps,
-            now_ms,
+            progress.plan_date.to_string(),
+            progress.symbol,
+            progress.state.as_str(),
+            progress.fill_idx.map(|i| i as i64),
+            progress.shortfall_bps,
+            progress.now_ms,
+            progress.filled_units.map(i64::try_from).transpose()?,
         ],
     )?;
     Ok(())
@@ -227,7 +256,10 @@ pub(crate) fn summary(db: &Connection, plan_date: NaiveDate) -> Result<Value> {
     let orders = load_orders(db, plan_date)?;
     let (mut pending, mut filled, mut shortfall, mut window, mut circuit) = (0_u64, 0, 0, 0, 0);
     let (mut sf_sum, mut sf_count) = (0_i64, 0_i64);
+    let (mut ordered_units, mut filled_units) = (0_u64, 0_u64);
     for row in &orders {
+        ordered_units = ordered_units.saturating_add(row.order.units);
+        filled_units = filled_units.saturating_add(row.filled_units);
         match row.state {
             SwingRebalanceState::Pending => pending += 1,
             SwingRebalanceState::Filled => filled += 1,
@@ -248,6 +280,8 @@ pub(crate) fn summary(db: &Connection, plan_date: NaiveDate) -> Result<Value> {
         "strategy_id": strategy_id,
         "plan_digest": plan_digest,
         "orders_total": orders.len(),
+        "ordered_units": ordered_units,
+        "filled_units": filled_units,
         "pending": pending,
         "filled": filled,
         "abandoned_shortfall": shortfall,
@@ -411,14 +445,17 @@ pub(crate) fn execute_open(
         )?;
         if flat && p.fills.len() > before_fills {
             persist_fill(db, c, p, now_ms, "swing_rebalance_sell")?;
-            update_order_state(
+            update_order_progress(
                 db,
-                c.session,
-                symbol,
-                SwingRebalanceState::Filled,
-                Some(before_fills),
-                Some(shortfall_bps),
-                now_ms,
+                OrderProgress {
+                    plan_date: c.session,
+                    symbol,
+                    state: SwingRebalanceState::Filled,
+                    fill_idx: row.fill_idx.or(Some(before_fills)),
+                    shortfall_bps: Some(shortfall_bps),
+                    filled_units: Some(row.order.units),
+                    now_ms,
+                },
             )?;
             changed = true;
         } else {
@@ -442,8 +479,12 @@ pub(crate) fn execute_open(
         .filter(|r| r.state == SwingRebalanceState::Pending && r.order.side == Side::Buy)
     {
         let symbol = &row.order.symbol;
-        if p.positions.contains_key(symbol) {
-            // v1 swing orders are all-or-nothing: never resize an existing lot.
+        let ordered = row.order.units;
+        let filled_before = row.filled_units;
+        if p.positions
+            .get(symbol)
+            .is_some_and(|pos| pos.sleeve != SleeveId::CashSwing)
+        {
             update_order_state(
                 db,
                 c.session,
@@ -452,6 +493,23 @@ pub(crate) fn execute_open(
                 None,
                 None,
                 now_ms,
+            )?;
+            changed = true;
+            continue;
+        }
+        let remaining = ordered.saturating_sub(filled_before);
+        if remaining == 0 {
+            update_order_progress(
+                db,
+                OrderProgress {
+                    plan_date: c.session,
+                    symbol,
+                    state: SwingRebalanceState::Filled,
+                    fill_idx: row.fill_idx,
+                    shortfall_bps: row.shortfall_bps,
+                    filled_units: Some(ordered),
+                    now_ms,
+                },
             )?;
             changed = true;
             continue;
@@ -508,28 +566,40 @@ pub(crate) fn execute_open(
                 c.sleeves.cash_swing.sizing.max_position_bps,
             )))?
             .checked_div(Amount::from_integer(10_000))?;
-        let budget = spendable.min(pos_cap);
+        let held_value = match p.positions.get(symbol) {
+            Some(pos) if pos.sleeve == SleeveId::CashSwing => pos
+                .mark
+                .amount()
+                .checked_mul(Amount::from_unsigned(pos.units))?,
+            _ => Amount::ZERO,
+        };
+        let remaining_cap = pos_cap.checked_sub(held_value)?.max(Amount::ZERO);
+        let budget = spendable.min(remaining_cap);
         let fee_policy = p.fee_policy(symbol)?;
         let exec_ask =
             Portfolio::execution_with_costs(quote.ask, instrument.tick, true, &fee_policy)?;
+        let max_units = remaining.min(quote.ask_units);
         let affordable = fee_policy.affordable_cash_lots(
             exec_ask,
             budget,
-            i64::try_from(quote.ask_units)?,
+            i64::try_from(max_units)?,
             CostKind::delivery(instrument.cost_class()),
             false,
             0,
         )?;
-        let units = row.order.units.min(affordable);
+        let units = remaining.min(affordable);
         if units == 0 {
-            update_order_state(
+            update_order_progress(
                 db,
-                c.session,
-                symbol,
-                SwingRebalanceState::AbandonedWindow,
-                None,
-                Some(shortfall_bps),
-                now_ms,
+                OrderProgress {
+                    plan_date: c.session,
+                    symbol,
+                    state: SwingRebalanceState::AbandonedWindow,
+                    fill_idx: row.fill_idx,
+                    shortfall_bps: Some(shortfall_bps),
+                    filled_units: Some(filled_before),
+                    now_ms,
+                },
             )?;
             changed = true;
             continue;
@@ -551,16 +621,40 @@ pub(crate) fn execute_open(
         match res {
             Ok(()) => {
                 persist_fill(db, c, p, now_ms, "swing_rebalance_buy")?;
-                update_order_state(
-                    db,
-                    c.session,
-                    symbol,
-                    SwingRebalanceState::Filled,
-                    Some(before_fills),
-                    Some(shortfall_bps),
-                    now_ms,
-                )?;
-                changed = true;
+                let filled_now = filled_before.saturating_add(units).min(ordered);
+                let fill_idx = row.fill_idx.or(Some(before_fills));
+                if filled_now >= ordered {
+                    update_order_progress(
+                        db,
+                        OrderProgress {
+                            plan_date: c.session,
+                            symbol,
+                            state: SwingRebalanceState::Filled,
+                            fill_idx,
+                            shortfall_bps: Some(shortfall_bps),
+                            filled_units: Some(ordered),
+                            now_ms,
+                        },
+                    )?;
+                    changed = true;
+                } else {
+                    // Depth-limited partial: keep the order pending with its
+                    // filled units so the next pass buys only the residual.
+                    update_order_progress(
+                        db,
+                        OrderProgress {
+                            plan_date: c.session,
+                            symbol,
+                            state: SwingRebalanceState::Pending,
+                            fill_idx,
+                            shortfall_bps: Some(shortfall_bps),
+                            filled_units: Some(filled_now),
+                            now_ms,
+                        },
+                    )?;
+                    changed = true;
+                    pending_buys_remaining = true;
+                }
             }
             Err(_) => {
                 // Drawdown latch or sizing refusal: leave pending until window closes or cleared.

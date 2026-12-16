@@ -948,10 +948,11 @@ failure, overnight research stall, and low free disk space (`low_disk_space`,
 reported once per contiguous low-space episode when free space on the data
 mount drops below `alert_low_disk_free_percent` or `alert_low_disk_free_mb`,
 and also exposed under `operational_health.disk_space` on `/api/v1/health`). The held-quote notice fires once per
-instrument per stale episode, after its mark has been old for 30 seconds. It
-clears when the instrument
-ticks again, and the delivery policy also deduplicates and rate-limits each
-instrument, so an illiquid name cannot flood the receiver. Alerts wait in a
+instrument per stale episode, after its mark has been old for 30 seconds, and
+only while the trading session is active. It clears when the instrument
+ticks again or the session ends, and the delivery policy also deduplicates
+and rate-limits each instrument, so an illiquid name cannot flood the receiver
+and carried CNC positions do not alert overnight. Alerts wait in a
 local outbox of up to 64 messages and retry with backoff, so a receiver can get
 a duplicate.
 

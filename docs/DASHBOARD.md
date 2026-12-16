@@ -238,8 +238,10 @@ If the opening fill cannot be traced, the chart reports it missing.
 bound, and it lists the `stale_instruments`, `stale_mark_count`,
 `oldest_mark_age_ms` and `max_age_ms`. The equity itself stays the recorded
 mark, never a guess. Each stale held instrument also appears as a warning alert
-in the summary's `alerts`, and the equity chart labels a checkpoint taken from
-older marks as an older valuation instead of drawing it as fresh.
+in the summary's `alerts` while the trading session is active; sleeping and
+post-close views keep the stale marks in `valuation` without overnight alerts.
+The equity chart labels a checkpoint taken from older marks as an older
+valuation instead of drawing it as fresh.
 
 `meta`, `health` and the lane routes support ETag revalidation. Financial
 projections are `no-store` or `private, no-cache`.

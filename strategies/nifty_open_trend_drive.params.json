@@ -10,6 +10,9 @@
     "target_bps": 3500,
     "range_minutes": 10,
     "width_bps": 45,
-    "expansion_pct": 140
+    "expansion_pct": 140,
+    "profit_lock_arm_bps": 1500,
+    "profit_lock_giveback_bps": 800,
+    "profit_lock_floor_bps": 500
   }
 }

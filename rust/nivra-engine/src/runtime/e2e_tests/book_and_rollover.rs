@@ -934,6 +934,59 @@ end
             (Side::Buy, "NSE_EQ|SWING_B", 37, 200_000),
         ]
     );
+    // A partial live lot (11 of 50) receives only the delta buy to the scaled
+    // target, so the next plan converges instead of stranding the sleeve.
+    let partial_live = BTreeMap::from([("NSE_EQ|SWING_A".to_owned(), 11_u64)]);
+    let partial_plan = replay_swing_plan_from_batches(
+        &SwingPlanInput {
+            plan_date: d3_plan,
+            anchor_date: anchor,
+            basis_date: d3_basis,
+            strategy_id: "fallback:swing_regime_trend",
+            source: hold_source,
+            params: &params,
+            capital: Amount::from_integer(150_000),
+            costs: &cash_costs,
+            sale_credit_bps: 8_000,
+            wall_ms: 5_000,
+            live_holdings: &partial_live,
+        },
+        &keys,
+        &[
+            (
+                d1_ms,
+                vec![bar(0, 100_000), bar(1, 100_000), bar(2, 40_000)],
+            ),
+            (
+                d2_ms,
+                vec![bar(0, 100_000), bar(1, 100_000), bar(2, 40_000)],
+            ),
+            (
+                d3_ms,
+                vec![bar(0, 200_000), bar(1, 200_000), bar(2, 41_000)],
+            ),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        partial_plan
+            .orders
+            .iter()
+            .map(|o| (o.side, o.symbol.as_str(), o.units))
+            .collect::<Vec<_>>(),
+        vec![
+            (Side::Buy, "NSE_EQ|SWING_A", 26),
+            (Side::Buy, "NSE_EQ|SWING_B", 37),
+        ]
+    );
+    assert_eq!(
+        partial_plan
+            .tracking_diffs
+            .iter()
+            .map(|d| (d.symbol.as_str(), d.live_units, d.replay_units))
+            .collect::<Vec<_>>(),
+        vec![("NSE_EQ|SWING_A", 11, 50), ("NSE_EQ|SWING_B", 0, 50)]
+    );
 
     // 3. Idempotent 09:15-09:45 open execution: sells first (80% BuyOnly credit
     //    scoped strictly to cash_swing), buys second, shortfall/circuit/window abandonments.
@@ -1322,6 +1375,179 @@ end
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn e2e_cash_swing_partial_fill_preserves_units_and_retries_residual() {
+    use chrono::NaiveDate;
+    use nivra_core::book::{SwingRebalanceOrder, SwingRebalancePlan, SwingRebalanceState};
+    use nivra_core::execution::{Instrument, Quote, Scanner};
+    use nivra_core::finance::{Amount, CostStack, Price, Side};
+    use nivra_core::time::ist_midnight_ms;
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let costs_doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../packaging/rust/paper-costs.fragment.json"
+    ))
+    .unwrap();
+    let cash_costs: CostStack = serde_json::from_value(costs_doc["paper_costs"].clone()).unwrap();
+    let book_dir = dir.path().join("partial_book");
+    std::fs::create_dir_all(&book_dir).unwrap();
+    let mut c = config(&book_dir);
+    let basis: NaiveDate = "2026-12-14".parse().unwrap();
+    let plan_date: NaiveDate = "2026-12-15".parse().unwrap();
+    c.session = plan_date;
+    c.paper_costs = Some(cash_costs);
+    c.sleeves = serde_json::from_value(json!({
+        "options": {
+            "capital": "30000",
+            "sizing": {"risk_per_trade_bps": 1000, "max_position_bps": 10000, "max_positions": 1, "min_order_rupees": "200"},
+            "loss_bps": 1000,
+            "drawdown_bps": 3000
+        },
+        "cash_intraday": {
+            "capital": "20000",
+            "sizing": {"risk_per_trade_bps": 50, "max_position_bps": 4000, "max_positions": 3, "min_order_rupees": "200"},
+            "loss_bps": 1000,
+            "drawdown_bps": 2000
+        },
+        "cash_swing": {
+            "capital": "150000",
+            "sizing": {"risk_per_trade_bps": 10000, "max_position_bps": 10000, "max_positions": 6, "min_order_rupees": "200"},
+            "drawdown_bps": 2000,
+            "sale_credit_bps": 8000,
+            "max_shortfall_bps": 150,
+            "open_from_minute": 555,
+            "open_until_minute": 585
+        }
+    }))
+    .unwrap();
+    let inst = Instrument {
+        key: "NSE_EQ|GCSL".into(),
+        symbol: "GCSL".into(),
+        series: "EQ".into(),
+        tick: Price::parse("0.05").unwrap(),
+        etf: false,
+    };
+    let tradable = vec![inst.clone()];
+    let tradable_by_key = BTreeMap::from([(inst.key.clone(), 0)]);
+    let mut db = open_book(&c).unwrap();
+    let mut p = crate::runtime::wide::load_wide(&mut db, &c).unwrap();
+    let plan = SwingRebalancePlan {
+        plan_date,
+        basis_date: basis,
+        strategy_id: "fallback:swing_test".into(),
+        bars_digest: "bars".into(),
+        plan_digest: "partial-digest".into(),
+        orders: vec![SwingRebalanceOrder {
+            symbol: inst.key.clone(),
+            side: Side::Buy,
+            units: 19,
+            reference_paise: 100_000,
+        }],
+        replay_holdings: BTreeMap::from([(inst.key.clone(), 19)]),
+        replay_cash: Amount::from_integer(150_000),
+        replay_unsettled: Amount::ZERO,
+        tracking_diffs: Vec::new(),
+    };
+    let at = ist_midnight_ms(plan_date) + 9 * 3_600_000 + 16 * 60_000;
+    assert!(crate::runtime::swing::store_plan(&mut db, &plan, at).unwrap());
+    let quote = |at: i64, ask_units: u64| Quote {
+        bid: Price::parse("999.95").unwrap(),
+        ask: Price::parse("1000.00").unwrap(),
+        bid_units: 500,
+        deeper_bids: Vec::new(),
+        ask_units,
+        source: at,
+        receipt: at,
+    };
+    let mut scan = Scanner::default();
+    scan.samples.entry(inst.key.clone()).or_default().executable = Some(quote(at, 11));
+    let out = crate::runtime::swing::execute_open(
+        &mut db,
+        &c,
+        &mut p,
+        &scan,
+        &tradable_by_key,
+        &tradable,
+        at,
+        &mut crate::runtime::swing::persist_swing_fill,
+    )
+    .unwrap();
+    assert!(out.changed && !out.complete, "{out:?}");
+    let orders = crate::runtime::swing::load_orders(&db, plan_date).unwrap();
+    assert_eq!(orders[0].state, SwingRebalanceState::Pending);
+    assert_eq!((orders[0].order.units, orders[0].filled_units), (19, 11));
+    assert_eq!(p.positions[&inst.key].units, 11);
+    let summary = crate::runtime::swing::summary(&db, plan_date).unwrap();
+    assert_eq!(summary["ordered_units"], 19);
+    assert_eq!(summary["filled_units"], 11);
+    assert_eq!(
+        (summary["pending"].clone(), summary["filled"].clone()),
+        (json!(1), json!(0))
+    );
+
+    // The next pass has depth for the residual only once, not the whole order.
+    scan.samples.get_mut(&inst.key).unwrap().executable = Some(quote(at + 1_000, 500));
+    let out = crate::runtime::swing::execute_open(
+        &mut db,
+        &c,
+        &mut p,
+        &scan,
+        &tradable_by_key,
+        &tradable,
+        at + 1_000,
+        &mut crate::runtime::swing::persist_swing_fill,
+    )
+    .unwrap();
+    assert!(out.changed && out.complete, "{out:?}");
+    let orders = crate::runtime::swing::load_orders(&db, plan_date).unwrap();
+    assert_eq!(orders[0].state, SwingRebalanceState::Filled);
+    assert_eq!((orders[0].order.units, orders[0].filled_units), (19, 19));
+    assert_eq!(p.positions[&inst.key].units, 19);
+    let summary = crate::runtime::swing::summary(&db, plan_date).unwrap();
+    assert_eq!(
+        (summary["pending"].clone(), summary["filled"].clone()),
+        (json!(0), json!(1))
+    );
+
+    // A later delta plan adds only the residual to an already-held lot.
+    let next_date: NaiveDate = "2026-12-16".parse().unwrap();
+    c.session = next_date;
+    let delta = SwingRebalancePlan {
+        plan_date: next_date,
+        basis_date: plan_date,
+        strategy_id: "fallback:swing_test".into(),
+        bars_digest: "bars".into(),
+        plan_digest: "delta-digest".into(),
+        orders: vec![SwingRebalanceOrder {
+            symbol: inst.key.clone(),
+            side: Side::Buy,
+            units: 4,
+            reference_paise: 100_000,
+        }],
+        replay_holdings: BTreeMap::from([(inst.key.clone(), 23)]),
+        replay_cash: Amount::from_integer(150_000),
+        replay_unsettled: Amount::ZERO,
+        tracking_diffs: Vec::new(),
+    };
+    let at_next = ist_midnight_ms(next_date) + 9 * 3_600_000 + 16 * 60_000;
+    assert!(crate::runtime::swing::store_plan(&mut db, &delta, at_next).unwrap());
+    scan.samples.get_mut(&inst.key).unwrap().executable = Some(quote(at_next, 500));
+    let out = crate::runtime::swing::execute_open(
+        &mut db,
+        &c,
+        &mut p,
+        &scan,
+        &tradable_by_key,
+        &tradable,
+        at_next,
+        &mut crate::runtime::swing::persist_swing_fill,
+    )
+    .unwrap();
+    assert!(out.changed && out.complete, "{out:?}");
+    assert_eq!(p.positions[&inst.key].units, 23);
 }
 
 /// A sleeve's day is measured from the equity it opened with. A ₹50,000

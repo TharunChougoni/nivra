@@ -42,6 +42,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 const RESOLVE_MS: i64 = 30_000;
 /// Maximum buffered no-op call timings before a batched SQLite flush.
 const TIMING_FLUSH_BATCH: usize = 128;
+/// Least time between journaling the same per-symbol sizing refusal while
+/// its sleeve is not deployed; pushed depth can re-evaluate the same symbol
+/// several times per second.
+const SIZING_REFUSAL_COOLDOWN_MS: i64 = 30_000;
 /// Actions, refusals and fills the dashboard lists.
 const RECENT: usize = 20;
 const ACTION_TABLE: &str = "CREATE TABLE IF NOT EXISTS strategy_action(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,observed_at INTEGER NOT NULL,strategy_id TEXT NOT NULL,idx INTEGER NOT NULL,instrument_key TEXT,side TEXT,units INTEGER NOT NULL,outcome TEXT NOT NULL);";
@@ -288,6 +292,9 @@ pub(in crate::runtime) struct StrategyRun {
     /// `(strategy, instrument, code)`. Each is written once; repeats wait
     /// until an exit frees room.
     capacity_logged: BTreeSet<(String, String, String)>,
+    /// Last journal time of per-symbol `size_below_min_order` refusals while
+    /// the sleeve is not deployed, as `(strategy, instrument, code) -> at_ms`.
+    sizing_refusal_logged: BTreeMap<(String, String, String), i64>,
 }
 
 impl StrategyRun {
@@ -320,6 +327,7 @@ impl StrategyRun {
             last_call_at_ms: None,
             pending_timings: VecDeque::new(),
             capacity_logged: BTreeSet::new(),
+            sizing_refusal_logged: BTreeMap::new(),
         }
     }
 
@@ -993,6 +1001,7 @@ impl StrategyRun {
         } else {
             BTreeSet::new()
         };
+        let mut sizing_logged = self.sizing_refusal_logged.clone();
         {
             let mut insert_action = match tx.prepare(INSERT_ACTION_SQL) {
                 Ok(stmt) => stmt,
@@ -1035,6 +1044,20 @@ impl StrategyRun {
                     continue;
                 }
                 let at = gate_at_ms.unwrap_or(now);
+                if !deployed
+                    && outcome == "size_below_min_order"
+                    && !allow_sizing_refusal(
+                        &mut sizing_logged,
+                        (
+                            strategy_id.clone(),
+                            key.clone().unwrap_or_default(),
+                            outcome.clone(),
+                        ),
+                        at,
+                    )
+                {
+                    continue;
+                }
                 insert_action.execute(rusqlite::params![
                     at,
                     observed_at,
@@ -1093,8 +1116,24 @@ impl StrategyRun {
         }
         *p = next;
         self.capacity_logged = capacity_logged;
+        self.sizing_refusal_logged = sizing_logged;
         Ok(Some((results, deployed)))
     }
+}
+
+/// True when a per-symbol zero-unit sizing refusal should be journaled at
+/// `now`; repeats within the cooldown are skipped. Expired entries are pruned.
+fn allow_sizing_refusal(
+    logged: &mut BTreeMap<(String, String, String), i64>,
+    key: (String, String, String),
+    now: i64,
+) -> bool {
+    logged.retain(|_, at| now.saturating_sub(*at) < SIZING_REFUSAL_COOLDOWN_MS);
+    if logged.contains_key(&key) {
+        return false;
+    }
+    logged.insert(key, now);
+    true
 }
 
 /// One sleeve's latest strategy actions with their outcomes, newest first. A
@@ -1135,4 +1174,39 @@ pub(super) fn recent_actions(
         )?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizing_refusals_are_deduped_per_symbol_with_a_cooldown() {
+        let mut logged = BTreeMap::new();
+        let key = |symbol: &str| {
+            (
+                "fallback:vwap_trend".to_owned(),
+                symbol.to_owned(),
+                "size_below_min_order".to_owned(),
+            )
+        };
+        let at = 1_795_000_000_000_i64;
+        assert!(allow_sizing_refusal(&mut logged, key("WAKEFIT"), at));
+        // Six pushed-depth evaluations inside one second journal once.
+        for step in 1..=5 {
+            assert!(!allow_sizing_refusal(
+                &mut logged,
+                key("WAKEFIT"),
+                at + step * 160
+            ));
+        }
+        // Another symbol is unaffected, and the same symbol logs again after
+        // the cooldown expires.
+        assert!(allow_sizing_refusal(&mut logged, key("OTHER"), at + 800));
+        assert!(allow_sizing_refusal(
+            &mut logged,
+            key("WAKEFIT"),
+            at + SIZING_REFUSAL_COOLDOWN_MS
+        ));
+    }
 }

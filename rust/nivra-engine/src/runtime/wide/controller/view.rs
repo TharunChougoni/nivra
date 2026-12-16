@@ -184,6 +184,7 @@ impl Controller {
         } else {
             self.stale_since = None;
             self.stale_seen = false;
+            self.stale_mark_alerted.clear();
         }
         let disk = self.config.disk_space_health();
         if let Some(episode) = self.low_disk_tracker.observe(&disk) {
@@ -353,6 +354,7 @@ impl Controller {
             equity: self.p.equity().ok(),
             equity_series: Arc::clone(&self.equity_series),
             status,
+            session_active: active,
             entry_status,
             history_admitted,
             research_context_unavailable,
