@@ -273,7 +273,7 @@ fn open_book(c: &Config) -> Result<Connection> {
     }
     let mut db = Connection::open(&path)?;
     db.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16384; PRAGMA mmap_size=33554432;",
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE; PRAGMA cache_size=-4096; PRAGMA mmap_size=8388608;",
     )?;
     book_db::init_book(&mut db, c, &binding, millis())?;
     db.execute_batch(
@@ -325,6 +325,10 @@ pub(crate) fn open_sqlite_immutable(path: &Path, wal_code: &'static str) -> Resu
             | OpenFlags::SQLITE_OPEN_URI,
     )?;
     db.busy_timeout(std::time::Duration::ZERO)?;
+    // Auxiliary read-only connections keep a small page cache and sort in a
+    // file so SQLite never grows the process heap for a one-off read.
+    db.pragma_update(None, "cache_size", -2_048_i64)?;
+    db.pragma_update(None, "temp_store", "FILE")?;
     Ok(db)
 }
 
@@ -347,6 +351,8 @@ pub(crate) fn open_book_current_read_only(path: &Path) -> Result<Connection> {
     )?;
     db.busy_timeout(std::time::Duration::ZERO)?;
     db.pragma_update(None, "query_only", true)?;
+    db.pragma_update(None, "cache_size", -2_048_i64)?;
+    db.pragma_update(None, "temp_store", "FILE")?;
     Ok(db)
 }
 

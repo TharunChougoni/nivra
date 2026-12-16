@@ -7,10 +7,11 @@ use serde::{
     Deserialize, Serialize,
     de::{SeqAccess, Visitor},
 };
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, HashSet},
     io::{self, Read},
+    sync::Arc,
 };
 
 pub const DEFAULT_MAX_SOURCE_BYTES: u64 = 20_000_000;
@@ -79,8 +80,9 @@ impl Catalog {
 }
 
 /// Retained for the whole session beside ~86k BOD rows, so each row keeps
-/// its projected JSON serialized plus only the fields the dashboard filters,
-/// pages and groups on.
+/// only the fields the dashboard filters, pages and groups on plus compact
+/// typed display fields. The JSON view is rebuilt per pageable row instead of
+/// storing a duplicate raw JSON string per row.
 pub struct Projection {
     pub source: &'static str,
     pub received_at_ms: i64,
@@ -96,18 +98,42 @@ pub struct Projection {
 pub struct Row {
     pub instrument_key: Box<str>,
     pub symbol: Option<Box<str>>,
-    pub segment: Box<str>,
+    pub segment: Arc<str>,
     pub kind: Option<&'static str>,
-    pub underlying_key: Option<Box<str>>,
-    pub underlying_symbol: Option<Box<str>>,
+    pub underlying_key: Option<Arc<str>>,
+    pub underlying_symbol: Option<Arc<str>>,
     pub expiry_ms: Option<i64>,
     pub strike: Option<Amount>,
-    pub json: Box<RawValue>,
+    exchange: Option<Arc<str>>,
+    instrument_type: Option<Arc<str>>,
+    lot_size: Option<u64>,
+    provider_tick: Option<Amount>,
+    tick: Option<Arc<str>>,
+    tick_unit: Option<Arc<str>>,
 }
 
 impl Row {
     pub fn value(&self) -> serde_json::Result<Value> {
-        serde_json::from_str(self.json.get())
+        Ok(json!({
+            "instrument_key": self.instrument_key.as_ref(),
+            "symbol": self.symbol.as_deref(),
+            "segment": self.segment.as_ref(),
+            "exchange": self.exchange.as_deref(),
+            "kind": self.kind,
+            "instrument_type": self.instrument_type.as_deref(),
+            "underlying_key": self.underlying_key.as_deref(),
+            "underlying_symbol": self.underlying_symbol.as_deref(),
+            "expiry_ms": self.expiry_ms,
+            "strike": self.strike.map(|value| value.to_string()),
+            "lot_size": self.lot_size.map(|value| value.to_string()),
+            "provider_tick": self.provider_tick.map(|value| value.to_string()),
+            "tick": self.tick.as_deref(),
+            "tick_unit": self.tick_unit.as_deref(),
+            "cash_execution_verified": self.kind == Some("cash"),
+            "margin": null,
+            "margin_reason": "margin_snapshot_not_captured",
+            "display_only": true
+        }))
     }
 }
 
@@ -131,6 +157,25 @@ impl Projection {
     }
 }
 
+/// Interns strings repeated across rows (segments, underlyings, exchanges).
+#[derive(Default)]
+struct Interner(HashSet<Arc<str>>);
+
+impl Interner {
+    fn intern(&mut self, value: &str) -> Arc<str> {
+        if let Some(existing) = self.0.get(value) {
+            return Arc::clone(existing);
+        }
+        let value: Arc<str> = Arc::from(value);
+        self.0.insert(Arc::clone(&value));
+        value
+    }
+
+    fn optional(&mut self, value: Option<&str>) -> Option<Arc<str>> {
+        value.map(|value| self.intern(value))
+    }
+}
+
 fn text(value: &Value) -> Option<&str> {
     value
         .as_str()
@@ -145,7 +190,12 @@ fn decimal(value: &Value) -> Option<String> {
     (value >= Amount::ZERO).then(|| value.to_string())
 }
 
-fn item(row: &Value, cash: &BTreeMap<String, &Value>, settings: &Settings) -> Option<Row> {
+fn item(
+    row: &Value,
+    cash: &BTreeMap<String, &Value>,
+    settings: &Settings,
+    strings: &mut Interner,
+) -> Option<Row> {
     for field in [
         "instrument_key",
         "segment",
@@ -168,14 +218,14 @@ fn item(row: &Value, cash: &BTreeMap<String, &Value>, settings: &Settings) -> Op
     if prefix != segment || token.is_empty() {
         return None;
     }
+    let provider_tick = decimal(&row["tick_size"]).and_then(|n| Amount::parse(&n).ok());
     let verified = cash.get(key).filter(|v| {
         row["instrument_type"] == "EQ"
             && row["segment"] == "NSE_EQ"
             && row["exchange"] == "NSE"
             && v["symbol"] == row["trading_symbol"]
             && row["lot_size"].as_u64() == Some(1)
-            && decimal(&row["tick_size"])
-                .and_then(|n| Amount::parse(&n).ok())
+            && provider_tick
                 .and_then(|n| n.checked_div(Amount::from_integer(100)).ok())
                 .zip(v["tick"].as_str().and_then(|n| Amount::parse(n).ok()))
                 .is_some_and(|(native, verified)| native == verified)
@@ -194,38 +244,34 @@ fn item(row: &Value, cash: &BTreeMap<String, &Value>, settings: &Settings) -> Op
     let underlying_key = text(&row["underlying_key"]);
     let underlying_symbol = text(&row["underlying_symbol"]);
     let expiry_ms = row["expiry"].as_i64().filter(|n| *n > 0);
-    let strike = decimal(&row["strike_price"]);
-    let json = serde_json::value::to_raw_value(&json!({
-        "instrument_key": key,
-        "symbol": symbol,
-        "segment": segment,
-        "exchange": text(&row["exchange"]),
-        "kind": kind,
-        "instrument_type": text(&row["instrument_type"]),
-        "underlying_key": underlying_key,
-        "underlying_symbol": underlying_symbol,
-        "expiry_ms": expiry_ms,
-        "strike": strike,
-        "lot_size": row["lot_size"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()),
-        "provider_tick": decimal(&row["tick_size"]),
-        "tick": verified.map(|v| v["tick"].clone()),
-        "tick_unit": verified.map(|v| v["tick_unit"].clone()),
-        "cash_execution_verified": verified.is_some(),
-        "margin": null,
-        "margin_reason": "margin_snapshot_not_captured",
-        "display_only": true
-    }))
-    .ok()?;
+    let strike = decimal(&row["strike_price"]).and_then(|n| Amount::parse(&n).ok());
+    let segment = strings.intern(segment);
+    let underlying_key = strings.optional(underlying_key);
+    let underlying_symbol = strings.optional(underlying_symbol);
+    let exchange = strings.optional(text(&row["exchange"]));
+    let instrument_type = strings.optional(text(&row["instrument_type"]));
+    let (tick, tick_unit) = match verified {
+        Some(v) => (
+            v["tick"].as_str().map(|value| strings.intern(value)),
+            v["tick_unit"].as_str().map(|value| strings.intern(value)),
+        ),
+        None => (None, None),
+    };
     Some(Row {
         instrument_key: key.into(),
         symbol: symbol.map(Into::into),
-        segment: segment.into(),
+        segment,
         kind,
-        underlying_key: underlying_key.map(Into::into),
-        underlying_symbol: underlying_symbol.map(Into::into),
+        underlying_key,
+        underlying_symbol,
         expiry_ms,
-        strike: strike.and_then(|n| Amount::parse(&n).ok()),
-        json,
+        strike,
+        exchange,
+        instrument_type,
+        lot_size: row["lot_size"].as_u64().filter(|n| *n > 0),
+        provider_tick,
+        tick,
+        tick_unit,
     })
 }
 
@@ -264,32 +310,43 @@ pub fn project(
             self,
             mut seq: A,
         ) -> std::result::Result<Self::Value, A::Error> {
-            let mut rows = BTreeMap::new();
-            let mut duplicate = BTreeSet::new();
+            let Rows { settings, cash } = self;
+            let mut strings = Interner::default();
+            let mut rows: Vec<Row> = Vec::new();
             let mut seen = 0;
             let mut rejected = 0;
             while let Some(raw) = seq.next_element::<Value>()? {
                 seen += 1;
-                if seen > self.settings.max_rows {
+                if seen > settings.max_rows {
                     return Err(serde::de::Error::custom("instrument_display_row_limit"));
                 }
-                let Some(row) = item(&raw, &self.cash, self.settings) else {
-                    rejected += 1;
-                    continue;
-                };
-                let key = row.instrument_key.clone();
-                if duplicate.contains(&key) {
-                    rejected += 1;
-                    continue;
-                }
-                if rows.remove(&key).is_some() {
-                    duplicate.insert(key);
-                    rejected += 2;
-                } else {
-                    rows.insert(key, row);
+                match item(&raw, &cash, settings, &mut strings) {
+                    Some(row) => rows.push(row),
+                    None => rejected += 1,
                 }
             }
-            Ok((rows.into_values().collect(), seen, rejected))
+            // Sort once and reject every row whose instrument key repeats,
+            // without a second keyed map copying every key.
+            rows.sort_by(|a, b| a.instrument_key.cmp(&b.instrument_key));
+            let mut write = 0;
+            let mut read = 0;
+            while read < rows.len() {
+                let start = read;
+                while read < rows.len() && rows[read].instrument_key == rows[start].instrument_key {
+                    read += 1;
+                }
+                if read - start == 1 {
+                    if write != start {
+                        rows.swap(write, start);
+                    }
+                    write += 1;
+                } else {
+                    rejected += read - start;
+                }
+            }
+            rows.truncate(write);
+            rows.shrink_to_fit();
+            Ok((rows, seen, rejected))
         }
     }
     if digest(bytes) != hash {

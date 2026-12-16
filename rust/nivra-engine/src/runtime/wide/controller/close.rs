@@ -203,6 +203,14 @@ impl Controller {
         self.stop_archive()?;
         // The old book keeps its own latency; the new one resumes its own.
         self.flush_latency(now, true);
+        // Drop the previous session's display catalog before loading and
+        // preparing the next session, so two large catalogs are never resident
+        // together.
+        if let Ok(mut catalog) = self.instrument_catalog.lock() {
+            *catalog = None;
+        }
+        self.display_catalog_started
+            .store(false, std::sync::atomic::Ordering::Release);
         fs2::FileExt::unlock(&*self.lock)?;
         self.lock = AdvisoryLock::new(
             fs::OpenOptions::new()
@@ -292,11 +300,6 @@ impl Controller {
         self.swing_plan_retry_at = 0;
         self.tradable = Arc::default();
         self.tradable_by_key.clear();
-        if let Ok(mut catalog) = self.instrument_catalog.lock() {
-            *catalog = None;
-        }
-        self.display_catalog_started
-            .store(false, std::sync::atomic::Ordering::Release);
         self.volume_history_loaded = false;
         self.feed_worker = None;
         self.checked_feed_retry = 0;
