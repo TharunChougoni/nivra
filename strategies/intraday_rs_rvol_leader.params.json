@@ -3,19 +3,26 @@
   "params": {
     "headroom_bps": 6,
     "flat_minute": 905,
-    "last_entry_minute": 900,
-    "cooldown_ms": 60000,
+    "last_entry_minute": 860,
+    "cooldown_ms": 300000,
     "max_spread_bps": 5,
-    "trail_arm_bps": 135,
+    "trail_arm_bps": 200,
     "trail_drop_bps": 45,
-    "loser_cut_ms": 1500000,
-    "loser_cut_bps": 30,
+    "loser_cut_ms": 2400000,
+    "loser_cut_bps": 35,
     "exit_slip_bps": 12,
     "conviction_bps": 9000,
     "promotion": {
       "order": "rising",
       "min_move_bps": 25
     },
-    "hold_ms": 9000000
+    "hold_ms": 9000000,
+    "stop_cooldown_ms": 1800000,
+    "loss_exit_bps": -20,
+    "max_per_symbol": 2,
+    "max_stop_outs_per_symbol": 1,
+    "min_runway_ms": 1800000,
+    "stop_vol_mult": 8,
+    "max_stop_bps": 220
   }
 }

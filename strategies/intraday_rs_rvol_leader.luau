@@ -5,6 +5,8 @@ local entry_at = {}
 local peak_bid = {}
 local cd_until = {}
 local traded_today = {}
+local last_gain = {}
+local stop_outs = {}
 local entries_today = 0
 local last_mkt_min = -1
 local mkt_ema = 0.0
@@ -30,7 +32,7 @@ local function feats(f, ...)
     return table.unpack(out)
 end
 
-local function sync_state(obs, cd_ms)
+local function sync_state(obs, cd_ms, stop_cd_ms, loss_exit_bps)
     local at = obs.at_ms
     local day = math.floor((at + 19800000) / 86400000)
     if day ~= st_day then
@@ -40,6 +42,8 @@ local function sync_state(obs, cd_ms)
         peak_bid = {}
         cd_until = {}
         traded_today = {}
+        last_gain = {}
+        stop_outs = {}
         entries_today = 0
         last_mkt_min = -1
         mkt_ema = 0.0
@@ -47,10 +51,17 @@ local function sync_state(obs, cd_ms)
     end
     for k in next, prev_held do
         if obs.positions[k] == nil then
-            cd_until[k] = at + cd_ms
+            local g = last_gain[k]
+            if g ~= nil and g <= loss_exit_bps then
+                stop_outs[k] = (stop_outs[k] or 0) + 1
+                cd_until[k] = at + stop_cd_ms
+            else
+                cd_until[k] = at + cd_ms
+            end
             prev_held[k] = nil
             entry_at[k] = nil
             peak_bid[k] = nil
+            last_gain[k] = nil
         end
     end
     for k, pos in next, obs.positions do
@@ -59,6 +70,10 @@ local function sync_state(obs, cd_ms)
             traded_today[k] = (traded_today[k] or 0) + 1
             entry_at[k] = at
             peak_bid[k] = pos.entry_paise
+        end
+        local q = obs.quotes[k]
+        if q ~= nil and finite(q.bid_paise) and q.bid_paise > 0 and pos.entry_paise > 0 then
+            last_gain[k] = (q.bid_paise / pos.entry_paise - 1.0) * 10000.0
         end
         prev_held[k] = true
     end
@@ -83,6 +98,8 @@ local function manage_exits(obs, p)
     local at = obs.at_ms
     local arm_bps = pnum(p, "trail_arm_bps", 125)
     local drop_bps = pnum(p, "trail_drop_bps", 45)
+    local be_arm = pnum(p, "breakeven_arm_bps", 0)
+    local be_floor = pnum(p, "breakeven_floor_bps", 8)
     local cut_ms = pnum(p, "loser_cut_ms", 1800000)
     local cut_bps = pnum(p, "loser_cut_bps", 35)
     local slip_bps = pnum(p, "exit_slip_bps", 12)
@@ -100,6 +117,8 @@ local function manage_exits(obs, p)
             if gain_bps >= arm_bps then
                 local pull_bps = (pk - bid) / pk * 10000.0
                 if pull_bps >= drop_bps then reason = "trailing profit lock" end
+            elseif be_arm > 0 and gain_bps >= be_arm and cur_bps <= be_floor then
+                reason = "breakeven stop"
             elseif cut_ms > 0 and age >= cut_ms and cur_bps <= -cut_bps then
                 reason = "underwater time stop"
             end
@@ -146,7 +165,7 @@ local function build_entry(obs, p, pick)
     local flat = pnum(p, "flat_minute", 905)
     local flat_ms = nivra.ist_cutoff_ms(at, math.floor(flat / 60), flat % 60)
     local exit_ms = math.min(at + pnum(p, "hold_ms", 9000000), flat_ms)
-    if exit_ms <= at + 300000 then return nil end
+    if exit_ms <= at + pnum(p, "min_runway_ms", 300000) then return nil end
     return {
         instrument_key = key,
         side = "buy",
@@ -169,9 +188,11 @@ local function run_strategy(obs, select_fn)
     local p = obs.params
     local at = obs.at_ms
     local cd_ms = pnum(p, "cooldown_ms", 60000)
-    sync_state(obs, cd_ms)
+    local stop_cd_ms = pnum(p, "stop_cooldown_ms", 1800000)
+    local loss_exit_bps = pnum(p, "loss_exit_bps", -20)
+    sync_state(obs, cd_ms, stop_cd_ms, loss_exit_bps)
     local actions = manage_exits(obs, p)
-    local last = pnum(p, "last_entry_minute", 900)
+    local last = pnum(p, "last_entry_minute", 860)
     if at >= nivra.ist_cutoff_ms(at, math.floor(last / 60), last % 60) then return actions end
     local max_daily = pnum(p, "max_entries_per_day", 0)
     if max_daily > 0 and entries_today >= max_daily then return actions end
@@ -186,11 +207,13 @@ local function run_strategy(obs, select_fn)
         return a.key < b.key
     end)
     local max_sym = pnum(p, "max_per_symbol", 0)
+    local max_stops = pnum(p, "max_stop_outs_per_symbol", 0)
     local added = 0
     for _, pick in ipairs(picks) do
         if slots <= 0 or added >= 1 then break end
         if obs.positions[pick.key] ~= nil or obs.instruments[pick.key] == nil then continue end
         if max_sym > 0 and (traded_today[pick.key] or 0) >= max_sym then continue end
+        if max_stops > 0 and (stop_outs[pick.key] or 0) >= max_stops then continue end
         if cd_until[pick.key] ~= nil and at < cd_until[pick.key] then continue end
         local act = build_entry(obs, p, pick)
         if act ~= nil then
@@ -204,6 +227,15 @@ end
 
 
 
+local function stop_for_vol(p, vol, base_stop)
+    local k = pnum(p, "stop_vol_mult", 0.0)
+    local cap = pnum(p, "max_stop_bps", base_stop)
+    local s = math.max(base_stop, k * vol)
+    if s > cap then s = cap end
+    if s < base_stop then s = base_stop end
+    return s
+end
+
 local function select_picks(obs, p, at, mkt, mema)
     if (mkt ~= nil and mkt < 0) or mema < -2 then return {} end
     local picks = {}
@@ -213,12 +245,12 @@ local function select_picks(obs, p, at, mkt, mema)
             "minutes_since_open", "price", "session_vwap", "market_relative_bps",
             "range_position", "book_imbalance", "rel_volume_tod", "volatility_bps", "traded_value", "circuit_distance_bps")
         if mins == nil or vwap <= 0 then continue end
-        if mins < 25 or mins > 345 or price < 100 or price > 5000 or tv < 80000000 or circ < 300 then continue end
+        if mins < 25 or mins > math.min(345, pnum(p, "last_entry_minute", 860) - 555) or price < 100 or price > 5000 or tv < 80000000 or circ < 300 then continue end
         local vwap_bps = (price / vwap - 1.0) * 10000.0
         if vwap_bps < 30 or vwap_bps > 180 or mrel < 50 or rpos < 0.78 or bimb < 0.25 or rvol < 2.0 or vol > 35 then continue end
         local sp, ask, _, timb = spread_info(obs, key)
-        if sp == nil or sp > 5 or timb < 0.08 then continue end
-        table.insert(picks, { key = key, ask = ask, score = mrel * 1.2 + rvol * 20 + bimb * 60, target_bps = 220, stop_bps = 85, rationale = "relative strength rvol leader" })
+        if sp == nil or sp > pnum(p, "max_spread_bps", 5) or timb < 0.08 then continue end
+        table.insert(picks, { key = key, ask = ask, score = mrel * 1.2 + rvol * 20 + bimb * 60, target_bps = 220, stop_bps = stop_for_vol(p, vol, 85), rationale = "relative strength rvol leader" })
     end
     return picks
 end
