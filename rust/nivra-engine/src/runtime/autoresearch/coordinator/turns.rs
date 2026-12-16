@@ -4,7 +4,6 @@ use crate::runtime::Result;
 use crate::runtime::agent::{Lane, ModelSpec};
 use crate::runtime::autoresearch::{AutoGrant, AutoresearchSettings, TurnKind};
 use nivra_core::autoresearch::usd_micros;
-use nivra_core::time::ist_date;
 use nivra_store::research_memory::Store;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -113,11 +112,12 @@ pub(crate) fn clamp_turn_reservation(
     )
 }
 
-/// Reserve the turn's worst case against today's ceilings, run it, then
-/// settle the reservation to what the provider reported, once. `Ok(Err)` means
-/// the model did no work, so the caller keeps its item for a later turn.
-/// Planner turns (`TurnKind::Plan`) run on their own model and are excluded
-/// from the research lane's daily spend, call ceilings and outage backoff.
+/// Reserve the turn's worst case against the research night's ceilings, run
+/// it, then settle the reservation to what the provider reported, once.
+/// `Ok(Err)` means the model did no work, so the caller keeps its item for a
+/// later turn without counting a failure. Planner turns (`TurnKind::Plan`) run
+/// on their own model and are excluded from the research lane's night spend,
+/// call ceilings and outage backoff.
 pub(super) fn gated_turn(
     s: &mut Step<'_>,
     settings: &AutoresearchSettings,
@@ -125,6 +125,9 @@ pub(super) fn gated_turn(
     mut plan: TurnPlan,
     now: i64,
 ) -> Result<std::result::Result<TurnEnd, &'static str>> {
+    if (s.stop)() {
+        return Ok(Err("agent_preempted"));
+    }
     let is_plan = plan.kind == TurnKind::Plan;
     if !is_plan
         && store
@@ -160,12 +163,12 @@ pub(super) fn gated_turn(
         s.owner,
         json!(plan.kind).as_str().unwrap_or("turn")
     );
-    let day = ist_date(now);
+    let night = plan.grant.night;
     let limits = settings.day_limits();
-    let spent = store.day_spend(day)?;
+    let spent = store.day_spend(night)?;
     let (reserve_calls, reserved) =
         clamp_turn_reservation(plan.calls, plan.cost_usd, &spent, &limits);
-    if let Err(reason) = store.reserve_turn(&key, day, reserve_calls, reserved, &limits, now)? {
+    if let Err(reason) = store.reserve_turn(&key, night, reserve_calls, reserved, &limits, now)? {
         return Ok(Err(reason));
     }
     publish_running(store)?;
@@ -176,6 +179,14 @@ pub(super) fn gated_turn(
         usd_micros: limits.usd_micros.saturating_sub(spent.usd_micros),
     });
     match s.turns.run(&plan) {
+        Ok(end) if end.result == TurnResult::Ok => {
+            store.settle_turn(&key, end.calls, usd_micros(end.cost_usd))?;
+            Ok(Ok(end))
+        }
+        Ok(end) if (s.stop)() => {
+            store.settle_turn(&key, end.calls, usd_micros(end.cost_usd))?;
+            Ok(Err("agent_preempted"))
+        }
         Ok(end) if end.result == TurnResult::Unanswered => {
             store.settle_unanswered_turn(&key, end.calls, usd_micros(end.cost_usd))?;
             Ok(Err(MODEL_UNAVAILABLE))
@@ -185,8 +196,13 @@ pub(super) fn gated_turn(
             Ok(Ok(end))
         }
         Err(error) => {
-            // The provider may have billed before the failure: keep the worst case.
-            store.settle_turn(&key, plan.calls, reserved)?;
+            if crate::runtime::failure_code(error.as_ref()) == "agent_budget_exhausted" {
+                // The turn refused before any provider call: release its worst case.
+                store.settle_turn(&key, 0, 0)?;
+            } else {
+                // The provider may have billed before the failure: keep the worst case.
+                store.settle_turn(&key, plan.calls, reserved)?;
+            }
             Err(error)
         }
     }

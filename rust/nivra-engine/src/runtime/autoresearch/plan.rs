@@ -10,7 +10,7 @@ use nivra_store::research_memory::{FindingQuery, Store};
 use nivra_store::research_v3::{ArenaIdea, ArenaStore, IdeaStatus, ResearchDay};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Ideas the goal turns still work through.
 pub(crate) const LIVE: [IdeaStatus; 3] =
@@ -271,21 +271,58 @@ pub(crate) fn queue(arenas: &ArenaStore, night: NaiveDate) -> Result<Vec<Value>>
     Ok(out)
 }
 
-/// Whether the night should ask the planner again: the queue is empty, at
-/// least 90 minutes remain, quota and turns remain, and re-plans remain.
+/// Closed families on active partitions: a family whose scored variants
+/// tripped the PBO overfitting cap, labeled `<arena>:<family_hint>` or
+/// `<arena>:family#<id>` when no hint exists.
+pub(crate) fn closed_families(arenas: &ArenaStore) -> Result<Vec<String>> {
+    let mut closed = BTreeSet::new();
+    for arena in ArenaId::ALL {
+        let Some(partition) = arenas.active_partition(arena)? else {
+            continue;
+        };
+        for evaluation in arenas.scored(partition.id, Tier::Explore)? {
+            if evaluation.reason.as_deref() != Some("family_closed_pbo") {
+                continue;
+            }
+            let Some(candidate) = arenas.candidate(evaluation.candidate_id)? else {
+                continue;
+            };
+            let family = candidate.family;
+            if let Some(label) = candidate
+                .family_hint
+                .or_else(|| family.map(|family| format!("family#{family}")))
+            {
+                closed.insert(format!("{}:{label}", arena.as_str()));
+            }
+        }
+    }
+    Ok(closed.into_iter().collect())
+}
+
+/// Whether the night should ask the planner again: the queue is empty, an
+/// idle stall hit, or (once a goal turn ran) an arena still has quota with no
+/// live direction; at least 90 minutes, quota, turns and re-plans remain.
 pub(crate) fn replan_due(
     settings: &AutoresearchSettings,
     arenas: &ArenaStore,
     day: &ResearchDay,
     turns_left: u32,
     now: i64,
+    idle_stalled: bool,
 ) -> Result<bool> {
     let night = day.night.night_id;
-    let quota: u32 = ArenaId::ALL
-        .into_iter()
-        .map(|a| quota_left(arenas, night, a).map(|q| q.unwrap_or(0)))
-        .sum::<Result<u32>>()?;
-    Ok(queue(arenas, night)?.is_empty()
+    let queue = queue(arenas, night)?;
+    let mut quota = 0u32;
+    let mut starved = false;
+    for arena in ArenaId::ALL {
+        let left = quota_left(arenas, night, arena)?.unwrap_or(0);
+        quota += left;
+        if left > 0 && !queue.iter().any(|idea| idea["arena"] == arena.as_str()) {
+            starved = true;
+        }
+    }
+    let started = day.counters["goal_turns"].as_i64().unwrap_or(0) > 0;
+    Ok((queue.is_empty() || idle_stalled || (started && starved))
         && day.night.close_ms - now > REPLAN_MARGIN_MS
         && quota > 0
         && turns_left > 0

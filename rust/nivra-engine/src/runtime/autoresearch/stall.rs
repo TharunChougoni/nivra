@@ -117,10 +117,23 @@ pub(crate) fn previous_night(c: &Config, day: NaiveDate) -> Option<NaiveDate> {
     None
 }
 
+/// Infrastructure and plan waits are visible on the first eligible night
+/// instead of waiting for the second: they can wedge the whole night.
+fn nights_required(reason: &str) -> u32 {
+    if matches!(
+        reason,
+        "infrastructure_failures" | "plan_failed" | "plan_model_unavailable" | "plan_turn_failed"
+    ) {
+        1
+    } else {
+        STALL_NIGHTS
+    }
+}
+
 /// The one notice a wait earns, once it has covered `STALL_NIGHTS` eligible
-/// nights.
+/// nights (or the first night for infrastructure and plan failures).
 pub(crate) fn notice(wait: &NightWait) -> Option<Value> {
-    (wait.nights >= STALL_NIGHTS).then(|| {
+    (wait.nights >= nights_required(&wait.reason)).then(|| {
         json!({
             "nights_waited":wait.nights,
             "since":wait.since.to_string(),

@@ -16,8 +16,8 @@ use crate::runtime::{Config, Result};
 use chrono::NaiveDate;
 use nivra_core::research::*;
 use nivra_core::time::ist_date;
-use nivra_store::research_memory::Store;
-use nivra_store::research_v3::{ArenaStore, ResearchDay};
+use nivra_store::research_memory::{FindingQuery, Store};
+use nivra_store::research_v3::{ArenaStore, IdeaStatus, ResearchDay};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -49,9 +49,26 @@ fn load_task_prompt(cfg: &PlannerConfig, name: &str) -> Result<String> {
     ))
 }
 
-/// Night idle goal turns (no Explore spent) that end a night whose queue is
-/// empty.
+/// Consecutive goal turns that spend no Explore and change no research record
+/// before the loop re-plans or stops for the night.
 const MAX_IDLE_GOAL_TURNS: i64 = 2;
+
+const ALL_IDEAS: [IdeaStatus; 5] = [
+    IdeaStatus::Open,
+    IdeaStatus::Testing,
+    IdeaStatus::Promising,
+    IdeaStatus::Exhausted,
+    IdeaStatus::Blocked,
+];
+
+/// The outcome of one plan or re-plan turn before it is written to the day.
+struct PlanResult {
+    state: String,
+    written: Value,
+    ok: bool,
+    failed_turn: bool,
+    preempted: bool,
+}
 
 pub(crate) struct Step<'a> {
     pub c: &'a Config,
@@ -445,11 +462,28 @@ fn advance(
     if failed >= i64::from(settings.max_consecutive_failures) {
         return Ok(wait("infrastructure_failures"));
     }
-    let spent = store.day_spend(ist_date(now))?;
+    let spent = store.day_spend(id)?;
     let turns_left = settings.day.turns.saturating_sub(spent.turns);
+    let idle = day.counters["idle_goal_turns"].as_i64().unwrap_or(0);
     if let Some(plan_settings) = settings.plan.as_ref() {
-        let first = day.plan_state.is_none();
-        if first || plan::replan_due(settings, &arenas, &day, turns_left, now)? {
+        // A first plan retried after a failure is still the night's first plan.
+        let first = day.plan_state.is_none()
+            || (day.replans == 0 && day.plan_state.as_deref() != Some("written"));
+        let plan_failed = day
+            .plan_state
+            .as_deref()
+            .is_some_and(|state| !matches!(state, "written" | "plan_empty"));
+        if first
+            || plan_failed
+            || plan::replan_due(
+                settings,
+                &arenas,
+                &day,
+                turns_left,
+                now,
+                idle >= MAX_IDLE_GOAL_TURNS,
+            )?
+        {
             let mut cards = Vec::new();
             for arena in ArenaId::ALL {
                 let reason = blocked
@@ -468,33 +502,74 @@ fn advance(
             });
             let mut turn = turn_plan(settings, grant(TurnKind::Plan), brief, now);
             turn.model = Some(plan_settings.model.clone());
-            let (state, written) = match gated_turn(s, settings, store, turn, now)? {
-                Err(reason) => (reason.to_owned(), Value::Null),
-                Ok(end) if end.result == TurnResult::Unanswered => {
-                    ("plan_model_unavailable".into(), Value::Null)
-                }
+            let outcome = gated_turn(s, settings, store, turn, now)?;
+            let result = match outcome {
+                Err(reason) => PlanResult {
+                    state: reason.to_owned(),
+                    written: Value::Null,
+                    ok: false,
+                    failed_turn: false,
+                    preempted: reason == "agent_preempted",
+                },
+                Ok(end) if end.result == TurnResult::Unanswered => PlanResult {
+                    state: "plan_model_unavailable".into(),
+                    written: Value::Null,
+                    ok: false,
+                    failed_turn: false,
+                    preempted: false,
+                },
                 Ok(end) if end.result == TurnResult::Failed => {
-                    ("plan_turn_failed".into(), Value::Null)
+                    let preempted = (s.stop)();
+                    PlanResult {
+                        state: "plan_turn_failed".into(),
+                        written: Value::Null,
+                        ok: false,
+                        failed_turn: !preempted,
+                        preempted,
+                    }
                 }
                 Ok(end) => match plan::admit(settings, &arenas, &day, &end.text, now) {
-                    Ok((ids, refused)) => (
-                        "written".into(),
-                        json!({"ideas":ids,"refused":refused,"text":end.text}),
-                    ),
-                    Err(error) => (
-                        crate::runtime::harness::failure_reason(error.as_ref()),
-                        json!({"text":end.text}),
-                    ),
+                    Ok((ids, refused)) => PlanResult {
+                        state: "written".into(),
+                        written: json!({"ideas":ids,"refused":refused,"text":end.text}),
+                        ok: true,
+                        failed_turn: false,
+                        preempted: false,
+                    },
+                    Err(error) => PlanResult {
+                        state: crate::runtime::harness::failure_reason(error.as_ref()),
+                        written: json!({"text":end.text}),
+                        ok: false,
+                        failed_turn: true,
+                        preempted: false,
+                    },
                 },
             };
-            // A plan or re-plan is spent whatever happened, so a planner
-            // outage never holds the research lane.
             let mut fresh = arenas.day(id)?.unwrap_or(day);
-            fresh.plan_state = Some(state);
-            fresh.plan_blob = Some(written.to_string());
+            fresh.plan_state = Some(result.state.clone());
+            fresh.plan_blob = Some(result.written.to_string());
             fresh.replans += u32::from(!first);
+            if result.ok {
+                fresh.counters["idle_goal_turns"] = json!(0);
+            } else if result.failed_turn {
+                let failed = fresh.counters["failed_turns"].as_i64().unwrap_or(0);
+                fresh.counters["failed_turns"] = json!(failed + 1);
+            }
             fresh.updated_ms = now.max(fresh.updated_ms);
             arenas.upsert_day(&fresh)?;
+            if !result.ok {
+                crate::runtime::diagnostics::note(
+                    &s.c.directory,
+                    now,
+                    "failure",
+                    json!({"stage":"research_plan_failed","reason":crate::runtime::diagnostics::code(&result.state)}),
+                );
+                return Ok(wait(if result.preempted {
+                    "agent_preempted"
+                } else {
+                    "plan_failed"
+                }));
+            }
             return Ok(done(if first {
                 "night_planned"
             } else {
@@ -510,6 +585,9 @@ fn advance(
     if queue.is_empty() && (settings.plan.is_some() || idle >= MAX_IDLE_GOAL_TURNS) {
         return Ok(wait("ideas_exhausted"));
     }
+    if idle >= MAX_IDLE_GOAL_TURNS {
+        return Ok(wait("goal_turns_idle"));
+    }
     let mut quota = serde_json::Map::new();
     for arena in ArenaId::ALL {
         quota.insert(
@@ -517,36 +595,94 @@ fn advance(
             json!(arena::quota_left(&arenas, id, arena)?),
         );
     }
-    let spent_before = explore_spent(&day);
     let continuing = day.counters["goal_turns"].as_i64().unwrap_or(0) > 0;
     let instructions = load_task_prompt(s.cfg, "autoresearch_goal")?;
     let continuing_instructions = continuing
         .then(|| load_task_prompt(s.cfg, "autoresearch_goal_continuing"))
         .transpose()?;
-    let brief = json!({
+    let closed_families = plan::closed_families(&arenas)?;
+    let mut brief = json!({
         "continuing":continuing,
         "kind":"autoresearch_goal","night":id,"instructions":instructions,
         "continuing_instructions":continuing_instructions,
         "quota_left":quota,"ideas":queue.iter().take(12).collect::<Vec<_>>(),
         "blocked":day.counters["blocked"].clone(),
+        "closed_families":closed_families,
     });
+    if idle > 0 {
+        brief["idle_goal_turns"] = json!(idle);
+    }
+    let before = progress_snapshot(store, &arenas, &day)?;
     let turn = turn_plan(settings, grant(TurnKind::Goal), brief, now);
     let end = gated_turn(s, settings, store, turn, now)?;
     day = arenas.day(id)?.unwrap_or(day);
-    let ok = matches!(&end, Ok(end) if end.result == TurnResult::Ok);
+    let end = match end {
+        Err(reason) => return Ok(wait(reason)),
+        Ok(end) if end.result == TurnResult::Unanswered => {
+            return Ok(wait("research_model_unavailable"));
+        }
+        Ok(end) if end.result != TurnResult::Ok && (s.stop)() => {
+            return Ok(wait("agent_preempted"));
+        }
+        Ok(end) => end,
+    };
+    let after = progress_snapshot(store, &arenas, &day)?;
+    let ok = end.result == TurnResult::Ok;
+    let idle = day.counters["idle_goal_turns"].as_i64().unwrap_or(0);
+    let failed = day.counters["failed_turns"].as_i64().unwrap_or(0);
     day.counters["goal_turns"] = json!(day.counters["goal_turns"].as_i64().unwrap_or(0) + 1);
     day.counters["failed_turns"] = json!(if ok { 0 } else { failed + 1 });
-    day.counters["idle_goal_turns"] = json!(if explore_spent(&day) > spent_before {
-        0
-    } else {
-        idle + 1
-    });
+    day.counters["idle_goal_turns"] = json!(if after != before { 0 } else { idle + 1 });
     day.updated_ms = now.max(day.updated_ms);
     arenas.upsert_day(&day)?;
-    Ok(match end {
-        Err(reason) => wait(reason),
-        Ok(end) if end.result == TurnResult::Ok => done("goal_step_finished"),
-        Ok(_) => done("goal_turn_failed"),
+    Ok(if ok {
+        done("goal_step_finished")
+    } else {
+        done("goal_turn_failed")
+    })
+}
+
+/// Everything a goal turn can change that counts as progress: Explore spend,
+/// idea/validation/finding mutations. Diagnostics and read-only tool calls do
+/// not reset the idle counter.
+#[derive(Debug, PartialEq, Eq)]
+struct ProgressSnapshot {
+    explore: i64,
+    ideas: Vec<(i64, i64, IdeaStatus, Option<String>)>,
+    finding: Option<i64>,
+    looks: usize,
+    queued_validations: usize,
+    promotions: usize,
+}
+
+fn progress_snapshot(
+    store: &Store,
+    arenas: &ArenaStore,
+    day: &ResearchDay,
+) -> Result<ProgressSnapshot> {
+    let ideas = arenas
+        .ideas(None, &ALL_IDEAS)?
+        .into_iter()
+        .map(|(id, idea)| (id, idea.updated_ms, idea.status, idea.note))
+        .collect();
+    let query = FindingQuery {
+        limit: 1,
+        ..FindingQuery::default()
+    };
+    let finding = store.findings(&query)?.first().map(|finding| finding.id);
+    let mut looks = 0;
+    for arena in ArenaId::ALL {
+        if let Some(partition) = arenas.active_partition(arena)? {
+            looks += arenas.looks(partition.id)?.len();
+        }
+    }
+    Ok(ProgressSnapshot {
+        explore: explore_spent(day),
+        ideas,
+        finding,
+        looks,
+        queued_validations: arenas.queued_validations()?.len(),
+        promotions: arenas.promotions()?.len(),
     })
 }
 
@@ -611,10 +747,154 @@ fn review(
 
 #[cfg(test)]
 mod tests {
-    use super::load_task_prompt;
+    use super::{
+        MAX_IDLE_GOAL_TURNS, Step, StepReport, TurnEnd, TurnPlan, TurnResult, Turns,
+        load_task_prompt, render_prompt, step,
+    };
     use crate::runtime::agent::AgentSettings;
+    use crate::runtime::autoresearch::runner::{ArenaRunner, Ran, Run};
+    use crate::runtime::autoresearch::{AutoresearchSettings, TurnKind, open, open_arena};
+    use crate::runtime::e2e_tests::config as test_config;
     use crate::runtime::planner::PlannerConfig;
-    use serde_json::json;
+    use crate::runtime::{Config, Result};
+    use chrono::NaiveDate;
+    use nivra_core::research::ArenaId;
+    use serde_json::{Value, json};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    struct NoRun;
+
+    impl ArenaRunner for NoRun {
+        fn engine_sha256(&self, _: ArenaId) -> String {
+            "test-engine".into()
+        }
+        fn run(
+            &self,
+            _: &Config,
+            _: &PlannerConfig,
+            _: &Run<'_>,
+            _: &dyn Fn() -> bool,
+        ) -> Result<Ran> {
+            Err("test_runner_unused".into())
+        }
+    }
+
+    struct ScriptedTurns {
+        responses: VecDeque<std::result::Result<TurnEnd, &'static str>>,
+        seen: Rc<RefCell<Vec<(TurnKind, NaiveDate, Value)>>>,
+    }
+
+    impl ScriptedTurns {
+        fn new(responses: Vec<std::result::Result<TurnEnd, &'static str>>) -> Self {
+            Self {
+                responses: responses.into(),
+                seen: Rc::new(RefCell::new(Vec::new())),
+            }
+        }
+    }
+
+    impl Turns for ScriptedTurns {
+        fn run(&mut self, plan: &TurnPlan) -> Result<TurnEnd> {
+            self.seen
+                .borrow_mut()
+                .push((plan.kind, plan.grant.night, plan.brief.clone()));
+            match self.responses.pop_front() {
+                Some(Ok(end)) => Ok(end),
+                Some(Err(code)) => Err(code.into()),
+                None => Ok(ok_end("")),
+            }
+        }
+    }
+
+    fn ok_end(text: impl Into<String>) -> TurnEnd {
+        TurnEnd {
+            result: TurnResult::Ok,
+            calls: 1,
+            cost_usd: 0.01,
+            skill_verdicts: Vec::new(),
+            text: text.into(),
+        }
+    }
+
+    fn unavailable_end() -> TurnEnd {
+        TurnEnd {
+            result: TurnResult::Unanswered,
+            calls: 0,
+            cost_usd: 0.0,
+            skill_verdicts: Vec::new(),
+            text: String::new(),
+        }
+    }
+
+    fn failed_end() -> TurnEnd {
+        TurnEnd {
+            result: TurnResult::Failed,
+            calls: 2,
+            cost_usd: 0.1,
+            skill_verdicts: Vec::new(),
+            text: "provider failed".into(),
+        }
+    }
+
+    fn test_settings(extra: Value) -> AutoresearchSettings {
+        let mut value = json!({
+            "enabled": true,
+            "skill_review": false,
+            "gates": {"min_dsr": 0.0},
+            "forward": {"swing_sessions": 3, "intraday_sessions": 3, "options_sessions": 3,
+                "min_check_sessions": 1, "min_trades": 1},
+            "arenas": {"options:open": {"look_budget": 5}},
+            "day": {"variants": 30, "turns": 60, "calls": 200, "usd": 8.0, "compute_minutes": 360},
+        });
+        for (key, field) in extra.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        value["arenas"]["options:open"]["release_refs"] =
+            json!([{"name":"nifty_options_minute_2017","manifest_sha256":"a".repeat(64)}]);
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn test_planner(settings: AutoresearchSettings) -> PlannerConfig {
+        PlannerConfig {
+            autoresearch: Some(settings),
+            workspace: Some(serde_json::from_value(json!({"enabled": true})).unwrap()),
+            ..Default::default()
+        }
+    }
+
+    fn run_step(
+        c: &Config,
+        cfg: &PlannerConfig,
+        turns: &mut dyn Turns,
+        now: i64,
+        sealed_today: bool,
+        last_sealed: NaiveDate,
+    ) -> Result<StepReport> {
+        let clock = move || now;
+        step(&mut Step {
+            c,
+            cfg,
+            owner: "test:1",
+            clock: &clock,
+            turns,
+            stop: &|| false,
+            runner: &NoRun,
+            sealed_today,
+            last_sealed,
+        })
+    }
+
+    fn ist(day: &str, hour: u32, minute: u32) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(&format!("{day}T{hour:02}:{minute:02}:00+05:30"))
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    fn day(text: &str) -> NaiveDate {
+        text.parse().unwrap()
+    }
 
     #[test]
     fn autoresearch_task_prompts_load_fresh_from_disk() {
@@ -652,5 +932,232 @@ mod tests {
             "edited directly on vm"
         );
         assert!(load_task_prompt(&cfg, "missing_task").is_err());
+    }
+
+    #[test]
+    fn night_budget_and_refusals_do_not_wedge_the_night() -> Result<()> {
+        let night = day("2026-12-15");
+        let next = day("2026-12-16");
+        let dir = tempfile::tempdir()?;
+        let mut c = test_config(dir.path());
+        c.session = night;
+        let cfg = test_planner(test_settings(json!({
+            "day": {"turns": 1, "variants": 30, "calls": 200, "usd": 8.0, "compute_minutes": 360},
+        })));
+        let mut turns = ScriptedTurns::new(vec![
+            Ok(ok_end("night N post-midnight")),
+            Ok(ok_end("night N+1")),
+        ]);
+        let post_midnight = ist("2026-12-16", 0, 30);
+        let report = run_step(&c, &cfg, &mut turns, post_midnight, false, night)?;
+        assert_eq!(report.state, "goal_step_finished", "{report:?}");
+        assert_eq!(turns.seen.borrow()[0].1, night);
+        let evening = ist("2026-12-16", 23, 0);
+        let report = run_step(&c, &cfg, &mut turns, evening, true, next)?;
+        assert_eq!(
+            report.state, "goal_step_finished",
+            "night N+1 starts with its own night budget: {report:?}"
+        );
+        assert_eq!(turns.seen.borrow()[1].1, next);
+        for offset in 0..3 {
+            let report = run_step(
+                &c,
+                &cfg,
+                &mut turns,
+                evening + 60_000 * (offset + 1),
+                true,
+                next,
+            )?;
+            assert_eq!(report.state, "waiting");
+            assert_eq!(
+                report.reason.as_deref(),
+                Some("day_turns_exhausted"),
+                "budget refusals stay refusals, never infrastructure_failures: {report:?}"
+            );
+        }
+        assert_eq!(turns.seen.borrow().len(), 2);
+        let stored = open_arena(&c)?.day(next)?.unwrap();
+        assert_eq!(stored.counters["goal_turns"].as_i64(), Some(1));
+        assert_eq!(stored.counters["failed_turns"].as_i64(), Some(0));
+        assert_eq!(stored.counters["idle_goal_turns"].as_i64(), Some(1));
+
+        // A model outage backoff also leaves every counter alone.
+        let dir = tempfile::tempdir()?;
+        let mut c = test_config(dir.path());
+        c.session = night;
+        let cfg = test_planner(test_settings(json!({
+            "day": {"turns": 5, "variants": 30, "calls": 200, "usd": 8.0, "compute_minutes": 360},
+        })));
+        let mut turns = ScriptedTurns::new(vec![Ok(unavailable_end())]);
+        let now = ist("2026-12-15", 22, 0);
+        for offset in 0..3 {
+            let report = run_step(&c, &cfg, &mut turns, now + offset * 60_000, true, night)?;
+            assert_eq!(report.state, "waiting");
+            assert_eq!(report.reason.as_deref(), Some("research_model_unavailable"));
+        }
+        assert_eq!(turns.seen.borrow().len(), 1);
+        let stored = open_arena(&c)?.day(night)?.unwrap();
+        assert_eq!(stored.counters["goal_turns"].as_i64().unwrap_or(0), 0);
+        assert_eq!(stored.counters["failed_turns"].as_i64().unwrap_or(0), 0);
+        assert_eq!(stored.counters["idle_goal_turns"].as_i64().unwrap_or(0), 0);
+
+        // A pre-flight agent budget refusal releases its worst-case reservation.
+        let dir = tempfile::tempdir()?;
+        let mut c = test_config(dir.path());
+        c.session = night;
+        let cfg = test_planner(test_settings(json!({
+            "day": {"turns": 5, "variants": 30, "calls": 200, "usd": 8.0, "compute_minutes": 360},
+        })));
+        let mut turns = ScriptedTurns::new(vec![Err("agent_budget_exhausted")]);
+        let report = run_step(&c, &cfg, &mut turns, now, true, night)?;
+        assert_eq!(report.state, "waiting");
+        assert_eq!(report.reason.as_deref(), Some("agent_budget_exhausted"));
+        let spent = open(&c)?.day_spend(night)?;
+        assert_eq!((spent.calls, spent.usd_micros), (0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn idle_goal_turns_replan_once_then_stop_and_continuing_prompt_has_live_state() -> Result<()> {
+        let night = day("2026-12-15");
+        let dir = tempfile::tempdir()?;
+        let mut c = test_config(dir.path());
+        c.session = night;
+        let cfg = test_planner(test_settings(json!({
+            "plan": {"model": {"provider": "fake", "id": "m"}},
+            "replans_per_day": 1,
+            "day": {"turns": 10, "variants": 30, "calls": 200, "usd": 8.0, "compute_minutes": 360},
+        })));
+        let ideas: Vec<Value> = ArenaId::ALL
+            .iter()
+            .map(|arena| {
+                let slug = arena.as_str().replace(':', "-");
+                json!({
+                    "arena": arena,
+                    "idea_path": format!("ideas/{night}/{slug}.md"),
+                    "move": "new_family",
+                    "family_hint": format!("{slug}-mechanism"),
+                    "hypothesis": format!("{arena} edge persists after costs"),
+                    "falsifier": "no edge after costs across folds",
+                    "max_variants": 2,
+                })
+            })
+            .collect();
+        let plan = json!({"ideas": ideas}).to_string();
+        let mut turns = ScriptedTurns::new(vec![
+            Ok(ok_end(plan)),
+            Ok(ok_end("state unchanged")),
+            Ok(ok_end("hold briefly")),
+            Ok(ok_end(r#"{"ideas":[]}"#)),
+            Ok(ok_end("still holding")),
+            Ok(ok_end("state unchanged")),
+        ]);
+        let start = ist("2026-12-15", 22, 0);
+        let report = run_step(&c, &cfg, &mut turns, start, true, night)?;
+        assert_eq!(report.state, "night_planned");
+        for offset in 1..=2 {
+            let report = run_step(&c, &cfg, &mut turns, start + offset * 60_000, true, night)?;
+            assert_eq!(report.state, "goal_step_finished", "{report:?}");
+        }
+        let stored = open_arena(&c)?.day(night)?.unwrap();
+        assert_eq!(
+            stored.counters["idle_goal_turns"].as_i64(),
+            Some(MAX_IDLE_GOAL_TURNS)
+        );
+        let report = run_step(&c, &cfg, &mut turns, start + 3 * 60_000, true, night)?;
+        assert_eq!(report.state, "night_replanned", "{report:?}");
+        let stored = open_arena(&c)?.day(night)?.unwrap();
+        assert_eq!(stored.replans, 1);
+        assert_eq!(stored.counters["idle_goal_turns"].as_i64(), Some(0));
+        {
+            let seen = turns.seen.borrow();
+            assert_eq!(seen.len(), 4);
+            let (kind, seen_night, brief) = &seen[2];
+            assert_eq!(*kind, TurnKind::Goal);
+            assert_eq!(*seen_night, night);
+            assert_eq!(brief["continuing"], true);
+            assert_eq!(brief["idle_goal_turns"], 1);
+            assert_eq!(brief["ideas"].as_array().map(Vec::len), Some(5));
+            assert!(brief["quota_left"]["options:open"].as_u64().is_some());
+            assert!(brief["closed_families"].is_array());
+            let text = render_prompt(brief);
+            for needle in [
+                "Live status",
+                "Quota left tonight",
+                "family_hint:",
+                "max_variants:",
+                "status: open",
+                "No progress",
+                "idea_update",
+                "idea_record",
+                "evaluate",
+            ] {
+                assert!(text.contains(needle), "missing {needle} in prompt:\n{text}");
+            }
+            let mut with_closed = brief.clone();
+            with_closed["closed_families"] = json!(["options:open:gap_fade"]);
+            let text = render_prompt(&with_closed);
+            assert!(text.contains("Closed families") && text.contains("options:open:gap_fade"));
+        }
+        for offset in 4..=5 {
+            let report = run_step(&c, &cfg, &mut turns, start + offset * 60_000, true, night)?;
+            assert_eq!(report.state, "goal_step_finished", "{report:?}");
+        }
+        let stored = open_arena(&c)?.day(night)?.unwrap();
+        assert_eq!(
+            stored.counters["idle_goal_turns"].as_i64(),
+            Some(MAX_IDLE_GOAL_TURNS)
+        );
+        for offset in 6..=7 {
+            let report = run_step(&c, &cfg, &mut turns, start + offset * 60_000, true, night)?;
+            assert_eq!(report.state, "waiting");
+            assert_eq!(report.reason.as_deref(), Some("goal_turns_idle"));
+        }
+        assert_eq!(turns.seen.borrow().len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_plan_turns_wait_with_backoff_and_never_masquerade_as_ideas_exhausted() -> Result<()> {
+        let night = day("2026-12-15");
+        let dir = tempfile::tempdir()?;
+        let mut c = test_config(dir.path());
+        c.session = night;
+        let cfg = test_planner(test_settings(json!({
+            "plan": {"model": {"provider": "fake", "id": "m"}},
+            "day": {"turns": 10, "variants": 30, "calls": 200, "usd": 8.0, "compute_minutes": 360},
+        })));
+        let mut turns = ScriptedTurns::new(vec![
+            Ok(unavailable_end()),
+            Ok(failed_end()),
+            Ok(ok_end("this is not json")),
+        ]);
+        let now = ist("2026-12-15", 22, 0);
+        let first = run_step(&c, &cfg, &mut turns, now, true, night)?;
+        assert_eq!(first.state, "waiting");
+        assert_eq!(first.reason.as_deref(), Some("plan_failed"));
+        assert!(first.next_step_ms > now, "plan failure waits with backoff");
+        let stored = open_arena(&c)?.day(night)?.unwrap();
+        assert_eq!(stored.plan_state.as_deref(), Some("plan_model_unavailable"));
+        assert_eq!(stored.counters["failed_turns"].as_i64().unwrap_or(0), 0);
+        let second = run_step(&c, &cfg, &mut turns, now + 60_000, true, night)?;
+        assert_eq!(second.state, "waiting");
+        assert_eq!(second.reason.as_deref(), Some("plan_failed"));
+        assert!(second.next_step_ms > now + 60_000);
+        let stored = open_arena(&c)?.day(night)?.unwrap();
+        assert_eq!(stored.plan_state.as_deref(), Some("plan_turn_failed"));
+        assert_eq!(stored.counters["failed_turns"].as_i64(), Some(1));
+        let third = run_step(&c, &cfg, &mut turns, now + 120_000, true, night)?;
+        assert_eq!(third.state, "waiting");
+        assert_eq!(third.reason.as_deref(), Some("plan_failed"));
+        let stored = open_arena(&c)?.day(night)?.unwrap();
+        assert_eq!(stored.plan_state.as_deref(), Some("plan_json_invalid"));
+        assert_eq!(stored.counters["failed_turns"].as_i64(), Some(2));
+        let paused = run_step(&c, &cfg, &mut turns, now + 180_000, true, night)?;
+        assert_eq!(paused.state, "waiting");
+        assert_eq!(paused.reason.as_deref(), Some("infrastructure_failures"));
+        assert_ne!(paused.reason.as_deref(), Some("ideas_exhausted"));
+        assert_eq!(turns.seen.borrow().len(), 3);
+        Ok(())
     }
 }
