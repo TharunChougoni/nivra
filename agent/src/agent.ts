@@ -329,15 +329,18 @@ export class LaneAgent {
       if (changed) await current.session.reload();
       return current;
     }
-    // A changed tool set or edited prompt reopens the slot's file; a new slot starts a new session.
+    // A changed tool set or edited prompt reopens the slot's file. A new date in
+    // a shared directory starts fresh; a different directory (plan vs goal)
+    // resumes that directory's existing session, if any.
     const file = slot ? current.session.sessionFile : undefined;
+    const sharedDirNewDate = current !== undefined && current.dir === turn.session.dir && current.date !== turn.session.date;
     current?.session.dispose();
     this.sessions.delete(turn.lane);
     mkdirSync(turn.session.dir, { recursive: true, mode: 0o700 });
     const cwd = turn.native_tools?.cwd ?? turn.session.dir;
     const sessionManager = file
       ? SessionManager.open(file, turn.session.dir, cwd)
-      : current
+      : sharedDirNewDate
         ? SessionManager.create(cwd, turn.session.dir)
         : SessionManager.continueRecent(cwd, turn.session.dir);
     // Rust names the lane's workspace skills: the persistent research workspace

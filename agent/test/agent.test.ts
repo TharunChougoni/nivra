@@ -163,6 +163,40 @@ test("a new session date starts its own session even when the lane directory is 
   agent.dispose();
 });
 
+test("switching research directories between plan and goal resumes each slot's own session without wiping the other", async () => {
+  const script: FakeScript = {
+    turns: [
+      { lane: "research", steps: [{ text: "plan-turn-marker" }] },
+      { lane: "research", steps: [{ text: "goal-turn-marker" }] },
+      { lane: "research", steps: [{ text: "plan-replan-marker" }] },
+      { lane: "research", steps: [{ text: "goal-turn-2-marker" }] },
+    ],
+  };
+  const { dir, agent, run } = await harness(script, () => ({ ok: true, output: {} }));
+  const date = "2026-12-15";
+  const planDir = join(dir, "research", "pi", "plan", date);
+  const goalDir = join(dir, "research", "pi", "research", date);
+  const request = (id: string, sessionDir: string) => ({
+    ...turn(id, "research", dir, date, [tool("portfolio")]),
+    session: { date, dir: sessionDir },
+  });
+  const plan1 = await run(request("p1", planDir));
+  const goal1 = await run(request("g1", goalDir));
+  const plan2 = await run(request("p2", planDir));
+  const goal2 = await run(request("g2", goalDir));
+  assert.ok(plan1.session_file && goal1.session_file && plan2.session_file && goal2.session_file);
+  assert.notEqual(plan1.session_file, goal1.session_file, "plan and goal keep separate session files");
+  assert.equal(plan2.session_file, plan1.session_file, "returning to the plan directory resumes its session");
+  assert.equal(goal2.session_file, goal1.session_file, "returning to the goal directory resumes its session");
+  const planText = readFileSync(plan2.session_file, "utf8");
+  const goalText = readFileSync(goal2.session_file, "utf8");
+  assert.ok(planText.includes("plan-turn-marker") && planText.includes("plan-replan-marker"));
+  assert.ok(goalText.includes("goal-turn-marker") && goalText.includes("goal-turn-2-marker"));
+  assert.ok(!planText.includes("goal-turn-marker"), "the plan session never absorbs goal context");
+  assert.ok(!goalText.includes("plan-turn-marker"), "the goal session never absorbs plan context");
+  agent.dispose();
+});
+
 test("an unknown model is refused without a model call", async () => {
   const { dir, agent, run } = await harness({ turns: [] }, () => ({ ok: true }));
   const request = turn("t1", "desk", dir);

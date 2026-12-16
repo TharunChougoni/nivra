@@ -122,6 +122,15 @@ impl AgentCheck {
     }
 }
 
+/// The research-loop task prompts `<prompts_dir>/tasks/*.md` must exist and be
+/// non-empty, because an autonomous turn loads one fresh on every step.
+const REQUIRED_TASKS: [&str; 4] = [
+    "autoresearch_plan",
+    "autoresearch_goal",
+    "autoresearch_goal_continuing",
+    "skill_review",
+];
+
 /// The pi agent install and prompts every lane needs. A missing one degrades
 /// the lanes; it never stops the controller.
 fn agent_install(settings: &AgentSettings) -> Result<(), &'static str> {
@@ -146,13 +155,18 @@ fn agent_install(settings: &AgentSettings) -> Result<(), &'static str> {
         return Err("preflight_agent_modules_missing");
     }
     // The agent reads `<lane>.md` from `--prompts`, or from its package's
-    // `prompts/`; a lane without one fails every turn.
+    // `prompts/`; a lane without one fails every turn. Autonomous research
+    // turns also load `<prompts>/tasks/<name>.md` on every step.
     let prompts = settings.prompts_dir();
     if !prompts.is_some_and(|dir| {
         settings
             .lanes
             .keys()
             .all(|lane| dir.join(format!("{}.md", lane.as_str())).is_file())
+            && REQUIRED_TASKS.iter().all(|name| {
+                fs::read_to_string(dir.join("tasks").join(format!("{name}.md")))
+                    .is_ok_and(|text| !text.trim().is_empty())
+            })
     }) {
         return Err("preflight_agent_prompts_missing");
     }
@@ -521,6 +535,11 @@ mod tests {
         fs::create_dir(&prompts).unwrap();
         fs::write(prompts.join("desk.md"), "plan").unwrap();
         fs::write(prompts.join("review.md"), "review").unwrap();
+        let tasks = prompts.join("tasks");
+        fs::create_dir(&tasks).unwrap();
+        for name in REQUIRED_TASKS {
+            fs::write(tasks.join(format!("{name}.md")), "task").unwrap();
+        }
         // `sh` stands in for node; the entry records its query and replies.
         let entry = package.join("main.js");
         fs::write(
@@ -631,6 +650,19 @@ mod tests {
         let readonly = inspect(&config, Some(&unit));
         fs::set_permissions(agent_dir, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(readonly, both("preflight_agent_dir_not_writable"));
+        // Missing or empty autonomous task prompts degrade the lanes too.
+        fs::write(tasks.join("autoresearch_goal_continuing.md"), "   \n").unwrap();
+        assert_eq!(
+            inspect(&config, Some(&unit)),
+            both("preflight_agent_prompts_missing")
+        );
+        fs::write(tasks.join("autoresearch_goal_continuing.md"), "task").unwrap();
+        fs::remove_file(tasks.join("skill_review.md")).unwrap();
+        assert_eq!(
+            inspect(&config, Some(&unit)),
+            both("preflight_agent_prompts_missing")
+        );
+        fs::write(tasks.join("skill_review.md"), "task").unwrap();
         fs::remove_file(prompts.join("review.md")).unwrap();
         assert_eq!(
             inspect(&config, Some(&unit)),
