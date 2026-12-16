@@ -1,6 +1,6 @@
 use super::*;
 use crate::autoresearch::qualification::{
-    DailyMoments, deflated_sharpe, moments_from_daily, paired, quantile,
+    Comparison, DailyMoments, deflated_sharpe, moments_from_daily, paired, pooled, quantile,
 };
 use crate::finance::Amount;
 use serde_json::{Value, json};
@@ -169,6 +169,40 @@ fn reject(reason: &'static str) -> GateResult {
         diagnostics: Value::Null,
     }
 }
+fn reject_with(reason: &'static str, diagnostics: Value) -> GateResult {
+    GateResult {
+        passed: false,
+        reason,
+        diagnostics,
+    }
+}
+fn clean_diagnostics(e: &Evidence, g: &Gates) -> Value {
+    let scenarios: Vec<Value> = e
+        .scenarios
+        .iter()
+        .map(|(kind, score)| {
+            let mut value = serde_json::to_value(score).unwrap_or(Value::Null);
+            if let Some(object) = value.as_object_mut() {
+                object.insert("scenario".into(), json!(kind));
+            }
+            value
+        })
+        .collect();
+    json!({
+        "trades": e.trades,
+        "min_trades": g.min_trades,
+        "active_sessions": e.active_sessions,
+        "min_active_sessions": g.min_active_sessions,
+        "drawdown_bps": e.max_drawdown_bps,
+        "max_drawdown_bps": g.max_drawdown_bps,
+        "failures": e.failures,
+        "open_positions": e.open_positions,
+        "require_flat": g.require_flat,
+        "capital": e.capital,
+        "daily_dates": e.daily.len(),
+        "scenarios": scenarios,
+    })
+}
 fn clean(e: &Evidence, g: &Gates) -> Result<(), &'static str> {
     g.validate()?;
     if e.failures > 0 {
@@ -204,47 +238,185 @@ fn clean(e: &Evidence, g: &Gates) -> Result<(), &'static str> {
     }
     Ok(())
 }
+/// The null Sharpe a trial count and dispersion imply, matching the
+/// deflation [`deflated_sharpe`] applies.
+fn deflated_null(dispersion: f64, trials: u32) -> Option<f64> {
+    if trials < 2 || !dispersion.is_finite() || dispersion <= 0.0 {
+        return None;
+    }
+    let trials = f64::from(trials);
+    let gamma = 0.577_215_664_901_532_9;
+    Some(
+        dispersion
+            * ((1.0 - gamma) * quantile(1.0 - 1.0 / trials)
+                + gamma * quantile(1.0 - 1.0 / (trials * std::f64::consts::E))),
+    )
+}
+
+/// The daily Sharpe needed for `min_dsr` given the ledger's trials,
+/// dispersion and the candidate's skew, kurtosis and date count.
+fn required_sharpe(
+    moments: DailyMoments,
+    dispersion: f64,
+    trials: u32,
+    min_dsr: f64,
+) -> Option<f64> {
+    if !(min_dsr > 0.0 && min_dsr < 1.0) || moments.dates < 2 {
+        return None;
+    }
+    let null = deflated_null(dispersion, trials)?;
+    let z = quantile(min_dsr);
+    if !z.is_finite() {
+        return None;
+    }
+    let n = (moments.dates - 1) as f64;
+    let mut sharpe = null + z / n.sqrt();
+    for _ in 0..64 {
+        let denominator =
+            1.0 - moments.skewness * sharpe + (moments.kurtosis - 1.0) * sharpe * sharpe / 4.0;
+        if denominator <= 0.0 || !denominator.is_finite() {
+            return None;
+        }
+        let next = null + z * (denominator / n).sqrt();
+        if !next.is_finite() {
+            return None;
+        }
+        if (next - sharpe).abs() <= 1e-12 * (1.0 + next.abs()) {
+            return Some(next);
+        }
+        sharpe = next;
+    }
+    Some(sharpe)
+}
+fn comparison_diagnostics(
+    e: &Evidence,
+    parent: Option<&Evidence>,
+    parent_candidate_id: Option<i64>,
+    pair: &Comparison,
+    risk_adjusted: bool,
+) -> Value {
+    let parent_net = parent.and_then(|p| pooled(&p.folds).ok().map(|score| score.net_pnl));
+    json!({
+        "parent_candidate_id": parent_candidate_id,
+        "fold_deltas": pair.fold_deltas,
+        "wins": pair.wins,
+        "total_folds": e.folds.len(),
+        "median_delta": pair.median_delta,
+        "median_delta_bps": pair.median_delta_bps,
+        "pooled_net": pair.pooled_net,
+        "worst_date": pair.worst_date,
+        "weekly_block_interval_rupees": pair.weekly_block_interval_rupees,
+        "candidate_sharpe": e.sharpe(),
+        "candidate_drawdown_bps": e.max_drawdown_bps,
+        "candidate_net_pnl": pair.pooled_net,
+        "parent_sharpe": parent.and_then(Evidence::sharpe),
+        "parent_drawdown_bps": parent.map(|p| p.max_drawdown_bps),
+        "parent_net_pnl": parent_net,
+        "single_fold": e.folds.len() == 1,
+        "pareto_risk_adjusted": risk_adjusted,
+    })
+}
 pub fn explore_gate(
     e: &Evidence,
     parent: Option<&Evidence>,
+    parent_candidate_id: Option<i64>,
     ledger: &Ledger,
     g: &Gates,
 ) -> GateResult {
     if let Err(reason) = clean(e, g) {
-        return reject(reason);
+        return reject_with(reason, clean_diagnostics(e, g));
     }
     let Ok(Some(pair)) = paired(&e.folds, parent.map(|p| p.folds.as_slice()), e.capital) else {
-        return reject("paired_evidence_unavailable");
+        return reject_with(
+            "paired_evidence_unavailable",
+            json!({
+                "parent_candidate_id": parent_candidate_id,
+                "folds": e.folds.len(),
+                "parent_folds": parent.map(|p| p.folds.len()),
+                "candidate_sharpe": e.sharpe(),
+                "candidate_drawdown_bps": e.max_drawdown_bps,
+                "parent_sharpe": parent.and_then(Evidence::sharpe),
+                "parent_drawdown_bps": parent.map(|p| p.max_drawdown_bps),
+            }),
+        );
     };
-    if pair.pooled_net <= Amount::ZERO
-        || pair.wins <= e.folds.len() / 2
-        || pair.median_delta <= Amount::ZERO
-    {
-        return reject("paired_folds_not_improved");
+    let single_fold = e.folds.len() == 1;
+    let risk_adjusted = single_fold
+        && pair.pooled_net > Amount::ZERO
+        && parent.is_some_and(|p| e.max_drawdown_bps <= p.max_drawdown_bps)
+        && e.sharpe()
+            .zip(parent.and_then(Evidence::sharpe))
+            .is_some_and(|(candidate, parent)| candidate > parent);
+    let improved = if single_fold {
+        pair.median_delta > Amount::ZERO || risk_adjusted
+    } else {
+        pair.pooled_net > Amount::ZERO
+            && pair.wins > e.folds.len() / 2
+            && pair.median_delta > Amount::ZERO
+    };
+    let comparison = comparison_diagnostics(e, parent, parent_candidate_id, &pair, risk_adjusted);
+    if !improved {
+        return reject_with("paired_folds_not_improved", comparison);
     }
     if !ledger.effective_trials.is_finite()
         || ledger.effective_trials < 0.
         || ledger.comparable_sharpes.iter().any(|x| !x.is_finite())
     {
-        return reject("ledger_invalid");
+        return reject_with(
+            "ledger_invalid",
+            json!({
+                "lifetime_trials": ledger.lifetime_trials,
+                "effective_trials": ledger.effective_trials,
+                "comparable_trials": ledger.comparable_sharpes.len(),
+                "comparison": comparison,
+            }),
+        );
     }
     let trials = if ledger.effective_trials > 0. {
         ledger.effective_trials.ceil() as u32
     } else {
         ledger.lifetime_trials
     };
-    let dsr = deflated_sharpe(e.moments(), &ledger.comparable_sharpes, trials, false);
+    let moments = e.moments();
+    let dsr = deflated_sharpe(moments, &ledger.comparable_sharpes, trials, false);
+    let probability = dsr.probability;
+    let dispersion = dsr.sharpe_dispersion;
+    let comparable_trials = dsr.comparable_trials;
+    let threshold = moments.and_then(|moments| {
+        dispersion.and_then(|dispersion| required_sharpe(moments, dispersion, trials, g.min_dsr))
+    });
     let required = g.min_dsr > 0. && e.daily.len() >= g.min_dates;
-    let reason = match dsr.probability {
+    let reason = match probability {
         _ if !required => "passed",
         Some(p) if p.is_finite() && p >= g.min_dsr => "passed",
         Some(p) if p.is_finite() => "dsr_below_threshold",
         _ => "dsr_unavailable",
     };
+    let mut diagnostics = json!({
+        "dsr": &dsr,
+        "required": required,
+        "lifetime_trials": ledger.lifetime_trials,
+        "wins": pair.wins,
+        "min_dsr": g.min_dsr,
+        "dsr_probability": probability,
+        "required_sharpe": threshold,
+        "raw_trials": ledger.lifetime_trials,
+        "effective_trials": ledger.effective_trials,
+        "comparable_trials": comparable_trials,
+        "dispersion": dispersion,
+    });
+    if let Some(map) = diagnostics.as_object_mut() {
+        if let Some(comparison_map) = comparison.as_object() {
+            for (key, value) in comparison_map {
+                map.insert(key.clone(), value.clone());
+            }
+        }
+        map.insert("comparison".into(), comparison);
+    }
     GateResult {
         passed: reason == "passed",
         reason,
-        diagnostics: json!({"dsr":dsr,"required":required,"lifetime_trials":ledger.lifetime_trials,"wins":pair.wins}),
+        diagnostics,
     }
 }
 pub fn validate_gate(
@@ -255,7 +427,7 @@ pub fn validate_gate(
     g: &Gates,
 ) -> GateResult {
     if let Err(reason) = clean(e, g) {
-        return reject(reason);
+        return reject_with(reason, clean_diagnostics(e, g));
     }
     if !(alpha > 0. && alpha <= g.validate_alpha) {
         return reject("validation_alpha_invalid");

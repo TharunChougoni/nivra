@@ -37,6 +37,8 @@ pub struct EvaluationRow {
     pub state: String,
     pub sharpe: Option<f64>,
     pub net_pnl: Option<String>,
+    pub max_drawdown_bps: Option<i64>,
+    pub trades: Option<u64>,
     pub verdict: Option<String>,
     pub reason: Option<String>,
     #[serde(skip)]
@@ -55,8 +57,8 @@ pub struct LookRow {
 const CANDIDATE: &str = "SELECT id, arena, source_path, source_sha256, params_sha256, parent_id,
     idea_id, family, family_hint, frozen_ms FROM candidate";
 const EVALUATION: &str = "SELECT id, candidate_id, partition_id, tier, engine_sha256,
-    lease_generation, state, sharpe, net_pnl, verdict, reason, evidence_blob, updated_ms
-    FROM evaluation";
+    lease_generation, state, sharpe, net_pnl, max_drawdown_bps, trades, verdict, reason,
+    evidence_blob, updated_ms FROM evaluation";
 fn candidate_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CandidateRow> {
     Ok(CandidateRow {
         id: r.get(0)?,
@@ -82,10 +84,14 @@ fn evaluation_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EvaluationRow> {
         state: r.get(6)?,
         sharpe: r.get(7)?,
         net_pnl: r.get(8)?,
-        verdict: r.get(9)?,
-        reason: r.get(10)?,
-        evidence_blob: r.get(11)?,
-        updated_ms: r.get(12)?,
+        max_drawdown_bps: r.get(9)?,
+        trades: r
+            .get::<_, Option<i64>>(10)?
+            .and_then(|value| u64::try_from(value).ok()),
+        verdict: r.get(11)?,
+        reason: r.get(12)?,
+        evidence_blob: r.get(13)?,
+        updated_ms: r.get(14)?,
     })
 }
 fn all<T>(
@@ -147,6 +153,34 @@ impl ArenaStore {
             .db
             .query_row(&format!("{CANDIDATE} WHERE id=?1"), [id], candidate_row)
             .optional()?)
+    }
+    /// The candidate already frozen for an arena, source and params, if any.
+    pub fn candidate_for(
+        &self,
+        arena: ArenaId,
+        source_sha256: &str,
+        params_sha256: &str,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT id FROM candidate WHERE arena=?1 AND source_sha256=?2 AND params_sha256=?3",
+                params![arena.as_str(), source_sha256, params_sha256],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    /// Distinct explore candidates attributed to an idea that count against
+    /// its `max_variants`; a discarded behavioral duplicate spends none.
+    pub fn idea_variants_used(&self, idea_id: i64) -> Result<u32> {
+        Ok(self.db.query_row(
+            "SELECT count(DISTINCT e.candidate_id) FROM evaluation e
+             JOIN candidate c ON c.id=e.candidate_id
+             WHERE c.idea_id=?1 AND e.tier='explore'
+               AND NOT (e.state='invalid' AND e.reason LIKE 'duplicate_of_candidate:%')",
+            [idea_id],
+            |r| r.get(0),
+        )?)
     }
     pub fn candidates(&self, ids: &[i64]) -> Result<Vec<CandidateRow>> {
         ids.iter()

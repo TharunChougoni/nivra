@@ -570,6 +570,7 @@ pub(crate) fn execute_with(
                 "night":night,
                 "quota_left":quotas,
                 "ideas":plan::queue(&arenas, night)?,
+                "closed_families":arena::closed_families(&arenas)?,
                 "forward":promotion::status(&arenas, None)?["forward_tests"],
                 "budget":{"variants_left":limits.variants.saturating_sub(spent.variants),
                     "turns_left":limits.turns.saturating_sub(spent.turns)},

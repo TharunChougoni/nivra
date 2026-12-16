@@ -376,6 +376,55 @@ impl ArenaStore {
         tx.commit()?;
         Ok(())
     }
+    /// A behavioral duplicate never became a trial: retire its reserved
+    /// explore evaluation and keep the arena's lifetime trial count flat.
+    pub fn discard_duplicate_evaluation(
+        &mut self,
+        grant: &TierGrant<'_>,
+        duplicate_of: i64,
+        now: i64,
+    ) -> Result<()> {
+        if grant.policy.is_some() {
+            return Err(Error("evaluation_not_reserved"));
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let k = grant.key;
+        let spec = active(&tx, k, now)?;
+        let reason = format!("duplicate_of_candidate:{duplicate_of}");
+        let changed = tx.execute(
+            "UPDATE evaluation SET state='invalid', reason=?5, updated_ms=?6
+             WHERE candidate_id=?1 AND partition_id=?2 AND tier='explore' AND engine_sha256=?3
+             AND lease_generation=?4 AND state IN ('reserved','running')",
+            params![
+                k.candidate_id,
+                k.partition_id,
+                k.engine_sha256,
+                k.lease_generation,
+                reason,
+                now
+            ],
+        )?;
+        if changed != 1 {
+            return Err(Error("evaluation_not_reserved"));
+        }
+        let others: i64 = tx.query_row(
+            "SELECT count(*) FROM evaluation WHERE candidate_id=?1 AND tier='explore'
+             AND NOT (partition_id=?2 AND engine_sha256=?3)",
+            params![k.candidate_id, k.partition_id, k.engine_sha256],
+            |r| r.get(0),
+        )?;
+        if others == 0 {
+            tx.execute(
+                "UPDATE arena SET lifetime_trials=lifetime_trials-1
+                 WHERE id=?1 AND lifetime_trials>0",
+                [spec.arena.as_str()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     /// A strategy failure also spends its look. Infrastructure interruptions
     /// leave the reservation queued instead.
     pub fn invalidate_validation(
