@@ -4,6 +4,8 @@ local prev_held = {}
 local pos_meta = {}
 local cd_until = {}
 local traded_today = {}
+local last_gain = {}
+local stop_outs = {}
 local entries_today = 0
 local last_mkt_min = -1
 local f_ema, l_ema = 0.0, 0.0
@@ -48,7 +50,7 @@ local function spread_info(obs, key)
     return sp, ask, bid, imb, bq, qts
 end
 
-local function sync_state(obs, cd_ms)
+local function sync_state(obs, cd_ms, stop_cd_ms, loss_exit_bps)
     local at = obs.at_ms
     local day = math.floor((at + 19800000) / 86400000)
     if day ~= st_day then
@@ -57,6 +59,8 @@ local function sync_state(obs, cd_ms)
         pos_meta = {}
         cd_until = {}
         traded_today = {}
+        last_gain = {}
+        stop_outs = {}
         entries_today = 0
         last_mkt_min = -1
         f_ema, l_ema = 0.0, 0.0
@@ -67,9 +71,16 @@ local function sync_state(obs, cd_ms)
     end
     for k in next, prev_held do
         if obs.positions[k] == nil then
-            cd_until[k] = at + cd_ms
+            local g = last_gain[k]
+            if g ~= nil and g <= loss_exit_bps then
+                stop_outs[k] = (stop_outs[k] or 0) + 1
+                cd_until[k] = at + stop_cd_ms
+            else
+                cd_until[k] = at + cd_ms
+            end
             prev_held[k] = nil
             pos_meta[k] = nil
+            last_gain[k] = nil
         end
     end
     for k, pos in next, obs.positions do
@@ -82,6 +93,10 @@ local function sync_state(obs, cd_ms)
             meta.below_vwap_cnt = 0
             meta.below_def_cnt = 0
             pos_meta[k] = meta
+        end
+        local q = obs.quotes[k]
+        if q ~= nil and finite(q.bid_paise) and q.bid_paise > 0 and pos.entry_paise > 0 then
+            last_gain[k] = (q.bid_paise / pos.entry_paise - 1.0) * 10000.0
         end
         prev_held[k] = true
     end
@@ -149,7 +164,7 @@ local function build_entry(obs, p, pick)
     local flat = pnum(p, "flat_minute", 905)
     local flat_ms = nivra.ist_cutoff_ms(at, math.floor(flat / 60), flat % 60)
     local exit_ms = math.min(at + (pick.hold_ms or pnum(p, "hold_ms", 4500000)), flat_ms)
-    if exit_ms <= at + 180000 then return nil end
+    if exit_ms <= at + pnum(p, "min_runway_ms", 1800000) then return nil end
     if pick.meta ~= nil then pos_meta[key] = pick.meta end
     return {
         instrument_key = key,
@@ -170,12 +185,17 @@ end
 local function run_challenger(obs, exit_fn, select_fn)
     local p = obs.params
     local at = obs.at_ms
-    local m_now = sync_state(obs, pnum(p, "cooldown_ms", 60000))
+    local m_now = sync_state(
+        obs,
+        pnum(p, "cooldown_ms", 300000),
+        pnum(p, "stop_cooldown_ms", 1800000),
+        pnum(p, "loss_exit_bps", -20)
+    )
     local regime, a_val = market_regime(m_now)
     local fmap = fresh_prospect_map(obs)
     local actions = exit_fn(obs, p, at, regime, fmap)
 
-    local last = pnum(p, "last_entry_minute", 900)
+    local last = pnum(p, "last_entry_minute", 860)
     if at >= nivra.ist_cutoff_ms(at, math.floor(last / 60), last % 60) then return actions end
     if regime == "accel_sell" or regime == "warmup" then return actions end
     local max_daily = pnum(p, "max_entries_per_day", 0)
@@ -190,9 +210,11 @@ local function run_challenger(obs, exit_fn, select_fn)
         return a.key < b.key
     end)
     local max_sym = pnum(p, "max_per_symbol", 0)
+    local max_stops = pnum(p, "max_stop_outs_per_symbol", 0)
     for _, pick in ipairs(picks) do
         if obs.positions[pick.key] ~= nil or obs.instruments[pick.key] == nil then continue end
         if max_sym > 0 and (traded_today[pick.key] or 0) >= max_sym then continue end
+        if max_stops > 0 and (stop_outs[pick.key] or 0) >= max_stops then continue end
         if cd_until[pick.key] ~= nil and at < cd_until[pick.key] then continue end
         local act = build_entry(obs, p, pick)
         if act ~= nil then
@@ -222,11 +244,16 @@ local function manage_exits(obs, p, at, regime, fmap)
             vwap_p = fmap[k].session_vwap * 100.0
         end
         local reason = nil
+        local trail_arm = pnum(p, "trail_arm_bps", 95)
+        local trail_drop = pnum(p, "trail_drop_bps", 35)
+        local trail_floor = pnum(p, "trail_floor_bps", 35)
+        local cut_ms = pnum(p, "loser_cut_ms", 1500000)
+        local cut_bps = pnum(p, "loser_cut_bps", 35)
         if vwap_p ~= nil and vwap_p > 0 and bid >= vwap_p * 1.0030 then
             reason = "vwap target reached"
-        elseif m.peak_g >= 95.0 and g <= math.max(35.0, m.peak_g - 35.0) then
+        elseif m.peak_g >= trail_arm and g <= math.max(trail_floor, m.peak_g - trail_drop) then
             reason = "absorption trailing lock"
-        elseif age >= 1500000 and m.peak_g < 20.0 and g < -35.0 then
+        elseif cut_ms > 0 and age >= cut_ms and m.peak_g < 20.0 and g < -cut_bps then
             reason = "failed bounce time stop"
         end
         if reason ~= nil then
@@ -239,6 +266,7 @@ end
 
 local function select_picks(obs, p, at, m_now, regime)
     local picks = {}
+    local last_mins = pnum(p, "last_entry_minute", 860) - 555
     local allow_entry = (f_ema >= -1.5 or regime == "recovery")
     for _, row in obs.prospects do
         local key = row.key
@@ -246,9 +274,9 @@ local function select_picks(obs, p, at, m_now, regime)
             "minutes_since_open", "price", "session_vwap", "market_relative_bps",
             "range_position", "book_imbalance", "rel_volume_tod", "volatility_bps", "traded_value", "circuit_distance_bps")
         if mins == nil or vwap <= 0 then continue end
-        if mins < 30 or mins > 345 or price < 100 or price > 4000 or tv < 50000000 or circ < 300 then continue end
+        if mins < 30 or mins > math.min(345, last_mins) or price < 100 or price > 4000 or tv < 50000000 or circ < 300 then continue end
         local sp, ask, bid, imb = spread_info(obs, key)
-        if sp == nil or sp > 5 then continue end
+        if sp == nil or sp > pnum(p, "max_spread_bps", 5) then continue end
         local x = (price / vwap - 1.0) * 10000.0
         local sh = shocks[key]
         if sh ~= nil and (at - sh.at) > 300000 then shocks[key] = nil; sh = nil end
@@ -259,7 +287,11 @@ local function select_picks(obs, p, at, m_now, regime)
         if allow_entry and sh ~= nil and (at - sh.at) >= 3000 then
             local reb = (bid / sh.min_bid - 1.0) * 10000.0
             if reb >= 8.0 and imb >= 0.20 and b >= 0.35 and rpos >= 0.15 and x <= -45.0 then
-                local s_bps = clip(38.0 + 1.5 * v, 55.0, 82.0)
+                local s_bps = clip(
+                    pnum(p, "stop_base_bps", 38) + pnum(p, "stop_vol_mult", 1.5) * v,
+                    pnum(p, "min_stop_bps", 55),
+                    pnum(p, "max_stop_bps", 82)
+                )
                 local t_bps = clip(-0.90 * x, 90.0, 165.0)
                 if t_bps >= 1.35 * s_bps then
                     local sc = -0.40 * x - 0.25 * r + 65.0 * imb + 45.0 * b - 1.2 * v
